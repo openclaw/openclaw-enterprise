@@ -268,6 +268,8 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     const { id, kind, namespaceId, tokenServiceInstanceId } = client;
     const scope = namespaceId === undefined ? "installation" : "namespace";
     if (
+      client.registrationRef !== undefined ||
+      client.backendRef !== undefined ||
       tokenServiceInstanceId !== this.tokenServiceInstanceId ||
       !isNonEmptyString(id) ||
       (namespaceId !== undefined && !isNonEmptyString(namespaceId)) ||

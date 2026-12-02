@@ -533,12 +533,19 @@ test("gateway timings report bounded intervals from the exact Ready Pod", async 
   const replicaSetProjection = join(directory, "replicaset-projection");
   const deploymentProjection = join(directory, "deployment-projection");
   const workerLog = join(directory, "worker-log");
+  const nodeLog = join(directory, "node-log");
   await writeFile(
     join(directory, "kubectl"),
     `#!/bin/sh
 printf "%s\\n" "$*" >> "$SMOKE_POD_CALLS"
 case "$6" in
   pods) exec /bin/cat "$SMOKE_POD_LIST" ;;
+  pod/unlogged-node)
+    printf '%s' 'unlogged node diagnostic' >&2
+    /bin/cat "$SMOKE_NODE_LOG"
+    if [ -n "$SMOKE_NODE_ERROR" ]; then exit 1; fi
+    ;;
+  pod) printf '%s' "$SMOKE_NODE_CURRENT" ;;
   deployment/openclaw-enterprise-worker)
     printf '%s' "unlogged worker diagnostic" >&2
     /bin/cat "$SMOKE_WORKER_LOG"
@@ -678,6 +685,38 @@ esac
   const initialHarness = harness(initialRevision, "2026-03-02T06:58:57Z", "2026-03-02T06:58:59Z");
   const movedHarness = harness(revision, "2026-03-02T07:00:02Z", "2026-03-02T07:00:12Z");
   const movedHarnessCreated = "revisionToHarnessPodCreationMs=3875";
+  const agent = {
+    ...gateway,
+    name: "agent",
+    containerID: "containerd://unlogged-agent",
+    state: running("2026-03-02T07:00:05Z"),
+  };
+  const nodePod = {
+    metadata: {
+      ...movedHarness.metadata,
+      name: "unlogged-node",
+      namespace: "unlogged-node-ns",
+      uid: "unlogged-uid",
+    },
+    status: { ...movedHarness.status, containerStatuses: [sidecar, agent] },
+  };
+  const currentNode = [
+    nodePod.metadata.name,
+    nodePod.metadata.namespace,
+    nodePod.metadata.uid,
+    "",
+    agentId,
+    revision,
+    "agent",
+    "Running",
+    agent.containerID,
+    "0",
+    agent.state.running.startedAt,
+  ].join("\t");
+  const hello = "node host gateway connected: unlogged-peer";
+  const unavailable =
+    "node host gateway connect failed: gateway rejected websocket upgrade (HTTP 503)";
+  const connected = `2026-03-02T07:00:10.123456789Z ${hello}\n`;
   const withContainers = (...containerStatuses: unknown[]) => ({
     ...pod,
     status: { ...pod.status, containerStatuses },
@@ -844,7 +883,8 @@ esac
     replicaSet?: { stdout: string; stderr?: string; fields?: string; stall?: true };
     ownerRead?: { stdout: string; stderr?: string };
     deployment?: { stdout: string; stderr?: string; fields?: string };
-    worker?: { stdout: string; error?: string; fields?: string };
+    worker?: { stdout: string; error?: string; fields?: string; stopMs?: number };
+    node?: { stdout: string; error?: string; current?: string; fields?: string };
     expireAfterReplicaSet?: boolean;
   }[] = [
     {
@@ -875,11 +915,102 @@ esac
       harnessFields: [movedHarnessCreated, "revisionToHarnessPodLatestReadyMs=13875"],
       snapshot: validSnapshot,
     },
+    // Resource timestamps lose fractions of a second. The node log still
+    // distinguishes a connection before revision creation from one after it.
+    {
+      ...movedGatewayTiming,
+      label: "Harness starts in the revision's first second",
+      items: [
+        pod,
+        {
+          ...nodePod,
+          metadata: { ...nodePod.metadata, creationTimestamp: "2026-03-02T06:59:58Z" },
+          status: {
+            ...nodePod.status,
+            containerStatuses: [{ ...agent, state: running("2026-03-02T06:59:58Z") }],
+          },
+        },
+      ],
+      harnessFields: ["revisionToHarnessPodLatestReadyMs=13875"],
+      node: {
+        stdout: `2026-03-02T06:59:58.124999999Z ${hello}\n2026-03-02T06:59:58.500Z ${hello}\n`,
+        current: currentNode.replace("07:00:05", "06:59:58"),
+        fields: "revisionToEarliestSampledHelloMs=375",
+      },
+    },
+    {
+      label: "Gateway created in the revision's first second",
+      context,
+      items: [pod, nodePod],
+      fields: movedGatewayTiming.fields,
+      submitted: { id: revision, createdAt: "2026-03-02T07:00:00.125Z" },
+      harnessFields: [
+        "revisionToHarnessPodCreationMs=1875",
+        "revisionToHarnessPodLatestReadyMs=11875",
+      ],
+      node: {
+        stdout: connected,
+        current: currentNode,
+        fields: "revisionToEarliestSampledHelloMs=9998",
+      },
+    },
+    ...[
+      {
+        label: "earliest sampled hello and latest preceding upgrade refusal in the exact Harness",
+        node: {
+          stdout: [
+            `2026-03-02T07:00:11Z ${hello}\n`,
+            `2026-03-02T07:00:07.5Z ${unavailable}\n`,
+            `2026-03-02T07:00:08.123999Z ${unavailable}: unlogged-response-body\n`,
+            connected,
+            `2026-03-02T07:00:10.123456790Z ${unavailable}\n`,
+          ].join(""),
+          current: currentNode,
+          fields: "revisionToEarliestSampledHelloMs=11998 lastSampled503ToHelloMs=1999",
+        },
+      },
+      {
+        label: "unrelated, stale and malformed lines do not imply a sampled 503",
+        node: {
+          stdout: [
+            `2026-02-30T07:00:06Z ${unavailable}\n`,
+            `2026-02-30T07:00:06Z ${hello}\n`,
+            `2026-03-02T07:00:04Z ${unavailable}\n`,
+            `2026-03-02T07:00:06.1234567890Z ${unavailable}\n`,
+            `2026-03-02T07:00:07Z ${unavailable}x\n`,
+            `2026-03-02T07:00:08Z unrelated ${hello}\n`,
+            `2026-03-02T07:00:09Z ${hello}\n`,
+          ].join(""),
+          current: currentNode,
+          fields: "revisionToEarliestSampledHelloMs=10875",
+        },
+      },
+      { label: "unterminated hello", node: { stdout: connected.trimEnd(), current: currentNode } },
+      {
+        label: "same name, replaced node Pod",
+        node: {
+          stdout: connected,
+          current: currentNode.replace(nodePod.metadata.uid, "another-uid"),
+        },
+      },
+      {
+        label: "agent restarted during read",
+        node: { stdout: connected, current: currentNode.replace("\t0\t", "\t1\t") },
+      },
+      { label: "oversized agent log", node: { stdout: connected + "x".repeat(65536) } },
+      { label: "agent log read failed", node: { stdout: connected, error: "unlogged failure" } },
+    ].map((control) => ({
+      ...movedGatewayTiming,
+      items: [oldPod, initialHarness, pod, nodePod],
+      harnessFields: [movedHarnessCreated, "revisionToHarnessPodLatestReadyMs=13875"],
+      snapshot: validSnapshot,
+      ...control,
+    })),
     // Compare the same bounded fields before channel setup, even with a stale Ready Pod present.
     ...(["reader-successor", "codex-after-stop"] as const).map((context) => ({
       ...movedGatewayTiming,
       label: context,
-      items: [oldPod, pod, movedHarness],
+      items: [oldPod, pod, nodePod],
       context,
       harnessFields: [movedHarnessCreated, "revisionToHarnessPodLatestReadyMs=13875"],
       snapshot: validSnapshot,
@@ -905,26 +1036,43 @@ esac
       worker: {
         stdout: [
           "unstructured log line\n",
-          workerPass({ agentId: "other", channelPrepareMs: 6500 }),
+          workerPass({ agentId: "other", channelPrepareMs: 6500, predecessorHarnessStopMs: 6500 }),
           workerPass({
             revisionId: initialRevision,
             workId: `agent_revision:${initialRevision}:reconcile`,
             channelPrepareMs: 7500,
+            predecessorHarnessStopMs: 7500,
           }),
-          workerPass({ workId: "other", channelPrepareMs: 8500 }),
+          workerPass({ workId: "other", channelPrepareMs: 8500, predecessorHarnessStopMs: 8500 }),
           workerPass({ channelPrepareMs: 9500, channelWaitInstalledMs: 9600 }),
           workerPass({ channelPrepareMs: 9999, channelWaitInstalledMs: "unlogged" }),
           workerPass({ channelPrepareMs: 1800, channelWaitInstalledMs: 1500 }),
-          workerPass({ channelPrepareMs: 150, channelWaitInstalledMs: 50 }),
-          workerPass({ channelPrepareMs: 8000 }).trimEnd(),
+          workerPass({ service: "other", predecessorHarnessStopMs: 2600 }),
+          workerPass({ event: "worker.started", predecessorHarnessStopMs: 2600 }),
+          workerPass({ operation: "other", predecessorHarnessStopMs: 2600 }),
+          workerPass({ predecessorHarnessStopMs: 2100 }),
+          workerPass({
+            channelPrepareMs: 150,
+            channelWaitInstalledMs: 50,
+            predecessorHarnessStopMs: 100,
+          }),
+          ...[2300.5, "2400", 3600001].map((predecessorHarnessStopMs) =>
+            workerPass({ predecessorHarnessStopMs }),
+          ),
+          workerPass({ channelPrepareMs: 8000, predecessorHarnessStopMs: 8000 }).trimEnd(),
         ].join(""),
         fields: "channelPrepareMs=1800 channelWaitInstalledMs=1500",
+        stopMs: 2100,
       },
     },
     {
       ...splitTiming,
       label: "Deployment and ReplicaSet created in the same second",
-      worker: { stdout: workerPass({ channelPrepareMs: 0 }), fields: "channelPrepareMs=0" },
+      worker: {
+        stdout: workerPass({ channelPrepareMs: 0, predecessorHarnessStopMs: 0 }),
+        fields: "channelPrepareMs=0",
+        stopMs: 0,
+      },
       replicaSet: controlledReplicaSet,
       ownerRead: { stdout: ownerOutput },
       deployment: {
@@ -944,7 +1092,7 @@ esac
         label: "longest worker pass never waited",
         worker: {
           stdout:
-            workerPass({ channelPrepareMs: 80 }) +
+            workerPass({ channelPrepareMs: 80, predecessorHarnessStopMs: -1 }) +
             workerPass({ channelPrepareMs: 60, channelWaitInstalledMs: 50 }),
           fields: "channelPrepareMs=80",
         },
@@ -1051,16 +1199,27 @@ esac
       items: [
         pod,
         // A replaced predecessor can also have timestamps after revision creation.
-        harness(initialRevision, "2026-03-02T07:00:03Z", "2026-03-02T07:00:13Z"),
-        harness(revision, "2026-03-02T07:00:02Z", "2026-03-02T07:00:12Z", "another-agent"),
+        ...[
+          { "openclaw.dev/revision": initialRevision },
+          { "openclaw.dev/agent": "another-agent" },
+        ].map((other) => ({
+          ...nodePod,
+          metadata: { ...nodePod.metadata, labels: { ...nodePod.metadata.labels, ...other } },
+        })),
       ],
+    },
+    {
+      ...movedGatewayTiming,
+      label: "an unsafe Harness name cannot select another log target",
+      items: [pod, { ...nodePod, metadata: { ...nodePod.metadata, name: "../other" } }],
+      harnessFields: [movedHarnessCreated, "revisionToHarnessPodLatestReadyMs=13875"],
     },
     {
       ...movedGatewayTiming,
       label: "two live Harness Pods match the same revision",
       items: [
         pod,
-        movedHarness,
+        nodePod,
         {
           metadata: { ...movedHarness.metadata, name: "unlogged-pending-harness" },
           status: { phase: "Pending" },
@@ -1191,6 +1350,7 @@ esac
       PATH: commandPath(directory),
       SMOKE_POD_CALLS: calls,
       SMOKE_WORKER_LOG: workerLog,
+      SMOKE_NODE_LOG: nodeLog,
       SMOKE_POD_LIST: podList,
       SMOKE_SNAPSHOT_PROJECTION: snapshotProjection,
       SMOKE_SNAPSHOT_ERROR: undefined,
@@ -1228,6 +1388,7 @@ esac
           await writeFile(replicaSetProjection, observation.replicaSet?.stdout ?? "");
           await writeFile(deploymentProjection, observation.deployment?.stdout ?? "");
           await writeFile(workerLog, observation.worker?.stdout ?? "");
+          await writeFile(nodeLog, observation.node?.stdout ?? "");
           const stallMarker = observation.replicaSet?.stall
             ? join(directory, "stalled-replicaset.pid")
             : undefined;
@@ -1241,6 +1402,8 @@ esac
               SMOKE_REPLICASET_OWNERS_ERROR: observation.ownerRead?.stderr,
               SMOKE_DEPLOYMENT_ERROR: observation.deployment?.stderr,
               SMOKE_WORKER_LOG_ERROR: observation.worker?.error,
+              SMOKE_NODE_CURRENT: observation.node?.current,
+              SMOKE_NODE_ERROR: observation.node?.error,
             },
             () =>
               readyGateway(stack, agentId, observation.submitted ?? revision, observation.context),
@@ -1283,6 +1446,14 @@ esac
             expected.push(
               `${prefix} longest sampled Worker channel preparation ${observation.worker.fields}\n`,
             );
+          }
+          if (observation.worker?.stopMs !== undefined) {
+            expected.push(
+              `${prefix} longest sampled Worker predecessor Harness stop predecessorHarnessStopMs=${observation.worker.stopMs}\n`,
+            );
+          }
+          if (observation.node?.fields !== undefined) {
+            expected.push(`${prefix} sampled file node connection ${observation.node.fields}\n`);
           }
           assert.deepEqual(lines.splice(0), expected, observation.label);
           assert.deepEqual(warnings, [], observation.label);
@@ -1329,7 +1500,7 @@ esac
   ].join('{"\\t"}');
   const actual = (await readFile(calls, "utf8")).trimEnd().split("\n");
   const getReplicaSet = `${command} replicasets.v1.apps ${owner.name} -n ${pod.metadata.namespace} -o jsonpath=${replicaSetFields}`;
-  for (const { label, snapshot, replicaSet, ownerRead, deployment, worker } of observations) {
+  for (const { label, snapshot, replicaSet, ownerRead, deployment, worker, node } of observations) {
     assert.equal(actual.shift(), listPods, label);
     // The two optional named reads can finish in either order.
     const expected: string[] = [];
@@ -1358,6 +1529,21 @@ esac
         `--kubeconfig ${stack.kubeconfig} --context fixture logs deployment/openclaw-enterprise-worker -n fixture -c worker --tail=64 --limit-bytes=65537`,
         label,
       );
+    }
+    if (node) {
+      assert.equal(
+        actual.shift(),
+        `--kubeconfig ${stack.kubeconfig} --context fixture logs pod/unlogged-node -n unlogged-node-ns -c agent --timestamps --tail=64 --limit-bytes=65537`,
+        label,
+      );
+      if (node.current !== undefined) {
+        assert.ok(
+          actual
+            .shift()
+            ?.startsWith(`${command} pod unlogged-node -n unlogged-node-ns -o jsonpath=`),
+          label,
+        );
+      }
     }
   }
   assert.deepEqual(actual, [listPods]);
