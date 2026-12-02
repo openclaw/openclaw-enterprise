@@ -451,6 +451,8 @@ test("Codex shell commands link their arguments only for a simple file command",
     const messageId = randomUUID();
     tools.observeTranscript({
       target: { sessionId },
+      sessionId,
+      runId,
       messageId,
       message: {
         role: "assistant",
@@ -477,7 +479,11 @@ test("Codex shell commands link their arguments only for a simple file command",
     "/usr/bin/python3 -c 'cat a'",
     "/usr/bin/bash -x -c 'cat a'",
   ]) {
-    assert.equal(runtimeToolArgumentSummary("exec", { command: unsupported }), undefined, unsupported);
+    assert.equal(
+      runtimeToolArgumentSummary("exec", { command: unsupported }),
+      undefined,
+      unsupported,
+    );
     call(`exec-${randomUUID()}`, "bash", { command: unsupported });
   }
   // A Code Mode script names no call it makes, so it gets no link.
