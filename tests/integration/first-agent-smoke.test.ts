@@ -532,12 +532,18 @@ test("gateway timings report bounded intervals from the exact Ready Pod", async 
   const snapshotProjection = join(directory, "snapshot-projection");
   const replicaSetProjection = join(directory, "replicaset-projection");
   const deploymentProjection = join(directory, "deployment-projection");
+  const workerLog = join(directory, "worker-log");
   await writeFile(
     join(directory, "kubectl"),
     `#!/bin/sh
 printf "%s\\n" "$*" >> "$SMOKE_POD_CALLS"
 case "$6" in
   pods) exec /bin/cat "$SMOKE_POD_LIST" ;;
+  deployment/openclaw-enterprise-worker)
+    printf '%s' "unlogged worker diagnostic" >&2
+    /bin/cat "$SMOKE_WORKER_LOG"
+    if [ -n "$SMOKE_WORKER_LOG_ERROR" ]; then exit 1; fi
+    ;;
   configmap|replicasets.v1.apps|deployments.v1.apps)
     # A quiet parent can still collect stderr. Check the child's open descriptor.
     if [ -d /proc/self/fd ] && ! [ /proc/self/fd/2 -ef /dev/null ]; then
@@ -779,6 +785,22 @@ esac
     "2026-03-02T06:59:52Z",
     "",
   ].join("\t");
+  const workerPass = (fields: Record<string, unknown>) =>
+    JSON.stringify({
+      service: "occ-worker",
+      event: "worker.completed",
+      operation: "agent_revision.reconcile",
+      agentId,
+      revisionId: revision,
+      workId: `agent_revision:${revision}:reconcile`,
+      message: "private diagnostic sentinel",
+      ...fields,
+    }) + "\n";
+  const measuredDeployment = {
+    stdout: deploymentOutput,
+    fields:
+      "gatewayConfigMapToDeploymentCreationMs=2000 gatewayDeploymentToReplicaSetCreationMs=4000",
+  };
   const invalidDeployments: [label: string, stdout: string, stderr?: string][] = [
     [
       "replacement Deployment at the same time",
@@ -822,6 +844,7 @@ esac
     replicaSet?: { stdout: string; stderr?: string; fields?: string; stall?: true };
     ownerRead?: { stdout: string; stderr?: string };
     deployment?: { stdout: string; stderr?: string; fields?: string };
+    worker?: { stdout: string; error?: string; fields?: string };
     expireAfterReplicaSet?: boolean;
   }[] = [
     {
@@ -878,15 +901,30 @@ esac
       label: "the controlling Deployment's creation splits the ConfigMap to ReplicaSet interval",
       replicaSet: controlledReplicaSet,
       ownerRead: { stdout: ownerOutput },
-      deployment: {
-        stdout: deploymentOutput,
-        fields:
-          "gatewayConfigMapToDeploymentCreationMs=2000 gatewayDeploymentToReplicaSetCreationMs=4000",
+      deployment: measuredDeployment,
+      worker: {
+        stdout: [
+          "unstructured log line\n",
+          workerPass({ agentId: "other", channelPrepareMs: 6500 }),
+          workerPass({
+            revisionId: initialRevision,
+            workId: `agent_revision:${initialRevision}:reconcile`,
+            channelPrepareMs: 7500,
+          }),
+          workerPass({ workId: "other", channelPrepareMs: 8500 }),
+          workerPass({ channelPrepareMs: 9500, channelWaitInstalledMs: 9600 }),
+          workerPass({ channelPrepareMs: 9999, channelWaitInstalledMs: "unlogged" }),
+          workerPass({ channelPrepareMs: 1800, channelWaitInstalledMs: 1500 }),
+          workerPass({ channelPrepareMs: 150, channelWaitInstalledMs: 50 }),
+          workerPass({ channelPrepareMs: 8000 }).trimEnd(),
+        ].join(""),
+        fields: "channelPrepareMs=1800 channelWaitInstalledMs=1500",
       },
     },
     {
       ...splitTiming,
       label: "Deployment and ReplicaSet created in the same second",
+      worker: { stdout: workerPass({ channelPrepareMs: 0 }), fields: "channelPrepareMs=0" },
       replicaSet: controlledReplicaSet,
       ownerRead: { stdout: ownerOutput },
       deployment: {
@@ -901,6 +939,32 @@ esac
       replicaSet: controlledReplicaSet,
       expireAfterReplicaSet: true,
     },
+    ...[
+      {
+        label: "longest worker pass never waited",
+        worker: {
+          stdout:
+            workerPass({ channelPrepareMs: 80 }) +
+            workerPass({ channelPrepareMs: 60, channelWaitInstalledMs: 50 }),
+          fields: "channelPrepareMs=80",
+        },
+      },
+      {
+        label: "worker read failure",
+        worker: { stdout: workerPass({ channelPrepareMs: 55 }), error: "denied" },
+      },
+      {
+        label: "oversized worker log after a valid record",
+        worker: { stdout: workerPass({ channelPrepareMs: 55 }) + "x".repeat(65536) },
+      },
+      { label: "older worker without timings", worker: { stdout: workerPass({}) } },
+    ].map((control) => ({
+      ...splitTiming,
+      replicaSet: controlledReplicaSet,
+      ownerRead: { stdout: ownerOutput },
+      deployment: measuredDeployment,
+      ...control,
+    })),
     ...invalidDeployments.map(([label, stdout, stderr]) => ({
       ...splitTiming,
       label,
@@ -1126,6 +1190,7 @@ esac
     {
       PATH: commandPath(directory),
       SMOKE_POD_CALLS: calls,
+      SMOKE_WORKER_LOG: workerLog,
       SMOKE_POD_LIST: podList,
       SMOKE_SNAPSHOT_PROJECTION: snapshotProjection,
       SMOKE_SNAPSHOT_ERROR: undefined,
@@ -1162,6 +1227,7 @@ esac
           await writeFile(snapshotProjection, observation.snapshot?.stdout ?? "");
           await writeFile(replicaSetProjection, observation.replicaSet?.stdout ?? "");
           await writeFile(deploymentProjection, observation.deployment?.stdout ?? "");
+          await writeFile(workerLog, observation.worker?.stdout ?? "");
           const stallMarker = observation.replicaSet?.stall
             ? join(directory, "stalled-replicaset.pid")
             : undefined;
@@ -1174,6 +1240,7 @@ esac
               SMOKE_REPLICASET_OWNERS: observation.ownerRead?.stdout,
               SMOKE_REPLICASET_OWNERS_ERROR: observation.ownerRead?.stderr,
               SMOKE_DEPLOYMENT_ERROR: observation.deployment?.stderr,
+              SMOKE_WORKER_LOG_ERROR: observation.worker?.error,
             },
             () =>
               readyGateway(stack, agentId, observation.submitted ?? revision, observation.context),
@@ -1210,6 +1277,11 @@ esac
           if (observation.deployment?.fields !== undefined) {
             expected.push(
               `${prefix} sampled gateway Deployment offsets ${observation.deployment.fields}\n`,
+            );
+          }
+          if (observation.worker?.fields !== undefined) {
+            expected.push(
+              `${prefix} longest sampled Worker channel preparation ${observation.worker.fields}\n`,
             );
           }
           assert.deepEqual(lines.splice(0), expected, observation.label);
@@ -1257,7 +1329,7 @@ esac
   ].join('{"\\t"}');
   const actual = (await readFile(calls, "utf8")).trimEnd().split("\n");
   const getReplicaSet = `${command} replicasets.v1.apps ${owner.name} -n ${pod.metadata.namespace} -o jsonpath=${replicaSetFields}`;
-  for (const { label, snapshot, replicaSet, ownerRead, deployment } of observations) {
+  for (const { label, snapshot, replicaSet, ownerRead, deployment, worker } of observations) {
     assert.equal(actual.shift(), listPods, label);
     // The two optional named reads can finish in either order.
     const expected: string[] = [];
@@ -1277,6 +1349,13 @@ esac
       assert.equal(
         actual.shift(),
         `${command} deployments.v1.apps ${deploymentOwner.name} -n ${pod.metadata.namespace} -o jsonpath=${replicaSetFields}`,
+        label,
+      );
+    }
+    if (worker) {
+      assert.equal(
+        actual.shift(),
+        `--kubeconfig ${stack.kubeconfig} --context fixture logs deployment/openclaw-enterprise-worker -n fixture -c worker --tail=64 --limit-bytes=65537`,
         label,
       );
     }
