@@ -52,15 +52,12 @@ to another header.
 
 ## Static Templates
 
-Use **Static Template** for the Template that lists the allowed destinations
-for a static credential. An operator supplies the value and replaces it when
-needed. TokenService does not automatically renew it. Both a key sent with
-Bearer authentication and a key sent directly in a named header fit this
-lifecycle.
+A **Static Template** lists the allowed destinations for a credential that
+an operator supplies and replaces. TokenService does not renew it automatically.
 
-The Template limits where the credential can go. The integration specifies
-which header each request uses. A Template alone cannot add support for a new
-client or authorize substitution in another header.
+In the reporting example, one Static Template can allow both destinations.
+The integration declares which operation uses `Authorization` and which
+uses `x-api-key`.
 
 ## How the Proxy applies the rules
 
@@ -157,11 +154,11 @@ header check.
 
 ### API
 
-Call the current Static Bearer Template a Static Template in the Console and
-documentation. Keep `static_bearer` as the existing API spelling for compatibility.
-For new bindings, it identifies static enrollment and the permitted destinations.
-The integration supplies the request headers. No new public field, operation
-or caller override.
+Use **Static Template** in the Console and documentation. Replace
+`static_bearer` with `static` in the [Connection Template API](../../../packages/contracts/src/api/connection-templates.ts)
+and its callers. Use `mode: "static"` when writing a Static Template version.
+Return `"static"` in `current.mode` when reading the Template. Callers cannot
+override the integration's header.
 
 ### IAM
 
@@ -169,10 +166,13 @@ No changes.
 
 ### Database entities
 
-No new entity. Save the header on each injection rule in new Agent revisions.
-Preserve the meaning of existing revisions, including any stricter format
-checks. If a Driver cannot honor an older revision, require fresh admission
-before deployment. Keep the existing Source and credential update lifecycle.
+The [PostgreSQL adapter](../../../packages/occ/src/state/postgres-connection-templates.ts)
+derives the mode from `connection_templates.static_key`. It reads and writes
+destinations in `static_key_template_versions`. The rename requires no change
+to stored Templates.
+
+Save the header on each injection rule in the Agent revision. Reject deployment
+if a rule lacks a header or the Driver cannot enforce its saved restrictions.
 
 ### Driver contracts
 
@@ -213,6 +213,9 @@ operation and its header together. One Source still handles rotation and cleanup
 
 ## Acceptance criteria
 
+- Create and update a Static Template with `mode: "static"`. Read it back
+  from PostgreSQL through the API and verify `current.mode` and the destinations.
+  Reject `static_bearer` on both writes.
 - Trace a reviewed model or Plugin header through the saved revision and
   installed runtime. Accept a case variant. Reject a missing or invalid name,
   a caller override and a binding the runtime cannot enforce.
