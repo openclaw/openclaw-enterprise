@@ -5177,6 +5177,8 @@ export async function readDedicatedNativeChildEvidence(
               assert.ok(child.turns.length <= 1, "expected one turn for the fresh native child");
               const turn = child.turns[0];
               observation.childTaskCompleted = turn?.status === "completed" && turn.error == null;
+              assert.ok(turn?.status !== "failed" && turn?.status !== "interrupted",
+                "the linked native child turn must succeed");
               if (observation.childTaskCompleted) {
                 const messages = turn.items.filter((item) => item.type === "agentMessage");
                 const finals = messages.filter((item) => item.phase === "final_answer");
