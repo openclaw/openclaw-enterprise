@@ -169,6 +169,19 @@ scheduling, or establish what caused a delay. Both lookups are optional.
 `kubectl` can receive whole objects, but outputs selected fields and the test
 logs only timings.
 
+After logging that split, the test reads the same ReplicaSet again to check its
+owner. If it has one controlling Deployment, the test reads that Deployment by
+name. When both UIDs match their owner references and Deployment creation falls
+between ConfigMap and ReplicaSet creation, the test reports two more intervals.
+
+- `gatewayConfigMapToDeploymentCreationMs` measures from ConfigMap creation to Deployment creation.
+- `gatewayDeploymentToReplicaSetCreationMs` measures from Deployment creation to ReplicaSet creation.
+
+These timestamps do not date a later Pod template update or explain the delay.
+If either follow-up read fails or the timestamps are out of order, the test omits
+both values. Timings already logged remain available. All optional ConfigMap,
+ReplicaSet and Deployment reads share a two-second deadline.
+
 Two existing deployments show how long the same Codex Agent takes before channels
 are configured. `reader-successor` deploys after the test has withdrawn public
 reader access and removed the old Harness Pod. `codex-after-stop` starts the
