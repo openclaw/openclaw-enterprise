@@ -357,9 +357,6 @@ export const OVERVIEW_REFRESH_FAILED =
   "Current version and version history could not be refreshed.";
 // A Workspace file read that failed without a more specific explanation.
 export const WORKSPACE_READ_FAILED = "This file could not be read.";
-// A workspace file request that never reached the API (a fetch that failed in the browser).
-export const WORKSPACE_API_UNREACHABLE =
-  "The request did not reach the API. Check your connection, then reload this file.";
 // A Stop that the API accepted for an Agent with a running version.
 export const STOP_REQUESTED =
   "Stop requested. Deploy a new version to restart. Runtime shutdown is not verified here.";

@@ -1893,22 +1893,24 @@ const authoredScenarios = {
     name: "File reads fail",
     path: `${revision}&tab=workspace`,
     deployed: true,
-    // Each file's first read fails. Later reads succeed.
-    rules: ["AGENTS.md", "SOUL.md", "IDENTITY.md", "USER.md"].map((name) => ({
-      suffix: `/workspace/files/${name}`,
-      method: "GET",
-      status: 503,
-      code: "DEPENDENCY_UNAVAILABLE",
-      message: "Workspace access is unavailable.",
-      once: true,
-    })),
-    description:
-      "The first read of each file fails. One notice lists the four files that Retry will read again.",
-    steps: [
-      "Switch between the four files, or use Workspace file on a phone. Each editor is disabled with the message and request ID under it, and no file has an indicator.",
-      "Choose Retry. The notice goes, the four files load, and focus moves to the selected file.",
+    rules: [
+      { suffix: "/workspace/files/AGENTS.md", method: "GET", lostAnswer: true, once: true },
+      ...["SOUL.md", "IDENTITY.md", "USER.md"].map((name) => ({
+        suffix: `/workspace/files/${name}`,
+        method: "GET",
+        status: 503,
+        code: "DEPENDENCY_UNAVAILABLE",
+        message: "Workspace access is unavailable.",
+        once: true,
+      })),
     ],
-    gap: "Simulated files; no live Agent gateway. The browser test covers a Retry that fails again, a refusal for one file beside the notice, and a file with unsaved edits or an unknown save, which Retry does not read.",
+    description:
+      "The first AGENTS.md read completes, but the browser never receives the reply. The other three reads return HTTP 503. One notice lists the four files Retry will read again.",
+    steps: [
+      "Switch between the four files, or use Workspace file on a phone. Each editor is disabled and says This file could not be read. Only the three HTTP 503 replies show a request ID. No file shows Needs attention.",
+      "Choose Retry. The notice disappears, the four files load, and focus moves to the selected file.",
+    ],
+    gap: "The fixture simulates the files and the lost reply. The browser test also covers a failed Retry, a refusal beside the notice, and files that Retry skips because they have unsaved edits or an uncertain save.",
   } satisfies LocalScenario,
   workspaceUnknown: {
     group: "Components/Workspace",

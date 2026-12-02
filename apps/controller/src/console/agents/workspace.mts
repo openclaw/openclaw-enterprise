@@ -91,18 +91,11 @@ export function workspaceFileProblem(name: string, content: string) {
 }
 
 const WORKSPACE_READ_FAILED = "This file could not be read.";
-const WORKSPACE_API_UNREACHABLE =
-  "The request did not reach the API. Check your connection, then reload this file.";
 
-function fileError(error: FileFailure, writing: boolean, failure: unknown) {
+function fileError(error: FileFailure, writing: boolean) {
   // A file read can return 503 even when the Gateway answers.
-  const { name } = responseFields(failure);
   let text =
-    error.status === 409 || error.status === 429
-      ? describeFailure(error)
-      : error.status === undefined && (name === "TypeError" || name === "TimeoutError")
-        ? WORKSPACE_API_UNREACHABLE
-        : WORKSPACE_READ_FAILED;
+    error.status === 409 || error.status === 429 ? describeFailure(error) : WORKSPACE_READ_FAILED;
   if (error.status === 403) {
     // Saving a file is an Agent operate action (finding 1540); reading one is Agent read, unless
     // the API names another grant.
@@ -132,8 +125,7 @@ function confirmsMissingFile(error: FileFailure) {
   );
 }
 
-// Nothing answered for the file itself: the request did not reach the API, or the API or the
-// gateway failed. A write then has an unknown outcome, and the section's Retry can repeat a read.
+// Without a usable answer, a write has an unknown outcome and the section's Retry can repeat a read.
 function unanswered(status: number | undefined) {
   return status === undefined || ![400, 403, 404, 409, 413, 429].includes(status);
 }
@@ -545,7 +537,7 @@ export function renderWorkspaceFiles(
           loaded = false;
         }
         status.textContent = canCreate ? missingText() : "";
-        errorNotice.textContent = canCreate ? "" : fileError(cause, false, failure);
+        errorNotice.textContent = canCreate ? "" : fileError(cause, false);
         // Retry never replaces unsaved edits or settles an unknown save. A file that holds
         // either waits for its own Reload, and Retry reads without Reload's discard, so edits
         // kept from an earlier visit come back.
@@ -624,7 +616,7 @@ export function renderWorkspaceFiles(
         }
         outcomeUnknown = unanswered(cause.status);
         status.textContent = "";
-        errorNotice.textContent = fileError(cause, true, failure);
+        errorNotice.textContent = fileError(cause, true);
       } finally {
         if (context.isCurrent()) {
           pending = false;

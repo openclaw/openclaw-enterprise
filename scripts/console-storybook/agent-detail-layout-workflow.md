@@ -185,10 +185,12 @@ visible until **Credentials** opens. Repeat signed in.
    missing file shows **Missing** in the tabs and phone picker. The browser
    regression also checks that a later missing-file response clears a previous
    **Needs attention** indicator.
-   In **Components / Workspace / File reads fail**, one notice names the four
-   files. Each editor shows the message and request ID. No file shows
-   **Needs attention**. Choose **Retry** and check that the notice disappears
-   and the four files load.
+   In **Components / Workspace / File reads fail**, the fixture reads AGENTS.md
+   but the browser never receives the reply. The other three reads return HTTP 503.
+   One notice names all four files. Each editor says **This file could not be read.**
+   Only AGENTS.md lacks a request ID. No file shows **Needs attention**.
+   Choose **Retry** and check that the notice disappears, all four files load,
+   and focus returns to the selected file.
 7. Open **Pages / Agent detail / New version in progress, then current**. Follow
    the reset steps to test a stationary pointer on **Refresh deployment** through
    completion and the delayed overview reread. Clicking during that reread gives immediate
