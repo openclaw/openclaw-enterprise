@@ -158,7 +158,6 @@ export function openShellRepositoryDeploymentPolicy(
   revision: Readonly<AgentRevision>,
   baseline: Readonly<Record<string, unknown>>,
   routes: readonly OpenShellCredentialRoute[],
-  nativeSourceOwner = false,
 ): {
   readonly idle: Readonly<Record<string, unknown>>;
   readonly generic: Readonly<Record<string, unknown>>;
@@ -179,7 +178,6 @@ export function openShellRepositoryDeploymentPolicy(
     revision,
     snapshot,
     activeBindingRefs,
-    nativeSourceOwner,
   );
   const genericNetworks = asRecord(generic.network_policies);
   if (!genericNetworks) {
