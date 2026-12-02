@@ -245,11 +245,7 @@ without binding a Secret. The shared Secret picker requires a same-Namespace
 selection. **Create new Secret...** saves immediately and stages the reference;
 the browser never reads existing Secret bytes. Final Agent admission still
 requires a complete authentication binding.
-Rendered `agent.pluginApprovers` remains ordinary Agent draft data. Omission
-inherits the form default, an empty array keeps the explicit no-approver default,
-and selected channel identities are submitted through the normal Agent create
-body. The Agent API and selected Plugin Driver validate the concrete approvers
-after variable rendering.
+Rendered `agent.pluginApprovers` and `agent.credentialSources` stay ordinary Agent draft data. Direct `{ sourceId, environment }` entries populate the direct API credentials editor and bypass guided provisioning, saving via `POST /agents` for separate deployment. The Agent API and Plugin Driver validate rendered approvers and credential bindings at create.
 The approver finder uses the staged Slack bot binding or a separately selected
 same-Namespace Secret, held only for search. OCC authorizes Agent creation and
 `operate` on the exact Secret per lookup. Results add workspace-qualified IDs.

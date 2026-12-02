@@ -115,6 +115,14 @@ See [harness authentication](../../reference/harness-execution.md#harness-authen
 
 <a id="channel-secrets" class="anchor-alias"></a>
 
+### Direct API credentials
+
+Use **Direct API credentials** on Create Agent or the Agent **Credentials** tab to attach ready Template-associated Credential Sources in the same Namespace and assign each an uppercase placeholder environment variable name (for example `REPORTS_TOKEN`). Client-side checks reject invalid syntax, duplicate Sources or variables, and reserved host names before saving.
+
+**Save direct API credentials** updates only direct `{ sourceId, environment }` entries, preserving existing model and repository bindings on `agent.credentialSources`. Unsaved edits stay intact when you save **Harness authentication**; choose **Reload direct API credentials** to discard them. Deploy the saved draft before expecting the runtime to use changes.
+
+On an active deployed revision (and under **Active deployment direct API credentials** on the **Credentials** tab), the Console reads immutable bindings from the deployed revision rather than the mutable draft. Select **Withdraw** to revoke access for that active revision. If the runtime cannot withdraw staged credentials in place, the status shows **Pending · Stop required** until you stop the Agent. Historical revision snapshots list recorded bindings as **Snapshot** without live withdrawal controls.
+
 ### Channel credentials
 
 When Slack is enabled, the Agent **Credentials** tab lists every credential name the saved Slack settings reference. The status reports whether a ready static Credential Source is bound; it does not prove Slack accepts the value.

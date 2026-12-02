@@ -163,6 +163,7 @@ Namespace-unique `name` and a `template`, which may be empty.
 | `agent.executionMode`          | Embedded or dedicated.                                                            |
 | `agent.backendId`              | Installation Backend ID, or null.                                                 |
 | `agent.harnessAuth`            | Auth method, credential binding, password token, or null; never credential bytes. |
+| `agent.credentialSources`      | Bound Credential Sources, including direct `{ sourceId, environment }` entries.   |
 | `agent.initialWorkspaceFiles`  | Optional supported-file contents at creation.                                     |
 | `agent.plugins`                | Plugin selections and policies.                                                   |
 | `agent.pluginApprovers`        | Default plugin approvers for the editable draft.                                  |
@@ -175,9 +176,11 @@ and revision IDs belong outside templates. `configuration.values` replaces
 starter JSON. Omitted settings use form defaults.
 
 [Plugin approver identities](agent-plugins.md#slack-approver-users) support
-variables. Omit `agent.pluginApprovers` to inherit the form default. Use `[]`
+variables. Omit `agent.pluginApprovers` to inherit the form default; use `[]`
 for no Slack approvers. Agent creation validates rendered approvers with the
-selected Plugin Driver.
+Plugin Driver.
+
+`agent.credentialSources` accepts `{ sourceId }` and direct Template-associated `{ sourceId, environment }` entries, validated by [Agent credential rules](credential-sources.md#bind-a-source-to-an-agent) (ready same-Namespace Sources, unique IDs, valid unreserved variable names). Presets with `agent.credentialSources` bypass guided provisioning and save an ordinary draft (`POST /agents`) for separate deployment.
 
 ### TypeScript consumers
 
@@ -330,28 +333,24 @@ and response envelopes.
 | `PATCH` exact Preset with `name` and/or `template` | `200`, updated Preset            | `preset:update` on that Preset.                                 |
 | `DELETE` exact Preset                              | `204`                            | `preset:delete` on that Preset.                                 |
 
-An included `template` replaces it entirely, including variable definitions;
-omitted fields stay unchanged. Writes validate structure, variable syntax and
-default types, credential bindings, known cross-Namespace references, and native
-credential literals. Literal `agent.name`, `executionMode`, `backendId`, and
-`pluginApprovers` follow Agent-create rules. Declared, unescaped variable tokens,
-including those with defaults, and plugin selections wait for launch; unrelated
-braces and escaped tokens stay literal. `configuration.values.gateway.auth.password`
-may use a whole-string `string` variable, but supplied values and defaults must be
-credential references. Templates with `configuration.values` require a selected
-[Configuration Driver](drivers/configuration.md#optional-validation) that supports
-value validation.
+An included `template` replaces it entirely, including variables; omitted fields
+stay unchanged. Writes validate structure, variable syntax, defaults, credential
+bindings, cross-Namespace references, and native credential literals. Literal
+`agent.name`, `executionMode`, `backendId`, `credentialSources`, and
+`pluginApprovers` follow Agent-create rules. Unescaped variable tokens and plugin
+selections wait for launch; escaped tokens stay literal.
+`configuration.values.gateway.auth.password` accepts a whole-string `string`
+variable whose supplied value or default is a credential reference. Templates with
+`configuration.values` require a [Configuration Driver](drivers/configuration.md#optional-validation)
+with value validation.
 
-Fresh native-IAM bootstrap includes Preset CRUD permissions. On existing
-Installations, the upgrade adds those four permissions only to the unchanged
-built-in Installation administrator Role: its ID has the `role_admin_` UUID
-format, its name is exactly `Installation administrator`, it has no Namespace,
-and its permissions are exactly the 26 original grants, in any order.
+Fresh native-IAM bootstrap includes Preset CRUD grants. Upgrades add those four
+grants only to an unchanged built-in `Installation administrator` Role (`role_admin_`
+UUID, no Namespace, exact 26 original grants).
 
-Custom, renamed, reduced, or extended Roles retain their grants. Their IAM policy
-owner must explicitly grant Preset access; rerunning bootstrap does not change
-stored Roles. The public Namespace policy API supports exact-Preset access, but
-cannot edit an Installation Role or grant collection-wide `create`.
+Custom or modified Roles keep their grants; their IAM policy owner must grant Preset
+access explicitly. Rerunning bootstrap does not alter stored Roles. The Namespace
+policy API supports exact-Preset access, not Installation Roles or collection `create`.
 
 Preset access grants no permission to create Agents or use referenced Secrets.
 After rendering, Configuration and Agent creation enforce their existing schemas,
