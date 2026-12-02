@@ -53,6 +53,44 @@ in the workspace. Before you retry or continue, follow the
 See the [HTTP chat contract](../reference/agent-http-chat.md) for limits, status
 codes, conversation boundaries and audit behavior.
 
+## Stop background model requests
+
+After a turn, the Gateway can send a separate background request to the model
+provider to write an Activity recap of the session. API callers do not receive
+the recap. Independent turns (requests without `user`) each start a new session
+and can each trigger a recap request.
+
+To disable utility routing, set `agents.defaults.utilityModel` to `""` in the
+Agent's Configuration and
+[deploy a new Agent revision](topics/agent-revisions.md):
+
+```json
+{
+  "agents": {
+    "defaults": {
+      "utilityModel": ""
+    }
+  }
+}
+```
+
+This is a fragment of Configuration `values`, not a complete replacement.
+Preserve the remaining settings when updating: a Configuration `PATCH` replaces
+the full `values` document (see the
+[Configuration update contract](../reference/configuration.md#create-read-update-and-delete)).
+Saving alone does not change a running revision; deploy each Agent that shares
+the Configuration.
+
+Setting `utilityModel` to `""` turns off utility routing for every native agent
+entry that inherits the default (check `agents.entries.*.utilityModel` for
+overrides). Other Gateway tasks that use the utility model, such as generated
+titles, progress narration and utility-model observation, are also affected.
+Primary chat is unchanged.
+
+Use the empty string `""`. The Gateway reads other text such as `"disabled"` or
+`"none"` as a model name or alias and continues the requests. To restore
+automatic selection, remove `agents.defaults.utilityModel` and deploy again.
+
 ## Disable HTTP chat
 
 Set `gateway.http.endpoints.chatCompletions.enabled` to `false` in the Agent's
