@@ -5,6 +5,7 @@ import type { ConnectionTemplate } from "../../packages/contracts/src/index.ts";
 import {
   DependencyUnavailableError,
   PostgresCommitOutcomeUnknownError,
+  type PostgresPlatformState,
   ResourceConflictError,
 } from "../../packages/occ/src/index.ts";
 import { discoverMcpAuthorization } from "../../apps/controller/src/connections/mcp-discovery.ts";
@@ -21,7 +22,7 @@ import {
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { databaseUrl, requiresPostgres } from "../helpers/postgres-database.mjs";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
-import { oauthIssuerWithTransport } from "../helpers/oauth-issuer.ts";
+import { fixtureOAuthIssuer, oauthIssuerWithTransport } from "../helpers/oauth-issuer.ts";
 
 const issuer = "https://accounts.example.test";
 const tokenUrl = issuer + "/token";
@@ -471,6 +472,114 @@ test(
       { code: "23505", constraint: "oauth_template_callback_collision" },
     );
     assert.equal(await update({}), current.redirectUri);
+  },
+);
+
+// Simulate a Driver that reserves a Source before finishing external enrollment.
+// Retirement can claim the reservation in a separate transaction during that gap.
+function reserveOAuthAccount(
+  state: PostgresPlatformState,
+  instanceId: string,
+  id: string,
+  retire: boolean,
+): OCCTokenServiceDriver["createSource"] {
+  return async (input) => {
+    assert.ok(input.type === "oauth2-refresh-token" && input.connectionTemplateId);
+    const { namespaceId, name, type, connectionTemplateId, grant } = input;
+    const pending = await state.transact(({ credentialSources }) =>
+      credentialSources.createCredentialSource({
+        id,
+        namespaceId,
+        name,
+        type,
+        connectionTemplateId,
+        ownerCapability: "token_service",
+        tokenServiceInstanceId: instanceId,
+        state: "registering",
+        createdAt: new Date().toISOString(),
+        consent: {
+          ...input.consent,
+          requestedScopes: grant.requestedScopes,
+          grantedScopes: grant.grantedScopes,
+        },
+      }),
+    );
+    assert.ok(pending.ownerCapability === "token_service");
+    if (retire) {
+      await state.transact(({ credentialSources }) =>
+        credentialSources.markCredentialSourceDeleting(namespaceId, id),
+      );
+    }
+    return pending;
+  };
+}
+
+test(
+  "OAuth consent publishes a reserved Source with owner access and audit unless retirement has started",
+  requiresPostgres,
+  async (t) => {
+    const oauthIssuer = fixtureOAuthIssuer(manual, ["client_secret_basic"], async () =>
+      Response.json({
+        access_token: randomUUID(),
+        refresh_token: randomUUID(),
+        token_type: "Bearer",
+        expires_in: 3600,
+      }),
+    );
+    const { controller, state, principal, inject, pool } = await createPostgresAgentApp(t, {
+      ...options,
+      requestAudit: true,
+      controllerOptions: { oauthIssuer },
+    });
+    const { owner, instanceId } = await installClientOwner(controller, state);
+    const namespace = await inject("POST", "/namespaces", { name: `Consent ${randomUUID()}` });
+    assert.equal(namespace.statusCode, 201, namespace.body);
+    const namespaceId: string = namespace.json().data.id;
+    await controller.handleNamespaceLifecycle(principal.id, namespaceId, "ready");
+    const connectionTemplateId = await createManualDraft(inject, namespaceId);
+    const client = await inject("POST", "/credential-clients", clientInput(namespaceId));
+    assert.equal(client.statusCode, 201, client.body);
+    const oauthClientId: string = client.json().data.id;
+
+    for (const retire of [false, true]) {
+      const id = `cs_${randomUUID()}`;
+      t.mock.method(owner, "createSource", reserveOAuthAccount(state, instanceId, id, retire), {
+        times: 1,
+      });
+      const start = await inject("POST", `/namespaces/${namespaceId}/connections`, {
+        connectionTemplateId,
+        oauthClientId,
+      });
+      assert.equal(start.statusCode, 201, start.body);
+      const params = new URL(start.json().data.authorizationUrl).searchParams;
+      const callback = new URL(params.get("redirect_uri")!);
+      callback.search = new URLSearchParams({
+        state: params.get("state")!,
+        code: randomUUID(),
+      }).toString();
+      const result = await inject("GET", callback.pathname + callback.search);
+      assert.equal(result.statusCode, 303, result.body);
+      const redirect = new URL(String(result.headers.location), options.appOptions.publicOrigin);
+      assert.equal(redirect.searchParams.get("connection"), retire ? "failed" : "connected");
+      assert.equal(redirect.searchParams.get("sourceId"), retire ? null : id);
+
+      const saved = await pool.query(
+        `SELECT state,
+           EXISTS (SELECT 1 FROM occ.iam_access_bindings
+             WHERE resource_id=$1 AND identity_subject_id=$2) AS owned,
+           EXISTS (SELECT 1 FROM occ.audit_events WHERE resource_id=$1
+             AND action='openclaw.namespaces.connections.complete' AND outcome='success') AS audited
+         FROM occ.credential_sources WHERE id=$1`,
+        [id, principal.id],
+      );
+      assert.deepEqual(saved.rows, [
+        { state: retire ? "deleting" : "ready", owned: !retire, audited: !retire },
+      ]);
+      await state.transact(({ credentialSources }) =>
+        credentialSources.deleteCredentialSource(namespaceId, id),
+      );
+    }
+    assert.equal((await inject("DELETE", `/credential-clients/${oauthClientId}`)).statusCode, 204);
   },
 );
 
