@@ -6,19 +6,14 @@ import type { TestContext } from "node:test";
 import { createOccLogger, type OccLogger } from "../../apps/controller/src/logging.ts";
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
 import type {
-  CredentialGatewayDriver,
   Identity,
   PluginCatalogEntry,
   PluginDriver,
   SandboxDriver,
 } from "../../packages/contracts/src/index.ts";
-import {
-  InMemoryPlatformState,
-  OpenClawController,
-  type ControllerOptions,
-} from "../../packages/occ/src/index.ts";
+import { InMemoryPlatformState, OpenClawController } from "../../packages/occ/src/index.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 
 export const accessToken = "at-plugin-discovery-private-fixture";
@@ -56,8 +51,6 @@ type ConsoleOptions = {
   secretDriver?: TestSecretDriver;
   logger?: OccLogger;
   onSend?: (request: { raw: IncomingMessage }) => Promise<void>;
-  credentialGatewayDriver?: CredentialGatewayDriver;
-  pluginSourceReader?: ControllerOptions["pluginSourceReader"];
   sandboxDriver?: SandboxDriver;
 };
 
@@ -118,6 +111,7 @@ export async function createFixture(
     harnessId: "codex",
     capability: "plugin",
     implementation: "test-plugin-catalog",
+    discoveryCredential: "none",
     policyCapabilities: {
       toolDefaults: { enabled: false, approval: [], reviewer: [] },
       tools: { enabled: false, approval: [], reviewer: [] },

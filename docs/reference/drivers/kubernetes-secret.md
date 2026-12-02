@@ -9,10 +9,11 @@ Configuration `secretBindings` entry for gateway-only credentials.
 The [SecretDriver base contract](secret.md) defines the shared interface, IAM, and
 lifecycle. This page owns Kubernetes setup and operator procedures.
 
-The Driver stores values for environment delivery, transient server-side
-hosted plugin discovery, and [credential source](../credential-sources.md)
-registration. OCC stores [Codex device-login sessions](kubernetes-compute/codex-oauth-storage.md)
-in PostgreSQL.
+The Driver delivers Namespace Secrets to approved workloads. Active Slack
+credentials and directory lookup use ready static Credential Sources in the
+same Namespace.
+OCC TokenService uses the Driver's [private custody](#tokenservice-private-custody). OCC stores
+[Codex device-login sessions](kubernetes-compute/codex-oauth-storage.md) in PostgreSQL.
 
 Single-cluster Compute uses the tenant workload namespace, including adopted
 namespaces. The two-cluster profile retains separate control-cluster storage.
@@ -34,7 +35,6 @@ Namespace workload managers are trusted with both Gateway and Harness roles.
   also requires the deploying actor and the consuming Agent's service principal
   to have `operate` on every bound Secret; see
   [binding and deployment requirements](#bind-a-secret-to-gateway-environment).
-  Plugin discovery requires Agent `create` and exact Secret `operate` by the caller.
 - Secret values must be nonempty UTF-8 strings without NUL bytes, at most
   65,536 UTF-8 bytes, and fit the OCC request-body limit.
 
@@ -75,11 +75,13 @@ ambient kubeconfig fallback, unverified TLS, caller-selected Kubernetes
 namespaces, or caller-selected Kubernetes Secret names. Backend identity is
 OCC-owned metadata.
 
-## Installation-private OAuth client secrets
+<a id="installation-private-oauth-client-secrets"></a>
 
-Helm provisions a separate Kubernetes namespace for confidential registrations and configures both the API and worker to use it. Outside Helm, use `OCC_INSTALLATION_SECRET_NAMESPACE` to select a dedicated namespace. The driver defaults to `oce-installation-secrets`. Grant the API permission to get, create, update, and delete Secrets there. Grant the worker get and delete. Keep workloads and tenant RoleBindings out of this namespace.
+## TokenService private custody
 
-The Driver creates one Opaque Secret per registration. Rotation replaces its value in place. Before using or deleting the Secret, the Driver checks its Installation, registration, and Driver identity. Kubernetes resource versions fence concurrent changes.
+Helm provisions a Kubernetes namespace for private Source and credential Client material. Outside Helm, select a dedicated namespace with `OCC_INSTALLATION_SECRET_NAMESPACE`. The Driver defaults to `oce-installation-secrets`. Grant the API permission to get, create, update, and delete Secrets there. Grant the Worker get and delete. Keep tenant workloads and tenant RoleBindings out of this namespace.
+
+The Driver creates one Opaque Secret per private address. A Source address identifies the owning Namespace and Source. A Client address identifies the Client in its registered scope. The Kubernetes namespace is the shared physical store. Before using or deleting the Secret, the Driver checks the Installation ID, private address, and Driver identity. Kubernetes resource versions fence replacements and deletes.
 
 If Kubernetes confirms creation but returns an object that fails these checks, the Driver attempts to delete the requested object with the returned UID and resourceVersion. A replacement or changed object is preserved. Confirmed removal keeps the original refusal; missing preconditions or an unconfirmed delete report an unknown outcome. OCC retains its hidden registration until the cleanup worker confirms that the private object is absent.
 
@@ -98,7 +100,7 @@ uses a private CA, configure `NODE_EXTRA_CA_CERTS` with its CA bundle first.
 
 ```bash
 umask 077
-SECRET_VALUE_FILE=/secure/operator/slack-bot-token
+SECRET_VALUE_FILE=/secure/operator/example-api-token
 export NAMESPACE_ID
 
 node --input-type=module - "$SECRET_VALUE_FILE" <<'JS'
@@ -109,7 +111,7 @@ const url = new URL(`/namespaces/${encodeURIComponent(process.env.NAMESPACE_ID)}
 const response = await fetch(url, {
   method: "POST", redirect: "error",
   headers: { "x-api-key": key, "content-type": "application/json" },
-  body: JSON.stringify({ name: "slack-bot-token", value }),
+  body: JSON.stringify({ name: "example-api-token", value }),
 });
 if (response.status !== 201) {
   const error = (await response.json().catch(() => null))?.error;
@@ -126,7 +128,7 @@ A successful create returns HTTP `201` with metadata only:
   "data": {
     "id": "sec_123e4567-e89b-42d3-a456-426614174000",
     "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000",
-    "name": "slack-bot-token",
+    "name": "example-api-token",
     "ref": {
       "kind": "secret",
       "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000",
@@ -139,9 +141,9 @@ A successful create returns HTTP `201` with metadata only:
 
 OCC stores the Secret ID, Namespace ID, selected driver ID, and opaque
 Kubernetes backend reference. The value is stored only by the driver and is
-never returned by OCC. When a credential source is registered, the API reads the
-value with the same labels, annotations, UID, and key checks as `resolve` and
-passes it only to the Credential Gateway.
+never returned by OCC. To enroll a managed model credential, use the
+[Credential Source API](../credential-sources/managed-static.md#register-a-source).
+Its custody is separate from Namespace Secret registration.
 
 List readable metadata with `GET /namespaces/:namespaceId/secrets`; see the
 [SecretDriver IAM contract](secret.md#iam) for collection and exact-Secret checks.
@@ -158,7 +160,7 @@ resolves and validates the stored backend identity:
 ```json
 {
   "secretBindings": {
-    "SLACK_BOT_TOKEN": {
+    "EXAMPLE_API_TOKEN": {
       "source": {
         "kind": "secret",
         "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000",
@@ -177,12 +179,12 @@ membership, Configuration access, Agent access, or possession of a ref is not
 enough.
 
 Deployment requires `operate` on each bound Secret for both the caller and
-the Agent’s stable service principal. With transactional Native IAM,
-[deployment can supply missing Agent grants](../authorization/default-users.md#grant-an-agent-its-credentials-at-deployment).
+the Agent's stable service principal. With transactional Native IAM,
+[deployment can grant missing Agent access](../authorization/default-users.md#grant-an-agent-its-credentials-at-deployment).
 OCC stores these grants outside Installation YAML, Driver YAML and Kubernetes
-RoleBindings. If policy is managed externally, have the IAM administrator
-grant the Agent access before deployment. Authorized Agent responses include
-its service principal ID.
+RoleBindings. For externally managed policy, an IAM administrator must grant
+the Agent access before deployment. Authorized Agent responses include its
+service principal ID.
 
 Deployment freezes the normalized bindings and selected Secret Driver ID in the
 AgentRevision. It does not snapshot backend locators or value bytes.
@@ -190,83 +192,64 @@ The API authorizes the deploying actor and the consuming Agent service principal
 then asks the selected Secret Driver to validate the backend during admission.
 The worker rechecks the actor and Agent service principal before resolving
 current OCC metadata and passing an ephemeral projection context to the Compute
-Driver. That metadata lookup calls neither the Secret Driver nor the
-Kubernetes Secret API. Kubernetes Compute runs in the trusted worker. It checks
-and references the original channel Secrets for dedicated Gateways. For embedded
-Gateways and direct Harness API keys, it copies approved fields into revision
-Secrets. Only selected Gateways receive the environment bindings through
-`secretKeyRef`. Native OpenClaw then resolves the environment SecretRefs.
+Driver. That metadata lookup calls neither the Secret Driver nor the Kubernetes
+Secret API. Kubernetes Compute checks and references canonical Namespace Secrets
+for dedicated Gateways. It copies approved fields into revision Secrets for
+embedded Gateways and direct Harness API keys. Only the selected Gateway receives
+its environment bindings through `secretKeyRef`. Native OpenClaw resolves the
+environment SecretRefs.
 
 For model credentials, use [Agent harness authentication](../agents.md#harness-authentication).
 The API-key binding uses this same Secret Driver and exact authorization, but
 Kubernetes places the projection only in the selected model-executing Harness.
-Use `harnessAuth` for direct model keys in dedicated and embedded deployments.
-Never bind a model key as a channel credential.
+Dedicated gateways cannot receive model credentials through Configuration
+bindings. Embedded OpenClaw also selects its key through `harnessAuth`.
 
 ## Update and redeploy
 
-If the credential is exposed, revoke it at the provider immediately and stop
-affected workloads. For routine rotation, [identify all consumers](#find-a-secrets-consumers)
-first. Review each Agent's draft before deploying. Deploy only Agents intended
-to run. Leave stopped or never-deployed Agents offline until their next
-intended deployment.
-
-To replace related channel Secrets together, stop the affected running Agents
-and wait for shutdown before changing any values. Updates are separate writes.
-Keep the Agents stopped until every update succeeds.
+If a credential is exposed, revoke it at the provider immediately and stop
+affected workloads. Before routine rotation, [identify consumers](#find-a-secrets-consumers),
+resolve missing references and record which running Agents should resume.
+Preserve work that must survive a routine stop or redeployment. If related writes
+could expose mixed values, stop the affected running Agents and wait for shutdown.
+If issuing a replacement invalidates the old credential, arrange recovery and
+complete any required shutdown before that step. If you stopped Agents for
+maintenance, leave them offline until every required update succeeds. Review each
+draft and deploy only the recorded Agents. Leave intentionally offline and
+never-deployed Agents offline.
 
 Patch only the value with
-`PATCH /namespaces/:namespaceId/secrets/:secretId { "value": "..." }`. Keep the
-value in a protected file or secret manager output and send it with the protected
-request pattern above. Change the method to `PATCH`, use the exact Secret URL
-and send only `JSON.stringify({ value })`. Change the error check to `response.status !== 200`
-and the message prefix to `Secret update failed`.
+`PATCH /namespaces/:namespaceId/secrets/:secretId`. Adapt the protected-file
+create example above by using the exact Secret URL, setting the method to
+`PATCH`, sending `JSON.stringify({ value })`, and checking for HTTP `200`
+instead of `201`. Change the error message to identify a Secret update. The
+response returns the same metadata and `ref` in `data`. Success means the Driver
+stored the replacement. It does not restart a Gateway, edit an Agent revision
+or confirm that a running process uses the value.
 
-HTTP `200` returns unchanged metadata and `ref` in `data`. The Driver has
-stored the replacement. This does not restart a Gateway, edit an AgentRevision
-or confirm that any running process uses the new value.
+For a direct Harness API key, deploy a new revision for each intended running
+consumer even if the Configuration and `harnessAuth` reference are unchanged.
+Revision preparation delivers the current fields to the runtime Secret. Wait for
+the revision to be ready, make a model request, and verify which key was used.
+A successful request alone cannot identify the key. If the provider permits
+overlap, verify the replacement before routine revocation.
 
-For a direct Harness API key, deploy a new revision of each
-[consuming Agent](#find-a-secrets-consumers) that should run with the replacement.
-Revision preparation delivers the current fields to the runtime Secret even
-if the Configuration and reference are unchanged. Wait for each revision to
-become active and make a model request. For routine rotation, verify use of
-the new key before revoking the old one. A successful request alone cannot
-identify the key.
+For an OCC TokenService-managed model key, update the Source and verify delivery
+using the [managed model key replacement procedure](../../guides/deploy/credential-lifecycle.md#replace-an-occ-tokenservice-managed-model-key).
 
-If a [credential source](../credential-sources.md) holds the key as a Gateway
-copy, also run `occ credential-source update ID` after updating the Secret and
-before deploying. A deployment alone starts the new version with the old copy.
-See [Update a source](../credential-sources/other-delivery-modes.md#update-a-source).
+Recreating a Harness Pod or running `kubectl rollout restart` reuses its existing
+revision projection. Embedded Gateway bindings also require a new deployment to
+refresh their revision copies. Dedicated Gateway Source bindings are staged per
+revision. A replacement Pod for that revision reuses the staged value, while a
+new managed revision reads the current Source. Canonical Namespace Secret
+bindings on a dedicated Gateway remain direct references. See
+[Gateway startup credentials](kubernetes-compute/gateway-credentials.md).
 
-With OpenShell, that source update briefly disconnects the workspace node of
-every running Agent that uses the source, even when nothing changed. A turn that
-starts meanwhile can fail with HTTP 500, and so can a native OpenClaw turn
-already in progress. Update the source while those Agents are idle.
-
-Recreating a Harness Pod or running `kubectl rollout restart` only reads its
-existing revision projection; neither is a credential-delivery operation.
-Embedded Gateway environment bindings also require a new OCE deployment to
-refresh their revision copies.
-
-Enabled channels require dedicated execution. The dedicated Gateway reads
-current channel Secrets at startup. Once the updates are
-complete, deploy the Agents that should resume through OCE. Wait for Gateway readiness
-and check delivery through that channel.
-
-A [channel proxy credential](../agents/network-proxy.md#agent-operations)
-is separate. After rotating the Secret in `networkProxy.credentialSecretId`,
-deploy a new revision when the Agent should run. Restarting the Gateway cannot update the proxy
-binding’s Secret version. Verify that the proxied channel works with the
-replacement.
-
-See the [replacement procedure](../../guides/deploy/credential-lifecycle.md#replace-runtime-values-and-verify-consumption)
-for verification and safe upstream revocation.
-
+For channel credentials, proxy credentials and transport tokens, follow the
+[replacement procedure](../../guides/deploy/credential-lifecycle.md#channel-and-transport-credentials).
 There is no value history, automatic rotation, workload restart on update or
-rollback. Updating or deleting a Secret leaves delivered values in process
-environments. After revoking a compromised credential, store and [deliver the replacement](#update-and-redeploy)
-before resuming work. Clear references before [deletion](#delete).
+value rollback. Updating or deleting a Secret does not erase values already
+delivered to a process. Clear references before [deletion](#delete).
 
 ### Find a Secret's consumers
 
@@ -278,17 +261,23 @@ version, or a pending deployment references the Secret. These are the same
 references that block deletion.
 
 ```bash
-./bin/occ secret get "$SECRET_ID" -o json | jq '.consumers'
+./bin/occ secret get "$SECRET_ID" -o json
 ```
 
-OCC examines up to 50 references, ordered by kind and ID. `unreadable` counts
-hidden entries among those examined. Only the initiating actor with the
-required current grants can see a provisioning request. `truncated: true`
-means more references exist. Wider access cannot remove this limit.
-Follow listed Configurations and credential sources to their consumers.
-The list can omit Agents that use a Secret indirectly.
-Before routine revocation, account for missing consumers with authorized
-owners or a separate inventory.
+Inspect the entire `consumers` object, including Agent, Configuration, Source
+and provisioning references, `unreadable` and `truncated`. OCC examines at most
+50 references, ordered by kind and ID. `unreadable` counts hidden references
+among those examined. A true `truncated` value means more references exist even if you
+have wider access. A provisioning request is named only for its initiating actor
+with the required current grants. Follow Configuration and Source references to
+their intended running consumers. An Agent using a Configuration indirectly can
+be absent from the list.
+
+If the read is denied, either indicator is missing, `unreadable` is nonzero, or
+`truncated` is true, do not treat the result as a complete inventory or as
+evidence that routine revocation is safe. Reconcile missing references with
+authorized owners or a separate inventory before proceeding. Deletion is not
+needed to discover consumers.
 
 The same read returns `callerPermissions`: whether you may replace (`update`) and
 delete (`delete`) the Secret now. It is advisory and records no denial; the write
@@ -331,8 +320,8 @@ metadata cleanup after OCC verifies the stored backend identity.
   existing Secret. For `NAMESPACE_NOT_READY`, wait until the platform Namespace is
   `ready` and its backing Kubernetes namespace is bound to the exact Namespace ID.
 - **Secret delete returns `409` `RESOURCE_CONFLICT`:** Check
-  [all reference types](#find-a-secrets-consumers). Ask the owners to clear
-  unwanted references and settle pending provisioning. Repeat the lookup
+  [all reference types](#find-a-secrets-consumers). Ask authorized owners to
+  clear unwanted references and settle pending provisioning. Repeat the lookup
   as blockers clear.
 - **Secret operation returns `403`:** Verify OCC permission for the exact Secret
   or parent Namespace. For binding or Agent assignment, also verify caller
@@ -351,7 +340,7 @@ metadata cleanup after OCC verifies the stored backend identity.
   Omit `secretBindings` on PATCH to preserve existing bindings, or send an empty
   map to clear them.
 - **A rotated value is not visible:** Follow [Update and redeploy](#update-and-redeploy)
-  for the delivery mode. Restarting a Pod cannot refresh a revision copy.
+  for the delivery method. A Pod replacement does not refresh a revision copy.
 
 ## Related
 

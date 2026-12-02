@@ -1,6 +1,7 @@
 import { AGENT_CHAT_BODY_LIMIT, relayAgentChat } from "./http/agent-chat.ts";
 import { sandboxPolicyHandlers } from "./http/sandbox-policy.ts";
 import { createAgentAuditReader } from "./http/agent-audit.ts";
+import { isAgentAutomationOperation, relayAgentAutomation } from "./http/agent-automations.ts";
 import swagger from "@fastify/swagger";
 import type { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
 import { AuditEventFactory, type AuditSink } from "@openclaw-enterprise/audit";
@@ -17,6 +18,7 @@ import {
   ModelProviderModelSchema,
   CredentialSourceResponse,
   RegisterTokenServiceSourceBody,
+  RegisterGitHubAppTokenServiceSourceBody,
   UpdateTokenServiceSourceBody,
   PushAgentCredentialsBody,
   PushAgentCredentialsResponse,
@@ -37,7 +39,7 @@ import {
   type AuditEventKind,
   type AuthorizationEvidence,
   type BackendSummary,
-  type ChannelDriver,
+  type ChannelProviderDriver,
   type ComputeDriver,
   type ConfigurationDriver,
   type IAMDriver,
@@ -48,7 +50,6 @@ import {
   type ResourceRef,
   type SandboxDriver,
   type SecretDriver,
-  type SecretReference,
   type CredentialSourceReference,
 } from "@openclaw-enterprise/contracts";
 import {
@@ -207,7 +208,7 @@ export interface ControllerAppOptions {
   readonly iamDriver: IAMDriver;
   readonly computeDriver?: ComputeDriver;
   readonly configurationDriver?: ConfigurationDriver;
-  readonly channelDriver?: ChannelDriver;
+  readonly channelDrivers?: readonly ChannelProviderDriver[];
   readonly secretDriver?: SecretDriver;
   readonly sandboxDriver?: SandboxDriver;
   readonly resolveHarness: HarnessResolver;
@@ -223,7 +224,10 @@ export interface ControllerAppOptions {
   readonly workspaceFilesAccess?: ControllerWorkspaceFilesAccess;
   readonly workspaceFileRequestTimeoutMs?: number;
   readonly discoverMcpAuthorization?: typeof discoverMcpAuthorization;
-  readonly readManagedMcpToolNames?: typeof listManagedMcpToolNames;
+  readonly managedMcpDiscoveryTransport?: Pick<
+    NonNullable<Parameters<typeof listManagedMcpToolNames>[3]>,
+    "resolveHost" | "fetch"
+  >;
   readonly nativeAdmin?: NativeAdminAccessConfig;
   /** Private Agent gateway transport credential, shared by native browser and HTTP chat relays. */
   readonly nativeAdminGatewayApiKey?: () => Promise<string>;
@@ -436,6 +440,13 @@ function authorizesBeforeBody(operation: OccApiRoute): boolean {
   );
 }
 
+function isPluginReleaseUpload(operation: OccApiRoute): boolean {
+  return (
+    operation.operationId === "previewPluginRelease" ||
+    operation.operationId === "publishPluginRelease"
+  );
+}
+
 function operationTarget(
   operation: RequestOperation,
   installationId: string,
@@ -486,6 +497,7 @@ function operationTarget(
     (operation.operationId === "createCredentialSource" ||
       operation.operationId === "listCredentialSources" ||
       operation.operationId === "listUsableConnectionTemplates" ||
+      operation.operationId === "listEligibleOAuthClients" ||
       operation.operationId === "startNamespaceConnection") &&
     namespaceId
   ) {
@@ -551,7 +563,102 @@ function clientInstallation(
   };
 }
 
+// Fastify closes the listener before this child hook runs. Disconnected handlers and
+// in-flight result audits can still need State. Keep it alive until they settle.
+function requestAuditDrain(routes: FastifyInstance) {
+  const pending = new Map<string, string>();
+  type Uncertain = "COMMIT_OUTCOME_UNKNOWN" | "AUDIT_RESULT_UNCONFIRMED";
+  let closing:
+    | {
+        done: () => void;
+        finished: boolean;
+        started: number;
+        reconcile?: { requestId: string; code: Uncertain };
+      }
+    | undefined;
+
+  function report(level: "info" | "warn", event: Record<string, unknown>) {
+    try {
+      routes.log[level](event);
+    } catch {
+      // A failed diagnostic must neither skip the wait nor prevent State cleanup.
+    }
+  }
+  routes.addHook("onClose", (_instance, done) => {
+    const first = pending.entries().next();
+    if (first.done) {
+      closing = { done, finished: true, started: performance.now() };
+      done();
+      return;
+    }
+    closing = { done, finished: false, started: performance.now() };
+    const [requestId, operationId] = first.value;
+    report("info", {
+      event: "http.audit_drain_started",
+      pending: pending.size,
+      requestId,
+      operationId,
+    });
+  });
+
+  return {
+    start(requestId: string, operationId: string) {
+      if (closing !== undefined) {
+        if (!closing.finished) {
+          // Fastify still runs onSend for this 503 response. Hold State open until
+          // its result audit settles so it cannot race State cleanup.
+          pending.set(requestId, operationId);
+        }
+        throw dependencyUnavailable();
+      }
+      // Chat can hijack the response and bypass onSend.
+      if (operationId !== "chatWithAgent") {
+        pending.set(requestId, operationId);
+      }
+    },
+    beginResult(requestId: string, operationId: string) {
+      if (!closing?.finished) {
+        pending.set(requestId, operationId);
+      }
+    },
+    finish(requestId: string, saved: boolean, commitUnknown: boolean) {
+      if (!pending.delete(requestId) || closing === undefined || closing.finished) {
+        return;
+      }
+      if (commitUnknown || !saved) {
+        closing.reconcile ??= {
+          requestId,
+          code: commitUnknown ? "COMMIT_OUTCOME_UNKNOWN" : "AUDIT_RESULT_UNCONFIRMED",
+        };
+      }
+      if (pending.size === 0) {
+        closing.finished = true;
+        const event = {
+          event: "http.audit_drain_finished",
+          durationMs: Math.round(performance.now() - closing.started),
+        };
+        if (closing.reconcile !== undefined) {
+          report("warn", { ...event, outcome: "reconcile", ...closing.reconcile });
+        } else {
+          report("info", { ...event, outcome: "recorded" });
+        }
+        closing.done();
+      }
+    },
+  };
+}
+
 export function createFastifyApp(options: ControllerAppOptions): FastifyInstance {
+  const readManagedMcpToolNames = (
+    endpoint: string,
+    accessToken: string,
+    signal?: AbortSignal,
+    guard?: Parameters<typeof listManagedMcpToolNames>[3],
+  ) =>
+    listManagedMcpToolNames(endpoint, accessToken, signal, {
+      ...options.managedMcpDiscoveryTransport,
+      ...guard,
+    });
   const development = Object.freeze({ ...options.development });
   const browserOrigin = developmentBrowserOrigin(development);
   if (
@@ -733,6 +840,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
   app.addSchema(ModelProviderModelSchema);
   app.addSchema(ModelProviderSchema);
   app.addSchema(RegisterTokenServiceSourceBody);
+  app.addSchema(RegisterGitHubAppTokenServiceSourceBody);
   app.addSchema(UpdateTokenServiceSourceBody);
   app.addSchema(PushAgentCredentialsBody);
   app.addSchema(PushAgentCredentialsResponse);
@@ -745,6 +853,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           schema.title ??= schema.$id;
           switch (schema.$id) {
             case "RegisterTokenServiceSourceBody":
+            case "RegisterGitHubAppTokenServiceSourceBody":
             case "UpdateTokenServiceSourceBody":
             case "PushAgentCredentialsBody":
             case "PushAgentCredentialsResponse":
@@ -1230,7 +1339,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     ...createDeviceAuthorizationHandlers({
       auditSink: options.auditSink,
       // Start phases belong in the factory input, before audit details are sanitized and frozen.
-      startEvent: ({ context, request }, resource, details) =>
+      transitionEvent: ({ context, request }, resource, details) =>
         event(context.operation, request, resource, "mutation", context, undefined, {
           outcome: "success",
           details,
@@ -1329,7 +1438,8 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       request.headers[OCC_SERVICE_KEY_HEADER] !== undefined &&
       (operation === createAuthAccountOperation ||
         operation.operationId === "bootstrapInstallation" ||
-        operation.operationId === "listAgentAuditEvents")
+        operation.operationId === "listAgentAuditEvents" ||
+        isAgentAutomationOperation(operation.operationId))
     ) {
       throw failure(401, "UNAUTHENTICATED", "A human controller session is required.");
     }
@@ -1343,6 +1453,10 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       operation.operationId !== "stopAgent" &&
       operation.operationId !== "listAgentRevisions" &&
       operation.operationId !== "listAgentAuditEvents" &&
+      operation.operationId !== "listEligibleOAuthClients" &&
+      operation.operationId !== "listAgentAutomations" &&
+      operation.operationId !== "listAgentAutomationRuns" &&
+      operation.operationId !== "deleteAgentAutomation" &&
       operation.operationId !== "recoverAgentFirstDeployment" &&
       operation !== connectionCallbackOperation
     ) {
@@ -1689,9 +1803,8 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           created.registerDriver(options.secretDriver);
           created.selectDriver("secret", options.secretDriver.id);
         }
-        if (options.channelDriver) {
-          created.registerDriver(options.channelDriver);
-          created.selectDriver("channel", options.channelDriver.id);
+        if (options.channelDrivers) {
+          created.installChannelDrivers(options.channelDrivers);
         }
         if (options.sandboxDriver) {
           created.registerDriver(options.sandboxDriver);
@@ -1753,7 +1866,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           actorId: context.actorId,
           request,
           reply,
-          mutationEvent: (resourceId) =>
+          mutationEvent: (details) =>
             event(
               operation,
               request,
@@ -1763,9 +1876,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
               undefined,
               {
                 outcome: "success",
-                details: resourceId.startsWith("ccr_")
-                  ? { oauthClientId: resourceId }
-                  : { connectionTemplateId: resourceId },
+                details,
               },
             ),
         });
@@ -1930,6 +2041,38 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       return;
     }
 
+    if (isPluginReleaseUpload(operation)) {
+      const result = await controller.importPluginRelease(
+        context.actorId,
+        namespaceId,
+        {
+          archiveBase64: body?.archiveBase64 as string,
+          ...(body?.marketplaceEntry === undefined
+            ? {}
+            : { marketplaceEntry: body.marketplaceEntry as string }),
+        },
+        operation.operationId === "publishPluginRelease"
+          ? {
+              digest: body?.digest as string,
+              archiveSha256: body?.archiveSha256 as string,
+              audit: (digest: string) =>
+                event(
+                  operation,
+                  request,
+                  { kind: "namespace", id: namespaceId, namespaceId },
+                  "mutation",
+                  context,
+                  undefined,
+                  { outcome: "success", details: { digest } },
+                ),
+            }
+          : undefined,
+      );
+      reply.header("cache-control", "no-store");
+      reply.send({ data: result, meta: { requestId: request.id } });
+      return;
+    }
+
     if (
       operation.operationId === "discoverAgentPlugins" ||
       operation.operationId === "discoverAgentPluginDetails"
@@ -1939,9 +2082,6 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         ...(body?.credentialSource === undefined
           ? {}
           : { credentialSource: body.credentialSource as CredentialSourceReference }),
-        ...(body?.secretRef === undefined
-          ? { accessToken: body?.accessToken as string }
-          : { secretRef: body.secretRef as SecretReference }),
       };
       const result =
         operation.operationId === "discoverAgentPlugins"
@@ -1958,8 +2098,20 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           : await controller.discoverAgentPluginDetails(
               context.actorId,
               namespaceId,
-              { ...input, pluginId: body?.pluginId as string },
+              {
+                ...input,
+                pluginId: body?.pluginId as string,
+                ...(body?.managedConnection === undefined
+                  ? {}
+                  : {
+                      managedConnection: body.managedConnection as {
+                        slot: string;
+                        sourceId: string;
+                      },
+                    }),
+              },
               pluginDiscoveryRequestSignal(reply),
+              readManagedMcpToolNames,
             );
       reply.header("cache-control", "no-store");
       reply.send({ data: result, meta: { requestId: request.id } });
@@ -2003,7 +2155,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         params.agentId as string,
         body as DiscoverSavedAgentPluginDetailsBody,
         pluginDiscoveryRequestSignal(reply),
-        options.readManagedMcpToolNames ?? listManagedMcpToolNames,
+        readManagedMcpToolNames,
       );
       reply.header("cache-control", "no-store");
       reply.send({ data: plugin, meta: { requestId: request.id } });
@@ -2012,7 +2164,10 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
 
     if (operation.operationId === "lookupChannelDirectory") {
       const directory = await controller.lookupChannelDirectory(context.actorId, namespaceId, {
-        secretId: body?.secretId as string,
+        sourceId: body?.sourceId as string,
+        // Clients written before provider selection omit it; their lookups are Slack lookups.
+        provider: (body?.provider as string | undefined) ?? "slack",
+        ...(body?.context === undefined ? {} : { context: body.context as Record<string, string> }),
         kind: body?.kind as "users" | "channels",
         ...(body?.query === undefined ? {} : { query: body.query as string }),
         ...(body?.cursor === undefined ? {} : { cursor: body.cursor as string }),
@@ -2083,6 +2238,34 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     const agentId = params.agentId;
     if (!agentId) {
       throw failure(400, "INVALID_REQUEST", "The request does not match the operation contract.");
+    }
+
+    if (isAgentAutomationOperation(operation.operationId)) {
+      if (admissions.get(request)?.method !== "session") {
+        throw failure(403, "FORBIDDEN", "Agent automations require a human controller session.");
+      }
+      await relayAgentAutomation({
+        controller,
+        actorId: context.actorId,
+        operation,
+        request,
+        reply,
+        gatewayApiKey: options.nativeAdminGatewayApiKey,
+        auditMutation: async (reason) => {
+          await options.auditSink.append(
+            event(
+              operation,
+              request,
+              { kind: "agent", id: agentId, namespaceId },
+              "mutation",
+              context,
+              undefined,
+              reason === undefined ? undefined : { outcome: "failure", reasonCode: reason },
+            ),
+          );
+        },
+      });
+      return;
     }
 
     if (operation.operationId === "listAgentAuditEvents") {
@@ -3338,6 +3521,9 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         handler,
       });
     }
+    const pluginUploadRateLimit = new RequestRateLimiter(20, 1 / 3);
+    const drain = requestAuditDrain(routes);
+
     for (const operation of occApiRoutes) {
       // Bootstrap has its own transactional evidence. Runtime log reads have their own
       // disclosure gate and can also return a download.
@@ -3355,27 +3541,32 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         tags: [...operation.tags],
         "x-openclaw-permissions": permissions,
         ...(operation.operationId === "bootstrapInstallation" ||
-        operation.operationId === "listAgentAuditEvents"
+        operation.operationId === "listAgentAuditEvents" ||
+        isAgentAutomationOperation(operation.operationId)
           ? { security: [{ sessionCookie: [] }] }
           : {}),
       } as DocumentedFastifySchema;
-      routes.route<RouteGenericInterface, { auditManagementRequest?: true }>({
+      const route: Parameters<
+        typeof routes.route<RouteGenericInterface, { auditManagementRequest?: true }>
+      >[0] = {
         method: operation.method as HTTPMethods,
         url: operation.path,
         ...(routeAuditSink === undefined ? {} : { config: { auditManagementRequest: true } }),
         ...(operation.operationId === "chatWithAgent" ? { bodyLimit: AGENT_CHAT_BODY_LIMIT } : {}),
         ...(operation.operationId === "putAgentWorkspaceFile"
           ? { bodyLimit: WORKSPACE_FILE_BODY_LIMIT }
-          : operation.operationId === "createAgent" ||
-              operation.operationId === "validateAgentCreate" ||
-              operation.operationId === "provisionAgent"
-            ? { bodyLimit: options.maxBodyBytes ?? AGENT_CREATE_BODY_LIMIT }
-            : operation.operationId === "createPreset" || operation.operationId === "updatePreset"
-              ? { bodyLimit: options.maxBodyBytes ?? PRESET_BODY_LIMIT }
-              : operation.operationId === "createConfiguration" ||
-                  operation.operationId === "updateConfiguration"
-                ? { bodyLimit: options.maxBodyBytes ?? CONFIGURATION_BODY_LIMIT }
-                : {}),
+          : isPluginReleaseUpload(operation)
+            ? { bodyLimit: options.maxBodyBytes ?? 4 * Math.ceil((16 * 1024 * 1024) / 3) + 1024 }
+            : operation.operationId === "createAgent" ||
+                operation.operationId === "validateAgentCreate" ||
+                operation.operationId === "provisionAgent"
+              ? { bodyLimit: options.maxBodyBytes ?? AGENT_CREATE_BODY_LIMIT }
+              : operation.operationId === "createPreset" || operation.operationId === "updatePreset"
+                ? { bodyLimit: options.maxBodyBytes ?? PRESET_BODY_LIMIT }
+                : operation.operationId === "createConfiguration" ||
+                    operation.operationId === "updateConfiguration"
+                  ? { bodyLimit: options.maxBodyBytes ?? CONFIGURATION_BODY_LIMIT }
+                  : {}),
         schema,
         onRequest: async (request) => {
           await admit(request, operation);
@@ -3408,7 +3599,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
             throw unstorable;
           }
         },
-        ...(authorizesBeforeBody(operation)
+        ...(authorizesBeforeBody(operation) || isPluginReleaseUpload(operation)
           ? {}
           : { preHandler: async (request: FastifyRequest) => resolveIdentity(request, operation) }),
         handler: async (request, reply) => {
@@ -3417,15 +3608,17 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           }
           // Admission here means the request can enter the handler. The handler still
           // checks the caller's permission for the exact operation and target.
-          if (
-            controller !== undefined &&
-            requestAuditState.has(request) &&
-            !(await appendRequestAudit(routeAuditSink, request, operation, {
-              action: API_REQUEST_AUDIT_ACTIONS.admitted,
-              outcome: "success",
-            }))
-          ) {
-            throw dependencyUnavailable();
+          const audit = requestAuditState.get(request);
+          if (controller !== undefined && audit !== undefined && !audit.resultSelected) {
+            drain.start(request.id, operation.operationId);
+            if (
+              !(await appendRequestAudit(routeAuditSink, request, operation, {
+                action: API_REQUEST_AUDIT_ACTIONS.admitted,
+                outcome: "success",
+              }))
+            ) {
+              throw dependencyUnavailable();
+            }
           }
           if (controller === undefined) {
             await performFenced(request, reply, operation);
@@ -3462,19 +3655,60 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
                   outcome === "success" && statusCode === 200 ? audit.readTarget : undefined;
                 // Preserve the selected response if the append fails. The handler may have
                 // committed its change or already denied the request.
-                await appendRequestAudit(routeAuditSink, request, operation, {
-                  action: API_REQUEST_AUDIT_ACTIONS.result,
-                  outcome,
-                  statusCode,
-                  ...(readTarget === undefined ? {} : { readTarget }),
-                  ...(audit.commitOutcomeUnknown === true
-                    ? { reasonCode: "COMMIT_OUTCOME_UNKNOWN" }
-                    : {}),
-                });
+                let saved = false;
+                drain.beginResult(request.id, operation.operationId);
+                try {
+                  saved = await appendRequestAudit(routeAuditSink, request, operation, {
+                    action: API_REQUEST_AUDIT_ACTIONS.result,
+                    outcome,
+                    statusCode,
+                    ...(readTarget === undefined ? {} : { readTarget }),
+                    ...(audit.commitOutcomeUnknown === true
+                      ? { reasonCode: "COMMIT_OUTCOME_UNKNOWN" }
+                      : {}),
+                  });
+                } finally {
+                  drain.finish(request.id, saved, audit.commitOutcomeUnknown === true);
+                }
                 return payload;
               },
             }),
-      });
+      };
+      if (isPluginReleaseUpload(operation)) {
+        const { method: _method, url: _url, handler, onRequest: _onRequest, ...shared } = route;
+        routes.post<
+          RouteGenericInterface,
+          { auditManagementRequest?: true; rateLimit: RequestRateLimiter }
+        >(
+          operation.path,
+          {
+            ...shared,
+            config: { ...shared.config, rateLimit: pluginUploadRateLimit },
+            onRequest: async (request, reply) => {
+              await admit(request, operation);
+              await resolveIdentity(request, operation);
+              const context = contexts.get(request)!;
+              const retryAfter = request.routeOptions.config.rateLimit.consume(context.actorId);
+              if (retryAfter !== undefined) {
+                reply.header("retry-after", String(retryAfter));
+                throw failure(
+                  429,
+                  "RATE_LIMITED",
+                  "Too many plugin upload requests. Wait before retrying.",
+                );
+              }
+              if (controller === undefined) {
+                throw failure(404, "NOT_FOUND", "The requested platform resource was not found.");
+              }
+              const params = request.params as Record<string, string>;
+              await controller.authorizePluginPublication(context.actorId, params.namespaceId!);
+            },
+          },
+          handler,
+        );
+      } else {
+        routes.route(route);
+      }
     }
   });
 
@@ -3783,7 +4017,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         event: "device_authorization.start_failed",
         requestId: request.id,
         route: request.routeOptions.url ?? "unmatched",
-        boundary: "credential_refresh",
+        boundary: "token_service",
         reason: error.reason,
         failure: error.failure,
       });

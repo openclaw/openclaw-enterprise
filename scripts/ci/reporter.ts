@@ -8,7 +8,7 @@ import {
   openShellProgress,
   openShellProgressPrefix,
   upstreamOutageCase,
-} from "./openshell-progress.mjs";
+} from "./openshell-progress.ts";
 import { failureInputLimit } from "./failure-redaction.ts";
 import { recordsCoverage } from "./full-integration-coverage.ts";
 import { parseMeasurementDiagnostic } from "./reporter-measurements.ts";
@@ -60,6 +60,76 @@ type WorkerField = string | number | boolean;
 
 const postTestAsyncActivityPrefix =
   "Error: A resource generated asynchronous activity after the test ended.";
+
+// Both the trusted controller and the artifact writer apply this projection.
+// Gateway error details can include provider messages and must not cross either boundary.
+export function nativeTurnErrorFields(fields: Record<string, unknown>) {
+  const categories = {
+    turnChatErrorKind: [
+      "refusal",
+      "timeout",
+      "rate_limit",
+      "context_length",
+      "state_contention",
+      "unknown",
+    ],
+    turnFailoverReason: [
+      "auth",
+      "auth_permanent",
+      "format",
+      "rate_limit",
+      "overloaded",
+      "billing",
+      "server_error",
+      "route_unavailable",
+      "timeout",
+      "tls_certificate",
+      "context_overflow",
+      "model_not_found",
+      "session_expired",
+      "empty_response",
+      "no_error_details",
+      "unclassified",
+      "unknown",
+    ],
+    turnProviderFailureKind: [
+      "gateway_storage",
+      "auth_scope",
+      "auth_invalid_token",
+      "auth_html",
+      "upstream_html",
+      "auth_refresh",
+      "refresh_contention",
+      "refresh_timeout",
+      "callback_timeout",
+      "callback_validation",
+      "dns",
+      "proxy",
+      "timeout",
+      "tls_certificate",
+      "rate_limit",
+      "model_not_found",
+      "schema",
+      "sandbox_blocked",
+      "replay_invalid",
+      "empty_response",
+      "no_error_details",
+      "unclassified",
+    ],
+  };
+  const safe: Record<string, string | number> = {};
+  for (const [field, allowed] of Object.entries(categories)) {
+    const value = fields[field];
+    if (typeof value === "string" && allowed.includes(value)) {
+      safe[field] = value;
+    }
+  }
+  const status = fields.turnProviderHttpStatus;
+  if (typeof status === "number" && Number.isInteger(status) && status >= 100 && status <= 599) {
+    safe.turnProviderHttpStatus = status;
+  }
+  return safe;
+}
 
 // The proof runs in a separate controller process. Both its test and the CI
 // reporter use this closed vocabulary; neither publishes arbitrary stage text.
@@ -256,6 +326,7 @@ export function nativeFirstAgentProofDiagnostic(
   };
   const safe: Record<string, WorkerField> = {};
   if (failureStage === "model-outcome") {
+    Object.assign(safe, nativeTurnErrorFields(worker));
     const audit = worker.credentialProxyAudit;
     const rule = worker.credentialProxyRule;
     if (
@@ -562,6 +633,28 @@ function* interruptedOutput({ lines, omitted }: OutputTail) {
 
 const nativeChildTestFile = resolve("tests/integration/harness-topology-k3d-real.test.mjs");
 
+const upgradeTestFile = resolve("tests/integration/native-profile-upgrade-k3d-real.test.ts");
+
+function nativeFailureKind(data: ReporterEventData) {
+  if (
+    data.file === nativeChildTestFile &&
+    data.nesting === 1 &&
+    data.name === "native child returns its own exact answer"
+  ) {
+    return "topology-native-child";
+  }
+  if (
+    data.file === upgradeTestFile &&
+    !data.skip &&
+    !data.todo &&
+    data.nesting === 0 &&
+    data.name ===
+      "pre-feature OCE installation upgrades the same retained Agent from shared to delegated native profiles"
+  ) {
+    return "native-profile-upgrade-failure";
+  }
+}
+
 function location(
   data: ReporterEventData = {},
   recordCoverage = false,
@@ -646,12 +739,9 @@ function location(
             diagnostic: projectFailureDiagnostic(
               cause,
               nativeFirstAgentProofDiagnostic,
-              failed &&
-                file === nativeChildTestFile &&
-                data.name === "native child returns its own exact answer" &&
-                data.nesting === 1 &&
-                data.details?.type === "test" &&
-                error.failureType === "testCodeFailure",
+              failed && data.details?.type === "test" && error.failureType === "testCodeFailure"
+                ? nativeFailureKind(data)
+                : undefined,
             ),
             ...failureText(cause, fields),
           }

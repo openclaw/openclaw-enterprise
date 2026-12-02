@@ -1,6 +1,6 @@
 # Manage Secrets in the console
 
-Open **Credentials** in the sidebar. The **Secrets** tab opens first. Select a Namespace. Search by name or ID,
+Open **Credentials** in the sidebar and select a Namespace. In the Secret library, search by name or ID,
 or select **Refresh** to reload metadata. The list contains only Secrets you may
 read. Values are never returned. A ready Namespace is required to create or
 replace a value; ask an administrator for the exact operation permissions.
@@ -39,6 +39,8 @@ requests show their IDs; manage those references through their supported APIs or
 CLI commands. Hidden consumers appear as a count, and incomplete results are
 marked. Ask an administrator to inspect references you cannot read.
 
+After following an Agent link, use the keyboard shortcut for browser Back to return to the filtered list; if the Secret is still visible after the list is checked again, it receives focus, and Enter reopens it.
+
 A Secret link on an Agent page opens that Secret here, also when you must sign
 in first. A link to a Secret that is not in your list opens nothing. A note says
 the Secret may not exist or you may not read it.
@@ -46,24 +48,24 @@ the Secret may not exist or you may not read it.
 ## Replace a value
 
 If the credential is exposed, revoke it at the provider immediately and stop
-affected workloads. To rotate related channel Secrets together, stop their
-Agents and wait for shutdown before changing any value.
+affected workloads.
+
+Before routine replacement, inspect consumers, including hidden or incomplete
+results, and resolve missing references with authorized owners. Follow
+[Update and redeploy](../../reference/drivers/kubernetes-secret.md#update-and-redeploy)
+before changing a value or invalidating a credential at the provider. Record
+which running Agents should resume. Preserve work that must survive a routine
+stop or redeployment. If coordinated shutdown is needed, arrange recovery,
+stop the affected running workloads and wait for shutdown first.
 
 Select the Secret, then **Replace value**. Enter the replacement and confirm.
 The ID and bindings remain stable. The old value is never loaded into the form.
 Without Secret `update` on it, **Replace value** is disabled and the dialog says
 so; without Secret `delete`, **Delete Secret** is too.
 
-A successful save changes the stored value.
-
-For a Secret-backed CredentialSource, follow
-[Update a source](../../reference/credential-sources/other-delivery-modes.md#update-a-source).
-Update a static Credential Gateway copy first. Review drafts and redeploy only
-Agents intended to run. For
-direct model, channel or proxy credentials, follow
-[Update and redeploy](../../reference/drivers/kubernetes-secret.md#update-and-redeploy).
-For routine rotation, verify that running consumers use the replacement before
-revoking the old credential.
+Review affected drafts, deploy only the intended Agents and verify each workflow.
+Where credentials can overlap, verify replacement use before routine revocation.
+Active Slack credentials use Credential Sources instead of Namespace Secrets.
 
 ## Delete and recover
 
@@ -80,13 +82,13 @@ A permission refusal clears the entered value and disables submission. Ask an
 administrator for access, then refresh. Storage failures show a request ID when
 available. An **Outcome unknown** message means the write may have applied:
 
-- After creation, close the form and refresh the list. A missing name does
-  not prove the write failed. Ask someone with read access to check that
-  Namespace before creating another Secret.
-- After replacement, check which credential the consumer used, for example
-  by its ID at the provider. A consumer can still hold an older copy. Metadata or a
-  successful request alone cannot confirm replacement. If you cannot tell
-  which credential was used, leave the outcome unresolved.
+- After creation, close the form and refresh the list. A missing name does not
+  prove that creation failed. Ask an authorized owner to inspect the Namespace
+  before creating another Secret.
+- After replacement, verify which credential the consumer used, for example
+  through its non-secret ID at the provider. A consumer can still hold an older
+  copy. Metadata or a successful request alone cannot confirm replacement. Leave
+  the outcome unresolved if you cannot identify the credential used.
 - After deletion, use **Check deletion status**. A failed or denied read cannot
   confirm removal.
 

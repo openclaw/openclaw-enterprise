@@ -3,12 +3,7 @@ import { isAbsolute, join, relative, sep } from "node:path";
 
 import { failureSecrets, redactFailure } from "./failure-redaction.ts";
 import { exercisedAssertionFailures, recordsCoverage } from "./full-integration-coverage.ts";
-import {
-  credentialReplacementCase,
-  credentialReplacementDiagnostic,
-  openShellReplacementCheckpoints,
-  upstreamOutageCase,
-} from "./openshell-progress.mjs";
+import { openShellReplacementCheckpoints, upstreamOutageCase } from "./openshell-progress.ts";
 import {
   failureDetails,
   optionalReporterField,
@@ -22,7 +17,7 @@ import { nativeFirstAgentProofDiagnostic } from "./reporter.ts";
 export const splitCaseFailure = Symbol("failed declared split case");
 
 const nativeRedeploymentCase =
-  "guided native OpenClaw redeployment resumes the same session with retained files and required-worker execution";
+  "staged native OpenClaw redeployment resumes the same session with retained files and required-worker execution";
 const nativeFirstAgentComposeEntry = "tests/integration/local-first-agent-openshell-real.test.mjs";
 const nativeFirstAgentWrappers = new Set([
   nativeFirstAgentComposeEntry,
@@ -64,9 +59,7 @@ export type FileEvidence = {
   measurements: unknown[];
   unfinishedStage?: "installation" | "replacement" | undefined;
   openShellReplacement?: OpenShellReplacement | undefined;
-  [splitCaseFailure]?:
-    | ReturnType<typeof nativeFirstAgentProofDiagnostic>
-    | ReturnType<typeof credentialReplacementDiagnostic>;
+  [splitCaseFailure]?: ReturnType<typeof nativeFirstAgentProofDiagnostic>;
   testRunExercised: boolean;
   tests: TestCase[];
   skippedSuites: { name: unknown; source: SuiteSource | undefined }[];
@@ -483,45 +476,28 @@ export function readFileEvidence(
     laneName === "openshell-installers" &&
     nativeFirstAgentWrappers.has(relativePath) &&
     expectedTests.filter((name) => name === nativeRedeploymentCase).length === 1;
-  const credentialReplacementEntry =
-    laneName === "openshell-policy" &&
-    relativePath === credentialReplacementCase.entry &&
-    expectedTests.length === 1 &&
-    expectedTests[0] === credentialReplacementCase.name;
   if (
-    (nativeProofEntry || credentialReplacementEntry) &&
+    nativeProofEntry &&
     output.status === 1 &&
     !output.error &&
     !output.signal &&
     !rootFailure &&
     !events.some((event) => reporterField(event, "type") === "test:interrupted")
   ) {
-    // The native case is nested alongside other proofs. Policy must have no
-    // siblings at all. In both cases require the actual declaration's terminal.
-    const [terminal, duplicate] = nativeProofEntry
-      ? terminalEvents.filter(({ data }) => data.name === nativeRedeploymentCase)
-      : terminalEvents;
-    const declaration = nativeProofEntry
-      ? "tests/integration/local-first-agent-real.test.mjs"
-      : credentialReplacementCase.declaration;
+    const [terminal, duplicate] = terminalEvents.filter(
+      ({ data }) => data.name === nativeRedeploymentCase,
+    );
     if (
       !duplicate &&
       terminal?.type === "test:fail" &&
       terminal.data.testType === "test" &&
-      terminal.data.file === join(root, declaration) &&
-      terminal.data.nesting === (nativeProofEntry ? 1 : 0)
+      terminal.data.file === join(root, "tests/integration/local-first-agent-real.test.mjs") &&
+      terminal.data.nesting === 1
     ) {
-      if (nativeProofEntry) {
-        evidence[splitCaseFailure] = nativeProofFailure(
-          evidence.tests,
-          relativePath === nativeFirstAgentComposeEntry,
-        );
-      } else if (terminal.data.name === credentialReplacementCase.name) {
-        const diagnostic = optionalReporterField(evidence.tests[0]?.error, "diagnostic");
-        if (isRecord(diagnostic) && diagnostic.kind === "openshell-credential-replacement") {
-          evidence[splitCaseFailure] = credentialReplacementDiagnostic(diagnostic.stage);
-        }
-      }
+      evidence[splitCaseFailure] = nativeProofFailure(
+        evidence.tests,
+        relativePath === nativeFirstAgentComposeEntry,
+      );
     }
   }
   // A skipped describe() never registers its tests, so only its suite event shows the skip.

@@ -1,8 +1,11 @@
 import type {
   AdmittedRepositoryBinding,
+  AgentRevision,
+  GitHubAppInstallationCredentialSource,
   RepositoryAccess,
-  RepositoryBindingSelection,
   RepositoryRevisionState,
+  SourceBackedRepositoryRevisionState,
+  StoredCredentialSource,
 } from "@openclaw-enterprise/contracts";
 import { isInstallationRepositoryProfile } from "@openclaw-enterprise/contracts";
 import { hasControlCharacter, immutableCopy } from "@openclaw-enterprise/utils";
@@ -10,6 +13,8 @@ import { ScopeViolationError } from "./errors.ts";
 
 const token = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const backendIdentifier = /^(?!\s)(?!.*\s$).{1,200}$/;
+const credentialClientIdentifier =
+  /^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 function boundedToken(value: unknown): value is string {
   return typeof value === "string" && token.exec(value)?.[0] === value;
@@ -73,18 +78,21 @@ function bindingArray(value: unknown, admitted: boolean): boolean {
   return true;
 }
 
-/** Canonical desired state; request defaulting and authority resolution belong to admission. */
-export function validRepositoryBindingSelections(
-  value: unknown,
-): value is readonly RepositoryBindingSelection[] {
-  return bindingArray(value, false);
-}
-
 export function validRepositoryAccess(value: unknown): value is RepositoryAccess {
+  const hasClient =
+    value !== null && typeof value === "object" && Object.hasOwn(value, "githubAppClientId");
   if (
-    !exactObject(value, ["defaultProfile", "repositories"]) ||
+    !exactObject(value, [
+      "defaultProfile",
+      "repositories",
+      ...(hasClient ? ["githubAppClientId"] : []),
+    ]) ||
     !boundedToken(value.defaultProfile) ||
     isInstallationRepositoryProfile(value.defaultProfile) ||
+    (hasClient &&
+      (typeof value.githubAppClientId !== "string" ||
+        credentialClientIdentifier.exec(value.githubAppClientId)?.[0] !== value.githubAppClientId ||
+        value.defaultProfile !== "github-repository")) ||
     !Array.isArray(value.repositories) ||
     value.repositories.length > 16
   ) {
@@ -95,11 +103,22 @@ export function validRepositoryAccess(value: unknown): value is RepositoryAccess
     if (entry === null || typeof entry !== "object") {
       return false;
     }
-    const keys = Object.hasOwn(entry, "profile") ? ["repositoryRef", "profile"] : ["repositoryRef"];
+    const hasProfile = Object.hasOwn(entry, "profile");
+    const hasAccess = Object.hasOwn(entry, "access");
+    const keys = [
+      "repositoryRef",
+      ...(hasProfile ? ["profile"] : []),
+      ...(hasAccess ? ["access"] : []),
+    ];
     if (
       !exactObject(entry, keys) ||
       !boundedToken(entry.repositoryRef) ||
-      (keys.length === 2 && !boundedToken(entry.profile)) ||
+      (hasProfile && !boundedToken(entry.profile)) ||
+      (hasClient
+        ? !hasAccess ||
+          (entry.access !== "read" && entry.access !== "write") ||
+          (entry.profile ?? value.defaultProfile) !== "github-repository"
+        : hasAccess) ||
       seen.has(entry.repositoryRef)
     ) {
       return false;
@@ -109,26 +128,12 @@ export function validRepositoryAccess(value: unknown): value is RepositoryAccess
   });
 }
 
-/** Persist intent only alongside the exact profiles it resolves to. */
-export function normalizedRepositoryAccess(
-  value: unknown,
-  bindings: readonly RepositoryBindingSelection[] | undefined,
-): RepositoryAccess | undefined {
+export function normalizedRepositoryAccess(value: unknown): RepositoryAccess | undefined {
   if (value === undefined || value === null) {
     return undefined;
   }
-  if (
-    !validRepositoryAccess(value) ||
-    value.repositories.length !== (bindings?.length ?? 0) ||
-    value.repositories.some(
-      (entry, index) =>
-        entry.repositoryRef !== bindings?.[index]?.repositoryRef ||
-        (entry.profile ?? value.defaultProfile) !== bindings?.[index]?.profile,
-    )
-  ) {
-    throw new ScopeViolationError(
-      "The Agent repository access intent does not match its bindings.",
-    );
+  if (!validRepositoryAccess(value)) {
+    throw new ScopeViolationError("The Agent repository access is invalid.");
   }
   return immutableCopy(value);
 }
@@ -140,18 +145,33 @@ export function validAdmittedRepositoryBindings(
 }
 
 /** Mirrors the database's closed, material-free immutable snapshot shape. */
-export function validRepositoryRevisionState(value: unknown): value is RepositoryRevisionState {
-  return (
-    value !== null &&
-    typeof value === "object" &&
-    exactObject(value, [
+export function validRepositoryRevisionState(
+  value: unknown,
+): value is RepositoryRevisionState | SourceBackedRepositoryRevisionState {
+  if (value === null || typeof value !== "object") {
+    return false;
+  }
+  const sourceBacked = Object.hasOwn(value, "authorization");
+  if (
+    !exactObject(value, [
       "driver",
-      "deadlineWallMs",
       "bindings",
-      ...(Object.hasOwn(value, "standingApprovalId")
+      ...(sourceBacked ? ["authorization"] : ["deadlineWallMs"]),
+      ...(Object.hasOwn(value, "standingApprovalId") && !sourceBacked
         ? ["standingApprovalId", "standingApprovalGeneration", "standingApprovalScopeFingerprint"]
         : []),
-    ]) &&
+    ]) ||
+    !exactObject(value.driver, ["id", "implementation"]) ||
+    !opaqueIdentity(value.driver.id) ||
+    !opaqueIdentity(value.driver.implementation) ||
+    !validAdmittedRepositoryBindings(value.bindings)
+  ) {
+    return false;
+  }
+  if (sourceBacked) {
+    return value.authorization === "credential_source";
+  }
+  return (
     (!Object.hasOwn(value, "standingApprovalId") ||
       (boundedToken(value.standingApprovalId) &&
         typeof value.standingApprovalScopeFingerprint === "string" &&
@@ -160,24 +180,108 @@ export function validRepositoryRevisionState(value: unknown): value is Repositor
         Number(value.standingApprovalGeneration) > 0 &&
         Array.isArray(value.bindings) &&
         value.bindings.length === 1)) &&
-    exactObject(value.driver, ["id", "implementation"]) &&
-    opaqueIdentity(value.driver.id) &&
-    opaqueIdentity(value.driver.implementation) &&
     typeof value.deadlineWallMs === "number" &&
     Number.isSafeInteger(value.deadlineWallMs) &&
-    value.deadlineWallMs > 0 &&
-    validAdmittedRepositoryBindings(value.bindings)
+    value.deadlineWallMs > 0
   );
 }
 
-export function normalizedRepositoryBindings(
-  value: unknown,
-): readonly RepositoryBindingSelection[] | undefined {
-  if (value === undefined || (Array.isArray(value) && value.length === 0)) {
-    return undefined;
+/**
+ * Owning Repo-boundary callback that resolves an admitted binding (whose grant identity is opaque
+ * to OCC) to the canonical verified repository name in the staged GitHub App Source.
+ */
+export type ResolveStagedRepositoryBinding = (input: {
+  readonly namespaceId: string;
+  readonly binding: AdmittedRepositoryBinding;
+  readonly source: Readonly<GitHubAppInstallationCredentialSource>;
+}) => string | undefined;
+
+/**
+ * Whether an Agent's saved `repositoryAccess` still authorizes every admitted repository
+ * binding and access level of a staged GitHub App Source revision under the same Client.
+ */
+export function repositoryAccessAuthorizesStagedRevision(
+  access: Readonly<RepositoryAccess> | undefined,
+  revision: Readonly<
+    Pick<
+      AgentRevision,
+      | "namespaceId"
+      | "harnessAuth"
+      | "credentialDeployment"
+      | "repositoryCredentials"
+      | "sandboxPolicy"
+    >
+  >,
+  source: Readonly<StoredCredentialSource> | undefined,
+  resolveBinding: ResolveStagedRepositoryBinding | undefined,
+): boolean {
+  const repositoryBinding = revision.credentialDeployment?.bindings.find(
+    ({ consumer }) => consumer.kind === "repository",
+  );
+  const repositoryCredentials = revision.repositoryCredentials;
+  const grants = revision.sandboxPolicy?.repositoryNetworkPolicy?.grants;
+  if (
+    !resolveBinding ||
+    !access?.githubAppClientId ||
+    access.repositories.length === 0 ||
+    !repositoryBinding ||
+    repositoryBinding.sourceRef.namespaceId !== revision.namespaceId ||
+    repositoryCredentials?.authorization !== "credential_source" ||
+    repositoryCredentials.bindings.length === 0 ||
+    !grants?.length ||
+    source?.ownerCapability !== "token_service" ||
+    source.type !== "github-app-installation" ||
+    source.namespaceId !== revision.namespaceId ||
+    source.id !== repositoryBinding.sourceRef.id ||
+    source.state !== "ready" ||
+    source.clientId !== access.githubAppClientId ||
+    revision.harnessAuth.method !== "credential_source" ||
+    source.tokenServiceInstanceId !== revision.harnessAuth.tokenServiceInstanceId
+  ) {
+    return false;
   }
-  if (!validRepositoryBindingSelections(value)) {
-    throw new ScopeViolationError("The Agent repository bindings are invalid.");
+  const contents = source.scope.permissions.contents;
+  if (contents !== "read" && contents !== "write") {
+    return false;
   }
-  return immutableCopy(value);
+  const authorized = new Map<string, "read" | "write">();
+  for (const admitted of repositoryCredentials.bindings) {
+    if (admitted.profile !== "github-repository") {
+      return false;
+    }
+    const selection = access.repositories.find(
+      (entry) =>
+        entry.repositoryRef === admitted.repositoryRef &&
+        (entry.profile ?? access.defaultProfile) === admitted.profile,
+    );
+    if (
+      (selection?.access !== "read" && selection?.access !== "write") ||
+      (selection.access === "write" && contents !== "write")
+    ) {
+      return false;
+    }
+    const repository = resolveBinding({
+      namespaceId: revision.namespaceId,
+      binding: admitted,
+      source,
+    })?.toLowerCase();
+    if (
+      !repository ||
+      authorized.has(repository) ||
+      !source.scope.repositories.some((entry) => entry.repository.toLowerCase() === repository)
+    ) {
+      return false;
+    }
+    authorized.set(repository, selection.access);
+  }
+  return (
+    authorized.size === grants.length &&
+    grants.every(({ repository, access: granted }) => {
+      const allowed = authorized.get(repository.toLowerCase());
+      if (allowed === undefined) {
+        return false;
+      }
+      return granted === "read" || allowed === "write";
+    })
+  );
 }

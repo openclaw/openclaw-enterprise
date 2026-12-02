@@ -1,17 +1,53 @@
 # Review the Agent detail layout
 
-Use the desktop Console first, then a 390-pixel phone frame. These stories use
-simulated API state; they do not prove persistence or live runtime behavior.
+Simulations cannot verify persistence or runtime behavior.
 
-At 1280 × 1000, open **Pages / Agent detail / Edit Configuration** and make a valid
-edit. Scroll until **Save Configuration** is near the middle of the window and
-**Danger zone** is out of view below it. Save and check that **Edit Configuration**
-has focus in view and **Danger zone** stays below the window. The signed-in test
-in `tests/browser/console-agent-saves.test.ts` delays a real Configuration save.
+Start **Agent detail / First version** on desktop. Focus the selected tab. Press End, then Left.
+Narrow the same window to 920, then 390 px. Neither fade obscures the penultimate label
+or focus ring. The panel stays open.
+
+Create `theme.json` from each [pale and dark fixture](../../tests/browser/console.test.ts).
+Run `OCC_CONSOLE_THEME_DIR=path/to/theme npm run storybook:build`.
+In the iframe URL, replace `frame.html` with `frame-themed.html`.
+
+Test desktop clicks, then keyboard at 390 px.
+
+- **Agent detail / Layout** — Configuration → Plugins (Right Arrow, Enter).
+- **Credentials / Connection Templates** — Credentials → Connection templates (Tab, Enter).
+
+Check focus before Enter and with Shift+Tab. Only the selection has a solid
+2 px bottom border matching its text color.
+
+Select **Plugins** in **Pages / Agent detail / Plugin selections, viewer cannot
+update the Agent** and **Plugins in admitted version**. At 390 and 920 px,
+the full plugin ID and indented JSON fit the card without horizontal scrolling.
+Tab from **Plugins** to JSON. On desktop, the ID fits one line.
+
+At 1280 × 1000 in **Pages / Agent detail / Edit Configuration**, make a valid edit.
+Scroll **Save Configuration** near mid-screen, with **Danger zone** below the
+viewport. Save. **Edit Configuration** receives focus onscreen. **Danger zone**
+stays below the viewport. See the delayed signed-in save in
+`tests/browser/console-agent-saves.test.ts`.
 
 Reopen **Edit Configuration**. In **Configuration JSON**, select a few characters
 with Shift+Left. Switch browser tabs and return. After the access check, press
 Shift+Left again. The selection should extend one more character to the left.
+
+At desktop and 390-pixel widths, open **Pages / Agent detail / Channels access
+could not be checked on tab return** in its own preview tab. Open **Edit Slack**
+with the keyboard, then choose **Cancel** and confirm focus returns to **Edit
+Slack**. Switch to another browser tab and return. The fixture returns one
+HTTP 503 for the Agent permission check. Confirm **Channels** stays selected
+and receives focus. Read the access-check message on the Channels panel and
+check that the Slack card and **Deploy new version** describe why their actions
+are unavailable. Choose **Refresh** in the page header and check that **Edit
+Slack** is available again and the access-check message clears. Reload the
+preview to repeat.
+
+After Cancel, scroll to the bottom with **Channels** in view. Switch browser
+tabs and return twice to see the failed check and recovery. Each time, the
+Channels tab should stay in the same place on screen unless the page is too
+short to allow it.
 
 For retained Harness settings, open **Pages / Agent detail / Retained Harness
 history** (`retainedHarnessHistory`). Load older versions, select v1 and read the
@@ -69,33 +105,47 @@ output and retry message. Wait past five seconds, while the Gateway read is stil
 pending, and confirm the message stays gone. After about ten seconds from the
 switch, **gateway listening** appears. Reload to repeat.
 
-**Runtime Logs Refresh Rate Limited** (`RuntimeLogsRefreshRateLimited`)
-covers staying on the same source. Both stories use simulated responses. The
-controller-backed browser regression in `tests/browser/console-agent-logs.test.ts`
-checks the source switch through the Console API.
+**Runtime Logs Refresh Rate Limited** (`RuntimeLogsRefreshRateLimited`) tests
+one source. Both stories simulate responses.
+`tests/browser/console-agent-logs.test.ts` checks switching sources through
+the Controller’s Console API.
 
 Open **Pages / Agent detail / Deployment regains Secret operate on refocus**
-in its own preview tab. Select **Deploy new version**. Check that the unavailable
-button's accessible description names the Secret in the refusal. Switch to
-another tab and return. The simulated grant clears the refusal and enables
-Deploy on the same draft. Returning to the tab sends no Deploy request.
-Use **Deployment needs Secret operate** to check access that stays denied.
+in a new tab. Select **Deploy new version**. Its accessible description names
+the Secret. Switch tabs and return. The simulated grant clears the refusal and
+enables Deploy on that draft without a Deploy request.
+In **Deployment needs Secret operate**, access stays denied.
 
-1. Separately, open **Pages / Agent detail / New version activated**
-   (`deploymentSucceeded`, Storybook ID `pages-agent-detail--deployment-succeeded`).
-   At both widths, confirm its H1 shows a readable Agent name as an independent
-   success case. Check the compact summary separates Selected for service,
-   Latest visible deployment, and Live serving. Choose another **Viewing version**;
-   the service target stays the same.
-   Choose **Open draft**. Check the new-version notice has an even, neutral border
-   without a blue stripe. Open **Edit Configuration**; the notice stays visible.
-   Repeat this check at phone width. For the narrow layout check, choose
-   **Open preview in its own tab**. Set the browser content area to 390 pixels wide
-   and use 200% browser zoom (195 CSS pixels of layout width). Tab to **Viewing
-   version** and check that its label wraps above the picker. Use Home to view
-   **Draft**, then Tab back to the picker and select a numbered version. Both
-   choices stay readable without horizontal scrolling, and neither changes the
-   version selected for service.
+In **Current version's Sandbox lost**, revisit the version. Check the warning.
+
+In **Bootstrap failure with cleanup pending**, hover over **Deployment** (scroll
+sideways on phones). When v7 fails, the tab stays put. Click without moving.
+Check v7’s failed record, pending cleanup and v6 selection. One check changes
+**Sandbox running** to **Sandbox lost**, offering **Deploy a new version**.
+Cleanup triggers no more checks. Refocus **View deployment**. After cleanup,
+Enter opens v7.
+
+Both “A parked click” tests in `tests/browser/console-agent-overview.test.ts`
+scroll v1’s **Configuration**. When the fixture activates v2, click near
+**Deployment**’s top edge without moving. v1’s tab opens. Repeat over
+**Draft credentials**.
+
+On a disposable Controller, copy v1’s **Draft credentials** link. Open signed out,
+sign in, reselect v1 and press Enter. Slow reads keep v1 and “Still checking…”
+visible until **Credentials** opens. Repeat signed in.
+
+1. Open **Pages / Agent detail / New version activated**
+   (`deploymentSucceeded`, `pages-agent-detail--deployment-succeeded`).
+   Check the H1’s Agent name is legible at both widths. The summary
+   distinguishes Selected for service, Latest visible deployment and
+   Live serving. Changing **Viewing version** leaves the service target unchanged.
+   At both widths, choose **Open draft**. The new-version notice has an even,
+   neutral border without a blue stripe. It stays visible after **Edit Configuration**.
+   Choose **Open preview in its own tab**. At 390 px wide, zoom to 200%
+   (195 CSS px). Tab to **Viewing version**. Its label should wrap above the
+   picker. Use Home to view **Draft**, then Tab back and
+   select a numbered version. Check both remain readable without horizontal
+   scrolling and leave the service target unchanged.
 2. Open **Deployment**. Expand **Deployment details**, read the viewed version's
    record, and run diagnostics. Switch to Configuration and back: the record and
    results remain. **Logs** still opens the viewed version's output.
@@ -135,57 +185,64 @@ Use **Deployment needs Secret operate** to check access that stays denied.
    missing file shows **Missing** in the tabs and phone picker. The browser
    regression also checks that a later missing-file response clears a previous
    **Needs attention** indicator.
+   Check **Components / Workspace / Gateway unreachable**: one notice above the
+   files names the four files, each file shows the reason under its editor, and
+   no file shows **Needs attention**. Choose **Retry**; the notice goes and the
+   four files load.
 7. Open **Pages / Agent detail / New version in progress, then current**. Follow
-   its reset steps to check **Refresh deployment** with a stationary pointer
-   through completion and the delayed overview reread. Repeat with a click during
-   that reread: busy feedback is immediate and only one user refresh follows.
-   Reset again. Tab to **v7** under **Latest visible deployment** before
-   completion. When the badge reads **Completed**, check that focus stays visible.
-   Press Enter to open **Deployment** for v7.
+   the reset steps to test a stationary pointer on **Refresh deployment** through
+   completion and the delayed overview reread. Clicking during that reread gives immediate
+   busy feedback and schedules one refresh. Reset, Tab to
+   **v7** under **Latest visible deployment**, and wait for **Completed**. Focus
+   stays visible and Enter opens v7’s **Deployment**.
 
-8. In **New version queued**, fold **Deployment details**, then Tab to **Run
-   diagnostics for this version**. Routine polls keep the fold and the visible
-   focused button in place. Repeat expanded, at desktop and phone widths.
+8. In **New version queued**, check the picker’s keyboard round trip. Fold
+   **Deployment details** and Tab to **Run diagnostics for this version**. Polls
+   preserve the fold, focus and button position. Repeat expanded at both widths.
+   **Deployment activity loading** shows **Deploying version** on Configuration
+   after the reply. **Deployment activity unavailable** stays neutral.
    In **New version in progress, one status read fails**, open Deployment before
-   the failed poll. The fold stays as chosen through the transient error; the
-   selected record shows the error outside it, with one visible alert. Completion
-   is a terminal result and can expand the details. In **Deployment activity
-   unavailable**, fold the error and press **Refresh deployment**: the repeated
-   error is revealed again.
+   the failed poll. The fold stays as chosen. The selected record shows the error
+   outside it, with one alert. Terminal completion can expand the details. In
+   **Deployment activity unavailable**, fold the error and choose **Refresh
+   deployment** to show the repeated error and reopen the details.
    In **Diagnostics focus when deployment completes**, open the preview in its
-   own tab. Fold **Deployment details** and Tab to **Run diagnostics for this
-   version**. Scroll up until the focused button sits fully inside the lower
-   edge of the viewport. After the delayed poll reports **Completed**, the
-   details open and the same button stays visible and focused. Check desktop and
-   phone widths. At phone width, reload and repeat. This time, scroll to the top
-   after tabbing to the button. The details still open and the reader stays at
-   the top.
+   own tab. Fold **Deployment details**, Tab to **Run diagnostics for this
+   version**, then scroll until the focused button is fully inside the viewport’s
+   lower edge. When **Completed** arrives, details open and the button remains
+   visible and focused. Check desktop and phone. On phone, reload, repeat and
+   scroll to the top after tabbing. Opening the details should preserve this position.
    In **Refresh deployment focus when a newer version appears**, open the preview
-   in its own tab, fold **Deployment details**, and Tab to **Refresh deployment**.
-   About five seconds after queued v7 appears, its quiet poll starts and the
-   button stays enabled. Press Enter during the next six seconds. The button
-   becomes busy immediately and keeps focus as the panel switches to v8.
-   When the simulated record read fails, v8 shows a retry notice and the
-   button is enabled and still focused. Reset and repeat the refresh. While
-   it is pending, press Shift+Tab to move focus to **Deployment details**.
-   When v8 shows the retry notice, focus stays on the summary. Press Enter to
-   fold the details and Space to reopen them. The real Controller regression
-   for this replacement is in
+   in its own tab. Fold **Deployment details** and Tab to **Refresh deployment**.
+   About five seconds after queued v7 appears, the quiet poll starts. The button
+   remains enabled. Press Enter during the next six seconds. It becomes busy
+   immediately and keeps focus as v8 loads. The simulated 503 opens the details
+   with a retry notice. **Refresh deployment** is enabled and focused. Reset and
+   repeat, pressing Shift+Tab while pending. Focus stays on **Deployment
+   details** when the retry notice appears. Enter folds and Space reopens. The real
+   Controller regression is in
    `tests/browser/console-agent-detail-2.test.ts`.
-   These stories simulate responses. The real Controller browser regression in
-   `tests/browser/console-deployment-activity.test.ts` additionally checks queued →
-   503 → queued, queued → running, terminal completion with the diagnostics
-   button focused, a final 403/404, and a delayed success delivered after refusal.
-   Run it for the actual controls and response envelopes. Storybook simulates
-   those Controller responses.
+   Reset with v7’s details open. Refresh during the quiet poll and hold the
+   pointer over **Refresh record**. Click without moving when v8 shows its retry
+   notice to refresh v7’s record. Repeat, clicking while v8 loads.
+   In **Fold deployment details while a newer version loads**, open v7’s details
+   and choose **Refresh deployment**. As v8 loads, details remain open. Fold
+   before the eight-second reply. **Latest visible deployment** then shows v8
+   queued. Details stay folded and v7 stays selected. Repeat without folding
+   to confirm the details stay open.
+   These stories simulate responses. Run
+   `tests/browser/console-deployment-activity.test.ts` for real Controller
+   cases covering queued → 503 → queued, queued → running,
+   terminal completion with diagnostics focused, final 403/404, and delayed
+   success after refusal.
 
-9. Open **Rejected credential, binding editor cannot deploy**
-   (`credentialRejectedBindingEditor`). Recovery must offer **Open Credentials**
-   and ask for Agent deploy, without instructing the actor to deploy. Follow the
-   link, check tab focus, and save the authentication source. Agent update,
-   Configuration read and source operate permit this binding edit; Secret update
-   is separate. Deployment remains unavailable. Repeat at phone width.
-10. Open **Rejected credential, hidden Secret updater cannot rebind**
+9. Open **Authentication failed, binding editor cannot deploy**
+   (`credentialRejectedBindingEditor`). Expect a startup authentication error
+   without a provider status. Follow **Open Credentials**, check focus and save.
+   Agent update, Configuration read and source operate permit this edit.
+   Secret update is separate. Expect a request for Agent deploy. Deployment
+   remains unavailable. Repeat at phone width.
+10. Open **Authentication failed, hidden Secret updater cannot rebind**
     (`credentialRejectedHiddenSecretUpdater`). Recovery and draft guidance must
     explain Secret update for replacement and source operate for rebinding and
     deployment. Configuration editing and Agent deploy do not supply that grant.
@@ -202,13 +259,23 @@ Open **Pages / Agent detail / Danger zone on Configuration** on desktop and phon
 Switch from Workspace files to Configuration to see stop status and deletion controls.
 Switch back to verify the entire card disappears.
 
-11. Open **Components / Stop Agent / First Deployment Failed**. The Agent has no
-    selected version and its latest readable deployment failed. Check that **Stop
-    Agent** remains enabled: a newer queued deployment can be unreadable. Open the
-    confirmation, then Cancel. Check **Denied** still offers no Stop control.
-    These stories do not prove revision filtering or Stop authorization; the mixed-history
-    browser regression exercises those through the Controller and Native IAM.
-    Confirm Stop: its result replaces the action description, without repeating it.
-    In **First deployment queued**, confirm Stop and check **Deployment cancellation
-    requested**, not a claim that cleanup finished. The lifecycle browser regression
-    covers another actor deploying and stopping later; that read must remove the old result.
+Open **Components / Deletion / Status unavailable after deletion request** on
+desktop and at 390 px. Wait for the status check to return you to **Agents** in
+the same Namespace. Check that an information notice above the list says deletion
+was requested and cleanup could not be confirmed. The row still shows **Deleting**.
+Open **Namespaces**, then return to **Agents** and check that the notice has cleared.
+Use **Reset story** to repeat the simulated status response.
+
+11. In **Components / Stop Agent / First Deployment Failed**, no version is
+    selected. Newer queued work may be hidden, so **Stop Agent** stays enabled.
+    Cancel the confirmation, then reopen and confirm. The result replaces the
+    action description without repeating it. **Denied** has no Stop control.
+    In **First deployment queued**, Stop reports **Deployment cancellation
+    requested** without claiming cleanup finished. Controller and Native IAM tests
+    cover mixed-history filtering, Stop authorization and clearing the result
+    after another actor deploys and stops.
+
+In **New version completes, Agent reread fails**, **Configuration** shows
+v7 as **Deployed version** and v6 as **Last known selection**. In **Deployment**,
+**Refresh deployment** confirms v7. View v6, return to **Deployment** and refresh.
+Confirm v6 stays open with v7 selected.

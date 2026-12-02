@@ -6,11 +6,7 @@ and every application or Agent that uses it. After replacing a credential,
 verify it through the affected application before revoking the old value, unless
 the old value has been compromised.
 
-For Credential Proxy setup, protected source withdrawal, and Gateway replacement,
-use [Credential Proxy setup](../credential-proxy.md) and its
-[upgrade procedure](credential-proxy-upgrade.md). Existing static Gateway owners
-can remain. Do not apply a copied-key rotation procedure to live Secret resolution
-or worker-prepared tokens: their owners and recovery requirements differ.
+For managed Sources, see [Credential Proxy setup](../credential-proxy.md).
 
 ## Before changing a credential
 
@@ -21,24 +17,29 @@ logs, shell history, and Configuration documents.
 
 Verify that you have another working administrator credential before changing
 controller credentials.
-Arrange a maintenance window when a replacement needs process restarts or the
-upstream provider cannot overlap credentials. Record the required verification
-and who can stop affected workloads if access must be revoked immediately.
+Before a disruptive routine change, arrange maintenance, safe shutdown and
+recovery. Record which running Agents should resume and preserve work that must
+survive a stop or redeployment. If issuing a replacement invalidates the old
+credential, stop affected running consumers as needed and
+wait for shutdown before that provider action. Revoke exposed credentials
+immediately.
 
 ## Choose the credential owner
 
-| Credential                           | Owner and consumer                                                                                                             | Supported change and effect                                                                                                                                                                                                                                                                                                              |
-| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Human password and session           | The administrator owns the account; Better Auth verifies sessions for OCC API clients.                                         | Sign-out revokes the current session. Admins create accounts; no endpoint resets passwords. External sign-in adds online disable and revocation; password-only ends others' sessions only by [stopped maintenance](auth-maintenance.md#choose-the-operation). See [authentication](../../reference/authentication.md#session-lifecycle). |
-| OCC service API key                  | An Installation administrator issues keys for a non-Agent IAM service principal; automation clients consume them.              | Multiple keys may overlap. Revocation rejects subsequent requests; an already-authorized request may finish. See [service keys](../../reference/authentication/service-api-keys.md).                                                                                                                                                     |
-| GitHub repository token              | The worker issues, renews, and retires the token. The repository sender uses it for approved requests.                         | A finite grant ends at its original deadline even after [token renewal](../../reference/repository-credentials.md#token-service-lifecycle). Standing approval can authorize a new session for the same running Agent. To end access, follow the [withdrawal procedure](../credential-proxy.md#withdraw-repository-access).               |
-| Backend-managed account credential   | The selected ServiceAccount Driver manages the upstream account, credential, and account-owned Secret.                         | Issuance is separate from creation. A second issuance conflicts; refresh and rotation are not implemented. See [service accounts](../../reference/service-accounts.md#account-and-credential-lifecycle).                                                                                                                                 |
-| Native OCC ServiceAccount credential | The operator owns the referenced source Secret.                                                                                | The API can replace a native `api_key` reference; that reference cannot select model authentication. See [native API-key references](../../reference/service-accounts.md#native-api-key-references).                                                                                                                                     |
-| Harness API key                      | The upstream provider issues the key; the selected Secret Driver stores it as an OCC Secret.                                   | Bind its exact same-Namespace reference through Agent `harnessAuth`. Update the source, explicitly deploy each consumer, verify model access, then revoke the old key upstream.                                                                                                                                                          |
-| Generated transport credentials      | The selected Compute Driver generates per-Agent transport material before the first version.                                   | Supported Agent creation or the first deployment creates missing transport Secrets. Neither rotates existing values. Replacing transport credentials requires a separate stopped-runtime procedure when supported. See [runtime credentials](../../reference/drivers/kubernetes-compute/storage-and-credentials.md#runtime-credentials). |
-| OCC Secret bindings                  | The Secret Driver stores harness and channel values; Agent `harnessAuth` and Configurations bind them to authorized consumers. | Value updates preserve the reference. They do not restart consumers or remove delivered values. Channel Secrets are projected only to selected gateways after explicit deployment. See [update and redeploy](../../reference/drivers/kubernetes-secret.md#update-and-redeploy).                                                          |
-| Private gateway-routing service key  | The operator manages the Envoy credential and OCC's mounted client key.                                                        | Use the separate [routing key rotation](workspace-routing.md#rotate-the-service-key-and-certificates) procedure; OCC reads the file for each operation. This is not an OCC API key.                                                                                                                                                      |
-| Auth signing and bootstrap material  | The operator protects the mounted auth Secret and precreated bootstrap password/key inputs.                                    | Auth-secret changes require API restart. Bootstrap does not rotate existing credentials, renew expiry, or recover lost inputs. See [production settings](../../reference/settings/production.md) and [bootstrap recovery](../../reference/authentication/service-api-keys.md#recover-an-incomplete-bootstrap).                           |
+| Credential                           | Owner and consumer                                                                                                                               | Supported change and effect                                                                                                                                                                                                                                                                                                              |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Human password and session           | The administrator owns the account; Better Auth verifies sessions for OCC API clients.                                                           | Sign-out revokes the current session. Admins create accounts; no endpoint resets passwords. External sign-in adds online disable and revocation; password-only ends others' sessions only by [stopped maintenance](auth-maintenance.md#choose-the-operation). See [authentication](../../reference/authentication.md#session-lifecycle). |
+| OCC service API key                  | An Installation administrator issues keys for a non-Agent IAM service principal; automation clients consume them.                                | Multiple keys may overlap. Revocation rejects subsequent requests; an already-authorized request may finish. See [service keys](../../reference/authentication/service-api-keys.md).                                                                                                                                                     |
+| GitHub App installation token        | TokenService holds the installation token for the Namespace Source. Credential Proxy injects it for each Agent's approved requests.              | Token renewal preserves the saved repository grant. See [Git token renewal](../repository-credentials/openshell-git-renewal.md).                                                                                                                                                                                                         |
+| Prepared Git session                 | The worker issues, renews, and retires the token. The repository sender uses it for approved requests.                                           | Renewal preserves the finite session deadline. Standing approval can authorize a new session for the running Agent. See [prepared Git sessions](../../reference/repository-credentials.md#token-service-lifecycle).                                                                                                                      |
+| ChatGPT ServiceAccount PAT           | The ServiceAccount Driver issues and revokes the PAT, and TokenService stores it in a Source.                                                    | [Issue and bind a replacement account](#replace-a-backend-managed-account-credential) before the old PAT expires.                                                                                                                                                                                                                        |
+| Native OCC ServiceAccount credential | The operator owns the referenced source Secret.                                                                                                  | The API can replace a native `api_key` reference; that reference cannot select model authentication. See [native API-key references](../../reference/service-accounts.md#native-api-key-references).                                                                                                                                     |
+| Secret-backed Harness API key        | The upstream provider issues the key; the selected Secret Driver stores it as an OCC Secret.                                                     | Bind its exact same-Namespace reference through Agent `harnessAuth`. Update the source, deploy only intended running consumers, verify model access, then revoke the old key upstream where overlap is possible.                                                                                                                         |
+| OCC TokenService-managed model key   | OCC TokenService holds the credential for a managed Source; Credential Proxy manages its delivery copy.                                          | Update the Source, retry a failed delivery, and verify a model request. See [managed model key replacement](#replace-an-occ-tokenservice-managed-model-key).                                                                                                                                                                             |
+| Generated transport credentials      | The selected Compute Driver generates per-Agent transport material before the first version.                                                     | Supported Agent creation or the first deployment creates missing transport Secrets. Neither rotates existing values. Replacing transport credentials requires a separate stopped-runtime procedure when supported. See [runtime credentials](../../reference/drivers/kubernetes-compute/storage-and-credentials.md#runtime-credentials). |
+| OCC Secret bindings                  | The Secret Driver stores values for remaining Secret-backed consumers; Agent `harnessAuth` and Configurations bind them to authorized consumers. | Value updates preserve the reference. They do not restart consumers or remove delivered values. Slack uses Credential Sources and revision-specific Gateway delivery copies. See [update and redeploy](../../reference/drivers/kubernetes-secret.md#update-and-redeploy).                                                                |
+| Private gateway-routing service key  | The operator manages the Envoy credential and OCC's mounted client key.                                                                          | Use the separate [routing key rotation](workspace-routing.md#rotate-the-service-key-and-certificates) procedure; OCC reads the file for each operation. This is not an OCC API key.                                                                                                                                                      |
+| Auth signing and bootstrap material  | The operator protects the mounted auth Secret and precreated bootstrap password/key inputs.                                                      | Auth-secret changes require API restart. Bootstrap does not rotate existing credentials, renew expiry, or recover lost inputs. See [production settings](../../reference/settings/production.md) and [bootstrap recovery](../../reference/authentication/service-api-keys.md#recover-an-incomplete-bootstrap).                           |
 
 ## Replace an OCC service API key
 
@@ -57,105 +58,173 @@ and verify that a protected request with the old session fails.
 
 ## Replace runtime values and verify consumption
 
-Obtain replacement API keys and channel credentials through the provider's
-supported process. For a harness API key or Configuration channel Secret, use its
-[supported value update](../../reference/drivers/kubernetes-secret.md#update-and-redeploy)
-instead of editing its backing object directly. Generated transport credentials
-are separate from channel Secrets; the current initial provisioning flow does not
-rotate an existing generated bundle.
+Use the provider's supported process after the prerequisites above. A stored
+status does not prove provider acceptance.
 
-If a credential is exposed, revoke it at the provider immediately and stop
-affected workloads. For routine rotation, identify all affected applications
-and Agents. In `occ secret get "$SECRET_ID" -o json`, check
-`consumers.unreadable` and `consumers.truncated`. Follow indirect references
-and account for [missing consumers](../../reference/drivers/kubernetes-secret.md#find-a-secrets-consumers).
+<a id="managed-model-api-keys"></a>
 
-Review each draft. Deploy only Agents intended to run. For a direct Harness
-API key, follow these steps.
+### Replace an OCC TokenService-managed model key
 
-1. Update the existing OCC Secret through its API, retaining the Secret reference.
-2. Run `occ agent deploy "$AGENT_ID"` for each intended consumer, even if
-   the Configuration and `harnessAuth` reference are unchanged.
-3. Wait for the new revision to become active. Make a
-   [model request](../operate/model-verification.md) and verify which key was used.
+This development integration requires OCC TokenService and a compatible Credential
+Proxy delivery Driver. Check the [managed Source prerequisites](../../reference/credential-sources/managed-static.md#deploy-an-agent-with-the-source).
 
-A running process keeps its environment. Kubernetes Compute refreshes the
-Harness’s runtime copy on deployment. Recreating a Pod, including through
-`kubectl rollout restart`, reuses the existing copy.
-For a static Credential Gateway copy, [update the source](../../reference/credential-sources/other-delivery-modes.md#update-a-source)
-before deploying its Agents.
+1. Send `PATCH /namespaces/:namespaceId/credential-sources/:credentialSourceId`
+   with `credential_source:update`. Pass `{"secret":"<replacement>"}` as a
+   write-only value and omit `config` to preserve the provider preset.
+   TokenService commits the new credential and notifies Credential Proxy.
+2. If delivery fails after the commit, the replacement stays in custody.
+   [Retry credential delivery](../../reference/credential-sources.md#retry-credential-delivery)
+   for an active Agent that still uses the Source. Confirm the Source result is
+   `succeeded`.
+3. Send a new model request through each affected running Agent and verify the
+   response. If the provider permits overlap, revoke the old key and verify
+   another response. Updating the Source creates no Agent revision. The
+   [verification at `a009380c`](https://github.com/openclaw/openclaw-enterprise/pull/7224)
+   covered same-revision Codex OAuth and Git token rotation. Live API-key
+   replacement in a running Harness remains unverified.
 
-For related channel Secrets, stop affected running Agents and wait for shutdown
-before updating any value. Keep them stopped until all updates succeed.
-Deploy the Agents that should resume and verify channel delivery. A model
-turn cannot prove channel authentication. A [channel proxy credential](../../reference/agents/network-proxy.md#agent-operations)
-requires a new revision after rotation.
+For native OpenShell custody, see the [development preview](../../reference/credential-sources.md#implementation-status) and check what a [credential push confirms](../../reference/credential-sources.md#retry-credential-delivery).
 
-For transport tokens, coordinate both endpoints and clients. Verify a fresh
-allowed connection and rejection of the old token. OCC provides no automatic
-coordinated transport-token rotation.
+### Replace a Secret-backed model key
 
-For routine rotation, if the provider permits overlap, verify use of the
-replacement before revoking the old credential. A stored credential status does not show that
-the provider accepts the value. Dedicated Gateway restarts read current canonical
-channel values.
-Version history does not restore old source values.
+Revoke exposed credentials immediately and stop affected workloads. Before
+routine rotation, inspect the entire `consumers` object from
+`occ secret get "$SECRET_ID" -o json`. Check `unreadable` and `truncated`.
+Follow indirect references and resolve missing consumers with authorized owners.
+A denied or incomplete read cannot establish a complete inventory. Review drafts
+and deploy only Agents intended to run. Running processes retain their environment.
+See [Find a Secret's consumers](../../reference/drivers/kubernetes-secret.md#find-a-secrets-consumers).
 
-Backend-managed account credentials require separate handling: OCC cannot
-refresh, rotate, or manually replace an issued token. Monitor expiry and arrange
-a separately issued replacement account before it expires. Bind that account
-and explicitly deploy each intended consumer. Account deletion performs upstream
-cleanup and is blocked by Agent drafts, selected versions, and pending deployments;
-inactive history alone does not retain the source indefinitely.
+1. [Update the existing OCC Secret](../../reference/drivers/kubernetes-secret.md#update-and-redeploy), retaining its reference.
+2. Run `occ agent deploy "$AGENT_ID"` for each intended running consumer, even
+   when its Configuration and `harnessAuth` reference are unchanged.
+3. Wait for the new revision to be ready and make a
+   [model request](../operate/model-verification.md). Verify which key was used.
+   If the provider permits overlap, revoke the old key after verification.
+
+Kubernetes Compute refreshes the Harness credential projection during deployment.
+Pod replacement or `kubectl rollout restart` reuses that projection. Version
+history does not restore old source values.
+
+<a id="channel-and-transport-credentials"></a>
+
+### Replace channel or transport credentials
+
+Revoke exposed credentials immediately and stop affected workloads. For routine
+rotation, record which Agents should resume and arrange recovery before any
+disruptive change. If related writes could expose mixed values, stop the affected
+running Agents and wait for shutdown. If issuing a replacement invalidates the
+old credential, complete any shutdown your maintenance plan requires before
+that step. Obtain replacements through the provider's supported process.
+If you stopped Agents for maintenance, leave them offline until all updates succeed.
+
+For Slack, update the ready static same-Namespace Credential Source or select a
+replacement in the draft. A replacement Gateway Pod reuses the revision's staged
+value. A new managed revision reads the current Source. For another channel
+using a Namespace Secret, [update the Secret](../../reference/drivers/kubernetes-secret.md#update-and-redeploy).
+
+Review each draft and deploy only Agents recorded to resume. Leave intentionally
+offline and never-deployed Agents offline. For Slack, [verify a fresh authorized
+reply](../integrations/slack.md#connect-and-verify). Neither a directory lookup
+nor a model turn proves the reply. Verify other affected workflows. Where
+overlap is possible, verify replacement use before routine revocation.
+
+After rotating a [proxy Secret](../../reference/agents/network-proxy.md#agent-operations)
+in `networkProxy.credentialSecretId`, deploy a new revision only for an Agent
+intended to run and verify its proxied channel. Transport tokens are separate.
+Initial provisioning preserves an existing bundle. Coordinate endpoints and
+clients, then verify a fresh allowed connection and rejection of the old token.
+Rotation is not automatic.
+
+<a id="issued-chatgpt-serviceaccount-pats"></a>
+
+### Replace a Backend-managed account credential
+
+Create a replacement ChatGPT ServiceAccount and
+[issue its PAT](../../reference/service-accounts.md#account-and-credential-lifecycle)
+before the old token expires. For each intended consumer, Stop and wait until no
+active revision remains. Give the deployer and Agent exact `credential_source:operate`
+on the replacement Source, select it, deploy, and verify a model response.
+After all consumers work, delete the old ServiceAccount to revoke its
+upstream token. If the Backend has
+been removed, [forced deletion](../../reference/service-accounts.md#force-delete-when-the-backend-is-gone)
+can skip revocation. Retire the old Source after removing its Agent references.
+
+## Create or reuse a static model Source in the Console
+
+Complete [Installation setup](deploy-first-agent.md#prepare-the-installation).
+In **Create Agent**, choose a supported Dedicated Harness and **OpenAI API key**
+or Codex **Service Accounts**. Under **Model credential**, select a readable,
+ready Source in the same Namespace that matches the authentication method, or
+choose **Add new credential…** and enter the key or PAT. Creating a Source needs
+`credential_source:create`; selecting it needs exact `credential_source:operate`.
+For a PAT, choose **Save service account token** before hosted Apps discovery.
+
+Select the model and enable browser chat if needed, then create the Agent. Source
+authentication saves a draft; it does not deploy it. Follow steps 3–5 of the
+[Console deployment procedure](deploy-first-agent.md#use-a-personally-owned-codex-login):
+run `deployment_preflight`, deploy the draft, and use `wait_deployment` to apply
+Kubernetes peer policies and check the result. Verify a model response. If Source creation has an unknown outcome, open **Credentials** and refresh the
+Credential Sources inventory. If the Source is absent, ask the owner to inspect
+custody before retrying. The Console clears the credential and never repeats
+the write automatically.
+
+## Enroll a Codex PAT Source
+
+Use the [Console static Source procedure](#create-or-reuse-a-static-model-source-in-the-console)
+with Dedicated Codex and **Service Accounts**. A compatible saved Source can be
+reused. A new PAT is enrolled before hosted Apps discovery and bound when the
+Agent draft is saved.
+
+For an existing Agent with a PAT Secret, [register a new static Source](../../reference/credential-sources/managed-static.md#register-a-source).
+Set `config.provider_preset` to `codex-pat` and pass the PAT as a write-only
+`secret` string. Select the new Source in the draft and grant Agent access.
+Stop a running Agent and wait until it has no active revision before deploying
+the managed Source. The original Secret remains available to its other bindings.
 
 ## Use a personal Codex login
 
-Codex OAuth login is **Experimental**. It requires dedicated Codex and a selected
-Credential Refresh Driver for device login, a paired Credential Gateway for
-access-token retrieval and external-token attachments, and Sandbox token injection. The OpenShell PoC requires
-the [upstream gateway API and alias-enabled supervisor](../../reference/drivers/openshell-credential-gateway.md#experimental-codex-oauth-poc).
-There is no installation opt-in flag.
+Codex OAuth login is experimental. Use dedicated Codex with OCC TokenService,
+the OpenShell Sandbox, and native Credential Proxy. [Driver setup](../integrations/drivers.md#configure-managed-credential-delivery)
 
-The initial Codex exchange runs in the OCE API Pods. If sign-in reports
-`auth.openai.com` unreachable, check API Pod HTTPS egress to that issuer (Helm
-`api.modelDiscoveryCidrs`) and retry. OpenShell's gateway needs its own issuer
-access for subsequent refresh.
+Complete [Installation setup](deploy-first-agent.md#prepare-the-installation), then
+follow the [personally owned Codex login procedure](deploy-first-agent.md#use-a-personally-owned-codex-login)
+to create and deploy the Agent, including browser chat and the Kubernetes peer
+policies. The Installation must allow the
+[preset requests](../../reference/credential-sources.md#codex-account-model-requests)
+for the Codex executable. Verify a model response.
 
-1. Choose **ChatGPT OAuth (Experimental)** when creating an Agent. Open the
-   verification link, enter the displayed code, and complete sign-in.
-2. Search and select plugins using the resulting credential source, then create
-   and deploy the Agent. The Console grants the Agent service principal exact
-   source `operate` permission. Deployment still requires a successful native
-   model probe.
-3. For later plugin edits, use the saved source. OCE asks the Credential Gateway
-   for a usable access token; the token service owns refresh. Another device login
-   is needed only when replacing or recovering the connection.
-4. To replace the connection, sign in from the credential editor, save the new
-   source, and deploy. Saving a draft does not change the running version.
+Under **Model credential**, select a readable, ready built-in Codex OAuth Source
+in the same Namespace to reuse it, or choose **Sign in with OAuth** to start a
+new login. Saving requires exact Source `operate`. For later Plugin edits, use
+the saved Source. To replace a connection, select a compatible existing Source
+or sign in again; replacing a binding requires `operate` on both Sources. Stop
+the running Agent and wait until it has no active revision before deploying the
+new draft. Delete the old Source after removing its Agent references.
 
-Starting requires Agent-create and credential-source-create in the Namespace.
-For an existing Agent, exact Agent `read` and `update` replace Agent-create.
-Only the person who started the login can poll or close it, while retaining
-those Agent permissions. Polling also requires `credential_source:operate` on
-the resulting source. The temporary login needs no separate grant. If polling
-returns `403`, give your platform operator the request ID. They can find the
-exact permission and resource in the [denial audit event](../topics/audit-log.md#access-and-limitations).
-Once an administrator restores access, select **Retry login check** before the
-login expires. Keep the provider's sign-in code private.
+Starting a login requires Agent-create and Source-create permissions in the
+Namespace. For an existing Agent, exact Agent `read` and `update` replace
+Agent-create. The person who started the login can poll or close it while
+retaining those Agent permissions. Completing a pending login rechecks
+`credential_source:create`. Replaying a ready session requires
+`credential_source:operate` on the resulting Source.
 
-For API clients, the start response includes a `session` handle with `id` and
-`namespaceId`. Use the same device-authorizations route that started the login:
-send `POST …/{id}/poll` to check it or `DELETE …/{id}` to cancel.
+For API clients, the start response contains the session ID and Namespace ID.
+Use the same device-authorizations route to send `POST …/{id}/poll` or
+`DELETE …/{id}`. A pending login expires at the provider deadline. Cancel it
+to close it sooner. A completed login handle expires after 24 hours. Clearing
+the selection closes its handle and keeps the Source.
 
-A pending login expires at the provider deadline. A completed login handle
-expires after 24 hours. **Close login** discards the handle. Deployed Agents
-can continue using the source. Failed or abandoned attempts also leave a source
-in credential-source management. Delete an unused source there.
+For a `403`, give your platform operator the request ID to find the denied
+permission in the [audit event](../topics/audit-log.md#access-and-limitations).
+Once the operator restores access, retry the Agent check or ready replay
+before the login expires. If Source creation was denied during completion,
+cancel the login and start a new one. Keep the provider's sign-in code private.
 
-If sign-in is unavailable, check the selected Gateway and Refresh capabilities. For a
-`503 DEPENDENCY_UNAVAILABLE`, check connectivity from OCC to that Gateway and its
-upstream provider. The paired Refresh Driver owns the provider exchange.
-See [how OCC stores the login session](../../reference/drivers/kubernetes-compute/codex-oauth-storage.md).
+If sign-in reports that `auth.openai.com` is unreachable, check DNS, routing,
+and HTTPS connectivity from the API Pods. OCC TokenService uses the issuer
+for enrollment and renewal. If deployment reports dependency failure, also
+check the selected Proxy's connection to OpenShell.
 
 ### Recover an interrupted Codex sign-in
 
@@ -196,8 +265,8 @@ local delivery copy does not revoke its credential. An already-bootstrapped
 Installation will not reissue lost passwords or keys; follow [key recovery](../../reference/authentication/service-api-keys.md#recover-a-lost-or-exposed-service-key)
 and preserve uncertain bootstrap state for investigation.
 
-For a compromised credential, prioritize containment over routine overlap: stop
-the affected workloads and revoke at the credential's authority. Updating or
+For a compromised credential, revoke it immediately at its authority and stop
+affected workloads. Updating or
 deleting a Secret alone cannot remove values from running processes. Verify
 rejection, provision replacements through the appropriate path above, and resume
 only the intended applications or Agents. To stop an Agent, use its exact stop

@@ -18,6 +18,7 @@ import type {
   ProtectedRepositoryGitMaterial,
   RepositoryGitInstallationFence,
   RepositoryGitSendDecision,
+  RepositoryNetworkGrant,
 } from "@openclaw-enterprise/contracts";
 import {
   CredentialDeliveries,
@@ -178,7 +179,12 @@ function sessionQuery(proxy: Recipient): string {
       'standingApprovalScopeFingerprint',rev.admitted_spec #> '{repository_credentials,standingApprovalScopeFingerprint}')
       ELSE '{}'::jsonb END AS session,
   ${proxy ? "s.deadline_wall_ms" : "least(b.deadline_wall_ms, s.deadline_wall_ms)"} AS end_ms,
-  ${proxy ? "p.installation #>> '{plan,repositoryGitAuthorization}'" : "NULL"} AS authorization
+  ${proxy ? "p.installation #>> '{plan,repositoryGitAuthorization}'" : "NULL"} AS authorization,
+  CASE WHEN s.cleanup_context#>>'{binding,profile}'='github-repository'
+    AND rev.admitted_spec #>> '{egress_plan,repositoryGitAuthorization}' = 'network-policy'
+    AND rev.admitted_spec->'sandbox_policy' ? 'repositoryNetworkPolicy' THEN
+      rev.admitted_spec #> '{sandbox_policy,repositoryNetworkPolicy,grants}'
+    ELSE NULL END AS repository_network_grants
   FROM occ.repository_session_attempts s
   ${
     proxy
@@ -214,7 +220,7 @@ function sessionQuery(proxy: Recipient): string {
   AND s.cleanup_context #>> '{binding,profile}' = ${profile}
   AND (s.cleanup_context#>>'{binding,profile}'<>'github-repository' OR (s.repository_ref=rev.admitted_spec#>>'{repository_credentials,bindings,0,repositoryRef}'
     AND grant_state.all_current))
-  AND g.repository_bindings @> jsonb_build_array(jsonb_build_object('repositoryRef',s.repository_ref,'profile',s.cleanup_context #>> '{binding,profile}'))
+  AND occ.repository_access_contains_binding(g.repository_access,s.repository_ref,s.cleanup_context #>> '{binding,profile}')
   AND occ.repository_standing_approval_is_current(rev.admitted_spec->'repository_credentials',s.namespace_id,s.agent_id)
   AND NOT EXISTS (SELECT FROM occ.repository_standing_executions e WHERE e.revision_id=s.revision_id AND e.closed)
   AND (s.predecessor_admission_id IS NULL OR occ.repository_standing_execution_is_current(rev.admitted_spec->'repository_credentials',s.namespace_id,s.agent_id,s.revision_id))
@@ -336,6 +342,7 @@ type LockedSession = {
   session: PreparedRepositorySession;
   end_ms: string;
   authorization: "online-request" | "request-hook-observed" | "network-policy" | null;
+  repository_network_grants: readonly RepositoryNetworkGrant[] | null;
 };
 type Authorization = LockedSession["authorization"];
 type GitUse = Pick<
@@ -363,7 +370,10 @@ export interface PreparedRepositoryGitSource {
   /** The registry's opt-out of the one-draft limit; honored by the protected sender only. */
   readonly draftPullLimit?: "none";
 }
-type Policy = (session: PreparedRepositorySession) => PreparedRepositoryGitSource | undefined;
+type Policy = (
+  session: PreparedRepositorySession,
+  repositoryNetworkGrants?: readonly RepositoryNetworkGrant[],
+) => PreparedRepositoryGitSource | undefined;
 
 /** A native revision's token state; `quarantined` is terminal for that revision. */
 export type PreparedRepositoryGitMaterialState = "ready" | "pending" | "quarantined";
@@ -432,6 +442,39 @@ export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
     this.policy = policy;
   }
 
+  /** Monotonically narrow an active pre-narrowing selected-repository family to match live policy. */
+  private async narrowExistingFamily(
+    c: PostgresClient,
+    source: PreparedRepositoryGitSource,
+    live: string,
+  ): Promise<void> {
+    if (source.adoption !== selectedGitAdoption) {
+      return;
+    }
+    const familyId = source.key.source.id;
+    const { rows } = await c.query(
+      `SELECT f.admission
+       FROM ${families} f
+       WHERE f.source_id=$1 AND f.enabled AND f.source->>'adoption'=$2
+         AND f.admission->>'issuerAuthority'=$3
+         AND f.source IS DISTINCT FROM $4::jsonb AND ${live}`,
+      [familyId, selectedGitAdoption, this.authority, source],
+    );
+    const existing = rows[0] as { admission: GitHubPreparationAdmission } | undefined;
+    if (!existing) {
+      return;
+    }
+    const narrowedAdmission: GitHubPreparationAdmission = {
+      ...existing.admission,
+      grant: source.grant,
+    };
+    await c.query("SELECT occ.narrow_prepared_github_family($1, $2::jsonb, $3::jsonb)", [
+      familyId,
+      source,
+      narrowedAdmission,
+    ]);
+  }
+
   /** Background discovery only. Admission and key lookup are not reachable from use().
    * `onForeignRetired` is told, after commit, of each family of an earlier issuer authority
    * (another GitHub API origin or CA) retired in this pass: its token cannot be revoked here. */
@@ -461,10 +504,19 @@ export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
         [this.adoption, this.authority],
       );
       const { rows } = await c.query(sessions);
+      const discovered: PreparedRepositoryGitSource[] = [];
+      for (const { session, repository_network_grants } of rows as {
+        session: PreparedRepositorySession;
+        repository_network_grants?: readonly RepositoryNetworkGrant[] | null;
+      }[]) {
+        const source = this.policy(session, repository_network_grants ?? undefined);
+        if (source) {
+          await this.narrowExistingFamily(c, source, live);
+          discovered.push(source);
+        }
+      }
       return {
-        sources: (rows as { session: PreparedRepositorySession }[]).flatMap(
-          ({ session }) => this.policy(session) ?? [],
-        ),
+        sources: discovered,
         foreign: retired as { session: PreparedRepositorySession; provider_expires_at: Date }[],
       };
     });
@@ -507,6 +559,7 @@ export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
         ON CONFLICT (source_id) DO NOTHING`,
         [familyId, source, admission],
       );
+      await this.narrowExistingFamily(c, source, live);
       // A rotated App key fences the old material. It never clears an uncertain preparation attempt.
       await c.query(
         `WITH rotated AS (
@@ -819,7 +872,8 @@ export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
       return this.transaction(async (c) => {
         const { revisionId, observed } = route;
         const current = await lockLiveSession(c, "live_revision_id", revisionId, this.proxy);
-        const source = current && this.policy(current.session);
+        const source =
+          current && this.policy(current.session, current.repository_network_grants ?? undefined);
         const version = { preparationAttemptId, materialVersion };
         if (!source || !(await this.tokens.current(c, source, version))) {
           return;
@@ -929,7 +983,7 @@ export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
             return unprepared;
           }
         }
-        const source = this.policy(current.session);
+        const source = this.policy(current.session, current.repository_network_grants ?? undefined);
         if (!source) {
           // The registry no longer admits this binding.
           return withdrawn;
@@ -1111,7 +1165,8 @@ export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
       return fail(); // This admission never serves the native token-returning operation.
     }
     const current = await lockLiveSession(c, "session_id", q.sessionId, this.proxy);
-    const source = current && this.policy(current.session);
+    const source =
+      current && this.policy(current.session, current.repository_network_grants ?? undefined);
     if (installed && current !== undefined && (!current || !source)) {
       // The session ended or the registry no longer admits it. Missing recipient evidence just denies.
       throw new SessionClosed();

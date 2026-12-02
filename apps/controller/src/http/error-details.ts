@@ -182,10 +182,10 @@ function groupUnionMembersByBranch(
 // a referenced schema can have a shorter schema path than the union that refers to it, so
 // path length only breaks ties. Each union's members are found once, so a deeply recursive
 // union costs one pass over the failures per level.
-function innerUnionsFirst(
-  unions: readonly ValidationEntry[],
-  entries: readonly ValidationEntry[],
-): readonly ValidationEntry[] {
+function anyOfUnionsInnerFirst(entries: readonly ValidationEntry[]): readonly ValidationEntry[] {
+  const unions = entries.filter(
+    (entry) => entry.keyword === "anyOf" && typeof entry.schemaPath === "string",
+  );
   const depth = new Map(unions.map((union) => [union, 0]));
   for (const outer of unions) {
     for (const member of unionMembersOf(outer, entries)) {
@@ -195,7 +195,7 @@ function innerUnionsFirst(
       }
     }
   }
-  return [...unions].sort(
+  return unions.sort(
     (left, right) =>
       depth.get(right)! - depth.get(left)! || right.schemaPath.length - left.schemaPath.length,
   );
@@ -285,10 +285,7 @@ function mismatchedUnionShapes(entries: readonly ValidationEntry[]): {
   const selected = new Set<ValidationEntry>();
   // Inner unions first: a nested union that found its shape no longer counts against the
   // outer union's branch that contains it.
-  const unions = innerUnionsFirst(
-    entries.filter((entry) => entry.keyword === "anyOf" && typeof entry.schemaPath === "string"),
-    entries,
-  );
+  const unions = anyOfUnionsInnerFirst(entries);
   for (const union of unions) {
     // A recursive union reports every level with one schema path, so its members cannot be
     // told apart by level.
@@ -356,11 +353,7 @@ export function collapseScalarUnions(
     { readonly values: readonly (string | undefined)[]; readonly literals: boolean }
   >();
   // Inner unions first, so an outer union sees which of its members collapsed.
-  const unions = innerUnionsFirst(
-    entries.filter((entry) => entry.keyword === "anyOf" && typeof entry.schemaPath === "string"),
-    entries,
-  );
-  for (const union of unions) {
+  for (const union of anyOfUnionsInnerFirst(entries)) {
     const allMembers = unionMembersOf(union, entries);
     // A collapsed inner union stands for its own members. Every member, collapsed or not, must
     // fail at the union's own value: a recursive union's deeper level shares its schema path,

@@ -12,7 +12,7 @@ import {
   skipperOperationDiagnostic,
 } from "../../scripts/ci/skipper-release.ts";
 import { defaultAgentModel } from "../../apps/controller/src/console/agents/starter-model.mts";
-import { createHarnessConfiguration } from "./harness-configuration.mjs";
+import { createHarnessConfiguration } from "./harness-configuration.ts";
 import {
   assertConnectedResponse,
   assertSecretReference,
@@ -176,7 +176,10 @@ export async function prepareComputeSkipper(t, inputPath, repositoryRef) {
       configurationId: config.id,
       executionMode: "dedicated",
       harnessAuth: { method: "api_key", source: secret.ref },
-      repositoryBindings: [{ repositoryRef, profile: "git-write" }],
+      repositoryAccess: {
+        defaultProfile: "git-write",
+        repositories: [{ repositoryRef, profile: "git-write" }],
+      },
     }),
   );
   const agentPath = root + "/agents/" + agent.id;
