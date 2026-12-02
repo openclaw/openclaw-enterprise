@@ -748,7 +748,14 @@
       "idx": 107,
       "version": "7",
       "when": 1787000000107,
-      "tag": "0107_agent_network_proxy_credential_sources",
+      "tag": "0107_oauth_client_token_urls",
+      "breakpoints": true
+    },
+    {
+      "idx": 108,
+      "version": "7",
+      "when": 1787000000108,
+      "tag": "0108_agent_network_proxy_credential_sources",
       "breakpoints": true
     }
   ]

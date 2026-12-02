@@ -22,7 +22,18 @@ The Provider keeps the original value. Management access is sufficient for nativ
 
 ### Configure both development processes
 
-Enable operator authentication on the OpenShell gateway. Use a trusted client certificate with `OU=operator`. Make the CA, management credentials and separate operator pair readable at absolute paths in both processes. For containers, mount the files read-only.
+First, enable both management and operator mTLS on the OpenShell gateway. In the [OpenShell 0.1.11 Helm values](https://github.com/NVIDIA/OpenShell/blob/v0.1.11/deploy/helm/openshell/README.md#L592-L600), keep the dotted key as one literal name.
+
+```yaml
+gatewayConfig:
+  "openshell.gateway.mtls_auth":
+    enabled: true
+    operator_enabled: true
+```
+
+Keep `enabled: true` so management calls still work. Without `operator_enabled: true`, OpenShell can deny `GetProviderCredentials` even when the API and Worker have the operator certificate.
+
+Then configure both OCC processes. Use a trusted client certificate with client authentication usage and the exact `OU=operator`. Make the CA, management credentials and separate operator pair readable at absolute paths in both processes. For containers, mount the files read-only.
 
 In the Installation startup YAML, edit the existing Backend and select its TokenService. The fragment below assumes management mTLS. Keep your other Driver settings, Backend ID and Sandbox Driver ID. Use one fixed HTTPS endpoint reachable from both processes.
 

@@ -33,6 +33,7 @@ import {
   assertInjectedMigrationRollback,
   discardRetiredGatewaySourcesAcrossCutover,
 } from "../helpers/credential-source-owner-upgrade.ts";
+import { assertOAuthTemplateUpgrade } from "../helpers/oauth-template-upgrade.ts";
 import { request, startController } from "../helpers/postgres-platform-state.ts";
 import {
   catalogDigest,
@@ -250,6 +251,7 @@ test(
         ["egress_send_receipts", "egress_send_receipts_check_17"],
         ["repository_standing_approvals", "standing_approvals_binding_check"],
         ["prepared_github_attempts", "prepared_github_attempts_expired_check"],
+        ["oauth_connection_template_versions", "oauth_template_callback_shape"],
         ["agent_revisions", "agent_revisions_admitted_snapshot"],
         ["agent_revisions", "agent_revisions_execution_admission"],
         ["agent_revisions", "agent_revisions_first_deployment_digest"],
@@ -1839,7 +1841,8 @@ test(
       [103, "preNamespaceParticipantsRan"],
       [104, "preNarrowGitHubTokenScopes"],
       [105, "preCredentialClientReceipts"],
-      [106, "preUpstreamProxyCredentialSources"],
+      [106, "preOAuthClientTokenUrls"],
+      [107, "preUpstreamProxyCredentialSources"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -2030,7 +2033,7 @@ test(
   requiresHistoryPostgres,
   async (context) => {
     const fixture = await migrationHistoryFixture();
-    const db = await historyDatabase(context, fixture, "upstream_proxy_source", { prefix: 106 });
+    const db = await historyDatabase(context, fixture, "upstream_proxy_source", { prefix: 107 });
     const namespaceId = `ns_${randomUUID()}`;
     const { agent } = await seedCanonicalAgent(db, namespaceId, {
       executionAdmission: true,
@@ -2713,7 +2716,8 @@ test(
       [103, "preNamespaceParticipantsRan"],
       [104, "preNarrowGitHubTokenScopes"],
       [105, "preCredentialClientReceipts"],
-      [106, "preUpstreamProxyCredentialSources"],
+      [106, "preOAuthClientTokenUrls"],
+      [107, "preUpstreamProxyCredentialSources"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -3473,10 +3477,10 @@ test(
     });
     const starter = (
       await db.app.query(
-        "SELECT t.id,v.issuer_verification FROM occ.connection_templates t JOIN occ.oauth_connection_template_versions v ON v.template_id=t.id AND v.version=t.current_oauth_version WHERE t.display_name='Google OAuth'",
+        "SELECT t.id,v.callback_path FROM occ.connection_templates t JOIN occ.oauth_connection_template_versions v ON v.template_id=t.id AND v.version=t.current_oauth_version WHERE t.display_name='Google OAuth'",
       )
     ).rows[0];
-    assert.equal(starter.issuer_verification, null);
+    assert.equal(starter.callback_path, null);
     const matches = async (version) =>
       (
         await db.app.query("SELECT occ.oauth_client_matches_template($1,$2,$3,$4) AS matches", [
@@ -3488,12 +3492,16 @@ test(
       ).rows[0].matches;
     assert.equal(await matches(1), false, "the seeded version remains unverified");
     await db.app.query(
-      `INSERT INTO occ.oauth_connection_template_versions(template_id,version,issuer,mode,authorization_url,token_url,revocation_url,scopes,authorization_parameters,destinations,observed_metadata,issuer_verification,created_at)
-       SELECT template_id,2,issuer,mode,authorization_url,token_url,revocation_url,scopes,authorization_parameters,destinations,observed_metadata,'{"tokenEndpointAuthMethods":["none"]}'::jsonb,now()
+      `INSERT INTO occ.oauth_connection_template_versions(template_id,version,issuer,mode,authorization_url,token_url,revocation_url,scopes,authorization_parameters,destinations,observed_metadata,callback_path,created_at)
+       SELECT template_id,2,issuer,mode,authorization_url,token_url,revocation_url,scopes,authorization_parameters,destinations,observed_metadata,'/oauth/callback/Xhul5EOFX0P5wrIuAh8-IA',now()
        FROM occ.oauth_connection_template_versions WHERE template_id=$1 AND version=1`,
       [starter.id],
     );
-    assert.equal(await matches(2), true, "verified methods admit the same-issuer client");
+    assert.equal(
+      await matches(2),
+      false,
+      "a new version cannot authorize a URL on a legacy client",
+    );
     assert.deepEqual(
       (
         await db.migrator.query(
@@ -3502,6 +3510,21 @@ test(
       ).rows,
       [],
     );
+  },
+);
+
+test(
+  "OAuth callback migration expires pending consent and retires existing Template grants",
+  requiresHistoryPostgres,
+  async (context) => {
+    const fixture = await migrationHistoryFixture();
+    const db = await historyDatabase(context, fixture, "oauth_client_urls", { prefix: 106 });
+    await assertOAuthTemplateUpgrade(db, async () => {
+      assert.deepEqual(await runHistoryMigration(db, "production"), {
+        ok: true,
+        history: "preOAuthClientTokenUrls",
+      });
+    });
   },
 );
 
@@ -4989,7 +5012,8 @@ test(
       [103, "preNamespaceParticipantsRan"],
       [104, "preNarrowGitHubTokenScopes"],
       [105, "preCredentialClientReceipts"],
-      [106, "preUpstreamProxyCredentialSources"],
+      [106, "preOAuthClientTokenUrls"],
+      [107, "preUpstreamProxyCredentialSources"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -5141,7 +5165,8 @@ test(
       [103, "preNamespaceParticipantsRan"],
       [104, "preNarrowGitHubTokenScopes"],
       [105, "preCredentialClientReceipts"],
-      [106, "preUpstreamProxyCredentialSources"],
+      [106, "preOAuthClientTokenUrls"],
+      [107, "preUpstreamProxyCredentialSources"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -5331,7 +5356,8 @@ test(
       [103, "preNamespaceParticipantsRan"],
       [104, "preNarrowGitHubTokenScopes"],
       [105, "preCredentialClientReceipts"],
-      [106, "preUpstreamProxyCredentialSources"],
+      [106, "preOAuthClientTokenUrls"],
+      [107, "preUpstreamProxyCredentialSources"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -5360,6 +5386,9 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [107, "ALTER TABLE"],
+                [106, "CREATE TRIGGER"],
+                [105, "CREATE TRIGGER"],
                 [104, "ALTER TABLE"],
                 [103, "GRANT"],
                 [102, "CREATE FUNCTION"],
@@ -5404,7 +5433,10 @@ test(
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
         } else if (prefix === 106) {
-          // Abort after 0107 renames the Agent draft column.
+          // Abort after the callback columns and index have been installed.
+          failAt = "";
+        } else if (prefix === 107) {
+          // Abort after 0108 renames the Agent draft column.
           failAt = `IF NOT EXISTS (
             SELECT 1 FROM pg_attribute WHERE attrelid='occ.agents'::regclass
               AND attname='network_proxy_credential_source_id' AND NOT attisdropped

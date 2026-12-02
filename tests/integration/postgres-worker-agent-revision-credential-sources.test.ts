@@ -52,6 +52,7 @@ import { createPostgresControllerAuth } from "../helpers/password-hasher.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import type { RevisionFixture } from "../helpers/postgres-worker-refused-candidate.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
+import { redirectProviderFetch, startProviderServer } from "../helpers/provider-http-transport.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { jsonLineDestination } from "../helpers/json-lines.ts";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
@@ -2559,14 +2560,16 @@ cases.revisionTest(
       // The controlled issuer and supervisor let it persist without a live readiness receipt.
       const expiry = { exp: Math.floor(Date.now() / 1_000) + 3_600 };
       const replacement = `e30.${Buffer.from(JSON.stringify(expiry)).toString("base64url")}.${randomUUID()}`;
-      const issuer = context.mock.method(
-        globalThis,
-        "fetch",
-        async (...[url, request]: Parameters<typeof fetch>) => {
-          assert.equal(String(url), BUILTIN_CODEX_OAUTH_PRESET.tokenUrl);
-          assert.equal(request?.method, "POST");
-          return Response.json({ access_token: replacement, refresh_token: randomUUID() });
-        },
+      const issuer = await startProviderServer(context, (request, response) => {
+        assert.equal(request.method, "POST");
+        request.resume();
+        response.setHeader("content-type", "application/json");
+        response.end(JSON.stringify({ access_token: replacement, refresh_token: randomUUID() }));
+      });
+      redirectProviderFetch(
+        context,
+        new Set([BUILTIN_CODEX_OAUTH_PRESET.tokenUrl]),
+        `http://127.0.0.1:${issuer.port}`,
       );
       const schedule = () =>
         fixture.state.read((view) =>
@@ -2599,7 +2602,7 @@ cases.revisionTest(
       const observedSchedule = await schedule();
       assert.equal(observedSchedule?.due, false);
       assert.equal(observedSchedule?.scheduledVersion, committed.version);
-      assert.equal(issuer.mock.callCount(), 1);
+      assert.deepEqual(issuer.requests, ["/oauth/token"]);
       assert.equal(gateway.updates.length, 1);
       assert.equal(gateway.provider()?.resourceVersion, providerVersion);
       assert.equal(gateway.status()?.receipt?.kind, "PROVIDER_MUTATION_KIND_OBSERVE");

@@ -138,12 +138,23 @@ export interface OAuthConnectionRegistration {
   readonly clientId: string;
 }
 
+/** A refresh transport must win custody and mark the first possible write before sending. */
+export interface OAuthRefreshAttempt {
+  /** Wait for the exclusive grant claim once the connection is ready. */
+  claim(): Promise<void>;
+  /** Call synchronously before writing. A refusal must stop the request. */
+  sending(): void;
+}
+
 /** Server-owned registration and its private credential reader, resolved for one account. */
 export interface OAuthConnectionClient {
   readonly registration: OAuthConnectionRegistration;
   readonly readSecret?: (signal: AbortSignal) => Promise<string>;
   /** Sends only to the token endpoint vetted for the original consent version. */
-  readonly fetchToken?: (init: RequestInit) => Promise<Response>;
+  readonly fetchToken: (request: {
+    readonly init: RequestInit;
+    readonly attempt: OAuthRefreshAttempt;
+  }) => Promise<Response>;
 }
 
 /** Trusted handoff from code exchange. The Token Service retains the reusable grant. */

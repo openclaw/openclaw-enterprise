@@ -152,10 +152,10 @@ import { routePermissionMetadata, type RequiredPermission } from "./http/permiss
 import { presetHandlers } from "./http/presets.ts";
 import { connectionTemplateHandlers } from "./http/connection-templates.ts";
 import {
-  CONNECTION_CALLBACK_PATH,
   connectionCallbackOperation,
-  connectionCallbackSchema,
+  connectionCallbackRoutes,
   createConnectionCallback,
+  documentConnectionCallback,
   namespaceConnectionHandlers,
 } from "./http/connections.ts";
 import {
@@ -1322,10 +1322,8 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
   });
 
   const connectionOrigin = publicOrigin ?? browserOrigin?.origin;
-  const connectionRedirectUri =
-    connectionOrigin && `${connectionOrigin}${CONNECTION_CALLBACK_PATH}`;
   const handlers: ResourceHandlers = {
-    ...namespaceConnectionHandlers(connectionRedirectUri),
+    ...namespaceConnectionHandlers(connectionOrigin),
     ...resourceHandlers,
     ...sandboxPolicyHandlers,
     ...createAgentHandlers({
@@ -1858,10 +1856,8 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
             holdSession: (unit: PlatformUnitOfWork) =>
               options.auth.holdSession(unit, session, request),
           }),
-          meta: {
-            requestId: request.id,
-            ...(connectionRedirectUri ? { redirectUri: connectionRedirectUri } : {}),
-          },
+          publicOrigin: connectionOrigin,
+          meta: { requestId: request.id },
           discover: options.discoverMcpAuthorization ?? discoverMcpAuthorization,
           controller: controller!,
           actorId: context.actorId,
@@ -3442,61 +3438,66 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       },
       nativeAdmin.resolveReturn,
     );
-    routes.get<RouteGenericInterface, { rateLimit: RequestRateLimiter }>(
-      CONNECTION_CALLBACK_PATH,
-      {
-        schema: connectionCallbackSchema,
-        config: { rateLimit: new RequestRateLimiter(60, 5) },
-        onRequest: async (request, reply) => {
-          reply.header("referrer-policy", "no-referrer").header("cache-control", "no-store");
-          const retryAfter = request.routeOptions.config.rateLimit.consume(request.ip);
-          if (retryAfter !== undefined) {
-            reply.header("retry-after", String(retryAfter));
-            throw failure(
-              429,
-              "RATE_LIMITED",
-              "Too many OAuth callback requests. Wait before retrying.",
-            );
-          }
-          await admit(request, connectionCallbackOperation);
-        },
-        preHandler: async (request) => resolveIdentity(request, connectionCallbackOperation),
+    const callback = createConnectionCallback({
+      publicOrigin: connectionOrigin,
+      withCurrentSession: (request, work) => {
+        const admitted = admissions.get(request);
+        if (admitted?.method !== "session") {
+          throw failure(403, "FORBIDDEN", "A current browser session is required.");
+        }
+        return options.auth.withSessionAuthority(admitted.session, () =>
+          work((unit) => options.auth.holdSession(unit, admitted.session, request)),
+        );
       },
-      createConnectionCallback({
-        withCurrentSession: (request, work) => {
-          const admitted = admissions.get(request);
-          if (admitted?.method !== "session") {
-            throw failure(403, "FORBIDDEN", "A current browser session is required.");
-          }
-          return options.auth.withSessionAuthority(admitted.session, () =>
-            work((unit) => options.auth.holdSession(unit, admitted.session, request)),
-          );
-        },
-        getController: () => controller,
-        getContext: (request) => contexts.get(request),
-        auditEvent: (request, context, target) =>
-          event(
-            connectionCallbackOperation,
-            request,
-            target,
-            "mutation",
-            context,
-            undefined,
-            undefined,
-            {
-              action: "create",
-              // OCC supplies the saved connection after consuming and authorizing its attempt.
-              resource: {
-                kind: "credential_source",
-                id: target.namespaceId!,
-                namespaceId: target.namespaceId!,
-              },
+      getController: () => controller,
+      getContext: (request) => contexts.get(request),
+      auditEvent: (request, context, target) =>
+        event(
+          connectionCallbackOperation,
+          request,
+          target,
+          "mutation",
+          context,
+          undefined,
+          undefined,
+          {
+            action: "create",
+            // OCC supplies the saved connection after consuming and authorizing its attempt.
+            resource: {
+              kind: "credential_source",
+              id: target.namespaceId!,
+              namespaceId: target.namespaceId!,
             },
-          ),
-        auditFailure: (request, context, reasonCode) =>
-          rejectedMutation(connectionCallbackOperation, request, context, reasonCode),
-      }),
-    );
+          },
+        ),
+      auditFailure: (request, context, reasonCode) =>
+        rejectedMutation(connectionCallbackOperation, request, context, reasonCode),
+    });
+    const callbackLimit = new RequestRateLimiter(60, 5);
+    for (const [path, schema] of connectionCallbackRoutes) {
+      routes.get<RouteGenericInterface, { rateLimit: RequestRateLimiter }>(
+        path,
+        {
+          schema,
+          config: { rateLimit: callbackLimit, swaggerTransform: documentConnectionCallback },
+          onRequest: async (request, reply) => {
+            reply.header("referrer-policy", "no-referrer").header("cache-control", "no-store");
+            const retryAfter = request.routeOptions.config.rateLimit.consume(request.ip);
+            if (retryAfter !== undefined) {
+              reply.header("retry-after", String(retryAfter));
+              throw failure(
+                429,
+                "RATE_LIMITED",
+                "Too many OAuth callback requests. Wait before retrying.",
+              );
+            }
+            await admit(request, connectionCallbackOperation);
+          },
+          preHandler: async (request) => resolveIdentity(request, connectionCallbackOperation),
+        },
+        callback,
+      );
+    }
     routes.route({
       method: "GET",
       url: nativeAdminStatusOperation.path,

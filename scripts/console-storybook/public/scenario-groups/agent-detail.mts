@@ -1621,7 +1621,7 @@ export function createAgentDetailScenarios({
         name: "No eligible OAuth Client for a Plugin Template",
         rules: [{ suffix: "/connections/oauth-clients", method: "GET", data: [] }],
         description:
-          "The selected Template has no compatible Client. The dialog explains the missing registration and cannot start consent.",
+          "The selected Template has no compatible Client. An Installation administrator can open the Template to copy its callback URL and register a Client.",
         gap: "Client eligibility is simulated; this does not prove Namespace authorization or TokenService custody.",
       },
       pluginAccountConsentClientsLoading: {
@@ -1699,8 +1699,8 @@ export function createAgentDetailScenarios({
           click("Connect account"),
         ],
         description:
-          "An Installation administrator sees the unverified Google starter and can edit it instead of creating a duplicate. Consent remains unavailable until a verified version and eligible client exist.",
-        gap: "Template verification and permission responses are simulated. This does not contact Google, register an OAuth client, or start consent.",
+          "An Installation administrator can review and save the existing Google starter. Sign-in needs a saved template and an eligible client.",
+        gap: "Template and permission responses are simulated. This does not contact Google, register an OAuth client, or start consent.",
       },
       slackMcpSavedToolsUnavailable: {
         ...slackMcpBase,

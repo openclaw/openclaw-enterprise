@@ -634,8 +634,6 @@ function createCredentialServices({
     installationId,
     transactions,
     authority,
-    tokenServiceTimeoutMs: CONNECTION_OPERATION_TIMEOUT_MS,
-    oauthIssuer,
     timestamp: resourceValues.timestamp,
   });
   const credentialClientAdministration = createCredentialClientAdministration({

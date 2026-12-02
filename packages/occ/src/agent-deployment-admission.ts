@@ -210,10 +210,7 @@ export interface DeploymentAdmissionDependencies {
   >;
   readonly harnessAuth: Pick<
     ReturnType<typeof createHarnessAuthOperations>,
-    | "admitHarnessAuth"
-    | "credentialSourceHarnessAuthSnapshot"
-    | "requireCredentialSourceDrivers"
-    | "requireModelSource"
+    "admitHarnessAuth" | "requireCredentialSourceDrivers" | "requireModelSource"
   >;
   readonly repositoryPolicy: Pick<
     ReturnType<typeof createRepositoryPolicyOperations>,
