@@ -1441,9 +1441,33 @@ exec "$0.fixture" "$@"
         matchOutput(stderr, /migration-deploy-apply\/preflight-migration\.log/);
         matchOutput(stderr, /Do not replay the Job/);
         assert.equal(stderr.includes(marker), false);
-        assert.equal(field((await readMigrationStages(f)).apply, "state"), "creating");
+        const apply = evidenceObject((await readMigrationStages(f)).apply, "apply journal entry");
+        assert.ok(apply.state === "creating", "expected the apply journal to be in creating");
         await assert.rejects(attempt(), /evidence directory is locked/);
-        await assertHeld(1);
+        const retained = await assertHeld(1);
+        const created = evidenceObject(
+          evidenceArray(retained.created, "preflight creations").at(-1),
+          "apply Job creation",
+        );
+        const jobs = Object.entries(evidenceObject(retained.jobs, "retained apply Jobs"));
+        const [entry] = jobs;
+        assert.ok(jobs.length === 1 && entry, "expected exactly one retained apply Job");
+        const [jobName, value] = entry;
+        const job = evidenceObject(value, "retained apply Job");
+        const metadata = evidenceObject(job.metadata, "retained Job metadata");
+        assert.ok(created.kind === "job.batch" && job.kind === "Job", "expected an apply Job");
+        assert.ok(
+          jobName.length > 0 &&
+            jobName === apply.name &&
+            jobName === created.name &&
+            jobName === metadata.name,
+          "expected the journaled apply Job name",
+        );
+        const uid = created.uid;
+        assert.ok(
+          typeof uid === "string" && uid.length > 0 && metadata.uid === uid,
+          "expected the original apply Job UID",
+        );
       });
     }
 
@@ -3149,6 +3173,7 @@ exec "$0.fixture" "$@"
             installation,
           ),
         );
+        assert.equal(failure.code, 1);
         if (twoCluster) {
           assert.ok(f.executionReads.includes("/api/v1/namespaces"));
           assert.deepEqual(
@@ -3162,7 +3187,6 @@ exec "$0.fixture" "$@"
         }
         if (scenario === "worker-patch-denied") {
           assert.deepEqual(f.stopRequests, []);
-          assert.equal(failure.code, 1);
           matchOutput(
             failure.stderr,
             /Kubernetes denied patch on worker Deployment system\/openclaw-enterprise-worker\. Obtain patch access before resuming\./u,
@@ -3174,7 +3198,6 @@ exec "$0.fixture" "$@"
         } else if (denyAdmission) {
           const writer = denyAdmission === "worker" ? "Worker" : "API";
           assert.deepEqual(f.stopRequests, []);
-          assert.equal(failure.code, 1);
           assert.ok(
             failure.stderr.includes(
               `Server-side dry-run of the ${writer} stop failed for system/openclaw-enterprise-${denyAdmission}.`,
@@ -3191,7 +3214,6 @@ exec "$0.fixture" "$@"
           await assertStoppedBeforeWriters(f);
           assert.equal(existsSync(join(f.evidence, "helm-started")), false);
         } else if (foreignExecution) {
-          assert.equal(failure.code, 1);
           assert.deepEqual(f.stopRequests, []);
           matchOutput(
             failure.stderr,
@@ -3199,7 +3221,6 @@ exec "$0.fixture" "$@"
           );
           await assertStoppedBeforeWriters(f);
         } else if (foreign || inactive) {
-          assert.equal(failure.code, 1);
           assert.deepEqual(f.stopRequests, []);
           const reason = foreign ? "is not owned by the expected tenant" : "must be active";
           const placement = inactiveExecution
@@ -3213,7 +3234,6 @@ exec "$0.fixture" "$@"
           );
           await assertStoppedBeforeWriters(f);
         } else if (scenario === "no-result") {
-          assert.equal(failure.code, 1);
           assert.deepEqual(f.stopRequests, []);
           matchOutput(
             failure.stderr,
@@ -3221,7 +3241,6 @@ exec "$0.fixture" "$@"
           );
           await assertStoppedBeforeWriters(f);
         } else if (conflict) {
-          assert.equal(failure.code, 1);
           matchOutput(failure.stderr, /recorded Agents' drafts do not fit/);
           // This assertion distinguishes a real preflight refusal from later failure at Stop.
           assert.deepEqual(f.stopRequests, []);
@@ -3254,7 +3273,6 @@ exec "$0.fixture" "$@"
             /extra-gateway-egress|supervisor|0\.0\.0\.0\/0|172\.0\.0\.0\/8/,
           );
         } else {
-          assert.equal(failure.code, 1);
           matchOutput(failure.stderr, /Agent Stop is incomplete/);
           if (scenario === "listener-conflict") {
             assert.ok(
