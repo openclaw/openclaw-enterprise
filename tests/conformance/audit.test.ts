@@ -1118,9 +1118,19 @@ test("HTTP chat audit queue keeps SQLite off the caller's thread and commits bef
     await Promise.all(together.map((event) => queue.enqueue(event))),
     together.map(() => true),
   );
-  await waitUntil("grouped chat audit events to drain", () =>
-    [first, ...together].every((event) => delivered.has(event.id)),
-  );
+  // The queue's worker thread deletes a delivered row after the delivery callback returns.
+  const drained = new DatabaseSync(join(queueDir, "events.sqlite"), { readOnly: true });
+  try {
+    const stored = drained.prepare("SELECT count(*) AS n FROM events");
+    await waitUntil(
+      "grouped chat audit events to drain",
+      () =>
+        [first, ...together].every((event) => delivered.has(event.id)) &&
+        (stored.get() as { n: number }).n === 0,
+    );
+  } finally {
+    drained.close();
+  }
 
   // Close lets a write already sent finish before the database closes.
   const last = chatEvent("prn_last");
