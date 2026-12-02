@@ -211,6 +211,16 @@ export function createOpenShellBackend(
   });
 }
 
+export function isOpenShellGatewayEligible(
+  backend: OpenShellBackendDefinition | undefined,
+): boolean {
+  const { endpoint, auth } = backend?.configuration ?? {};
+  return (
+    endpoint?.startsWith("https://") === true &&
+    (auth?.mode === "mtls" || auth?.mode === "bearerTokenFile")
+  );
+}
+
 /** Operator-mode Workspaces reuse the exact Kubernetes namespace name. */
 export function openShellWorkspaceName(namespace: Readonly<Namespace>): string {
   const name = namespace.name;

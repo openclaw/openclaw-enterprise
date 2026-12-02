@@ -70,7 +70,7 @@ Choose unused local ports for the OCE API, HTTPS Console and Kubernetes API. The
 
 If you build from source and your network inspects HTTPS, [configure the proxy CA for source builds](../operate/troubleshooting.md#source-build-fails-tls-certificate-verification) before running `occ dev up`.
 
-The [plugin network policy](../../snippets/openshell-quickstart/plugin-network-policy.yaml), copied to `$RUN_DIR/artifacts.yaml`, grants the two pinned Codex binaries read-only HTTPS access to the listed package hosts.
+The [plugin network policy](../../snippets/openshell-quickstart/plugin-network-policy.yaml), copied to `$RUN_DIR/artifacts.yaml`, lists the package hosts and pinned Codex binaries. When the Agent enables a hosted plugin, its selected binary can download packages from those hosts without sending the PAT.
 
 ```bash
 # Select an isolated state directory and the Kubernetes-only OpenShell profile.
@@ -98,7 +98,7 @@ The launcher selects OCC TokenService and the OpenShell Sandbox that supplies
 native Credential Proxy delivery. See [Driver setup](../integrations/drivers.md#configure-managed-credential-delivery)
 before changing the generated configuration.
 
-Run the configuration script from the matching checkout. It removes the
+Run the [configuration script](../../snippets/openshell-quickstart/configure-installation.mts) from the matching checkout. It removes the
 generated rule that lets Git reach `github.com:443` without inspection and
 selects the curated Codex plugin catalog. Git access requires an explicit
 [repository grant](../repository-credentials.md#set-github-app-access-for-an-openshell-agent).

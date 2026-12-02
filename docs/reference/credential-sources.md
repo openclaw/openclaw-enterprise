@@ -8,14 +8,14 @@ reads use separate Sandbox network access and return the upstream response; they
 do not need a Source. The older [protected metadata Source](credential-sources/protected-repository-metadata.md)
 is deprecated and retired from Credential Design 1.0, pending code removal.
 [Runtime Secret placement](drivers/kubernetes-compute/storage-and-credentials.md#runtime-credentials)
-covers Channel and Gateway Secret delivery.
+covers Channel and Gateway Secret delivery. An authorized caller can also select a ready static OCC-owned Source for a dedicated Kubernetes Gateway through [Configuration secret bindings](configuration/secrets.md#secret-bindings), independently of any Proxy binding.
 
 <a id="intended-credential-flow"></a>
 
 ## How Agent credentials work
 
 1. Select a model Source, a Source in a Plugin connection, or GitHub repositories for the Agent. The selection grants no access by itself.
-2. OCC checks exact Source and repository permissions. It applies the Installation's network ceiling and matches the requested operations against a provider preset or the Source's Connection Template.
+2. OCC checks exact Source and repository permissions. It applies the Installation's network ceiling and matches the requested operations against a provider preset or the Source's Connection Template, scoped to [an executable or every process in the Agent](drivers/credential-proxy.md#interface).
 3. OCC saves the bindings and their policy in the Agent revision. The Sandbox enforces the network policy, and Credential Proxy injects credentials only for permitted requests. The Harness uses placeholders.
 4. TokenService commits credential replacements. With OCC custody, Proxy updates existing delivery copies. With OpenShell custody, it checks the updated authoritative Provider. A failed delivery can be retried.
 
@@ -28,15 +28,19 @@ for implementation details.
 | Path                   | Support and limits                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Managed model Source   | Dedicated OpenClaw and Codex support static OpenAI Responses credentials. OCC derives exact first-deployment requests when the Installation allows the stock runtime executable. Dedicated Codex also accepts a built-in device-login Source or a static Codex PAT. [Native model requests](credential-sources/managed-static.md#native-model-requests)                                                                                                                                             |
-| Console and Agent API  | Console can create a static Source in Credentials and create, reuse, or switch a compatible ready Namespace model Source when saving an Agent draft. See [Console Agent creation](console/create-and-deploy.md#create-an-agent). The Agent API requires the model Source in both `harnessAuth` and `credentialSources`; deploy the saved draft. Guided creation with a managed Source returns `409`.                                                                                                |
+| Console and Agent API  | Credentials creates static or Template OAuth Sources and starts Codex login. Agent drafts reuse or switch compatible ready model Sources. See [Console Agent creation](console/create-and-deploy.md#create-an-agent). The Agent API requires the model Source in both `harnessAuth` and `credentialSources`; deploy the saved draft. Guided creation with a managed Source returns `409`.                                                                                                           |
 | Native Git             | Native OpenShell Git supports Dedicated Codex. TokenService maintains a finite installation token for a Namespace Source. The Source uses an Installation or same-Namespace GitHub App Client. Each Agent gets its own admitted Repository policy. [Repository credentials](repository-credentials.md)                                                                                                                                                                                              |
 | Plugin Sources         | OCC admits Template-backed OAuth and static MCP selections and freezes their Template policy. PluginDriver filters discovered tools to deployable selections. A live Slack OAuth Agent tool and an unselected-tool denial were verified in [#4673](https://github.com/openclaw/openclaw-enterprise/pull/4673). Live Google OAuth and static Slack execution remain unverified.                                                                                                                      |
 | Custody and delivery   | OCC TokenService stores private material; Proxy owns delivery copies. The [OpenShell custody preview](credential-sources/managed-static.md#preview-openshell-custody) attaches authoritative Providers for static Bearer Sources, including generic keys and PATs, with one binding per Source per Sandbox. It does not support OAuth or GitHub App Sources. Stop and withdrawal detach Providers; Source deletion removes them. Use Stop before replacing an active managed-credential deployment. |
 | Refresh and withdrawal | OCC custody updates delivery copies and checks serving receipts. For OpenShell custody, manual push verifies Provider metadata; verify the running Sandbox separately. Before renewal is due, Git maintenance retries recorded pending delivery with the committed version. See [retry](#retry-credential-delivery) and [withdrawal](credential-sources/withdrawal.md).                                                                                                                             |
 
-OpenShell may inject a credential into a matching plaintext HTTP request on port 443. Executable rules include descendant processes. Substitution is not restricted
+OpenShell 0.1.9 may inject a credential into a matching plaintext HTTP request on
+port 443 or a [custom Codex model port](credential-sources/managed-static.md#custom-openai-compatible-endpoints).
+Executable rules include descendant processes. Substitution is not restricted
 to exact Bearer presentation. Sandbox attach, detach, and activation address the
-Sandbox by name. See [Credential Proxy](drivers/credential-proxy.md) for admission
+Sandbox by name. The [Strands Box preview](drivers/strands-box.md#use-a-managed-openai-source)
+also supports one dedicated Codex Agent with one static OpenAI Source (stop before rotation).
+See [Credential Proxy](drivers/credential-proxy.md) for admission
 and enforcement limits.
 
 Live verification at `a009380c` covered Dedicated Codex OAuth and Git rotation in one
@@ -69,7 +73,7 @@ For example, register an OpenAI API key as a managed static Source with `POST /n
 }
 ```
 
-The caller needs `credential_source:create` on a ready Namespace. The response contains the Source ID and metadata, never the credential. See [managed static sources](credential-sources/managed-static.md) for the complete API and first-deployment example. To create a Template-backed OAuth Source, start the separate [browser consent workflow](connection-templates.md#connect-an-account). TokenService creates that Source only after the provider returns a grant.
+The caller needs `credential_source:create` on a ready Namespace. The response contains the Source ID and metadata, never the credential. See [managed static sources](credential-sources/managed-static.md) for the complete API and first-deployment example. To create a Template-backed OAuth Source, start the separate [browser consent workflow](connection-templates.md#connect-an-account). TokenService creates that Source only after the provider returns a grant. The built-in Codex OAuth choice uses Agent device login and requires both Namespace Agent `create` and Credential Source `create`.
 
 ## Read and list sources
 
@@ -102,7 +106,7 @@ OCC qualifies the complete policy against the selected OpenShell Sandbox and Cre
 
 Bind a static `codex-pat` Source for model access. First deployment can use the
 [seven fixed PAT requests](credential-sources/managed-static.md#codex-pat) allowed
-by the Installation. That reference also describes the temporary transport exception.
+by the Installation. A dedicated Agent with an enabled hosted plugin also receives its [selected plugin requests](drivers/codex-plugin.md#hosted-requests-with-a-managed-pat). The PAT reference describes the temporary transport exception.
 For hosted Apps, [enroll the PAT](../guides/deploy/credential-lifecycle.md#enroll-a-codex-pat-source)
 and grant the caller Source operate access. The Codex Plugin Driver verifies the account with the issuer. This covers Codex hosted Apps, which use their own catalog.
 
@@ -130,7 +134,7 @@ Withdrawal removes an Agent's access without deleting the Source. See [withdrawa
 
 Use `DELETE /namespaces/:namespaceId/credential-sources/:credentialSourceId` to retire a Source. With OCC custody, Proxy retires delivery copies before TokenService removes the credential. A Proxy failure returns `503` and retains the Source and credential for retry. With OpenShell custody, TokenService deletes the authoritative Provider and profile.
 
-Static deletion requires `credential_source:delete`. An OAuth owner can disconnect with exact Source read and operate permissions. Other callers need `credential_source:delete`. A blocking reference, including a saved Plugin selection, returns `409` before OCC changes the Source or records OAuth revocation. Clear the saved selection and, for a deployed binding, use the authorized Agent withdrawal and remove the remaining references. The Worker can retry pending OAuth retirement after a Proxy failure. See [managed static deletion](credential-sources/managed-static.md#delete-a-source) and [OAuth consent](connection-templates.md#connect-an-account).
+Static deletion requires `credential_source:delete`. An OAuth owner can disconnect with exact Source read and operate permissions. Other callers need `credential_source:delete`. A blocking reference, including a Configuration Gateway binding or saved Plugin selection, returns `409` before OCC changes the Source or records OAuth revocation. Clear the saved selection and, for a deployed binding, use the authorized Agent withdrawal and remove the remaining references. The Worker can retry pending OAuth retirement after a Proxy failure. See [managed static deletion](credential-sources/managed-static.md#delete-a-source) and [OAuth consent](connection-templates.md#connect-an-account).
 
 ## Errors
 

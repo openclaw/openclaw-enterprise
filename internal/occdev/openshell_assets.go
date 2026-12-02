@@ -243,7 +243,7 @@ func downloadArchiveAttempt(ctx context.Context, url, destination, expected stri
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
 		status := response.StatusCode
-		return status == http.StatusRequestTimeout || status == http.StatusTooManyRequests || status >= 500 && status <= 599,
+		return transientManifestHTTPStatus(status),
 			fmt.Errorf("download %s failed: HTTP %d", url, status)
 	}
 	file, err := os.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)

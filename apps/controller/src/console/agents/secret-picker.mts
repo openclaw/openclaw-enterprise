@@ -39,7 +39,7 @@ import {
 } from "./list.mjs";
 import { NAME_MAX_CHARACTERS, namespaceNameProblem } from "../namespaces.mjs";
 import { createRequestTurns, type RequestInTurn } from "../request-turns.mjs";
-import { secretValueControl } from "../secrets.mjs";
+import { credentialValueControl } from "../credential-value.mjs";
 
 // A preview can show an existing reference without a live Namespace or request function.
 type SecretContext = Partial<AgentAccessContext> & {
@@ -326,6 +326,15 @@ export function renderSecretReference(context: SecretContext, source?: SecretRef
   } else {
     node.replaceChildren(secretMetadataLink(source.namespaceId, source.id, known));
   }
+  function showUnavailable(text: string) {
+    const active = document.activeElement;
+    const linkWasFocused = active instanceof HTMLAnchorElement && active.parentElement === node;
+    node.textContent = text;
+    if (linkWasFocused) {
+      node.tabIndex = -1;
+      node.focus({ preventScroll: true });
+    }
+  }
   readSecretMetadata(context, context.request, href, source.id)
     .then((value) => {
       if (context.isCurrent && !context.isCurrent()) {
@@ -336,7 +345,7 @@ export function renderSecretReference(context: SecretContext, source?: SecretRef
         if (key !== null) {
           resolvedSecretNames.delete(key);
         }
-        node.textContent = `${bound} · Metadata unavailable`;
+        showUnavailable(`${bound} · Metadata unavailable`);
         return;
       }
       const { name } = secret;
@@ -360,13 +369,15 @@ export function renderSecretReference(context: SecretContext, source?: SecretRef
       // it is unreadable, or deleted after a historical version bound it (finding 2619). A caller
       // just found to be no administrator gets the same sentence as any member (finding D760).
       if (responseFields(cause).unlisted === true || refusedAsNonAdministrator(cause)) {
-        node.textContent = `${SECRET_UNLISTED} ${askForGrant("Secret read on it")}`;
+        showUnavailable(`${SECRET_UNLISTED} ${askForGrant("Secret read on it")}`);
         node.title = source.id;
       } else if (status === 403) {
-        node.textContent = `A Secret is bound. Its name is hidden because your access does not include reading it. ${askForGrant("Secret read on it")}`;
+        showUnavailable(
+          `A Secret is bound. Its name is hidden because your access does not include reading it. ${askForGrant("Secret read on it")}`,
+        );
         node.title = source.id;
       } else {
-        node.textContent = `${bound} · Metadata unavailable`;
+        showUnavailable(`${bound} · Metadata unavailable`);
       }
       if (status === 401) {
         context.onExpired?.();
@@ -960,7 +971,7 @@ export function createSecretReferenceField({
     name.addEventListener("input", () => name.setCustomValidity(namespaceNameProblem(name.value)));
     // The Secrets page's value control: a multiline value is kept exactly, and a value the API
     // would refuse is named under the field before any request.
-    const { value, reveal, multiline } = secretValueControl(`create-${id}-value`);
+    const { value, reveal, multiline } = credentialValueControl(`create-${id}-value`);
     const valueField = formField({
       label: "Value",
       control: value,

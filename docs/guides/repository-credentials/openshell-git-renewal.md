@@ -1,6 +1,6 @@
 # Verify Git token renewal
 
-For Source-backed Git, TokenService renews the GitHub installation token independently of the Agent revision's saved Repository grant. A request still needs a valid Source credential and must match that grant. Token expiry does not withdraw the grant.
+For Source-backed Git, TokenService renews the GitHub installation token for every Agent attached to the Source. It refuses delivery, and `POST .../rotate` answers 503, while any attached Agent is withdrawn or no longer covered by its saved repository access; see [withdrawal](../../reference/credential-sources/withdrawal.md#withdraw-a-source-from-an-agent). A request still needs a valid Source credential and must match the revision's Repository grant. Token expiry does not withdraw the grant.
 
 Use [Source-backed Git enrollment](../repository-credentials.md#set-github-app-access-for-an-openshell-agent) and the operator shell
 from [first Agent setup](../deploy/deploy-first-agent.md), which defines `request`.
