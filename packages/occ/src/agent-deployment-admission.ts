@@ -2005,6 +2005,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       }
 
       const candidate = policyAdmittedRevision ?? prepareComputeRevision(compute, revisionDraft);
+      await admittedSources.assertTemplatesCurrent();
       if (gatewayTokenServiceInstanceId !== undefined) {
         requireGatewaySourceDelivery(compute, gatewayTokenServiceInstanceId);
       }
@@ -2036,7 +2037,6 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         }
       }
       assertProvidersCurrent();
-      await admittedSources.assertTemplatesCurrent();
       const revision = await state.revisions.createRevision(
         candidate,
         first?.digest,
