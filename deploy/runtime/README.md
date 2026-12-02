@@ -58,6 +58,12 @@ and pairing recovery. Remove this bridge once the source provides that contract.
 OCE omits restart scopes and keeps upstream policy unchanged.
 Previously scoped work may be refused; see
 [interrupted turns](../../docs/reference/agents/interrupted-turns.md).
+
+The last three patches backport
+[#210419](https://github.com/openclaw/openclaw/pull/210419),
+[#210400](https://github.com/openclaw/openclaw/pull/210400) and
+[#210409](https://github.com/openclaw/openclaw/pull/210409); remove each once pinned.
+
 Provenance `patches` records each patch's SHA-256 in order; tests compare
 `scripts/build-runtime-assets.ts` with the Dockerfile.
 

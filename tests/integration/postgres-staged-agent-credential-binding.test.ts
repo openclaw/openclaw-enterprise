@@ -1731,10 +1731,11 @@ test(
         await worker.stop();
       }
     };
+    type StopWork = { id: string; state: string; reason_code: string | null };
     const waitForStopWork = (agentId: string, label = "the Agent Stop work to complete") =>
       waitFor(label, async () => {
-        const { rows } = await pool.query<{ state: string; reason_code: string | null }>(
-          "SELECT state, reason_code FROM occ.controller_work WHERE namespace_id=$1 AND agent_id=$2 AND agent_target='stopped' ORDER BY created_at DESC LIMIT 1",
+        const { rows } = await pool.query<StopWork>(
+          "SELECT idempotency_key AS id, state, reason_code FROM occ.controller_work WHERE namespace_id=$1 AND agent_id=$2 AND agent_target='stopped' ORDER BY created_at DESC LIMIT 1",
           [namespaceId, agentId],
         );
         return ["succeeded", "failed_permanent"].includes(rows[0]?.state ?? "")
@@ -2993,6 +2994,7 @@ test(
       );
       assert.equal(refused.statusCode, 409, refused.body);
       assert.deepEqual(await deploymentEffects(nativeSource.id, targetAgent), before);
+      return refused.json().error;
     };
     const createCodexAgent = (prefix: string) =>
       createDedicatedAgent(`${prefix} ${randomUUID()}`, {
@@ -3384,12 +3386,57 @@ test(
               assert.equal(releaseData.configHash, sha256Hex(boxToml));
               assert.equal(releaseData.policyHash, sha256Hex(config?.data?.["policy.dw"] ?? ""));
 
-              await request("POST", `${base}/agents/${approved.id}/stop`, undefined, 202, box.app);
+              const path = `${base}/agents/${approved.id}`;
+              const held = mode === "pod-spec" && !previous ? harness.holdPodOnDelete() : undefined;
+              const material = `${harness.harnessName}-material`;
+              const materialUid = harness.getObject("Secret", material)?.metadata?.uid;
+              let firstStopId: string | undefined;
+              try {
+                const stop = held
+                  ? `${path}/stop?expectedActiveRevisionId=${revision.id}`
+                  : `${path}/stop`;
+                await request("POST", stop, undefined, 202, box.app);
+                if (held) {
+                  // Only the saved UID identifies the Pod. Queued work alone cannot prove refusal.
+                  type Attempt = { id: string; outcome: string; reason: string };
+                  const first = await waitFor("first Stop attempt", async () => {
+                    const { rows } = await pool.query<Attempt>(
+                      `SELECT w.idempotency_key AS id, a.outcome, a.details->>'reasonCode' AS reason
+                       FROM occ.controller_work w JOIN occ.audit_events a ON a.details->>'workId'=w.idempotency_key
+                       WHERE w.namespace_id=$1 AND w.agent_id=$2 AND w.agent_target='stopped'
+                       AND a.action='reconcile' AND a.details->>'attemptCount'='1'`,
+                      [namespaceId, approved.id],
+                    );
+                    return rows[0];
+                  });
+                  assert.equal(first.outcome, "failure");
+                  assert.equal(first.reason, "DEPENDENCY_UNAVAILABLE");
+                  firstStopId = first.id;
+                  assert.equal(held.listedUid(), harness.podUid);
+                  assert.equal(harness.hasObject("Deployment", harness.harnessName), false);
+                  assert.ok(materialUid);
+                  assert.equal(harness.getObject("Secret", material)?.metadata?.uid, materialUid);
+                  const error = await assertRefusedBoxDeploy(approved, box.app);
+                  assert.equal(error.code, "RESOURCE_CONFLICT");
+                  assert.equal(
+                    error.message,
+                    "Replacing an active staged managed-credential revision is not supported. Complete Stop before deploying again.",
+                  );
+                  const agent = await request("GET", path, undefined, 200, box.app);
+                  assert.equal(agent.activeRevisionId, revision.id);
+                  assert.equal(agent.desiredRuntimeState, "stopped");
+                }
+              } finally {
+                held?.release();
+              }
               const stopResult = await waitForStopWork(
                 approved.id,
                 "AMD64 Strands Box Agent to stop",
               );
               assert.equal(stopResult.state, "succeeded", stopResult.reason_code ?? "");
+              if (firstStopId) {
+                assert.equal(stopResult.id, firstStopId);
+              }
               assert.equal(
                 harness.hasObject("Deployment", `gateway-${digest(approved.id)}`),
                 false,
@@ -3401,7 +3448,7 @@ test(
               assert.equal(harness.hasObject("Deployment", harness.harnessName), false);
               assert.equal(harness.hasObject("ConfigMap", harness.harnessName), false);
               assert.equal(harness.hasObject("ConfigMap", `${harness.harnessName}-release`), false);
-              assert.equal(harness.hasObject("Secret", `${harness.harnessName}-material`), false);
+              assert.equal(harness.hasObject("Secret", material), false);
             },
             5,
           );

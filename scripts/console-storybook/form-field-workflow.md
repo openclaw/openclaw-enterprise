@@ -75,6 +75,13 @@ each story at 1440 and at 390.
     with the caret before the curly quote. The message gives its line and
     column and suggests a straight double quote. Press Shift+Right and type
     `"`. The error clears and the rest of the draft stays intact.
+14. Open **Pages / Create Agent / Member with Agent create**. Choose an
+    existing **API key Secret** and choose a model, or use
+    **Enter model ID manually**. In **Agent name**, use an input
+    method to compose part of the name. With **Create Agent** enabled, press
+    Enter to confirm the text. Check that the field keeps the text and focus
+    and that the request log shows no validation or save. Once composition
+    ends, press Enter again. The simulated draft opens with the finished name.
 
 ## Stored Preset refusal
 
