@@ -4796,40 +4796,6 @@ test(
         );
         assert.match(reverseZaiCollision.error.message, /distinct environment variables/);
 
-        // Configuration variables are reserved against direct bindings only: an Agent without
-        // a direct binding keeps deploying when its Configuration names the model variable.
-        const modelOnlyEnvConfig = (
-          await directRequest(
-            "POST",
-            `${directBase}/configurations`,
-            {
-              kind: "agent",
-              values: { ...openclawConfigValues, env: { vars: { OPENAI_API_KEY: "x" } } },
-            },
-            201,
-          )
-        ).data;
-        const modelOnlyEnvAgent = (
-          await directRequest(
-            "POST",
-            `${directBase}/agents`,
-            {
-              name: `Model only with Configuration variable ${randomUUID()}`,
-              configurationId: modelOnlyEnvConfig.id,
-              executionMode: "dedicated",
-              harnessAuth: { method: "credential_source", sourceId: modelSource.id },
-              credentialSources: [{ sourceId: modelSource.id }],
-            },
-            201,
-          )
-        ).data;
-        await directRequest(
-          "POST",
-          `${directBase}/agents/${modelOnlyEnvAgent.id}/deploy`,
-          {},
-          202,
-        );
-
         // Plugin env collision at admission -> 409.
         const slackTemplate = (
           await directRequest(
@@ -4899,6 +4865,47 @@ test(
           409,
         );
         assert.match(pluginEnvCollision.error.message, /distinct environment variables/);
+
+        // Configuration variables are reserved against direct bindings only: an Agent without
+        // a direct binding keeps deploying when its Configuration names a Plugin variable.
+        const pluginEnvConfig = (
+          await directRequest(
+            "POST",
+            `${directBase}/configurations`,
+            {
+              kind: "agent",
+              values: {
+                ...openclawConfigValues,
+                env: { vars: { [slack.credentialEnvironment]: "configured-value" } },
+              },
+            },
+            201,
+          )
+        ).data;
+        const pluginOnlyAgent = (
+          await directRequest(
+            "POST",
+            `${directBase}/agents`,
+            {
+              name: `Plugin without direct binding ${randomUUID()}`,
+              configurationId: pluginEnvConfig.id,
+              executionMode: "dedicated",
+              harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+              credentialSources: [{ sourceId: modelSource.id }],
+              plugins: {
+                [slack.id]: {
+                  enabled: true,
+                  driverPolicy: {
+                    releaseSha256: slack.releaseSha256,
+                    credentials: { [slack.slotId]: slackSource.id },
+                  },
+                },
+              },
+            },
+            201,
+          )
+        ).data;
+        await directRequest("POST", `${directBase}/agents/${pluginOnlyAgent.id}/deploy`, {}, 202);
 
         // Pause after the model and CRM reads. Billing is last, and its Source lock
         // lets an independent session edit either earlier Template before the recheck.
