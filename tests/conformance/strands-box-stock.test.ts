@@ -26,7 +26,10 @@ import {
   strandsBoxRepositoryCredentialRequests,
   strandsBoxRepositoryMetadataRequest,
 } from "../../apps/controller/src/composition/strands-box-credential-admission.ts";
-import { supportsStockPolicy } from "../../apps/controller/src/drivers/sandbox/strands-box-model.ts";
+import {
+  supportsStockPolicy,
+  validStockConfiguration,
+} from "../../apps/controller/src/drivers/sandbox/strands-box-model.ts";
 import {
   strandsBoxEndpointEgress,
   strandsBoxGatewayEgress,
@@ -1507,7 +1510,7 @@ test("custom Dedicated Codex configurations reach the revision listener in stock
   }
 });
 
-test("staged Box with allowManagedApiSources routes static and rotating direct APIs via credsd://, permits /usr/bin/curl, and refuses prefix overlaps", async () => {
+test("staged Box routes static and rotating direct APIs via credsd://, permits /usr/bin/curl only with direct bindings, and refuses prefix overlaps", async () => {
   const { staged, stagedOptions, route, deployment, sourceId, configurationId } =
     await stagedStockFixture();
   const grant = stagedOptions.kubernetes.stockLauncher!.agentGrants![0]!;
@@ -1517,7 +1520,7 @@ test("staged Box with allowManagedApiSources routes static and rotating direct A
       ...stagedOptions.kubernetes,
       stockLauncher: {
         ...stagedOptions.kubernetes.stockLauncher!,
-        agentGrants: [{ ...grant, allowManagedApiSources: true }],
+        agentGrants: [grant],
       },
     },
     policy: {
@@ -1532,18 +1535,39 @@ test("staged Box with allowManagedApiSources routes static and rotating direct A
     },
   };
   assert.deepEqual(validateConfiguration(apiOptions), []);
+  assert.equal(validStockConfiguration(apiOptions), true);
 
-  // Without allowManagedApiSources, custom DNS endpoints are rejected; with it, IPv4/wildcards/non-443 are rejected.
-  assert.notEqual(
-    validateConfiguration({
+  // Without agentGrants, extra DNS endpoints remain rejected.
+  const withoutGrantsOptions = {
+    ...apiOptions,
+    kubernetes: {
+      ...apiOptions.kubernetes,
+      stockLauncher: { namespace: apiOptions.kubernetes.stockLauncher!.namespace },
+    },
+  };
+  assert.equal(validStockConfiguration(withoutGrantsOptions), false);
+  assert.notEqual(validateConfiguration(withoutGrantsOptions).length, 0);
+
+  // Unknown keys on agentGrants[0] (including legacy allowManagedApiSources) are rejected.
+  for (const unknownGrant of [
+    { ...grant, allowManagedApiSources: true },
+    { ...grant, unknownFlag: true },
+  ]) {
+    const invalidGrantOptions = {
       ...apiOptions,
       kubernetes: {
         ...apiOptions.kubernetes,
-        stockLauncher: { ...apiOptions.kubernetes.stockLauncher!, agentGrants: [grant] },
+        stockLauncher: {
+          ...apiOptions.kubernetes.stockLauncher!,
+          agentGrants: [unknownGrant],
+        },
       },
-    }).length,
-    0,
-  );
+    } as typeof apiOptions;
+    assert.equal(validStockConfiguration(invalidGrantOptions), false);
+    assert.notEqual(validateConfiguration(invalidGrantOptions).length, 0);
+  }
+
+  // With agentGrants, IPv4 literals, wildcards, and non-443 ports are still rejected.
   for (const invalidEndpoint of [
     { host: "10.0.0.10", ports: [443] },
     { host: "127.0.0.1", ports: [443] },
@@ -1560,6 +1584,12 @@ test("staged Box with allowManagedApiSources routes static and rotating direct A
       0,
     );
   }
+
+  // Model-only revisions do NOT admit /usr/bin/curl even when extra endpoints are configured.
+  const modelOnlyRendered = render(staged, apiOptions);
+  assert.equal(modelOnlyRendered.data["box.toml"]!.includes('"/usr/bin/curl"'), false);
+  assert.equal(modelOnlyRendered.data["policy.dw"]!.includes('"/usr/bin/curl"'), false);
+  assert.equal(modelOnlyRendered.data["policy.dw"]!.includes('@id("admitted_tools")'), false);
 
   const namespaceId = staged.revision.namespaceId;
   const staticDirectId = "cs_direct_static_1";
@@ -1728,13 +1758,13 @@ test("staged Box with allowManagedApiSources routes static and rotating direct A
     credsd: ["api_1"],
   });
 
-  // Policy admission refusals: missing allowManagedApiSources, unlisted host, and cross-binding prefix overlaps.
+  // Policy admission: works without any extra opt-in boolean when every destination host is listed,
+  // and refuses unlisted hosts and cross-binding prefix overlaps.
   assert.equal(
     supportsStockPolicy(combinedDeployment, {
       endpoints: apiOptions.policy.network.endpoints,
-      allowManagedApiSources: false,
     }),
-    false,
+    true,
   );
   assert.equal(
     supportsStockPolicy(combinedDeployment, {
@@ -1742,7 +1772,6 @@ test("staged Box with allowManagedApiSources routes static and rotating direct A
         { host: "api.openai.com", ports: [443] },
         { host: "api.stripe.com", ports: [443] },
       ],
-      allowManagedApiSources: true,
     }),
     false,
   );
@@ -1772,7 +1801,7 @@ test("staged Box with allowManagedApiSources routes static and rotating direct A
           allowed: [...staticOnlyDeployment.networkAccessPolicy.allowed, stripeDelete],
         },
       },
-      { endpoints: apiOptions.policy.network.endpoints, allowManagedApiSources: true },
+      { endpoints: apiOptions.policy.network.endpoints },
     ),
     false,
   );
@@ -1796,7 +1825,7 @@ test("staged Box with allowManagedApiSources routes static and rotating direct A
           allowed: [{ ...route, subject: "agent" as const }, openaiOverlap],
         },
       },
-      { endpoints: apiOptions.policy.network.endpoints, allowManagedApiSources: true },
+      { endpoints: apiOptions.policy.network.endpoints },
     ),
     false,
   );
@@ -1853,7 +1882,7 @@ test("staged Box with allowManagedApiSources routes static and rotating direct A
               ],
             },
           },
-          { endpoints: ghEndpoints, allowRepositoryAccess: true, allowManagedApiSources: true },
+          { endpoints: ghEndpoints, allowRepositoryAccess: true },
         ),
         expected,
         `${access} publish=${publish} direct=${path}`,
@@ -1886,18 +1915,6 @@ test("strands-box-model rejects duplicate sourceId entries in revision.credentia
   const apiDriver = new StrandsBoxSandboxDriver(
     {
       ...stagedOptions,
-      kubernetes: {
-        ...stagedOptions.kubernetes,
-        stockLauncher: {
-          ...stagedOptions.kubernetes.stockLauncher,
-          agentGrants: [
-            {
-              ...stagedOptions.kubernetes.stockLauncher.agentGrants[0]!,
-              allowManagedApiSources: true,
-            },
-          ],
-        },
-      },
       policy: {
         network: {
           endpoints: [

@@ -268,7 +268,6 @@ agentGrants:
     sourceId: <OpenAI Source ID>
     profile: openai-responses
     allowRepositoryAccess: true # optional: GitHub App Git + PR publication
-    allowManagedApiSources: true # optional: direct template-associated REST API Sources
 ```
 
 Configure the API and Worker identically, then deploy. Only the named Agent
@@ -276,7 +275,7 @@ can use this Source and Responses endpoint under v8 `standalone` admission
 and staged delivery. Leave `sandboxNetworkPolicyCeiling` empty; managed plugins
 remain unavailable. Executable-specific rules cannot authorize a whole Agent.
 
-#### Opt-in repository and managed API Sources
+#### Repository access and direct API Sources
 
 - **Repository access (`allowRepositoryAccess: true`):** Attach a ready GitHub
   App Source and canonical repository grants within `repositoryNetworkPolicyCeiling`.
@@ -287,18 +286,20 @@ remain unavailable. Executable-specific rules cannot authorize a whole Agent.
   permissions, Namespace repository policy coverage across the Source, and
   `api.github.com:443` in `policy.network.endpoints`. Without
   `allowRepositoryAccess: true`, leave `repositoryNetworkPolicyCeiling` empty.
-- **Managed API Sources (`allowManagedApiSources: true`):** Attach direct
-  `static_bearer` or verified `manual` OAuth template-associated Sources in
-  `agent.credentialSources` with safe placeholder environment names, list each
-  exact DNS host on port `443` in `policy.network.endpoints` (IPv4 literals and
-  wildcards are rejected), and keep destination prefixes disjoint across all
-  bindings and public routes. Box enables `/usr/bin/curl` and
-  `[experimental-features] secret-sources = true`, routes both static and
-  rotating direct API Sources over `credsd://api_<N>` (`secret.type = "token"`,
-  `secret.env = "<admitted>"`, zero direct API keys in outer launcher env),
-  verifies all static deliveries in `materialProof`, omits `expires_at` for
-  static entries so Box 0.3.3 binds them as `BoundSecret::Fixed` without a
-  `-refresh` Secret, and hot-reloads rotating OAuth direct Sources via `-refresh`.
+- **Direct API Sources:** No extra grant flag is needed. Attach direct
+  `static_bearer` or verified `manual` OAuth Sources in
+  `agent.credentialSources` with safe placeholder names, list each exact DNS
+  host on port `443` in `policy.network.endpoints` (IPv4 literals and wildcards
+  are rejected), and keep prefixes disjoint across bindings and public routes.
+  Direct Templates may target `github.com` or `api.github.com` on routes
+  disjoint from Repository Access; prefer Repository Access for GitHub
+  repository workflows (immutable repo-ID tracking, Namespace `apiLimits`,
+  short-lived GitHub App tokens). Box admits `/usr/bin/curl` only with direct
+  API or repository bindings, enables `secret-sources = true`, routes static
+  and rotating API Sources over `credsd://api_<N>` (zero direct keys in
+  launcher env), verifies static values in `materialProof`, omits `expires_at`
+  for static entries (`BoundSecret::Fixed`, no `-refresh` Secret), and
+  hot-reloads rotating OAuth via `-refresh`.
 - **Node seccomp profile.** Follow the [stock node profile instructions](../../../deploy/runtime/strands-box/profiles/README.md)
   to regenerate the profile from the node's RuntimeDefault with `seccomp.py`.
   The stock launcher needs the private PID namespace as well as the `0x1026`

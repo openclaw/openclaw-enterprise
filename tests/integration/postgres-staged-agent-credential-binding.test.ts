@@ -2961,7 +2961,6 @@ test(
       agentId: string;
       sourceId: string;
       allowRepositoryAccess?: boolean;
-      allowManagedApiSources?: boolean;
     };
     const stockBoxInstallation = (
       options: {
@@ -3536,8 +3535,8 @@ test(
         );
         const directAgentPath = `${base}/agents/${directBoxAgent.id}`;
 
-        // 1. Refused without allowManagedApiSources: true.
-        const withoutFlagBox = await mountStockBox(
+        // 1. Refused when only api.openai.com:443 is listed in policy.network.endpoints.
+        const defaultEndpointBox = await mountStockBox(
           subtest,
           stockBoxInstallation({
             arch: "amd64",
@@ -3550,13 +3549,13 @@ test(
             ],
           }),
         );
-        const refusedNoFlag = await inject(
+        const refusedDefaultEndpoints = await inject(
           "POST",
           `${directAgentPath}/deploy`,
           {},
-          withoutFlagBox.app,
+          defaultEndpointBox.app,
         );
-        assert.equal(refusedNoFlag.statusCode, 409, refusedNoFlag.body);
+        assert.equal(refusedDefaultEndpoints.statusCode, 409, refusedDefaultEndpoints.body);
 
         // 2. Refused when an admitted direct endpoint host is missing from policy.network.endpoints.
         const missingEndpointBox = await mountStockBox(
@@ -3568,7 +3567,6 @@ test(
                 profile: "openai-responses",
                 agentId: directBoxAgent.id,
                 sourceId: nativeSource.id,
-                allowManagedApiSources: true,
               },
             ],
             endpoints: [
@@ -3601,7 +3599,6 @@ test(
                 profile: "openai-responses",
                 agentId: directBoxAgent.id,
                 sourceId: nativeSource.id,
-                allowManagedApiSources: true,
               },
             ],
             endpoints: fullEndpoints,
