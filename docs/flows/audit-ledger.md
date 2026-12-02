@@ -180,9 +180,10 @@ Treat captured content as sensitive.
 `deploy/runtime/managed-runtime-audit/sink.mjs:createAuditDelivery` stores signed
 metadata observations in the bounded Gateway SQLite spool and retries private
 HTTPS delivery. The receiver authenticates revision scope before committing;
-its 204 confirms evidence persistence. Gateway and OpenShell capacity tiers
-still return retryable failures to their evidence producers. OpenShell network
-policy enforcement remains independent of this receiver.
+its 204 confirms evidence persistence. Gateway capacity tiers still return
+retryable failures to evidence producers. The bundled OpenShell Sandbox Driver
+rejects network decision exporter configuration because the same Sandbox ID
+can span Agent revisions. [Network policy enforcement remains active](../guides/topics/openshell-audit.md).
 
 `hook-observations.ts:observeChannelHook` reports only channel facts supplied by
 the public hooks. Telegram `edited_message` and `edited_channel_post` updates

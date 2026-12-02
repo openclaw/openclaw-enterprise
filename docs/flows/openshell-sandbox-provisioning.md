@@ -41,7 +41,9 @@ installs a managed OpenShell Gateway, OpenShell workspace StorageClass and priva
 Envoy routes. It scopes API and worker workload access to the bootstrap OCE
 Namespace, not the OpenShell Harness namespace. Compose installs the same
 managed integration and retains the administrator kubeconfig for its disposable
-cluster. Both profiles manage the Harness through the OpenShell API.
+cluster. Both profiles manage the Harness through the OpenShell API. The
+launcher enables `enable_gateway_service_routing` in the OpenShell 0.1.11 chart
+so OCC and the Agent Gateway can connect to Harness HTTP and WebSocket services.
 
 The documented local quickstart runs
 `docs/snippets/openshell-quickstart/configure-installation.mts` before the Helm
@@ -152,18 +154,15 @@ Activation requires the Harness Pod and enrolled Secret node. Each retry rereads
 provider setup, retaining valid values during projection outages. The Codex
 supervisor restarts workspace-node one second after every exit until shutdown.
 
-`attachmentStatus`/`GetSandboxProviderStatus` retries pending/missing status;
-`failed`, `withheld`, `revoked` or `absent` fails preparation. Version `cleanup`
-calls `GetSandbox`, `DeleteSandbox`, then deletes runtime and Git providers/profile.
-Absence requires `GetWorkspace` and another `GetSandbox`. `cleanupNativeWorkspace`
-retires interrupted preparers without a Sandbox, refusing foreign/replaced resources.
+`attachmentStatus`/`GetSandboxProviderStatus` retries pending or missing status.
+A `failed`, `withheld`, `revoked`, or `absent` status fails preparation.
+Revision cleanup stops the exact workload and leaves the Sandbox for reuse.
+Agent deletion removes the Sandbox and its owned runtime Provider.
 
-Namespace `cleanup` verifies Workspace ownership, removes owned runtime/Git
-providers and profiles, sends idempotent `DeleteWorkspace`, then removes chart
-resources/NetworkPolicies in reverse order. Lost responses retry terminating
-Workspaces. Managed gateways with no ready Pod or an unavailable transport proceed
-to owned-resource cleanup; provider and authorization refusals still block it.
-Compute deletes the Kubernetes namespace only after cleanup succeeds.
+Namespace cleanup verifies Workspace ownership, removes unused runtime profiles,
+and calls `DeleteWorkspace`. See [Workspace ownership](openshell-managed-workload.md#1-prepare-the-workspace-and-gateway)
+for retry behavior. Compute deletes the Kubernetes namespace only after Sandbox
+cleanup succeeds.
 
 ### 6. Withdraw Git without retiring the execution
 
@@ -210,6 +209,7 @@ setup, retry and restart under setgid parents. It excludes Kubernetes and model 
 
 ## Changelog
 
+- 2026-12-03 11:02: Trace managed Workspace setup with the OpenShell 0.1.11 Gateway listener. (authoring-run/489ab2b3-7eba-4137-8fd8-7502b8dd4ed8 - 1a197ac46398b8fd3f0cdca9c9f0d517e9ea1505)
 - 2026-12-06 01:24: Trace managed GitHub configuration in fresh OpenShell quickstarts. (authoring-run/8dddd2cc-4dab-4322-8ca1-1b3ca28649fd - da40f288)
 
 - 2026-12-03 16:36: Link Git withdrawal to the native Credential Proxy implementation. (authoring-run/e811ce1e-6f29-4994-a09e-3de4034d7f62 - 7ec128c324a6908da0f182cba1022a9318cbd559)

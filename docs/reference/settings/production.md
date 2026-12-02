@@ -148,9 +148,10 @@ with the private listener's service identity and ports (not an operator input).
 [Agent runtime audit](../../guides/topics/audit-log.md#agent-runtime-activity).
 Gateway runtime audit uses the Agent state volume for its delivery queue. See
 [local recovery](../../guides/topics/agent-runtime-audit.md#recover-local-tool-audit-state).
-For `legacy` Sandboxes, set `controlPlaneAudit.openShellExporterSecret`
-for [OpenShell decisions](../../guides/topics/openshell-audit.md)
-(`OCC_DATABASE_POOL_MAX >= 2`). For protected content, configure a dedicated
+Leave `controlPlaneAudit.openShellExporterSecret` unset with the bundled OpenShell
+Sandbox Driver. It does not support [OpenShell network decision audit](../../guides/topics/openshell-audit.md).
+
+For protected content, configure a dedicated
 Secret via `controlPlaneAudit.contentEncryptionSecretName`
 (`OCC_AUDIT_CONTENT_SECRET`, optional `OCC_AUDIT_CONTENT_PREVIOUS_SECRETS`);
 omitting it falls back to `OCC_AUTH_SECRET` for demos.
