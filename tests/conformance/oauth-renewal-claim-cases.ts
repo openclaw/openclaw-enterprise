@@ -150,6 +150,34 @@ export function registerOAuthRenewalClaimCases(): void {
     await assertUnsentRetry(t, fixture, retry);
   });
 
+  test("a custody claim that commits after its caller times out still leaves a retryable grant", async (t) => {
+    const fixture = await rotatingGrant(t);
+    const { custody, schedule, driver, worker, client } = fixture;
+    const swap = driver.privateSecrets.compareAndSwap.bind(driver.privateSecrets);
+    let delayedClaim: { original: string; commit(): Promise<boolean> } | undefined;
+    let committed = false;
+    t.mock.method(
+      driver.privateSecrets,
+      "compareAndSwap",
+      async (...args: Parameters<typeof swap>) => {
+        const [, expected] = args;
+        if (!delayedClaim) {
+          delayedClaim = { original: expected, commit: () => swap(...args) };
+          throw new Error("The private store request timed out before its write committed.");
+        }
+        // The delayed write wins just as recovery tries to replace the original grant.
+        // Any earlier check for the claim would still have seen the original value.
+        if (!committed && expected === delayedClaim.original) {
+          committed = await delayedClaim.commit();
+        }
+        return swap(...args);
+      },
+    );
+    const retry = await worker.renew(custody, t.signal, async () => client, schedule.version);
+    assert.ok(committed);
+    await assertUnsentRetry(t, fixture, retry);
+  });
+
   test(
     "an aborted OAuth connection cannot send when its custody claim returns late",
     { timeout: 15_000 },

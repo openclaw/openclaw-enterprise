@@ -341,25 +341,27 @@ export class OAuthGrantStore {
     }
 
     const dispatch = await attempt.finish();
-    if (dispatch === "lost") {
+    if (dispatch.state === "lost") {
       return { state: "pending" };
     }
-    if (dispatch !== "sent") {
-      // DNS, TLS and other setup failures leave the grant usable. Cancellation also
-      // releases a claim without changing the schedule. A response without the send
-      // guard would violate the transport contract, so never replay in that case.
-      const expected = dispatch === "claimed" ? intent : previous;
+    if (dispatch.state === "unsent") {
       if ("error" in result && signal.aborted) {
-        if (dispatch === "claimed") {
-          await swap(intent, previous);
+        // Preserve the schedule on cancellation. If a claim can still arrive, change
+        // the stored bytes so its delayed conditional write can no longer succeed.
+        if (dispatch.claim === "unconfirmed") {
+          await dispatch.save(JSON.stringify({ ...current, claimId: randomUUID() }));
+        } else if (dispatch.claim === "claimed") {
+          await dispatch.save(previous);
         }
         signal.throwIfAborted();
       }
+      // DNS, TLS and other setup failures leave the grant usable. A response without
+      // the send guard would violate the transport contract, so never replay it.
       const next =
         "error" in result
           ? retryClient(current, "client_unavailable")
           : failure("refresh_outcome_unknown");
-      return (await swap(expected, JSON.stringify(next)))
+      return (await dispatch.save(JSON.stringify(next)))
         ? status(next)
         : (await this.observe(custody, signal)).status;
     }

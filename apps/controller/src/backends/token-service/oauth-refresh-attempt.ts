@@ -1,4 +1,4 @@
-type ClaimResult = "unclaimed" | "lost" | "claimed";
+type ClaimResult = "unclaimed" | "lost" | "claimed" | "unconfirmed";
 
 /** Coordinate one private grant claim with one HTTP request across the transport timeout. */
 export function createRefreshAttempt(
@@ -17,10 +17,8 @@ export function createRefreshAttempt(
     try {
       return (await swap(previous, intent)) ? "claimed" : "lost";
     } catch {
-      // The store may have committed the claim before losing its reply. No request
-      // can start without that reply. Only release this attempt's unique intent.
-      await swap(intent, previous);
-      return "unclaimed";
+      // The store can still commit a write after its caller loses the reply.
+      return "unconfirmed";
     }
   }
 
@@ -51,12 +49,32 @@ export function createRefreshAttempt(
       }
       sent = true;
     },
-    async finish(): Promise<ClaimResult | "sent"> {
+    async finish() {
       // Close first. A late claim must settle before its owner can restore the grant,
       // but a transport still waiting for that claim must never start sending.
       closed = true;
-      const result = await pending;
-      return sent ? "sent" : (result ?? "unclaimed");
+      const claim = (await pending) ?? "unclaimed";
+      if (sent) {
+        return { state: "sent" as const };
+      }
+      if (claim === "lost") {
+        return { state: "lost" as const };
+      }
+      return {
+        state: "unsent" as const,
+        claim,
+        async save(replacement: string) {
+          if (claim === "claimed") {
+            return swap(intent, replacement);
+          }
+          // Replace the original first to prevent a delayed claim from committing.
+          // If it already committed, only this owner's unique intent may be replaced.
+          if (await swap(previous, replacement)) {
+            return true;
+          }
+          return claim === "unconfirmed" && swap(intent, replacement);
+        },
+      };
     },
   };
 }
