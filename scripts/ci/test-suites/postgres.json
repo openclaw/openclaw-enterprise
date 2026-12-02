@@ -7,6 +7,12 @@
       "tests/integration/postgres-migration-version.test.ts"
     ]
   },
+  "fileConcurrency": 2,
+  "parallelFiles": [
+    "tests/integration/postgres-migration-compatibility.test.mjs",
+    "tests/integration/ci-prepare-postgres-real.test.ts",
+    "tests/integration/postgres-migration-version.test.ts"
+  ],
   "files": [
     {
       "path": "tests/integration/ci-prepare-postgres-real.test.ts",
@@ -38,6 +44,7 @@
         "Credential cutover preserves an existing backend-owned TokenService Source",
         "OAuth endpoint authority refuses confidential Client custody before dropping its address",
         "Namespace GitHub App Clients enforce Source ownership after upgrading 0095",
+        "Migration 0105 narrows broad GitHub App Sources and active native prepared Git families",
         "Credential cutover retires obsolete Gateway bindings and preserves Channel Secrets",
         "TokenService Source migration refuses a retained pending OAuth Source without mutation",
         "Codex device cutover discards completed, cancelled and expired logins after live logins settle",

@@ -67,6 +67,13 @@ export interface ApproverFieldOptions {
   lazyNames?: boolean;
 }
 
+type ApproverField = HTMLElement & {
+  refreshNames?(): void;
+  pauseNames?(): void;
+  isCurrent?(): boolean;
+  setLabel?(value: string): void;
+};
+
 export interface PluginFieldsOptions {
   input: HTMLTextAreaElement;
   catalog?: PluginFieldCatalog | null;
@@ -85,10 +92,7 @@ export interface PluginFieldsOptions {
     stage: (sourceId: string) => boolean,
   ) => HTMLElement | null;
   saveHint?: string;
-  createApproverField?: (options: ApproverFieldOptions) => HTMLElement & {
-    refreshNames?(): void;
-    pauseNames?(): void;
-  };
+  createApproverField?: (options: ApproverFieldOptions) => ApproverField;
 }
 
 // The editor changes a freshly parsed copy; API contracts remain read-only.
@@ -164,6 +168,97 @@ function isEditableSelection(item: unknown): item is EditableSelection {
 
 export function isPluginSelections(value: unknown): value is Selections {
   return isObject(value) && Object.values(value).every(isEditableSelection);
+}
+
+function importedServer(selection: EditableSelection, slot: AgentPluginCredentialSlot) {
+  const servers = selection.driverPolicy?.servers;
+  const server =
+    isObject(servers) && Object.hasOwn(servers, slot.id) ? servers[slot.id] : undefined;
+  return isObject(server) ? server : undefined;
+}
+
+function boundAccount(selection: EditableSelection, slot: AgentPluginCredentialSlot) {
+  if (slot.pluginId.startsWith("occ-import:")) {
+    return importedServer(selection, slot)?.sourceId;
+  }
+  const credentials = selection.driverPolicy?.credentials;
+  return isObject(credentials) ? credentials[slot.id] : undefined;
+}
+
+function serverPolicies(selection: EditableSelection, slot: AgentPluginCredentialSlot) {
+  if (!slot.pluginId.startsWith("occ-import:")) {
+    return selection.tools ?? {};
+  }
+  const raw = importedServer(selection, slot)?.tools;
+  return isObject(raw)
+    ? Object.fromEntries(
+        Object.entries(raw).filter((entry): entry is [string, PluginToolPolicy] =>
+          validToolPolicy(entry[1]),
+        ),
+      )
+    : {};
+}
+
+function setImportedServer(
+  selection: EditableSelection,
+  slot: AgentPluginCredentialSlot,
+  server: Record<string, unknown> | undefined,
+) {
+  const current = selection.driverPolicy?.servers;
+  const servers = isObject(current) ? { ...current } : {};
+  if (server) {
+    servers[slot.id] = server;
+  } else {
+    delete servers[slot.id];
+  }
+  if (Object.keys(servers).length) {
+    selection.driverPolicy = {
+      releaseSha256: selection.driverPolicy?.releaseSha256 ?? slot.releaseSha256,
+      servers,
+    };
+  } else {
+    delete selection.driverPolicy;
+  }
+}
+
+// Both a staged account change and an OAuth attachment use the same binding shape.
+// An imported release can have several servers. A new account invalidates only its own tools.
+export function bindPluginAccount(
+  selection: EditableSelection,
+  slot: AgentPluginCredentialSlot,
+  sourceId: string,
+) {
+  const current = boundAccount(selection, slot);
+  if (slot.pluginId.startsWith("occ-import:")) {
+    if (sourceId !== current) {
+      setImportedServer(selection, slot, sourceId ? { sourceId, toolNames: [] } : undefined);
+    }
+    return;
+  }
+  const policy = { ...selection.driverPolicy };
+  if (slot.toolDiscovery && sourceId !== current) {
+    delete selection.tools;
+    delete policy.toolNames;
+  }
+  const bindings = isObject(policy.credentials) ? { ...policy.credentials } : {};
+  if (sourceId) {
+    bindings[slot.id] = sourceId;
+    selection.driverPolicy = {
+      ...policy,
+      releaseSha256: slot.releaseSha256,
+      credentials: bindings,
+    };
+    return;
+  }
+  delete bindings[slot.id];
+  const { credentials: _credentials, releaseSha256: _release, ...other } = policy;
+  if (Object.keys(bindings).length) {
+    selection.driverPolicy = { ...other, releaseSha256: slot.releaseSha256, credentials: bindings };
+  } else if (Object.keys(other).length) {
+    selection.driverPolicy = other;
+  } else {
+    delete selection.driverPolicy;
+  }
 }
 
 function pluginIdentity(entry: CatalogEntry, heading = false) {
@@ -249,10 +344,12 @@ export function createPluginFields({
 }: PluginFieldsOptions) {
   let disabled = false;
   let configuredOnly = false;
+  const activeServer = new Map<string, string>();
   let capabilitiesUnread = false;
   const tabs = [newTabState(), newTabState()] as const;
   let renderedTab: PluginTabState | null = null;
   let renderedPlugin: string | null = null;
+  let renderedApprovers: { field: ApproverField; draft: string } | undefined;
 
   function newTabState(): PluginTabState {
     return { activeId: null, query: "", toolQuery: "", expanded: new Set() };
@@ -520,6 +617,7 @@ export function createPluginFields({
   ) {
     const connection = { slot: slot.id, sourceId };
     const supportsHumanApproval =
+      entry.id.startsWith("occ-import:") ||
       capabilities?.policyScopeByPlugin?.[entry.id] === "tool_human_approval";
     const result =
       canDiscover &&
@@ -573,12 +671,15 @@ export function createPluginFields({
     } else if (result?.status === "loaded" && !result.tools?.length) {
       picker.append(element("p", { className: "hint" }, "This account returned no tools."));
     }
-    const toolNames = Array.isArray(selected.driverPolicy?.toolNames)
-      ? selected.driverPolicy.toolNames.filter((id): id is string => typeof id === "string")
+    const selectedNames = slot.pluginId.startsWith("occ-import:")
+      ? importedServer(selected, slot)?.toolNames
+      : selected.driverPolicy?.toolNames;
+    const toolNames = Array.isArray(selectedNames)
+      ? selectedNames.filter((id): id is string => typeof id === "string")
       : [];
     const discovered = result?.status === "loaded" ? (result.tools ?? []) : [];
     const discoveredIds = new Set(discovered.map((tool) => tool.id));
-    const savedIds = new Set([...toolNames, ...Object.keys(selected.tools ?? {})]);
+    const savedIds = new Set([...toolNames, ...Object.keys(serverPolicies(selected, slot))]);
     const unavailable: Tool[] = [...savedIds]
       .filter((id) => !discoveredIds.has(id))
       .map((id) => ({
@@ -601,26 +702,79 @@ export function createPluginFields({
   ) {
     updateSelection(entry.id, (selection) => {
       const policy = selection.driverPolicy;
-      const credentials = policy?.credentials;
-      if (!policy) {
+      if (
+        !policy ||
+        (enabled && policy.releaseSha256 !== managed.slot.releaseSha256) ||
+        boundAccount(selection, managed.slot) !== managed.sourceId
+      ) {
         return;
       }
-      const allowed = new Set(Array.isArray(policy.toolNames) ? policy.toolNames : []);
+      const imported = managed.slot.pluginId.startsWith("occ-import:");
+      const server = imported ? importedServer(selection, managed.slot) : policy;
+      if (!server || (enabled && !managed.canDiscover)) {
+        return;
+      }
+      const allowed = new Set(Array.isArray(server.toolNames) ? server.toolNames : []);
       if (enabled) {
-        if (
-          !managed.canDiscover ||
-          policy.releaseSha256 !== managed.slot.releaseSha256 ||
-          !isObject(credentials) ||
-          credentials[managed.slot.id] !== managed.sourceId
-        ) {
-          return;
-        }
         allowed.add(toolId);
       } else {
         allowed.delete(toolId);
-        removeToolPolicy(selection, toolId);
+        if (!imported) {
+          removeToolPolicy(selection, toolId);
+        }
       }
-      selection.driverPolicy = { ...policy, toolNames: [...allowed] };
+      if (imported) {
+        const tools = { ...serverPolicies(selection, managed.slot) };
+        if (!enabled) {
+          delete tools[toolId];
+        }
+        const next: Record<string, unknown> = { ...server, toolNames: [...allowed] };
+        if (Object.keys(tools).length) {
+          next.tools = tools;
+        } else {
+          delete next.tools;
+        }
+        setImportedServer(selection, managed.slot, next);
+      } else {
+        selection.driverPolicy = { ...policy, toolNames: [...allowed] };
+      }
+    });
+  }
+
+  function setManagedApproval(
+    entry: CatalogEntry,
+    managed: ManagedTools,
+    toolId: string,
+    approval: "all_actions" | undefined,
+  ) {
+    if (!entry.id.startsWith("occ-import:")) {
+      writeToolPolicy(entry.id, "approval", approval, toolId);
+      return;
+    }
+    updateSelection(entry.id, (selection) => {
+      const current = importedServer(selection, managed.slot);
+      if (
+        !current ||
+        current.sourceId !== managed.sourceId ||
+        selection.driverPolicy?.releaseSha256 !== managed.slot.releaseSha256 ||
+        !Array.isArray(current.toolNames) ||
+        (approval && !current.toolNames.includes(toolId))
+      ) {
+        return;
+      }
+      const tools = { ...serverPolicies(selection, managed.slot) };
+      if (approval) {
+        tools[toolId] = { approval };
+      } else {
+        delete tools[toolId];
+      }
+      const next = { ...current };
+      if (Object.keys(tools).length) {
+        next.tools = tools;
+      } else {
+        delete next.tools;
+      }
+      setImportedServer(selection, managed.slot, next);
     });
   }
 
@@ -829,10 +983,14 @@ export function createPluginFields({
     };
   }
 
-  function updateDetailDisabled(invalidSelection: boolean) {
+  function updateDetailDisabled(invalidSelection: boolean, retainedApprovers?: HTMLElement) {
     for (const node of detail.querySelectorAll<
       HTMLInputElement | HTMLSelectElement | HTMLButtonElement
     >("input, select, button")) {
+      // The live directory owns its paging buttons, including while a lookup is pending.
+      if (retainedApprovers?.contains(node)) {
+        continue;
+      }
       node.disabled =
         disabled ||
         (invalidSelection && node.dataset.discovery !== "true") ||
@@ -961,7 +1119,11 @@ export function createPluginFields({
     hasDefaultReviewers: boolean;
     hasToolReviewers: boolean;
   }) {
-    const savedPolicy = selected === null ? null : (selected?.tools?.[tool.id] ?? {});
+    const savedTool =
+      selected && managed
+        ? serverPolicies(selected, managed.slot)[tool.id]
+        : selected?.tools?.[tool.id];
+    const savedPolicy = selected === null ? null : (savedTool ?? {});
     const managedEnabled = managed?.toolNames.includes(tool.id) ?? false;
     let badgeText: string | null;
     if (tool.available === false) {
@@ -1052,6 +1214,7 @@ export function createPluginFields({
     }
 
     const supportsHumanApproval =
+      entry.id.startsWith("occ-import:") ||
       capabilities?.policyScopeByPlugin?.[entry.id] === "tool_human_approval";
     const policy: PluginToolPolicy = managed
       ? { enabled: managedEnabled, approval: savedPolicy.approval ?? "none" }
@@ -1072,7 +1235,7 @@ export function createPluginFields({
         }
       } else if (key === "approval" && managedEnabled) {
         if (value === undefined || value === "none" || value === "all_actions") {
-          writeToolPolicy(entry.id, "approval", value === "none" ? undefined : value, tool.id);
+          setManagedApproval(entry, managed, tool.id, value === "all_actions" ? value : undefined);
         }
       }
     };
@@ -1123,10 +1286,12 @@ export function createPluginFields({
     if (toolApprovers) {
       row.append(toolApprovers);
     }
-    if (managed && !managedEnabled && selected?.tools?.[tool.id]) {
+    if (managed && !managedEnabled && savedTool) {
       row.append(
         button("Remove saved policy", () =>
-          updateSelection(entry.id, (selection) => removeToolPolicy(selection, tool.id)),
+          entry.id.startsWith("occ-import:")
+            ? setManagedApproval(entry, managed, tool.id, undefined)
+            : updateSelection(entry.id, (selection) => removeToolPolicy(selection, tool.id)),
         ),
       );
     }
@@ -1244,6 +1409,13 @@ export function createPluginFields({
       clearDetails(tabs[1]);
     }
     const samePlugin = renderedTab === tabState() && renderedPlugin === tabState().activeId;
+    const currentCard = samePlugin
+      ? detail.querySelector<HTMLDivElement>(":scope > .plugin-card")
+      : null;
+    const previousApprovers = renderedApprovers;
+    renderedApprovers = undefined;
+    let retainedApprovers: ApproverField | undefined;
+    let approverSlot: HTMLElement | undefined;
     renderedTab = tabState();
     renderedPlugin = renderedTab.activeId;
     const open = renderedTab.expanded;
@@ -1385,9 +1557,35 @@ export function createPluginFields({
       const hasManagedTools = credentialSlots.some((slot) => slot.toolDiscovery);
       let managedTools: ManagedTools | undefined;
       if (selected?.enabled) {
-        for (const slot of credentialSlots) {
-          const bindings = selected.driverPolicy?.credentials;
-          const current = isObject(bindings) ? bindings[slot.id] : undefined;
+        const imported = entry.id.startsWith("occ-import:");
+        let slots = credentialSlots;
+        if (imported && credentialSlots.length > 1) {
+          const chosen =
+            credentialSlots.find((slot) => slot.id === activeServer.get(entry.id)) ??
+            credentialSlots[0]!;
+          details.append(
+            select(
+              "MCP server",
+              chosen.id,
+              credentialSlots.map((slot) => [slot.id, slot.label] as const),
+              (value) => {
+                activeServer.set(entry.id, value);
+                tabState().expanded.clear();
+                tabState().toolQuery = "";
+                render();
+              },
+              true,
+            ),
+          );
+          slots = [chosen];
+        }
+        for (const slot of slots) {
+          if (imported && slot.serverUrl) {
+            details.append(
+              element("p", { className: "hint" }, element("code", {}, slot.serverUrl)),
+            );
+          }
+          const current = boundAccount(selected, slot);
           const stale =
             typeof current === "string" &&
             selected.driverPolicy?.releaseSha256 !== slot.releaseSha256;
@@ -1411,8 +1609,7 @@ export function createPluginFields({
           }
           const setAccount = (sourceId: string) => {
             const active = selections()?.[entry.id];
-            const credentials = active?.driverPolicy?.credentials;
-            const activeSource = isObject(credentials) ? credentials[slot.id] : undefined;
+            const activeSource = active && boundAccount(active, slot);
             if (
               !active?.enabled ||
               activeSource !== current ||
@@ -1421,38 +1618,7 @@ export function createPluginFields({
             ) {
               return false;
             }
-            updateSelection(entry.id, (selection) => {
-              if (slot.toolDiscovery) {
-                delete selection.tools;
-              }
-              const policy = { ...selection.driverPolicy };
-              if (slot.toolDiscovery && sourceId !== current) {
-                delete policy.toolNames;
-              }
-              const bindings = isObject(policy.credentials) ? { ...policy.credentials } : {};
-              if (sourceId) {
-                bindings[slot.id] = sourceId;
-                selection.driverPolicy = {
-                  ...policy,
-                  releaseSha256: slot.releaseSha256,
-                  credentials: bindings,
-                };
-              } else {
-                delete bindings[slot.id];
-                const { credentials: _credentials, releaseSha256: _release, ...other } = policy;
-                if (Object.keys(bindings).length) {
-                  selection.driverPolicy = {
-                    ...other,
-                    releaseSha256: slot.releaseSha256,
-                    credentials: bindings,
-                  };
-                } else if (Object.keys(other).length) {
-                  selection.driverPolicy = other;
-                } else {
-                  delete selection.driverPolicy;
-                }
-              }
-            });
+            updateSelection(entry.id, (selection) => bindPluginAccount(selection, slot, sourceId));
             return true;
           };
           details.append(
@@ -1522,8 +1688,12 @@ export function createPluginFields({
           }
         }
       }
-      const enablementOnly = capabilities?.policyScopeByPlugin?.[entry.id] === "enablement_only";
+      const enablementOnly =
+        entry.policyScope === "enablement_only" ||
+        capabilities?.policyScopeByPlugin?.[entry.id] === "enablement_only";
       if (selected) {
+        const managedToolsHint =
+          "Plugin-wide tool defaults are not supported for this plugin. Configure each tool below.";
         const policyDefaultsSupported = !enablementOnly && !hasManagedTools;
         const defaults = policyDefaultsSupported ? (selected.toolDefaults ?? {}) : {};
         const writeDefault: WritePolicy = (key, value) => writeToolPolicy(entry.id, key, value);
@@ -1548,7 +1718,7 @@ export function createPluginFields({
               "p",
               { className: "hint" },
               hasManagedTools
-                ? "Plugin-wide tool defaults are not supported for this plugin. Configure each tool below."
+                ? managedToolsHint
                 : enablementOnly
                   ? "Enable plugin controls whether the next deployment includes this plugin."
                   : "Approval applies to current and future actions unless a tool overrides it. Reviewer selects who reviews; automatic review may deny a call.",
@@ -1562,9 +1732,41 @@ export function createPluginFields({
           createApproverField &&
           capabilities?.approvers?.plugin === true
         ) {
-          details.append(
-            createApproverField({
-              label: `${entry.name} plugin approvers`,
+          const label = `${entry.name} plugin approvers`;
+          const eligible =
+            savedAgent &&
+            dialog.open &&
+            !disabled &&
+            !focusRefusal &&
+            catalog?.canLoad &&
+            (catalog.status === "loading" || catalog.status === "ready") &&
+            !catalog.access &&
+            !catalog.checkingCapabilities &&
+            !reloadRequired &&
+            selected.enabled &&
+            entry.available !== false &&
+            !entry.toolError;
+          // Only discovery redrew the same saved draft. Leave its directory connected so
+          // the lookup, selection and native edit continue under their original owner.
+          if (
+            eligible &&
+            previousCatalog &&
+            previousApprovers &&
+            previousApprovers.draft === input.value &&
+            previousApprovers.field.parentElement === currentCard &&
+            previousApprovers.field.isConnected &&
+            !previousApprovers.field.closest("[inert]") &&
+            previousApprovers.field.isCurrent?.() &&
+            previousApprovers.field.setLabel
+          ) {
+            previousApprovers.field.setLabel(label);
+            retainedApprovers = previousApprovers.field;
+            renderedApprovers = previousApprovers;
+            approverSlot = element("div");
+            details.append(approverSlot);
+          } else {
+            const field = createApproverField({
+              label,
               getValue: () => selections()?.[entry.id]?.approvers,
               onChange: (approvers) =>
                 updateSelection(entry.id, (selection) => {
@@ -1575,8 +1777,12 @@ export function createPluginFields({
                   }
                 }),
               inheritedLabel: "Inherit Agent default approvers",
-            }),
-          );
+            });
+            details.append(field);
+            if (eligible) {
+              renderedApprovers = { field, draft: input.value };
+            }
+          }
         }
         const driverFields: HTMLElement[] = [];
         const properties = capabilities?.driverPolicySchema.properties;
@@ -1840,14 +2046,7 @@ export function createPluginFields({
       const sameEntry = previousEntry === entry;
       const finishedLoading =
         previousEntry?.toolStatus === "loading" && entry.toolStatus === "loaded";
-      const card =
-        samePlugin &&
-        (focusedToolDisclosure ||
-          (focusedToolSwitch &&
-            active?.matches(":enabled") &&
-            selected?.enabled &&
-            capabilities?.tools.enabled)) &&
-        focusedPlugin === entry.id &&
+      const pressCard =
         (sameEntry || finishedLoading) &&
         !entry.toolError &&
         entry.available !== false &&
@@ -1856,10 +2055,17 @@ export function createPluginFields({
         !focusRefusal &&
         !catalog?.access &&
         !reloadRequired
-          ? detail.querySelector<HTMLDivElement>(":scope > .plugin-card")
+          ? currentCard
           : null;
       const pressed =
-        card?.contains(active) && active?.matches(":active")
+        (focusedToolDisclosure ||
+          (focusedToolSwitch &&
+            active?.matches(":enabled") &&
+            selected?.enabled &&
+            capabilities?.tools.enabled)) &&
+        focusedPlugin === entry.id &&
+        pressCard?.contains(active) &&
+        active?.matches(":active")
           ? active.closest<HTMLDetailsElement>(
               ".plugin-tool-row:not([hidden], [data-tool-unavailable])",
             )
@@ -1873,15 +2079,55 @@ export function createPluginFields({
         matchesTool(pressedTool, tabState().toolQuery.toLowerCase())
           ? pressed
           : null;
-      if (retained && card) {
-        for (const child of [...card.children]) {
-          if (child !== retained) {
+      // Pressing the label text need not focus its checkbox. Keep both connected
+      // only while the same enabled control still edits the same plugin.
+      const pressedEnable =
+        !retained &&
+        dialog.open &&
+        credentialSlots.length === 0 &&
+        catalog?.status === "ready" &&
+        catalog.canLoad !== false &&
+        previousCatalog?.status === "ready" &&
+        previousCatalog.canLoad !== false &&
+        !previousCatalog.access &&
+        !previousCatalog.reloadRequired &&
+        previousEntry?.available !== false &&
+        !previousEntry?.toolError &&
+        pressCard?.dataset.plugin === entry.id
+          ? pressCard.querySelector<HTMLInputElement>(
+              ":scope > .plugin-controls > .plugin-toggle:active > input:enabled",
+            )
+          : null;
+      const pressedControls =
+        pressedEnable &&
+        pressedEnable.checked === selected?.enabled &&
+        !pressedEnable.closest("[hidden], [inert]") &&
+        pressedEnable.checkVisibility({ visibilityProperty: true })
+          ? pressedEnable.closest<HTMLElement>(".plugin-controls")
+          : null;
+      const nextControls =
+        pressedControls && details.querySelector(":scope > .plugin-controls:has(> .plugin-toggle)");
+      const kept = retained ?? (nextControls && pressedControls);
+      if ((kept || retainedApprovers) && currentCard) {
+        for (const child of [...currentCard.children]) {
+          if (child !== kept && child !== retainedApprovers) {
             child.remove();
           }
         }
-        card.prepend(...details.children);
-        card.style.minBlockSize = "";
-        details = card;
+        let before = currentCard.firstElementChild;
+        for (const child of [...details.children]) {
+          if (child === nextControls && kept) {
+            // Both actions read the current selection by plugin ID.
+            patchChildren(kept, [...child.childNodes]);
+            before = kept.nextElementSibling;
+          } else if (child === approverSlot && retainedApprovers) {
+            before = retainedApprovers.nextElementSibling;
+          } else {
+            currentCard.insertBefore(child, before);
+          }
+        }
+        currentCard.style.minBlockSize = "";
+        details = currentCard;
       }
       let insertBefore = retained;
       for (const tool of tools.values()) {
@@ -1906,7 +2152,7 @@ export function createPluginFields({
         }
       }
       filterTools();
-      if (!retained) {
+      if (details !== currentCard) {
         detail.replaceChildren(details);
       }
     } else if (configuredOnly && values === null) {
@@ -1920,7 +2166,10 @@ export function createPluginFields({
         ),
       );
     }
-    updateDetailDisabled(values === null);
+    if (previousApprovers && !retainedApprovers) {
+      previousApprovers.field.pauseNames?.();
+    }
+    updateDetailDisabled(values === null, retainedApprovers);
     if (active?.hasAttribute("data-recheck-accounts") && catalog?.access === "checking") {
       recheckAccess.focus();
     } else if (active === recheckAccess && accessActions.hidden && !focusRefusal) {
@@ -1942,7 +2191,10 @@ export function createPluginFields({
       }
     } else if ((focusedHeading || focusedBack) && focusedPlugin === tabState().activeId) {
       detail.querySelector<HTMLElement>(focusedBack ? ".plugin-back" : "h3")?.focus();
-    } else if (focused || focusedToolDisclosure || focusedToolControl) {
+    } else if (
+      (focused || focusedToolDisclosure || focusedToolControl) &&
+      !retainedApprovers?.contains(active)
+    ) {
       // Discovery can change a tool's name while one of its controls has focus.
       const selector = focusedToolDisclosure
         ? ".plugin-tool-row:not([hidden]) > summary"
@@ -1995,6 +2247,10 @@ export function createPluginFields({
     refresh: () => render(),
     setDisabled(value: boolean) {
       disabled = value;
+      if (value) {
+        renderedApprovers?.field.pauseNames?.();
+        renderedApprovers = undefined;
+      }
       // The selections JSON stays readable, focusable and copyable; the rest goes inert.
       for (const child of section.children) {
         if (child !== json) {

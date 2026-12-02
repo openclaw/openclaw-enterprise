@@ -28,6 +28,29 @@ const missingPodWarning =
   /If the original Pod is gone, have an authorized operator recover missing edits from independent copies before resuming/;
 const runtimeEditWarning = /For each dedicated Codex Harness, pause workspace writes/;
 
+function assertRuntimeEditWarning(preview: string) {
+  assert.match(preview, runtimeEditWarning);
+  assert.match(preview, /wait for active writes to finish/);
+  assert.match(
+    preview,
+    /Compare every edited file on the persistent volume with an independent copy/,
+  );
+  assert.match(
+    preview,
+    /save response is missing, compare the file with both the last confirmed version and the submitted draft/,
+  );
+  assert.match(
+    preview,
+    /Keep all copies.*stop.*reconcile the files before approving or resuming the upgrade/,
+  );
+  assert.match(preview, /If any edit is unverified, do not approve the upgrade/);
+  assert.match(preview, /Keep the original Gateway Pod running if it still exists/);
+  assert.match(
+    preview,
+    /Keep writes paused until you verify the edits through the replacement Gateway/,
+  );
+}
+
 function kubeconfigFor(context: string, selected: Record<string, string | boolean> = {}) {
   return {
     apiVersion: "v1",
@@ -748,17 +771,7 @@ test("runtime plan and apply warn about edits on the outgoing Gateway before app
   assert.ok(prompt > 0, declined.stdout);
   for (const preview of [plan.stdout, declined.stdout.slice(0, prompt)]) {
     assert.doesNotMatch(preview, missingPodWarning);
-    assert.match(preview, runtimeEditWarning);
-    assert.match(
-      preview,
-      /Compare every edited file on the persistent volume with an independent copy/,
-    );
-    assert.match(preview, /If any edit is unverified, do not approve the upgrade/);
-    assert.match(preview, /Keep the original Gateway Pod running if it still exists/);
-    assert.match(
-      preview,
-      /Keep writes paused until you verify the edits through the replacement Gateway/,
-    );
+    assertRuntimeEditWarning(preview);
   }
   assert.match(declined.stdout, /Apply cancelled; no command dispatched/);
   assert.deepEqual((await readdir(f.directory)).sort(), [
@@ -830,7 +843,7 @@ test("resume warns about Installation writes before approval even if the local f
   assert.match(beforeApproval, /write the recorded local Installation/);
   assert.match(beforeApproval, /replace the live mutable Installation Secret/);
   assert.match(beforeApproval, /switch to the recorded immutable Secret/);
-  assert.match(beforeApproval, runtimeEditWarning);
+  assertRuntimeEditWarning(beforeApproval);
   assert.match(beforeApproval, missingPodWarning);
   assert.match(declined.stdout, /Resume cancelled; no command dispatched/);
   assert.doesNotMatch(declined.stdout + declined.stderr, /OCC_URL must use HTTPS/);

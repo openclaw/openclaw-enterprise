@@ -99,7 +99,7 @@ graph TD
 
 [downloadVerified](../../internal/occdev/openshell_assets.go) streams archives;
 [launcher](../../internal/occdev/routing_manifest.go) and [CI](../../scripts/ci/routing.ts)
-cap manifests at 32 MiB. Network/HTTP 408/429/5xx failures allow eight cancelable
+cap manifests at 32 MiB. Network/HTTP 408/429/5xx/618 failures allow eight cancelable
 60-second attempts starting within 120 seconds. Retries remove partial `0600`
 archives, preserving existing files.
 

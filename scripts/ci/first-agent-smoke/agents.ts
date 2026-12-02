@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { defaultAgentModel } from "../../../apps/controller/src/console/agents/starter-model.mts";
-import { createHarnessConfiguration } from "../../../tests/helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../../../tests/helpers/harness-configuration.ts";
 import {
   channelProxyDeploymentStep,
   isChannelProxyDeployment,
@@ -131,19 +131,57 @@ export async function waitForDeployment(
 ) {
   const observe = deploymentWaitObserver(options.context, options.now);
   const base = `/namespaces/${stack.namespaceId}/agents/${agentId}`;
+  // A controller rollout can close either polling socket before fetch receives headers.
+  // Share one retry across both GETs and all polls. Never replay the sibling read or a write.
+  let retryAvailable = true;
+  const read = (path: string, hasTime: () => boolean) =>
+    stack.api("GET", path).catch((error: unknown) => {
+      const eligible = retryAvailable;
+      retryAvailable = false;
+      const fetchError = error instanceof Error ? error.cause : undefined;
+      const socket = fetchError instanceof TypeError ? fetchError.cause : undefined;
+      if (
+        !eligible ||
+        !(socket instanceof Error) ||
+        !("code" in socket) ||
+        socket.code !== "UND_ERR_SOCKET" ||
+        !hasTime()
+      ) {
+        throw error;
+      }
+      const retry = stack.api("GET", path);
+      try {
+        log(
+          `deployment wait retrying ${path === base ? "Agent" : "deployment"} GET after UND_ERR_SOCKET`,
+        );
+      } catch {
+        // Reporting must not change the result of the read already in flight.
+      }
+      return retry;
+    });
   await waitFor(
     `${label} revision ${revisionId}`,
-    async () => {
-      const [deployment, agent] = await Promise.all([
-        stack.api("GET", `${base}/deployments/${revisionId}`),
-        stack.api("GET", base),
-      ]);
-      const status = wireField(deployment, "status");
-      if (status === "failed") {
-        throw new Error(
-          `${label}: deployment failed ${JSON.stringify(wireField(deployment, "error"))}`,
-        );
+    async (hasTime) => {
+      const deploymentRead = read(`${base}/deployments/${revisionId}`, hasTime);
+      const terminalCheck = deploymentRead.then((deployment) => {
+        if (deployment != null && wireField(deployment, "status") === "failed") {
+          retryAvailable = false;
+          throw new Error(
+            `${label}: deployment failed ${JSON.stringify(wireField(deployment, "error"))}`,
+          );
+        }
+      });
+      let agentRead: Promise<unknown>;
+      try {
+        agentRead = read(base, hasTime);
+      } catch (error) {
+        retryAvailable = false;
+        // Join both reads while preserving the settlement order of returned promises.
+        agentRead = Promise.reject(error);
       }
+      // Keep both reads at the same depth so the first rejection wins.
+      const [deployment, agent] = await Promise.all([deploymentRead, agentRead, terminalCheck]);
+      const status = wireField(deployment, "status");
       const active = wireField(agent, "activeRevisionId");
       const succeeded = status === "succeeded";
       observe?.(deployment, revisionId !== undefined && active === revisionId, succeeded);
@@ -154,7 +192,10 @@ export async function waitForDeployment(
     },
     10 * minute,
     options,
-  );
+  ).finally(() => {
+    // A losing read may settle after the wait has already failed.
+    retryAvailable = false;
+  });
 }
 
 // Pending or Running Agent Pods. A terminating Pod (deletionTimestamp set)
@@ -210,7 +251,7 @@ function revisionTimestamp(value: unknown): number | undefined {
 }
 
 function kubernetesTimestamp(value: unknown): number | undefined {
-  // Kubernetes core/v1 resource timestamps use UTC with whole-second resolution.
+  // Kubernetes resource timestamps here use UTC with whole-second resolution.
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/u.test(value)) {
     return undefined;
   }
@@ -309,12 +350,39 @@ function logHarnessPodOffsets(
   ]);
 }
 
-async function gatewayConfigMapCreatedAt(
-  stack: LocalSetup,
-  namespace: string,
-  configMap: string,
-  agentId: string,
-): Promise<number | undefined> {
+const dnsLabel = /^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?$/u;
+
+const controllerFields =
+  'jsonpath={.apiVersion}{"\\t"}{.kind}{"\\t"}{.metadata.name}{"\\t"}{.metadata.namespace}{"\\t"}{.metadata.uid}{"\\t"}{.metadata.creationTimestamp}{"\\t"}{.metadata.deletionTimestamp}';
+const replicaSetOwnerFields = controllerFields + '{"\\t"}{.metadata.ownerReferences}';
+
+const gatewayTimingBudgetMs = 2_000;
+
+interface GatewayTimingSample {
+  stack: LocalSetup;
+  namespace: string;
+  deadline: number;
+}
+
+async function gatewayTimingFields(
+  sample: GatewayTimingSample,
+  resource: "configmap" | "replicasets.v1.apps" | "deployments.v1.apps",
+  name: string,
+  projection: string,
+): Promise<string[] | undefined> {
+  const { stack, namespace, deadline } = sample;
+  // Both identifiers can come from Pod metadata. Never interpret them as flags or paths.
+  if (
+    typeof namespace !== "string" ||
+    namespace.length > 63 ||
+    !dnsLabel.test(namespace) ||
+    typeof name !== "string" ||
+    name.length > 253 ||
+    !name.split(".").every((part) => dnsLabel.test(part)) ||
+    performance.now() >= deadline
+  ) {
+    return undefined;
+  }
   const stdout = await new Promise<string | undefined>((resolve) => {
     const child = spawn(
       "kubectl",
@@ -324,17 +392,17 @@ async function gatewayConfigMapCreatedAt(
         "--context",
         stack.context,
         "get",
-        "configmap",
-        configMap,
+        resource,
+        name,
         "-n",
         namespace,
         "-o",
-        'jsonpath={.metadata.name}{"\\t"}{.metadata.namespace}{"\\t"}{.metadata.labels.openclaw\\.dev/agent}{"\\t"}{.immutable}{"\\t"}{.metadata.creationTimestamp}{"\\t"}{.metadata.deletionTimestamp}',
+        projection,
       ],
       { cwd: root, stdio: ["ignore", "pipe", "ignore"] },
     );
     // Bound the projected identifiers and timestamps. Discard stderr at spawn.
-    const output = Buffer.alloc(256);
+    const output = Buffer.alloc(resource === "configmap" ? 256 : 512);
     let length = 0;
     let stopped = false;
     const stop = () => {
@@ -344,7 +412,8 @@ async function gatewayConfigMapCreatedAt(
         child.stdout.destroy();
       }
     };
-    const timer = setTimeout(stop, 2_000);
+    const remaining = Math.min(gatewayTimingBudgetMs, deadline - performance.now());
+    const timer = remaining > 0 ? setTimeout(stop, remaining) : undefined;
     child.stdout.on("data", (chunk: Buffer) => {
       if (stopped) {
         return;
@@ -362,17 +431,37 @@ async function gatewayConfigMapCreatedAt(
     });
     child.once("close", (code) => {
       clearTimeout(timer);
-      resolve(code === 0 && !stopped ? output.toString("utf8", 0, length) : undefined);
+      resolve(
+        code === 0 && !stopped && performance.now() < deadline
+          ? output.toString("utf8", 0, length)
+          : undefined,
+      );
     });
-  });
-  if (stdout === undefined) {
+    if (timer === undefined) {
+      stop();
+    }
+  }).catch(() => undefined);
+  return stdout?.split("\t");
+}
+
+async function gatewayConfigMapCreatedAt(
+  sample: GatewayTimingSample,
+  configMap: string,
+  agentId: string,
+): Promise<number | undefined> {
+  const fields = await gatewayTimingFields(
+    sample,
+    "configmap",
+    configMap,
+    'jsonpath={.metadata.name}{"\\t"}{.metadata.namespace}{"\\t"}{.metadata.labels.openclaw\\.dev/agent}{"\\t"}{.immutable}{"\\t"}{.metadata.creationTimestamp}{"\\t"}{.metadata.deletionTimestamp}',
+  );
+  if (fields === undefined) {
     return undefined;
   }
-  const [name, observedNamespace, owner, immutable, createdAt, deletionTimestamp, extra] =
-    stdout.split("\t");
+  const [name, observedNamespace, owner, immutable, createdAt, deletionTimestamp, extra] = fields;
   if (
     name === configMap &&
-    observedNamespace === namespace &&
+    observedNamespace === sample.namespace &&
     owner === agentId &&
     immutable === "true" &&
     deletionTimestamp === "" &&
@@ -381,6 +470,101 @@ async function gatewayConfigMapCreatedAt(
     return kubernetesTimestamp(createdAt);
   }
   return undefined;
+}
+
+interface GatewayController {
+  kind: "ReplicaSet" | "Deployment";
+  name: string;
+  uid: string;
+}
+
+function controllingOwner(ownerReferences: unknown, kind: GatewayController["kind"]) {
+  if (!Array.isArray(ownerReferences) || ownerReferences.length > 64) {
+    return undefined;
+  }
+  let owner: GatewayController | undefined;
+  for (const ref of ownerReferences as unknown[]) {
+    if (ref == null || typeof ref !== "object" || Array.isArray(ref)) {
+      return undefined;
+    }
+    const controller = wireField(ref, "controller");
+    if (controller != null && typeof controller !== "boolean") {
+      return undefined;
+    }
+    if (controller === true) {
+      const name = wireField(ref, "name");
+      const uid = wireField(ref, "uid");
+      if (
+        owner !== undefined ||
+        wireField(ref, "apiVersion") !== "apps/v1" ||
+        wireField(ref, "kind") !== kind ||
+        typeof name !== "string" ||
+        typeof uid !== "string" ||
+        !/^[a-zA-Z0-9._-]{1,128}$/u.test(uid)
+      ) {
+        return undefined;
+      }
+      owner = { kind, name, uid };
+    }
+  }
+  return owner;
+}
+
+async function gatewayControllerTiming(
+  sample: GatewayTimingSample,
+  owner: GatewayController | undefined,
+  projection = controllerFields,
+) {
+  if (owner === undefined) {
+    return undefined;
+  }
+  const fields = await gatewayTimingFields(
+    sample,
+    owner.kind === "ReplicaSet" ? "replicasets.v1.apps" : "deployments.v1.apps",
+    owner.name,
+    projection,
+  );
+  if (fields?.length !== (projection === replicaSetOwnerFields ? 8 : 7)) {
+    return undefined;
+  }
+  const [apiVersion, observedKind, name, observedNamespace, uid, createdAt, deleted, owners] =
+    fields;
+  if (
+    apiVersion !== "apps/v1" ||
+    observedKind !== owner.kind ||
+    name !== owner.name ||
+    observedNamespace !== sample.namespace ||
+    uid !== owner.uid ||
+    deleted !== ""
+  ) {
+    return undefined;
+  }
+  return { created: kubernetesTimestamp(createdAt), owners };
+}
+
+async function logGatewayDeploymentOffsets(
+  sample: GatewayTimingSample,
+  context: GatewayTimingContext,
+  snapshotCreated: number | undefined,
+  replicaSet: GatewayController | undefined,
+  replicaSetCreated: number | undefined,
+) {
+  // Check the same ReplicaSet again before following its owner. Its original
+  // timing has already been logged and does not depend on this optional read.
+  const current = await gatewayControllerTiming(sample, replicaSet, replicaSetOwnerFields);
+  if (!current?.owners || current.created !== replicaSetCreated) {
+    return;
+  }
+  const owner = controllingOwner(JSON.parse(current.owners), "Deployment");
+  const deployment = await gatewayControllerTiming(sample, owner);
+  const before = podInterval(snapshotCreated, deployment?.created);
+  const after = podInterval(deployment?.created, replicaSetCreated);
+  if (before !== undefined && after !== undefined) {
+    logPodTiming(context, "sampled gateway Deployment offsets", [
+      ["gatewayConfigMapToDeploymentCreationMs", before],
+      ["gatewayDeploymentToReplicaSetCreationMs", after],
+    ]);
+  }
 }
 
 export async function readyGateway(
@@ -436,12 +620,16 @@ export async function readyGateway(
           namespace &&
           gateway.metadata.labels["openclaw.dev/revision"] === revisionId
         ) {
-          const snapshotCreated = await gatewayConfigMapCreatedAt(
-            stack,
-            namespace,
-            configMap,
-            agentId,
-          );
+          // All optional reads, including follow-ups, share one monotonic deadline.
+          const sample = { stack, namespace, deadline: performance.now() + gatewayTimingBudgetMs };
+          const replicaSetOwner =
+            gateway.metadata.deletionTimestamp == null
+              ? controllingOwner(gateway.metadata.ownerReferences, "ReplicaSet")
+              : undefined;
+          const [snapshotCreated, replicaSet] = await Promise.all([
+            gatewayConfigMapCreatedAt(sample, configMap, agentId),
+            gatewayControllerTiming(sample, replicaSetOwner),
+          ]);
           const beforeSnapshot = podInterval(revisionCreated, snapshotCreated);
           const afterSnapshot = podInterval(snapshotCreated, podCreated);
           if (beforeSnapshot !== undefined && afterSnapshot !== undefined) {
@@ -449,6 +637,21 @@ export async function readyGateway(
               ["revisionToGatewayConfigMapCreationMs", beforeSnapshot],
               ["gatewayConfigMapToPodCreationMs", afterSnapshot],
             ]);
+            const beforeReplicaSet = podInterval(snapshotCreated, replicaSet?.created);
+            const afterReplicaSet = podInterval(replicaSet?.created, podCreated);
+            if (beforeReplicaSet !== undefined && afterReplicaSet !== undefined) {
+              logPodTiming(context, "sampled gateway ReplicaSet offsets", [
+                ["gatewayConfigMapToReplicaSetCreationMs", beforeReplicaSet],
+                ["gatewayReplicaSetToPodCreationMs", afterReplicaSet],
+              ]);
+              await logGatewayDeploymentOffsets(
+                sample,
+                context,
+                snapshotCreated,
+                replicaSetOwner,
+                replicaSet?.created,
+              );
+            }
           }
         }
       } catch {
@@ -571,8 +774,8 @@ export async function readCodexWorkspaceFile(
 }
 
 export async function checkCodexWorkspaceFile(
-  stack: SmokeStack,
-  agent: SmokeAgent,
+  stack: Pick<SmokeStack, "api" | "namespaceId">,
+  agent: Pick<SmokeAgent, "id">,
   content: string,
   { write = false } = {},
 ) {

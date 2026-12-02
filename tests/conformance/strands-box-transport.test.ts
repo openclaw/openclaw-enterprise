@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile, spawn, spawnSync } from "node:child_process";
-import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,12 +8,14 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { promisify } from "node:util";
 import test, { type TestContext } from "node:test";
-import { createServer as createTcpServer, connect, type Server, type Socket } from "node:net";
+import { createServer as createTcpServer, connect, type Server, Socket } from "node:net";
 import { PassThrough } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { randomUUID, createHash } from "node:crypto";
 import {
   framed,
+  openGatewayChannel,
+  pipePolicyChannel,
   relay,
   deliver,
   CHUNK,
@@ -24,12 +26,15 @@ import {
 } from "../../deploy/runtime/strands-box/transport.mjs";
 import { connect as tlsConnect } from "node:tls";
 import { bindReservedPortInProcess, reservePort } from "../helpers/available-port.ts";
+import { writeCommand } from "../helpers/fake-commands.ts";
+import { requireStockVersion } from "../../deploy/runtime/strands-box/stock-guard.mjs";
 import { harnessTlsFixture } from "../helpers/harness-tls.ts";
 import {
   acceptStockControl,
   connectStockControl,
   pipeStockBox,
 } from "../../deploy/runtime/strands-box/stock-launch-transport.mjs";
+import { holdStockKey } from "../../deploy/runtime/strands-box/stock-stage.mjs";
 import { nativeStatus } from "../../deploy/runtime/strands-box/status.mjs";
 import {
   readWorkspaceOutcome,
@@ -69,20 +74,35 @@ function tcpPort(server: Pick<Server, "address">): number {
   return address.port;
 }
 
-async function supervisor(t: TestContext, heldStatus?: (probePath: string) => Promise<unknown>) {
-  const tls = await harnessTlsFixture(t);
+async function supervisor(
+  t: TestContext,
+  options?: {
+    staged?: {
+      tls: Awaited<ReturnType<typeof harnessTlsFixture>>;
+      control: Socket;
+      target: { configurationId: string; sourceId: string };
+    };
+    heldStatus?: (probePath: string) => Promise<unknown>;
+  },
+) {
+  const staged = options?.staged;
+  const heldStatus = options?.heldStatus;
+  const tls = staged?.tls ?? (await harnessTlsFixture(t));
   const probePath = join(tls.directory, "probe.sock");
   const reader = new PassThrough();
   const writer = new PassThrough();
-  const token = randomUUID();
+  const token: string = randomUUID();
   const frames: Frame[] = [];
   writer.on("data", (data: unknown) => {
     assert.ok(Buffer.isBuffer(data));
     frames.push(...data.toString().trim().split("\n").map(parseFrame));
   });
+  let acceptGateway = (socket: Socket) => {
+    socket.destroy();
+  };
   const gateway = createTcpServer((socket) => {
     gateway.connections++;
-    socket.destroy();
+    acceptGateway(socket);
   });
   gateway.connections = 0;
   t.after(() => {
@@ -103,11 +123,13 @@ async function supervisor(t: TestContext, heldStatus?: (probePath: string) => Pr
       statusPort: 0,
       revisionId: "test-revision",
       transportHash: createHash("sha256").update(token).digest("hex"),
-      gateway: { host: "127.0.0.1", port: tcpPort(gateway) },
+      ...(staged
+        ? { stockTransport: true, stockStaged: staged.target }
+        : { gateway: { host: "127.0.0.1", port: tcpPort(gateway) } }),
     },
     {
-      reader: heldStatus ? undefined : reader,
-      writer: heldStatus ? undefined : writer,
+      reader: heldStatus ? undefined : (staged?.control ?? reader),
+      writer: heldStatus ? undefined : (staged?.control ?? writer),
       tls,
       probePath,
       status: heldStatus ? () => heldStatus(probePath) : async () => ({ state: "starting" }),
@@ -139,24 +161,30 @@ async function supervisor(t: TestContext, heldStatus?: (probePath: string) => Pr
     await accepted;
     return socket;
   }
-  async function diagnostic(path = "/revisions/test-revision/readiness") {
+  async function diagnostic(
+    path = "/revisions/test-revision/readiness",
+    { listener = serving.diagnostics, bearer = token, allowHalfOpen = false } = {},
+  ) {
     const tlsOptions = {
       host: "127.0.0.1",
-      port: tcpPort(serving.diagnostics),
+      port: tcpPort(listener),
       servername: "localhost",
       ca: tls.caBundle,
-      allowHalfOpen: true,
+      allowHalfOpen,
     };
     const socket = tlsConnect(tlsOptions);
     t.after(() => socket.destroy());
     const ended = once(socket, "end");
-    let response = "";
-    socket.on("data", (data: Buffer) => (response += data.toString()));
+    const chunks: Buffer[] = [];
+    socket.on("data", (chunk: unknown) => {
+      assert.ok(Buffer.isBuffer(chunk));
+      chunks.push(chunk);
+    });
     socket.write(
-      `GET ${path} HTTP/1.1\r\nAuthorization: Bearer ${token}\r\nConnection: upgrade\r\nUpgrade: websocket\r\n\r\n`,
+      `GET ${path} HTTP/1.1\r\nAuthorization: Bearer ${bearer}\r\nConnection: upgrade\r\nUpgrade: websocket\r\n\r\n`,
     );
     await ended;
-    return response;
+    return Buffer.concat(chunks).toString();
   }
   async function pendingHandshake(listener: Server) {
     const accepted = once(listener, "connection");
@@ -167,7 +195,21 @@ async function supervisor(t: TestContext, heldStatus?: (probePath: string) => Pr
     await accepted;
     return { socket, closed };
   }
-  return { ...serving, client, diagnostic, pendingHandshake, token, reader, frames, gateway, tls };
+  return {
+    ...serving,
+    onGateway(accept: (socket: Socket) => void) {
+      acceptGateway = accept;
+    },
+    client,
+    diagnostic,
+    pendingHandshake,
+    token,
+    reader,
+    writer,
+    frames,
+    gateway,
+    tls,
+  };
 }
 
 test(
@@ -208,7 +250,7 @@ test(
     const { diagnostic, frames } = await supervisor(t);
     // Leave each client's write half open past the listener's capacity.
     for (let i = 0; i <= PROBE_CHANNELS; i++) {
-      assert.match(await diagnostic(), /200 OK[\s\S]*starting/u);
+      assert.match(await diagnostic(undefined, { allowHalfOpen: true }), /200 OK[\s\S]*starting/u);
     }
     assert.match(await diagnostic("/"), /404 Not Found/u);
     assert.equal(frames.length, 0);
@@ -274,9 +316,21 @@ test(
   { timeout: 3000 },
   async (t) => {
     const harness = await supervisor(t);
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const accepted = once(harness.server, "connection");
     const native = await harness.pendingHandshake(harness.server);
+    const [raw]: unknown[] = await accepted;
+    assert.ok(raw instanceof Socket);
     const diagnostic = await harness.pendingHandshake(harness.diagnostics);
+    const listeners = raw.listenerCount("close");
+    const destroy = t.mock.method(raw, "destroy");
+
+    // Stop must cancel the pending deadline before the asynchronous close event.
     harness.stop();
+    assert.equal(raw.listenerCount("close"), listeners - 1);
+    assert.equal(destroy.mock.callCount(), 1);
+    t.mock.timers.tick(5000);
+    assert.equal(destroy.mock.callCount(), 1);
     await Promise.all([native.closed, diagnostic.closed]);
   },
 );
@@ -899,6 +953,504 @@ test(
 );
 
 test(
+  "stock version probe requires a successful exact version and reaps on abort or timeout",
+  { timeout: 12_000 },
+  async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), "stock-version-"));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const env = { PATH: "/usr/bin:/bin" };
+    const ok = 'test "$#" = 1 && test "$1" = --version || exit 1\necho "strands-box 0.3.3"';
+    const box = await writeCommand(directory, "box", ok);
+    await requireStockVersion(box, env, t.signal);
+    await writeCommand(directory, "box", 'echo "strands-box 0.3.30"');
+    await assert.rejects(requireStockVersion(box, env, t.signal), /version check failed/u);
+    await writeCommand(directory, "box", ok + "\nexit 1");
+    await assert.rejects(requireStockVersion(box, env, t.signal), /version check failed/u);
+
+    for (const mode of ["abort", "timeout"]) {
+      // Even valid output is insufficient while the probe is still running.
+      // Ignore TERM so a timeout that only asks the probe to stop will hang.
+      const hanging = await writeCommand(
+        directory,
+        mode,
+        ok + '\ntrap "" TERM\necho $$ > "$0.pid"\nexec sleep 15',
+      );
+      const controller = new AbortController();
+      const probe = requireStockVersion(
+        hanging,
+        env,
+        controller.signal,
+        mode === "timeout" ? 2000 : 10_000,
+      );
+      const rejected = assert.rejects(
+        probe,
+        mode === "abort" ? { name: "AbortError" } : /version check failed/u,
+      );
+      if (mode === "abort") {
+        while (!(await readFile(hanging + ".pid", "utf8").catch(() => ""))) {
+          await delay(10, undefined, { signal: t.signal });
+        }
+        controller.abort();
+      }
+      await rejected;
+      const pid = Number(await readFile(hanging + ".pid", "utf8"));
+      assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+    }
+  },
+);
+
+test(
+  "stock control connection honors AbortSignal without waiting for timeout",
+  { timeout: 5000 },
+  async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), "stock-abort-"));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const path = join(directory, "missing-control.sock");
+
+    const preAborted = new AbortController();
+    const initialCause = new Error("already stopped");
+    preAborted.abort(initialCause);
+    await assert.rejects(
+      connectStockControl(path, 60_000, preAborted.signal),
+      (error: unknown) => error === initialCause,
+    );
+
+    // Use a listening peer. A failed connect could take the retry path and mask
+    // a missing abort handler on the in-flight socket.
+    const livePath = join(directory, "listening.sock");
+    const listener = createTcpServer((socket) => socket.destroy());
+    await new Promise<void>((resolve) => listener.listen(livePath, resolve));
+    t.after(() => listener.close());
+    const connected = await connectStockControl(livePath);
+    connected.destroy();
+    const connecting = new AbortController();
+    const cause = new Error("stopped during connect");
+    const inFlight = connectStockControl(livePath, 60_000, connecting.signal);
+    connecting.abort(cause);
+    await assert.rejects(inFlight, (error: unknown) => error === cause);
+
+    const controller = new AbortController();
+    const started = performance.now();
+    const pending = connectStockControl(path, 60_000, controller.signal);
+    const timer = setTimeout(() => controller.abort(), 50);
+    t.after(() => clearTimeout(timer));
+    await assert.rejects(pending, { name: "AbortError" });
+    assert.ok(
+      performance.now() - started < 2000,
+      "aborted control polling must exit promptly instead of waiting for the full timeout",
+    );
+  },
+);
+
+test(
+  "contained proxy survives a disconnected Gateway client and a reset policy connection",
+  { timeout: 15000 },
+  async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), "strands-inner-resilience-"));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+
+    const nativeSockets: Socket[] = [];
+    const native = createTcpServer((socket) => {
+      nativeSockets.push(socket);
+      socket.on("error", () => {});
+      socket.pipe(socket);
+    });
+    await new Promise<void>((resolve) => native.listen(0, "127.0.0.1", resolve));
+    t.after(() => {
+      for (const socket of nativeSockets) {
+        socket.destroy();
+      }
+      native.close();
+    });
+
+    const refusal = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    const requests: string[] = [];
+    const upstream = createTcpServer((socket) => {
+      socket.on("error", () => socket.destroy());
+      let header = "";
+      socket.setEncoding("latin1");
+      socket.on("data", (chunk: string) => {
+        header += chunk;
+        if (!header.includes("\r\n\r\n")) {
+          return;
+        }
+        requests.push(header);
+        if (requests.length === 1) {
+          socket.resetAndDestroy();
+        } else {
+          socket.end(refusal);
+        }
+      });
+    });
+    await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+    t.after(() => upstream.close());
+
+    const manifest = join(directory, "manifest.json");
+    await writeFile(
+      manifest,
+      JSON.stringify({
+        port: tcpPort(native),
+        gateway: { host: "gateway.invalid", port: 18789 },
+        command: ["/bin/sh", "-c", 'printf "%s\\n" "$HTTP_PROXY" >&2; exec /bin/sleep 30'],
+        environment: {},
+        workspace: directory,
+      }),
+    );
+
+    const inner = spawn(
+      process.execPath,
+      [new URL("../../deploy/runtime/strands-box/inner.mjs", import.meta.url).pathname, manifest],
+      {
+        env: { HTTPS_PROXY: "http://127.0.0.1:" + tcpPort(upstream) },
+        stdio: ["pipe", "pipe", "pipe"],
+      },
+    );
+    t.after(async () => {
+      if (inner.exitCode === null) {
+        const ended = once(inner, "exit");
+        inner.kill("SIGTERM");
+        await ended;
+      }
+    });
+
+    const stderrLines = createInterface({ input: inner.stderr });
+    t.after(() => stderrLines.close());
+    const [proxyUrl]: unknown[] = await once(stderrLines, "line");
+    assert.ok(typeof proxyUrl === "string");
+    const proxy = new URL(proxyUrl);
+
+    const frames: Frame[] = [];
+    const sink = new PassThrough();
+    sink.resume();
+    framed(
+      inner.stdout,
+      sink,
+      (frame: unknown) => {
+        assertFrame(frame);
+        frames.push(frame);
+      },
+      () => {},
+    );
+    const send = (frame: Frame) => inner.stdin.write(JSON.stringify(frame) + "\n");
+
+    // Establish an unrelated native channel that must survive per-channel proxy failures.
+    const healthyId = randomUUID();
+    send({ id: healthyId, type: "open" });
+    for (let i = 0; nativeSockets.length < 1 && i < 100; i++) {
+      await delay(10);
+    }
+    assert.equal(nativeSockets.length, 1);
+
+    // Let the real supervisor start the connection. Delay delivery of its reply
+    // so the client can reset while the contained proxy is waiting for it.
+    const peer = await supervisor(t);
+    peer.onGateway((socket) => {
+      t.after(() => socket.destroy());
+      socket.resume();
+    });
+    const accepted = new Promise<Socket>((resolve) => peer.gateway.once("connection", resolve));
+    const gwClient = connect({ host: proxy.hostname, port: Number(proxy.port) });
+    gwClient.on("error", () => {});
+    t.after(() => gwClient.destroy());
+    gwClient.write("CONNECT gateway.invalid:18789 HTTP/1.1\r\nHost: gateway.invalid:18789\r\n\r\n");
+    for (let i = 0; !frames.some((frame) => frame.type === "open") && i < 100; i++) {
+      await delay(10);
+    }
+    const gwOpen = frames.find((frame) => frame.type === "open");
+    assert.ok(gwOpen);
+    peer.reader.write(JSON.stringify(gwOpen) + "\n");
+    gwClient.resetAndDestroy();
+    const gatewaySocket = await accepted;
+    const gatewayClosed = once(gatewaySocket, "close");
+    const abort = () => frames.find((frame) => frame.id === gwOpen.id && frame.type === "abort");
+    const opened = () =>
+      peer.frames.find((frame) => frame.id === gwOpen.id && frame.type === "opened");
+    for (let i = 0; (!abort() || !opened()) && i < 100; i++) {
+      await delay(10);
+    }
+    const outbound = abort();
+    const inbound = opened();
+    assert.ok(outbound && inbound);
+    send(inbound);
+    peer.reader.write(JSON.stringify(outbound) + "\n");
+    await gatewayClosed;
+
+    // Require an actual request at the policy peer before it resets the first connection.
+    const abortedClient = connect({ host: proxy.hostname, port: Number(proxy.port) });
+    t.after(() => abortedClient.destroy());
+    abortedClient.on("error", () => {});
+    const first = "CONNECT first.invalid:443 HTTP/1.1\r\nHost: first.invalid:443\r\n\r\n";
+    const closed = new Promise<void>((resolve) => abortedClient.once("close", () => resolve()));
+    abortedClient.write(first);
+    await closed;
+    assert.deepEqual(requests, [first]);
+
+    const okClient = connect({ host: proxy.hostname, port: Number(proxy.port) });
+    t.after(() => okClient.destroy());
+    let okResponse = "";
+    okClient.setEncoding("utf8");
+    okClient.on("data", (chunk: string) => {
+      okResponse += chunk;
+    });
+    const okEnded = once(okClient, "end");
+    const second = "CONNECT example.invalid:443 HTTP/1.1\r\nHost: example.invalid:443\r\n\r\n";
+    okClient.write(second);
+    await okEnded;
+    assert.deepEqual(requests, [first, second]);
+    assert.equal(okResponse, refusal);
+
+    // Confirm the original native channel and inner.mjs process are still alive.
+    send({
+      id: healthyId,
+      type: "data",
+      data: Buffer.from("channel-still-alive").toString("base64"),
+    });
+    const echoed = () =>
+      Buffer.concat(
+        frames
+          .filter(
+            (frame): frame is Extract<Frame, { type: "data" }> =>
+              frame.id === healthyId && frame.type === "data",
+          )
+          .map((frame) => Buffer.from(frame.data, "base64")),
+      ).toString();
+    for (let i = 0; i < 100 && !echoed().includes("channel-still-alive"); i++) {
+      await delay(10);
+    }
+    assert.ok(echoed().includes("channel-still-alive"));
+    assert.equal(inner.exitCode, null);
+  },
+);
+
+test("Strands Gateway drops a late open and isolates a congested first write", async (t) => {
+  const { socket } = await tcpPair(t);
+  const head = Buffer.from("POST / HTTP/1.1\r\n\r\n");
+  const sent: unknown[] = [];
+  socket.destroy();
+  // A plain request has no CONNECT response write to detect the dead socket.
+  openGatewayChannel(socket, randomUUID(), (frame: unknown) => sent.push(frame), head, head);
+  assert.deepEqual(sent, []);
+
+  const live = await tcpPair(t);
+  const reader = new PassThrough();
+  const writer = new PassThrough();
+  t.after(() => {
+    reader.destroy();
+    writer.destroy();
+  });
+  const send = framed(
+    reader,
+    writer,
+    () => {},
+    () => {},
+  );
+  writer.cork();
+  writer.write(Buffer.alloc(MAX_BUFFER));
+  assert.equal(writer.writableLength, MAX_BUFFER);
+  openGatewayChannel(live.socket, randomUUID(), send, head, head);
+  assert.equal(live.socket.destroyed, true);
+  assert.equal(writer.destroyed, false);
+  assert.equal(writer.writableLength, MAX_BUFFER);
+});
+
+// Fill the actual shared stream exactly, with valid frames for an admitted
+// channel. JSON whitespace keeps the boundary independent of UUID contents.
+function congest(writer: PassThrough, id: string) {
+  writer.cork();
+  const line = JSON.stringify({ id, type: "data", data: "eA==" }).padEnd(CHUNK - 1) + "\n";
+  for (let i = 0; i < MAX_BUFFER / CHUNK; i++) {
+    writer.write(line);
+  }
+  assert.equal(writer.writableLength, MAX_BUFFER);
+}
+
+test(
+  "Strands congested channel releases both ends and restores supervisor capacity",
+  { timeout: 20000 },
+  async (t) => {
+    for (const scenario of ["first write", "close", "abort", "opened"]) {
+      const harness = await supervisor(t);
+      // Keep the real Gateway connections open until the relay closes them.
+      harness.gateway.removeAllListeners("connection");
+      const sockets = new Map<string, Socket>();
+      const inbound: Frame[] = [];
+      const outbound: Frame[] = [];
+      harness.reader.on("data", (b: Buffer) => {
+        for (const line of b.toString().trimEnd().split("\n")) {
+          outbound.push(parseFrame(line));
+        }
+      });
+      let failures = 0;
+      const send = framed(
+        harness.writer,
+        harness.reader,
+        (message: unknown) => {
+          assertFrame(message);
+          inbound.push(message);
+          const socket = sockets.get(message.id);
+          if (socket && message.type !== "opened") {
+            deliver(message, socket);
+          }
+        },
+        () => failures++,
+      );
+      async function open(expectAck = true) {
+        const { client, socket } = await tcpPair(t);
+        const id = randomUUID();
+        sockets.set(id, socket);
+        relay(socket, id, send, () => sockets.delete(id));
+        const connected = new Promise<Socket>((resolve) =>
+          harness.gateway.once("connection", resolve),
+        );
+        send({ id, type: "open" });
+        const peer = await connected;
+        t.after(() => peer.destroy());
+        if (expectAck) {
+          for (
+            let i = 0;
+            i < 100 && !inbound.some((f) => f.id === id && f.type === "opened");
+            i++
+          ) {
+            await delay(10);
+          }
+          assert.ok(inbound.some((f) => f.id === id && f.type === "opened"));
+        }
+        return { id, client, socket, peer };
+      }
+      const healthy = await open();
+      for (let i = 1; i < MAX_CHANNELS - 1; i++) {
+        await open();
+      }
+      const reverse = scenario === "abort" || scenario === "opened";
+      const writer = reverse ? harness.writer : harness.reader;
+      if (scenario === "opened") {
+        congest(writer, healthy.id);
+      }
+      const victim = await open(scenario !== "opened");
+      if (scenario !== "opened") {
+        congest(writer, victim.id);
+      }
+      const localClosed = once(victim.socket, "close");
+      const peerClosed = victim.peer.closed ? Promise.resolve() : once(victim.peer, "close");
+      victim.client.resume();
+      victim.peer.resume();
+      let received = "";
+      victim.peer.on("data", (b: Buffer) => (received += b.toString()));
+      if (scenario === "first write") {
+        const head = Buffer.from("GET / HTTP/1.1\r\n\r\n");
+        openGatewayChannel(victim.socket, victim.id, send, head, head);
+      } else if (scenario === "close") {
+        victim.client.end();
+      } else if (scenario === "abort") {
+        victim.peer.resetAndDestroy();
+      }
+      // The local terminal must be queued behind the accepted frames, even
+      // when there is no room left in the ordinary data budget.
+      for (let i = 0; i < 100 && writer.writableLength === MAX_BUFFER; i++) {
+        await delay(10);
+      }
+      assert.ok(writer.writableLength > MAX_BUFFER, scenario);
+      const source = reverse ? healthy.client : healthy.peer;
+      const target = reverse ? healthy.peer : healthy.client;
+      const alive = once(target, "data");
+      source.write("still live");
+      assert.deepEqual((await alive)[0], Buffer.from("still live"));
+      writer.uncork();
+      await Promise.all([localClosed, peerClosed]);
+      assert.ok(!sockets.has(victim.id));
+      const sent = (reverse ? inbound : outbound).filter((f) => f.id === victim.id);
+      const before = reverse ? (scenario === "opened" ? [] : ["opened"]) : ["open"];
+      const data =
+        scenario === "opened" ? [] : Array.from({ length: MAX_BUFFER / CHUNK }, () => "data");
+      assert.deepEqual(
+        sent.map((f) => f.type),
+        [...before, ...data, scenario === "close" ? "close" : "abort"],
+        scenario,
+      );
+      if (scenario === "close") {
+        assert.equal(received, "x".repeat(MAX_BUFFER / CHUNK));
+      }
+      const drained = once(target, "data");
+      source.write("after drain");
+      assert.deepEqual((await drained)[0], Buffer.from("after drain"));
+      // Reaching the Gateway proves its supervisor slot was actually freed.
+      const replacement = await open();
+      const echo = once(replacement.peer, "data");
+      replacement.client.write("capacity restored");
+      assert.deepEqual((await echo)[0], Buffer.from("capacity restored"));
+      assert.equal(failures, 0);
+      assert.equal(sockets.size, MAX_CHANNELS, scenario);
+    }
+  },
+);
+
+test("Strands terminal delivery is bounded and stops closed on loss or channel ID reuse", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const failure of ["limit", "timeout", "reuse", "writer"]) {
+    const reader = new PassThrough();
+    const writer = new PassThrough();
+    writer.resume();
+    let failures = 0;
+    const send = framed(
+      reader,
+      writer,
+      () => assert.fail("pending ID reopened"),
+      () => failures++,
+    );
+    const id = randomUUID();
+    // A synchronous writer must not spend the reserve waiting on next-tick callbacks.
+    const limit = MAX_CHANNELS + PROBE_CHANNELS;
+    for (let i = 0; i <= limit; i++) {
+      send({ id: randomUUID(), type: "close" });
+    }
+    congest(writer, id);
+    send({ id, type: "abort" });
+    const terminalBytes = writer.writableLength - MAX_BUFFER;
+    assert.equal(terminalBytes, Buffer.byteLength(JSON.stringify({ id, type: "abort" }) + "\n"));
+    assert.equal(failures, 0);
+    if (failure === "limit") {
+      for (let i = 1; i < limit; i++) {
+        send({ id: randomUUID(), type: "close" });
+      }
+      assert.equal(failures, 0);
+      send({ id: randomUUID(), type: "close" });
+      assert.equal(writer.writableLength, MAX_BUFFER + limit * terminalBytes);
+    } else if (failure === "timeout") {
+      t.mock.timers.tick(30000);
+    } else if (failure === "reuse") {
+      reader.write(JSON.stringify({ id, type: "open" }) + "\n");
+    } else {
+      writer.destroy();
+      send({ id: randomUUID(), type: "close" });
+    }
+    assert.equal(failures, 1, failure);
+    assert.throws(() => send({ id: randomUUID(), type: "open" }), /Transport stopped/u);
+    writer.destroy();
+    reader.destroy();
+    t.mock.timers.tick(30000);
+    assert.equal(failures, 1);
+  }
+});
+
+test("Strands policy channel releases both sockets when its first write fails", async (t) => {
+  const { socket } = await tcpPair(t);
+  const { socket: upstream } = await tcpPair(t);
+  // Hold the real socket at the transport limit before the connect callback's write.
+  upstream.cork();
+  upstream.write(Buffer.alloc(MAX_BUFFER));
+  assert.equal(upstream.writableLength, MAX_BUFFER);
+  pipePolicyChannel(socket, upstream, Buffer.from("CONNECT example.invalid:443 HTTP/1.1\r\n\r\n"));
+  assert.equal(upstream.destroyed, true);
+  assert.equal(socket.destroyed, true);
+
+  const gone = await tcpPair(t);
+  const waiting = await tcpPair(t);
+  gone.socket.destroy();
+  pipePolicyChannel(gone.socket, waiting.socket, Buffer.from("must not be sent"));
+  assert.equal(waiting.socket.destroyed, true);
+});
+
+test(
   "stock control waits for its pin, connects once and stops the child on loss",
   { timeout: 5000 },
   async (t) => {
@@ -968,6 +1520,101 @@ test("stock bootstrap refuses missing or overridden placeholders without logging
     assert.equal(child.stdout, "");
   }
 });
+test(
+  "only Worker diagnostics expose held versions and a fresh challenge on the pinned control channel",
+  { timeout: 10000 },
+  async (t) => {
+    const tls = await harnessTlsFixture(t);
+    const { directory, cert, certPath } = tls;
+    async function controlPair(name: string) {
+      const path = join(directory, name);
+      const [listener, launcher] = await Promise.all([
+        acceptStockControl(cert, path, certPath),
+        connectStockControl(path),
+      ]);
+      t.after(() => {
+        listener.destroy();
+        launcher.destroy();
+      });
+      return { listener, launcher };
+    }
+    const { listener, launcher } = await controlPair("control.sock");
+    const target = { sourceId: `cs_${randomUUID()}`, configurationId: `cfg_${randomUUID()}` };
+    const owner = {
+      configurationId: target.configurationId,
+      podUid: randomUUID(),
+      sandboxId: randomUUID(),
+    };
+    const delivery = { sourceId: target.sourceId, version: randomUUID(), value: randomUUID() };
+    const { diagnostic, server } = await supervisor(t, {
+      staged: { tls, control: listener, target },
+    });
+    const route = "/revisions/test-revision/readiness";
+    const status = async () => {
+      const response = await diagnostic(route);
+      assert.match(response, /200 OK/u);
+      assert.equal(response.includes(delivery.value), false);
+      return JSON.parse(response.split("\r\n\r\n")[1]!) as {
+        state: string;
+        staged?: {
+          released: boolean;
+          challenge: string;
+          materialProof: string;
+          configHash: string;
+          policyHash: string;
+          versions: Record<string, string>;
+        };
+      };
+    };
+    assert.deepEqual(await status(), { state: "starting" });
+    const materialPath = join(directory, "material.json");
+    const releasePath = join(directory, "release");
+    const hold = (control: Socket) =>
+      holdStockKey(control, target, owner.podUid, "config", "policy", materialPath, releasePath);
+    const proofKey = createHash("sha256").update(randomUUID()).digest("hex");
+    await writeFile(materialPath, JSON.stringify({ ...owner, proofKey, deliveries: [delivery] }));
+    const stagedRecord = once(listener, "data");
+    const pending = hold(launcher);
+    await stagedRecord;
+    assert.match(await diagnostic(route, { listener: server }), /404 Not Found/u);
+    assert.match(await diagnostic(route, { bearer: "wrong" }), /401 Unauthorized/u);
+    assert.match(await diagnostic("/", { listener: server }), /503 Service Unavailable/u);
+    const { staged } = await status();
+    assert.ok(staged);
+    const { released, materialProof, ...receipt } = staged;
+    assert.match(materialProof, /^[a-f0-9]{64}$/u);
+    assert.equal(released, false);
+    assert.match(receipt.challenge, /^[a-f0-9]{64}$/u);
+    assert.equal(receipt.configHash, createHash("sha256").update("config").digest("hex"));
+    assert.equal(receipt.policyHash, createHash("sha256").update("policy").digest("hex"));
+    assert.deepEqual(receipt.versions, { [target.sourceId]: delivery.version });
+    const releasedRecord = once(listener, "data");
+    await writeFile(releasePath, JSON.stringify({ ...owner, ...receipt }));
+    assert.equal(await pending, delivery.value);
+    await releasedRecord;
+    // Release alone cannot assert native readiness. Workload frames cannot change the receipt.
+    assert.deepEqual(await status(), {
+      state: "starting",
+      staged: { ...receipt, materialProof, released: true },
+    });
+    const closed = once(server, "close");
+    launcher.write(JSON.stringify(receipt) + "\n");
+    await closed;
+
+    // Even a fresh control connection with the same files cannot replay the first release.
+    const { launcher: nextLauncher } = await controlPair("next.sock");
+    await assert.rejects(hold(nextLauncher), /Invalid stock Strands Box release/u);
+    for (const invalid of [
+      { ...owner, deliveries: [delivery] },
+      { ...owner, proofKey, podUid: randomUUID(), deliveries: [delivery] },
+      { ...owner, proofKey, deliveries: [{ ...delivery, sourceId: randomUUID() }] },
+      { ...owner, proofKey, deliveries: [{ ...delivery, expiresAt: Date.now() + 3600000 }] },
+    ]) {
+      await writeFile(materialPath, JSON.stringify(invalid));
+      await assert.rejects(hold(nextLauncher), /Invalid stock Strands Box delivery/u);
+    }
+  },
+);
 
 test(
   "Strands workspace outcome accepts held baseline, migration, and state-lock checks and rejects invalid payloads",
@@ -1000,7 +1647,9 @@ test(
     }
     payload = JSON.stringify(held);
     const startupFailure: unknown = await readWorkspaceOutcome(socketPath);
-    const harness = await supervisor(t, (path) => nativeStatus(path, startupFailure));
+    const harness = await supervisor(t, {
+      heldStatus: (path) => nativeStatus(path, startupFailure),
+    });
     const [headers, body] = (await harness.diagnostic()).split("\r\n\r\n");
     assert.ok(headers && body);
     assert.match(headers, /^HTTP\/1\.1 200 OK/u);

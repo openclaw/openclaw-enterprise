@@ -841,8 +841,10 @@ def show_plan(parser, profile, profile_relative_path, input_names, effects, oper
     elif "runtime" in images:
         print("  Agents: redeploy those running at the start of the upgrade")
         print(
-            "  For each dedicated Codex Harness, pause workspace writes before comparing files.\n"
+            "  For each dedicated Codex Harness, pause workspace writes and wait for active writes to finish.\n"
             "  Compare every edited file on the persistent volume with an independent copy of its latest version.\n"
+            "  If a save response is missing, compare the file with both the last confirmed version and the submitted draft.\n"
+            "  Keep all copies. If the result is unclear, stop. Have an authorized operator reconcile the files before approving or resuming the upgrade.\n"
             "  If any edit is unverified, do not approve the upgrade. Keep the original Gateway Pod running if it still exists.\n"
             "  Keep writes paused until you verify the edits through the replacement Gateway."
         )
