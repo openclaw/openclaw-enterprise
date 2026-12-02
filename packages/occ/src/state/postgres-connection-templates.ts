@@ -88,16 +88,14 @@ function templateFromRow(row: Row): Readonly<ConnectionTemplate> {
   });
 }
 
-function staticVersionFromRow(
-  row: Row,
-): Extract<ConnectionTemplateVersion, { mode: "static_bearer" }> {
+function staticVersionFromRow(row: Row): Extract<ConnectionTemplateVersion, { mode: "static" }> {
   return {
-    mode: "static_bearer",
+    mode: "static",
     templateId: text(row, "id"),
     version: integer(row, "current_version"),
     destinations: row.static_destinations as Extract<
       ConnectionTemplateVersion,
-      { mode: "static_bearer" }
+      { mode: "static" }
     >["destinations"],
     createdAt: timestamp(row, "static_created_at"),
   };
@@ -107,7 +105,7 @@ async function insertVersion(
   client: PostgresQueryClient,
   version: ConnectionTemplateVersion,
 ): Promise<void> {
-  if (version.mode === "static_bearer") {
+  if (version.mode === "static") {
     await client.query(
       "INSERT INTO occ.static_key_template_versions (template_id, version, destinations, created_at) VALUES ($1, $2, $3, $4)",
       [
@@ -224,7 +222,7 @@ export function postgresConnectionTemplates(
           template.displayName,
           template.current.version,
           template.createdAt,
-          template.current.mode === "static_bearer",
+          template.current.mode === "static",
         ],
       );
       await insertVersion(client, template.current);

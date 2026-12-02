@@ -1125,7 +1125,7 @@ test("Credential Sources lists and creates public metadata; an exact create deni
     body: {
       namespaceId: namespace.id,
       displayName: "Reporting API",
-      mode: "static_bearer",
+      mode: "static",
       destinations: [
         { method: "GET", host: "reports.example.test", port: 443, path: "/reports/**" },
       ],
@@ -1668,7 +1668,7 @@ test("Create Agent reuses API key and Codex PAT Sources without enrollment; repl
     body: {
       namespaceId: namespace.id,
       displayName: "Reports",
-      mode: "static_bearer",
+      mode: "static",
       destinations: [
         { method: "GET", host: "reports.example.test", port: 443, path: "/reports/**" },
       ],
