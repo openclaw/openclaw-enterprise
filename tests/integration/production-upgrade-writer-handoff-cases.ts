@@ -1569,6 +1569,21 @@ exec "$real_python" "$@"
     await assert.rejects(f.run("--resume"), /invalid deployment status/);
     assert.equal(await readFile(snapshot, "utf8"), running);
     assert.equal(existsSync(join(f.evidence, "completed")), false);
+
+    // A real CLI exit of 124 is still a command failure, even with valid output.
+    await writeFile(
+      join(f.directory, "state.json"),
+      JSON.stringify({
+        ...(await f.state()),
+        deploymentStatusResponses: {
+          rev_new: { stdout: JSON.stringify({ ...identity, status: "succeeded" }), exitCode: 124 },
+        },
+      }),
+    );
+    const failure = await expectUpgradeFailure(f.run("--resume"), "the CLI failure must propagate");
+    assert.equal(failure.code, 124);
+    assert.doesNotMatch(failure.stderr, /upgrade timeout/);
+    assert.equal(await readFile(snapshot, "utf8"), running);
   });
 
   registerAcceptedAgentDeployNoticeTest(fixture);
@@ -1643,9 +1658,108 @@ exec "$real_python" "$@"
     ]);
   });
 
-  // These cases each wait out a real upgrade timeout (3 s or 8 s) with their own fixture,
+  // These cases each wait out a real upgrade timeout with their own fixture,
   // so they run side by side instead of one after another.
   describe("OpenClaw Doctor at the upgrade timeout", { concurrency: true }, () => {
+    test("the upgrade deadline interrupts a whole status command and stops the sweep", async (t) => {
+      const f = await fixture(t, {
+        inventoryNamespaces: [embeddedDoctorNamespace("agt_a", "agt_b")],
+      });
+      await f.failNext("deployment-status-running");
+      // The first sweep and poll interval consume at least five seconds. The
+      // second command's two reads fit a fresh 12 seconds, but not the remainder.
+      const occ = join(f.directory, "bin", "occ");
+      await rename(occ, occ + ".original");
+      await writeFile(
+        occ,
+        `#!/usr/bin/env bash
+set -eu
+log="$0.reads"
+case " $* " in
+  *" agent deployment-status agt_a "*)
+    if [[ -f "$log" ]]; then
+      echo deployment >>"$log"
+      sleep 1
+      echo metadata >>"$log"
+      sleep 8
+      echo finished >>"$log"
+    fi
+    echo a >>"$log" ;;
+  *" agent deployment-status agt_b "*) echo b >>"$log"; sleep 3 ;;
+esac
+exec "$0.original" "$@"
+`,
+        { mode: 0o700 },
+      );
+      const failure = await expectUpgradeFailure(
+        f.run("--timeout-seconds", "12"),
+        "the second sweep must stop during the metadata read",
+      );
+      assert.match(failure.stderr, /Agent "agt_a" in Namespace "ns_test".*last status running/);
+      assert.deepEqual((await readFile(occ + ".reads", "utf8")).trim().split("\n"), [
+        "a",
+        "b",
+        "deployment",
+        "metadata",
+      ]);
+      const snapshot = join(f.evidence, "status/ns_test--agt_a--rev_new.json");
+      assert.equal(field(JSON.parse(await readFile(snapshot, "utf8")), "status"), "running");
+      assert.equal((await f.state()).dispatches, 2);
+      assert.equal(existsSync(join(f.evidence, "completed")), false);
+    });
+
+    test("the upgrade deadline interrupts the active revision read after a successful poll", async (t) => {
+      const f = await fixture(t, { agent: true });
+      const occ = join(f.directory, "bin", "occ");
+      await rename(occ, occ + ".original");
+      await writeFile(
+        occ,
+        `#!/usr/bin/env bash
+set -eu
+case " $* " in
+  *" agent deployment-status "*) sleep 5; touch "$0.polled" ;;
+  *" agent get "*)
+    if [[ -f "$0.polled" ]]; then
+      # The descendant holds the file lock until it exits. Killing only this
+      # wrapper leaves it able to record that it finished within a fresh budget.
+      python3 -I -S -c '
+import fcntl, sys, time
+with open(sys.argv[1], "w") as marker:
+    fcntl.flock(marker, fcntl.LOCK_EX)
+    marker.write("reading")
+    marker.flush()
+    time.sleep(9)
+    marker.write(" finished")
+' "$0.reading"
+    fi ;;
+esac
+exec "$0.original" "$@"
+`,
+        { mode: 0o700 },
+      );
+      const failure = await expectUpgradeFailure(
+        f.run("--timeout-seconds", "12"),
+        "the active revision read must share the same deadline",
+      );
+      assert.match(failure.stderr, /active revision for Agent agt_test in Namespace ns_test/);
+      // Wait for the descendant to release its lock before checking the marker.
+      // This distinguishes group cleanup from observing the marker too soon.
+      await execute("python3", [
+        "-I",
+        "-S",
+        "-c",
+        `import fcntl, signal, sys
+with open(sys.argv[1]) as marker:
+    signal.alarm(2)
+    fcntl.flock(marker, fcntl.LOCK_EX)
+`,
+        occ + ".reading",
+      ]);
+      assert.equal(await readFile(occ + ".reading", "utf8"), "reading");
+      assert.equal((await f.state()).dispatches, 1);
+      assert.equal(existsSync(join(f.evidence, "completed")), false);
+    });
+
     // A memory timeout at one gateway starts no further Doctor but waits for the ones
     // already running: the evidence lock must outlast them, or a second upgrade could
     // start while a Doctor still runs in a serving gateway. Doctor's own exit status, not

@@ -3817,35 +3817,123 @@ else
   : >"$deployments"
 fi
 
-# A failing CLI can still print a complete status. Publish the snapshot only
-# after the command succeeds and its output contains one known deployment state.
-poll_deployment_status() (
-  local namespace_id=$1 agent_id=$2 deployment_id=$3 destination=$4
-  local snapshot status
-  snapshot=$(mktemp "${destination}.XXXXXXXX") || return
-  trap 'rm -f "$snapshot"' EXIT
-  "${occ_json[@]}" --namespace "$namespace_id" agent deployment-status "$agent_id" "$deployment_id" \
-    >"$snapshot" || return
-  status=$(jq -ser 'select(length == 1) | .[0].status | select(IN("queued","running","succeeded","failed"))' "$snapshot") ||
-    die "OCC returned an invalid deployment status for $deployment_id."
-  [[ ! -d "$destination" ]] || die "deployment status destination is a directory: $destination"
-  mv -f "$snapshot" "$destination" || return
-  printf '%s\n' "$status"
-)
+# One deployment-status command can issue several requests. Bound the whole
+# read without overriding a shorter OCC request timeout. Use one supervisor
+# for the status sweep, then one per Agent when checking its active revision.
+observe_revisions() {
+  python3 -I -S - "$read_deadline" "$evidence_dir" "$1" "$2" "${3-}" "${occ_json[@]}" <<'PYTHON'
+import json, os, re, signal, stat, subprocess, sys, tempfile, time
 
-# Report from local evidence only. Each input pair is a complete deployment JSON line
-# and its last status (empty before the first poll), so IDs may contain whitespace.
-incomplete_agents() {
-  python3 - 3<&0 <<'PYTHON'
-import json, os, re, stat
-
-try:
-    inventory = os.open("inventory", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=8)
-except OSError:
-    inventory = None
+deadline, evidence, mode, target, agent_id, *occ = sys.argv[1:]
+deadline = int(deadline)
+status_dir = os.path.join(evidence, "status")
+interrupted = 0
 
 
-def saved_name(namespace, agent):
+def die(message):
+    sys.exit("upgrade-production-images: " + message)
+
+
+def interrupt(signum, frame):
+    global interrupted
+    interrupted = signum
+
+
+# Keep an exited child waitable even if the caller ignored SIGCHLD.
+signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+    signal.signal(sig, interrupt)
+
+
+class DeadlineExpired(Exception):
+    pass
+
+
+def check_deadline():
+    if interrupted:
+        sys.exit(128 + interrupted)
+    if time.time() >= deadline:
+        raise DeadlineExpired
+
+
+def read_occ(*args):
+    check_deadline()
+    try:
+        # Inherit the upgrade and journal locks. A stopped supervisor alone
+        # must not allow another upgrade to start while its child is alive.
+        child = subprocess.Popen([*occ, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                 close_fds=False, start_new_session=True)
+    except OSError as error:
+        print(error, file=sys.stderr)
+        sys.exit(127 if isinstance(error, FileNotFoundError) else 126)
+    # Only this loop signals or reaps the child. An interrupt can arrive during
+    # spawn or waitpid, so the handler only records it and we wake up to check.
+    while not interrupted:
+        remaining = deadline - time.time()
+        if remaining <= 0:
+            break
+        try:
+            output, _ = child.communicate(timeout=min(remaining, 0.2))
+        except subprocess.TimeoutExpired:
+            continue  # communicate retains partial stdout across timeouts.
+        if interrupted:
+            sys.exit(128 + interrupted)
+        code = child.returncode
+        if code:  # Preserve native failures, including exit 124.
+            sys.exit(code if code > 0 else 128 - code)
+        check_deadline()
+        return output
+
+    # The unreaped session leader still owns this process-group ID.
+    try:
+        os.killpg(child.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    child.stdout.close()
+    try:
+        child.wait(timeout=1)
+    except subprocess.TimeoutExpired:
+        pass
+    if interrupted:
+        sys.exit(128 + interrupted)
+    raise DeadlineExpired
+
+
+def invalid_constant(value):
+    raise ValueError(value)
+
+
+def poll(namespace, agent, deployment):
+    raw = read_occ("--namespace", namespace, "agent", "deployment-status", agent, deployment)
+    try:
+        record = json.loads(raw.decode("utf-8"), parse_constant=invalid_constant)
+        status = record.get("status") if isinstance(record, dict) else None
+    except (ValueError, RecursionError):
+        status = None
+    if status not in ("queued", "running", "succeeded", "failed"):
+        die(f"OCC returned an invalid deployment status for {deployment}.")
+    # Match json_file_name byte for byte, including non-ASCII IDs.
+    key = f"{namespace}--{agent}--{deployment}".encode("utf-8")
+    filename = re.sub(rb"[^A-Za-z0-9._-]", b"_", key).decode("ascii") + ".json"
+    destination = os.path.join(status_dir, filename)
+    if os.path.isdir(destination):
+        die(f"deployment status destination is a directory: {destination}")
+    # Publish the exact bytes only after the command and validation succeed.
+    snapshot = tempfile.NamedTemporaryFile(dir=status_dir, prefix=filename + ".", delete=False)
+    try:
+        with snapshot:
+            snapshot.write(raw)
+        check_deadline()
+        os.replace(snapshot.name, destination)
+    finally:
+        try:
+            os.unlink(snapshot.name)
+        except FileNotFoundError:
+            pass
+    return status
+
+
+def saved_name(inventory, namespace, agent):
     filename = f"{namespace}--{agent}.agent.json"
     if inventory is None or not re.fullmatch(r"[A-Za-z0-9._-]+", filename):
         return None
@@ -3867,50 +3955,80 @@ def saved_name(namespace, agent):
     return None
 
 
-with os.fdopen(3, encoding="utf-8") as pending:
-    for line in pending:
-        deployment = json.loads(line)
-        namespace, agent = deployment["namespaceId"], deployment["agentId"]
-        status = next(pending).rstrip("\n")
-        name = saved_name(namespace, agent)
+def deployment_timeout(deployments, statuses, current):
+    try:
+        inventory = os.open("inventory", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=8)
+    except OSError:
+        inventory = None
+    incomplete = [(namespace, agent, statuses[i]) for i, (namespace, agent, _) in enumerate(deployments)
+                  if statuses[i] != "succeeded" or i == current]
+    print(f"upgrade-production-images: {len(incomplete)} Agent deployments remained incomplete at the upgrade timeout:",
+          file=sys.stderr)
+    for namespace, agent, status in incomplete:
+        name = saved_name(inventory, namespace, agent)
         label = "saved name " + json.dumps(name) if name else "name unavailable"
         observed = f"last status {status}" if status else "no status read"
+        if status == "succeeded":
+            waiting = "latest read did not finish"
+        elif status == "failed":
+            waiting = "deployment failed"
+        else:
+            waiting = "waiting for succeeded"
         print(f"  - Agent {json.dumps(agent)} in Namespace {json.dumps(namespace)} ({label}): "
-              f"{observed}, waiting for succeeded")
+              f"{observed}, {waiting}", file=sys.stderr)
+    print(f"Their last statuses are in {status_dir}.", file=sys.stderr)
+    sys.exit(1)
+
+
+def wait_for_deployments(path):
+    with open(path, encoding="utf-8") as source:
+        deployments = [(d["namespaceId"], d["agentId"], d["deploymentId"])
+                       for d in map(json.loads, source)]
+    statuses = [None] * len(deployments)
+    try:
+        while True:
+            current = None
+            check_deadline()
+            for current, deployment in enumerate(deployments):
+                statuses[current] = poll(*deployment)
+            if "failed" in statuses:
+                die(f"at least one Agent deployment failed; inspect {status_dir}.")
+            if all(status == "succeeded" for status in statuses):
+                return
+            time.sleep(max(0, min(2, deadline - time.time())))
+    except DeadlineExpired:
+        deployment_timeout(deployments, statuses, current)
+
+
+if mode == "poll":
+    wait_for_deployments(target)
+else:
+    try:
+        sys.stdout.buffer.write(read_occ("--namespace", target, "agent", "get", agent_id))
+    except DeadlineExpired:
+        die(f"Could not read the active revision for Agent {agent_id} in Namespace {target} before the upgrade timeout.")
 PYTHON
 }
 
-pending=$target_count
+active_revision_timeout() {
+  die "Could not read the active revision for Agent $agent_id in Namespace $namespace_id before the upgrade timeout."
+}
+
 if ((target_count > 0)); then
+  # Match the two clocks within the same Bash second. If time runs out while
+  # sampling, let the supervisor report the expired deadline without a read.
+  read_deadline=0
+  while ((SECONDS < deadline)); do
+    sampled=$SECONDS
+    epoch=$(date +%s)
+    if ((SECONDS == sampled)); then
+      read_deadline=$((epoch + deadline - sampled))
+      break
+    fi
+  done
   progress "Waiting for Agent revisions and Pods to become ready."
+  observe_revisions poll "$deployments"
 fi
-incomplete=()
-while IFS= read -r deployment; do
-  incomplete+=("$deployment" "")
-done <"$deployments"
-while ((pending > 0)); do
-  ((SECONDS < deadline)) || die "$pending Agent deployments remained incomplete at the upgrade timeout:
-$(printf '%s\n' "${incomplete[@]}" | incomplete_agents)
-Their last statuses are in $evidence_dir/status."
-  pending=0
-  failed=0
-  incomplete=()
-  while IFS= read -r deployment; do
-    json_fields "$deployment" namespace_id=namespaceId agent_id=agentId deployment_id=deploymentId
-    status_file="$evidence_dir/status/$(json_file_name "$namespace_id--$agent_id--$deployment_id").json"
-    status=$(poll_deployment_status "$namespace_id" "$agent_id" "$deployment_id" "$status_file")
-    case "$status" in
-      queued | running)
-        ((pending += 1))
-        incomplete+=("$deployment" "$status")
-        ;;
-      succeeded) ;;
-      failed) failed=1 ;;
-    esac
-  done <"$deployments"
-  ((failed == 0)) || die "at least one Agent deployment failed; inspect $evidence_dir/status."
-  ((pending == 0)) || sleep 2
-done
 
 doctor_targets="$evidence_dir/doctor-targets.jsonl"
 : >"$doctor_targets"
@@ -3922,7 +4040,16 @@ while IFS= read -r deployment; do
     dedicated) expected_runtime_count=2 ;;
     *) die "Agent $agent_id returned unsupported execution mode $execution_mode." ;;
   esac
-  selected=$("${occ_json[@]}" --namespace "$namespace_id" agent get "$agent_id" | jq -er '.activeRevisionId')
+  selected=$(
+    observe_revisions active "$namespace_id" "$agent_id" |
+      jq -er '.activeRevisionId' || {
+        # A failed read can also leave jq with empty input. Keep the read's status.
+        statuses=("${PIPESTATUS[@]}")
+        ((statuses[0] == 0)) || exit "${statuses[0]}"
+        exit "${statuses[1]}"
+      }
+  )
+  ((SECONDS < deadline)) || active_revision_timeout
   [[ "$selected" == "$deployment_id" ]] ||
     die "Agent $agent_id selected $selected instead of deployment $deployment_id."
   pods="$evidence_dir/status/$(json_file_name "$namespace_id--$agent_id--$deployment_id").pods.json"
