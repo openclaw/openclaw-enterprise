@@ -2017,6 +2017,16 @@ export class PostgresPlatformState implements PlatformStateStore {
           "The runtime audit credential requires a matching Agent revision.",
         );
       }
+      // The controller-owned Secret holds the current credential. A grant left by a lost
+      // Secret is stale for this exact revision and source. Another revision's grant is
+      // never replaced: the token digest stays unique.
+      await this.queryInTransaction(
+        unit,
+        `DELETE FROM occ.gateway_runtime_audit_grants
+         WHERE (namespace_id, agent_id, revision_id, runtime_source) = ($1, $2, $3, $4)
+           AND token_digest <> $5`,
+        [...scope, grant.tokenDigest],
+      );
       await this.queryInTransaction(
         unit,
         `INSERT INTO occ.gateway_runtime_audit_grants
@@ -2053,19 +2063,14 @@ export class PostgresPlatformState implements PlatformStateStore {
     });
   }
 
-  async removeGatewayRuntimeGrant(grant: StoredGatewayRuntimeGrant): Promise<void> {
+  /** Revoke the revision's grant whatever its token: the caller has stopped its Gateway. */
+  async removeGatewayRuntimeGrant(grant: GatewayRuntimeAuditGrant): Promise<void> {
     await this.transact((unit) =>
       this.queryInTransaction(
         unit,
         `DELETE FROM occ.gateway_runtime_audit_grants
-       WHERE (namespace_id, agent_id, revision_id, runtime_source, token_digest) = ($1, $2, $3, $4, $5)`,
-        [
-          grant.namespaceId,
-          grant.agentId,
-          grant.agentRevisionId,
-          grant.runtimeSource,
-          grant.tokenDigest,
-        ],
+       WHERE (namespace_id, agent_id, revision_id, runtime_source) = ($1, $2, $3, $4)`,
+        [grant.namespaceId, grant.agentId, grant.agentRevisionId, grant.runtimeSource],
       ),
     );
   }

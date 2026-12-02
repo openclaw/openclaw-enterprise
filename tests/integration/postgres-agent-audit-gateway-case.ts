@@ -790,6 +790,31 @@ export async function checkGatewayAudit(
   // The refused event is intact and stores normally under the default limit.
   assert.equal(await post(refused, replacement.token), 204);
 
+  // A lost Secret makes Compute issue a new token for the same revision. Registering it
+  // replaces the stale grant, but never takes over another revision's credential.
+  const reissued = credential({ ...revision, id: replacementId });
+  await assert.rejects(
+    state.registerGatewayRuntimeGrant(
+      { ...reissued.grant, tokenDigest: other.grant.tokenDigest },
+      registration(other.token),
+    ),
+    ResourceConflictError,
+  );
+  const sessionEvent = () => ({
+    ...envelope(),
+    ...session,
+    action: "openclaw.runtime.session.started",
+  });
+  assert.equal(await post(sessionEvent(), other.token), 204);
+  assert.equal(await post(sessionEvent(), replacement.token), 204);
+  await state.registerGatewayRuntimeGrant(reissued.grant, registration(reissued.token));
+  assert.equal(await post(sessionEvent(), replacement.token), 401);
+  assert.equal(await post(sessionEvent(), reissued.token), 204);
+  // Revocation removes the revision's grant whatever token the caller last saw.
+  await state.removeGatewayRuntimeGrant(replacement.grant);
+  assert.equal(await post(sessionEvent(), reissued.token), 401);
+  assert.equal(await post(sessionEvent(), other.token), 204);
+
   return {
     end: historicalEnd,
     sessionEventId: replayRows.rows[0].id as string,
