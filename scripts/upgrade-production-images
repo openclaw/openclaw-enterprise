@@ -1503,7 +1503,7 @@ sys.stdout.buffer.write(data)'
 run_preflight_jobs() {
   local components=("$@") job_uids=() builder=()
   local component preflight_input job_prefix job job_uid pod pod_uid child phase waiting deadline remaining_seconds message failures refusal name_refusal delete_options identity_valid log_container logs logs_status draft_refusals
-  local index=0 writer_qualifier=''
+  local index=0 history writer_qualifier=''
   ((resume == 0)) || writer_qualifier='additional '
   # Leave room for the suffix; a trailing dot would create an invalid DNS label.
   job_prefix=${release:0:26}
@@ -1624,9 +1624,14 @@ run_preflight_jobs() {
           ;;
         Succeeded)
           if [[ "$component" == migration && -n "${guarded_migration_id:-}" ]]; then
-            migration_history_result migration.checked-for-installation \
-              "$evidence_dir/preflight-migration.log" >/dev/null 2>&1 ||
+            # A restored database can share the Installation ID but lack migrations
+            # that an earlier verification confirmed. Pending SQL can still reach handoff.
+            if ! history=$(migration_history_result migration.checked-for-installation "$evidence_dir/preflight-migration.log" 2>/dev/null); then
               message="the selected controller image did not report a successful guarded database migration check; no ${writer_qualifier}OCC writer was stopped. Inspect preflight-migration.log in $evidence_dir and select an image that supports --check-for-installation."
+            elif ((migration_history_checked)) && [[ "$history" != completed &&
+              ( -f "$upgrade_evidence_dir/database-migration-handoff.json" || -f "$upgrade_evidence_dir/helm-started" ) ]]; then
+              message="the separate database deployment still has pending migrations. This resume did not submit Helm. Keep the maintenance freeze and do not restart any stopped writers. Reconcile the selected database and migration history before retrying. Inspect preflight-migration.log in $evidence_dir."
+            fi
           elif [[ "$component" == migration ]]; then
             # Standalone checks validate installed history after cleanup.
             ((migration_check_only)) || migration_history_result migration.checked \

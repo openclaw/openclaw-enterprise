@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
-updated: 2026-11-30
-last_updated_session: authoring-run/0e5daf41-ef87-473c-8d11-9eef3d472460
+updated: 2026-12-02
+last_updated_session: authoring-run/55e8d4e6-9798-4719-8baf-d4cee6b0a212
 ---
 
 # Production image upgrade flow
@@ -99,9 +99,9 @@ other Helm stores, [endpoint and TLS overrides](../guides/deploy/production-upgr
 source mismatch, chart edits or symlinks, and evidence or baseline aliases.
 Preview rejects `preprovisionedNamespace` bindings. Preparation rechecks the baseline (`preprovisioned-namespace.err`).
 
-`check_migration` matches rendered and deployed migrator inputs and checks the
-revision around a read-only Job. Success requires recognized history and
-UID-bound cleanup. Unknown creates retain evidence and lock.
+`check_migration` matches deployed and rendered inputs, checks revision around
+the read-only Job and requires recognized history and UID-bound cleanup.
+Uncertain creation retains evidence and lock.
 
 `matches_yaml` compares candidate, [baseline](../guides/deploy/upgrade-baseline.md#record-the-release-and-its-configuration)
 and live mappings. Invalid inputs or unwritable evidence yield `Cannot compare upgrade YAML`.
@@ -250,30 +250,30 @@ Conflicts may leave the API stopped. Worker acknowledgment requires UID,
 next generation and zero replicas. Recheck Deployments and receipt after drain.
 
 Separate mode verifies Secrets, records writer UIDs and generations, then exits 3.
-Match both generations before Helm. Keep writers stopped and Secrets unchanged.
-Managed apply requires irreversible SQL approval. Recheck writers and Worker receipt before intent or submission.
-[Pending apply](../guides/deploy/separate-database-upgrade.md) locks existing tables and rechecks
-Installation ownership transactionally. Unknown effects retain lock and kubeconfig.
-Clean up failed verification before retry. Resume requires verified completed history, confirmed Job
-and Pod cleanup, and unchanged Secret identities.
+Keep writers stopped and Secrets unchanged. Recheck generations before Helm.
+[Managed apply](../guides/deploy/separate-database-upgrade.md) requires irreversible
+SQL approval. Check writers and Worker receipt before intent and submission.
+Apply locks existing tables and verifies Installation ownership transactionally.
+Unknown outcomes retain lock and kubeconfig. Clean up Jobs and Pods before
+retrying verification. Resume requires verification and cleanup.
 
 Preserve evidence and [reconcile partial quiescence](../guides/deploy/production-upgrade-recovery.md#restore-incumbent-api-access-after-partial-quiescence).
 Destructive recovery requires human risk review.
 
-After quiescence, `verify_pair_nodes` rechecks nodes. Helm status must match
-the reconciled state except live `.info.resources` on Helm v4. Drift blocks writes.
-
-Replace settings atomically. Resource-version checks preserve unrelated Secret
-data. Reference switches preserve both Secrets and select the successor and
-checksum in both writer templates.
+After drain, run `verify_pair_nodes`. Helm status drift blocks writes
+except live Helm v4 `.info.resources`. Replace settings atomically. Resource-version
+checks preserve unrelated Secret data. Switches retain both Secrets and select
+the successor and checksum in both writer templates.
 
 `upgrade-helm-state.py:new_attempt` renders and dry-runs immutable values.
 Hooks and initializer Pods receive `installation.upgradeAttemptId`.
 `record_submission` saves intent and predecessor before `helm-started`.
-Matching interrupted staging can finish. Published intent survives retries.
-`scripts/migration-history.mjs:migrateWithHistory` checks Installation identity
-and recognized history under lock for separate Jobs. Verification and the
-separate Helm hook require completed history. Hook mode applies pending SQL.
+Staging can resume if it matches. Intent survives retries.
+
+`migrateWithHistory` checks Installation identity and history under lock.
+Separate mode permits pending SQL before handoff. Resume requires fresh
+`completed` history before changing settings or submitting Helm. Upgrade checks
+again in the hook. Recovery skips it. Hook mode applies pending SQL.
 
 ### 4. Verify control-plane recovery
 
@@ -367,6 +367,8 @@ requires no Agents or Secrets.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-02 05:58: Recheck migration completion. (authoring-run/55e8d4e6-9798-4719-8baf-d4cee6b0a212 - 90feaddeb2acf9cd3b3bcc0e17865550ddc39d9d)
 
 - 2026-11-30 09:00: Align OAuth refusals. (authoring-run/0e5daf41-ef87-473c-8d11-9eef3d472460 - 3f70e22c6895cab83c64ee5d3cb0e5f49bfb6e9d)
 
