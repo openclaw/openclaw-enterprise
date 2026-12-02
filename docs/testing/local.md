@@ -50,9 +50,10 @@ node --test tests/integration/first-agent-startup.test.ts
 ## Check packaged OpenShell Workspace resources
 
 With Helm and `jq` installed, point the test at a directory containing the
-stock OpenShell `0.1.9` chart archives `helm-chart-0.1.9.tgz` and
-`openshell-workspace-0.1.9.tgz`. Pull these published OCI charts with Helm;
-they are not GitHub release assets.
+stock OpenShell `0.1.11` chart archives `openshell-0.1.11.tgz` and
+`openshell-workspace-0.1.11.tgz`. Use `helm pull` with `--version 0.1.11` for
+`oci://quay.io/ai-openshell/charts/openshell` and
+`oci://quay.io/ai-openshell/charts/openshell-workspace`.
 
 ```sh
 OCC_TEST_OPENSHELL_STOCK_CHART_DIRECTORY=/path/to/stock/charts \
