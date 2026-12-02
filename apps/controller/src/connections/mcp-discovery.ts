@@ -12,11 +12,13 @@ import {
 import {
   ConnectionTemplateValidationError,
   type McpAuthorizationMetadata,
+  type OAuthRefreshAttempt,
 } from "@openclaw-enterprise/contracts";
 import { DependencyUnavailableError } from "@openclaw-enterprise/occ";
-import { isIP } from "node:net";
+import { isIP, type LookupFunction } from "node:net";
 import ipaddr from "ipaddr.js";
 import { Agent, fetch as undiciFetch } from "undici";
+import { createOAuthRefreshDispatcher } from "./oauth-refresh-transport.ts";
 
 export type ResolveHost = (host: string) => Promise<LookupAddress[]>;
 
@@ -101,6 +103,7 @@ export async function withOAuthTransport<T>(
     fetchMetadata,
     resolveHost = (host) => lookup(host, { all: true }),
   }: OAuthTransportOptions = {},
+  attempt?: OAuthRefreshAttempt,
 ): Promise<T> {
   const timeout = AbortSignal.timeout(purpose === "metadata" ? 10_000 : 15_000);
   const maxResponseSize = (purpose === "metadata" ? 256 : 64) * 1024;
@@ -144,23 +147,21 @@ export async function withOAuthTransport<T>(
 
   // TLS still verifies the requested hostname. Connect only to the IPs checked for this
   // operation, even if the authoritative DNS server changes its answer between requests.
-  const dispatcher = new Agent({
-    allowH2: false,
-    maxResponseSize,
-    connect: {
-      lookup(host, options, callback) {
-        const addresses = approved.get(host);
-        const first = addresses?.[0];
-        if (!addresses || !first) {
-          return callback(new Error("Unapproved MCP OAuth host."), "");
-        }
-        if (options.all) {
-          return callback(null, addresses);
-        }
-        callback(null, first.address, first.family);
-      },
-    },
-  });
+  const pinnedLookup: LookupFunction = (host, options, callback) => {
+    const addresses = approved.get(host);
+    const first = addresses?.[0];
+    if (!addresses || !first) {
+      return callback(new Error("Unapproved MCP OAuth host."), "");
+    }
+    if (options.all) {
+      return callback(null, addresses);
+    }
+    callback(null, first.address, first.family);
+  };
+  const dispatcher =
+    attempt && !fetchMetadata
+      ? createOAuthRefreshDispatcher(attempt, deadline, { lookup: pinnedLookup, maxResponseSize })
+      : new Agent({ allowH2: false, maxResponseSize, connect: { lookup: pinnedLookup } });
   const fetch: McpRequest = async (value, options, headersOnly = false) => {
     const url = await pinEndpoint(value);
     const headers = new Headers(options?.headers);
@@ -176,6 +177,13 @@ export async function withOAuthTransport<T>(
       redirect: "manual" as const,
       credentials: "omit" as const,
     };
+    // An injected transport owns its connection, so assume it can send as soon as called.
+    if (attempt && fetchMetadata) {
+      deadline.throwIfAborted();
+      await attempt.claim();
+      deadline.throwIfAborted();
+      attempt.sending();
+    }
     const response = await (
       fetchMetadata
         ? fetchMetadata(url, request)

@@ -18,6 +18,7 @@ import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import {
   pollCodexDeviceAuthorization,
+  refreshCodexOAuthGrant,
   startCodexDeviceAuthorization,
 } from "../../apps/controller/src/drivers/token-service/codex-device-authorization.ts";
 import {
@@ -159,6 +160,47 @@ test("Codex device authorization validates issuer transport and grant fields", a
       /unsupported token type/,
     );
   });
+});
+
+test("Codex renewal claims the grant before sending and refuses redirects", async (t) => {
+  const events: string[] = [];
+  const server = await startProviderServer(t, (request, response) => {
+    events.push("received");
+    request.resume();
+    response.writeHead(307, { location: "/redirected-grant" }).end();
+  });
+  redirectProviderFetch(
+    t,
+    new Set([BUILTIN_CODEX_OAUTH_PRESET.tokenUrl]),
+    `http://127.0.0.1:${server.port}`,
+  );
+  const renew = (claim: () => Promise<void>) =>
+    refreshCodexOAuthGrant({
+      grant: { refreshToken: randomUUID(), grantedScopes: [] },
+      signal: AbortSignal.timeout(10_000),
+      attempt: { claim, sending: () => events.push("sending") },
+    });
+
+  await assert.rejects(
+    renew(async () => {
+      events.push("refused");
+      throw new Error("The grant could not be claimed.");
+    }),
+    TypeError,
+  );
+  assert.equal(server.requests.length, 0);
+
+  await assert.rejects(
+    renew(async () => {
+      events.push("claimed");
+    }),
+    (error) =>
+      error instanceof TypeError &&
+      error.cause instanceof Error &&
+      error.cause.message === "unexpected redirect",
+  );
+  assert.deepEqual(events, ["refused", "claimed", "sending", "received"]);
+  assert.deepEqual(server.requests, ["/oauth/token"]);
 });
 
 test("the selected TokenService refreshes the fixed Codex grant using the provider response", async (t) => {
@@ -352,6 +394,7 @@ test("the selected TokenService refreshes the fixed Codex grant using the provid
   const refused = await owner.getRefreshStatus(second, signal);
   assert.equal(refused.state, "failed");
   assert.equal(refused.failureCode, "invalid_access_token");
+  assert.equal(refused.recoveryAction, "reauthorize");
   assert.ok(
     issuerRequest(2).body.refresh_token === rotatedAgain,
     "renewal retained the partial grant rotation in custody",
