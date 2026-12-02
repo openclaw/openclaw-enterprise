@@ -24,6 +24,7 @@ import {
   detailUrl,
   expectNoText,
   holdRequests,
+  inViewport,
   login,
   nativeValues,
   newPage,
@@ -1104,13 +1105,58 @@ test("an unreachable Workspace gateway shows one notice whose Retry rereads the 
   await files.settled({ "AGENTS.md": 1, "SOUL.md": 1, "IDENTITY.md": 1, "USER.md": 1 });
   await oneNotice(three, ["AGENTS.md", "SOUL.md", "IDENTITY.md"]);
 
-  // The gateway still does not answer. Retry repeats the three unanswered reads only, the
-  // notice returns, and keyboard focus is back on Retry instead of lost with the removed button.
-  await retry.focus();
+  // Near the bottom of a phone page, hiding either error can shorten the page and move
+  // the reader. Reach Retry from the picker, then leave one of the three replies pending.
+  const desktop = page.viewportSize();
+  assert.ok(desktop);
+  await page.setViewportSize({ width: 390, height: 844 });
+  const picker = page.getByRole("combobox", { name: "Workspace file", exact: true });
+  await picker.focus();
+  await page.keyboard.press("Shift+Tab");
+  const button = await retry.elementHandle();
+  await button.evaluate((node) => {
+    node.scrollIntoView({ block: "start", behavior: "instant" });
+    globalThis.workspaceBlurs = 0;
+    node.addEventListener("blur", () => (globalThis.workspaceBlurs += 1), { once: true });
+  });
+  const position = () =>
+    button.evaluate((node) => ({
+      focused: node === node.ownerDocument.activeElement,
+      blurs: globalThis.workspaceBlurs,
+      retryTop: node.getBoundingClientRect().top,
+      editorTop: node.ownerDocument.getElementById("workspace-AGENTS.md")?.getBoundingClientRect()
+        .top,
+      pageHeight: node.ownerDocument.documentElement.scrollHeight,
+    }));
+  const before = await position();
+  assert.ok(before.focused && before.editorTop !== undefined && (await inViewport(retry)));
+  const holdRead = () =>
+    holdRequests(t, page, fixture.origin + filePath("AGENTS.md"), {
+      method: "GET",
+      once: true,
+      afterServer: true,
+    });
+  const failed = await holdRead();
   await page.keyboard.press("Enter");
+  assert.equal((await failed.requested)?.status(), 503);
+  await waitForSettledFetches(page, filePath("SOUL.md"), 2);
+  await waitForSettledFetches(page, filePath("IDENTITY.md"), 2);
+  const pending = await position();
+  assert.equal(pending.focused, true, "Retry lost focus while the read was pending");
+  assert.deepEqual(pending, before);
+  await notice.getByText("Retrying workspace files…", { exact: true }).waitFor();
+  assert.equal(
+    await form("AGENTS.md").getByText(WORKSPACE_READ_FAILED, { exact: false }).isVisible(),
+    false,
+  );
+  assert.ok(await retry.isDisabled(), "Retry is unavailable while a reply is pending");
+  // The other two failures are already known. Enter must not start another batch for them.
+  await page.keyboard.press("Enter");
+  failed.release();
   await files.settled({ "AGENTS.md": 2, "SOUL.md": 2, "IDENTITY.md": 2, "USER.md": 1 });
+  assert.deepEqual(await position(), before);
+  await page.setViewportSize(desktop);
   await oneNotice(three, ["AGENTS.md", "SOUL.md", "IDENTITY.md"]);
-  assert.equal(await hasFocus(retry), true);
 
   // The gateway answers: the notice goes, the three files load, and focus moves to the selected
   // file's tab. USER.md keeps its own refusal until its own Reload.
@@ -1136,18 +1182,27 @@ test("an unreachable Workspace gateway shows one notice whose Retry rereads the 
     await files.requestId("AGENTS.md"),
     ` Request ID: ${await response.headerValue("x-request-id")}`,
   );
-  // At phone width, focus moves to the Workspace file picker instead of a tab.
+  // A failed reply must leave the reader on the picker if they tabbed away while waiting.
   await page.setViewportSize({ width: 390, height: 844 });
-  gateway.down = false;
+  const movedAway = await holdRead();
   await retry.focus();
   await page.keyboard.press("Enter");
+  assert.equal((await movedAway.requested)?.status(), 503);
+  await page.keyboard.press("Tab");
+  assert.equal(await hasFocus(picker), true);
+  movedAway.release();
   await files.settled({ "AGENTS.md": 5, "SOUL.md": 3, "IDENTITY.md": 3, "USER.md": 1 });
+  assert.equal(await hasFocus(picker), true);
+
+  // At phone width, a successful keyboard retry moves focus to the picker instead of a tab.
+  gateway.down = false;
+  await page.keyboard.press("Shift+Tab");
+  assert.equal(await hasFocus(retry), true);
+  await page.keyboard.press("Enter");
+  await files.settled({ "AGENTS.md": 6, "SOUL.md": 3, "IDENTITY.md": 3, "USER.md": 1 });
   await waitForWorkspaceEditors(page, ["AGENTS.md"]);
   assert.equal(await notice.textContent(), "");
-  assert.equal(
-    await hasFocus(page.getByRole("combobox", { name: "Workspace file", exact: true })),
-    true,
-  );
+  assert.equal(await hasFocus(picker), true);
 });
 
 // Retry repeats only the reads that have nothing to lose. A file whose own Reload got no answer
