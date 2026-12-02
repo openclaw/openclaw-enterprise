@@ -1739,6 +1739,9 @@ const authoredScenarios = {
     deployed: true,
     description:
       "Choose Instructions (AGENTS.md), Personality (SOUL.md), Identity (IDENTITY.md), or User context (USER.md). Each file has a role description and its own Save and Reload. Changes apply to the live workspace.",
+    steps: [
+      "On desktop, wait for all four files to load. Type one character in Instructions and undo it. Unsaved appears and clears without moving the tabs or the editor.",
+    ],
   } satisfies LocalScenario,
   workspaceCleanCRLF: {
     group: "Components/Workspace",
