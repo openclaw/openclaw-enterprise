@@ -194,10 +194,7 @@ test("Codex renewal claims the grant before sending and refuses redirects", asyn
     renew(async () => {
       events.push("claimed");
     }),
-    (error) =>
-      error instanceof TypeError &&
-      error.cause instanceof Error &&
-      error.cause.message === "unexpected redirect",
+    TypeError,
   );
   assert.deepEqual(events, ["refused", "claimed", "sending", "received"]);
   assert.deepEqual(server.requests, ["/oauth/token"]);

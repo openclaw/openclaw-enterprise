@@ -1,45 +1,24 @@
 import { randomUUID } from "node:crypto";
+import type { TestContext } from "node:test";
 import { OAuthGrantStore } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import type {
   OAuthConnectionClient,
   OAuthConnectionGrant,
   OAuthConnectionRegistration,
 } from "../../packages/contracts/src/index.ts";
+import { controlledOAuthIssuer } from "../helpers/oauth-issuer.ts";
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 
-/** The loopback issuer uses native fetch. From the moment we call it, the grant may have left. */
-export function loopbackClient(registration: OAuthConnectionRegistration): OAuthConnectionClient {
-  return {
-    registration,
-    async fetchToken({ init, attempt }) {
-      await attempt.claim();
-      attempt.sending();
-      return fetch(registration.tokenUrl, init);
-    },
-  };
-}
-
-export function connectionGrant(
-  issuer: string,
-): OAuthConnectionRegistration & OAuthConnectionGrant {
-  return {
-    issuer,
-    tokenUrl: issuer + "/token",
-    clientId: "test-client",
-    requestedScopes: ["read", "write"],
-    tokenEndpointAuthMethod: "none",
-    refreshToken: randomUUID(),
-    accessToken: randomUUID(),
-    grantedScopes: ["read"],
-    expiresAt: new Date(Date.now() + 3600_000).toISOString(),
-  };
-}
-
-export async function oauthCustody(grant: OAuthConnectionGrant, signal: AbortSignal) {
+/** Two API owners share custody and send through the production HTTPS transport. */
+export async function oauthCustody(
+  t: TestContext,
+  issuer: Awaited<ReturnType<typeof controlledOAuthIssuer>>,
+  registration: OAuthConnectionRegistration,
+  grant: OAuthConnectionGrant,
+) {
   const driver = createTestSecretDriver();
-  const store = driver.privateSecrets;
-  const service = new OAuthGrantStore(store);
-  const worker = new OAuthGrantStore(store);
+  const service = new OAuthGrantStore(driver.privateSecrets);
+  const worker = new OAuthGrantStore(driver.privateSecrets);
   const { custody, schedule } = await service.create(
     {
       sourceId: "source",
@@ -49,7 +28,45 @@ export async function oauthCustody(grant: OAuthConnectionGrant, signal: AbortSig
       },
     },
     grant,
-    signal,
+    t.signal,
   );
-  return { driver, custody, schedule, service, worker };
+  const client: OAuthConnectionClient = {
+    registration,
+    fetchToken: (request) =>
+      issuer.operations.fetchToken({ mode: "manual", tokenUrl: registration.tokenUrl }, request),
+  };
+  return { driver, custody, schedule, service, worker, client };
+}
+
+export function rotatedTokens() {
+  return Response.json({
+    access_token: randomUUID(),
+    refresh_token: randomUUID(),
+    expires_in: 120,
+    token_type: "Bearer",
+  });
+}
+
+export async function rotatingGrant(t: TestContext) {
+  const issuer = await controlledOAuthIssuer(t);
+  issuer.setTokenHandler(rotatedTokens);
+  const grant = {
+    requestedScopes: ["read", "write"],
+    grantedScopes: ["read"],
+    refreshToken: randomUUID(),
+    accessToken: randomUUID(),
+    expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+  };
+  const registration: OAuthConnectionRegistration = {
+    issuer: issuer.issuer,
+    tokenUrl: issuer.tokenUrl,
+    clientId: "test-client",
+    tokenEndpointAuthMethod: "none",
+  };
+  return {
+    ...(await oauthCustody(t, issuer, registration, grant)),
+    issuer,
+    grant,
+    received: () => issuer.requests.map(({ parameters }) => parameters.get("refresh_token")),
+  };
 }

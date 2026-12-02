@@ -230,7 +230,28 @@ function renewedGrant(
   return ready(grant, now, partial ? current.version : undefined);
 }
 
-function exchangeFailure(current: OAuthMaterial, error: unknown): StoredConnection {
+type ExchangeResult = { grant: OAuthMaterial } | { error: unknown };
+
+function renewalResult(
+  current: OAuthMaterial,
+  result: ExchangeResult,
+  sent: boolean,
+  deadline: number,
+): StoredConnection {
+  if (!sent) {
+    // Only a setup failure is safe to retry. A transport that returns a grant
+    // without marking its send has violated the contract and may have spent it.
+    return "error" in result
+      ? retryClient(current, "client_unavailable")
+      : failure("refresh_outcome_unknown");
+  }
+  if (Date.now() >= deadline) {
+    return failure("refresh_outcome_unknown");
+  }
+  if ("grant" in result) {
+    return result.grant;
+  }
+  const { error } = result;
   if (error instanceof BrowserAuthorizationError) {
     // An authentication refusal leaves the grant usable with a corrected Client secret.
     return error.code === "client_refused"
@@ -331,8 +352,8 @@ export class OAuthGrantStore {
     const tokenSignal = AbortSignal.any([signal, AbortSignal.timeout(RENEWAL_BUDGET_MS)]);
     const swap = (expected: string, replacement: string) =>
       this.secrets.compareAndSwap(custody.secret, expected, replacement);
-    const attempt = createRefreshAttempt(tokenSignal, deadline, swap, previous, intent);
-    let result: { grant: OAuthMaterial } | { error: unknown };
+    const attempt = createRefreshAttempt(tokenSignal, deadline, () => swap(previous, intent));
+    let result: ExchangeResult;
     try {
       const issued = await exchangeGrant(current, await resolveClient(), tokenSignal, attempt);
       result = { grant: renewedGrant(current, issued) };
@@ -341,41 +362,31 @@ export class OAuthGrantStore {
     }
 
     const dispatch = await attempt.finish();
-    if (dispatch.state === "lost") {
+    if (dispatch === "lost") {
       return { state: "pending" };
-    }
-    if (dispatch.state === "unsent") {
-      if ("error" in result && signal.aborted) {
-        // Preserve the schedule on cancellation. If a claim can still arrive, change
-        // the stored bytes so its delayed conditional write can no longer succeed.
-        if (dispatch.claim === "unconfirmed") {
-          await dispatch.save(JSON.stringify({ ...current, claimId: randomUUID() }));
-        } else if (dispatch.claim === "claimed") {
-          await dispatch.save(previous);
-        }
-        signal.throwIfAborted();
-      }
-      // DNS, TLS and other setup failures leave the grant usable. A response without
-      // the send guard would violate the transport contract, so never replay it.
-      const next =
-        "error" in result
-          ? retryClient(current, "client_unavailable")
-          : failure("refresh_outcome_unknown");
-      return (await dispatch.save(JSON.stringify(next)))
-        ? status(next)
-        : (await this.observe(custody, signal)).status;
     }
 
-    let next: StoredConnection;
-    if (Date.now() >= deadline) {
-      next = failure("refresh_outcome_unknown");
-    } else {
-      next = "grant" in result ? result.grant : exchangeFailure(current, result.error);
+    // A lost store reply means either value could be current. Replace the original
+    // first to fence a delayed claim, then try only this owner's unique intent.
+    const publish = async (value: string) => {
+      if (dispatch === "unconfirmed") {
+        return (await swap(previous, value)) || swap(intent, value);
+      }
+      return swap(dispatch === "unclaimed" ? previous : intent, value);
+    };
+
+    const sent = dispatch === "sent";
+    if (!sent && "error" in result && signal.aborted) {
+      if (dispatch !== "unclaimed") {
+        // Preserve the schedule while changing the bytes a late claim would compare.
+        await publish(JSON.stringify({ ...current, claimId: randomUUID() }));
+      }
+      signal.throwIfAborted();
     }
-    // Publish the access token and any rotated refresh token together. Retirement or a new
-    // owner winning this CAS prevents a late issuer response from reinstating its grant.
-    if (!(await swap(intent, JSON.stringify(next)))) {
-      return { state: "pending" };
+
+    const next = renewalResult(current, result, sent, deadline);
+    if (!(await publish(JSON.stringify(next)))) {
+      return sent ? { state: "pending" } : (await this.observe(custody, signal)).status;
     }
     return {
       ...status(next),

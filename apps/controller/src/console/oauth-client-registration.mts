@@ -6,7 +6,6 @@ import type { ConsolePageContext } from "./page-context.mjs";
 import { credentialValueProblem } from "./credential-value.mjs";
 
 type Context = Pick<ConsolePageContext, "request" | "isCurrent">;
-type ClientKind = CredentialClient["kind"];
 const option = (value: string, label: string) => element("option", { value }, label);
 const installation = "installation";
 const methods: readonly OAuthClient["tokenEndpointAuthMethod"][] = [
@@ -130,15 +129,12 @@ export async function readPrivateKey(control: HTMLInputElement) {
   return value;
 }
 
-/** A callback identifies this saved Template. Keep its issuer and token URL together. */
 export function openCredentialClientRegistration(
   context: Context,
   options: {
     parent: HTMLElement;
     namespaces: readonly Namespace[];
-    currentNamespace: string | null;
     selected?: OAuthTemplate;
-    kind?: ClientKind;
     onClose: (created?: CredentialClient) => void;
   },
 ) {
@@ -148,23 +144,21 @@ export function openCredentialClientRegistration(
   });
   const form = element("form", { id: "credential-client-registration", novalidate: "" });
   const status = element("p", { className: "hint", role: "status" });
-  const kind = element(
-    "select",
-    { id: "credential-client-kind", required: true },
-    option("oauth2", "OAuth 2.0 client"),
-    option("github-app", "GitHub App"),
-  );
-  kind.value = options.kind ?? "oauth2";
-  const kindField = field({ label: "Client type", control: kind });
-  kindField.hidden = !!options.kind;
-  kind.disabled = !!options.kind;
+  const version = options.selected?.current;
+  const kind = version
+    ? undefined
+    : element(
+        "select",
+        { id: "credential-client-kind", required: true },
+        option("oauth2", "OAuth 2.0 client"),
+        option("github-app", "GitHub App"),
+      );
   const name = element("input", {
     id: "credential-client-name",
     required: true,
     maxLength: 200,
     autocomplete: "off",
   });
-  const version = options.selected?.current;
   const scope = element(
     "select",
     { id: "credential-client-scope", required: true },
@@ -197,7 +191,7 @@ export function openCredentialClientRegistration(
     ...availableMethods.map((item) => option(item, item)),
   );
   if (
-    options.selected?.current.issuer === "https://accounts.google.com" &&
+    version?.issuer === "https://accounts.google.com" &&
     availableMethods.includes("client_secret_post")
   ) {
     method.value = "client_secret_post";
@@ -256,7 +250,7 @@ export function openCredentialClientRegistration(
   const fields = element(
     "fieldset",
     { className: "connection-template-fields" },
-    kindField,
+    kind && field({ label: "Client type", control: kind }),
     field({ label: "Client name", control: name }),
     field({ label: "Availability", control: scope }),
     oauthFields,
@@ -280,7 +274,7 @@ export function openCredentialClientRegistration(
     }
   }
   function showKind() {
-    const github = kind.value === "github-app";
+    const github = kind?.value === "github-app";
     oauthFields.hidden = oauthFields.disabled = github;
     githubFields.hidden = githubFields.disabled = !github;
     secret.value = "";
@@ -292,7 +286,7 @@ export function openCredentialClientRegistration(
       : "";
   }
   method.addEventListener("change", showSecret);
-  kind.addEventListener("change", showKind);
+  kind?.addEventListener("change", showKind);
   showKind();
 
   form.addEventListener("submit", (event) => {
@@ -300,7 +294,7 @@ export function openCredentialClientRegistration(
     void submit();
   });
   async function submit() {
-    const github = kind.value === "github-app";
+    const github = kind?.value === "github-app";
     const controls = github
       ? [name, scope, appId, key]
       : [name, scope, issuer, tokenUrls, clientId, method, secret];
@@ -407,6 +401,5 @@ export function openCredentialClientRegistration(
   );
   options.parent.append(dialog);
   dialog.showModal();
-  (options.kind ? name : kind).focus();
-  return () => dialog.close();
+  (kind ?? name).focus();
 }
