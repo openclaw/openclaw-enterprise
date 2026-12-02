@@ -24,6 +24,33 @@ const resolved = prefix + "approval.resolved";
 type Source = { token: string; agentId: string; revisionId: string };
 type Stored = { id: string; action: string; details: Record<string, unknown> };
 
+// Fill a disposable tool audit database to its real production page limit.
+// A small write can fit on an existing page. Force each write to the table
+// to allocate more pages so the producer sees SQLITE_FULL, even with that free space.
+export function fillToolStore(db: DatabaseSync, table: string, pages: number) {
+  db.exec(`
+    PRAGMA synchronous = OFF;
+    PRAGMA max_page_count = ${pages};
+    CREATE TABLE capacity_filler (data BLOB NOT NULL);
+    CREATE TRIGGER capacity_write BEFORE INSERT ON ${table} BEGIN
+      INSERT INTO capacity_filler VALUES (zeroblob(16384));
+    END;
+  `);
+  const insert = db.prepare("INSERT INTO capacity_filler VALUES (zeroblob(?))");
+  for (const bytes of [65536, 3100]) {
+    for (;;) {
+      try {
+        insert.run(bytes);
+      } catch (err) {
+        assert.equal((err as { errcode?: number }).errcode, 13, "SQLite must report SQLITE_FULL");
+        break;
+      }
+    }
+  }
+  assert.equal(db.prepare("PRAGMA page_count").get()?.page_count, pages);
+  assert.equal(db.prepare("PRAGMA freelist_count").get()?.freelist_count, 0);
+}
+
 // The inputs here are notifications from the two harnesses. The producer,
 // signed queue, private TLS listener, PostgreSQL and public reader are real.
 export async function checkToolAudit(
@@ -57,22 +84,16 @@ export async function checkToolAudit(
       directory,
     );
     t.after(() => sink.close());
-    const create = (hasApprovalDecisions: boolean) =>
-      createToolAudit(
-        sink,
-        undefined,
-        undefined,
-        undefined,
-        (id: string) => (id === runId ? sessionId : undefined),
-        { hasApprovalDecisions },
+    const create = () =>
+      createToolAudit(sink, undefined, undefined, undefined, (id: string) =>
+        id === runId ? sessionId : undefined,
       );
     return Object.assign(create, { directory, close: () => sink.close(), sink });
   };
   const openclaw = await makeProducer("openclaw");
-  const oc = openclaw(true);
-  const legacy = openclaw(false);
+  const oc = openclaw();
   let codexWriter = await makeProducer("codex");
-  let codex = codexWriter(false);
+  let codex = codexWriter();
 
   // Two calls use the same tool in one turn. Complete the second one first.
   // Each native attempt must retain its ID even if a stock diagnostic arrives later.
@@ -113,6 +134,8 @@ export async function checkToolAudit(
     pluginId: "untrusted",
   });
   const approvalId = randomUUID();
+  // The pinned OpenClaw sends exactly these fields when an exec result says
+  // "Exec denied". The denial reason and approval ID stay in the private result.
   const publicDenial = {
     ...scope,
     ts: Date.now(),
@@ -121,9 +144,10 @@ export async function checkToolAudit(
       phase: "resolved",
       kind: "exec",
       status: "denied",
-      approvalId,
+      title: "Command approval resolved",
+      itemId: `command:${second.toolCallId}`,
       toolCallId: second.toolCallId,
-      reviewerId: "forged-actor",
+      message: "cat private-file.txt",
     },
   };
   // A bundled plugin can copy a real approval ID. It cannot open a review
@@ -146,9 +170,14 @@ export async function checkToolAudit(
       phase: "requested",
       kind: "exec",
       status: "pending",
-      approvalId,
+      title: "Command approval requested",
+      itemId: `command:${second.toolCallId}`,
       toolCallId: second.toolCallId,
-      reviewerId: "forged-actor",
+      approvalId,
+      approvalSlug: approvalId.slice(0, 8),
+      command: "cat private-file.txt",
+      host: "gateway",
+      message: "Approval required.",
     },
   });
   oc.observeAgentEvent({ ...publicDenial, data: { ...publicDenial.data, pluginId: "untrusted" } });
@@ -198,7 +227,7 @@ export async function checkToolAudit(
     stream: "tool",
     data: { phase: "start", name: "exec", toolCallId: deniedCall },
   });
-  const denied = { ...publicDenial.data, approvalId: deniedApproval, toolCallId: deniedCall };
+  const denied = { ...publicDenial.data, toolCallId: deniedCall };
   oc.observeAgentEvent({ ...publicDenial, data: denied });
   oc.observeApprovalDecision({
     ...scope,
@@ -213,21 +242,30 @@ export async function checkToolAudit(
       reviewerId: "operator-43",
     },
   });
-  // On the pinned release the only supported verdict is a public exec
-  // denial. No public event can supply a verified reviewer identity.
-  const legacyApproval = randomUUID();
-  const legacyCall = "call_legacy";
-  legacy.observeAgentEvent({
+  // Without the private decision stream there is only the public result. It
+  // has no approval ID and also reports a timeout as a denial, so it must not
+  // become a recorded human decision.
+  const publicOnlyApproval = randomUUID();
+  const publicOnlyCall = "call_public_only";
+  oc.observeAgentEvent({
     ...scope,
     stream: "tool",
-    data: { phase: "start", name: "exec", toolCallId: legacyCall },
+    data: { phase: "start", name: "exec", toolCallId: publicOnlyCall },
   });
-  const legacyDenial = { ...publicDenial.data, approvalId: legacyApproval, toolCallId: legacyCall };
-  legacy.observeAgentEvent({
+  oc.observeAgentEvent({
     ...publicDenial,
-    data: { ...legacyDenial, pluginId: "untrusted", approvalId: "forged-review" },
+    data: {
+      ...publicDenial.data,
+      phase: "requested",
+      status: "pending",
+      approvalId: publicOnlyApproval,
+      toolCallId: publicOnlyCall,
+    },
   });
-  legacy.observeAgentEvent({ ...publicDenial, data: legacyDenial });
+  oc.observeAgentEvent({
+    ...publicDenial,
+    data: { ...publicDenial.data, toolCallId: publicOnlyCall },
+  });
   // A duplicate reaches the audit hook while the original attempt is still running.
   // The wrapper reports only that some before-tool hook blocked it.
   assert.equal((await oc.beforeToolCall(second, scope))?.block, true);
@@ -572,14 +610,67 @@ export async function checkToolAudit(
   // including an attempt that the dedicated worker reported without a hook.
   openclaw.close();
   const reopened = await makeProducer("openclaw", openclaw.directory);
-  const restarted = reopened(true);
+  const restarted = reopened();
   for (const previous of [refused, retry, workerAttempt]) {
     assert.equal((await restarted.beforeToolCall(previous, scope))?.block, true);
   }
+  // The stock wrapper reports the replay refusal only as a before-tool hook
+  // block. The new process must still attribute it to the audit hook.
+  restarted.observeDiagnostic(
+    {
+      ...scope,
+      toolName: workerAttempt.toolName,
+      toolCallId: workerAttempt.toolCallId,
+      type: "tool.execution.blocked",
+      deniedReason: "plugin-before-tool-call",
+    },
+    { trusted: true },
+  );
+  const afterRestart = { ...retry, attemptId: randomUUID() };
   assert.equal(
-    await restarted.beforeToolCall({ ...retry, attemptId: randomUUID() }, scope),
+    await restarted.beforeToolCall(afterRestart, scope),
     undefined,
     "a fresh native attempt remains usable after a Gateway restart",
+  );
+  // This start is queued after the diagnostic. Its arrival shows that an
+  // earlier tool policy record would also have arrived.
+  restarted.observeNativeTool({
+    ...scope,
+    ts: Date.now(),
+    stream: "exec_audit",
+    data: {
+      phase: "attempt_started",
+      name: afterRestart.toolName,
+      toolCallId: afterRestart.toolCallId,
+      attemptId: afterRestart.attemptId,
+    },
+  });
+  let restartRows = await readRows();
+  const restartUntil = Date.now() + 8_000;
+  while (
+    !restartRows.some(
+      ({ action, details }) => action === started && details.attemptId === afterRestart.attemptId,
+    ) &&
+    Date.now() < restartUntil
+  ) {
+    await delay(30);
+    restartRows = await readRows();
+  }
+  assert.ok(
+    restartRows.some(({ details }) => details.attemptId === afterRestart.attemptId),
+    "the restarted Gateway must deliver its queued records",
+  );
+  assert.deepEqual(
+    restartRows
+      .filter(
+        ({ action, details }) =>
+          action === prefix + "policy.decided" &&
+          details.toolCallId === workerAttempt.toolCallId &&
+          details.decision === "deny",
+      )
+      .map(({ details }) => [details.observedBy, details.policy]),
+    [["gateway_hook", "gateway_tool_audit"]],
+    "a replay refused after a restart is the audit hook's denial, not a tool policy denial",
   );
   assert.doesNotMatch(
     JSON.stringify(rows),
@@ -632,7 +723,7 @@ export async function checkToolAudit(
     false,
     "A run ID alone cannot authorize attribution to the current session.",
   );
-  assert.equal(decisions.length, 5);
+  assert.equal(decisions.length, 4);
   const automatic = decisions.find(({ details }) => details.approvalId === reviewId);
   assert.equal(automatic?.details.reviewTrigger, "allowlist-miss");
   assert.equal(automatic?.details.decision, "deny");
@@ -656,9 +747,14 @@ export async function checkToolAudit(
   assert.equal(refusal?.details.toolName, "exec");
   assert.equal(refusal?.details.decision, "deny");
   assert.equal(refusal?.details.reviewerId, "operator-43");
-  const legacyRefusal = decisions.find(({ details }) => details.approvalId === legacyApproval);
-  assert.equal(legacyRefusal?.details.decision, "deny");
-  assert.equal(legacyRefusal?.details.reviewerId, undefined);
+  assert.equal(
+    rows
+      .filter(({ details }) => details.approvalId === publicOnlyApproval)
+      .map(({ action }) => action)
+      .join(),
+    prefix + "approval.requested",
+    "a public result cannot record the decision for its approval",
+  );
   const guardian = decisions.find(({ details }) => details.approvalId === codexApproval);
   assert.equal(guardian?.details.reviewTrigger, "unavailable");
   assert.equal(guardian?.details.toolCallId, item);
@@ -723,10 +819,10 @@ export async function checkToolAudit(
   const peer = await makeProducer("openclaw", openclaw.directory);
   const simultaneous = { ...retry, attemptId: randomUUID() };
   const admitted = restarted.beforeToolCall(simultaneous, scope);
-  assert.equal((await peer(true).beforeToolCall(simultaneous, scope))?.block, true);
+  assert.equal((await peer().beforeToolCall(simultaneous, scope))?.block, true);
   assert.equal(await admitted, undefined);
   assert.equal(
-    (await peer(true).beforeToolCall({ ...simultaneous, toolName: "exec" }, scope))?.block,
+    (await peer().beforeToolCall({ ...simultaneous, toolName: "exec" }, scope))?.block,
     true,
   );
   const duplicates = await input.pool.query(
@@ -756,7 +852,7 @@ export async function checkToolAudit(
   // path has no native IDs and still reaches the separate audit endpoint.
   const broken = await makeProducer("openclaw");
   await mkdir(join(broken.directory, "native-attempts.sqlite"));
-  const brokenTools = broken(true);
+  const brokenTools = broken();
   const bad = { ...retry, attemptId: randomUUID() };
   assert.equal((await brokenTools.beforeToolCall(bad, scope))?.block, true);
   assert.equal(
@@ -815,7 +911,7 @@ export async function checkToolAudit(
     const restart = async () => {
       codexWriter.close();
       codexWriter = await makeProducer("codex", codexWriter.directory);
-      codex = codexWriter(false);
+      codex = codexWriter();
     };
     const verdict = (status = "denied", reviewId = approvalId) =>
       receive({
@@ -1057,6 +1153,109 @@ export async function checkToolAudit(
     .map(({ id }) => id);
   assert.equal(permittedIds.length, permitted.length);
   assert.deepEqual(listed.map(({ id }) => id).sort(), permittedIds.sort());
+  // A busy Agent can fill the attempt file. The Gateway must then remove the
+  // oldest attempt IDs and keep admitting new attempts. A recent ID stays refused.
+  const full = await makeProducer("openclaw");
+  const fullTools = full();
+  const kept = { toolName: "read", toolCallId: "call_full_store", attemptId: randomUUID() };
+  assert.equal(await fullTools.beforeToolCall(kept, scope), undefined);
+  const fullDb = new DatabaseSync(join(full.directory, "native-attempts.sqlite"));
+  const now = Math.floor(Date.now() / 1000);
+  const expiredBefore = now - 30 * 86_400;
+  try {
+    // Completed attempts of earlier runs: some past the 30-day retention, the
+    // rest from yesterday. The file then has no free page left.
+    const seed = fullDb.prepare(`
+      WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+      INSERT INTO native_attempts (revision_id, attempt_hash, tool_name, phase, at)
+      SELECT ?, randomblob(32), 'read', 'completed', ? + i FROM n
+    `);
+    seed.run(100, input.openclaw.revisionId, expiredBefore - 1000);
+    seed.run(20_000, input.openclaw.revisionId, now - 86_400);
+    fillToolStore(fullDb, "native_attempts", 16384);
+  } finally {
+    fullDb.close();
+  }
+  assert.equal(
+    await fullTools.beforeToolCall({ ...kept, attemptId: randomUUID() }, scope),
+    undefined,
+    "a full attempt file must not refuse a new attempt",
+  );
+  assert.equal((await fullTools.beforeToolCall(kept, scope))?.block, true);
+  full.close();
+  const refilled = (await makeProducer("openclaw", full.directory))();
+  assert.equal((await refilled.beforeToolCall(kept, scope))?.block, true);
+  assert.equal(
+    await refilled.beforeToolCall({ ...kept, attemptId: randomUUID() }, scope),
+    undefined,
+  );
+  const expiredDb = new DatabaseSync(join(full.directory, "native-attempts.sqlite"), {
+    readOnly: true,
+  });
+  try {
+    assert.equal(
+      expiredDb
+        .prepare("SELECT count(*) AS total FROM native_attempts WHERE at < ?")
+        .get(expiredBefore)?.total,
+      0,
+      "attempts past the retention are removed",
+    );
+  } finally {
+    expiredDb.close();
+  }
+
+  // After a version skew OCC can refuse an event shape with HTTP 400. Held
+  // events wait for an operator. They must not use the capacity of new events.
+  const skewed = await makeProducer("openclaw");
+  const skewedSession = randomUUID();
+  const queue = new DatabaseSync(join(skewed.directory, "observations.sqlite"), {
+    readOnly: true,
+  });
+  t.after(() => queue.close());
+  const queueCount = (sql: string) => Number(queue.prepare(sql).get()?.total);
+  for (let batch = 0; batch < 3; ++batch) {
+    for (let i = 0; i < 100; ++i) {
+      skewed.sink.emit({
+        action: prefix + "unsupported.observed",
+        sessionId: skewedSession,
+        eventId: randomUUID(),
+      });
+    }
+    const heldUntil = Date.now() + 30_000;
+    while (
+      queueCount("SELECT count(*) AS total FROM observations WHERE held_status IS NULL") > 0 &&
+      Date.now() < heldUntil
+    ) {
+      await delay(30);
+    }
+  }
+  const acceptedEvent = randomUUID();
+  skewed.sink.emit({
+    action: prefix + "session.started",
+    sessionId: skewedSession,
+    eventId: acceptedEvent,
+  });
+  const readSkewed = async () =>
+    (
+      await input.pool.query(
+        `SELECT count(*)::int AS total FROM occ.audit_events
+         WHERE resource_id=$1 AND details->>'sessionId'=$2 AND action=$3`,
+        [input.openclaw.agentId, skewedSession, prefix + "session.started"],
+      )
+    ).rows[0]?.total;
+  const acceptedUntil = Date.now() + 15_000;
+  while ((await readSkewed()) !== 1 && Date.now() < acceptedUntil) {
+    await delay(30);
+  }
+  assert.equal(await readSkewed(), 1, "held events must not block a new event");
+  // The newest 64 refused events stay for the operator. The status command
+  // reports the number of older ones that the Gateway dropped.
+  assert.equal(
+    queueCount("SELECT count(*) AS total FROM observations WHERE held_status IS NOT NULL"),
+    64,
+  );
+  assert.equal(queueCount("SELECT count AS total FROM dropped_held"), 236);
+
   await checkReviewDelivery(t, input);
   await checkAuditIdentifiers(t, input);
   await checkGuardFairness(t, input);

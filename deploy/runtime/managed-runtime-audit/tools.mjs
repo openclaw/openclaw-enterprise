@@ -112,7 +112,6 @@ export function createToolAudit(
   isManagedMcpTool = () => false,
   admissionBudgetMs = toolAdmissionBudgetMs,
   sessionFor = () => undefined,
-  { hasApprovalDecisions = false } = {},
 ) {
   const calls = new Map();
   const pendingApprovals = new Map();
@@ -447,6 +446,7 @@ export function createToolAudit(
       }
       const attemptId = native ? event.attemptId : randomUUID();
       const attemptKey = native ? nativeAttemptKey(scope, attemptId) : undefined;
+      let untrackedRefusal = false;
       const call = rememberCall(
         scope,
         event.toolName,
@@ -455,14 +455,25 @@ export function createToolAudit(
         attemptKey
           ? (name, current) => {
               const accepted = sink.recordNativeAttempt?.(attemptKey, name, "pending");
-              if (!accepted && current) {
-                recordAdmissionRefusal(current, context.abortSignal);
+              if (!accepted) {
+                if (current) {
+                  recordAdmissionRefusal(current, context.abortSignal);
+                } else {
+                  untrackedRefusal = true;
+                }
               }
               return accepted;
             }
           : undefined,
       );
       if (!call) {
+        // After a restart or cache eviction the refused call is not in memory.
+        // Track it so that the stock block diagnostic is not a tool policy denial.
+        const refused =
+          untrackedRefusal && rememberCall(scope, event.toolName, eventTime(), "gateway_hook");
+        if (refused) {
+          recordAdmissionRefusal(refused, context.abortSignal);
+        }
         return toolAdmissionRefused;
       }
       if (attemptKey) {
@@ -516,6 +527,9 @@ export function createToolAudit(
       if (stream !== "approval" || sink.source !== "openclaw" || data.kind !== "exec") {
         return;
       }
+      // Only the request carries an approval ID. The public resolution has no
+      // approval ID and also reports timeouts as denials. Only the private
+      // decision stream can record a resolution.
       if (data.phase === "requested" && data.status === "pending") {
         recordApproval({
           ...scope,
@@ -524,10 +538,6 @@ export function createToolAudit(
           policy: "exec_policy",
           reviewerType: "human",
         });
-      } else if (!hasApprovalDecisions && data.phase === "resolved" && data.status === "denied") {
-        // Older Gateways report denials only in public progress. If the private
-        // stream exists, its decision and reviewer must own the resolution.
-        recordApproval({ ...scope, approvalId: data.approvalId, occurredAt, decision: "deny" });
       }
     },
     observeDiagnostic(event, metadata) {

@@ -113,6 +113,9 @@ such as `ls -l` or a time. The filter cannot
 identify every secret in ordinary text. Limit access to review reasons.
 Shared credentials cannot identify a human reviewer. If OpenClaw
 supplies a private decision, OCE uses it to identify the reviewer.
+Its tool call ID comes from the requester, so a dedicated worker or plugin
+can name another call of the same turn. The pinned OpenClaw image has no
+private decision, so human exec reviews have no `approval.resolved`.
 Codex does not report each internal tool retry. The pinned OpenClaw image
 also lacks some attempt, trigger and reviewer details. A tool request for a
 file cannot prove that the Sandbox let the Agent open it.
@@ -121,15 +124,21 @@ file cannot prove that the Sandbox let the Agent open it.
 
 The Gateway keeps three SQLite files beside the delivery queue. Each
 file is on the Agent's state volume. The files survive a Gateway restart.
+The Gateway does not wait for the disk on each write. If the node
+crashes, the queue and these files can lose the writes of the last moments.
 
 - `native-attempts.sqlite` stores each native attempt ID as a hash. It
   prevents a second admission of the same attempt. Its limit is 64 MiB.
+  When the file is full, the Gateway deletes the 8,192 oldest attempt
+  IDs, completed attempts first, and warns. A deleted ID can be admitted again.
 - `review-links.sqlite` matches messages to decisions. It also holds
   signed updates until the queue accepts them. Its limit is 16 MiB.
 - `review-guard.sqlite` records which review links must stay closed.
   Before the Gateway sends a link, it saves a signed event here that can
   close the link. Its limit is 16 MiB.
 
+Every hour the Gateway deletes rows older than 30 days, except unsent
+updates and link closures. No OpenClaw run lasts longer than 24.8 days.
 Allow extra space for SQLite journals. These files contain no reason text.
 The Gateway hashes sensitive review IDs and omits sensitive message IDs.
 A hash cannot open a message. The queue's `status` and `retry` commands
@@ -137,6 +146,10 @@ do not clear the files.
 
 If native attempt storage fails, the Gateway refuses new attempts with
 native IDs. Restore storage and restart the Gateway.
+
+If the Gateway log shows `Runtime audit could not start` with a reason, the
+Gateway refuses tool calls. For example, the queue directory must not have
+group or other permissions. Correct the cause and restart the Gateway.
 
 If review storage fails, a decision can be missing. The Gateway blocks
 the affected reason link across restarts. It sends a saved event to close
@@ -152,7 +165,7 @@ clear the hold on the old revision. If the volume cannot accept any writes,
 even the hold can be lost. Stop the affected revision and restrict content
 access until the operator verifies the records.
 
-If a file reaches its limit, stop all writers to the Agent's volume.
+If a review file reaches its limit, stop all writers to the Agent's volume.
 Back up each database with SQLite. Remove state only for revisions that
 can never run again. Confirm that their workloads are gone and their
 credentials are revoked. Keep pending updates in `review_outbox` and
