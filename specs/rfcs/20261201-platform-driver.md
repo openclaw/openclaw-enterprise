@@ -109,10 +109,52 @@ The companion writes both. The Gateway receives no mounts. Compute renders
 these entries from [PlatformRuntime](../../packages/contracts/src/drivers/platform/index.ts).
 No Harness code selects volumes by Driver name.
 
-The [uninstall hook and API](https://github.com/openclaw/openclaw-enterprise/issues/7811)
-are separate work. Current Kerberos retirement can validate ownership and
-release Compute resources after the configuration entry is removed. This
-cleanup path cannot authorize a new start or clean up an unknown Driver.
+### Operator uninstall
+
+For [issue #7811](https://github.com/openclaw/openclaw-enterprise/issues/7811),
+add `uninstallNamespace(context)` to the Platform Driver contract. It receives
+one Namespace and an abort signal. It returns whether Driver-owned Namespace
+resources are removed, with a retryable or permanent failure when needed.
+It must be idempotent, preserve operator-owned source Secrets, and never delete
+Compute infrastructure or another Driver's resources. OCC calls it only after
+all dependent revision workloads and their resources are removed. Revision
+cleanup continues to use the existing `cleanup` hook in reverse order.
+
+Add Installation-scoped status and uninstall operations:
+`GET /api/platform-drivers/:driverId` and
+`POST /api/platform-drivers/:driverId/uninstall`. Both require `administer` on
+the singleton Installation through IAM. Record the actor, Driver ID, request,
+cleanup attempts, failures, and completion through ordinary audit persistence.
+The POST returns durable progress; repeating it retries incomplete work or
+returns the completed result without creating another uninstall.
+
+Persist the Driver identity, initiating actor, uninstall state, remaining
+Namespaces and revisions, and sanitized failure information in PostgreSQL.
+Commit the uninstall barrier and its cleanup work atomically. Admission and
+Namespace setup must serialize against that barrier. From that commit onward,
+reject new dependencies and treat saved revisions using this Driver as
+withdrawn. Drain in-flight work before Namespace cleanup. Preserve a newer
+unrelated deployment; otherwise stop the affected Agent. Clean active,
+candidate, and retiring revisions through their existing lifecycle, including
+Compute-owned companion Pods, projected Secrets, and authorization leases.
+Do not mutate immutable Agent revisions or delete source Secrets.
+
+The worker retains the selected Driver for cleanup while uninstall is pending.
+Persist progress after each successful cleanup. Recover work after worker lease
+expiry or restart; failures keep the barrier closed and expose remaining work.
+Missing Driver configuration blocks unfinished hook cleanup with an explicit
+operator error. Final removal requires every revision and Namespace cleanup to
+succeed. Keep a durable completed record keyed by Driver ID so an unchanged
+static Installation file cannot enable setup, admission, or lease renewal after
+restart. Removing the entry from that file remains an operator action. This
+proposal does not add reinstall or automatic configuration-file editing.
+
+Kerberos currently has no separate Namespace resources. Its uninstall hook
+validates its Namespace scope and completes after OCC verifies revision cleanup.
+The existing cleanup-only Kerberos handler remains available when configuration
+is already missing; it cannot authorize a start or replace the general uninstall
+hook. The signed operator binding and privileged Secret-read boundary remain
+unchanged.
 
 ## Simplifications
 
@@ -134,3 +176,11 @@ revision identity. Keep Kerberos configuration and ticket operations in its Driv
   process. Prove that a worker restart preserves scheduled maintenance.
 - **AC-4** Withdraw the signed binding or replace the Secret. Check detection time, exact workload
   removal, and cleanup retries. Confirm the replacement and other Agents survive.
+
+- **AC-5** Through the real API and worker, uninstall a Driver used by Agents in
+  two Namespaces, including active, candidate, and retiring revisions. Race a
+  deployment with uninstall and prove no dependencies appear after the barrier.
+  Fail cleanup, inspect remaining work, retry, and restart the worker. Repeat a
+  completed uninstall and restart with unchanged static configuration. Confirm
+  unrelated Agents and Drivers survive, no ticket lease is renewed, companion
+  and projected keytab resources are absent, and the source keytab is preserved.
