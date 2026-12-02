@@ -281,8 +281,6 @@ export function renderConnectionTemplates(
         openCredentialClientRegistration(context, {
           parent: section,
           namespaces,
-          currentNamespace,
-          kind: "oauth2",
           selected: saved,
           async onClose(created) {
             if (!(await refresh(created ? `Registered ${created.displayName}.` : undefined))) {
@@ -363,18 +361,17 @@ function sharedCallbackField(checkbox: HTMLInputElement) {
   );
 }
 
-export function openConnectionTemplateEditor(
+function openConnectionTemplateEditor(
   context: Context,
   options: {
     parent: HTMLElement;
     namespaces: readonly Namespace[];
     currentNamespace: string | null;
     template?: ConnectionTemplate | undefined;
-    oauthOnly?: boolean;
     prefill?: TemplatePrefill;
     onSaved: (saved: ConnectionTemplate) => void;
     onUnconfirmed: () => void;
-    onRegister?: (saved: OAuthTemplate) => void;
+    onRegister: (saved: OAuthTemplate) => void;
   },
 ) {
   const { parent, namespaces, currentNamespace, template } = options;
@@ -394,7 +391,7 @@ export function openConnectionTemplateEditor(
     "select",
     { id: "connection-template-authentication", disabled: !!template },
     option("oauth", "OAuth"),
-    ...(!options.oauthOnly ? [option("static", "Static Template")] : []),
+    option("static", "Static Template"),
   );
   authentication.value = version?.mode === "static" ? "static" : "oauth";
   const mode = element(
@@ -525,20 +522,18 @@ export function openConnectionTemplateEditor(
   const saveAndRegister = template
     ? "Save and register OAuth client"
     : "Create template and register OAuth client";
-  const register = options.onRegister
-    ? button(
-        savedOAuth ? "Register a new OAuth client" : saveAndRegister,
-        () => {
-          if (savedOAuth && !edited) {
-            dialog.close();
-            options.onRegister?.(savedOAuth);
-          } else {
-            void submit(true);
-          }
-        },
-        { size: "sm" },
-      )
-    : undefined;
+  const register = button(
+    savedOAuth ? "Register a new OAuth client" : saveAndRegister,
+    () => {
+      if (savedOAuth && !edited) {
+        dialog.close();
+        options.onRegister(savedOAuth);
+      } else {
+        void submit(true);
+      }
+    },
+    { size: "sm" },
+  );
   const save = button(
     template
       ? version?.mode === "static"
@@ -560,7 +555,7 @@ export function openConnectionTemplateEditor(
     field({
       label: "OAuth scope limit",
       control: scopeLimit,
-      help: "Choose which scopes this template allows people to request when connecting an account. With no template limit, the provider and the consent request determine the scopes.",
+      help: "If you set a limit, manual templates request every listed scope. For MCP, people choose from the list and must include any scopes the server requires.",
     }),
     scopeField,
     field({
@@ -586,7 +581,7 @@ export function openConnectionTemplateEditor(
     { className: "connection-template-fields" },
     field({ label: "Template name", control: name }),
     field({ label: "Template availability", control: scope }),
-    !options.oauthOnly ? field({ label: "Authentication method", control: authentication }) : null,
+    field({ label: "Authentication method", control: authentication }),
     staticFields,
     oauthFields,
   );
@@ -609,7 +604,7 @@ export function openConnectionTemplateEditor(
     edited = true;
     // The provider settings may change the callback. Only show it for saved settings.
     callback.replaceChildren(saveHint);
-    if (template && register) {
+    if (template) {
       register.textContent = "Save changes and register OAuth client";
     }
   }
@@ -825,7 +820,7 @@ export function openConnectionTemplateEditor(
         throw Error("Unconfirmed connection template");
       }
       dialog.close();
-      if (continueRegistration && options.onRegister && isOAuthTemplate(saved)) {
+      if (continueRegistration && isOAuthTemplate(saved)) {
         options.onRegister(saved);
       } else {
         options.onSaved(saved);
