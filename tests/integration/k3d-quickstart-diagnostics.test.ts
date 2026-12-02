@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { copyFile, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -68,6 +68,42 @@ printf '%s\\n' "$modelSource"
   const pending = register("pending");
   assert.equal(pending.status, 4);
   assert.equal(pending.stdout, "");
+});
+
+test("quickstart refuses a changed static Source example before writing setup scripts", async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), "oce-quickstart-review-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const repo = new URL("../../", import.meta.url);
+  const scripts = "scripts/ci/k3d-quickstart";
+  const guides = "docs/guides/deploy";
+  const agent = `${guides}/deploy-first-agent.md`;
+  const output = join(cwd, "output");
+  await mkdir(output);
+  await mkdir(join(cwd, scripts), { recursive: true });
+  await mkdir(join(cwd, guides), { recursive: true });
+  for (const file of [`${scripts}/guide-bash.ts`, `${guides}/local-setup.md`]) {
+    await copyFile(new URL(file, repo), join(cwd, file));
+  }
+  const guide = await readFile(new URL(agent, repo), "utf8");
+  // Change the selected block without breaking its command or the guide extractor.
+  const marker = "# inert change to the reviewed example";
+  const assignment = "credential_file=/secure/oce/openai-api-key";
+  await writeFile(join(cwd, agent), guide.replace(assignment, `${marker}\n${assignment}`));
+
+  const options = { cwd, env: {}, encoding: "utf8", timeout: 30_000 } as const;
+  const selected = execFileSync(
+    process.execPath,
+    [`${scripts}/guide-bash.ts`, agent, 'request POST "$base/credential-sources"'],
+    options,
+  );
+  assert.ok(selected.includes(marker));
+  const generator = fileURLToPath(new URL(`${scripts}/setup-blocks.ts`, repo));
+  const result = spawnSync(process.execPath, [generator, output], options);
+  assert.ifError(result.error);
+  assert.equal(result.status, 1);
+  const refusal = `Error: Review the changed static Source example in ${agent} before using the CI PAT.`;
+  assert.ok(result.stderr.split(/\r?\n/u).includes(refusal), "expected the Source review error");
+  assert.deepEqual(await readdir(output), []);
 });
 
 test(
