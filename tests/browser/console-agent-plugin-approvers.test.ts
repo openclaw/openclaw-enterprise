@@ -3018,10 +3018,7 @@ test("Managed MCP tool approval is saved per selected tool and removed when the 
   assert.equal(await reviewer.isDisabled(), true);
   assert.equal(await reviewer.inputValue(), "human");
   assert.equal(await reviewer.locator("option:checked").textContent(), "Human");
-  assert.equal(
-    await toolRow.getByRole("button", { name: "Set reviewer for all tools", exact: true }).count(),
-    0,
-  );
+  assert.equal(await toolRow.getByRole("button", { name: /reviewer/i }).count(), 0);
   const input = page.locator("#agent-plugins");
   const selected = record(JSON.parse(await input.inputValue()));
   assert.deepEqual(record(selected["occ-plugin:slack@1.0.0"]).tools, {
@@ -4522,6 +4519,8 @@ test("Codex Agents offer only default plugin approvers", async (t) => {
   // Codex approval requests carry no plugin or tool identity, so the API refuses those
   // overrides and the Console must not offer them. The Agent default stays available.
   await page.getByLabel("Default plugin approvers mode").waitFor();
+  const save = page.getByRole("button", { name: "Save plugin selections", exact: true });
+  const saveWasDisabled = await save.isDisabled();
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
   const pluginDialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
   await pluginDialog.getByRole("button", { name: pluginId, exact: true }).click();
@@ -4559,24 +4558,59 @@ test("Codex Agents offer only default plugin approvers", async (t) => {
     exact: true,
   });
   const input = page.getByLabel("Plugin selections JSON", { exact: true });
-  async function checkReviewer(value: "" | "human" | "auto", label: string) {
+  const reviewerSummary = toolRow.locator("dl").filter({
+    has: page.getByText(`${pluginId} default reviewer`, { exact: true }),
+  });
+  const jump = reviewerSummary.getByRole("button", { name: "Go to plugin reviewer", exact: true });
+  async function checkReviewer(
+    value: "" | "human" | "auto",
+    label: string,
+    expectedSelection = selection,
+  ) {
     assert.equal(await defaultReviewer.inputValue(), value);
-    assert.equal(await toolReviewer.isDisabled(), true);
-    assert.equal(await toolReviewer.inputValue(), "");
-    assert.equal(await toolReviewer.locator("option:checked").textContent(), label);
+    assert.equal(await toolReviewer.count(), 0);
+    assert.equal(await reviewerSummary.getByText(label, { exact: true }).isVisible(), true);
+    assert.equal(await jump.isVisible(), true);
     assert.deepEqual(JSON.parse(await input.inputValue()), {
-      [pluginId]: value ? { ...selection, toolDefaults: { reviewer: value } } : selection,
+      [pluginId]: value
+        ? { ...expectedSelection, toolDefaults: { reviewer: value } }
+        : expectedSelection,
     });
   }
   await waitForEnabled(defaultReviewer);
   await checkReviewer("human", "Human");
-  await toolRow
-    .getByRole("button", { name: "Set reviewer for all tools", exact: true })
-    .press("Enter");
-  assert.equal(
-    await defaultReviewer.evaluate((control) => control === document.activeElement),
-    true,
-  );
+  const beforeJump = await input.inputValue();
+  for (const [viewport, key] of [
+    [{ width: 1280, height: 900 }, "Enter"],
+    [{ width: 390, height: 844 }, "Space"],
+  ] as const) {
+    await page.setViewportSize(viewport);
+    await toolRow.getByLabel(`${toolId} require approval for`).press("Tab");
+    assert.equal(
+      await jump.evaluate((control: HTMLButtonElement) => control === document.activeElement),
+      true,
+    );
+    const box = await jump.boundingBox();
+    assert.ok(box && box.width >= 44 && box.height >= 44);
+    assert.equal(
+      await reviewerSummary.evaluate(
+        (node: HTMLDListElement) => node.scrollWidth <= node.clientWidth,
+      ),
+      true,
+      "The long plugin name, reviewer and jump fit the summary",
+    );
+    await page.keyboard.press(key);
+    assert.equal(
+      await defaultReviewer.evaluate((control) => control === document.activeElement),
+      true,
+    );
+    assert.equal(await input.inputValue(), beforeJump);
+    assert.equal(await defaultReviewer.inputValue(), "human");
+  }
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await pluginDialog.getByRole("button", { name: "Done", exact: true }).click();
+  assert.equal(await save.isDisabled(), saveWasDisabled);
+  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
 
   await defaultReviewer.selectOption("auto");
   await checkReviewer("auto", "Automatic review");
@@ -4586,6 +4620,9 @@ test("Codex Agents offer only default plugin approvers", async (t) => {
     exact: true,
   });
   await pluginEnabled.uncheck();
+  assert.equal(await reviewerSummary.count(), 0);
+  assert.equal(await toolReviewer.isDisabled(), true);
+  assert.equal(await toolReviewer.inputValue(), "");
   assert.equal(await toolReviewer.locator("option:checked").textContent(), "Not supported");
   await pluginEnabled.check();
   await checkReviewer("auto", "Automatic review");
@@ -4594,21 +4631,38 @@ test("Codex Agents offer only default plugin approvers", async (t) => {
   await checkReviewer("", "Harness default");
   await pluginDialog.getByRole("button", { name: "Done", exact: true }).click();
 
-  // A stale tool reviewer pasted into the JSON remains visible and can be cleared.
+  // A sibling can inherit the plugin default while this tool still has a stale reviewer.
+  const siblingId = "app_calendar/list_events";
+  const withSibling = {
+    ...selection,
+    tools: { ...selection.tools, [siblingId]: toolPolicy },
+  };
+  const staleTools = { ...withSibling.tools, [toolId]: { ...toolPolicy, reviewer: "auto" } };
   await page.locator("summary").filter({ hasText: "Plugin selections JSON" }).click();
-  await input.fill(
-    JSON.stringify({
-      [pluginId]: {
-        ...saved[pluginId],
-        tools: { [toolId]: { ...toolPolicy, reviewer: "auto" } },
-      },
-    }),
-  );
+  await input.fill(JSON.stringify({ [pluginId]: { ...saved[pluginId], tools: staleTools } }));
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
+  const sibling = pluginDialog.locator(`details.plugin-tool-row[data-tool="${siblingId}"]`);
+  await sibling.locator("summary").click();
+  const siblingSummary = sibling.locator("dl").filter({
+    has: page.getByText(`${pluginId} default reviewer`, { exact: true }),
+  });
+  assert.equal(await siblingSummary.getByText("Human", { exact: true }).isVisible(), true);
+  assert.equal(await reviewerSummary.count(), 0);
   assert.equal(await toolReviewer.inputValue(), "auto");
   assert.equal(await toolReviewer.locator("option:checked").textContent(), "auto (unsupported)");
+
+  // Matching the new default does not remove the explicit reviewer. Only clearing it does.
+  await defaultReviewer.selectOption("auto");
+  assert.equal(
+    await siblingSummary.getByText("Automatic review", { exact: true }).isVisible(),
+    true,
+  );
+  assert.equal(await toolReviewer.locator("option:checked").textContent(), "auto (unsupported)");
+  assert.deepEqual(JSON.parse(await input.inputValue()), {
+    [pluginId]: { enabled: true, toolDefaults: { reviewer: "auto" }, tools: staleTools },
+  });
   await toolReviewer.selectOption("");
-  await checkReviewer("human", "Human");
+  await checkReviewer("auto", "Automatic review", withSibling);
   await pluginDialog.getByRole("button", { name: "Done", exact: true }).click();
 
   await settlePageRequests(page);

@@ -918,28 +918,31 @@ export function createPluginFields({
       fixedReviewer?: PluginReviewer;
       reviewerDisabledReason?: string;
       reviewerDisabledLabel?: string;
+      reviewerSummary?: HTMLDListElement;
     } = {},
   ) {
     const defaults = scope === "toolDefaults";
     const allowInheritance = options.allowInheritance !== false;
     const reviewers = reviewerOptions.filter(([mode]) => supported?.reviewer?.includes(mode));
     const canSelectReviewer = reviewers.length > 0 || policy.reviewer !== undefined;
-    const reviewer = select(
-      defaults ? `${name} default reviewer` : `${name} reviewer`,
-      policy.reviewer ?? options.fixedReviewer ?? "",
-      [
-        ["", defaults ? "Inherit Harness reviewer" : "Inherit plugin or Harness reviewer"],
-        ...reviewers,
-        ...(options.fixedReviewer && !reviewers.some(([mode]) => mode === options.fixedReviewer)
-          ? reviewerOptions.filter(([mode]) => mode === options.fixedReviewer)
-          : []),
-      ],
-      (value) => writePolicy("reviewer", value || undefined),
-      Boolean(capabilities) && canSelectReviewer,
-      defaults ? undefined : "reviewer",
-      options.reviewerDisabledLabel,
-    );
-    if (!canSelectReviewer && options.reviewerDisabledReason) {
+    const reviewer =
+      options.reviewerSummary ??
+      select(
+        defaults ? `${name} default reviewer` : `${name} reviewer`,
+        policy.reviewer ?? options.fixedReviewer ?? "",
+        [
+          ["", defaults ? "Inherit Harness reviewer" : "Inherit plugin or Harness reviewer"],
+          ...reviewers,
+          ...(options.fixedReviewer && !reviewers.some(([mode]) => mode === options.fixedReviewer)
+            ? reviewerOptions.filter(([mode]) => mode === options.fixedReviewer)
+            : []),
+        ],
+        (value) => writePolicy("reviewer", value || undefined),
+        Boolean(capabilities) && canSelectReviewer,
+        defaults ? undefined : "reviewer",
+        options.reviewerDisabledLabel,
+      );
+    if (!options.reviewerSummary && !canSelectReviewer && options.reviewerDisabledReason) {
       reviewer.append(element("span", { className: "hint" }, options.reviewerDisabledReason));
     }
     const approval = approvalSelect(
@@ -1114,7 +1117,7 @@ export function createPluginFields({
     managed: ManagedTools | undefined;
     expanded: boolean;
     retained: HTMLDetailsElement | undefined;
-    defaultReviewer: HTMLLabelElement | null;
+    defaultReviewer: HTMLElement | null;
     defaultReviewerLabel: string | undefined;
     hasDefaultReviewers: boolean;
     hasToolReviewers: boolean;
@@ -1240,12 +1243,34 @@ export function createPluginFields({
       }
     };
     const reviewerAtPluginScope = !managed && selected && !hasToolReviewers && hasDefaultReviewers;
+    const inheritedReviewer =
+      reviewerAtPluginScope && selected.enabled && tool.available !== false
+        ? defaultReviewerLabel
+        : undefined;
+    const reviewerSelect = defaultReviewer?.querySelector("select");
+    const reviewerSummary =
+      inheritedReviewer !== undefined &&
+      policy.reviewer === undefined &&
+      entry.available !== false &&
+      reviewerSelect
+        ? element(
+            "dl",
+            { className: "plugin-reviewer-summary" },
+            element("dt", {}, `${entry.name} default reviewer`),
+            element(
+              "dd",
+              {},
+              element("span", {}, inheritedReviewer),
+              button("Go to plugin reviewer", () => reviewerSelect.focus(), {
+                className: "button--link",
+              }),
+            ),
+          )
+        : undefined;
     const fields = toolPolicyFields(tool.name, policy, "tools", supported, writeTool, {
       allowInheritance: !managed,
-      ...(reviewerAtPluginScope &&
-        selected.enabled &&
-        tool.available !== false &&
-        defaultReviewerLabel !== undefined && { reviewerDisabledLabel: defaultReviewerLabel }),
+      ...(inheritedReviewer !== undefined && { reviewerDisabledLabel: inheritedReviewer }),
+      ...(reviewerSummary && { reviewerSummary }),
       ...(managed && policy.approval === "all_actions" && { fixedReviewer: "human" as const }),
       reviewerDisabledReason: managed
         ? "Human approval is the only supported reviewer."
@@ -1262,7 +1287,7 @@ export function createPluginFields({
         element("span", { className: "hint" }, "Enable this tool to configure approval."),
       );
     }
-    if (reviewerAtPluginScope) {
+    if (reviewerAtPluginScope && !reviewerSummary) {
       fields.controls.append(
         button("Set reviewer for all tools", () =>
           defaultReviewer?.querySelector("select")?.focus(),
@@ -1471,7 +1496,7 @@ export function createPluginFields({
     const entry = activeId === null ? undefined : entries.get(activeId);
     if (entry) {
       const selected = values?.[entry.id];
-      let defaultReviewer: HTMLLabelElement | null = null;
+      let defaultReviewer: HTMLElement | null = null;
       let defaultReviewerLabel: string | undefined;
       let details = element(
         "div",

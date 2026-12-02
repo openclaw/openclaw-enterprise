@@ -4449,6 +4449,26 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 .plugin-controls:has(.hint) > .plugin-control {
   align-self: start;
 }
+.plugin-reviewer-summary {
+  flex: 0 0 100%;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.plugin-reviewer-summary dt {
+  color: var(--color-text-muted);
+  font-size: var(--text-md);
+}
+.plugin-reviewer-summary dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: var(--space-2);
+  margin: 0;
+}
+.plugin-reviewer-summary button {
+  min-width: var(--touch-min);
+  min-height: var(--touch-min);
+}
 .plugin-toggle {
   display: flex;
   align-items: center;

@@ -147,12 +147,11 @@ Click **Calendar** and start on `app_calendar/create_event` during
 - Hold **Enable plugin** while tools load. Release on it to disable **Calendar**.
   Repeat, releasing outside. **Calendar** should stay enabled.
 
-In **Pages → Create Agent → Load plugin tools**, choose **Add Calendar**.
-Open **Tool policy** for **Create event**. Choose **Set reviewer for all tools**
-and check that focus moves to Calendar's default reviewer. Select **Human**.
-The tool's reviewer should now show **Human** and remain disabled. Switch the
-default back to **Inherit Harness reviewer**. The tool should show
-**Harness default**.
+In **Pages → Create Agent → Load plugin tools**, select **Add Calendar**.
+Open **Tool policy** for **Create event**. Note the **Calendar default reviewer**.
+Tab to **Go to plugin reviewer** and press Space. Focus should move to the
+default without changing its value. Choose **Human**, then **Inherit Harness
+reviewer**. The tool summary should show **Human**, then **Harness default**.
 Under **Plugin policies**, check that selectors on each row line up even when
 a label wraps. At 390 px, check that the fields stack in the same order.
 Tab to **Filter tools** and type `create`. Check that the field stays in place when
