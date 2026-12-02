@@ -18,9 +18,35 @@ const defaultPaths = {
 const scopeCapacity = 256;
 // Keep room for a new revision when its predecessor has a full backlog.
 const totalCapacity = 2 * scopeCapacity;
+// Held events wait for an operator. They have their own limit so that refused
+// events cannot use the capacity of new events. The oldest held event goes first.
+const heldCapacity = 64;
 const retryMs = 15_000;
 const maxEventBytes = 4096;
 const maxUnboundReviewsPerCall = 8;
+// An attempt or review ID belongs to one OpenClaw run. The longest run timer
+// (the "no timeout" setting) ends after 24.8 days, so no run can reuse an ID
+// after this time. Remove older tool audit rows at first use and every hour.
+const toolStoreRetentionSeconds = 30 * 86_400;
+const toolStorePruneMs = 3_600_000;
+// A full attempt file removes this many of its oldest rows and tries again.
+const nativeAttemptEvictionRows = 8192;
+const sqliteFull = 13;
+
+function unixNow() {
+  return Math.floor(Date.now() / 1000);
+}
+
+// Run fn at most once per toolStorePruneMs, starting with the first call.
+function pruneSchedule(fn) {
+  let next = 0;
+  return () => {
+    if (Date.now() >= next) {
+      next = Date.now() + toolStorePruneMs;
+      fn(unixNow() - toolStoreRetentionSeconds);
+    }
+  };
+}
 
 function encode(event, projectedReview = false) {
   const sessionId = event.sessionId && runtimeAuditReference(event.sessionId);
@@ -116,6 +142,10 @@ function openQueue(command, directory = defaultPaths.queueDirectory) {
         held_status INTEGER
       ) STRICT;
       CREATE INDEX IF NOT EXISTS by_scope ON observations(scope, held_status);
+      CREATE TABLE IF NOT EXISTS dropped_held (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        count INTEGER NOT NULL
+      ) STRICT;
       PRAGMA user_version = 1;
     `);
     return db;
@@ -160,30 +190,62 @@ function openNativeAttempts(directory) {
         attempt_hash BLOB NOT NULL,
         tool_name TEXT NOT NULL,
         phase TEXT NOT NULL CHECK (phase IN ('pending', 'admitted', 'refused', 'started', 'completed')),
+        at INTEGER NOT NULL DEFAULT (unixepoch()),
         PRIMARY KEY (revision_id, attempt_hash)
       ) STRICT, WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS native_attempts_by_age ON native_attempts(at);
     `);
     // A dedicated worker can report an attempt without calling the Gateway hook.
     // Never treat a known refused or pending attempt as a new worker observation.
     const claim = db.prepare(`
-      INSERT INTO native_attempts (revision_id, attempt_hash, tool_name, phase)
-        VALUES (?, ?, ?, ?)
-      ON CONFLICT (revision_id, attempt_hash) DO UPDATE SET phase = excluded.phase
+      INSERT INTO native_attempts (revision_id, attempt_hash, tool_name, phase, at)
+        VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT (revision_id, attempt_hash) DO UPDATE SET phase = excluded.phase, at = excluded.at
       WHERE native_attempts.tool_name = excluded.tool_name
         AND ((native_attempts.phase = 'admitted' AND excluded.phase IN ('started', 'completed'))
           OR (native_attempts.phase = 'started' AND excluded.phase = 'completed'))
     `);
     const finish = db.prepare(`
-      UPDATE native_attempts SET phase = ?
+      UPDATE native_attempts SET phase = ?, at = ?
       WHERE revision_id = ? AND attempt_hash = ? AND tool_name = ? AND phase = 'pending'
     `);
+    const expire = db.prepare("DELETE FROM native_attempts WHERE at < ?");
+    const prune = pruneSchedule((before) => expire.run(before));
+    // Remove the oldest rows of one phase group. A pending row is an admission
+    // in progress; only the age limit removes it.
+    const evict = (phases) =>
+      db.prepare(`
+        DELETE FROM native_attempts WHERE (revision_id, attempt_hash) IN (
+          SELECT revision_id, attempt_hash FROM native_attempts
+          WHERE phase IN (${phases}) ORDER BY at LIMIT ${nativeAttemptEvictionRows})
+      `);
+    const evictFinished = evict("'completed', 'refused'");
+    const evictUnfinished = evict("'admitted', 'started'");
     return {
       transition(revisionId, key, name, phase) {
+        prune();
         const hash = createHash("sha256").update(key).digest();
-        const result =
+        const write = () =>
           phase === "admitted" || phase === "refused"
-            ? finish.run(phase, revisionId, hash, name)
-            : claim.run(revisionId, hash, name, phase);
+            ? finish.run(phase, unixNow(), revisionId, hash, name)
+            : claim.run(revisionId, hash, name, phase, unixNow());
+        let result;
+        try {
+          result = write();
+        } catch (error) {
+          // A full file keeps the newest attempts and continues. This
+          // shortens the replay window instead of refusing every tool call.
+          if (
+            error?.errcode !== sqliteFull ||
+            (!evictFinished.run().changes && !evictUnfinished.run().changes)
+          ) {
+            throw error;
+          }
+          process.emitWarning(
+            "Native tool audit storage is full. The Gateway removed the oldest attempt IDs.",
+          );
+          result = write();
+        }
         return result.changes === 1;
       },
       close: () => db.close(),
@@ -215,6 +277,7 @@ function openReviewGuard(directory) {
         revocation TEXT,
         blocked INTEGER NOT NULL DEFAULT 0,
         sent INTEGER NOT NULL DEFAULT 0,
+        at INTEGER NOT NULL DEFAULT (unixepoch()),
         PRIMARY KEY (revision_id, review_hash)
       ) STRICT, WITHOUT ROWID;
       CREATE INDEX IF NOT EXISTS pending_guard_revocations
@@ -270,8 +333,16 @@ function openReviewGuard(directory) {
     let firstBatch = true;
     let lastRevision = "";
     const sent = db.prepare("UPDATE review_guard SET sent=1 WHERE revision_id=? AND review_hash=?");
+    // Keep every revocation that still has to reach OCC.
+    const expire = db.prepare(`
+      DELETE FROM review_guard WHERE at < ? AND NOT (sent=0 AND revocation IS NOT NULL
+        AND (blocked=1 OR revision_id IN
+          (SELECT revision_id FROM review_guard_revisions WHERE disabled=1)))
+    `);
+    const prune = pruneSchedule((before) => expire.run(before));
     return {
       register(revisionId) {
+        prune();
         register.run(revisionId);
         if (!registered.get(revisionId)) {
           throw new Error("Review guard registration failed.");
@@ -300,6 +371,7 @@ function openReviewGuard(directory) {
         return row.disabled === null || !!(row.disabled || row.blocked);
       },
       reserve(revisionId, hash, row) {
+        prune();
         claim.run(revisionId, hash, row.endpoint, JSON.stringify(row));
         if (!snapshot.get(revisionId, hash)?.revocation || this.blocked(revisionId, hash)) {
           throw new Error("A failed review must remain unavailable.");
@@ -355,6 +427,7 @@ function openReviewLinks(directory, currentScope = "") {
         revision_id TEXT NOT NULL,
         review_hash BLOB NOT NULL,
         metadata TEXT NOT NULL CHECK (json_valid(metadata)),
+        at INTEGER NOT NULL DEFAULT (unixepoch()),
         PRIMARY KEY (revision_id, review_hash)
       ) STRICT, WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS review_outbox (
@@ -375,6 +448,7 @@ function openReviewLinks(directory, currentScope = "") {
         review_hash BLOB NOT NULL,
         call_hash BLOB NOT NULL,
         approval_id TEXT NOT NULL,
+        at INTEGER NOT NULL DEFAULT (unixepoch()),
         PRIMARY KEY (revision_id, review_hash)
       ) STRICT, WITHOUT ROWID;
       CREATE INDEX IF NOT EXISTS pending_review_call ON unbound_reviews(revision_id, call_hash);
@@ -383,9 +457,23 @@ function openReviewLinks(directory, currentScope = "") {
       "SELECT metadata FROM review_links WHERE revision_id=? AND review_hash=?",
     );
     const upsert = db.prepare(`
-      INSERT INTO review_links (revision_id, review_hash, metadata) VALUES (?, ?, ?)
-      ON CONFLICT (revision_id, review_hash) DO UPDATE SET metadata=excluded.metadata
+      INSERT INTO review_links (revision_id, review_hash, metadata, at) VALUES (?, ?, ?, ?)
+      ON CONFLICT (revision_id, review_hash) DO UPDATE SET metadata=excluded.metadata, at=excluded.at
     `);
+    // Signed updates that have not left this file and decisions waiting for
+    // a tool start keep their review state.
+    const expireUnbound = db.prepare("DELETE FROM unbound_reviews WHERE at < ?");
+    const expireLinks = db.prepare(`
+      DELETE FROM review_links AS l WHERE at < ?
+        AND NOT EXISTS (SELECT 1 FROM review_outbox AS o
+          WHERE o.revision_id = l.revision_id AND o.review_hash = l.review_hash)
+        AND NOT EXISTS (SELECT 1 FROM unbound_reviews AS u
+          WHERE u.revision_id = l.revision_id AND u.review_hash = l.review_hash)
+    `);
+    const prune = pruneSchedule((before) => {
+      expireUnbound.run(before);
+      expireLinks.run(before);
+    });
     const add = db.prepare(`
       INSERT INTO review_outbox
         (scope, revision_id, review_hash, source, endpoint, body, verifier, signature)
@@ -443,6 +531,7 @@ function openReviewLinks(directory, currentScope = "") {
         // A verified decision and its pending link must survive or fail
         // together. Candidate metadata alone never enters the outbox.
         return transaction(() => {
+          prune();
           const saved = get.get(revisionId, hash)?.metadata;
           const state = saved ? JSON.parse(saved) : {};
           const unavailable = disabled || guard.blocked(revisionId, hash);
@@ -522,7 +611,7 @@ function openReviewLinks(directory, currentScope = "") {
           }
           const encoded = JSON.stringify(state);
           if (saved !== encoded) {
-            upsert.run(revisionId, hash, encoded);
+            upsert.run(revisionId, hash, encoded, unixNow());
           }
           return added;
         });
@@ -622,8 +711,8 @@ export function createAuditDelivery(destination, ca, token, directory) {
   const db = openQueue(undefined, directory);
   const enqueue = db.prepare(`
     INSERT INTO observations(scope, revision_id, source, endpoint, body, verifier, signature)
-    SELECT ?, ?, ?, ?, ?, ?, ? WHERE (SELECT count(*) FROM observations) < ?
-      AND (SELECT count(*) FROM observations WHERE scope = ?) < ?
+    SELECT ?, ?, ?, ?, ?, ?, ? WHERE (SELECT count(*) FROM observations WHERE held_status IS NULL) < ?
+      AND (SELECT count(*) FROM observations WHERE scope = ? AND held_status IS NULL) < ?
   `);
   const alreadyQueued = db.prepare(`
     SELECT 1 FROM observations
@@ -639,6 +728,40 @@ export function createAuditDelivery(destination, ca, token, directory) {
   const hold = db.prepare(
     "UPDATE observations SET held_status = ? WHERE scope = ? AND rowid = ? AND body = ?",
   );
+  const dropOldestHeld = db.prepare(`
+    DELETE FROM observations WHERE rowid IN (
+      SELECT rowid FROM observations WHERE held_status IS NOT NULL ORDER BY rowid
+      LIMIT max(0, (SELECT count(*) FROM observations WHERE held_status IS NOT NULL) - ?))
+  `);
+  const countDropped = db.prepare(`
+    INSERT INTO dropped_held (id, count) VALUES (1, ?)
+    ON CONFLICT (id) DO UPDATE SET count = count + excluded.count
+  `);
+  function holdRow(status, row) {
+    db.exec("BEGIN IMMEDIATE");
+    let dropped;
+    try {
+      hold.run(status, row.scope, row.rowid, row.body);
+      dropped = dropOldestHeld.run(heldCapacity).changes;
+      if (dropped) {
+        countDropped.run(dropped);
+      }
+      db.exec("COMMIT");
+    } catch (error) {
+      if (db.isTransaction) {
+        db.exec("ROLLBACK");
+      }
+      throw error;
+    }
+    process.emitWarning("Runtime audit event held for manual retry (HTTP " + status + ").");
+    if (dropped) {
+      process.emitWarning(
+        "Runtime audit held events exceeded " +
+          heldCapacity +
+          ". The Gateway dropped the oldest held event. The record is missing.",
+      );
+    }
+  }
   if (db.prepare("SELECT 1 FROM observations WHERE endpoint <> ? LIMIT 1").get(endpoint.href)) {
     process.emitWarning(
       "The runtime audit queue retains events for a different destination. They were not sent.",
@@ -920,8 +1043,7 @@ export function createAuditDelivery(destination, ca, token, directory) {
       ) {
         const delivery = prepareDelivery(row);
         if (delivery.invalid) {
-          hold.run(400, row.scope, row.rowid, row.body);
-          process.emitWarning("Runtime audit event held for manual retry (HTTP 400).");
+          holdRow(400, row);
           continue;
         }
         const signal = AbortSignal.any([shutdown.signal, AbortSignal.timeout(2000)]);
@@ -936,8 +1058,7 @@ export function createAuditDelivery(destination, ca, token, directory) {
             warnDelay();
             continue;
           }
-          hold.run(status, row.scope, row.rowid, row.body);
-          process.emitWarning("Runtime audit event held for manual retry (HTTP " + status + ").");
+          holdRow(status, row);
           continue;
         }
         // Only a 204 confirms the original observation was committed.
@@ -1149,8 +1270,9 @@ function manageQueue([command, eventId, ...extra]) {
   `,
     )
     .all();
+  const droppedHeld = db.prepare("SELECT count FROM dropped_held WHERE id = 1").get()?.count ?? 0;
   db.exec("COMMIT");
-  process.stdout.write(JSON.stringify({ ...counts, held }) + "\n");
+  process.stdout.write(JSON.stringify({ ...counts, held, droppedHeld }) + "\n");
 }
 
 if (import.meta.main) {

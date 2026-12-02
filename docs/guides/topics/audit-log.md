@@ -104,8 +104,9 @@ For network decisions, see [OpenShell audit](openshell-audit.md).
 The Gateway retries network errors and HTTP 408, 429 and 5xx after
 15 seconds. HTTP 204 confirms delivery. Other responses hold the event.
 The Gateway keeps 256 events per revision, source and endpoint, up to
-512 per Agent. Held events count toward both limits. Pod replacement
-preserves events. Agent deletion removes them. A full or unavailable
+512 per Agent. It also keeps up to 64 held events. Held events do not
+count toward the other limits. When a 65th event is held, the Gateway
+deletes the oldest held event and warns. Pod replacement preserves events. Agent deletion removes them. A full or unavailable
 queue can lose new events. The Gateway warns.
 A new Gateway can deliver signed records from an older revision to the same endpoint.
 
@@ -117,7 +118,7 @@ kubectl exec -n "$namespace" "$pod" -c gateway -- node /app/oce-plugins/oce-runt
 ```
 
 `pending` counts events awaiting delivery. `held` lists event IDs and HTTP
-statuses. `otherScope` counts records for another revision, source or endpoint.
+statuses. `droppedHeld` counts held events that the Gateway deleted. Those records are missing. `otherScope` counts records for another revision, source or endpoint.
 OCC checks the original signature and revision. The old credential remains revoked.
 A signature does not prove when the record was signed.
 A changed endpoint prevents delivery.

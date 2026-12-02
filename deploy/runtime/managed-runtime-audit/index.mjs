@@ -233,7 +233,7 @@ function createService(runtime, config) {
   let subscriptions;
   return {
     id,
-    start() {
+    start(context) {
       if (subscriptions) {
         return;
       }
@@ -241,8 +241,12 @@ function createService(runtime, config) {
       let sink;
       try {
         sink = createAuditSink();
-      } catch {
-        process.emitWarning("Runtime audit could not start. Gateway audit records may be missing.");
+      } catch (error) {
+        // The before_tool_call hook refuses every tool call with session, run and call IDs.
+        process.emitWarning(
+          `Runtime audit could not start: ${error instanceof Error ? error.message : "unknown error"} ` +
+            "The Gateway refuses tool calls until audit starts. Gateway audit records are missing.",
+        );
         return;
       }
       if (!sink) {
@@ -253,7 +257,6 @@ function createService(runtime, config) {
       const turns = new Map();
       const mcpTools = sink.source === "openclaw" ? managedMcpToolNames(config) : new Set();
       const sessionFor = (runId) => resolveSession(turns, runId);
-      const hasApprovalDecisions = typeof runtime.events.onApprovalDecision === "function";
       const tools = createToolAudit(
         sink,
         (sessionId, runId) => {
@@ -263,14 +266,13 @@ function createService(runtime, config) {
         (tool) => mcpTools.has(tool),
         resolveToolAdmissionBudget(config),
         sessionFor,
-        { hasApprovalDecisions },
       );
       const owner = { sink, turns, inputs, tools };
       setup.defer(registerManagedMcpAudit(sink, sessionFor, getPluginRuntimeGatewayRequestScope));
       setup.defer(
         onInternalDiagnosticEvent(tools.observeDiagnostic, { include: toolDiagnosticTypes }),
       );
-      if (hasApprovalDecisions) {
+      if (typeof runtime.events.onApprovalDecision === "function") {
         setup.defer(runtime.events.onApprovalDecision(tools.observeApprovalDecision));
       }
       setup.defer(
@@ -308,6 +310,10 @@ function createService(runtime, config) {
         }
       });
       subscriptions = setup.move();
+      // A positive signal that the plugin loaded and admits tools for this revision.
+      context?.logger?.info?.(
+        `Runtime audit started for ${sink.source}. Tool calls require audit admission.`,
+      );
     },
     stop() {
       subscriptions?.dispose();
