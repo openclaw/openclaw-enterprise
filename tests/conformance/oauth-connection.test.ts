@@ -3,19 +3,15 @@ import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import test from "node:test";
 
-import type {
-  OAuthConnectionClient,
-  OAuthConnectionGrant,
-  OAuthConnectionRegistration,
-} from "../../packages/contracts/src/index.ts";
+import type { OAuthConnectionClient } from "../../packages/contracts/src/index.ts";
 import {
   startBrowserAuthorization,
   exchangeAuthorizationCode,
 } from "../../packages/occ/src/browser-authorization.ts";
-import { OAuthGrantStore } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import { refreshPinnedOAuthGrant } from "../../packages/occ/src/index.ts";
 import { listen } from "../helpers/listen.ts";
-import { createTestSecretDriver } from "../helpers/secret-driver.ts";
+import { connectionGrant, loopbackClient, oauthCustody } from "./oauth-connection-fixtures.ts";
+import { registerOAuthRenewalClaimCases } from "./oauth-renewal-claim-cases.ts";
 import { registerOAuthRenewalRefusalCases } from "./oauth-renewal-refusal-cases.ts";
 
 test("the browser code exchange passes only granted scopes to refresh", async (t) => {
@@ -96,25 +92,6 @@ test("the browser code exchange passes only granted scopes to refresh", async (t
   );
 });
 
-async function oauthCustody(grant: OAuthConnectionGrant, signal: AbortSignal) {
-  const driver = createTestSecretDriver();
-  const store = driver.privateSecrets;
-  const service = new OAuthGrantStore(store, refreshPinnedOAuthGrant);
-  const worker = new OAuthGrantStore(store, refreshPinnedOAuthGrant);
-  const { custody, schedule } = await service.create(
-    {
-      sourceId: "source",
-      secret: {
-        installationId: "ins_test",
-        id: JSON.stringify(["token_service", "instance", "credential_source", "ns_test", "source"]),
-      },
-    },
-    grant,
-    signal,
-  );
-  return { driver, custody, schedule, service, worker };
-}
-
 test("the Token Service keeps the first access token in custody and serializes rotation", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-01-01T00:00:00Z") });
   const requests: URLSearchParams[] = [];
@@ -183,7 +160,7 @@ test("the Token Service keeps the first access token in custody and serializes r
   );
   const { driver, custody, schedule, service, worker } = await oauthCustody(grant, t.signal);
   const resolveClient = async (): Promise<OAuthConnectionClient> => ({
-    registration: request,
+    ...loopbackClient(request),
     readSecret: async () => rotatedClientSecret,
   });
   const stored = await driver.privateSecrets.withValue(custody.secret, async (value) => value);
@@ -279,21 +256,8 @@ test("the Token Service keeps the first access token in custody and serializes r
   );
 });
 
-function connectionGrant(issuer: string): OAuthConnectionRegistration & OAuthConnectionGrant {
-  return {
-    issuer,
-    tokenUrl: issuer + "/token",
-    clientId: "test-client",
-    requestedScopes: ["read", "write"],
-    tokenEndpointAuthMethod: "none",
-    refreshToken: randomUUID(),
-    accessToken: randomUUID(),
-    grantedScopes: ["read"],
-    expiresAt: new Date(Date.now() + 3600_000).toISOString(),
-  };
-}
-
-registerOAuthRenewalRefusalCases({ oauthCustody, connectionGrant });
+registerOAuthRenewalClaimCases();
+registerOAuthRenewalRefusalCases();
 
 test("disconnect fences an in-flight OAuth refresh response", async (t) => {
   const received = Promise.withResolvers<void>();
@@ -316,7 +280,7 @@ test("disconnect fences an in-flight OAuth refresh response", async (t) => {
   const issuer = "http://127.0.0.1:" + port;
   const grant = connectionGrant(issuer);
   const { driver, custody, service, worker } = await oauthCustody(grant, t.signal);
-  const resolveClient = async (): Promise<OAuthConnectionClient> => ({ registration: grant });
+  const resolveClient = async () => loopbackClient(grant);
   assert.equal((await worker.observe(custody, t.signal)).status.state, "ready");
   const accepted = (await worker.observe(custody, t.signal, 0)).token;
   assert.ok(accepted);

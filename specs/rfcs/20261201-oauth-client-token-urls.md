@@ -97,6 +97,11 @@ Every token request, including refresh, must verify HTTPS, pin the resolved addr
 and refuse redirects. For MCP, the sender must also check that all resolved addresses
 are public. These requirements apply when a Driver delegates renewal to a Gateway.
 
+With OCC custody, a transport failure before the refresh token could be sent
+allows a retry. If transmission was possible and the outcome is unknown, stop
+renewal and require fresh consent. The issuer may have rotated the token, and
+reusing it can invalidate the grant.
+
 ## Callback URLs
 
 Register the exact URL shown on the Template version. OCC chooses the path when saving
