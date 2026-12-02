@@ -60,20 +60,25 @@ separately govern which APIs the Agent can call.
 
 ## How OCC uses the approval
 
-1. **Register the Client.** The Installation administrator supplies a nonempty list of
-   exact HTTPS token URLs for a public or confidential Client. Apply the Template's URL
-   validation and compare the full URL, including the path and any query. Do not match
-   wildcards or prefixes. Secret rotation preserves the list. To change it, retire
-   dependent grants, remove the Client and register it again. Existing deletion and
-   uniqueness checks still apply. Never infer approval from a Template.
-2. **Save the Template.** The Client and Template can be created in either order. For
-   `manual`, the Installation administrator approves the issuer, browser authorization
-   URL, token URL and optional revocation URL. They configure the Client's authentication
-   method at registration. OCC trusts those choices without fetching issuer metadata.
+Typically, an Installation administrator saves a Template and registers its callback
+URL with the OAuth provider. They use the resulting credentials to register the
+Credential Client in OCC. The Console can prefill the Template's issuer and token URL,
+but the administrator must explicitly approve each token URL. The API allows either
+creation order.
+
+1. **Save the Template.** For `manual`, the Installation administrator approves the issuer,
+   browser authorization URL, token URL and optional revocation URL.
+   OCC trusts those choices without fetching issuer metadata.
    Keep the unapproved Google starter unavailable until an administrator approves it.
    For `mcp_discovery`, OCC still discovers and verifies the resource and issuer, checks
    the advertised endpoints and authentication methods, and requires public addresses.
    Failed discovery cannot switch a Template to manual mode.
+2. **Register the Client.** The Installation administrator supplies the authentication
+   method and a nonempty list of exact HTTPS token URLs for a public or confidential
+   Client. Apply the Template's URL validation and compare the full URL, including the
+   path and any query. Do not match wildcards or prefixes. The list is immutable.
+   Rotating a secret preserves it. To replace the list, retire dependent grants, remove
+   the Client and register it again.
 3. **Select and exchange.** Offer only Clients that satisfy the existing scope, visibility,
    TokenService and authentication rules, match the exact issuer, and allow the version's
    token URL. Enforce the same checks server-side at consent and callback, before
@@ -81,10 +86,11 @@ separately govern which APIs the Agent can call.
    request itself, before the TokenService stores the grant. Keep state, PKCE, HTTPS
    verification, address pinning and redirect refusal. Public Clients get the same
    destination check without a secret.
-4. **Renew.** The component that sends the refresh token enforces the approved destination.
-   This is OCC for OCC-owned grants and the Gateway for OpenShell-owned grants. For manual
-   Templates, approval stays in force even if the issuer stops advertising the URL.
-   MCP keeps its existing metadata revalidation.
+4. **Renew.** OCC renews OCC-owned grants. The Gateway renews OpenShell-owned grants.
+   Both must send the refresh token only to the saved Template version's URL and refuse
+   redirects, even to another approved URL. For manual Templates, approval stays in force
+   even if the issuer stops advertising the URL. MCP requires metadata revalidation
+   before renewal.
 
 ## Which callback URL should the administrator register?
 
@@ -128,8 +134,8 @@ the code. Send the same saved `redirect_uri` at exchange. Never switch paths on 
 
 ### API
 
-Add required `allowedTokenUrls` to OAuth Client registration and return it with the
-nonsecret Client configuration. Expose it in the Console. Keep `tokenUrl` on each Template
+Require `allowedTokenUrls` at OAuth Client registration and return it as read-only
+Client configuration. Expose it in the Console. Keep `tokenUrl` on each Template
 version. Show whether the administrator approved a manual version or OCC verified MCP
 metadata. Replace the installation-wide `meta.redirectUri` with a read-only `redirectUri`
 on each OAuth Template version. Show it in the Console before Client registration.
@@ -151,16 +157,24 @@ A Client with no explicit list authorizes no destination. Record verified suppor
 
 ### Driver contracts
 
-Pass the Client's approved URLs to the selected TokenService when registering confidential
-material. The Client owns the approval. The Driver enforces it where it sends credentials.
-The selected Driver must still support the Client's scope, including for public Clients.
+Both the OCC and OpenShell TokenService Drivers must support public and confidential
+Clients with manual and MCP Templates. Check Client scope at registration, even for
+public Clients. OCC accepts Installation and Namespace Clients. OpenShell requires a
+Client in the destination Namespace. Either Driver can use an Installation Template.
 GitHub App keys and built-in sign-in flows without a registered Client are unchanged.
 
-For a confidential Client, the OpenShell Driver copies `allowedTokenUrls` into
+When registering a confidential Client, pass its approved URLs to the selected
+TokenService with the secret. The OpenShell Driver copies `allowedTokenUrls` into
 `refresh_use.allowed_endpoints` when creating the Workspace Secret. Each account Provider
 references that Secret and uses its Template's single URL. OpenShell already checks the
 destination when binding and minting. Public Clients have no Workspace Secret. OCC still
 checks the URL before exchange and configures the Provider with the approved URL.
+
+Enable each combination only when the Driver can enforce the renewal rules. Before
+enabling public Clients on OpenShell, verify with a real Gateway that it sends refresh
+tokens only to the selected URL and refuses redirects. For MCP, the Gateway must also
+revalidate metadata before refresh. Until a combination meets its requirements, omit it from
+selection and reject direct requests at consent and callback.
 
 The proposed flow below shows why both OCC and the Gateway check the destination for a
 confidential Client. OCC makes the first request. The Gateway can renew later on its own.
@@ -181,10 +195,9 @@ sequenceDiagram
 ```
 
 [OpenShell 0.1.11](https://github.com/ai-openshell/openshell/blob/2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2/crates/openshell-server/src/grpc/secret.rs#L156-L182)
-accepts up to 16 entries and [rejects URLs with a query](https://github.com/ai-openshell/openshell/blob/2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2/crates/openshell-core/src/token_endpoint.rs#L90-L104).
+accepts up to 16 endpoints per Workspace Secret and [rejects URLs with a query](https://github.com/ai-openshell/openshell/blob/2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2/crates/openshell-core/src/token_endpoint.rs#L90-L104).
 If the selected Driver cannot represent the list exactly, reject registration before
-storing the secret. This mapping uses the existing OpenShell API. Native renewal remains
-ineligible for MCP wherever it cannot revalidate metadata.
+storing the secret.
 
 ## Simplifications
 
@@ -192,7 +205,8 @@ Remove issuer metadata requests from the manual path, including before exchange 
 OCC-owned refresh. Keep discovery specific to MCP. Requiring only an issuer would let a
 Template choose where an existing Client's credentials go. Requiring one URL per Client
 would prevent sharing one registration across the two Templates above. Supplying the list
-up front avoids a later approval API and works with immutable Workspace Secrets.
+up front avoids an update API. OpenShell already lets the administrator rotate the
+Workspace Secret value while keeping its approved endpoints fixed.
 
 Expire any remaining old consent attempts when switching to the new rules. Users restart
 consent after the administrator registers the Client with explicit token URLs and sets
@@ -204,7 +218,8 @@ and lets OCC remove `hasOtherConnectionIssuer` and the per-session `issuerRequir
 - Through the API and PostgreSQL, register the Client and approve manual Templates in
   either order. Use a controlled HTTPS issuer with no metadata. Complete consent and
   renewal for public and confidential Clients without a metadata request. Verify which
-  URL received each request. Rotate the shared secret and renew both accounts.
+  URL received each request. Reject in-place list edits. Rotate the shared secret,
+  verify that the list is unchanged and renew both accounts.
 - Refuse a same-issuer Template at an unlisted path and a different issuer at a listed URL.
   Check selection and direct requests. Show that no secret is read and no grant reaches
   the refused endpoint. Confirm that a new Template version cannot redirect renewal.
@@ -221,6 +236,12 @@ and lets OCC remove `hasOtherConnectionIssuer` and the per-session `issuerRequir
 - Keep the unapproved starter unusable. Exercise MCP discovery, including missing or
   changed metadata, an advertised but unlisted token URL, and a private MCP address.
   None can bypass approval by falling back to manual mode.
-- For native custody, verify with a real OpenShell Gateway that two Providers can renew
-  through one Secret at their respective approved URLs and that an unlisted URL receives
-  nothing. Reject an unrepresentable list at registration.
+- Complete consent and renewal for all four combinations on each Driver. When a Driver
+  lacks a required capability, verify that OCC blocks consent and exchange. For MCP, change the
+  advertised token URL after consent and verify that renewal stops before sending
+  the refresh token.
+- With a real OpenShell Gateway, renew two Providers through one Secret at their
+  respective approved URLs. Verify that the Gateway refuses an unlisted URL without
+  contacting it. Reject an unrepresentable list at registration.
+- Verify direct renewal for a public Client on the same Gateway. For both Client types,
+  redirect A to approved URL B and verify that renewal fails and B receives no request.
