@@ -1046,7 +1046,7 @@ export async function verifyStagedHarnessActivation(t: TestContext): Promise<voi
   const freshPlugin = "openshell:resolve:env:v2_GOG_ACCESS_TOKEN";
   const gateway = workspaceGatewayClient();
   const configuration = openShellWorkspaceHarnessConfiguration();
-  const driver = openShellDriver(gateway, {
+  const driverConfiguration = {
     ...configuration,
     policy: {
       ...configuration.policy,
@@ -1066,7 +1066,8 @@ export async function verifyStagedHarnessActivation(t: TestContext): Promise<voi
         },
       ],
     },
-  });
+  };
+  const driver = openShellDriver(gateway, driverConfiguration);
   const fixture = runtimeSandboxFixture(driver, { harnessId: "openclaw" });
   fixture.requirements.credentialAttachments = [];
   fixture.requirements.environment.push({ name: "MARKER", value: marker });
@@ -1575,6 +1576,24 @@ ${NATIVE_WORKER_ENTRYPOINT}
   const recovered = await driver.provisionStagedHarness(context);
   assert.deepEqual(recovered, target);
   assert.deepEqual(events, ["create-idle"]);
+  // Maintenance never provisions the retained target again (audit turned on again, a replaced
+  // Gateway grant), so audit binds that exact live Sandbox and nothing else.
+  const audited: string[] = [];
+  const auditing = openShellDriver(gateway, driverConfiguration, {
+    bind: async (bound, sandboxId) => {
+      assert.equal(bound.id, revision.id);
+      audited.push(sandboxId);
+    },
+    unbind: async () => assert.fail("enrollment never unbinds"),
+  });
+  await auditing.enrollStagedHarnessAudit(context, target.sandboxId);
+  assert.deepEqual(audited, [target.sandboxId]);
+  await assert.rejects(
+    auditing.enrollStagedHarnessAudit(context, "sandbox-replaced"),
+    /staged Sandbox target is unavailable/,
+  );
+  await driver.enrollStagedHarnessAudit(context, "sandbox-replaced");
+  assert.deepEqual(audited, [target.sandboxId], "audit off or a replaced target binds nothing");
   assert.equal(
     [...gateway.sandboxes.values()][0]!.annotations["openclaw.dev/configuration-id"],
     revision.configurationId,
