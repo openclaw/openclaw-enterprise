@@ -351,9 +351,10 @@ def report_status(parser, directory, *, standalone=False):
             )
         if standalone:
             print(
-                "If resume reported pending migrations, keep writers stopped. Match the attempt "
-                "to its private upgrade-preflight-resume.*/preflight-migration.log and check "
-                "which database the migrator and writers use."
+                "If a startup check failed on resume, keep writers stopped. Use only private logs "
+                "you can match to that attempt. For pending migrations, check "
+                "upgrade-preflight-resume.*/preflight-migration.log. For an API refusal, check "
+                "preflight-api.log in the same directory. Verify which database the migrator and writers use."
             )
     elif observed["migration-check-passed"]:
         print("The migration compatibility check and Job cleanup were recorded. This evidence cannot resume an upgrade.")

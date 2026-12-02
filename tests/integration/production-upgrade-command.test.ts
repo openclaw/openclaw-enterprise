@@ -401,19 +401,6 @@ test("status treats candidate checks as historical and rejects invalid preflight
     await rm(path, { recursive: true });
   }
 
-  // Directory markers cannot establish which database a previous Job verified.
-  const handoff = join(f.evidence, "database-migration-handoff.json");
-  const verify = join(f.evidence, "migration-deploy-verify");
-  await writeFile(handoff, "", { mode: 0o600 });
-  await mkdir(verify, { mode: 0o700 });
-  const prior = status();
-  assert.equal(prior.status, 0, prior.stderr);
-  assert.match(prior.stdout, /repeating migration apply reuses that result/);
-  assert.match(prior.stdout, /upgrade-preflight-resume[.]\*\/preflight-migration[.]log/);
-  assert.doesNotMatch(prior.stdout, /Use migration apply with the original inputs/);
-  await rm(verify, { recursive: true });
-  await rm(handoff);
-
   // Malformed evidence must never produce a reassuring status message.
   await symlink(startup, blocker);
   const linked = status();
@@ -489,11 +476,30 @@ test("status keeps Helm uncertainty with absent or empty dispatch evidence and g
     const attempt = join(f.evidence, "upgrade-preflight-resume." + suffix);
     await mkdir(attempt, { mode: 0o700 });
     await writeFile(join(attempt, "preflight-api.log"), log, { mode: 0o600 });
+    await writeFile(join(attempt, "preflight-migration.log"), "private migration detail", {
+      mode: 0o600,
+    });
   }
   const withHistory = run("status", f);
   assert.equal(withHistory.status, 0, withHistory.stderr);
   assert.equal(withHistory.stdout, prepared.stdout);
   assert.equal(withHistory.stderr, prepared.stderr);
+
+  // A handoff can fail a migration or API check. Neither private log establishes the current state.
+  await writeFile(join(f.evidence, "database-migration-handoff.json"), "", { mode: 0o600 });
+  await mkdir(join(f.evidence, "migration-deploy-verify"), { mode: 0o700 });
+  const prior = run("status", f);
+  assert.equal(prior.status, 0, prior.stderr);
+  assert.match(prior.stdout, /repeating migration apply reuses that result/);
+  assert.match(prior.stdout, /upgrade-preflight-resume[.]\*\/preflight-migration[.]log/);
+  assert.match(prior.stdout, /preflight-api[.]log/);
+  assert.match(prior.stdout, /keep writers stopped/);
+  assert.match(prior.stdout, /match to that attempt/);
+  assert.doesNotMatch(prior.stdout, /Use migration apply with the original inputs/);
+  assert.doesNotMatch(
+    prior.stdout + prior.stderr,
+    /private (failure|migration) detail|installation-startup-ready|aaaaaaaa|zzzzzzzz/,
+  );
 
   await writeFile(join(f.evidence, "helm-started"), "", { mode: 0o600 });
 
