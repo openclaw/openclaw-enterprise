@@ -1,7 +1,7 @@
 ---
 created: "2026-09-21"
-updated: 2026-12-02
-last_updated_session: authoring-run/6b7430b0-7515-43bc-9a7c-e7e67f5540a8
+updated: "2026-12-03"
+last_updated_session: "authoring-run/489ab2b3-7eba-4137-8fd8-7502b8dd4ed8"
 ---
 
 # OpenShell Sandbox provisioning flow
@@ -41,7 +41,9 @@ installs a managed OpenShell Gateway, OpenShell workspace StorageClass and priva
 Envoy routes. It scopes API and worker workload access to the bootstrap OCE
 Namespace, not the OpenShell Harness namespace. Compose installs the same
 managed integration and retains the administrator kubeconfig for its disposable
-cluster. Both profiles manage the Harness through the OpenShell API.
+cluster. Both profiles manage the Harness through the OpenShell API. The
+launcher enables `enable_gateway_service_routing` in the OpenShell 0.1.11 chart
+so OCC and the Agent Gateway can connect to Harness HTTP and WebSocket services.
 
 ### 0.1. Check Harness mode support
 
@@ -222,6 +224,8 @@ setup, retry and restart under setgid parents. It excludes Kubernetes and model 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-03 11:02: Trace managed Workspace setup with the OpenShell 0.1.11 Gateway listener. (authoring-run/489ab2b3-7eba-4137-8fd8-7502b8dd4ed8 - 1a197ac46398b8fd3f0cdca9c9f0d517e9ea1505)
 
 - 2026-12-02 09:37: Enable Harness service routing in the Gateway chart. (authoring-run/6b7430b0-7515-43bc-9a7c-e7e67f5540a8 - a3b9c544caa2d8a74afa0613f62f5bb1e49bfeb8)
 

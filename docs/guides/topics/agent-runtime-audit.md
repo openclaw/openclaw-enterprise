@@ -89,8 +89,8 @@ see [Recover delayed runtime events](audit-log.md#recover-delayed-runtime-events
 
 ## Network decisions and external sends
 
-The optional [OpenShell exporter](openshell-audit.md) reports network decisions
-after enforcement for enrolled Sandboxes; outages can leave gaps. OCC commits
+The bundled OpenShell Sandbox Driver does not export [network decisions](openshell-audit.md).
+OCC commits
 `repository_send` (`receiptId`) and `egress_send` (`senderId`,
 `senderGeneration`, `instanceId`, `useId`, `attemptId`) authorization with the
 receipt; check the receipt owner for outcomes.

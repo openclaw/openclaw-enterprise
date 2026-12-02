@@ -22,7 +22,7 @@ func TestOpenShellPackagedManagedGateway(t *testing.T) {
 		t.Fatal("set OCC_TEST_OPENSHELL_STOCK_CHART_DIRECTORY to the directory containing openshell-0.1.11.tgz")
 	}
 	chart := filepath.Join(directory, "openshell-0.1.11.tgz")
-	values, err := exec.Command("jq", "-n", "--arg", "registry", "ghcr.io", "--arg", "repository", "nvidia/openshell/gateway",
+	values, err := exec.Command("jq", "-n", "--arg", "registry", "quay.io", "--arg", "repository", "ai-openshell/gateway",
 		"--arg", "clusterDomain", "cluster.local", "--arg", "storageClass", "gateway-data", "--arg", "workspaceStorageClass", "managed-sandbox-data",
 		"-f", "../../docs/snippets/openshell-quickstart/kubernetes/openshell-values.jq").Output()
 	if err != nil {
@@ -59,6 +59,7 @@ func TestOpenShellPackagedManagedGateway(t *testing.T) {
 			`workspace_mode = "managed"`,
 			`workspace_storage_class = "managed-sandbox-data"`,
 			`allow_driver_config = false`,
+			`enable_gateway_service_routing = true`,
 		} {
 			if !strings.Contains(config, expected) {
 				t.Errorf("rendered Gateway configuration is missing %s", expected)

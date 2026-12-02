@@ -40,6 +40,9 @@ from the OCE Namespace. Use TokenService and its paired native Credential Proxy
 for managed Sources. Keep the configured Compute Driver ID and use `occ/kubernetes`.
 The Sandbox schema rejects `integrationMode`; the Compute schema rejects `managedOpenShell`.
 Preparation, activation, stop and retirement reject revisions with operator-owned storage.
+An Installation with any saved operator-owned OpenShell revision is not eligible
+for managed-only execution. This includes stopped Agents and historical revisions:
+final Agent deletion cannot complete if the worker cannot retire one of its revisions.
 
 Use one cluster with enforcing NetworkPolicies, OpenShell-owned persistent
 Sandbox storage and one OCE worker replica. Configure the replica count on the
@@ -95,7 +98,7 @@ against the latest stored policy, including credential inspection rules.
 ## Lifecycle and retained files
 
 Managed creation sends `kubernetes.agentResources` in the `spec.template.resources`
-protobuf Struct and omits `driver_config`. New Sandboxes can run with `allow_driver_config` disabled. Per-Agent sizing overrides remain legacy-mode only. See
+protobuf Struct and omits `driver_config`. New Sandboxes can run with `allow_driver_config` disabled. The bundled Driver rejects per-Agent sizing overrides. See
 [resource settings](openshell-sandbox.md#configuration) for validation and defaults.
 
 Before upgrading a service installation that stores sizing in `driver_config`,

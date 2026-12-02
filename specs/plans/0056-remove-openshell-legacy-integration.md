@@ -40,7 +40,7 @@ OpenShell execution.
 ## Implementation
 
 1. **Close the bundled configuration contract.** In
-   [`openshell.ts`](../../apps/controller/src/drivers/sandbox/openshell.ts) and
+   [`openshell/driver.ts`](../../apps/controller/src/drivers/sandbox/openshell/driver.ts) and
    [`managed.ts`](../../apps/controller/src/drivers/sandbox/openshell/managed.ts),
    remove `integrationMode` and `sandboxNamePrefix` from the options and schema.
    Keep the existing stable `oc-` Sandbox names. Reject settings that have no
@@ -65,7 +65,7 @@ OpenShell execution.
    check. Old operator revisions must fail before the worker can adopt, start,
    or clean up a Sandbox under a different storage owner. Do not skip an
    incompatible historical revision to complete Agent deletion. In
-   [`repository-workspace.ts`](../../apps/controller/src/drivers/sandbox/repository-workspace.ts)
+   [`repository-workspace.ts`](../../apps/controller/src/drivers/sandbox/openshell/repository-workspace.ts)
    and Kubernetes Compute's
    [replacement runtime](../../apps/controller/src/drivers/compute/kubernetes/replacement-runtime.ts),
    remove the legacy mode as an admitted OpenShell workspace route. Preserve

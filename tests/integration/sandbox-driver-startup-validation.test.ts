@@ -115,6 +115,12 @@ test("startup refuses unknown OpenShell settings and invalid Agent resource quan
       structuralRefusal("", "additionalProperties", "UNKNOWN_FIELD"),
     );
   }
+  // Even the managed runtime's fixed prefix is no longer a configurable value.
+  await rejectsAtStartup(
+    t,
+    (c) => Object.assign(sandboxOf(c), { sandboxNamePrefix: "oc" }),
+    structuralRefusal("", "additionalProperties", "UNKNOWN_FIELD"),
+  );
   const quantity =
     "Each value must be a quoted, non-negative Kubernetes quantity, such as 500m or 1Gi.";
   for (const agentResources of [

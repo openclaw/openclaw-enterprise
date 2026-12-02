@@ -1650,8 +1650,8 @@ test(
         `${agentPath}/revisions/${revisionId}`,
       );
       assert.equal(admitted.id, revisionId);
-      // Admission pins the Harness workspace to Local Setup's selected Sandbox data mount.
-      assert.equal(admitted.configuration.agents.defaults.workspace, "/sandbox/enterprise");
+      // Admission pins the Harness workspace to the managed OpenShell mount.
+      assert.equal(admitted.configuration.agents.defaults.workspace, "/sandbox/oce/workspace");
       assert.equal(
         admitted.configuration.gateway?.http?.endpoints?.chatCompletions?.enabled,
         true,

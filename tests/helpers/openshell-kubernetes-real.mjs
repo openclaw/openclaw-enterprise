@@ -1502,7 +1502,7 @@ export function createOpenShellKubernetesFixture({
           "get",
           sandboxApiResource,
           "--selector",
-          `openshell.ai/sandbox-name=os-${openshellHash(revision.id, 16)}`,
+          `openshell.ai/sandbox-name=oc-${openshellHash(revision.agentId, 16)}`,
           "-o",
           "json",
         ),

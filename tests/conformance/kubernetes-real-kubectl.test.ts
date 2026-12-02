@@ -471,7 +471,7 @@ test("OpenShell permission logs require the exact Sandbox owner and exclude unre
       namespace,
       uid: "sandbox-uid",
       labels: {
-        "openshell.ai/sandbox-name": `os-${createHash("sha256").update(revision.id).digest("hex").slice(0, 16)}`,
+        "openshell.ai/sandbox-name": `oc-${createHash("sha256").update(revision.agentId).digest("hex").slice(0, 16)}`,
       },
     },
   };

@@ -150,7 +150,7 @@ No changes. Keep saved storage ownership and reject incompatible admissions.
 
 ### Driver contracts
 
-- Remove `drivers.sandbox.configuration.integrationMode` from the [bundled OpenShell configuration](../../apps/controller/src/drivers/sandbox/openshell.ts).
+- Remove `drivers.sandbox.configuration.integrationMode` from the [bundled OpenShell configuration](../../apps/controller/src/drivers/sandbox/openshell/driver.ts).
   Both `legacy` and `service` values fail as unknown fields. Do not alias or
   ignore the field.
 - Remove `sandboxNamePrefix` from the bundled Sandbox Driver configuration.
