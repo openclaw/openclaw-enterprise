@@ -292,7 +292,7 @@ function revisionTimestamp(value: unknown): number | undefined {
 }
 
 function kubernetesTimestamp(value: unknown): number | undefined {
-  // Kubernetes core/v1 resource timestamps use UTC with whole-second resolution.
+  // Kubernetes resource timestamps here use UTC with whole-second resolution.
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/u.test(value)) {
     return undefined;
   }
@@ -391,12 +391,26 @@ function logHarnessPodOffsets(
   ]);
 }
 
-async function gatewayConfigMapCreatedAt(
+const dnsLabel = /^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?$/u;
+
+async function gatewayTimingFields(
   stack: KubernetesAccess,
   namespace: string,
-  configMap: string,
-  agentId: string,
-): Promise<number | undefined> {
+  resource: "configmap" | "replicasets.v1.apps",
+  name: string,
+  projection: string,
+) {
+  // Both identifiers can come from Pod metadata. Never interpret them as flags or paths.
+  if (
+    typeof namespace !== "string" ||
+    namespace.length > 63 ||
+    !dnsLabel.test(namespace) ||
+    typeof name !== "string" ||
+    name.length > 253 ||
+    !name.split(".").every((part) => dnsLabel.test(part))
+  ) {
+    return undefined;
+  }
   const stdout = await new Promise<string | undefined>((resolve) => {
     const child = spawn(
       "kubectl",
@@ -406,17 +420,17 @@ async function gatewayConfigMapCreatedAt(
         "--context",
         stack.context,
         "get",
-        "configmap",
-        configMap,
+        resource,
+        name,
         "-n",
         namespace,
         "-o",
-        'jsonpath={.metadata.name}{"\\t"}{.metadata.namespace}{"\\t"}{.metadata.labels.openclaw\\.dev/agent}{"\\t"}{.immutable}{"\\t"}{.metadata.creationTimestamp}{"\\t"}{.metadata.deletionTimestamp}',
+        projection,
       ],
       { cwd: root, stdio: ["ignore", "pipe", "ignore"] },
     );
     // Bound the projected identifiers and timestamps. Discard stderr at spawn.
-    const output = Buffer.alloc(256);
+    const output = Buffer.alloc(resource === "configmap" ? 256 : 512);
     let length = 0;
     let stopped = false;
     const stop = () => {
@@ -446,18 +460,80 @@ async function gatewayConfigMapCreatedAt(
       clearTimeout(timer);
       resolve(code === 0 && !stopped ? output.toString("utf8", 0, length) : undefined);
     });
-  });
-  if (stdout === undefined) {
+  }).catch(() => undefined);
+  return stdout?.split("\t");
+}
+
+async function gatewayConfigMapCreatedAt(
+  stack: KubernetesAccess,
+  namespace: string,
+  configMap: string,
+  agentId: string,
+): Promise<number | undefined> {
+  const fields = await gatewayTimingFields(
+    stack,
+    namespace,
+    "configmap",
+    configMap,
+    'jsonpath={.metadata.name}{"\\t"}{.metadata.namespace}{"\\t"}{.metadata.labels.openclaw\\.dev/agent}{"\\t"}{.immutable}{"\\t"}{.metadata.creationTimestamp}{"\\t"}{.metadata.deletionTimestamp}',
+  );
+  if (fields === undefined) {
     return undefined;
   }
-  const [name, observedNamespace, owner, immutable, createdAt, deletionTimestamp, extra] =
-    stdout.split("\t");
+  const [name, observedNamespace, owner, immutable, createdAt, deletionTimestamp, extra] = fields;
   if (
     name === configMap &&
     observedNamespace === namespace &&
     owner === agentId &&
     immutable === "true" &&
     deletionTimestamp === "" &&
+    extra === undefined
+  ) {
+    return kubernetesTimestamp(createdAt);
+  }
+  return undefined;
+}
+
+async function gatewayReplicaSetCreatedAt(stack: KubernetesAccess, pod: Pod) {
+  const { namespace, ownerReferences, deletionTimestamp } = pod.metadata;
+  if (deletionTimestamp != null || !Array.isArray(ownerReferences) || ownerReferences.length > 64) {
+    return undefined;
+  }
+  if (
+    ownerReferences.some(
+      (ref) => ref == null || (ref.controller != null && typeof ref.controller !== "boolean"),
+    )
+  ) {
+    return undefined;
+  }
+  const controllers = ownerReferences.filter((ref) => ref.controller === true);
+  const owner = controllers.length === 1 ? controllers[0] : undefined;
+  if (
+    owner?.apiVersion !== "apps/v1" ||
+    owner.kind !== "ReplicaSet" ||
+    typeof owner.uid !== "string" ||
+    !/^[a-zA-Z0-9._-]{1,128}$/u.test(owner.uid)
+  ) {
+    return undefined;
+  }
+  const fields = await gatewayTimingFields(
+    stack,
+    namespace,
+    "replicasets.v1.apps",
+    owner.name,
+    'jsonpath={.apiVersion}{"\\t"}{.kind}{"\\t"}{.metadata.name}{"\\t"}{.metadata.namespace}{"\\t"}{.metadata.uid}{"\\t"}{.metadata.creationTimestamp}{"\\t"}{.metadata.deletionTimestamp}',
+  );
+  if (fields === undefined) {
+    return undefined;
+  }
+  const [apiVersion, kind, name, observedNamespace, uid, createdAt, deleted, extra] = fields;
+  if (
+    apiVersion === owner.apiVersion &&
+    kind === owner.kind &&
+    name === owner.name &&
+    observedNamespace === namespace &&
+    uid === owner.uid &&
+    deleted === "" &&
     extra === undefined
   ) {
     return kubernetesTimestamp(createdAt);
@@ -516,12 +592,15 @@ export async function readyGateway(
           namespace &&
           gateway.metadata.labels["openclaw.dev/revision"] === revisionId
         ) {
-          const snapshotCreated = await gatewayConfigMapCreatedAt(
-            stack,
-            namespace,
-            `gateway-${idHash(agentId)}-rev-${idHash(revisionId)}`,
-            agentId,
-          );
+          const [snapshotCreated, replicaSetCreated] = await Promise.all([
+            gatewayConfigMapCreatedAt(
+              stack,
+              namespace,
+              `gateway-${idHash(agentId)}-rev-${idHash(revisionId)}`,
+              agentId,
+            ),
+            gatewayReplicaSetCreatedAt(stack, gateway),
+          ]);
           const beforeSnapshot = podInterval(revisionCreated, snapshotCreated);
           const afterSnapshot = podInterval(snapshotCreated, podCreated);
           if (beforeSnapshot !== undefined && afterSnapshot !== undefined) {
@@ -529,6 +608,14 @@ export async function readyGateway(
               ["revisionToGatewayConfigMapCreationMs", beforeSnapshot],
               ["gatewayConfigMapToPodCreationMs", afterSnapshot],
             ]);
+            const beforeReplicaSet = podInterval(snapshotCreated, replicaSetCreated);
+            const afterReplicaSet = podInterval(replicaSetCreated, podCreated);
+            if (beforeReplicaSet !== undefined && afterReplicaSet !== undefined) {
+              logPodTiming(context, "sampled gateway ReplicaSet offsets", [
+                ["gatewayConfigMapToReplicaSetCreationMs", beforeReplicaSet],
+                ["gatewayReplicaSetToPodCreationMs", afterReplicaSet],
+              ]);
+            }
           }
         }
       } catch {
