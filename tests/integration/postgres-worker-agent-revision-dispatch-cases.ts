@@ -761,12 +761,21 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
             queue.findWorkAttempt(older.idempotencyKey, "REVISION_FINALIZATION_INCOMPLETE"),
           );
           assert.ok(original);
+          // The Worker may have reclaimed the original since recording the attempt.
+          // Park it while queued so stopping the Worker cannot strand a live claim.
+          await waitFor("the original to be parked before stopping the Worker", async () => {
+            const parked = await fixture.observerPool.query(
+              `UPDATE occ.controller_work SET available_at = clock_timestamp() + interval '1 hour'
+               WHERE idempotency_key = $1 AND state = 'queued' AND claim_token IS NULL`,
+              [older.idempotencyKey],
+            );
+            return parked.rowCount === 1 ? true : undefined;
+          });
         } else {
           await fixture.work(older, "succeeded");
         }
         await fixture.stop();
-      }
-      if (!active || overdue) {
+      } else {
         await fixture.observerPool.query(
           "UPDATE occ.controller_work SET available_at = clock_timestamp() + interval '1 hour' WHERE idempotency_key = $1",
           [older.idempotencyKey],
