@@ -345,7 +345,7 @@ export async function startLocalSetup(
   };
 }
 
-export type KubernetesAccess = Pick<LocalSetup, "kubeconfig" | "context"> & {
+export type KubernetesAccess = Pick<LocalSetup, "kubeconfig" | "context" | "state"> & {
   commandOptions?: Pick<RunOptions, "env" | "signal">;
 };
 
