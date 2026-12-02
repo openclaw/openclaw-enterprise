@@ -2018,6 +2018,20 @@ test("invalid runtime snapshots cannot fall back to current images", async () =>
   }
 });
 
+function reloadDriver({ options, nodeEnrollment }, replacements) {
+  return new KubernetesComputeDriver({ ...options, ...replacements }, { nodeEnrollment });
+}
+
+function reloadWithCandidateImages(driver) {
+  return reloadDriver(driver, {
+    images: {
+      ...driver.options.images,
+      gateway: "openclaw-enterprise/gateway-fixture:candidate",
+      agent: "openclaw-enterprise/agent-fixture:candidate",
+    },
+  });
+}
+
 test("admitted dedicated runtimes keep their images across maintenance and activation", async () => {
   const fixture = dedicatedFirstDeployFixture();
   await fixture.prepare();
@@ -2030,17 +2044,7 @@ test("admitted dedicated runtimes keep their images across maintenance and activ
   const before = [fixture.gatewayName, fixture.agentName].map((name) =>
     structuredClone(fixture.read("Deployment", name).spec.template),
   );
-  const reloaded = new KubernetesComputeDriver(
-    {
-      ...fixture.driver.options,
-      images: {
-        ...fixture.driver.options.images,
-        gateway: "openclaw-enterprise/gateway-fixture:candidate",
-        agent: "openclaw-enterprise/agent-fixture:candidate",
-      },
-    },
-    { nodeEnrollment: fixture.driver.nodeEnrollment },
-  );
+  const reloaded = reloadWithCandidateImages(fixture.driver);
   reloaded.apiClients = Promise.resolve(fixture.clients);
   assert.equal(
     (await reloaded.prepareRevision(fixture.revision, authContext(fixture.revision))).ready,
@@ -2057,22 +2061,27 @@ test("admitted dedicated runtimes keep their images across maintenance and activ
 });
 
 test("an enforced digest policy rejects previously admitted tags before reconciliation", async () => {
-  const fixture = dedicatedFirstDeployFixture();
   const pinned = "registry.example.test/runtime@sha256:" + "a".repeat(64);
-  const reloaded = new KubernetesComputeDriver(
-    {
-      ...fixture.driver.options,
+  const tagged = options().images;
+  for (const [label, images] of [
+    ["both tagged", undefined],
+    ["only Agent tagged", { ...tagged, gateway: pinned }],
+    ["only Gateway tagged", { ...tagged, agent: pinned }],
+  ]) {
+    const fixture = dedicatedFirstDeployFixture({ images });
+    const reloaded = reloadDriver(fixture.driver, {
       images: { gateway: pinned, agent: pinned, requireImmutableDigest: true },
-    },
-    { nodeEnrollment: fixture.driver.nodeEnrollment },
-  );
-  reloaded.apiClients = Promise.resolve(fixture.clients);
-  for (const operation of ["prepareRevision", "activateRevision"]) {
-    await assert.rejects(
-      reloaded[operation](fixture.revision, authContext(fixture.revision)),
-      /saved runtime images.*digest.*new Agent revision/i,
-    );
-    assert.equal(fixture.templates.length, 0);
+    });
+    reloaded.apiClients = Promise.resolve(fixture.clients);
+    for (const operation of ["prepareRevision", "activateRevision"]) {
+      const message = `${operation} with ${label}`;
+      await assert.rejects(
+        reloaded[operation](fixture.revision, authContext(fixture.revision)),
+        /saved runtime images.*digest.*new Agent revision/i,
+        message,
+      );
+      assert.equal(fixture.templates.length, 0, message);
+    }
   }
 });
 
@@ -2098,17 +2107,7 @@ test("admitted workspace initialization retains the Gateway image after defaults
       template.spec.initContainers?.some((container) => container.name === "initialize-workspace"),
     ),
   );
-  const reloaded = new KubernetesComputeDriver(
-    {
-      ...fixture.driver.options,
-      images: {
-        ...fixture.driver.options.images,
-        gateway: "openclaw-enterprise/gateway-fixture:candidate",
-        agent: "openclaw-enterprise/agent-fixture:candidate",
-      },
-    },
-    { nodeEnrollment: fixture.driver.nodeEnrollment },
-  );
+  const reloaded = reloadWithCandidateImages(fixture.driver);
   reloaded.apiClients = fixture.driver.apiClients;
   assert.equal((await reloaded.prepareRevision(fixture.revision, fixture.context)).ready, true);
   assert.deepEqual(templates(), before);
@@ -2146,16 +2145,12 @@ test("prepared direct-Secret workloads retain their provider across default chan
       undefined,
     ]) {
       const { modelProvider: _previous, ...runtime } = fixture.driver.options.runtime;
-      const reloaded = new KubernetesComputeDriver(
-        {
-          ...fixture.driver.options,
-          runtime: {
-            ...runtime,
-            ...(replacement === undefined ? {} : { modelProvider: replacement }),
-          },
+      const reloaded = reloadDriver(fixture.driver, {
+        runtime: {
+          ...runtime,
+          ...(replacement === undefined ? {} : { modelProvider: replacement }),
         },
-        { nodeEnrollment: fixture.driver.nodeEnrollment },
-      );
+      });
       reloaded.apiClients = Promise.resolve(fixture.clients);
       await reloaded.activateRevision(fixture.revision, authContext(fixture.revision));
       assert.deepEqual(
