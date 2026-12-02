@@ -107,7 +107,7 @@ If the private-store write cannot be confirmed, registration can fail while leav
 
 ### Preview OpenShell custody
 
-A development Installation can select `drivers.token_service: { id: openshell, configuration: {} }` and add `token_service: openshell` to the selected OpenShell Backend's `drivers`. Use the bundled Kubernetes Compute and OpenShell Sandbox and Credential Proxy. Configure one fixed HTTPS Gateway endpoint with authenticated management access. Direct Provider attachment uses that management connection. Configure separate operator mTLS only for authorized control-plane callers that need to read the credential.
+A development Installation can select `drivers.token_service: { id: openshell, configuration: {} }` and add `token_service: openshell` to the selected OpenShell Backend's `drivers`. Use the bundled Kubernetes Compute and OpenShell Sandbox and Credential Proxy. Configure one fixed HTTPS Gateway endpoint with authenticated management access. Direct Provider attachment uses that management connection. Keep the management and operator credentials outside tenant workloads.
 
 Use a Gateway that keeps its Provider records and credentials in its own database. OCC requires an active built-in `default` Workspace UUID and exactly one advertised credential driver: `openshell-driver-db-credstore` of type `openshell/openshell-driver-db-credstore`. TokenService rechecks the store identity before Workspace operations. The management identity must be able to read Gateway info and the default Workspace. PostgreSQL stores each Source's private Workspace and Provider IDs. TokenService stores the credential in that Provider, which Proxy attaches directly.
 
@@ -122,9 +122,19 @@ Enable Workspace Secrets, operator authentication and Secret reveal on the Gatew
 (`--enable-workspace-secrets true --enable-operator-auth true --enable-secret-reveal true`).
 For confidential Clients, use a ready Namespace with a generated placement.
 Never recreate or reuse a managed Workspace name. A pending write can outlive the
-original Workspace. Keep the development Installation as the only administrator
-of each Workspace. TokenService rejects Workspaces with members, but cannot detect
-another holder of administrative credentials.
+original Workspace.
+
+Give OCC exclusive control of the Workspace. Leave its member list empty. Do
+not add OCC itself as a member. Before accessing a Client Secret, TokenService checks
+[`ListWorkspaceMembers`](https://github.com/ai-openshell/openshell/blob/2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2/crates/openshell-server/src/grpc/workspace.rs#L616-L657)
+and refuses the operation if it finds any explicit Workspace User or Workspace
+Admin. That check cannot prevent someone from adding a member later.
+
+Use a dedicated Platform Admin identity for management.
+[Platform Admins and authenticated operators](https://github.com/ai-openshell/openshell/blob/2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2/crates/openshell-server/src/auth/workspace_authz.rs#L125-L205)
+can administer the Workspace without a membership record. Restrict both forms
+of access separately. If the Gateway’s admin role is empty, it treats every
+authenticated user as a Platform Admin for Workspace access.
 
 A confidential Client uses one Workspace Secret of up to 8,192 UTF-8 bytes.
 Supply up to 16 exact HTTPS token URLs, each at most 2,048 UTF-8 bytes. Use

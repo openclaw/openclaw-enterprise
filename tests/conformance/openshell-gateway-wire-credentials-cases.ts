@@ -3,7 +3,6 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import type { OpenShellBackendConfiguration } from "../../packages/contracts/src/index.ts";
-import { ClientRegistrationRefusedError } from "../../packages/occ/src/index.ts";
 import {
   createOpenShellBackend,
   openShellProviderName,
@@ -18,7 +17,10 @@ import {
   shutdownWireServer,
   type WireRequest,
 } from "./openshell-gateway-wire-fixture.ts";
-import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import {
+  GrpcOpenShellGatewayClient,
+  OpenShellSecretCreateRefusedError,
+} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
 
 type WireTime = { seconds?: string; nanos?: number };
 type CredentialValues = Record<string, { value?: string; expiration_time?: WireTime }>;
@@ -93,12 +95,12 @@ export function registerCredentialsCases(): void {
         AbortSignal.timeout(2_000),
       );
     try {
-      await assert.rejects(create(), ClientRegistrationRefusedError);
+      await assert.rejects(create(), OpenShellSecretCreateRefusedError);
       details += " synthetic-private-error";
       await assert.rejects(create(), (error) => {
         assert.ok(error instanceof Error && "grpcStatus" in error);
         assert.equal(error.grpcStatus, grpc.status.FAILED_PRECONDITION);
-        assert.ok(!(error instanceof ClientRegistrationRefusedError));
+        assert.ok(!(error instanceof OpenShellSecretCreateRefusedError));
         assert.ok(!error.message.includes("synthetic-private-error"));
         return true;
       });

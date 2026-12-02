@@ -53,6 +53,7 @@ import type {
 } from "../sandbox/openshell-gateway-client.ts";
 
 import { OpenShellClientSecrets } from "./openshell-clients.ts";
+import { isWorkspaceSecretValue } from "./openshell-workspace-secret.ts";
 
 const namespaceLabel = "openclaw.dev/namespace-id";
 const tokenServiceLabel = "openclaw.dev/token-service";
@@ -70,7 +71,9 @@ export interface OpenShellNativeProvider {
 }
 
 interface OpenShellTokenServiceOptions {
-  readonly id: string;
+  /** Installation selection used for Driver routing and OpenShell resource labels. */
+  readonly driverId: string;
+  /** Persisted owner of Clients and Sources for this Driver and backing store. */
   readonly tokenServiceInstanceId: string;
   readonly backend: Backend<OpenShellGateway>;
   readonly storeIdentity: string;
@@ -95,6 +98,16 @@ function validateLifecycle(config: SourceLifecycleConfig): void {
   if (Object.keys(config.settings).length !== 0) {
     throw new TokenServiceSourceInputError(
       "OpenShell requires a static Source with no lifecycle settings.",
+    );
+  }
+}
+
+function requireClientSecret(value: string) {
+  if (!isNonEmptyString(value) || !isWorkspaceSecretValue(value)) {
+    // Only this reason crosses the Driver boundary. Never forward the supplied value.
+    throw new TokenServiceSourceInputError(
+      "Invalid Credential Client secret.",
+      "client_secret_invalid",
     );
   }
 }
@@ -172,13 +185,13 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
   private readonly options: OpenShellTokenServiceOptions;
 
   constructor(options: OpenShellTokenServiceOptions) {
-    this.id = options.id;
+    this.id = options.driverId;
     this.options = options;
     this.clientScopes = options.backend.client.hasOperatorCredentials
       ? { oauth2: ["namespace"] }
       : {};
     this.clients = new OpenShellClientSecrets({
-      id: this.id,
+      driverId: this.id,
       tokenServiceInstanceId: options.tokenServiceInstanceId,
       gateway: options.backend.client,
       workspaceFor: this.workspaceFor.bind(this),
@@ -194,24 +207,31 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     }
   }
 
-  prepareClientSecret(
+  async prepareClientSecret(
     client: CredentialClientSecretRegistration,
     secret: string,
     signal: AbortSignal,
     namespace?: Readonly<Namespace>,
   ) {
-    return this.clients.prepare(client, secret, signal, namespace);
+    requireClientSecret(secret);
+    return this.clients.prepare(client, signal, namespace);
   }
 
-  registerClientSecret(
+  async registerClientSecret(
     client: CredentialClientSecretRegistration,
     secret: string,
     signal: AbortSignal,
   ) {
+    requireClientSecret(secret);
     return this.clients.register(client, secret, signal);
   }
 
-  updateClientSecret(client: CredentialClientSecretInstance, secret: string, signal: AbortSignal) {
+  async updateClientSecret(
+    client: CredentialClientSecretInstance,
+    secret: string,
+    signal: AbortSignal,
+  ) {
+    requireClientSecret(secret);
     return this.clients.rotate(client, secret, signal);
   }
 

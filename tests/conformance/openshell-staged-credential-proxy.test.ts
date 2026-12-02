@@ -4051,7 +4051,7 @@ test("OpenShell TokenService rejects static credentials containing CR, LF, or NU
     await namespaces.createNamespace({ ...ownedNamespace, status: "ready" });
   });
   const driver = new OpenShellTokenServiceDriver({
-    id: tokenServiceId,
+    driverId: tokenServiceId,
     tokenServiceInstanceId,
     backend,
     storeIdentity,
