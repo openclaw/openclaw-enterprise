@@ -378,6 +378,15 @@ test("tool content withholds secrets that have no known prefix", () => {
   assert.deepEqual(runtimeToolArgumentSummary("exec", { command: "cat notes/todo-2026.txt" }), {
     command: "cat notes/todo-2026.txt",
   });
+  // A path or a command is withheld for a credential word inside a name too.
+  for (const path of ["/workspace/api_token.txt", "/workspace/dbPassword.txt", "ACCESS_KEY.pem"]) {
+    assert.equal(runtimeToolArgumentSummary("read", { path }), undefined, path);
+    assert.equal(runtimeToolArgumentSummary("exec", { command: `cat ${path}` }), undefined, path);
+  }
+  assert.deepEqual(
+    runtimeToolArgumentSummary("exec", { command: "ls", cwd: "/workspace/my_secrets" }),
+    { command: "ls" },
+  );
 });
 
 test("tool content withholds credential flags, token formats, and Unicode dash lookalikes", () => {
@@ -476,6 +485,9 @@ test("Codex shell commands link their arguments only for a simple file command",
     "/usr/bin/bash -c 'cat a' && rm b",
     "/usr/bin/bash -c 'cat a'\\''b'",
     "/usr/bin/bash -c 'cat token-file'",
+    "/usr/bin/bash -c 'cat AuditDir/api_token.txt'",
+    "/usr/bin/bash -c 'cat AuditDir/apiToken.json'",
+    "/usr/bin/bash -c 'cat .aws/credentials'",
     "/usr/bin/python3 -c 'cat a'",
     "/usr/bin/bash -x -c 'cat a'",
   ]) {

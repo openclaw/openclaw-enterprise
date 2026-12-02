@@ -53,11 +53,21 @@ export function permittedRuntimeToolText(value: unknown) {
   return value;
 }
 
+// A path or a command is not prose. Withhold one that has a credential word
+// anywhere, also inside a name such as api_token.txt or apiToken.json.
+function permittedRuntimeToolArgument(value: unknown) {
+  const text = permittedRuntimeToolText(value);
+  return text &&
+    !/passw|secret|token|credential|(?:api|access|private)[-_]?key/iu.test(text.normalize("NFKC"))
+    ? text
+    : undefined;
+}
+
 export function runtimeToolArgumentSummary(name: string, args: Record<string, unknown>) {
   if (
     ["read", "write", "edit", "delete", "read_file", "write_file", "delete_file"].includes(name)
   ) {
-    const path = permittedRuntimeToolText(args.path ?? args.file_path ?? args.filePath);
+    const path = permittedRuntimeToolArgument(args.path ?? args.file_path ?? args.filePath);
     return path ? { path } : undefined;
   }
   if (name !== "exec") {
@@ -70,7 +80,7 @@ export function runtimeToolArgumentSummary(name: string, args: Record<string, un
     typeof raw === "string"
       ? /^(?:(?:\/usr)?\/bin\/)?(?:bash|sh) -l?c '([^']*)'$/u.exec(raw)?.[1]
       : undefined;
-  const command = permittedRuntimeToolText(quoted ?? raw);
+  const command = permittedRuntimeToolArgument(quoted ?? raw);
   // Arbitrary shell strings can embed credentials, tokens and full request bodies.
   // Show simple file operations only. Never expose a shell script or its environment.
   if (
@@ -81,6 +91,6 @@ export function runtimeToolArgumentSummary(name: string, args: Record<string, un
   ) {
     return undefined;
   }
-  const cwd = permittedRuntimeToolText(args.cwd ?? args.workdir);
+  const cwd = permittedRuntimeToolArgument(args.cwd ?? args.workdir);
   return { command: quoted === undefined ? command : raw, ...(cwd ? { cwd } : {}) };
 }

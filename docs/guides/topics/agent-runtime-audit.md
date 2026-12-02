@@ -118,6 +118,8 @@ recover those decisions. For an extra review, the Gateway can record a
 repeated decision after the tool starts. It withholds that review's reason.
 
 OCE withholds structured data, labeled values and most command flags.
+It also withholds a path or command that contains a credential word such
+as `token` or `secret`, also inside a file name.
 It permits a leading `Denied: ` status. This can hide harmless text
 such as `ls -l` or a time. The filter cannot
 identify every secret in ordinary text. Limit access to review reasons.
