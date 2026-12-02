@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { after, type TestContext } from "node:test";
 import type { PlatformDriver } from "../../packages/contracts/src/index.ts";
 import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
-import { OpenClawController } from "../../packages/occ/src/index.ts";
+import { AuditAppendUnavailableError, OpenClawController } from "../../packages/occ/src/index.ts";
 import { createFastifyApp } from "../../apps/controller/src/index.ts";
 import { resolveApprovedHarness } from "../../apps/controller/src/composition/production-harness.ts";
 import { createTestAuthPrincipal, signInToControllerApp } from "../helpers/auth-session.ts";
@@ -133,6 +133,17 @@ fixtures.revisionTest(
     await f.state.appendNativeIAMPrincipal(denied);
     assert.equal((await uninstall(await signInToControllerApp(app, credentials))).statusCode, 403);
     assert.deepEqual(new Set(await readdir(join(root, "target"))), new Set(ids));
+
+    // A failed intent audit must leave external dependencies untouched.
+    const outage = t.mock.method(f.state.auditSink, "append", async () => {
+      throw new AuditAppendUnavailableError();
+    });
+    try {
+      assert.equal((await uninstall()).statusCode, 503);
+      assert.deepEqual(new Set(await readdir(join(root, "target"))), new Set(ids));
+    } finally {
+      outage.mock.restore();
+    }
 
     const blocked = ids[0]!;
     const blocker = join(root, "target", blocked, "in-use");

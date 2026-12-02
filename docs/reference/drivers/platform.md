@@ -78,7 +78,8 @@ Driver's own dependencies. Resolve when cleanup is complete, even if nothing
 exists. Throw if cleanup is incomplete. Preserve Namespace infrastructure,
 other Drivers, and operator-owned resources.
 
-The API audits the caller, Driver, and outcome. HTTP 204 means every call
+The API must record the caller and Driver before it starts cleanup. It audits
+the outcome after the hooks finish. HTTP 204 means every call
 succeeded. On hook failure, HTTP 503 includes the failed Namespace count and
 up to 20 IDs in `error.remainingResources`. Correct the failure and repeat
 the POST. After an interruption or lost response, repeat it as well. Every
