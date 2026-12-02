@@ -110,7 +110,7 @@ switches require string keys.
 
 Preparation rejects extra active Deployments or StatefulSets matching the drain selector.
 
-For running revisions, `read_restart_inventory` requires saved Harness objects and an accepted [restart assessment](../reference/repository-credentials/worker-replacement.md).
+Preparation checks retained revisions’ saved Harness settings and [restart assessment](../reference/repository-credentials/worker-replacement.md).
 Runtime upgrades record replacements, checking draft images, sizes, baseline versions
 and Namespace readiness. They skip stopped or deleting Agents and allow pending repository cleanup.
 
@@ -175,8 +175,9 @@ Preflight checks Job/Pod identities around log retrieval and rejects NUL.
 
 Kubernetes Compute uses Pod service accounts and refuses single-cluster
 [split-layout Gateway storage](../reference/drivers/kubernetes-compute.md#existing-split-layout-installations).
-Supporting images check Installation names and recorded drafts. Older images
-or gzipped inputs over 1 MiB warn and defer draft checks to deployment.
+Supported images check Installation names and drafts. Preflight warns and defers
+draft checks to deployment for older images or when the Installation and compressed
+drafts together exceed the Secret’s 1 MiB limit.
 
 Two-cluster Jobs check API Pod/proxy, optional log/Event, Worker Pod patch
 and Job get/create/delete permissions. Missing grants require the
