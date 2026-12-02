@@ -29,7 +29,10 @@ import type { FastifyInstance } from "fastify";
 
 import { OAuthAccountTokens } from "../backends/token-service/oauth-connection.ts";
 import { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/openshell.ts";
-import { kubernetesNamespaceName } from "../drivers/compute/kubernetes/index.ts";
+import {
+  kubernetesNamespaceName,
+  sameStagedDriverAcrossConfiguration,
+} from "../drivers/compute/kubernetes/index.ts";
 import { StrandsBoxSandboxDriver } from "../drivers/sandbox/strands-box.ts";
 import { StrandsBoxCredentialProxyDriver } from "../drivers/credential-proxy/strands-box.ts";
 import { OCCTokenServiceDriver } from "../drivers/token-service/occ.ts";
@@ -468,7 +471,8 @@ export async function installTokenServiceDriver(
             candidateRevision.executionAdmission.mode !== "standalone" ||
             candidateRevision.sandboxDriverId !== deliveryId ||
             candidateDeployment?.proxyDriverId !== deliveryId ||
-            !isDeepStrictEqual(candidateDeployment.driver, deliveryDriverRef) ||
+            // A Driver configuration change does not withdraw a running revision's authority.
+            !sameStagedDriverAcrossConfiguration(candidateDeployment.driver, deliveryDriverRef) ||
             candidateDeployment.bindings.some(
               ({ sourceRef: bound }) => bound.namespaceId !== sourceRef.namespaceId,
             ) ||

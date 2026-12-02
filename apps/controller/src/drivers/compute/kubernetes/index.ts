@@ -2536,6 +2536,23 @@ function labelsToSelector(labels: Readonly<Record<string, string>>): string {
     .join(",");
 }
 
+/** A staged revision's recorded Driver still names the selected Driver after a
+ * configuration change: the same identity and implementation, and a well-formed
+ * configuration digest that may differ from the current one. */
+export function sameStagedDriverAcrossConfiguration(
+  recorded: DriverRegistrationRef | undefined,
+  current: DriverRegistrationRef | undefined,
+): boolean {
+  return (
+    recorded !== undefined &&
+    current !== undefined &&
+    recorded.id === current.id &&
+    recorded.implementation === current.implementation &&
+    typeof recorded.configurationId === "string" &&
+    /^[0-9a-f]{64}$/u.test(recorded.configurationId)
+  );
+}
+
 export function kubernetesNamespaceName(namespaceId: string): string {
   const id = required(namespaceId, "Platform Namespace ID");
   return managedNamespaceName(id);
@@ -11790,10 +11807,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       return isDeepStrictEqual(revisionDriver, current);
     }
     return (
-      revisionDriver.id === current.id &&
-      revisionDriver.implementation === current.implementation &&
-      typeof revisionDriver.configurationId === "string" &&
-      /^[0-9a-f]{64}$/u.test(revisionDriver.configurationId) &&
+      sameStagedDriverAcrossConfiguration(revisionDriver, current) &&
       this.sandboxDriver?.implementation === revisionDriver.implementation
     );
   }
