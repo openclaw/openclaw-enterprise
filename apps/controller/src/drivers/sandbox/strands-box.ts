@@ -1190,27 +1190,49 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
 
   private runtimeHashOptions() {
     const stockLauncher = this.options.kubernetes.stockLauncher;
-    const normalizedGrants = stockLauncher?.agentGrants?.map((grant) => {
-      const { allowActionsDownloads: _optOut, ...rest } = grant;
-      return rest;
-    });
+    const hasGrantOptOut =
+      stockLauncher?.agentGrants?.some((grant) => Object.hasOwn(grant, "allowActionsDownloads")) ??
+      false;
+    const normalizedKubernetes = hasGrantOptOut
+      ? {
+          ...this.options.kubernetes,
+          stockLauncher: {
+            ...stockLauncher!,
+            agentGrants: stockLauncher!.agentGrants!.map((grant) => {
+              const { allowActionsDownloads: _optOut, ...rest } = grant;
+              return rest;
+            }),
+          },
+        }
+      : this.options.kubernetes;
+
+    // Preserve the exact pre-change hash when effective egressMode is pinned-endpoints
+    // (the receiver default and stock opt-out), so interrupted deployments and retained
+    // resources prepared before egressMode existed adopt cleanly across upgrades.
+    // Under public-https-443, include egressMode explicitly so stock defaults and
+    // explicit public-https-443 configs share one canonical hash distinct from pinned-endpoints.
+    let normalizedNetwork = this.options.policy.network;
+    if (this.networkEgressMode === "pinned-endpoints") {
+      if (Object.hasOwn(normalizedNetwork, "egressMode")) {
+        const { egressMode: _pinned, ...restNetwork } = normalizedNetwork;
+        normalizedNetwork = restNetwork;
+      }
+    } else if (normalizedNetwork.egressMode !== "public-https-443") {
+      normalizedNetwork = { ...normalizedNetwork, egressMode: "public-https-443" };
+    }
+
+    if (
+      normalizedKubernetes === this.options.kubernetes &&
+      normalizedNetwork === this.options.policy.network
+    ) {
+      return this.options;
+    }
     return {
       ...this.options,
-      kubernetes: {
-        ...this.options.kubernetes,
-        ...(stockLauncher !== undefined && {
-          stockLauncher: {
-            ...stockLauncher,
-            ...(normalizedGrants !== undefined && { agentGrants: normalizedGrants }),
-          },
-        }),
-      },
+      kubernetes: normalizedKubernetes,
       policy: {
         ...this.options.policy,
-        network: {
-          ...this.options.policy.network,
-          egressMode: this.networkEgressMode,
-        },
+        network: normalizedNetwork,
       },
     };
   }

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import { RUNTIME_WRAPPER_COMMAND } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box.ts";
@@ -184,6 +185,7 @@ function harness(
   };
   return {
     ref,
+    context,
     resources,
     creates,
     patches,
@@ -699,4 +701,70 @@ test("Strands Box public-https-443 provisions, adopts, and refuses tampered ipBl
   ];
   pinnedReceiver.resources.set(pinnedReceiver.policy, pinnedPolicy);
   await assert.rejects(pinnedReceiver.provision(), /endpoint rule differs/);
+});
+
+test("Strands Box preserves pre-change input hash for interrupted receiver recovery across upgrades", async () => {
+  const preChangeOptions = {
+    kubernetes: {
+      seccompProfile: "strands.json",
+      nodeSelector: { "kubernetes.io/arch": "arm64" },
+      controlPlanePeer: { namespace: "controller", podLabels: { app: "controller" } },
+    },
+    policy: {
+      network: {
+        endpoints: [{ host: "127.0.0.2", ports: [31443] }],
+      },
+    },
+  };
+  const dns = { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } };
+  const f = harness();
+  const expectedPreChangeHash = createHash("sha256")
+    .update(JSON.stringify([4, f.context.requirements, preChangeOptions, dns, gatewayRouting]))
+    .digest("hex");
+
+  // Simulate an interrupted preparation that created the immutable ConfigMap and NetworkPolicy before upgrade.
+  f.effects.beforeCreate = (resource) => {
+    if (resource.kind === "Deployment") {
+      throw new Error("simulated interruption before Deployment create");
+    }
+  };
+  await assert.rejects(f.provision(), /simulated interruption/);
+  const retainedConfigMap = f.resources.get(f.configMap);
+  assert.equal(
+    retainedConfigMap?.metadata.annotations?.["openclaw.dev/strands-box-input-sha256"],
+    expectedPreChangeHash,
+  );
+  assert.ok(!f.resources.has(f.deployment));
+
+  // Retrying after upgrade adopts the retained pre-change ConfigMap and completes preparation.
+  delete f.effects.beforeCreate;
+  assert.deepEqual(await f.provision(), f.ref);
+  assert.equal(
+    f.resources.get(f.deployment)?.metadata.annotations?.["openclaw.dev/strands-box-input-sha256"],
+    expectedPreChangeHash,
+  );
+  assert.equal(
+    f.resources.get(f.policy)?.metadata.annotations?.["openclaw.dev/strands-box-input-sha256"],
+    expectedPreChangeHash,
+  );
+
+  // Explicit egressMode: "pinned-endpoints" produces the identical pre-change hash.
+  const explicitPinned = harness(f.context, gatewayRouting, {
+    endpoints: [{ host: "127.0.0.2", ports: [31443] }],
+    egressMode: "pinned-endpoints",
+  });
+  for (const [id, resource] of f.resources.entries()) {
+    explicitPinned.resources.set(id, structuredClone(resource));
+  }
+  assert.deepEqual(await explicitPinned.provision(), explicitPinned.ref);
+  assert.deepEqual(explicitPinned.creates, []);
+  assert.deepEqual(explicitPinned.patches, []);
+
+  // Tampering with the retained hash still fails requireAdoptable closed.
+  const tamperedDeployment = structuredClone(f.resources.get(f.deployment)!);
+  tamperedDeployment.metadata.annotations!["openclaw.dev/strands-box-input-sha256"] = "0".repeat(
+    64,
+  );
+  f.resources.set(f.deployment, tamperedDeployment);
+  await assert.rejects(f.provision(), /is not adoptable/);
 });
