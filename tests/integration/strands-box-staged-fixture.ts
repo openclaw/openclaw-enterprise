@@ -29,6 +29,7 @@ import type { useInstallationSecretDriver } from "../helpers/kubernetes-secret-c
 import type { FixtureDriver } from "../helpers/kubernetes-workspace-setup.ts";
 import { listen } from "../helpers/listen.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
+import { callbackGate } from "../helpers/wait-for.ts";
 
 type InstalledRuntime = NonNullable<Awaited<ReturnType<typeof loadInstallationFile>>>;
 type SecretCore = ReturnType<typeof useInstallationSecretDriver>["core"];
@@ -239,6 +240,7 @@ export async function attachStagedBoxKubernetesHarness(
   );
 
   const pods: V1Pod[] = [];
+  let orphan: { listedUid?: string; removed: ReturnType<typeof callbackGate<void>> } | undefined;
   const objectKey = (ref: KubernetesObject) =>
     transport.key(ref.kind!, ref.metadata!.name!, ref.metadata!.namespace ?? kubernetesNamespace);
   const objects = Object.assign(Object.create(KubernetesObjectApi.prototype), {
@@ -348,6 +350,16 @@ export async function attachStagedBoxKubernetesHarness(
       const [, kind, namespace, , , , fieldSelector, labelSelector] = args;
       assert.ok(!fieldSelector, "unsupported field selector");
       const matches = matchLabels(labelSelector);
+      const pod = kind === "Pod" && !labelSelector ? pods[0]?.metadata : undefined;
+      if (orphan && pod?.deletionTimestamp && pod.namespace === namespace) {
+        // Return the orphan on the first list. Hold only a retry while the test inspects Stop.
+        if (orphan.listedUid) {
+          await orphan.removed.reached();
+        } else {
+          assert.ok(pod.uid);
+          orphan.listedUid = pod.uid;
+        }
+      }
       const items = kind === "Pod" ? pods : [...transport.objects.values()];
       return {
         items: items
@@ -364,7 +376,14 @@ export async function attachStagedBoxKubernetesHarness(
     async delete(ref: KubernetesObject) {
       transport.objects.delete(objectKey(ref));
       if (ref.kind === "Deployment" && ref.metadata?.name === harnessName) {
-        pods.length = 0;
+        if (orphan) {
+          const pod = pods[0]!.metadata!;
+          assert.equal(pod.uid, podUid);
+          pod.deletionTimestamp = new Date();
+          pod.labels = {};
+        } else {
+          pods.length = 0;
+        }
       }
     },
   });
@@ -527,6 +546,20 @@ export async function attachStagedBoxKubernetesHarness(
   return {
     harnessName,
     podUid,
+    holdPodOnDelete() {
+      const removed = callbackGate("the orphaned Box Pod to disappear");
+      orphan = { removed };
+      return {
+        listedUid: () => orphan?.listedUid,
+        release() {
+          if (pods[0]?.metadata?.uid === podUid) {
+            pods.length = 0;
+          }
+          orphan = undefined;
+          removed.resolve();
+        },
+      };
+    },
     retainedObjects: transport.objects,
     firstGatewayStart: () => firstGatewayStart?.(),
     getObject: <T extends KubernetesObject>(kind: string, name: string) =>
