@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import {
   isCanonicalRepositoryGrantList,
+  projectUncredentialedEgressBundle,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
   type AgentRevision,
   type DeploymentRequestMatch,
@@ -10,6 +11,7 @@ import { ResourceStateConflictError, type ControllerOptions } from "@openclaw-en
 
 import { kubernetesNamespaceName } from "../drivers/compute/kubernetes/index.ts";
 import { StrandsBoxCredentialProxyDriver } from "../drivers/credential-proxy/strands-box.ts";
+import { GITHUB_ACTIONS_DOWNLOADS_V1 } from "../drivers/repo/github/actions-downloads.ts";
 import type { GitHubRepositoryRegistry } from "../drivers/repo/github/access/registry.ts";
 import { StrandsBoxSandboxDriver } from "../drivers/sandbox/strands-box.ts";
 import {
@@ -117,7 +119,19 @@ export function admitStrandsBoxRepositoryCredentials(
     const publicNetworkRequests = apiEndpointConfigured
       ? input.grants.map(({ repository }) => strandsBoxRepositoryMetadataRequest(repository))
       : [];
-    return { credentialRequests: [...gitRequests, ...publication], publicNetworkRequests };
+    const actionsDownloadsEnabled =
+      sandbox.agentResponsesGrant.allowRepositoryAccess &&
+      sandbox.networkEgressMode === "public-https-443" &&
+      (input.enforceAdmissionOptOut === false || sandbox.agentResponsesGrant.allowActionsDownloads);
+    const uncredentialedNetworkRequests =
+      eligibility.actionsDownloadsEligible && actionsDownloadsEnabled
+        ? projectUncredentialedEgressBundle(GITHUB_ACTIONS_DOWNLOADS_V1, { subject: "agent" })
+        : [];
+    return {
+      credentialRequests: [...gitRequests, ...publication],
+      publicNetworkRequests,
+      ...(uncredentialedNetworkRequests.length > 0 && { uncredentialedNetworkRequests }),
+    };
   } catch {
     return undefined;
   }
@@ -143,11 +157,17 @@ export function strandsBoxAgentModelGrant({
       return false;
     }
     try {
+      const egressMode =
+        sandbox instanceof StrandsBoxSandboxDriver ? sandbox.networkEgressMode : undefined;
       return (
         validateStockRevision(revision, {
           endpoints:
             sandbox instanceof StrandsBoxSandboxDriver ? sandbox.configuredNetworkEndpoints : [],
           allowRepositoryAccess: grant.allowRepositoryAccess,
+          // Saved-revision reconciliation preserves frozen Actions downloads even if the
+          // admission-only opt-out (grant.allowActionsDownloads: false) is later toggled.
+          allowActionsDownloads: grant.allowRepositoryAccess && egressMode === "public-https-443",
+          egressMode,
         }).sourceId === grant.sourceId
       );
     } catch {
@@ -197,9 +217,14 @@ export function strandsBoxAgentModelGrant({
   return STOCK_RESPONSES_MATCH;
 }
 
-export const supportsStrandsBoxCredentialDeployment: NonNullable<
-  ControllerOptions["supportsCredentialDeployment"]
-> = ({ sandbox, proxy, policy }) => {
+export function supportsStrandsBoxCredentialDeployment({
+  sandbox,
+  proxy,
+  policy,
+  enforceAdmissionOptOut,
+}: Parameters<NonNullable<ControllerOptions["supportsCredentialDeployment"]>>[0] & {
+  readonly enforceAdmissionOptOut?: boolean;
+}): boolean {
   if (
     !(sandbox instanceof StrandsBoxSandboxDriver) ||
     !(proxy instanceof StrandsBoxCredentialProxyDriver)
@@ -207,9 +232,15 @@ export const supportsStrandsBoxCredentialDeployment: NonNullable<
     return false;
   }
   const grant = sandbox.agentResponsesGrant;
+  if (grant === undefined) {
+    return false;
+  }
   const model = policy.bindings.find(({ consumer }) => consumer.kind === "model");
+  const allowActionsDownloads =
+    enforceAdmissionOptOut === false
+      ? grant.allowRepositoryAccess && sandbox.networkEgressMode === "public-https-443"
+      : grant.allowActionsDownloads;
   return (
-    grant !== undefined &&
     sandbox.id === proxy.id &&
     model?.sourceRef.id === grant.sourceId &&
     policy.bindings.every(
@@ -218,6 +249,8 @@ export const supportsStrandsBoxCredentialDeployment: NonNullable<
     supportsStockPolicy(policy, {
       endpoints: sandbox.configuredNetworkEndpoints,
       allowRepositoryAccess: grant.allowRepositoryAccess,
+      allowActionsDownloads,
+      egressMode: sandbox.networkEgressMode,
     })
   );
-};
+}

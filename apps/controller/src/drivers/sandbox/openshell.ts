@@ -293,6 +293,7 @@ export interface OpenShellSandboxDriverOptions {
     };
     readonly networkPolicies: readonly OpenShellNetworkPolicyRule[];
     readonly codexArtifactRuleNames?: readonly string[];
+    readonly repositoryActionsDownloads?: boolean;
   };
   readonly sandboxNamePrefix?: string;
   readonly startupDelayMs?: number;
@@ -2902,6 +2903,7 @@ export const configurationSchema = Object.freeze({
           type: "array",
           items: { type: "string", minLength: 1 },
         },
+        repositoryActionsDownloads: { type: "boolean" },
         filesystem: {
           type: "object",
           additionalProperties: false,
@@ -3303,6 +3305,10 @@ export class OpenShellSandboxDriver implements SandboxDriver {
 
   private get nativeSourceOwner(): boolean {
     return this.backend.drivers.token_service !== undefined;
+  }
+
+  get repositoryActionsDownloadsEnabled(): boolean {
+    return this.options.policy.repositoryActionsDownloads !== false;
   }
 
   static validateConfiguration(

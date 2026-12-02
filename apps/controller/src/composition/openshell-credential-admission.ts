@@ -1,8 +1,10 @@
-import type {
-  AdmittedRepositoryBinding,
-  GitHubAppInstallationCredentialSource,
-  RepositoryNetworkGrant,
-  RepositoryNetworkPolicyCeiling,
+import {
+  projectUncredentialedEgressBundle,
+  type AdmittedRepositoryBinding,
+  type GitHubAppInstallationCredentialSource,
+  type RepositoryNetworkGrant,
+  type RepositoryNetworkPolicyCeiling,
+  type SandboxDriver,
 } from "@openclaw-enterprise/contracts";
 import {
   repositoryNetworkLimitForSelection,
@@ -16,6 +18,7 @@ import {
   repositoryGitRestOperations,
   restrictRepositoryPullRequestCreation,
 } from "../drivers/repo/access/delivery.ts";
+import { GITHUB_ACTIONS_DOWNLOADS_V1 } from "../drivers/repo/github/actions-downloads.ts";
 import {
   githubPullRequestCreationRequest,
   matchesConfiguredGitHubRepository,
@@ -186,13 +189,18 @@ export function prepareOpenShellRepositorySource(
   }
 }
 
-/** Verify Source + grants against the Namespace registry and resolve PR-eligible repositories. */
+/** Verify Source + grants against the Namespace registry and resolve PR and Actions download eligibility. */
 export function resolveStagedRepositoryEligibility(
   registry: GitHubRepositoryRegistry | undefined,
   input: OpenShellRepositorySourceSelection & {
     readonly grants: readonly RepositoryNetworkGrant[];
   },
-): { readonly pullRequestRepositories: readonly string[] } | undefined {
+):
+  | {
+      readonly pullRequestRepositories: readonly string[];
+      readonly actionsDownloadsEligible: boolean;
+    }
+  | undefined {
   if (!registry || !input.grants.length) {
     return undefined;
   }
@@ -210,8 +218,16 @@ export function resolveStagedRepositoryEligibility(
   ) {
     return undefined;
   }
+  const sourceActions = source.scope.permissions.actions;
+  const scopeActions = scope.permissions.actions;
+  const actionsDownloadsEligible =
+    (sourceActions === "read" || sourceActions === "write") &&
+    (scopeActions === "read" || scopeActions === "write") &&
+    selected.some(({ repository }) =>
+      grants.some((grant) => grant.repository.toLowerCase() === repository),
+    );
   if (source.scope.permissions.pull_requests !== "write") {
-    return { pullRequestRepositories: [] };
+    return { pullRequestRepositories: [], actionsDownloadsEligible };
   }
   // Registry policy can use a short name. The request must use GitHub's verified full name.
   const scopedRest = scope.scopedRest.flatMap((authority) => {
@@ -227,7 +243,7 @@ export function resolveStagedRepositoryEligibility(
   const pullRequestRepositories = repositoryGitRestOperations(grants, authority).flatMap(
     ({ repository, pull_requests }) => (pull_requests === "write" ? [repository] : []),
   );
-  return { pullRequestRepositories };
+  return { pullRequestRepositories, actionsDownloadsEligible };
 }
 
 /** Revalidate the Source and saved Agent grants against the currently selected Namespace registry. */
@@ -235,6 +251,8 @@ export function admitOpenShellRepositoryCredentials(
   registry: GitHubRepositoryRegistry | undefined,
   input: OpenShellRepositorySourceSelection & {
     readonly grants: readonly RepositoryNetworkGrant[];
+    readonly sandbox?: SandboxDriver | undefined;
+    readonly enforceAdmissionOptOut?: boolean;
   },
 ): ReturnType<NonNullable<ControllerOptions["repositoryCredentialAdmission"]>> {
   try {
@@ -250,7 +268,21 @@ export function admitOpenShellRepositoryCredentials(
     const publication = eligibility.pullRequestRepositories.map((repository) =>
       githubPullRequestCreationRequest(repository),
     );
-    return { credentialRequests: [...gitRequests, ...publication], publicNetworkRequests };
+    const actionsDownloadsEnabled =
+      input.enforceAdmissionOptOut === false ||
+      !(input.sandbox instanceof OpenShellSandboxDriver) ||
+      input.sandbox.repositoryActionsDownloadsEnabled;
+    const uncredentialedNetworkRequests =
+      eligibility.actionsDownloadsEligible && actionsDownloadsEnabled
+        ? projectUncredentialedEgressBundle(GITHUB_ACTIONS_DOWNLOADS_V1, {
+            binary: "/usr/local/bin/gh",
+          })
+        : [];
+    return {
+      credentialRequests: [...gitRequests, ...publication],
+      publicNetworkRequests,
+      ...(uncredentialedNetworkRequests.length > 0 && { uncredentialedNetworkRequests }),
+    };
   } catch {
     return undefined;
   }

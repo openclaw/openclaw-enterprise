@@ -194,7 +194,7 @@ The [Worker](../../apps/controller/src/worker.ts) defers pending startup, and th
 
 Before it creates a Deployment, the [Sandbox Driver](../../apps/controller/src/drivers/sandbox/strands-box.ts) checks the resource names. For each rendered resource it reads or creates, it matches the returned kind, namespace and name to the request. It also checks the owner, Agent, revision, input hash and deletion state. If a create fails and the object exists, the Driver checks that object too. The input ConfigMap must be immutable, match the rendered files and contain no extra binary data.
 
-The Driver converts the live NetworkPolicy to its [wire representation](../../apps/controller/src/drivers/kubernetes/network-policy.ts). Its selector, policy types, ingress and static egress must match the [rendered policy](../../apps/controller/src/drivers/sandbox/strands-box-resources.ts). Endpoint rules must use IPv4 `/32` or IPv6 `/128` addresses and approved TCP ports. The Driver replaces stale endpoint rules using the policy UID and `resourceVersion`. It checks the full policy spec returned after a create or patch. The [adoption tests](../../tests/conformance/strands-box-adoption.test.ts) cover these checks.
+The Driver converts the live NetworkPolicy to its [wire representation](../../apps/controller/src/drivers/kubernetes/network-policy.ts) and compares selector, policy types, ingress and static egress against the [rendered policy](../../apps/controller/src/drivers/sandbox/strands-box-resources.ts). Receiver default `pinned-endpoints` mode (also the stock hardening opt-out) checks IPv4 `/32` or IPv6 `/128` rules on approved TCP ports and replaces stale endpoints using the UID and `resourceVersion`; stock default `public-https-443` mode verifies static IPv4/IPv6 `ipBlock.except` TCP `443` rules without DNS refresh. The [adoption tests](../../tests/conformance/strands-box-adoption.test.ts) cover these checks.
 
 If a Deployment already exists, the Driver checks its metadata, refreshes the policy and checks the exact identity of the diagnostic Service it reads or creates. It does not render the ConfigMap again or compare the full Deployment template. The checks run on separate API responses. Another writer can change resources between checks. A refusal leaves stored mutations and existing workloads in place. Other policies can also grant traffic.
 
@@ -246,6 +246,7 @@ Run `node --test tests/conformance/strands-box-transport.test.ts` for channel li
 
 ## Changelog
 
+- 2026-12-01: Document `public-https-443` static CIDR-except NetworkPolicy verification.
 - 2026-12-01 06:08: Describe the ownership checks before the Secret and release writes (authoring-run/f2224b9b-7c67-42d4-9e25-5deb5cf177a9 - df757447344833435247b8d64dc0dde91cb2ac3c)
 - 2026-12-01 02:35: Trace how the Worker verifies the cached model key before release (authoring-run/a658c926-e1e3-4413-b923-bb31dabaa5ff - a62dad329e7458148b6ccd280f1a8688b5eef0bc)
 - 2026-12-01 00:42: Group standalone Git inspection with operational checks, separate from launcher startup (authoring-run/fd36135a-f7c6-40a9-a006-07814a3e19d6 - 413964d4ea554a104839de4b63ab8ca6e251974c)

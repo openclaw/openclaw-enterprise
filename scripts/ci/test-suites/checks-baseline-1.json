@@ -425,7 +425,8 @@
         "standalone stock Git renders only admitted repositories and refuses executable grants",
         "stock configuration rejects overlapping destinations and foreign profiles",
         "stock rendering refuses credential aliases, extra authorities and another tenant",
-        "a held stock revision projects material only on its launcher and refuses mismatched policies"
+        "a held stock revision projects material only on its launcher and refuses mismatched policies",
+        "Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-except egress, and compiles grouped GET-only Actions downloads without egress credential blocks"
       ]
     },
     {

@@ -268,6 +268,7 @@ agentGrants:
     sourceId: <OpenAI Source ID>
     profile: openai-responses
     allowRepositoryAccess: true # optional: GitHub App Git + PR publication
+    allowActionsDownloads: true # default under stock public-https-443; set false to opt out
 ```
 
 Configure the API and Worker identically, then deploy. Only the named Agent
@@ -286,6 +287,24 @@ remain unavailable. Executable-specific rules cannot authorize a whole Agent.
   permissions, Namespace repository policy coverage across the Source, and
   `api.github.com:443` in `policy.network.endpoints`. Without
   `allowRepositoryAccess: true`, leave `repositoryNetworkPolicyCeiling` empty.
+- **Public HTTPS egress mode and Actions downloads:** For the stock launcher,
+  `policy.network.egressMode` defaults to `public-https-443` (requiring all
+  configured endpoints on port `443`), which renders Kubernetes `NetworkPolicy`
+  TCP `443` egress to `0.0.0.0/0` and `::/0` excluding built-in RFC1918, CGNAT,
+  loopback, link-local/metadata, documentation, and reserved IPv4/IPv6 ranges.
+  Supply optional non-empty canonical `policy.network.excludedCidrs` when your
+  cluster uses non-RFC1918 Pod, Service, or Node ranges (such as `11.64.0.0/16`).
+  Box Cedar policy remains the exact hostname and HTTP method allowlist. With
+  `allowRepositoryAccess: true`, eligible `actions: read` or `actions: write`
+  Sources automatically admit the 141-host
+  [GitHub Actions download bundle](../repository-credentials/access-levels.md#github-actions-download-egress)
+  as one grouped Cedar `GET`-only rule with zero `[egress.*]` credential blocks;
+  set `allowActionsDownloads: false` on the grant to opt out for new revisions
+  (already-saved revisions retain their frozen download grants while their
+  Source and Namespace `actions` permissions remain approved). For stricter L3/L4
+  IP pinning (which disables Actions downloads and forbids `excludedCidrs`), set
+  `policy.network.egressMode: pinned-endpoints` (the default for the non-stock
+  receiver).
 - **Node seccomp profile.** Follow the [stock node profile instructions](../../../deploy/runtime/strands-box/profiles/README.md)
   to regenerate the profile from the node's RuntimeDefault with `seccomp.py`.
   The stock launcher needs the private PID namespace as well as the `0x1026`

@@ -21,6 +21,7 @@ import {
   isSourceProviderPresetId,
   modelProviderRequestApproved,
   sandboxNetworkGrantsWithinCeiling,
+  uncredentialedEgressDisjointFromCredentials,
   validRequestPath,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
   type Agent,
@@ -563,6 +564,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       readonly source: Readonly<GitHubAppInstallationCredentialSource>;
       readonly credentialRequests: readonly DeploymentRequestMatch[];
       readonly publicNetworkRequests: readonly DeploymentRequestMatch[];
+      readonly uncredentialedNetworkRequests?: readonly DeploymentRequestMatch[];
     },
   ): NonNullable<AgentRevision["credentialDeployment"]> {
     const wholeAgent = stagedModel?.agentGrant !== undefined;
@@ -640,6 +642,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         }
       }
     }
+    const uncredentialedNetwork: DeploymentRequestMatch[] = [];
     if (repository) {
       if (environments.has("GITHUB_TOKEN")) {
         throw new ResourceStateConflictError(
@@ -653,9 +656,23 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         projection: { environment: "GITHUB_TOKEN", presentation: "github_repository" },
       });
       injections.push({ bindingRef: "repository", allowedRequests: repository.credentialRequests });
+      const bundleRequests = repository.uncredentialedNetworkRequests ?? [];
+      if (
+        bundleRequests.length > 0 &&
+        !uncredentialedEgressDisjointFromCredentials(bundleRequests, injections)
+      ) {
+        throw new ResourceStateConflictError(
+          "Uncredentialed repository network requests cannot overlap credentialed routes.",
+        );
+      }
+      uncredentialedNetwork.push(...bundleRequests);
       if (wholeAgent) {
-        network.push(...repository.publicNetworkRequests);
-        agentCeiling.push(...repository.credentialRequests, ...repository.publicNetworkRequests);
+        network.push(...repository.publicNetworkRequests, ...uncredentialedNetwork);
+        agentCeiling.push(
+          ...repository.credentialRequests,
+          ...repository.publicNetworkRequests,
+          ...uncredentialedNetwork,
+        );
       } else {
         network.push(
           ...repository.publicNetworkRequests.filter((request) =>
@@ -667,7 +684,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     const allowedNetwork = wholeAgent
       ? dedupeMatches(repository ? [...network, ...repository.credentialRequests] : network)
       : repository
-        ? [...network, ...repository.credentialRequests]
+        ? [...network, ...repository.credentialRequests, ...uncredentialedNetwork]
         : network;
     const policy: DeploymentPolicy = {
       networkAccessPolicy: { allowed: allowedNetwork },

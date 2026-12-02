@@ -370,6 +370,45 @@ export interface InstallationRuntimeDrivers {
   readonly createIAMDriver: (state: NativeIAMStateStore) => IAMDriver;
 }
 
+// Admission-only opt-out toggles must not rotate the InstalledDriver registration digest,
+// so already-saved revisions keep reconciling and renewing under their frozen policies while
+// new admissions honor the toggle.
+function openShellRegistrationConfiguration(configuration: Readonly<Record<string, unknown>>) {
+  const policy = asRecord(configuration.policy);
+  if (!policy || !Object.hasOwn(policy, "repositoryActionsDownloads")) {
+    return configuration;
+  }
+  const { repositoryActionsDownloads: _optOut, ...restPolicy } = policy;
+  return { ...configuration, policy: restPolicy };
+}
+
+function strandsBoxRegistrationConfiguration(configuration: Readonly<Record<string, unknown>>) {
+  const kubernetes = asRecord(configuration.kubernetes);
+  const stockLauncher = asRecord(kubernetes?.stockLauncher);
+  const agentGrants = stockLauncher?.agentGrants;
+  if (!kubernetes || !stockLauncher || !Array.isArray(agentGrants)) {
+    return configuration;
+  }
+  const normalizedGrants = agentGrants.map((entry) => {
+    const record = asRecord(entry);
+    if (!record || !Object.hasOwn(record, "allowActionsDownloads")) {
+      return entry;
+    }
+    const { allowActionsDownloads: _optOut, ...restGrant } = record;
+    return restGrant;
+  });
+  return {
+    ...configuration,
+    kubernetes: {
+      ...kubernetes,
+      stockLauncher: {
+        ...stockLauncher,
+        agentGrants: normalizedGrants,
+      },
+    },
+  };
+}
+
 /** Bind Source retirement to the concrete selected Proxy and its Sandbox placement. */
 export function credentialSourceDeliveryBinding(
   drivers: InstallationRuntimeDrivers | undefined,
@@ -1804,7 +1843,7 @@ async function composeInstallationConfiguration(
         retiredStaticProviderRefs: [openAiStaticProviderRef],
         repositoryOnly: repositoryTransport !== undefined && egressAuthority === undefined,
         configuration: {
-          sandbox: sandbox.configuration,
+          sandbox: openShellRegistrationConfiguration(sandbox.configuration),
           backend: openShellBackend,
           proxy: drivers.credential_proxy,
           ...(repositoryTransport && {
@@ -1852,7 +1891,10 @@ async function composeInstallationConfiguration(
       {
         id: sandboxDriver.id,
         implementation: sandboxDriver.implementation,
-        configuration: { sandbox: sandbox!.configuration, backend: openShellBackend },
+        configuration: {
+          sandbox: openShellRegistrationConfiguration(sandbox!.configuration),
+          backend: openShellBackend,
+        },
       },
       { capabilities: { sandbox: sandboxDriver, credential_proxy_delivery: deliveryProxy } },
     );
@@ -1864,9 +1906,12 @@ async function composeInstallationConfiguration(
     sandboxDriver.agentResponsesGrant
   ) {
     const deliveryProxy = new StrandsBoxCredentialProxyDriver(sandboxDriver);
-    credentialDeliveryRegistration = new InstalledDriver(sandbox, {
-      capabilities: { sandbox: sandboxDriver, credential_proxy_delivery: deliveryProxy },
-    });
+    credentialDeliveryRegistration = new InstalledDriver(
+      { ...sandbox, configuration: strandsBoxRegistrationConfiguration(sandbox.configuration) },
+      {
+        capabilities: { sandbox: sandboxDriver, credential_proxy_delivery: deliveryProxy },
+      },
+    );
   }
   const selectsOpenShellTokenService =
     tokenServiceSelection?.implementation === OpenShellTokenServiceDriver.implementation;

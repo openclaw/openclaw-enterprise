@@ -223,7 +223,8 @@
     {
       "path": "tests/integration/postgres-staged-github-source-admission.test.ts",
       "expectedTests": [
-        "Agent deployment enrolls one shared GitHub App Source and freezes each Agent's Repository grants"
+        "Agent deployment enrolls one shared GitHub App Source and freezes each Agent's Repository grants",
+        "GitHub App Source with actions:read persists uncredentialed Actions download egress on OpenShell and Strands Box under existing PostgreSQL migrations"
       ]
     },
     {

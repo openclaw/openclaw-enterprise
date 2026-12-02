@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import {
   isCanonicalRepositoryGrantList,
   type CredentialSourceSnapshot,
@@ -6,6 +7,161 @@ import {
   type RepositoryNetworkGrant,
 } from "@openclaw-enterprise/contracts";
 import type { StrandsBoxOptions } from "./strands-box.ts";
+
+function parseIpv4Value(address: string): bigint | undefined {
+  const parts = address.split(".");
+  if (parts.length !== 4) {
+    return undefined;
+  }
+  let value = 0n;
+  for (const part of parts) {
+    if (!/^(?:0|[1-9][0-9]{0,2})$/u.test(part)) {
+      return undefined;
+    }
+    const octet = Number(part);
+    if (octet > 255) {
+      return undefined;
+    }
+    value = (value << 8n) | BigInt(octet);
+  }
+  return value;
+}
+
+function parseIpv6Groups(address: string): number[] | undefined {
+  const lower = address.toLowerCase();
+  const halves = lower.split("::");
+  if (halves.length > 2) {
+    return undefined;
+  }
+  const parseSide = (side: string): number[] | undefined => {
+    if (side === "") {
+      return [];
+    }
+    const parts = side.split(":");
+    const groups: number[] = [];
+    for (let index = 0; index < parts.length; index++) {
+      const part = parts[index]!;
+      if (part.includes(".")) {
+        if (index !== parts.length - 1) {
+          return undefined;
+        }
+        const ipv4 = parseIpv4Value(part);
+        if (ipv4 === undefined) {
+          return undefined;
+        }
+        groups.push(Number((ipv4 >> 16n) & 0xffffn), Number(ipv4 & 0xffffn));
+      } else {
+        if (!/^[0-9a-f]{1,4}$/u.test(part)) {
+          return undefined;
+        }
+        groups.push(parseInt(part, 16));
+      }
+    }
+    return groups;
+  };
+  const left = parseSide(halves[0]!);
+  const right = halves.length === 2 ? parseSide(halves[1]!) : [];
+  if (!left || !right) {
+    return undefined;
+  }
+  if (halves.length === 1) {
+    return left.length === 8 ? left : undefined;
+  }
+  const missing = 8 - left.length - right.length;
+  if (missing < 1) {
+    return undefined;
+  }
+  return [...left, ...Array<number>(missing).fill(0), ...right];
+}
+
+function formatCanonicalIpv6(groups: readonly number[]): string {
+  let bestStart = -1;
+  let bestLength = 0;
+  let currentStart = -1;
+  let currentLength = 0;
+  for (let index = 0; index < groups.length; index++) {
+    if (groups[index] === 0) {
+      if (currentStart === -1) {
+        currentStart = index;
+        currentLength = 1;
+      } else {
+        currentLength += 1;
+      }
+      if (currentLength > bestLength) {
+        bestStart = currentStart;
+        bestLength = currentLength;
+      }
+    } else {
+      currentStart = -1;
+      currentLength = 0;
+    }
+  }
+  if (bestLength < 2) {
+    return groups.map((group) => group.toString(16)).join(":");
+  }
+  const left = groups
+    .slice(0, bestStart)
+    .map((group) => group.toString(16))
+    .join(":");
+  const right = groups
+    .slice(bestStart + bestLength)
+    .map((group) => group.toString(16))
+    .join(":");
+  return `${left}::${right}`;
+}
+
+/** Validate a strict-subset IPv4 or IPv6 CIDR (canonical network address with zero host bits). */
+export function parseStrandsBoxExcludedCidr(
+  value: unknown,
+): { readonly family: 4 | 6; readonly canonical: string } | undefined {
+  if (typeof value !== "string") {
+    return undefined;
+  }
+  const slash = value.indexOf("/");
+  if (slash <= 0 || slash !== value.lastIndexOf("/")) {
+    return undefined;
+  }
+  const address = value.slice(0, slash);
+  const prefixText = value.slice(slash + 1);
+  if (!/^[1-9][0-9]{0,2}$/u.test(prefixText)) {
+    return undefined;
+  }
+  const prefix = Number(prefixText);
+  const family = isIP(address);
+  if (family === 4) {
+    if (prefix < 1 || prefix > 32) {
+      return undefined;
+    }
+    const ipv4 = parseIpv4Value(address);
+    if (ipv4 === undefined) {
+      return undefined;
+    }
+    const hostMask = (1n << BigInt(32 - prefix)) - 1n;
+    if ((ipv4 & hostMask) !== 0n) {
+      return undefined;
+    }
+    return { family: 4, canonical: `${address}/${prefix}` };
+  }
+  if (family === 6) {
+    if (prefix < 1 || prefix > 128) {
+      return undefined;
+    }
+    const groups = parseIpv6Groups(address);
+    if (!groups) {
+      return undefined;
+    }
+    let ipv6 = 0n;
+    for (const group of groups) {
+      ipv6 = (ipv6 << 16n) | BigInt(group);
+    }
+    const hostMask = (1n << BigInt(128 - prefix)) - 1n;
+    if ((ipv6 & hostMask) !== 0n) {
+      return undefined;
+    }
+    return { family: 6, canonical: `${formatCanonicalIpv6(groups)}/${prefix}` };
+  }
+  return undefined;
+}
 
 // Reviewed whole-workload route. Box 0.3.3 formats env:// phantom
 // credentials as Authorization: Bearer <key> unless configured otherwise.
@@ -51,6 +207,22 @@ permit (principal, action == Box::Action::"http:request", resource)
 when { ${endpoint}${requestScope} };`;
 }
 
+function multiHostEndpointPermit(
+  index: number,
+  hosts: readonly string[],
+  port: number,
+  requestScope: string,
+): string {
+  const endpoint = `${JSON.stringify(hosts)}.contains(context.input.host) && context.input.port == ${port}`;
+  return `// Installation-approved destinations, including their HTTP authorization.
+@id("connect_${index}_${port}")
+permit (principal, action == Box::Action::"net:connect", resource)
+when { ${endpoint} };
+@id("request_${index}_${port}")
+permit (principal, action == Box::Action::"http:request", resource)
+when { ${endpoint}${requestScope} };`;
+}
+
 function cedarPathPredicate(path: string): string {
   if (!path.endsWith("/**")) {
     return `context.input.path == ${JSON.stringify(path)}`;
@@ -70,6 +242,23 @@ function boxDestinationPattern(host: string, port: number, path: string): string
   return base === "" ? `${host}:${port}` : `${host}:${port}${base}`;
 }
 
+function requestScopePredicate(
+  requests: readonly [
+    { method: StockHttpMethod; path: string },
+    ...{ method: StockHttpMethod; path: string }[],
+  ],
+): string {
+  const predicates = requests.map(
+    ({ method, path }) =>
+      `context.input.method == ${JSON.stringify(method)} && ${cedarPathPredicate(path)}`,
+  );
+  const alternatives =
+    predicates.length === 1
+      ? predicates[0]
+      : `(${predicates.map((match) => `(${match})`).join(" || ")})`;
+  return ` && context.input.intercepted && ${alternatives}`;
+}
+
 /** Keep request predicates and Box's prefix destinations derived from the same operations.
  * The caller must first authorize the entire subject and credential. This only renders transport. */
 export function interceptedEndpoint(
@@ -81,15 +270,7 @@ export function interceptedEndpoint(
     ...{ method: StockHttpMethod; path: string }[],
   ],
 ) {
-  const predicates = requests.map(
-    ({ method, path }) =>
-      `context.input.method == ${JSON.stringify(method)} && ${cedarPathPredicate(path)}`,
-  );
-  const alternatives =
-    predicates.length === 1
-      ? predicates[0]
-      : `(${predicates.map((match) => `(${match})`).join(" || ")})`;
-  const requestScope = ` && context.input.intercepted && ${alternatives}`;
+  const requestScope = requestScopePredicate(requests);
   const destinations = [
     ...new Set(requests.map(({ path }) => boxDestinationPattern(host, port, path))),
   ];
@@ -267,16 +448,83 @@ export function compileStockRoutes(
       group.requests.push({ method, path: req.path });
     }
   }
+  const credentialedEndpoints = new Set(
+    policy.injectionPolicies.flatMap((entry) =>
+      entry.allowedRequests.flatMap((match) => {
+        const port = match.ports[0]?.from;
+        return port === undefined ? [] : [`${match.host}:${port}`];
+      }),
+    ),
+  );
   const policies: string[] = [];
   let endpointIndex = 0;
-  for (const group of endpointGroups.values()) {
+  const uncredentialedGroups = new Map<
+    string,
+    {
+      readonly port: number;
+      readonly requests: readonly [
+        { method: StockHttpMethod; path: string },
+        ...{ method: StockHttpMethod; path: string }[],
+      ];
+      readonly hosts: string[];
+    }
+  >();
+  const orderedSlots: (
+    | {
+        readonly kind: "single";
+        readonly host: string;
+        readonly port: number;
+        readonly requests: readonly [
+          { method: StockHttpMethod; path: string },
+          ...{ method: StockHttpMethod; path: string }[],
+        ];
+      }
+    | { readonly kind: "multi"; readonly groupKey: string }
+  )[] = [];
+  for (const [key, group] of endpointGroups.entries()) {
     const [first, ...rest] = group.requests;
     if (!first) {
       continue;
     }
-    policies.push(
-      interceptedEndpoint(endpointIndex++, group.host, group.port, [first, ...rest]).policy,
-    );
+    const requests = [first, ...rest] as [
+      { method: StockHttpMethod; path: string },
+      ...{ method: StockHttpMethod; path: string }[],
+    ];
+    if (credentialedEndpoints.has(key)) {
+      orderedSlots.push({ kind: "single", host: group.host, port: group.port, requests });
+      continue;
+    }
+    const groupKey = JSON.stringify([group.port, requests]);
+    let shared = uncredentialedGroups.get(groupKey);
+    if (!shared) {
+      shared = { port: group.port, requests, hosts: [] };
+      uncredentialedGroups.set(groupKey, shared);
+      orderedSlots.push({ kind: "multi", groupKey });
+    }
+    shared.hosts.push(group.host);
+  }
+  for (const slot of orderedSlots) {
+    if (slot.kind === "single") {
+      policies.push(
+        interceptedEndpoint(endpointIndex++, slot.host, slot.port, slot.requests).policy,
+      );
+      continue;
+    }
+    const shared = uncredentialedGroups.get(slot.groupKey)!;
+    if (shared.hosts.length === 1) {
+      policies.push(
+        interceptedEndpoint(endpointIndex++, shared.hosts[0]!, shared.port, shared.requests).policy,
+      );
+    } else {
+      policies.push(
+        multiHostEndpointPermit(
+          endpointIndex++,
+          shared.hosts,
+          shared.port,
+          requestScopePredicate(shared.requests),
+        ),
+      );
+    }
   }
 
   const injections = new Map(
