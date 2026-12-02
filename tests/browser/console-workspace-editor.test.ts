@@ -461,6 +461,7 @@ async function openWorkspaceVersions(
   name: string,
   workspaceFilesAccess: ControllerWorkspaceFilesAccess,
   count = 2,
+  initiallyReady = ["AGENTS.md", "SOUL.md", "IDENTITY.md", "USER.md"],
 ) {
   const { DEPLOYMENT_POLL_MS } = await importConsoleModule("agents/deployment-evidence.mjs");
   const fixture = await createConsoleAppFixture(t, { publicOrigin: true, workspaceFilesAccess });
@@ -500,7 +501,7 @@ async function openWorkspaceVersions(
     fixture,
     detailUrl(fixture, namespace.id, agent.id, firstRevision.id, "workspace"),
   );
-  await waitForWorkspaceEditors(page, ["AGENTS.md", "SOUL.md", "IDENTITY.md", "USER.md"]);
+  await waitForWorkspaceEditors(page, initiallyReady);
   await expectDeploymentOutcome(page, "Queued", { reveal: false });
   // Allow time for the pause command to reach the browser: the sampled time can already be
   // in the past when it arrives. Stay short of the five-second deployment polling interval.
@@ -823,6 +824,89 @@ test("a Workspace reread answered after a Reload keeps the Reload's answer", asy
   assert.equal(await workspaceStatus(form("SOUL.md")), "SOUL.md loaded.");
 });
 
+async function watchRetry(retry: Locator) {
+  const button = await retry.elementHandle();
+  await button.evaluate((node) => {
+    globalThis.workspaceBlurs = 0;
+    node.addEventListener("blur", () => (globalThis.workspaceBlurs += 1), { once: true });
+  });
+  return () =>
+    button.evaluate((node) => ({
+      focused: node === node.ownerDocument.activeElement,
+      blurs: globalThis.workspaceBlurs,
+      retryTop: node.getBoundingClientRect().top,
+      editorTop: node.ownerDocument.getElementById("workspace-AGENTS.md")?.getBoundingClientRect()
+        .top,
+      pageHeight: node.ownerDocument.documentElement.scrollHeight,
+    }));
+}
+
+// A deployment can finish while the reader is deciding whether to retry a failed first read.
+// If the new version cannot read the file either, the same Retry must keep focus throughout.
+test("a deployment poll keeps focus on Workspace Retry while it rereads an unreachable file", async (t) => {
+  const reads: string[] = [];
+  const { fixture, page, requests, filePath, form, makeCurrent, versions } =
+    await openWorkspaceVersions(
+      t,
+      "Workspace retry on deployment",
+      {
+        async read({ revision, filename }: Parameters<ControllerWorkspaceFilesAccess["read"]>[0]) {
+          if (filename === "AGENTS.md") {
+            reads.push(revision.id);
+            return { status: "unavailable" };
+          }
+          return { status: "ok", file: { name: filename, content: `# ${filename}\n` } };
+        },
+        async write() {
+          throw new Error("no Workspace file may be written");
+        },
+      },
+      2,
+      ["SOUL.md", "IDENTITY.md", "USER.md"],
+    );
+  const notice = page.getByText("AGENTS.md could not be read. Retry reads it again.", {
+    exact: true,
+  });
+  await notice.waitFor();
+  const retry = page
+    .locator(".workspace-files")
+    .getByRole("button", { name: "Retry", exact: true });
+  await page.getByRole("tab", { name: /AGENTS\.md/ }).focus();
+  await page.keyboard.press("Shift+Tab");
+  const position = await watchRetry(retry);
+  const keptFocus = async () => {
+    const { focused, blurs } = await position();
+    return focused && blurs === 0;
+  };
+  assert.ok(await keptFocus(), "Shift+Tab did not reach Retry");
+
+  // Leave Retry alone. The deployment poll starts this read, and the server has already answered.
+  const path = filePath("AGENTS.md");
+  const held = await holdRequests(t, page, fixture.origin + path, {
+    method: "GET",
+    once: true,
+    afterServer: true,
+  });
+  await makeCurrent();
+  const response = await held.requested;
+  assert.ok(response);
+  assert.equal(response.status(), 503);
+  assert.ok(await keptFocus(), "Retry lost focus during the deployment reread");
+  held.release();
+  await waitForSettledFetches(page, path, 2);
+  await notice.waitFor();
+  assert.ok(await keptFocus(), "Retry lost focus after the deployment reread failed");
+  assert.equal(
+    await form("AGENTS.md").getByText(WORKSPACE_READ_FAILED, { exact: false }).textContent(),
+    `${WORKSPACE_READ_FAILED} Request ID: ${response.headers()["x-request-id"]}`,
+  );
+  assert.deepEqual(
+    reads,
+    versions.map(({ id }) => id),
+  );
+  assert.deepEqual(nonAuthWriteRequests(requests), []);
+});
+
 // A reader who clicked into a file without editing keeps caret, selection and scroll when the
 // file is reread with different contents; assigning the new value alone moved the caret to the
 // end, where the next key landed and the editor jumped (finding 1889).
@@ -1113,21 +1197,8 @@ test("an unreachable Workspace gateway shows one notice whose Retry rereads the 
   const picker = page.getByRole("combobox", { name: "Workspace file", exact: true });
   await picker.focus();
   await page.keyboard.press("Shift+Tab");
-  const button = await retry.elementHandle();
-  await button.evaluate((node) => {
-    node.scrollIntoView({ block: "start", behavior: "instant" });
-    globalThis.workspaceBlurs = 0;
-    node.addEventListener("blur", () => (globalThis.workspaceBlurs += 1), { once: true });
-  });
-  const position = () =>
-    button.evaluate((node) => ({
-      focused: node === node.ownerDocument.activeElement,
-      blurs: globalThis.workspaceBlurs,
-      retryTop: node.getBoundingClientRect().top,
-      editorTop: node.ownerDocument.getElementById("workspace-AGENTS.md")?.getBoundingClientRect()
-        .top,
-      pageHeight: node.ownerDocument.documentElement.scrollHeight,
-    }));
+  await retry.evaluate((node) => node.scrollIntoView({ block: "start", behavior: "instant" }));
+  const position = await watchRetry(retry);
   const before = await position();
   assert.ok(before.focused && before.editorTop !== undefined && (await inViewport(retry)));
   const holdRead = () =>
@@ -1138,7 +1209,8 @@ test("an unreachable Workspace gateway shows one notice whose Retry rereads the 
     });
   const failed = await holdRead();
   await page.keyboard.press("Enter");
-  assert.equal((await failed.requested)?.status(), 503);
+  const failedReply = await failed.requested;
+  assert.equal(failedReply?.status(), 503);
   await waitForSettledFetches(page, filePath("SOUL.md"), 2);
   await waitForSettledFetches(page, filePath("IDENTITY.md"), 2);
   const pending = await position();
@@ -1155,6 +1227,10 @@ test("an unreachable Workspace gateway shows one notice whose Retry rereads the 
   failed.release();
   await files.settled({ "AGENTS.md": 2, "SOUL.md": 2, "IDENTITY.md": 2, "USER.md": 1 });
   assert.deepEqual(await position(), before);
+  assert.equal(
+    await files.requestId("AGENTS.md"),
+    ` Request ID: ${failedReply?.headers()["x-request-id"]}`,
+  );
   await page.setViewportSize(desktop);
   await oneNotice(three, ["AGENTS.md", "SOUL.md", "IDENTITY.md"]);
 

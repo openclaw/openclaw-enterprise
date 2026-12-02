@@ -85,11 +85,11 @@ when the API or the gateway fails. The editor and **Save** stay disabled, and th
 file shows the reason and any request ID under its editor.
 `workspace.mts:renderWorkspaceFiles` shows one notice above the files. The notice
 names the files that **Retry** reads again, and those files are not marked
-**Needs attention**. While the files load, **Retry** stays in place and pressing
-it again starts no extra reads. Files that fail together are announced once.
-If a read fails again, you can retry without moving focus. When the notice
-disappears, focus moves to the selected file tab or the phone picker only if it
-was still on **Retry**.
+**Needs attention**. If the first read failed, the Console also tries that file
+when a new version becomes current. In either case, **Retry** keeps focus if the
+read fails again. Pressing it never duplicates a read in progress. Files that
+fail together are announced once. When the notice disappears, focus moves to
+the selected file tab or the phone picker only if it was still on **Retry**.
 
 **Retry** does not read a file that has unsaved edits or an unknown save outcome.
 The notice does not name that file. The file is marked **Needs attention** or

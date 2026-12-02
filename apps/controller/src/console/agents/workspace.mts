@@ -236,13 +236,6 @@ export function renderWorkspaceFiles(
   // Reads in progress. The notice waits for them, so files that fail together are announced once.
   let reading = 0;
   const retry = button("Retry", () => {
-    if (!context.isCurrent() || !unreached.size) {
-      return;
-    }
-    // The shorter progress message must not move the focused button.
-    unreachedText.style.minBlockSize = `${unreachedText.getBoundingClientRect().height}px`;
-    setText(unreachedText, "Retrying workspace files…");
-    setUnavailable(retry, true, unreachedText);
     for (const read of [...unreached.values()]) {
       void read();
     }
@@ -252,16 +245,19 @@ export function renderWorkspaceFiles(
   // The alert stays in the page with no content, so the text written into it is announced.
   const unreachedParts = [...unreachedNotice.childNodes];
   unreachedNotice.replaceChildren();
+  function retryMessage() {
+    const names = workspaceFiles.map(({ name }) => name).filter((name) => unreached.has(name));
+    const listed =
+      names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+    return names.length
+      ? `${listed} could not be read. Retry reads ${names.length > 1 ? "them" : "it"} again.`
+      : "";
+  }
   function showUnreached() {
     if (reading) {
       return;
     }
-    const names = workspaceFiles.map(({ name }) => name).filter((name) => unreached.has(name));
-    const listed =
-      names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
-    const text = names.length
-      ? `${listed} could not be read. Retry reads ${names.length > 1 ? "them" : "it"} again.`
-      : "";
+    const text = retryMessage();
     unreachedText.style.minBlockSize = "";
     setText(unreachedText, text);
     setUnavailable(retry, false, unreachedText);
@@ -383,7 +379,7 @@ export function renderWorkspaceFiles(
     // A secondary button: the view's one primary action is the draft's Deploy new version or
     // a deployment recovery, not each file's Save (finding 1968).
     const save = element("button", { type: "submit", disabled: true }, `Save ${name}`);
-    const reload = button(`Reload ${name}`, () => void load("reload"));
+    const reload = button(`Reload ${name}`, () => void load(true));
     const changedFile = `${name} changed since you started editing. Save replaces the current file with your edits. Reload discards your edits.`;
     const missingCreate = `${name} is missing. Save to create it.`;
     const missingText = () => (operateDenied ? `${name} is missing.` : missingCreate);
@@ -494,24 +490,37 @@ export function renderWorkspaceFiles(
         target.focus();
       }
     };
-    async function load(source: "read" | "reload" | "retry" = "read") {
+    async function load(discard = false) {
       if (pending || !context.isCurrent()) {
         return;
       }
       const held = form.contains(document.activeElement);
-      const discard = source === "reload";
       operations += 1;
       pending = true;
       rereadFailed = false;
-      retrying = source === "retry";
-      unreached.delete(name);
+      const wasUnreached = unreached.delete(name);
+      retrying = wasUnreached && !discard && unreachedNotice.hasChildNodes();
       if (retrying) {
+        if (!unreachedText.style.minBlockSize) {
+          // The shorter progress message must not move the focused button.
+          unreachedText.style.minBlockSize = `${unreachedText.getBoundingClientRect().height}px`;
+        }
+        // Once the reads have started, name only the files that Retry can still read.
+        queueMicrotask(() => {
+          if (context.isCurrent() && reading) {
+            setText(unreachedText, retryMessage() || "Retrying workspace files…");
+          }
+        });
         // The group reports progress. Keep the last error's space without showing its request ID.
         errorNotice.style.visibility = "hidden";
       } else {
         showUnreached();
         errorNotice.textContent = "";
         status.textContent = `Loading ${name}…`;
+      }
+      // A version change may retry only some of the files in the notice.
+      if (!unreached.size && unreachedNotice.hasChildNodes()) {
+        setUnavailable(retry, true, unreachedText);
       }
       reading += 1;
       updateControls();
@@ -572,7 +581,7 @@ export function renderWorkspaceFiles(
         // either waits for its own Reload, and Retry reads without Reload's discard, so edits
         // kept from an earlier visit come back.
         if (unanswered(cause.status) && !outcomeUnknown && editor.value === (baseline ?? "")) {
-          unreached.set(name, () => load("retry"));
+          unreached.set(name, load);
         }
       } finally {
         reading -= 1;
