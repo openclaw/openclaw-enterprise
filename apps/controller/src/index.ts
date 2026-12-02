@@ -130,6 +130,7 @@ import {
   RequestFailure,
   requestFailure,
   responseHeaders,
+  throwIfRateLimited,
   unstorableTextFailure,
 } from "./http/errors.ts";
 import { iamHandlers } from "./http/iam.ts";
@@ -3310,14 +3311,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         // Charge the authorized Principal before hashing; new sessions and target
         // email addresses must not reset an administrator's account-creation budget.
         const retryAfter = request.routeOptions.config.rateLimit.consume(context.actorId);
-        if (retryAfter !== undefined) {
-          reply.header("retry-after", String(retryAfter));
-          throw failure(
-            429,
-            "RATE_LIMITED",
-            "Too many account creation requests. Wait before retrying.",
-          );
-        }
+        throwIfRateLimited(reply, retryAfter, "account creation");
 
         const prepared = await options.auth.prepareAccount({
           email,
@@ -3449,14 +3443,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         onRequest: async (request, reply) => {
           reply.header("referrer-policy", "no-referrer").header("cache-control", "no-store");
           const retryAfter = request.routeOptions.config.rateLimit.consume(request.ip);
-          if (retryAfter !== undefined) {
-            reply.header("retry-after", String(retryAfter));
-            throw failure(
-              429,
-              "RATE_LIMITED",
-              "Too many OAuth callback requests. Wait before retrying.",
-            );
-          }
+          throwIfRateLimited(reply, retryAfter, "OAuth callback");
           await admit(request, connectionCallbackOperation);
         },
         preHandler: async (request) => resolveIdentity(request, connectionCallbackOperation),
@@ -3689,14 +3676,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
               await resolveIdentity(request, operation);
               const context = contexts.get(request)!;
               const retryAfter = request.routeOptions.config.rateLimit.consume(context.actorId);
-              if (retryAfter !== undefined) {
-                reply.header("retry-after", String(retryAfter));
-                throw failure(
-                  429,
-                  "RATE_LIMITED",
-                  "Too many plugin upload requests. Wait before retrying.",
-                );
-              }
+              throwIfRateLimited(reply, retryAfter, "plugin upload");
               if (controller === undefined) {
                 throw failure(404, "NOT_FOUND", "The requested platform resource was not found.");
               }

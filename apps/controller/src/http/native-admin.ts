@@ -45,6 +45,7 @@ import {
   isAuthorizationDenied,
   isDependencyUnavailable,
   requestFailure,
+  throwIfRateLimited,
 } from "./errors.ts";
 import { GENERIC_DENIAL, NATIVE_ADMIN_DENIAL } from "./caller-denial.ts";
 import { RequestRateLimiter } from "./request-rate-limiter.ts";
@@ -244,14 +245,7 @@ export function limitNativeAdminReturn(
   reply: FastifyReply,
 ) {
   const retryAfter = rateLimit.consume(key);
-  if (retryAfter !== undefined) {
-    reply.header("retry-after", String(retryAfter));
-    throw failure(
-      429,
-      "NATIVE_ADMIN_RETURN_RATE_LIMITED",
-      "Too many Agent return requests. Wait before retrying.",
-    );
-  }
+  throwIfRateLimited(reply, retryAfter, "Agent return", "NATIVE_ADMIN_RETURN_RATE_LIMITED");
 }
 
 function escapeHtml(value: string): string {
