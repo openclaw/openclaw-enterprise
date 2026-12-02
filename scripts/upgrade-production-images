@@ -4308,6 +4308,9 @@ jq -e --arg recovered "$recovered_revision" --slurpfile submission "$evidence_di
   : >"$evidence_dir/completed"
 ) ||
   die "could not record upgrade completion; preserve the evidence and investigate before recovery."
+if [[ -n "$runtime_image" ]] && ((target_count > 0)); then
+  progress "Keep workspace writes paused until each edited file you read through the replacement Gateway matches your saved copy."
+fi
 if [[ "$channel_egress_enabled" == true ]]; then
   printf 'Upgrade and channel transition complete. See channel-agent-operations.json in the evidence directory for Agent deployment results.\n'
 elif [[ -n "$runtime_image" && -n "$controller_image" && "$controller_image" != "$current_controller" ]]; then
