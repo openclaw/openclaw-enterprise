@@ -32,8 +32,7 @@ async function verifyGatewayStartupCredentials(f, agent, stopQaAgent) {
     },
   });
 
-  // An actor may deploy this Agent and operate its Harness Secret, but may not
-  // operate the Gateway Source. The denied deploy must not change the revision.
+  // Give the deployer authority over each exact resource needed for this deploy.
   const principal = await f.api("POST", `${base}/iam/service-principals`, {});
   const role = await f.api("POST", `${base}/iam/roles`, {
     name: `${agent.name}-deployer`,
@@ -44,13 +43,13 @@ async function verifyGatewayStartupCredentials(f, agent, stopQaAgent) {
       { action: "read", resourceKind: "configuration" },
       { action: "operate", resourceKind: "secret" },
       { action: "read", resourceKind: "credential_source" },
+      { action: "operate", resourceKind: "credential_source" },
     ],
   });
   for (const [resourceKind, resourceId] of [
     ["agent", agent.id],
     ["configuration", configuration.id],
     ["secret", agent.harnessAuth.source.id],
-    ["credential_source", source.id],
   ]) {
     await f.api("POST", `${base}/iam/access-bindings`, {
       subjectKind: "identity",
@@ -60,24 +59,43 @@ async function verifyGatewayStartupCredentials(f, agent, stopQaAgent) {
       resourceId,
     });
   }
+  const sourceGrant = await f.api("POST", `${base}/iam/access-bindings`, {
+    subjectKind: "identity",
+    subjectId: principal.id,
+    roleId: role.id,
+    resourceKind: "credential_source",
+    resourceId: source.id,
+  });
   const key = await f.api("POST", "/api/auth/service-keys", {
     namespaceId: agent.namespaceId,
     servicePrincipalId: principal.id,
     name: `gw-${randomUUID().slice(0, 8)}`,
   });
   registerQaSecret(key.key);
-  const before = agent.revision.id;
-  const denied = await fetch(`${f.apiUrl}${base}/agents/${agent.id}/deploy`, {
-    method: "POST",
-    headers: { "x-api-key": key.key },
-    signal: AbortSignal.timeout(30_000),
-  });
-  assert.equal(denied.status, 403);
-  const denial = (await denied.json()).error;
-  assert.equal(denial?.code, "FORBIDDEN");
-  assert.match(denial?.message, /CredentialSource operate/);
-  assert.equal((await f.api("GET", `${base}/agents/${agent.id}`)).activeRevisionId, before);
-  await f.deployAndWait(agent);
+  const deployPath = `${base}/agents/${agent.id}/deploy`;
+  const deployAsPrincipal = () =>
+    fetch(f.apiUrl + deployPath, {
+      method: "POST",
+      headers: { "x-api-key": key.key },
+      signal: AbortSignal.timeout(30_000),
+    });
+  const { deployQaAgentAndWait } = await import("../helpers/qa-agent-deployment.ts");
+  await deployQaAgentAndWait(
+    {
+      ...f,
+      async api(method, path, body, options) {
+        if (method !== "POST" || path !== deployPath) {
+          return f.api(method, path, body, options);
+        }
+        const response = await deployAsPrincipal();
+        assert.equal(response.status, 202);
+        const { data, meta } = await response.json();
+        options?.onMeta?.(meta);
+        return data;
+      },
+    },
+    agent,
+  );
   // OCC IAM delegates the authorized deployer's exact Source-use grant to the
   // Agent in the deployment transaction (RFC-0026).
   const bindings = await f.api("GET", `${base}/iam/access-bindings`);
@@ -102,6 +120,32 @@ async function verifyGatewayStartupCredentials(f, agent, stopQaAgent) {
     'go-template={{index .metadata.labels "openclaw.dev/revision"}}',
   );
   assert.equal(stagedRevision.trim(), agent.revision.id);
+  const stagedCopyIdentity = () =>
+    f.kubectl(
+      "-n",
+      gateway.metadata.namespace,
+      "get",
+      "secret",
+      projection.name,
+      "-o",
+      "jsonpath={.metadata.uid}:{.metadata.resourceVersion}",
+    );
+  const copyBefore = await stagedCopyIdentity();
+  assert.match(copyBefore, /^[^:]+:[^:]+$/);
+
+  // Losing the deployer's Source grant must deny redeploy before OCC changes the
+  // active revision or its staged Gateway credential copy.
+  await f.api("DELETE", `${base}/iam/access-bindings/${sourceGrant.id}`);
+  const denied = await deployAsPrincipal();
+  assert.equal(denied.status, 403);
+  const denial = (await denied.json()).error;
+  assert.equal(denial?.code, "FORBIDDEN");
+  assert.match(denial?.message, /CredentialSource operate/);
+  assert.equal(
+    (await f.api("GET", `${base}/agents/${agent.id}`)).activeRevisionId,
+    agent.revision.id,
+  );
+  assert.equal(await stagedCopyIdentity(), copyBefore);
   const harness = await f.pod(agent, "agent");
   assert.equal(
     harness.spec.containers.some(({ env }) => env?.some(({ name }) => name === variable)),
@@ -179,6 +223,7 @@ async function verifyGatewayStartupCredentials(f, agent, stopQaAgent) {
     revisionId: agent.revision.id,
     sourceId: source.id,
     nativeGatewayReceivedCredential: true,
+    grantLossDeniedWithoutRevisionOrCopyChange: true,
     stagedSecretRemoved: true,
   });
 }

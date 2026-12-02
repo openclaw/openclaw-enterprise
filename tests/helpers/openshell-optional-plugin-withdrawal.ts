@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
-import { writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { readFile, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import type { TestContext } from "node:test";
 
@@ -19,12 +19,14 @@ import {
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import { openShellCredentialProviderName } from "../../apps/controller/src/drivers/sandbox/openshell-credential-policy.ts";
 import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import { initializeSecretDriver } from "../../apps/controller/src/drivers/secret/setup.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import { OpenClawController } from "../../packages/occ/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { normalizeOpenShellModelId } from "../../scripts/ci/openshell-model-inputs.ts";
 import { createEnvoyWorkspaceGatewayPlan } from "./envoy-workspace-gateway.mjs";
 import { createHarnessConfiguration, nativeAdminGatewayAuth } from "./harness-configuration.ts";
+import { kubernetesHash } from "./kubernetes-real.ts";
 import { loadInstallationFile } from "./installation-file.ts";
 import { importedPluginPackage } from "./imported-plugin-package.mjs";
 import { importedMcpProbeScript, startImportedMcpEndpoint } from "./imported-mcp-endpoint.mjs";
@@ -133,11 +135,14 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
   // external service should ever receive this package's fabricated account or calls.
   const peer = await startImportedMcpEndpoint(t, fixture.kubectl, gatewayImage);
   const peerUrl = new URL(peer.url);
-  const { controller, createApp, inject, state, principal } = await createPostgresAgentApp(t, {
-    label: "native-optional-plugin",
-    authSecret: "native-optional-plugin-postgres-session-secret",
-    appOptions: { nativeAdminGatewayApiKey: async () => gateway.apiKey },
-  });
+  const { controller, createApp, inject, state, principal, pool } = await createPostgresAgentApp(
+    t,
+    {
+      label: "native-optional-plugin",
+      authSecret: "native-optional-plugin-postgres-session-secret",
+      appOptions: { nativeAdminGatewayApiKey: async () => gateway.apiKey },
+    },
+  );
   const google = managedCliInstalls.find(({ id }) => id === "occ-plugin:google@1.0.0");
   const slack = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.0");
   assert.ok(google && slack);
@@ -161,6 +166,13 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
     codexImage,
     cluster: kubernetesContext.replace(/^k3d-/, ""),
   });
+  const vaultConfigurationFile = process.env.OCC_TEST_VAULT_CONFIGURATION_FILE;
+  if (vaultConfigurationFile !== undefined) {
+    Reflect.set(configuration.drivers.secret.configuration, "privateSecrets", {
+      id: "vault-kv-v2",
+      configuration: JSON.parse(await readFile(vaultConfigurationFile, "utf8")),
+    });
+  }
   const startup = asRecord(configuration)!;
   const drivers = asRecord(startup.drivers)!;
   const backend = asRecord((startup.backend as unknown[])[0])!;
@@ -194,6 +206,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
   Reflect.deleteProperty(asRecord(sandboxKubernetes.sandboxDataMount)!, "claimName");
   const initial = await loadInstallationFile(t, configuration, { environment });
   assert.ok(initial);
+  await initializeSecretDriver(initial.secretDriver, state);
   controller.registerDriver(initial.secretDriver);
   controller.selectDriver("secret", initial.secretDriver.id);
   await installTokenServiceDriver(controller, initial, state);
@@ -215,7 +228,8 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
       noProxy: ["api.openai.com", ".svc.cluster.local", "localhost", "127.0.0.1"].join(","),
     },
   });
-  const forward = await fixture.startOpenShellGatewayPortForward(tenantNamespace);
+  let forward = await fixture.startOpenShellGatewayPortForward(tenantNamespace);
+  const managementPort = new URL(forward.url).port;
   t.after(() => forward.stop());
   backend.configuration = {
     endpoint: forward.url,
@@ -223,6 +237,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
   };
   const runtime = await loadInstallationFile(t, configuration, { environment });
   assert.ok(runtime?.sandboxDriver);
+  await initializeSecretDriver(runtime.secretDriver, state);
   assert.ok(
     runtime.computeDriver.resolveSandboxNamespaceContext && runtime.sandboxDriver.ensureNamespace,
   );
@@ -508,9 +523,67 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
       },
       agentPath,
       revisionId: revision.id,
+      checkDeploymentBeforeActivation: true,
       reportDeploymentStatusOnTimeout: true,
     },
   );
+  // Native chat also needs a completed deployment and accepted routes. The first
+  // real Agent Plugin call below proves that the node is ready.
+  let readinessStage = "deployment";
+  let deploymentStatus = "unknown";
+  let chatAccepted = false;
+  let chatResolvedRefs = false;
+  try {
+    await waitFor(
+      "optional Plugin deployment to succeed",
+      async () => {
+        deploymentStatus = (await request("GET", `${agentPath}/deployments/${revision.id}`)).status;
+        return deploymentStatus === "succeeded" ? true : undefined;
+      },
+      { timeoutMs: 180_000, intervalMs: 500 },
+    );
+    readinessStage = "Gateway";
+    await gateway.connect({
+      platformNamespace,
+      gatewayPlacement: tenantNamespace,
+      gatewayServiceName: `gateway-${kubernetesHash(agent.id)}`,
+      agent: { namespaceId: namespace.id, id: agent.id },
+    });
+    readinessStage = "chat HTTPRoute";
+    const chatRoute = `chat-${kubernetesHash(agent.id)}-rev-${kubernetesHash(revision.id)}`;
+    await waitFor(
+      "native chat HTTPRoute acceptance and references",
+      async () => {
+        const route = await fixture.maybeResource("httproute", chatRoute, tenantNamespace);
+        const parents = route?.status?.parents ?? [];
+        chatAccepted = parents.some((parent: { conditions?: { type: string; status: string }[] }) =>
+          parent.conditions?.some(
+            (condition) => condition.type === "Accepted" && condition.status === "True",
+          ),
+        );
+        chatResolvedRefs = parents.some(
+          (parent: { conditions?: { type: string; status: string }[] }) =>
+            parent.conditions?.some(
+              (condition) => condition.type === "ResolvedRefs" && condition.status === "True",
+            ),
+        );
+        return parents.some((parent: { conditions?: { type: string; status: string }[] }) =>
+          ["Accepted", "ResolvedRefs"].every((type) =>
+            parent.conditions?.some(
+              (condition) => condition.type === type && condition.status === "True",
+            ),
+          ),
+        )
+          ? true
+          : undefined;
+      },
+      { timeoutMs: 120_000, intervalMs: 500 },
+    );
+  } catch {
+    throw new Error(
+      `Native optional Plugin readiness failed: stage=${readinessStage}, deployment=${deploymentStatus}, chatAccepted=${chatAccepted}, chatResolvedRefs=${chatResolvedRefs}.`,
+    );
+  }
   assert.ok(runtime.sandboxDriver.harnessResource);
   const target = runtime.sandboxDriver.harnessResource({
     namespace: sandboxContext.namespace,
@@ -518,10 +591,21 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
   });
   const submit = (method: string, path: string, body: unknown) => inject(method, path, body, app);
   // Keep all three results visible, even if another runtime check fails.
-  await t.test("Native MCP call reaches the imported server with its selected credential", () =>
-    verifyNativeMcpTurn(peer.receipts, agent.id, submit),
+  await t.test(
+    "Native MCP call reaches the imported server with its selected credential",
+    async () => {
+      await verifyNativeMcpTurn(peer.receipts, agent.id, submit);
+      const expected = createHash("sha256").update(`Bearer ${peer.token}`).digest("hex");
+      assert.ok(
+        (await peer.receipts()).some(
+          (row: { name?: string; authenticated?: boolean; authDigest?: string }) =>
+            row.name === "get_allowed" && row.authenticated && row.authDigest === expected,
+        ),
+        "the controlled origin must observe the enrolled credential",
+      );
+    },
   );
-  await t.test("MCP policy forwards the selected tool and blocks the excluded tool", async () => {
+  const probeMcpPolicy = async () => {
     // The receiver accepts both names. A scripted call tries the unselected name under
     // the same credential, to prove enforcement beyond the tools advertised to the model.
     const pod = await fixture.waitForProviderHarnessPod(tenantNamespace, admitted);
@@ -554,15 +638,35 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
       importedMcpProbeScript(peer.url, credentialEnvironment, nonce, nodeConfig),
     );
     try {
-      const control = await performImportedTurn(
-        `Use the exec tool to run precisely /usr/local/bin/node --use-env-proxy ${file} and return its output.`,
-        agent.id,
-        submit,
-      );
-      assert.ok(
-        control.includes(`${nonce}_MCP_CONTROL_200_EXCLUDED_403`),
-        "missing MCP policy result",
-      );
+      if (vaultConfigurationFile === undefined) {
+        const control = await performImportedTurn(
+          `Use the exec tool to run precisely /usr/local/bin/node --use-env-proxy ${file} and return its output.`,
+          agent.id,
+          submit,
+        );
+        assert.ok(
+          control.includes(`${nonce}_MCP_CONTROL_200_EXCLUDED_403_OFF_ROUTE_403`),
+          "missing MCP policy result",
+        );
+      } else {
+        // ExecSandbox starts the probe through the real OpenShell supervisor. A kubectl
+        // exec process does not receive that supervisor policy or Proxy environment.
+        assert.equal(
+          await service.execSandbox(
+            {
+              workspace: tenantNamespace,
+              sandbox: target.resourceName,
+              command: ["/usr/local/bin/node", "--use-env-proxy", file],
+              environment: {},
+              stdin: "",
+              timeoutSeconds: 90,
+            },
+            t.signal,
+          ),
+          0,
+          "the supervised MCP policy probe must succeed",
+        );
+      }
       const received = (await peer.receipts()).slice(receiptStart);
       assert.ok(
         received.some(
@@ -571,24 +675,131 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
         ),
       );
       assert.equal(
-        received.some((row: { name: string }) => row.name === "get_denied"),
+        received.some((row: { name?: string }) => row.name === "get_denied"),
         false,
       );
+      assert.equal(
+        received.some((row: { path?: string }) => row.path === "/off-route"),
+        false,
+        "the controlled origin must not receive an off-route request",
+      );
+      return received;
     } finally {
       await podExec("rm", "-f", file);
     }
+  };
+  await t.test("MCP policy forwards the selected tool and blocks the excluded tool", async () => {
+    await probeMcpPolicy();
   });
-  await t.test("The mixed package mounts and runs the imported skill", async () => {
-    await verifyImportedSkill({
-      fixture,
-      tenantNamespace,
-      gatewayNamespace: tenantNamespace,
-      revision: admitted,
-      agentId: agent.id,
-      skillMarker,
-      inject: submit,
+  if (vaultConfigurationFile !== undefined) {
+    await t.test(
+      "Vault replacement survives failed Proxy delivery and reaches the controlled origin on retry",
+      async () => {
+        const receipts = async () =>
+          (
+            await pool.query(
+              "SELECT owner_id, version FROM occ.private_secret_receipts ORDER BY owner_id",
+            )
+          ).rows;
+        const before = await receipts();
+        await forward.stop();
+        try {
+          await request(
+            "PATCH",
+            `${base}/credential-sources/${customSource.id}`,
+            { secret: peer.replacementToken },
+            503,
+          );
+        } finally {
+          forward = await fixture.startPortForwardTarget(
+            tenantNamespace,
+            `service/openshell-${kubernetesHash(tenantNamespace, 10)}`,
+            `${managementPort}:8080`,
+          );
+        }
+        const committed = await receipts();
+        assert.equal(committed.length, before.length);
+        const changed = committed.filter(
+          (row: { owner_id: string; version: number }, index: number) =>
+            row.version !== before[index].version,
+        );
+        assert.equal(changed.length, 1, "failed delivery must commit exactly one Vault version");
+        assert.equal(
+          changed[0].version,
+          before.find((row: { owner_id: string }) => row.owner_id === changed[0].owner_id).version +
+            1,
+        );
+        // The existing gRPC channel reconnects after its one-second initial backoff.
+        // Each authorized retry must keep the same committed Vault receipt.
+        await waitFor(
+          "Proxy delivery retry after management transport recovery",
+          async () => {
+            const pushed = await request("POST", `${agentPath}/credentials/push`, {
+              sources: [customSource.id],
+            });
+            assert.equal(pushed.results.length, 1);
+            assert.equal(pushed.results[0].sourceId, customSource.id);
+            assert.ok(["delivery_failed", "succeeded"].includes(pushed.results[0].outcome));
+            assert.deepEqual(
+              await receipts(),
+              committed,
+              "authorized retry must not rewrite custody",
+            );
+            return pushed.results[0].outcome === "succeeded" ? true : undefined;
+          },
+          { timeoutMs: 30_000, intervalMs: 1_000 },
+        );
+        const received = await probeMcpPolicy();
+        const expected = createHash("sha256")
+          .update(`Bearer ${peer.replacementToken}`)
+          .digest("hex");
+        assert.ok(
+          received.some(
+            (row: { name?: string; authenticated?: boolean; authDigest?: string }) =>
+              row.name === "get_allowed" && row.authenticated && row.authDigest === expected,
+          ),
+          "the controlled origin must observe the retried replacement credential",
+        );
+        await fixture.assertNoSecretBytes(tenantNamespace, [peer.token, peer.replacementToken]);
+        const pod = await fixture.waitForProviderHarnessPod(tenantNamespace, admitted);
+        const podName = asRecord(asRecord(pod)?.metadata)?.name;
+        assert.equal(typeof podName, "string");
+        const logs = await fixture.kubectl(
+          "logs",
+          "-n",
+          tenantNamespace,
+          String(podName),
+          "-c",
+          "agent",
+        );
+        const source = await request("GET", `${base}/credential-sources/${customSource.id}`);
+        const audit = (
+          await pool.query("SELECT * FROM occ.audit_events WHERE namespace_id = $1", [namespace.id])
+        ).rows;
+        const visible = JSON.stringify({ source, audit, logs });
+        for (const secret of [peer.token, peer.replacementToken]) {
+          assert.equal(
+            visible.includes(secret),
+            false,
+            "Source metadata, audit, and Harness logs must not expose credential material",
+          );
+        }
+      },
+    );
+  }
+  if (vaultConfigurationFile === undefined) {
+    await t.test("The mixed package mounts and runs the imported skill", async () => {
+      await verifyImportedSkill({
+        fixture,
+        tenantNamespace,
+        gatewayNamespace: tenantNamespace,
+        revision: admitted,
+        agentId: agent.id,
+        skillMarker,
+        inject: submit,
+      });
     });
-  });
+  }
   const check = async (withdrawn: boolean) => {
     const sandbox = await service.getSandbox(
       { workspace: tenantNamespace, name: target.resourceName },
