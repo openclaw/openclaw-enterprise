@@ -41,7 +41,10 @@ import {
   RUNTIME_WRAPPER_COMMAND,
 } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import { encodeReplacementRuntime } from "../../apps/controller/src/drivers/compute/kubernetes/replacement-runtime.ts";
-import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+import {
+  OpenShellSandboxDriver,
+  sandboxCommand,
+} from "../../apps/controller/src/drivers/sandbox/openshell.ts";
 import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import { workspaceNodePathFor } from "../../apps/controller/src/drivers/sandbox/openshell-workspace-node-policy.ts";
 import {
@@ -70,6 +73,7 @@ import { workspaceGatewayClient } from "./sandbox-workspace-gateway-fixture.ts";
 export async function verifyStagedModelPolicyObservation(
   t: TestContext,
   mode: "service" | "legacy",
+  nativeSourceOwner = false,
 ): Promise<void> {
   const gateway = workspaceGatewayClient();
   const configuration = openShellWorkspaceHarnessConfiguration();
@@ -77,9 +81,12 @@ export async function verifyStagedModelPolicyObservation(
   if (mode === "service") {
     configuration.kubernetes.sandboxDataMount.mountPath = "/sandbox/oce/workspace";
   }
+  const backend = backendFor(gateway);
   const selection = {
     id: "openshell-sandbox",
-    backend: backendFor(gateway),
+    backend: nativeSourceOwner
+      ? { ...backend, drivers: { ...backend.drivers, token_service: "openshell-token-service" } }
+      : backend,
     stagedRepositoryPolicy: true,
   };
   const driver =
@@ -370,7 +377,9 @@ ${NATIVE_WORKER_ENTRYPOINT}
   await driver.provisionStagedHarness(repositoryContext);
   const repositorySandboxName = driver.harnessResource(repositoryContext).resourceName;
   const repositorySandbox = gateway.sandboxes.get(repositorySandboxName)!;
-  const repositoryProvider = openShellCredentialProviderName(repositoryBinding);
+  const repositoryProvider = nativeSourceOwner
+    ? openShellProviderName(repositoryBinding.sourceRef.id)
+    : openShellCredentialProviderName(repositoryBinding);
   const idleProviders = repositorySandbox.spec!.providers;
   assert.ok(Array.isArray(idleProviders));
   assert.equal(idleProviders.includes(repositoryProvider), false);
@@ -419,12 +428,6 @@ ${NATIVE_WORKER_ENTRYPOINT}
   }
   const repositoryIdle = repositorySandbox.spec!.policy as Record<string, unknown>;
   if (mode === "service") {
-    await verifyWorkerGitActivation(
-      t,
-      repositorySandbox.spec!.command,
-      repositoryGrants[0].repository,
-      marker,
-    );
     // Both image-owned worker Git files live here. Landlock must allow reading
     // the configuration and executing the helper without granting write access.
     const filesystem = repositoryIdle.filesystem as { read_only: string[]; read_write: string[] };
@@ -443,12 +446,14 @@ ${NATIVE_WORKER_ENTRYPOINT}
     compileOpenShellCredentialPolicy(
       repositoryRevision.credentialDeployment!,
       repositoryRevision.sandboxPolicy!.defaults,
+      nativeSourceOwner,
     ).credentialRoutes,
   );
   const combined = openShellRepositoryDeploymentPolicy(
     repositoryRevision,
     repositoryIdle,
     repositoryRoutes,
+    nativeSourceOwner,
   ).combined as Record<string, unknown> & {
     network_policies: Record<string, Record<string, unknown>>;
   };
@@ -479,6 +484,34 @@ ${NATIVE_WORKER_ENTRYPOINT}
       .matches,
     true,
   );
+  if (mode === "service") {
+    // Feed the Driver's actual preparation into the local supervisor. Managed renewal
+    // uses GITHUB_TOKEN directly, while the model may use a Source-specific alias.
+    await verifyWorkerGitActivation(
+      t,
+      repositorySandbox.spec!.command,
+      repositoryGrants[0].repository,
+      marker,
+      nativeSourceOwner
+        ? openShellSourceCredentialEnvironment(binding.sourceRef.id)
+        : "OPENAI_API_KEY",
+      async (run) => {
+        gateway.execSandbox = async ({ command, stdin }) => run(command, stdin);
+        await driver.prepareStagedHarness(repositoryContext, [
+          {
+            bindingRef: binding.bindingRef,
+            environment: binding.projection.environment,
+            placeholder: { kind: "runtime" },
+          },
+          {
+            bindingRef: repositoryBinding.bindingRef,
+            environment: repositoryBinding.projection.environment,
+            placeholder: { kind: "runtime" },
+          },
+        ]);
+      },
+    );
+  }
 
   const stagedEntry = Object.entries(combined.network_policies).find(([name]) =>
     name.startsWith("oce-staged-http-"),
@@ -545,17 +578,40 @@ ${NATIVE_WORKER_ENTRYPOINT}
 }
 
 export async function verifyStagedCodexAccountProjection(t: TestContext): Promise<void> {
+  await verifyCodexAccountLaunch(t);
+  await verifyCodexAccountLaunch(t, openShellSourceCredentialEnvironment("cs_codex_fixture"));
+}
+
+async function verifyCodexAccountLaunch(
+  t: TestContext,
+  runtimeEnvironment?: string,
+): Promise<void> {
+  const account = { accountId: "account-fixture", planType: "business", isFedramp: false };
   const home = await temporaryDirectory(t, "staged-codex-account-");
   const marker = join(home, "launch.json");
-  const placeholder = `openshell:resolve:env:s${"a".repeat(64)}_CODEX_ACCESS_TOKEN`;
-  const account = { accountId: "account-fixture", planType: "business", isFedramp: false };
-  const launcher = stagedHarnessSupervisor([
-    process.execPath,
-    "-e",
-    `require("node:fs").writeFileSync(${JSON.stringify(marker)}, JSON.stringify({ placeholder: process.env.CODEX_ACCESS_TOKEN, account: JSON.parse(process.env.OCE_CODEX_CHATGPT_ACCOUNT), workerExecutionPresent: Object.hasOwn(process.env, "OPENCLAW_NODE_WORKER_EXECUTION") }))`,
-  ]);
+  const key = runtimeEnvironment ?? "CODEX_ACCESS_TOKEN";
+  const handle = `s${"a".repeat(64)}_${key}`;
+  // Run the actual Codex JWT prelude. An observer stands in for the final Harness process.
+  const launch = sandboxCommand(
+    harnessRuntimeCommand(`require("node:fs").writeFileSync(process.env.MARKER, JSON.stringify({
+      token: process.env.CODEX_ACCESS_TOKEN,
+      account: JSON.parse(process.env.OCE_CODEX_CHATGPT_ACCOUNT),
+      workerExecutionPresent: Object.hasOwn(process.env, "OPENCLAW_NODE_WORKER_EXECUTION")
+    }));`),
+    [],
+    false,
+    "chatgptAuthTokens",
+    undefined,
+  );
+  const nodeArgs = launch.slice(RUNTIME_WRAPPER_COMMAND.indexOf("node") + 1);
+  const launcher = stagedHarnessSupervisor([process.execPath, ...nodeArgs]);
   const supervisor = spawn(process.execPath, ["-e", launcher], {
-    env: { ...process.env, HOME: home, OPENCLAW_NODE_WORKER_EXECUTION: "inherited" },
+    env: {
+      ...process.env,
+      HOME: home,
+      MARKER: marker,
+      OPENCLAW_NODE_WORKER_EXECUTION: "inherited",
+    },
     stdio: "ignore",
   });
   t.after(() => supervisor.kill());
@@ -568,6 +624,7 @@ export async function verifyStagedCodexAccountProjection(t: TestContext): Promis
     bindingRef: "model",
     environment: "CODEX_ACCESS_TOKEN",
     placeholder: { kind: "runtime" },
+    runtimeEnvironment,
     account,
   };
   const prepare = spawnSync(process.execPath, ["-e", STAGED_HARNESS_PREPARE], {
@@ -576,15 +633,37 @@ export async function verifyStagedCodexAccountProjection(t: TestContext): Promis
   });
   assert.equal(prepare.status, 0);
   const activate = spawnSync(process.execPath, ["-e", STAGED_HARNESS_ACTIVATE], {
-    env: { ...process.env, HOME: home, CODEX_ACCESS_TOKEN: placeholder },
+    env: { ...process.env, HOME: home, [key]: `openshell:resolve:env:${handle}` },
   });
   assert.equal(activate.status, 0);
   await waitFor("Codex staged launch", () => existsSync(marker), 5000);
-  assert.deepEqual(JSON.parse(readFileSync(marker, "utf8")), {
-    placeholder,
-    account,
-    workerExecutionPresent: false,
+  const receipt = JSON.parse(readFileSync(marker, "utf8"));
+  const [, payload, signature] = receipt.token.split(".");
+  assert.equal(signature, "OPENSHELL-RESOLVE-ENV-" + handle);
+  const claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"))[
+    "https://api.openai.com/auth"
+  ];
+  assert.equal(claims.chatgpt_account_id, account.accountId);
+  assert.equal(claims.chatgpt_plan_type, account.planType);
+  assert.equal(claims.chatgpt_account_is_fedramp, account.isFedramp);
+  assert.equal(receipt.workerExecutionPresent, false);
+
+  // A well-formed handle for a different Source must not become this account's JWT.
+  const wrong = spawnSync(process.execPath, nodeArgs, {
+    env: {
+      ...process.env,
+      HOME: home,
+      MARKER: join(home, "wrong.json"),
+      OCE_CODEX_CHATGPT_ACCOUNT: JSON.stringify(receipt.account),
+      CODEX_ACCESS_TOKEN: `openshell:resolve:env:s${"b".repeat(64)}_${openShellSourceCredentialEnvironment("cs_other_fixture")}`,
+    },
+    encoding: "utf8",
   });
+  assert.match(
+    wrong.stderr,
+    /Codex OAuth requires an OpenShell refresh-managed credential binding/,
+  );
+  assert.equal(existsSync(join(home, "wrong.json")), false);
 }
 
 export async function verifyStagedNativeSourceProjection(t: TestContext): Promise<void> {
@@ -692,6 +771,8 @@ async function verifyWorkerGitActivation(
   command: unknown,
   repository: string,
   gitPlaceholder: string,
+  modelEnvironment: string,
+  prepare: (exec: (command: readonly string[], stdin: string) => number) => Promise<void>,
 ): Promise<void> {
   assert.ok(Array.isArray(command));
   const home = await temporaryDirectory(t, "staged-worker-git-");
@@ -727,20 +808,25 @@ async function verifyWorkerGitActivation(
     planPath,
     JSON.stringify({ ...plan, command: [process.execPath, ...localNodeArgs(plan.command)] }),
   );
-  const prepare = spawnSync(process.execPath, ["-e", STAGED_HARNESS_PREPARE], {
-    env: environment,
-    input: JSON.stringify([
-      { bindingRef: "repository", environment: "GITHUB_TOKEN", placeholder: { kind: "runtime" } },
-    ]),
+  await prepare((command, stdin) => {
+    const { status } = spawnSync(process.execPath, command.slice(1), {
+      env: environment,
+      input: stdin,
+    });
+    assert.ok(status !== null);
+    return status;
   });
-  assert.equal(prepare.status, 0);
+  const activateEnvironment = {
+    ...environment,
+    [modelEnvironment]: `openshell:resolve:env:s${"b".repeat(64)}_${modelEnvironment}`,
+  };
   const wrong = spawnSync(process.execPath, ["-e", STAGED_HARNESS_ACTIVATE], {
-    env: { ...environment, GITHUB_TOKEN: "openshell:resolve:env:v2_GITHUB_TOKEN" },
+    env: { ...activateEnvironment, GITHUB_TOKEN: "openshell:resolve:env:v2_GITHUB_TOKEN" },
   });
   assert.notEqual(wrong.status, 0);
   assert.equal(existsSync(receipt), false);
   const activate = spawnSync(process.execPath, ["-e", STAGED_HARNESS_ACTIVATE], {
-    env: { ...environment, GITHUB_TOKEN: gitPlaceholder },
+    env: { ...activateEnvironment, GITHUB_TOKEN: gitPlaceholder },
   });
   assert.equal(activate.status, 0);
   await waitFor("staged worker launch", () => existsSync(receipt), 5000);

@@ -24,7 +24,6 @@
     {
       "path": "tests/integration/postgres-openshell-client-secrets.test.ts",
       "expectedTests": [
-        "OpenShell Client administration does not offer consent without grant renewal",
         "OpenShell preserves a Client's endpoint list and refuses a same-name replacement",
         "OpenShell recovers lost Client writes and waits for the original Workspace on uncertain teardown"
       ]

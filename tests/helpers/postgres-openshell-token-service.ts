@@ -203,6 +203,7 @@ export async function createPostgresOpenShellTokenService(
   const verifier = verificationBackend.client.credentialClientForNamespace(workspace);
   return {
     app,
+    authSecret,
     controller,
     inject,
     pool,
