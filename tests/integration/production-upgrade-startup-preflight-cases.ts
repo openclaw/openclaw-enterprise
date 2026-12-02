@@ -2789,19 +2789,43 @@ exec "$0.fixture" "$@"
         const values = join(f.directory, "values.json");
         const originalValues = await readFile(values, "utf8");
         const stopped = await f.state();
+
+        // Each refusal must point to its own private log, even after an earlier failed resume.
+        async function expectRefusal(message: RegExp, apiLog: RegExp) {
+          const before = new Set(await readdir(f.evidence));
+          const failure = await runForFailure(f.run, ...resume);
+          assert.equal(failure.code, 1);
+          assert.match(failure.stderr, message);
+
+          const created = (await readdir(f.evidence)).filter(
+            (name) => name.startsWith("upgrade-preflight-resume.") && !before.has(name),
+          );
+          assert.equal(created.length, 1);
+          const [directory] = created;
+          assert.ok(directory);
+          const notice = /^Upgrade: Created resume directory (\S+)/gm;
+          const reported = Array.from(failure.stderr.matchAll(notice), (match) => match[1]);
+          assert.deepEqual(reported, [directory]);
+          assert.match(await f.readEvidence(directory, "preflight-api.log"), apiLog);
+        }
+
         if (!supported) {
           // An older application schema is possible before migration. After the
           // handoff, the migrator's completed history cannot vouch for the API connection.
-          await assert.rejects(f.run(...resume), /application database schema cannot verify/);
+          await expectRefusal(
+            /application database schema cannot verify/,
+            /^agent-replacements-unavailable$/m,
+          );
           supported = true;
         }
 
         // A restored copy can share the Installation ID but change a draft or
         // introduce the first running Agent since the selection was recorded.
         running = populated ? [{ ...replacementAgent, generation: "2" }] : [replacementAgent];
-        await assert.rejects(f.run(...resume), {
-          stderr: /Cannot replace the recorded Agent revisions.*keep stopped writers offline/s,
-        });
+        await expectRefusal(
+          /Cannot replace the recorded Agent revisions.*keep stopped writers offline/s,
+          /^Runtime replacement preflight failed\.$/m,
+        );
         const refused = await f.state();
         assert.equal(refused.api, 0);
         assert.equal(refused.worker, 0);

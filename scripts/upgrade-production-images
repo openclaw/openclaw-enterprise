@@ -1912,6 +1912,7 @@ preflight_startup() {
 preflight_resume() {
   local evidence_dir
   evidence_dir=$(mktemp -d "$upgrade_evidence_dir/upgrade-preflight-resume.XXXXXXXX")
+  progress "Created resume directory ${evidence_dir##*/}"
   preflight_resources=()
   preflight_children=()
   preflight_consumer_unknown=0
