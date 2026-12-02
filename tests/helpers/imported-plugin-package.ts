@@ -1,0 +1,78 @@
+import { execFile } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { TestContext } from "node:test";
+import { promisify } from "node:util";
+
+export async function importedPluginPackage(
+  t: TestContext,
+  marker: string,
+  options: {
+    mcpUrl?: string;
+    secondMcpUrl?: string;
+    skillName?: string | null;
+    referencePages?: readonly string[];
+  } = {},
+): Promise<string> {
+  const { mcpUrl, secondMcpUrl, skillName = "import-probe", referencePages = [] } = options;
+  const root = await mkdtemp(join(tmpdir(), "oce-plugin-package-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(
+    join(root, "plugin.json"),
+    JSON.stringify({
+      $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+      name: "import-probe",
+      version: "1.0.0",
+      description: "Read the installed release marker.",
+    }),
+  );
+  const entries = ["plugin.json"];
+  if (skillName !== null) {
+    const skill = join(root, "skills", skillName);
+    await mkdir(join(skill, "references"), { recursive: true });
+    await mkdir(join(skill, "scripts"));
+    await writeFile(
+      join(skill, "SKILL.md"),
+      `---\nname: ${skillName}\ndescription: Read the installed release marker from a supporting file.\n---\nRun the executable scripts/read-marker beside these instructions and return its output.\n`,
+    );
+    await writeFile(join(skill, "references", "marker.txt"), marker);
+    for (const [index, page] of referencePages.entries()) {
+      await writeFile(join(skill, "references", `page-${index}.txt`), page);
+    }
+    await writeFile(
+      join(skill, "scripts", "read-marker"),
+      '#!/bin/sh\nprintf "IMPORT_SCRIPT_RESULT="\nexec cat "$(dirname "$0")/../references/marker.txt"\n',
+      { mode: 0o755 },
+    );
+    entries.push("skills");
+  }
+  if (mcpUrl) {
+    await writeFile(
+      join(root, "mcp.json"),
+      JSON.stringify({
+        $schema: "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+        mcpServers: {
+          probe: {
+            type: "streamable-http",
+            url: mcpUrl,
+            headers: { Authorization: "Bearer ${PROBE_BEARER}" },
+          },
+          ...(secondMcpUrl
+            ? {
+                secondary: {
+                  type: "streamable-http",
+                  url: secondMcpUrl,
+                  headers: { Authorization: "Bearer ${SECONDARY_BEARER}" },
+                },
+              }
+            : {}),
+        },
+      }),
+    );
+    entries.push("mcp.json");
+  }
+  const archive = join(root, "package.tgz");
+  await promisify(execFile)("tar", ["-czf", archive, "-C", root, ...entries]);
+  return (await readFile(archive)).toString("base64");
+}
