@@ -2525,9 +2525,21 @@ function renderAgentForm(
     { id: "create-agent-repository-warning", className: "hint", hidden: true },
     `Create Agent requests deployment. ${FIRST_REPOSITORY_DEPLOYMENT_WARNING} Select a repository to save a draft.`,
   );
+  // Repository choices that keep Create waiting say why, and offer their retry, on the
+  // Repositories tab. The action row names them as the cause and opens that tab from any tab.
+  const repositoryBlock = element(
+    "p",
+    { id: "create-agent-repository-block", className: "hint", hidden: true },
+    "Repository choices prevent Create Agent. ",
+    button("Open Repositories", () => {
+      revealField(repositories.section);
+      repositories.section.focus();
+    }),
+  );
   const actions = element(
     "div",
     { className: "form-actions" },
+    repositoryBlock,
     repositoryDeploymentWarning,
     // Cancel is the explicit discard; other exits keep the draft (finding 1902).
     button("Cancel", () => {
@@ -3768,6 +3780,7 @@ function renderAgentForm(
       selectedModeUnavailable() ||
       (!savedAgent && (provisioningWaitsForNamespace() || namespaceRefusesAgents())) ||
       Boolean(provisioningAttempt);
+    setHidden(repositoryBlock, Boolean(savedAgent) || !repositories.blocksCreate());
     setHidden(
       repositoryDeploymentWarning,
       submitUnavailable ||
@@ -3789,6 +3802,8 @@ function renderAgentForm(
       submitReason = accessStatus;
     } else if (!savedAgent && repositories.scoped() && !repositories.hasValidSelection()) {
       submitReason = capabilityStatus;
+    } else if (!repositoryBlock.hidden) {
+      submitReason = repositoryBlock;
     } else if (!repositoryDeploymentWarning.hidden) {
       submitReason = repositoryDeploymentWarning;
     }
@@ -4349,6 +4364,10 @@ function renderAgentForm(
     // to it (finding 2341).
     for (const [filename, input] of workspaceInputs) {
       input.setCustomValidity(workspaceFileProblem(filename, input.value));
+    }
+    // A Preset chosen and not used is not in this draft: the reader uses it or goes back first.
+    if (presets.refuseUnused()) {
+      return;
     }
     if (
       modelCredentialPicker.pendingStatus() ||

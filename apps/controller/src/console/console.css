@@ -4789,6 +4789,12 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   border-top: 1px solid var(--color-border);
   background: var(--color-canvas);
 }
+/* The line that names repository choices as the cause takes its own row above the buttons. */
+#create-agent-repository-block {
+  flex-basis: 100%;
+  margin: 0;
+  text-align: end;
+}
 /* The Channels tab's editor is outside the form, so the form's card would show empty. */
 #create-agent-form:not(:has(> [role="tabpanel"]:not([hidden]))) {
   display: none;

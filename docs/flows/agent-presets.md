@@ -205,6 +205,7 @@ for grants. The chooser moves password values into the masked credential input
 and clears detached controls; later Preset changes cannot alter the form. Before
 saving, **Start over** confirms discard and opens a new form. A successful or
 uncertain save disables **Preset** and restart and uses ordinary creation recovery.
+On submit, `refuseUnused` stops Create while a chosen Preset is unused and focuses **Preset**.
 
 The form retains chooser state and each variable's `configuration.values` path. If a
 Create refusal starts `Configuration setting <path>`, names a setting filled by a Preset

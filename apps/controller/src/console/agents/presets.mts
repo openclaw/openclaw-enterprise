@@ -13,6 +13,7 @@ import {
   element,
   button,
   field as formField,
+  revealField,
   setFieldError,
   statusBlock,
   validateFields,
@@ -601,6 +602,7 @@ export function createPresetFields(
   selector.addEventListener("change", async () => {
     const version = ++loadVersion;
     const selectedId = selector.value;
+    setFieldError(selector, "");
     if (retained?.id !== selectedId) {
       retained = undefined;
     }
@@ -865,6 +867,24 @@ export function createPresetFields(
     setLocked(value: boolean) {
       locked = value;
       updateSelector();
+    },
+    // A Preset chosen and not used is not in the draft, so Create Agent would leave it out
+    // without a word. Asks the reader to use it or go back to what the form holds, and returns
+    // whether it asked. A locked chooser cannot change, so it does not ask. No Preset is never
+    // such a choice: selecting it empties the form at once or returns to the Preset in use.
+    refuseUnused() {
+      if (locked || !selector.value || selector.value === appliedId) {
+        return false;
+      }
+      setFieldError(
+        selector,
+        `This Preset is not used yet. Select Use Preset to fill the form from it, or choose ${
+          launch.applied ? (launch.appliedName ?? "the Preset in use") : "No Preset"
+        } to keep this draft.`,
+      );
+      revealField(selector);
+      selector.focus();
+      return true;
     },
   };
 }

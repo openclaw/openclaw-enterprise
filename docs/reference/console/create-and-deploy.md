@@ -35,6 +35,7 @@ as the reason Dedicated OpenClaw is disabled.
    **Create Agent**.
 2. The form opens on **Basics** with **No Preset**. To use a [Preset](../presets.md),
    choose one in **Preset**, fill its variables, and select **Use Preset**.
+   **Create Agent** refuses while a chosen Preset is unused.
    Review defaults and choose the model credential.
 3. Give the Agent a unique Namespace name. Choose **Provider** and **Harness**. OpenAI offers Dedicated **Codex** by default and **OpenClaw**; Anthropic requires Embedded **OpenClaw**. OpenClaw normally starts Embedded, which uses a Secret. For Source reuse, choose Dedicated under **Runtime details** when supported.
    Codex accepts an [OpenAI API key](https://platform.openai.com/api-keys), a PAT from [OpenAI admin](https://admin.openai.com/) → workspace → **Service accounts**, or [experimental ChatGPT OAuth](../../guides/deploy/credential-lifecycle.md#use-a-personal-codex-login). OpenClaw accepts provider API keys.
@@ -51,7 +52,8 @@ as the reason Dedicated OpenClaw is disabled.
 5. On **Repositories**, optionally select up to 16 approved repositories
    and set their [access levels](repository-access.md). Kubernetes supports Codex (Dedicated) and Embedded
    OpenClaw without a Sandbox Driver, not Dedicated OpenClaw. Use Codex for repositories
-   with Slack.
+   with Slack. If the choices block **Create Agent**, the action row says so beside
+   **Open Repositories**.
 
 6. For Slack, select **Dedicated** execution and open the **Channels** Slack card.
    Each token menu offers readable Namespace Secrets and **Create new Secret...**.

@@ -4782,3 +4782,50 @@ test("the Preset chooser applies a Preset only through Use Preset, the default i
   await page.getByText(READ_UNAVAILABLE).waitFor();
   assert.equal(await use.isVisible(), false);
 });
+
+// A Preset chosen and not used is not in the draft. Create Agent asks the reader to use it or go
+// back, so it never saves an Agent that silently leaves the visible selection out.
+test("Create Agent asks the reader to use or leave a chosen Preset before it creates", async (t) => {
+  const fixture = await createConsoleAppFixture(t);
+  await fixture.bootstrap();
+  const namespace = await fixture.createNamespace("Preset unused", { ready: true });
+  const preset = await createPreset(fixture, namespace.id, {
+    name: "Team Preset",
+    template: {
+      variables: { agentName: { type: "string" } },
+      agent: { name: "{{ vars.agentName }}", executionMode: "embedded" },
+    },
+  });
+  const { page } = await newPage(t, fixture);
+  await routeInstallationWithoutProvisioning(page, fixture);
+  const requests = apiRequests(page, fixture.origin);
+  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
+  await waitForCreateFormReads(page);
+  const chooser = page.getByLabel("Preset", { exact: true });
+  const name = page.getByLabel("Agent name", { exact: true });
+  await name.fill("Draft without the Preset");
+  await chooser.selectOption(preset.id);
+  await page.getByRole("button", { name: "Use Preset" }).waitFor();
+
+  // From another tab, Create Agent returns to the Preset and sends nothing.
+  await openCreateTab(page, "workspace");
+  const create = page.getByRole("button", { name: "Create Agent", exact: true });
+  await create.click();
+  const refusal = page.getByText(
+    "This Preset is not used yet. Select Use Preset to fill the form from it, or choose No Preset to keep this draft.",
+    { exact: true },
+  );
+  await refusal.waitFor();
+  assert.equal(await page.locator("#create-tab-basics").getAttribute("aria-selected"), "true");
+  assert.equal(await chooser.evaluate((node) => node === document.activeElement), true);
+  assert.deepEqual(nonAuthWriteRequests(requests), []);
+
+  // Going back to No Preset keeps the draft, and Create Agent continues to the form's own checks.
+  await chooser.selectOption("");
+  await refusal.waitFor({ state: "hidden" });
+  assert.equal(await name.inputValue(), "Draft without the Preset");
+  await create.click();
+  await page.locator("#create-agent-form .field-error:visible").first().waitFor();
+  assert.equal(await refusal.isVisible(), false);
+  assert.deepEqual(nonAuthWriteRequests(requests), []);
+});

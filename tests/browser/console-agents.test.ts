@@ -659,6 +659,25 @@ test("Agent creation blocks selective Agent-create IAM unavailability even when 
   await enterManualModel(page, "repository-fixture-model-key", "gpt-5.1");
   await page.getByLabel("Agent name").fill("Authorization unavailable Agent");
   assert.equal(await page.getByRole("button", { name: "Create Agent" }).isDisabled(), true);
+  // The Repositories tab holds the failure and its retry. On Basics, the action row gives the
+  // reason, describes Create Agent with it, and opens that tab.
+  const block = page.locator("#create-agent-repository-block");
+  assert.match(await block.innerText(), /^Repository choices prevent Create Agent\. /);
+  assert.equal(
+    await page
+      .getByRole("button", {
+        name: "Create Agent",
+        description: /^Repository choices prevent Create Agent\. /,
+      })
+      .count(),
+    1,
+  );
+  await block.getByRole("button", { name: "Open Repositories", exact: true }).click();
+  assert.equal(
+    await page.locator("#create-tab-repositories").getAttribute("aria-selected"),
+    "true",
+  );
+  await page.getByRole("button", { name: "Retry repository choices", exact: true }).waitFor();
   await page
     .locator("#create-agent-form")
     .evaluate((form: HTMLFormElement) => form.requestSubmit());
@@ -669,6 +688,7 @@ test("Agent creation blocks selective Agent-create IAM unavailability even when 
   await page.getByRole("button", { name: "Retry repository choices", exact: true }).click();
   await page.getByText("Select repositories for this Agent.", { exact: false }).waitFor();
   await waitForEnabled(page.getByRole("button", { name: "Create Agent" }));
+  assert.equal(await block.isVisible(), false);
 });
 
 for (const failure of [

@@ -184,7 +184,9 @@ device login. Both bind the Source.
 
 Capabilities do not report whether Compute supplies a Preset's fixed `runtime` binding. `checkRuntimeBinding` preflights it; a `harnessAuth.method` refusal disables **Create Agent** and names the required administrator action.
 
-Before writes, `renderAgentForm` checks the Agent name (`namespaces.mts:namespaceNameProblem`)
+Before writes, `presets.mts:refuseUnused` stops a submit while a chosen Preset is unused.
+When `repositories.mts:blocksCreate` holds, the action row names repository choices as the
+cause beside **Open Repositories**. `renderAgentForm` checks the Agent name (`namespaces.mts:namespaceNameProblem`)
 and workspace files (`agents/workspace.mts:workspaceFileProblem`); file errors select
 their tab (`dom.mts:revealField`). If a readable Secret is denied `operate`, the form disables **Create
 new Secret** and refuses a typed key only when it would create a new Secret. Managed Source

@@ -84,6 +84,7 @@ const PLUGIN_JSON_ERROR = "Enter a valid Plugin selections JSON object.";
 
 async function openPluginJson(page: Page) {
   // Create Agent keeps the plugin fields on the Plugins tab; an Agent page needs no such step.
+  await page.locator("#agent-plugins").waitFor({ state: "attached" });
   if (await page.locator("#create-tab-plugins").count()) {
     await openCreateTab(page, "plugins");
   }

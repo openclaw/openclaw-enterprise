@@ -2130,7 +2130,8 @@ export const createAgentProvisioningScenarios = {
     path: create,
     actions: repositoryForm,
     rules: [{ path: repositoryOptionsPath, status: 403 }],
-    description: "Denied Agent-create authorization blocks both Configuration and Agent writes.",
+    description:
+      "Denied Agent-create authorization blocks both Configuration and Agent writes. On every tab the action row says that repository choices prevent Create Agent, beside Open Repositories, which selects the Repositories tab and its reason.",
   },
   createRepositoriesAmbiguous: {
     group: "Pages/Create Agent",
@@ -2214,7 +2215,8 @@ export const createAgentProvisioningScenarios = {
     description:
       "A reusable template with required and defaulted variables, chosen in Preset on Basics. Its variables show under the chooser; the form below is unchanged until Use Preset.",
     steps: [
-      "Select Use Preset with Name empty: Name shows its error and the form is unchanged.",
+      "Select Create Agent before Use Preset: Preset says it is not used yet and takes focus, and nothing is saved. Choose No Preset and the message goes.",
+      "Choose Research assistant again. Select Use Preset with Name empty: Name shows its error and the form is unchanged.",
       "Fill Name and select Use Preset. The form is filled from Research assistant, its badge names that Preset, and the variables and Use Preset no longer show.",
       "Choose default-codex in Preset. It has no variables to fill, and still waits for Use Preset: select it, and the form is filled from default-codex.",
     ],

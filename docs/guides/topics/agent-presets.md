@@ -104,7 +104,8 @@ selected runtime before relying on it.
 2. The form opens on **Basics** with **No Preset**. In **Preset**, choose your
    Preset, fill its variables, and select **Use Preset**. The installed
    [`default-codex` copy](../../reference/presets.md#plain-console-default) is
-   chosen the same way. The form does not change until then. If the form has
+   chosen the same way. The form does not change until then, and **Create Agent**
+   waits: select **Use Preset**, or choose the earlier option again. If the form has
    changes, confirm that the draft can be discarded. The form then holds the
    rendered copy and shows a **From Preset** badge.
    To create an Agent without a saved setup, keep **No Preset**.
