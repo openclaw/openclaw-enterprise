@@ -60,7 +60,7 @@ and kubeconfig. Setup checks OpenClaw's Google Workspace and Codex's Linear.
 | -------------------------------------- | ------------------- | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `model-ui`                             | Focused label only  | OpenClaw        | Real model turn and native browser response.                                                                                                                                     |
 | `scratch-volume`                       | Yes — OpenShell job | Codex           | Admitted scratch and workspace access through real tools, frozen selection, and missing/wrong-UID claim refusal.                                                                 |
-| `scim-staging`                         | No                  | None            | [Provision and remove a User and Group](#scim-staging).                                                                                                                          |
+| `scim-staging`                         | No                  | None            | [Provision and remove a User and Group](../../guides/deploy/scim-users.md#test-a-disposable-staging-installation).                                                               |
 | `oidc-agent-chat`                      | Yes, separate job   | OpenClaw        | First-login Default user enrollment, returning Keycloak sign-in, signed admission claims, owner creation and deployment, browser reply, administrative and sibling-Agent denial. |
 | `console-secrets`                      | Yes (Codex)         | OpenClaw, Codex | Create and manage Console Secrets referenced by Agent drafts; Namespace deletion refusal identifies the deployed Agent and links its cleanup controls.                           |
 | `agent-audit`                          | Yes (Compose)       | Codex           | Exact Agent grant; links to the deployed Agent's queue, claim and result records; record for a successful Agent read.                                                            |
@@ -216,30 +216,6 @@ and requires a connected identity and
 `OCC_TEST_QA_CONCURRENCY=1..4` selects workers (default `2`). Installations and
 Slack run sequentially. Allow up to 4 GiB per gateway beyond shared services.
 
-### SCIM staging
-
-Reserve a disposable [SCIM Installation](../../guides/deploy/scim-users.md).
-Stop other directory writers. Enable SCIM and Groups with an empty directory,
-no active token and one verified HTTPS origin. Read the Installation ID at
-`GET /installation` and `sourceId` and `providerId` at `GET /api/auth/scim`.
-Set `origin`, `installation`, `source` and `provider` to these values.
-Set `email` to the recovery address and `file` to a runner-owned regular
-password file with mode `0600`. Run the scenario alone from the repository root.
-
-```sh
-unset OCC_TEST_QA_PRESET
-OCC_TEST_QA_MATRIX=1 OCC_TEST_QA_SCENARIOS=scim-staging \
-OCC_TEST_QA_INSTALLATION=staging OCC_TEST_QA_SCIM_DISPOSABLE=1 \
-OCC_TEST_QA_SCIM_ORIGIN="$origin" OCC_TEST_QA_SCIM_INSTALLATION_ID="$installation" \
-OCC_TEST_QA_SCIM_SOURCE="$source" OCC_TEST_QA_SCIM_PROVIDER_ID="$provider" \
-OCC_TEST_QA_SCIM_ADMIN_EMAIL="$email" OCC_TEST_QA_SCIM_ADMIN_PASSWORD_FILE="$file" \
-node --test tests/integration/qa-matrix-real.test.mjs
-```
-
-Check `matrix.json` in the printed evidence directory. The scenario revokes
-its token and signs out. The deleted account and empty native group persist.
-After interruption, verify revocation and dispose of the Installation.
-
 ### Local inputs
 
 Prepare [Kubernetes](../kubernetes.md) and
@@ -376,6 +352,12 @@ OCC_TEST_QA_MATRIX=1 node --env-file="$TEST_ENV_FILE" \
 Selected tests and cleanup must pass for the tested commit. Selection records run,
 attempt and SHA. For focused PRs, match `sourceSha` to the merge SHA; its parents
 must match the recorded base then head.
+
+If the parents differ, the selector stops before it creates the test matrix.
+The error shows the checkout SHA, the event’s base and head, and the parent count
+and the first two parent IDs. `invalid` means an ID was missing or malformed.
+Check both refs. A rerun keeps the original SHA and ref. If the source changed,
+use a fresh pull request event for the intended commits.
 
 Focused Keycloak requires both manifest cases and cleanup to pass. Focused OpenClaw
 requires one `kubernetes/OpenClaw` `matrix.json` cell with only `model-ui`, passing

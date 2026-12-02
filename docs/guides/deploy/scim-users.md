@@ -156,7 +156,27 @@ changes.
 
 ## Test a disposable staging Installation
 
-Use the [SCIM staging scenario](../../testing/ci/qa-advisory.md#scim-staging) on a disposable Installation.
+Run the [QA scenario](../../testing/ci/qa-advisory.md) only on a disposable Installation.
+Stop other directory writers. Enable SCIM and Groups with an empty directory,
+no active token and one verified HTTPS origin. Read the Installation ID at
+`GET /installation` and `sourceId` and `providerId` at `GET /api/auth/scim`.
+Set `origin`, `installation`, `source` and `provider` to these values.
+Set `email` to the recovery address and `file` to a runner-owned regular
+password file with mode `0600`. Run the scenario alone from the repository root.
+
+```sh
+unset OCC_TEST_QA_PRESET
+OCC_TEST_QA_MATRIX=1 OCC_TEST_QA_SCENARIOS=scim-staging \
+OCC_TEST_QA_INSTALLATION=staging OCC_TEST_QA_SCIM_DISPOSABLE=1 \
+OCC_TEST_QA_SCIM_ORIGIN="$origin" OCC_TEST_QA_SCIM_INSTALLATION_ID="$installation" \
+OCC_TEST_QA_SCIM_SOURCE="$source" OCC_TEST_QA_SCIM_PROVIDER_ID="$provider" \
+OCC_TEST_QA_SCIM_ADMIN_EMAIL="$email" OCC_TEST_QA_SCIM_ADMIN_PASSWORD_FILE="$file" \
+node --test tests/integration/qa-matrix-real.test.mjs
+```
+
+Check `matrix.json` in the printed evidence directory. The scenario revokes
+its token and signs out. The deleted account and empty native group persist.
+After interruption, verify revocation and dispose of the Installation.
 
 For interoperability, connect a dedicated IdP to the intended ingress.
 Confirm signed sign-in, profile updates, group permissions, token rotation,

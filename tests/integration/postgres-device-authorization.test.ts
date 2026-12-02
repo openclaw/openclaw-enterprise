@@ -664,8 +664,11 @@ test(
     assert.ok(revision?.credentialDeployment);
     assert.deepEqual(revision.sandboxPolicy?.additions ?? [], []);
     assert.deepEqual(
-      revision.credentialDeployment.networkAccessPolicy.allowed,
       revision.credentialDeployment.injectionPolicies[0]?.allowedRequests,
+      revision.credentialDeployment.networkAccessPolicy.allowed.map((request) => ({
+        ...request,
+        presentation: { header: "authorization" },
+      })),
     );
     assert.deepEqual(
       revision.credentialDeployment.bindings.map(({ bindingRef, sourceRef, consumer }) => ({

@@ -954,12 +954,19 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
         bindingRef: "repository",
         sourceRef: { kind: "credential_source" as const, namespaceId, id: repoSourceId },
         consumer: { kind: "repository" as const },
-        projection: { environment: "GITHUB_TOKEN", presentation: "github_repository" as const },
+        projection: { environment: "GITHUB_TOKEN" },
       },
     ],
     injectionPolicies: [
       deployment.injectionPolicies[0]!,
-      { bindingRef: "repository", allowedRequests: [gitInfo, gitUpload, ghPrCreate] },
+      {
+        bindingRef: "repository",
+        allowedRequests: [
+          { ...gitInfo, presentation: { header: "authorization" } },
+          { ...gitUpload, presentation: { header: "authorization" } },
+          { ...ghPrCreate, presentation: { header: "authorization" } },
+        ],
+      },
     ],
     networkAccessPolicy: {
       allowed: [{ ...route, subject: "agent" as const }, gitInfo, gitUpload, ghPrCreate],
@@ -1558,12 +1565,18 @@ test("Strands Box staged repository revision skips OpenShell inspectedWorkspace 
           bindingRef: "repository",
           sourceRef: { kind: "credential_source" as const, namespaceId, id: repoSourceId },
           consumer: { kind: "repository" as const },
-          projection: { environment: "GITHUB_TOKEN", presentation: "github_repository" as const },
+          projection: { environment: "GITHUB_TOKEN" },
         },
       ],
       injectionPolicies: [
         deployment.injectionPolicies[0]!,
-        { bindingRef: "repository", allowedRequests: [gitInfo, gitUpload] },
+        {
+          bindingRef: "repository",
+          allowedRequests: [
+            { ...gitInfo, presentation: { header: "authorization" } },
+            { ...gitUpload, presentation: { header: "authorization" } },
+          ],
+        },
       ],
     },
     compute: { ...staged.revision.compute },
