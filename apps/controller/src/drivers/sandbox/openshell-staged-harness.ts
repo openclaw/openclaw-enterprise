@@ -62,7 +62,10 @@ const server = net.createServer((peer) => {
         }
         if (projection.account !== undefined) {
           if (projection.environment !== "CODEX_ACCESS_TOKEN") throw new Error();
-          environment.OCE_CODEX_CHATGPT_ACCOUNT = JSON.stringify(projection.account);
+          // The JWT alias must name the exact Provider key selected for this account.
+          environment.OCE_CODEX_CHATGPT_ACCOUNT = JSON.stringify({
+            ...projection.account, runtimeEnvironment: projection.runtimeEnvironment,
+          });
         }
       }
       if (Object.keys(pluginAliases).length > 0) {

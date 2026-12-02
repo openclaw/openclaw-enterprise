@@ -9,6 +9,7 @@ import {
 } from "./composition/strands-box-credential-admission.ts";
 import { admitOpenShellRepositoryCredentials } from "./composition/openshell-credential-admission.ts";
 import { StrandsBoxSandboxDriver } from "./drivers/sandbox/strands-box.ts";
+import { OpenShellTokenServiceDriver } from "./drivers/token-service/openshell.ts";
 import { OCCTokenServiceDriver } from "./drivers/token-service/occ.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { NamespaceLifecycleEvidence, PersistedNamespace } from "@openclaw-enterprise/occ";
@@ -6949,10 +6950,13 @@ export class ControllerWorker {
       },
     }));
     try {
-      // A Proxy can reuse a Provider copy. Check OAuth custody before allowing that reuse;
-      // if the grant is expired, only the API can renew it and the next attempt can proceed.
+      // Native attachment checks the authoritative Provider without exporting a token.
+      // Other Proxies can reuse a copy, so first verify the OAuth grant is still usable.
       for (const binding of bindings) {
-        if (current.sources.get(binding.binding.sourceRef.id)?.type !== "oauth2-refresh-token") {
+        if (
+          current.owner instanceof OpenShellTokenServiceDriver ||
+          current.sources.get(binding.binding.sourceRef.id)?.type !== "oauth2-refresh-token"
+        ) {
           continue;
         }
         try {

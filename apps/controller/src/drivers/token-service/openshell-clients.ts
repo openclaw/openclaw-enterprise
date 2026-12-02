@@ -319,6 +319,20 @@ export class OpenShellClientSecrets {
     return { ...placed, secret };
   }
 
+  /** The caller holds the Client row lock until the Gateway binds the Secret by ID. */
+  async reference(
+    client: OAuthClientSecretInstance,
+    workspace: string,
+    endpoint: string,
+    signal: AbortSignal,
+  ) {
+    const placed = await this.current(client, signal);
+    if (placed.workspace !== workspace || !placed.secret.allowedEndpoints.includes(endpoint)) {
+      conflict();
+    }
+    return placed.name;
+  }
+
   async rotate(client: CredentialClientSecretInstance, value: string, signal: AbortSignal) {
     checkValue(value);
     if (client.kind !== "oauth2") {

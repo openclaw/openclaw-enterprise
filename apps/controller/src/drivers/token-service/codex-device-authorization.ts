@@ -1,5 +1,10 @@
+import { randomUUID } from "node:crypto";
+
 import type {
   CredentialSourceDeviceAuthorization,
+  TokenServiceDeviceAuthorizationContext,
+  TokenServiceDeviceAuthorizationResult,
+  TokenServiceDriver,
   OAuthConnectionGrant,
   OAuthBuiltinCodexSourceConsent,
 } from "@openclaw-enterprise/contracts";
@@ -7,6 +12,7 @@ import { BUILTIN_CODEX_OAUTH_PRESET } from "../../backends/token-service/codex-o
 import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 import {
   BrowserAuthorizationError,
+  ResourceStateConflictError,
   DeviceAuthorizationStartError,
   parseOAuthGrantedScopes,
   readOAuthTokenResponse,
@@ -213,6 +219,38 @@ export async function pollCodexDeviceAuthorization(
         identity.chatgpt_account_is_fedramp === true || access.chatgpt_account_is_fedramp === true,
     },
   };
+}
+
+export async function enrollCodexDeviceAuthorization(
+  privateState: string,
+  context: TokenServiceDeviceAuthorizationContext,
+  beforeCreate: () => Promise<void>,
+  createSource: TokenServiceDriver["createSource"],
+  signal: AbortSignal,
+): Promise<TokenServiceDeviceAuthorizationResult> {
+  const result = await pollCodexDeviceAuthorization(privateState, signal);
+  if (!result) {
+    return { status: "pending" };
+  }
+  // The control plane rechecks the exact saved Agent, session, and Namespace authority
+  // after the issuer grants and before this owner publishes any Source or custody.
+  await beforeCreate();
+  signal.throwIfAborted();
+  const { account, ...grant } = result;
+  const source = await createSource(
+    {
+      type: "oauth2-refresh-token",
+      namespaceId: context.namespaceId,
+      name: `Codex account ${randomUUID()}`,
+      consent: { kind: "builtin_codex", ownerPrincipalId: context.ownerPrincipalId, account },
+      grant,
+    },
+    signal,
+  );
+  if (source.type !== "oauth2-refresh-token") {
+    throw new ResourceStateConflictError("The TokenService returned an invalid OAuth Source.");
+  }
+  return { status: "ready", source };
 }
 
 /** Renew only the server-owned Codex grant; OAuth Templates continue to use their pinned client. */

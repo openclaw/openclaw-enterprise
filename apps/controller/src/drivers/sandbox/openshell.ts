@@ -1568,17 +1568,17 @@ try {
 // Withdrawal omits the credential on restart. Let the Harness hold that failure
 // through its authenticated status endpoint instead of exiting before its loader.
 const OPENSHELL_CHATGPT_AUTH_BOOTSTRAP = String.raw`{
-  const placeholder = process.env.CODEX_ACCESS_TOKEN;
-  const binding = typeof placeholder === "string"
-    ? /^openshell:resolve:env:(s[0-9a-f]{64}_CODEX_ACCESS_TOKEN)$/.exec(placeholder)
-    : null;
-  if (placeholder !== undefined && binding === null) {
-    throw new Error("Codex OAuth requires an OpenShell refresh-managed credential binding.");
-  }
   const account = JSON.parse(process.env.OCE_CODEX_CHATGPT_ACCOUNT ?? "null");
   if (!account || typeof account.accountId !== "string" || !account.accountId ||
       typeof account.planType !== "string" || !account.planType) {
     throw new Error("Codex OAuth account metadata is unavailable.");
+  }
+  const placeholder = process.env.CODEX_ACCESS_TOKEN;
+  const binding = typeof placeholder === "string"
+    ? /^openshell:resolve:env:(s[0-9a-f]{64}_([A-Z][A-Z0-9_]*))$/.exec(placeholder)
+    : null;
+  if (placeholder !== undefined && (!binding || binding[2] !== (account.runtimeEnvironment ?? "CODEX_ACCESS_TOKEN"))) {
+    throw new Error("Codex OAuth requires an OpenShell refresh-managed credential binding.");
   }
   if (binding !== null) {
     const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
@@ -3698,7 +3698,9 @@ export class OpenShellSandboxDriver implements SandboxDriver {
       ({ bindingRef, environment, placeholder, account }) => {
         const binding = bindings.find((candidate) => candidate.bindingRef === bindingRef)!;
         const runtimeEnvironment =
-          this.nativeSourceOwner && placeholder.kind === "runtime"
+          this.nativeSourceOwner &&
+          binding.consumer.kind !== "repository" &&
+          placeholder.kind === "runtime"
             ? openShellSourceCredentialEnvironment(binding.sourceRef.id)
             : undefined;
         if (runtimeEnvironment !== undefined && projectionEnvironments.has(runtimeEnvironment)) {
@@ -5730,6 +5732,7 @@ export class OpenShellSandboxDriver implements SandboxDriver {
         context.revision,
         baseline,
         narrowOpenShellRepositoryRoutes(context.revision, routes),
+        this.nativeSourceOwner,
       ).combined;
     }
     const status = await client.getPolicyStatus(request, context.signal);
