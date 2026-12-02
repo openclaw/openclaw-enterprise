@@ -915,6 +915,45 @@ esac
       harnessFields: [movedHarnessCreated, "revisionToHarnessPodLatestReadyMs=13875"],
       snapshot: validSnapshot,
     },
+    // Resource timestamps lose fractions of a second. The node log still
+    // distinguishes a connection before revision creation from one after it.
+    {
+      ...movedGatewayTiming,
+      label: "Harness starts in the revision's first second",
+      items: [
+        pod,
+        {
+          ...nodePod,
+          metadata: { ...nodePod.metadata, creationTimestamp: "2026-03-02T06:59:58Z" },
+          status: {
+            ...nodePod.status,
+            containerStatuses: [{ ...agent, state: running("2026-03-02T06:59:58Z") }],
+          },
+        },
+      ],
+      harnessFields: ["revisionToHarnessPodLatestReadyMs=13875"],
+      node: {
+        stdout: `2026-03-02T06:59:58.124999999Z ${hello}\n2026-03-02T06:59:58.500Z ${hello}\n`,
+        current: currentNode.replace("07:00:05", "06:59:58"),
+        fields: "revisionToEarliestSampledHelloMs=375",
+      },
+    },
+    {
+      label: "Gateway created in the revision's first second",
+      context,
+      items: [pod, nodePod],
+      fields: movedGatewayTiming.fields,
+      submitted: { id: revision, createdAt: "2026-03-02T07:00:00.125Z" },
+      harnessFields: [
+        "revisionToHarnessPodCreationMs=1875",
+        "revisionToHarnessPodLatestReadyMs=11875",
+      ],
+      node: {
+        stdout: connected,
+        current: currentNode,
+        fields: "revisionToEarliestSampledHelloMs=9998",
+      },
+    },
     ...[
       {
         label: "earliest sampled hello and latest preceding upgrade refusal in the exact Harness",

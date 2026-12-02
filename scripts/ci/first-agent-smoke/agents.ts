@@ -651,7 +651,9 @@ async function logNodeConnection(sample: GatewayTimingSample, pod: Pod, revision
     agent.state?.waiting != null ||
     agent.state?.terminated != null ||
     started === undefined ||
-    podInterval(revisionCreated, started) === undefined
+    // The kubelet drops milliseconds. Compare whole seconds here and check
+    // the precise log timestamp against the revision below.
+    started < Math.floor(revisionCreated / 1000) * 1000
   ) {
     return;
   }
@@ -830,13 +832,11 @@ export async function readyGateway(
         const harness = logHarnessPodOffsets(pods, agentId, revisionId, revisionCreated, context);
         // The snapshot has an Agent label and a revision-derived name. The
         // revision label on the selected Pod also binds its mount to this deployment.
-        if (
-          elapsed !== undefined &&
-          namespace &&
-          gateway.metadata.labels["openclaw.dev/revision"] === revisionId
-        ) {
-          // All optional reads, including follow-ups, share one monotonic deadline.
-          const sample = { stack, namespace, deadline: performance.now() + gatewayTimingBudgetMs };
+        const matchesRevision =
+          namespace && gateway.metadata.labels["openclaw.dev/revision"] === revisionId;
+        // All optional reads, including follow-ups, share one monotonic deadline.
+        const sample = { stack, namespace, deadline: performance.now() + gatewayTimingBudgetMs };
+        if (elapsed !== undefined && matchesRevision) {
           const replicaSetOwner =
             gateway.metadata.deletionTimestamp == null
               ? controllingOwner(gateway.metadata.ownerReferences, "ReplicaSet")
@@ -870,13 +870,14 @@ export async function readyGateway(
               );
             }
           }
-          if (
-            context === "channel-proxy-move-deploy-a" &&
-            harness &&
-            revisionCreated !== undefined
-          ) {
-            await logNodeConnection(sample, harness, revisionCreated);
-          }
+        }
+        if (
+          context === "channel-proxy-move-deploy-a" &&
+          matchesRevision &&
+          harness &&
+          revisionCreated !== undefined
+        ) {
+          await logNodeConnection(sample, harness, revisionCreated);
         }
       } catch {
         // An unavailable sample must not change the readiness result.

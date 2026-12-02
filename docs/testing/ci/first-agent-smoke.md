@@ -183,12 +183,12 @@ both values. Timings already logged remain available. All optional ConfigMap,
 ReplicaSet and Deployment reads share a two-second deadline.
 
 For `channel-proxy-move-deploy-a`, two log samples share the remaining time.
-The Worker reports `channelPrepareMs` for the longest sampled channel preparation,
-including `channelWaitInstalledMs` when it recorded the wait for the proxy configuration.
+The test reports `channelPrepareMs` for the longest channel preparation in the Worker sample.
+That time includes `channelWaitInstalledMs` when the Worker waits for the proxy configuration.
 The Harness log shows when the workspace node reported a connection.
 
 - `revisionToEarliestSampledHelloMs` runs from revision creation to the earliest connection in the sample.
-- `lastSampled503ToHelloMs` runs from the last WebSocket upgrade 503 before that connection to the connection itself. It is absent if the sample has no such 503.
+- `lastSampled503ToHelloMs` measures the wait after the last WebSocket upgrade that returned 503 before that connection. Without a preceding 503 in the sample, the test omits this field.
 
 The sample can miss earlier attempts. Check the workspace reads below to see when
 the saved file matched.
