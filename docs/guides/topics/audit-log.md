@@ -115,7 +115,7 @@ chat continues when PostgreSQL cannot save a runtime event.
 Use the [tool, approval, and send audit guide](agent-runtime-audit.md#tools-approvals-and-policy)
 to follow a tool request, policy decision, review, and attempt. To inspect
 permitted tool fields, [open the linked event](#open-the-message-for-a-turn).
-For network decisions, see [OpenShell audit](openshell-audit.md).
+For the OpenShell limit, see [network decision audit availability](openshell-audit.md).
 
 ### Recover delayed runtime events
 
@@ -178,8 +178,7 @@ these types at 1 GiB of total `occ.audit_events` table and index size (other
 event types can still grow the table, and concurrent writes can push usage
 slightly past the limit). Gateway runtime events stop earlier at 90 % of the
 limit (`gateway_runtime_audit_headroom`) so control-plane events retain
-headroom; [OpenShell network decisions](openshell-audit.md) stop at 75 % of
-the limit. The Gateway [retries](#recover-delayed-runtime-events) its events.
+headroom. The Gateway [retries](#recover-delayed-runtime-events) its events.
 
 Check capacity before enabling Control Plane audit and while it runs:
 

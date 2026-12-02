@@ -423,10 +423,15 @@ test("Installation inspection returns accepted Driver values, redacts protected 
   });
   assert.equal(record(computeNetwork.dns).podLabels, "[redacted]");
   assert.equal(computeRuntime.gatewayNodeSelector, "[redacted]");
-  const sandbox = record(record(descriptors.get("sandbox")).startupConfiguration);
+  const sandboxDescriptor = record(descriptors.get("sandbox"));
+  const sandbox = record(sandboxDescriptor.startupConfiguration);
+  const schemaProperties = record(record(sandboxDescriptor.configurationSchema).properties);
   const gateway = record(sandbox.gateway);
   const networkPolicy = record(records(record(sandbox.policy).networkPolicies)[0]);
-  assert.equal(Object.hasOwn(sandbox, "integrationMode"), false);
+  for (const removed of ["integrationMode", "sandboxNamePrefix"]) {
+    assert.equal(Object.hasOwn(schemaProperties, removed), false);
+    assert.equal(Object.hasOwn(sandbox, removed), false);
+  }
   assert.deepEqual(gateway, {});
   assert.deepEqual(networkPolicy.binaries, [{ path: "/usr/bin/model-client" }]);
   assert.equal(record(records(networkPolicy.endpoints)[0]).host, "[redacted]");

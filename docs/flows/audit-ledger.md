@@ -74,7 +74,6 @@ graph TD
   ToolGate -->|Yes| Dispatch["Continue tool checks"]
   ToolGate -->|No| RefuseTool["Refuse this tool"]
   Dispatch -->|Observed result| Gateway
-  Supervisor["OpenShell network decision"] -->|Enrolled Sandbox| Ledger
   Embedded["OpenClaw embedded or dedicated worker"] -->|Model calls and attempts| Gateway
   Codex["Dedicated Codex"] -->|Sessions, turns, responses| Gateway
   Gateway["Gateway reports runtime activity"] --> Local{"Queue event on disk?"}
@@ -323,16 +322,9 @@ link on both list (`SELECT_AGENT_AUDIT`) and `/message`
 `apps/controller/src/http/openshell-runtime-audit.ts`, and
 `apps/controller/src/http/openshell-network-audit.ts`
 
-The Driver enrolls each revision's Sandbox ID in
-`occ.sandbox_runtime_audit_bindings` (`bindSandboxRuntimeAudit` serializes on
-`occ.agents`) and removes it on cleanup. The private receiver requires
-uncompressed `application/x-protobuf` (`415` otherwise), authenticates the
-exporter, enforces rate limits (`429 RATE_LIMITED`) and concurrency `1`
-(`503 receiver_busy`), decodes via a bounded protobuf wire reader
-(`MAX_RECORDS = 101`, 2 MiB), and batch-inserts via `appendSandboxRuntimeAudit`.
-Past 75 % (`openshell_audit_headroom`), OCC returns `503`
-(`AUDIT_HEADROOM_EXCEEDED`). It logs refused batches, unenrolled Sandboxes, and
-loss reports. See [OpenShell audit setup](../guides/topics/openshell-audit.md).
+The bundled OpenShell Sandbox Driver reuses a Sandbox ID across Agent revisions.
+OCC rejects exporter configuration for this Driver because a delayed decision
+cannot be attributed to one revision. See [network decision audit availability](../guides/topics/openshell-audit.md).
 
 ### 11. A receipt owner authorizes a covered send
 
@@ -371,6 +363,7 @@ do not issue those receipts.
 
 ## Changelog
 
+- 2026-12-03 11:02: Record the managed Sandbox network audit limit and keep Gateway runtime audit separate. (authoring-run/489ab2b3-7eba-4137-8fd8-7502b8dd4ed8 - 1a197ac46398b8fd3f0cdca9c9f0d517e9ea1505)
 - 2026-12-04 10:30: Trace the PostgreSQL runtime evidence read for pages and linked messages. (authoring-run/19a661a6-7191-4460-9b04-08ac601c7ee0 - 00cd8bbeae5478bd83f457bfc6479e2ea328af3f)
 
 - 2026-12-04 04:42: Distinguish Repository broker receipts from retired Proxy records. (authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832 - 645f15fb7aac940e796b84c6c0ed609d96cb7834)
