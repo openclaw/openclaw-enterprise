@@ -3760,7 +3760,7 @@ test("Paging a saved tool's approvers keeps the focused search and new people in
   await tool.getByRole("option", { name: /Morgan Kim.*@morgan\.kim/u }).waitFor();
 
   // A clipped option is still "visible" to Playwright. Hit-test each label without scrolling it.
-  async function expectPage(identities: [string, string][]) {
+  async function expectPage(identities: [string, string][], active: string | null = null) {
     await nextFrames(page);
     for (const [name, handle] of identities) {
       const option = tool.getByRole("option").filter({ hasText: handle });
@@ -3790,7 +3790,7 @@ test("Paging a saved tool's approvers keeps the focused search and new people in
       }),
       "the search and its focus ring fit inside the pane",
     );
-    assert.equal(await people.getAttribute("aria-activedescendant"), null);
+    assert.equal(await people.getAttribute("aria-activedescendant"), active);
     assert.equal(await tool.locator(".slack-directory-chip").count(), 0);
     assert.equal(await draft.inputValue(), before);
   }
@@ -3817,15 +3817,17 @@ test("Paging a saved tool's approvers keeps the focused search and new people in
 
   // Put the short menu above the search before growing it. Resize after scrolling so the
   // open picker measures the available space, as it does when the user resizes the window.
-  async function nextFromShortPage() {
+  async function pageFromAbove(button: Locator, width: number, height: number) {
     const field = tool.locator(".slack-directory-field");
-    await page.setViewportSize({ width: 1440, height: 520 });
+    await page.setViewportSize({ width, height: height - 4 });
     await field.evaluate((node) => node.scrollIntoView({ block: "end" }));
-    await page.setViewportSize({ width: 1440, height: 524 });
+    await page.setViewportSize({ width, height });
     await nextFrames(page);
     await page.keyboard.press("Tab");
-    await page.keyboard.press("Tab");
-    assert.ok(await next.evaluate(hasVisibleFocus));
+    if (button === next) {
+      await page.keyboard.press("Tab");
+    }
+    assert.ok(await button.evaluate(hasVisibleFocus));
     assert.ok(
       await field.evaluate((node) => {
         const panel = node.querySelector(".slack-directory-panel")!.getBoundingClientRect();
@@ -3835,7 +3837,7 @@ test("Paging a saved tool's approvers keeps the focused search and new people in
           panel.bottom <= node.getBoundingClientRect().top
         );
       }),
-      "the short page fits above the search before Next",
+      "the short page fits above the search before paging",
     );
     await page.keyboard.press("Enter");
   }
@@ -3847,7 +3849,15 @@ test("Paging a saved tool's approvers keeps the focused search and new people in
       displayName,
       name: `${name}.${region}`,
     }));
-    const data = { ...workspace, candidates: rows, complete: nextCursor === undefined, nextCursor };
+    if (nextCursor === undefined) {
+      // The final batch ends with one person on the last page.
+      rows.pop();
+      rows[1] = { id: "UTEST102WEST", displayName: "Alexandra Chen", name: "alexandra.chen.west" };
+    }
+    const data =
+      nextCursor === undefined
+        ? { ...workspace, candidates: rows, complete: true }
+        : { ...workspace, candidates: rows, complete: false, nextCursor };
     return holdRequests(t, page, directoryUrl, {
       method: "POST",
       once: true,
@@ -3859,7 +3869,7 @@ test("Paging a saved tool's approvers keeps the focused search and new people in
   await next.click();
   await tool.getByRole("option", { name: /Taylor Reed.*@taylor\.reed/u }).waitFor();
   const held = await holdPage("east", "last-people");
-  await nextFromShortPage();
+  await pageFromAbove(next, 1440, 524);
   await held.requested;
   await nextFrames(page);
   const height = await pane.evaluate((node) => node.clientHeight);
@@ -3891,7 +3901,7 @@ test("Paging a saved tool's approvers keeps the focused search and new people in
   await next.click();
   await tool.getByRole("option", { name: /Taylor Reed.*@taylor\.reed\.east/u }).waitFor();
   const arriving = await holdPage("west");
-  await nextFromShortPage();
+  await pageFromAbove(next, 1440, 524);
   await arriving.requested;
   await nextFrames(page);
   assert.ok(await people.evaluate(hasVisibleFocus));
@@ -3906,8 +3916,31 @@ test("Paging a saved tool's approvers keeps the focused search and new people in
   // Going back and forward must keep the same person readable without another lookup.
   await previous.click();
   await tool.getByRole("option", { name: /Taylor Reed.*@taylor\.reed\.east/u }).waitFor();
-  await nextFromShortPage();
+  await pageFromAbove(next, 1440, 524);
   await expectPage([["Alex Chen", "@alex.chen.west"]]);
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("Tab");
+  assert.ok(await previous.evaluate(hasVisibleFocus));
+
+  // Return from the single result at a width where the second person's handle wraps.
+  await next.click();
+  await tool.getByRole("option", { name: /Jordan Bell.*@jordan\.bell\.west/u }).waitFor();
+  await pageFromAbove(previous, 390, 416);
+  await expectPage([["Alex Chen", "@alex.chen.west"]]);
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  const second = tool.getByRole("option", { name: /Alexandra Chen.*@alexandra\.chen\.west/u });
+  assert.ok(
+    await second.evaluate(
+      (row) =>
+        row.querySelector("strong")!.getBoundingClientRect().bottom <=
+        row.querySelector(".hint")!.getBoundingClientRect().top,
+    ),
+    "the handle wraps below the name",
+  );
+  const active = await second.getAttribute("id");
+  assert.ok(active);
+  await expectPage([["Alexandra Chen", "@alexandra.chen.west"]], active);
   await settlePageRequests(page);
   assert.equal(pathRequests(requests, "POST", lookupPath).length, 3);
   assert.deepEqual(pathRequests(requests, "PATCH", path), []);

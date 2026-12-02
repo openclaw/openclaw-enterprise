@@ -619,12 +619,16 @@ export function createSlackDirectoryField({
     const anchor = field.getBoundingClientRect();
     const above = anchor.top - top;
     const below = top + pane.clientHeight - anchor.bottom;
+    const active =
+      activeOption >= 0 && document.activeElement === search
+        ? results.querySelector(".active")
+        : null;
     if (pagingAbove) {
       // The panel grows upward. Add the gap above it to the current list height.
       const room = results.getBoundingClientRect().height + panel.getBoundingClientRect().top - top;
       results.style.setProperty("--slack-directory-room", `${room}px`);
-      const first = results.firstElementChild;
-      if (above <= below || room < (first?.getBoundingClientRect().height ?? 0)) {
+      const target = active ?? results.firstElementChild;
+      if (above <= below || room < (target?.getBoundingClientRect().height ?? 0)) {
         resetPagePlacement();
       }
     }
@@ -636,9 +640,7 @@ export function createSlackDirectoryField({
         : bounds.bottom - anchor.bottom;
       panel.toggleAttribute("data-above", needed > below && needed <= above);
     }
-    if (activeOption >= 0 && document.activeElement === search) {
-      results.querySelector(".active")?.scrollIntoView({ block: "nearest" });
-    }
+    active?.scrollIntoView({ block: "nearest" });
   }
   function resetPagePlacement() {
     pagingAbove = false;
@@ -672,6 +674,7 @@ export function createSlackDirectoryField({
         addExact.scrollIntoView({ block: "nearest", inline: "nearest" });
       }
       if (!placement) {
+        results.tabIndex = -1;
         placement = new ResizeObserver(placePanel);
         for (const node of [pane, field, panel]) {
           placement.observe(node);
@@ -699,7 +702,11 @@ export function createSlackDirectoryField({
     options.forEach((option, index) => option.classList.toggle("active", index === activeOption));
     const active = options[activeOption]!;
     search.setAttribute("aria-activedescendant", active.id);
-    active.scrollIntoView({ block: "nearest" });
+    if (pagingAbove) {
+      placePanel();
+    } else {
+      active.scrollIntoView({ block: "nearest" });
+    }
   }
   async function load(index: number, activateFirst = false): Promise<void> {
     const sourceId = getSourceId();
