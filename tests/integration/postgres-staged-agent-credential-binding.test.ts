@@ -2919,7 +2919,7 @@ test(
         arch?: "arm64" | "amd64";
         agentGrants?: StockBoxGrant[];
         stockLauncher?: boolean;
-        providerHarness?: boolean;
+        providerHarness?: "pod-spec" | "private-status";
         sandboxNetworkPolicyCeiling?: typeof installation.sandboxNetworkPolicyCeiling;
       } = {},
     ) => {
@@ -2927,7 +2927,7 @@ test(
         arch = "arm64",
         agentGrants = [],
         stockLauncher = true,
-        providerHarness = false,
+        providerHarness,
         sandboxNetworkPolicyCeiling = [],
       } = options;
       const box = boxSelection(stockLauncher ? kubernetesNamespace : undefined, arch);
@@ -2945,6 +2945,9 @@ test(
                 network: {
                   ...installation.drivers.compute.configuration.network,
                   providerHarness: { mode: "namespace" as const, port: 18790 },
+                  ...(providerHarness === "private-status" && {
+                    pluginStatusProxySourceCidrs: ["10.42.0.1/32"],
+                  }),
                 },
               },
             },
@@ -3231,7 +3234,7 @@ test(
     );
 
     await t.test(
-      "stock AMD64 Strands Box admits, provisions, activates an Agent and refuses non-stock AMD64",
+      "AMD64 rejects a Strands Box installation without the stock launcher",
       async (subtest) => {
         await assert.rejects(
           loadInstallationFile(
@@ -3252,20 +3255,34 @@ test(
             return true;
           },
         );
+      },
+    );
 
+    for (const { mode, name } of [
+      {
+        mode: "pod-spec",
+        name: "stock AMD64 Strands Box admits, provisions and activates twice without private status",
+      },
+      {
+        mode: "private-status",
+        name: "stock AMD64 Strands Box binds the saved node before the routed replacement Gateway starts",
+      },
+    ] as const) {
+      await t.test(name, async (subtest) => {
         const approved = await createCodexAgent("Box AMD64 Codex");
-        const unapproved = await createCodexAgent("Box AMD64 Codex");
         const box = await mountStockBox(
           subtest,
           stockBoxInstallation({
             arch: "amd64",
-            providerHarness: true,
+            providerHarness: mode,
             agentGrants: [
               { profile: "openai-responses", agentId: approved.id, sourceId: nativeSource.id },
             ],
           }),
         );
-        await assertRefusedBoxDeploy(unapproved, box.app);
+        if (mode === "pod-spec") {
+          await assertRefusedBoxDeploy(await createCodexAgent("Box AMD64 Codex"), box.app);
+        }
 
         type Harness = Awaited<ReturnType<typeof attachStagedBoxKubernetesHarness>>;
         const deployAndStop = async (previous?: Harness) => {
@@ -3312,6 +3329,18 @@ test(
                   .revision?.id,
                 revision.id,
               );
+
+              if (mode === "private-status") {
+                // The first pairing applies on a running Gateway. Its replacement must
+                // start with the saved device already bound to the new revision.
+                const expected = { revisionId: revision.id, deviceId: "node-1" };
+                assert.deepEqual(harness.firstGatewayStart(), {
+                  atStart: previous ? expected : undefined,
+                  current: expected,
+                });
+              } else {
+                assert.equal(harness.firstGatewayStart(), "pod-spec");
+              }
 
               const deployment = harness.getObject<V1Deployment>("Deployment", harness.harnessName);
               assert.ok(deployment);
@@ -3385,8 +3414,8 @@ test(
         assert.notEqual(next.revision.id, first.revision.id);
         assert.notEqual(next.harness.podUid, first.harness.podUid);
         assert.equal(next.harness.hasObject("Deployment", first.harness.harnessName), false);
-      },
-    );
+      });
+    }
 
     await t.test(
       "a missing tenant Namespace cannot confirm a mixed Gateway and Proxy withdrawal",
