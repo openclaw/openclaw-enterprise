@@ -122,11 +122,9 @@ function checkSourceRole(grant: GatewayRuntimeAuditGrant, event: RuntimeAuditObs
   }
 }
 
-function auditEvidence(
-  installationId: string,
-  grant: GatewayRuntimeAuditGrant,
-  event: RuntimeAuditObservation,
-) {
+function auditEvidence(installationId: string, grant: GatewayRuntimeAuditGrant, body: unknown) {
+  const event = parseObservation(body);
+  checkSourceRole(grant, event);
   const { action, eventId, occurredAt, ...details } = event;
   // Repeated trace exports and queue retries refer to the same HTTP attempt.
   const identity =
@@ -298,9 +296,7 @@ export function registerGatewayRuntimeAudit(
             "The runtime audit credential does not match the source.",
           );
         }
-        const event = parseObservation(request.body);
-        checkSourceRole(grant, event);
-        return auditEvidence(installationId, grant, event);
+        return auditEvidence(installationId, grant, request.body);
       }),
     );
     if (!saved) {
@@ -315,18 +311,12 @@ export function registerGatewayRuntimeAudit(
       const digest = credentialDigest(request.headers.authorization);
       const saved = await withIngestGuard(digest, reply, () => {
         const replay = parseReplayEnvelope(request.body);
-        const fields = {
-          revisionId: replay.revisionId,
-          source: replay.source,
-          endpoint: replay.endpoint,
-          body: replay.body,
-        };
         const sourceHeader = request.headers["x-openclaw-runtime-audit-source"];
         return writer.appendGatewayRuntimeAuditReplay(
           digest,
           typeof sourceHeader === "string" ? sourceHeader : undefined,
           replay,
-          () => verifyRuntimeAuditReplay(fields, replay.verifier, replay.signature),
+          () => verifyRuntimeAuditReplay(replay, replay.verifier, replay.signature),
           (installationId, original) => {
             let decoded: unknown;
             try {
@@ -334,9 +324,7 @@ export function registerGatewayRuntimeAudit(
             } catch {
               throw failure(400, "INVALID_REQUEST", "The runtime audit event is invalid.");
             }
-            const event = parseObservation(decoded);
-            checkSourceRole(original, event);
-            return auditEvidence(installationId, original, event);
+            return auditEvidence(installationId, original, decoded);
           },
         );
       });

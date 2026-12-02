@@ -150,9 +150,6 @@ export function createAuditSink(paths = defaultPaths) {
   const { endpoint, source, scope, revisionId } = readDestination(paths.destinationFile);
   const ca = readFileSync(paths.caFile);
   const token = readFileSync(paths.tokenFile, "utf8").trim();
-  if (!/^[A-Za-z0-9_-]{43}$/.test(token)) {
-    throw new Error("Invalid runtime audit credential.");
-  }
   const signReplay = createRuntimeAuditReplaySigner(token);
   const currentVerifier = runtimeAuditReplayVerifier(token);
   const headers = {
@@ -275,19 +272,21 @@ export function createAuditSink(paths = defaultPaths) {
     }
     sending = true;
     try {
-      for (
-        let row = next.get(endpoint.href, JSON.stringify([...deferredScopes.keys()]));
-        row && !closed;
-        row = next.get(endpoint.href, JSON.stringify([...deferredScopes.keys()]))
-      ) {
-        const delivery = prepareDelivery(row);
-        if (delivery.invalid) {
-          holdRow(400, row);
-          process.emitWarning("Runtime audit event held for manual retry (HTTP 400).");
-          continue;
+      while (!closed) {
+        const row = next.get(endpoint.href, JSON.stringify([...deferredScopes.keys()]));
+        if (!row) {
+          break;
         }
-        const signal = AbortSignal.any([shutdown.signal, AbortSignal.timeout(2000)]);
-        const status = await post(delivery.url, headers, ca, delivery.body, signal);
+        const delivery = prepareDelivery(row);
+        const status = delivery.invalid
+          ? 400
+          : await post(
+              delivery.url,
+              headers,
+              ca,
+              delivery.body,
+              AbortSignal.any([shutdown.signal, AbortSignal.timeout(2000)]),
+            );
         if (closed) {
           return;
         }

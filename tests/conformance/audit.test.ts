@@ -6,7 +6,7 @@ import { createServer as createHttpsServer } from "node:https";
 import { createRequire, registerHooks } from "node:module";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { getCACertificates, setDefaultCACertificates } from "node:tls";
 import { readAgentAuditMessage } from "../../apps/controller/src/gateway/audit-message-client.ts";
 import {
@@ -288,7 +288,10 @@ test("dedicated runtime model attempt subscriber accepts HTTP status codes 100..
   assert.equal(events[0]?.httpStatus, 100);
 });
 
-test("runtime audit sink holds invalid queue rows without blocking subsequent valid observations", async (t) => {
+async function runtimeAuditSinkFixture(
+  t: TestContext,
+  respond: (path: string | undefined, body: Record<string, unknown>) => number,
+) {
   const root = await temporaryDirectory(t, "runtime-audit-sink-");
   const certDir = join(root, "tls");
   const queueDirectory = join(root, "queue");
@@ -296,21 +299,14 @@ test("runtime audit sink holds invalid queue rows without blocking subsequent va
   await mkdir(queueDirectory, { mode: 0o700 });
   await chmod(queueDirectory, 0o700);
   const material = await selfSigned(certDir, { subjectAltName: "IP:127.0.0.1" });
-  const received: { path: string | undefined; body: Record<string, unknown> }[] = [];
-  let replayStatus = 204;
   const server = createHttpsServer(
     { key: material.key, cert: material.cert },
     (request, response) => {
       const chunks: Buffer[] = [];
       request.on("data", (chunk: Buffer) => chunks.push(chunk));
       request.on("end", () => {
-        received.push({
-          path: request.url,
-          body: JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>,
-        });
-        response
-          .writeHead(request.url === "/internal/runtime-audit/replay" ? replayStatus : 204)
-          .end();
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+        response.writeHead(respond(request.url, body)).end();
       });
     },
   );
@@ -321,32 +317,59 @@ test("runtime audit sink holds invalid queue rows without blocking subsequent va
       resolve();
     });
   });
-  const activeSinks: Array<{ close(): Promise<void> }> = [];
-  // Close sinks and active keep-alive connections before server.close() so FIFO teardown never hangs.
+  const openSinks: Array<{ close(): Promise<void> }> = [];
+  // Close sinks and keep-alive connections before waiting for the server to close.
   t.after(async () => {
-    await Promise.all(activeSinks.map((entry) => entry.close()));
+    const results = await Promise.allSettled(openSinks.map((entry) => entry.close()));
     server.closeAllConnections();
     await new Promise<void>((resolve, reject) => {
       server.close((error) => (error ? reject(error) : resolve()));
     });
+    for (const result of results) {
+      if (result.status === "rejected") {
+        throw result.reason;
+      }
+    }
   });
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const endpointUrl = `https://127.0.0.1:${address.port}/internal/runtime-audit`;
-  const revisionId = "rev_current";
-  const source = "openclaw";
-  const token = randomBytes(32).toString("base64url");
   const destinationFile = join(root, "destination.json");
   const caFile = join(root, "ca.pem");
   const tokenFile = join(root, "token");
-  await writeFile(destinationFile, JSON.stringify({ url: endpointUrl, source, revisionId }));
   await writeFile(caFile, material.cert);
-  await writeFile(tokenFile, `${token}\n`);
   const paths = { destinationFile, caFile, tokenFile, queueDirectory };
 
+  const openRevisionSink = async (revisionId: string, token: string) => {
+    await writeFile(
+      destinationFile,
+      JSON.stringify({ url: endpointUrl, source: "openclaw", revisionId }),
+    );
+    await writeFile(tokenFile, `${token}\n`);
+    const sink = createAuditSink(paths);
+    assert.ok(sink);
+    openSinks.push(sink);
+    return sink;
+  };
+  return { endpointUrl, queueDirectory, openRevisionSink };
+}
+
+test("runtime audit sink holds invalid queue rows without blocking subsequent valid observations", async (t) => {
+  const received: { path: string | undefined; body: Record<string, unknown> }[] = [];
+  let replayStatus = 204;
+  const { endpointUrl, queueDirectory, openRevisionSink } = await runtimeAuditSinkFixture(
+    t,
+    (path, body) => {
+      received.push({ path, body });
+      return path === "/internal/runtime-audit/replay" ? replayStatus : 204;
+    },
+  );
+  const revisionId = "rev_current";
+  const source = "openclaw";
+  const token = randomBytes(32).toString("base64url");
+
   // Initialize the SQLite schema through the real sink, then inject two invalid rows ahead of a valid one.
-  const initializer = createAuditSink(paths);
-  assert.ok(initializer);
+  const initializer = await openRevisionSink(revisionId, token);
   await initializer.close();
   const scope = createHash("sha256")
     .update(JSON.stringify([source, endpointUrl, revisionId]))
@@ -388,9 +411,7 @@ test("runtime audit sink holds invalid queue rows without blocking subsequent va
     db.close();
   }
 
-  const sink = createAuditSink(paths);
-  assert.ok(sink);
-  activeSinks.push(sink);
+  const sink = await openRevisionSink(revisionId, token);
   const validEventId = randomUUID();
   sink.emit({
     action: "openclaw.runtime.session.started",
@@ -452,11 +473,8 @@ test("runtime audit sink holds invalid queue rows without blocking subsequent va
   } finally {
     rotationDb.close();
   }
-  await writeFile(tokenFile, `${rotatedToken}\n`);
   replayStatus = 503;
-  const rotatedSink = createAuditSink(paths);
-  assert.ok(rotatedSink);
-  activeSinks.push(rotatedSink);
+  const rotatedSink = await openRevisionSink(revisionId, rotatedToken);
   const liveEventId = randomUUID();
   rotatedSink.emit({
     action: "openclaw.runtime.session.started",
@@ -485,13 +503,6 @@ test("runtime audit sink holds invalid queue rows without blocking subsequent va
 });
 
 test("runtime audit sink enforces per-scope and total caps, caps held rows without starving live writes, and defers HTTP 401", async (t) => {
-  const root = await temporaryDirectory(t, "runtime-audit-sink-caps-");
-  const certDir = join(root, "tls");
-  const queueDirectory = join(root, "queue");
-  await mkdir(certDir, { mode: 0o700 });
-  await mkdir(queueDirectory, { mode: 0o700 });
-  await chmod(queueDirectory, 0o700);
-  const material = await selfSigned(certDir, { subjectAltName: "IP:127.0.0.1" });
   const warnings: string[] = [];
   t.mock.method(process, "emitWarning", (warning: string | Error) => {
     warnings.push(typeof warning === "string" ? warning : warning.message);
@@ -502,71 +513,27 @@ test("runtime audit sink enforces per-scope and total caps, caps held rows witho
   const deliveredDirect = new Set<string>();
   const deliveredReplay = new Set<string>();
   let attemptedAuthEvent = false;
-  const server = createHttpsServer(
-    { key: material.key, cert: material.cert },
-    (request, response) => {
-      const chunks: Buffer[] = [];
-      request.on("data", (chunk: Buffer) => chunks.push(chunk));
-      request.on("end", () => {
-        const payload = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<
-          string,
-          unknown
-        >;
-        if (request.url === "/internal/runtime-audit/replay") {
-          if (replayStatus === 204 && typeof payload.body === "string") {
-            const inner = JSON.parse(payload.body) as { eventId?: string };
-            if (inner.eventId) {
-              deliveredReplay.add(inner.eventId);
-            }
+  const { endpointUrl, queueDirectory, openRevisionSink } = await runtimeAuditSinkFixture(
+    t,
+    (path, payload) => {
+      if (path === "/internal/runtime-audit/replay") {
+        if (replayStatus === 204 && typeof payload.body === "string") {
+          const inner = JSON.parse(payload.body) as { eventId?: string };
+          if (inner.eventId) {
+            deliveredReplay.add(inner.eventId);
           }
-          response.writeHead(replayStatus).end();
-          return;
         }
-        if (directStatus === 401 && payload.sessionId === "auth-deferred") {
-          attemptedAuthEvent = true;
-        }
-        if (directStatus === 204 && typeof payload.eventId === "string") {
-          deliveredDirect.add(payload.eventId);
-        }
-        response.writeHead(directStatus).end();
-      });
+        return replayStatus;
+      }
+      if (directStatus === 401 && payload.sessionId === "auth-deferred") {
+        attemptedAuthEvent = true;
+      }
+      if (directStatus === 204 && typeof payload.eventId === "string") {
+        deliveredDirect.add(payload.eventId);
+      }
+      return directStatus;
     },
   );
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      server.off("error", reject);
-      resolve();
-    });
-  });
-  const openSinks: Array<{ close(): Promise<void> }> = [];
-  t.after(async () => {
-    await Promise.all(openSinks.map((entry) => entry.close()));
-    server.closeAllConnections();
-    await new Promise<void>((resolve, reject) => {
-      server.close((error) => (error ? reject(error) : resolve()));
-    });
-  });
-  const address = server.address();
-  assert.ok(address && typeof address !== "string");
-  const endpointUrl = `https://127.0.0.1:${address.port}/internal/runtime-audit`;
-  const destinationFile = join(root, "destination.json");
-  const caFile = join(root, "ca.pem");
-  const tokenFile = join(root, "token");
-  await writeFile(caFile, material.cert);
-  const paths = { destinationFile, caFile, tokenFile, queueDirectory };
-
-  const openRevisionSink = async (revisionId: string, token: string) => {
-    await writeFile(
-      destinationFile,
-      JSON.stringify({ url: endpointUrl, source: "openclaw", revisionId }),
-    );
-    await writeFile(tokenFile, `${token}\n`);
-    const sink = createAuditSink(paths);
-    assert.ok(sink);
-    openSinks.push(sink);
-    return sink;
-  };
   const seedRows = (
     revisionId: string,
     token: string,

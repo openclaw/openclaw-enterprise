@@ -112,14 +112,20 @@ chat continues when PostgreSQL cannot save a runtime event.
 
 ### Recover delayed runtime events
 
-The Gateway retries network errors and HTTP 408, 429, and 5xx every 15 seconds;
-HTTP 204 confirms delivery, and other responses hold the event. The local queue
-holds 256 events per revision, source, and endpoint (up to 512 per Agent,
-including held events). Pod replacement preserves the queue; Agent deletion
-removes it; overflow or queue failure logs a warning and can drop new events. A
-successor Gateway can relay signed records from an older revision to the same
-endpoint (OCC verifies the original signature and revision while keeping the old
-credential revoked; a changed endpoint prevents delivery).
+The Gateway retries network errors and HTTP 401, 408, 429, and 5xx after
+15 seconds. HTTP 204 confirms delivery. Other responses hold the event for
+manual retry.
+
+The Gateway refuses a new event if at least 256 events are pending for its
+revision, source, and endpoint, or at least 512 are pending for the Agent.
+It keeps up to 64 held events separately. If there are more, it discards the
+ones that entered the queue first. You cannot retry discarded events. If the
+queue is full or fails, the Gateway logs a warning and can drop new events.
+
+Pod replacement preserves the queue. A successor Gateway can relay signed
+events to the same endpoint. OCC verifies the original signature and revision.
+The old credential stays revoked. Changing the endpoint prevents delivery.
+Deleting the Agent removes the queue.
 
 To inspect or release held events, you need `kubectl exec` access to the
 Gateway Pod (`namespace` and `pod`):
@@ -128,17 +134,19 @@ Gateway Pod (`namespace` and `pod`):
 kubectl exec -n "$namespace" "$pod" -c gateway -- node /app/oce-plugins/oce-runtime-audit/sink.mjs status
 ```
 
-`pending` counts events awaiting delivery, `held` lists event IDs and HTTP
-statuses, and `otherScope` counts records for another revision, source, or
-endpoint. Fix the cause of the refusal, set `eventId`, and release the event
+`pending` counts events awaiting delivery for the current revision, source,
+and endpoint. `held` lists held event IDs and status codes. `otherScope` counts
+records for another revision, source, or endpoint. Fix the cause of the
+refusal, set `eventId`, and release the event
 (retrying never repeats the turn):
 
 ```sh
 kubectl exec -n "$namespace" "$pod" -c gateway -- node /app/oce-plugins/oce-runtime-audit/sink.mjs retry "$eventId"
 ```
 
-Run `status` again to confirm delivery. Because the audit API exposes its own
-event ID, find delivered turns by revision, session, and turn ID.
+Retry moves the event back to pending even if the queue is full. To confirm
+delivery, find the turn in the audit API by revision, session, and turn ID.
+The API assigns its own event ID.
 
 ### Agent runtime logs
 

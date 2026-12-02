@@ -66,12 +66,16 @@ and sends them to OCC in the background. The turn can start without
 confirmation from PostgreSQL. The queue survives Pod replacement.
 Deleting the Agent removes the queue.
 
-Keep each event until OCC confirms delivery. Retry temporary failures.
-Hold other refusals for an operator to retry. Send an event only for its
-original revision, source and endpoint. Limit the queue to 256 events
-per revision, source and endpoint and 512 per Agent, including held events.
-If the queue is full or
-unavailable, chat continues. The Gateway warns that events may be missing.
+Send an event only for its original revision, source, and endpoint. Remove
+it when OCC confirms delivery. Retry network errors and HTTP 401, 408, 429,
+and 5xx. Hold other refusals for manual retry.
+
+Refuse a new event if at least 256 are pending for its revision, source, and
+endpoint, or at least 512 are pending for the Agent. Keep up to 64 held events
+separately. Discard held events in the order they entered the queue. Manual
+retry moves a held event back to pending even at capacity. If the queue is
+full or unavailable, chat continues. The Gateway warns that events may be
+missing.
 
 Report a session start when OpenClaw emits `session_start` for a new session.
 An empty chat or a first message can create a session without this event.

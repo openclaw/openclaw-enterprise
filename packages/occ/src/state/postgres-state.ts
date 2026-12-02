@@ -2088,6 +2088,25 @@ export class PostgresPlatformState implements PlatformStateStore {
     return grants.length > 0;
   }
 
+  private async appendRuntimeAuditEvidence(
+    unit: PlatformUnitOfWork,
+    row: PostgresRow,
+    build: (installationId: string, grant: GatewayRuntimeAuditGrant) => AuditEvent,
+  ): Promise<void> {
+    const installation = await unit.installations.getInstallation();
+    if (installation === undefined) {
+      throw new ScopeViolationError("A runtime audit event requires an Installation.");
+    }
+    await unit.audit.append(
+      build(installation.id, {
+        namespaceId: text(row, "namespace_id"),
+        agentId: text(row, "agent_id"),
+        agentRevisionId: text(row, "revision_id"),
+        runtimeSource: text(row, "runtime_source") as GatewayRuntimeAuditGrant["runtimeSource"],
+      }),
+    );
+  }
+
   async appendGatewayRuntimeAudit(
     tokenDigest: string,
     build: (installationId: string, grant: GatewayRuntimeAuditGrant) => AuditEvent,
@@ -2115,18 +2134,7 @@ export class PostgresPlatformState implements PlatformStateStore {
       if (row === undefined) {
         return false;
       }
-      const installation = await unit.installations.getInstallation();
-      if (installation === undefined) {
-        throw new ScopeViolationError("A runtime audit event requires an Installation.");
-      }
-      await unit.audit.append(
-        build(installation.id, {
-          namespaceId: text(row, "namespace_id"),
-          agentId: text(row, "agent_id"),
-          agentRevisionId: text(row, "revision_id"),
-          runtimeSource: text(row, "runtime_source") as GatewayRuntimeAuditGrant["runtimeSource"],
-        }),
-      );
+      await this.appendRuntimeAuditEvidence(unit, row, build);
       return true;
     });
   }
@@ -2188,21 +2196,7 @@ export class PostgresPlatformState implements PlatformStateStore {
       if (original === undefined || !verify()) {
         return "forbidden";
       }
-      const installation = await unit.installations.getInstallation();
-      if (installation === undefined) {
-        throw new ScopeViolationError("A runtime audit event requires an Installation.");
-      }
-      await unit.audit.append(
-        build(installation.id, {
-          namespaceId: text(original, "namespace_id"),
-          agentId: text(original, "agent_id"),
-          agentRevisionId: text(original, "revision_id"),
-          runtimeSource: text(
-            original,
-            "runtime_source",
-          ) as GatewayRuntimeAuditGrant["runtimeSource"],
-        }),
-      );
+      await this.appendRuntimeAuditEvidence(unit, original, build);
       return "saved";
     });
   }
