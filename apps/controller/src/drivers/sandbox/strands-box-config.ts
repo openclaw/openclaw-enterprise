@@ -394,7 +394,7 @@ export function compileStockRoutes(
   }
 
   const hasRepository = policy.bindings.some((binding) => binding.consumer.kind === "repository");
-  const hasManagedApi = policy.bindings.some(
+  const hasDirectApi = policy.bindings.some(
     (binding) => binding.consumer.kind === "credential_source",
   );
   if (hasRepository) {
@@ -407,7 +407,7 @@ export function compileStockRoutes(
     policies.push(
       '@id("oce_skills")\npermit (principal, action == Box::Action::"fs:read", resource)\nwhen { context.input.path == "/usr/local/lib/oce/skills" || context.input.path like "/usr/local/lib/oce/skills/*" };',
     );
-  } else if (hasManagedApi) {
+  } else if (hasDirectApi) {
     policies.push(
       `@id("admitted_tools")\npermit (principal, action == Box::Action::"shell:spawn", resource)\nwhen { context.input.program_path == ${JSON.stringify("/usr/bin/curl")} };`,
     );

@@ -284,7 +284,7 @@ export function strandsBoxResources(
   const staged = stock?.staged;
   const stagedSources = staged?.sources;
   const hasRepository = stagedSources?.some((s) => s.presentation === "github_repository") ?? false;
-  const hasManagedApi =
+  const hasDirectApi =
     context.revision.credentialDeployment?.bindings.some(
       ({ consumer }) => consumer.kind === "credential_source",
     ) ?? false;
@@ -586,7 +586,7 @@ export function strandsBoxResources(
       : [responsesRoute()];
   const extraExec = hasRepository
     ? ["/usr/bin/git", "/usr/lib/git-core", "/usr/local/bin/gh", "/usr/bin/curl"]
-    : hasManagedApi
+    : hasDirectApi
       ? ["/usr/bin/curl"]
       : [];
   const agentEnv: Record<string, string> | undefined = hasRepository
