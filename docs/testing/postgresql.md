@@ -265,8 +265,8 @@ OCC_TEST_CANDIDATE_CONTROLLER_REVISION="$CANDIDATE_COMMIT" \
 ```
 
 For native runner receipts, use the prepare/run/cleanup pattern above with lane
-`postgres`. Prepare the lane without `--file`, then supply the same four inputs
-to `node scripts/ci/run-tests.ts run postgres` with
+`postgres`. Prepare the lane without `--file`, then pass both image references
+and their revisions to `node scripts/ci/run-tests.ts run postgres` with
 `--file tests/integration/postgres-migration-compatibility.test.mjs`.
 This runs the whole migration file, including both selected compatibility cases.
 Require both selected cases to pass and inspect `releasedController` and `candidateController`
