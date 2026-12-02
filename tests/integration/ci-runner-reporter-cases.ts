@@ -191,47 +191,55 @@ export function registerReporterCases() {
     const alias = join(await fixture(t), "alias");
     await symlink(root, alias, "dir");
     const privateName = join(alias, "client-case");
-    for (const { expected, actual, extra = "", exit, checkout = root } of [
+    // Test labels and error messages are data. Keep the program fixed, and keep the
+    // private label out of the environment so environment redaction cannot hide a leak.
+    await writeFile(
+      absolute,
+      [
+        'import test from "node:test";',
+        'import { child } from "../../scripts/ci/children.ts";',
+        'import input from "./private-input.json" with { type: "json" };',
+        'test("parent", async t => {',
+        "  await child(t, input.actual);",
+        "  if (!input.extra) return;",
+        "  const { name, located, error, ...options } = input.extra;",
+        "  if (located) { await child(t, name); return; }",
+        "  await Promise.resolve().then(t.test.bind(t, name, options, () => {",
+        "    if (error) throw new Error(error);",
+        "  }));",
+        "});",
+      ].join("\n"),
+    );
+    for (const { expected, actual, extra, exit, checkout = root } of [
       { expected: privateName, actual: privateName, checkout: alias, exit: 0 },
       {
         expected: privateName,
         actual: "child",
         checkout: alias,
         exit: 1,
-        extra: `await Promise.resolve().then(t.test.bind(t, ${JSON.stringify(privateName)}, { skip: true }, () => {}));`,
+        extra: { name: privateName, skip: true },
       },
       {
         expected: privateName,
         actual: "child",
         checkout: alias,
         exit: 1,
-        extra: `await Promise.resolve().then(t.test.bind(t, ${JSON.stringify(privateName)}, () => { throw new Error(${JSON.stringify("failure " + privateName)}); }));`,
+        extra: { name: privateName, error: "failure " + privateName },
       },
       { expected: path, actual: absolute, exit: 1 },
       { expected: absolute, actual: path, exit: 1 },
       { expected: absolute, actual: absolute, exit: 0 },
       { expected: "(redacted test)", actual: absolute, exit: 1 },
-      { expected: path, actual: path, extra: "await child(t, import.meta.filename);", exit: 0 },
+      { expected: path, actual: path, extra: { name: absolute, located: true }, exit: 0 },
       {
         expected: "child",
         actual: "child",
         exit: 1,
-        extra:
-          'await Promise.resolve().then(t.test.bind(t, "prefix " + import.meta.filename, () => { throw new Error("failed"); }));',
+        extra: { name: "prefix " + absolute, error: "failed" },
       },
-      {
-        expected: "child",
-        actual: "child",
-        exit: 1,
-        extra:
-          'await Promise.resolve().then(t.test.bind(t, process.env.PRIVATE_CASE, () => { throw new Error("failed"); }));',
-      },
-      ...["skip", "todo"].map((status) => ({
-        expected: "child",
-        actual: "child",
-        exit: 1,
-        extra: `await Promise.resolve().then(t.test.bind(t, process.env.PRIVATE_CASE, { ${status}: process.env.PRIVATE_CASE }, () => {}));`,
-      })),
+      { expected: "child", actual: "child", exit: 1, extra: { name: marker, error: "failed" } },
+      { expected: "child", actual: "child", exit: 1, extra: { name: marker, skip: marker } },
+      { expected: "child", actual: "child", exit: 1, extra: { name: marker, todo: marker } },
     ]) {
       const manifest = (required: string) => ({
         lanes: {
@@ -241,7 +249,6 @@ export function registerReporterCases() {
                 path,
                 expectedTests: ["parent"],
                 expectedSubtests: { file: source, names: [required] },
-                env: { PRIVATE_CASE: marker },
               },
             ],
           },
@@ -252,12 +259,8 @@ export function registerReporterCases() {
       await writeRunnerManifest(root, manifest(expected));
       await writeRunnerManifest(root, manifest("never executed"), "other.json");
       await writeFile(
-        absolute,
-        [
-          'import test from "node:test";',
-          'import { child } from "../../scripts/ci/children.ts";',
-          `test("parent", async t => { await child(t, ${JSON.stringify(actual)}); ${extra} });`,
-        ].join("\n"),
+        join(root, "tests/integration/private-input.json"),
+        JSON.stringify({ actual, extra }),
       );
       const run = runRunnerSync(laneArgs(checkout, "nested", statePath, resultsPath));
       const aggregateWith = (file: string) =>
@@ -320,14 +323,19 @@ export function registerReporterCases() {
         },
       },
     });
+    await writeFile(
+      join(root, "tests/integration/private-url-input.json"),
+      JSON.stringify({ aliasUrl: pathToFileURL(alias).href }),
+    );
     // Node itself inserts the physical file URL into the thrown error's ESM frame.
     // The located control also repeats the supplied symlink's URL in its error message.
     await writeFile(
       join(root, path),
       [
         'import test from "node:test";',
+        'import input from "./private-url-input.json" with { type: "json" };',
         'test("parent", async t => {',
-        `  await t.test("located", () => { throw new Error(${JSON.stringify("located failure " + pathToFileURL(alias).href)}); });`,
+        '  await t.test("located", () => { throw new Error("located failure " + input.aliasUrl); });',
         '  await Promise.resolve().then(t.test.bind(t, "hidden", () => { throw Object.assign(new Error("deliberate failure"), { code: "private-extra-error-code" }); }));',
         "});",
       ].join("\n"),
@@ -343,6 +351,8 @@ export function registerReporterCases() {
         alias,
         pathToFileURL(root).href,
         pathToFileURL(alias).href,
+        "physical%20%23checkout",
+        "checkout%20%23alias",
         "private-extra-error-code",
       ]) {
         assert.ok(!output.includes(value), "private failure data leaked");

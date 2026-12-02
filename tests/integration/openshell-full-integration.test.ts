@@ -4,6 +4,8 @@ import { closeSync, openSync, writeSync, mkdirSync, readFileSync, writeFileSync 
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { subtestDeclaration } from "../../scripts/ci/full-integration-coverage.ts";
+import { loadRunnerManifest } from "../../scripts/ci/runner-inputs.ts";
 import { loadTestSuites } from "../../scripts/ci/test-suites.ts";
 import { temporaryDirectorySync } from "../helpers/temporary-directory.ts";
 
@@ -249,8 +251,16 @@ test("the full view refuses canonical overlap and the audit detects omitted file
 
 test("both complete OpenShell receipts are required by targeted and full aggregation", (t) => {
   const directory = temporaryDirectorySync(t, "openshell-view-aggregate-");
-  const suite = readSuite(fullView);
-  const lanes = suite.group("openshell");
+  const suite = loadRunnerManifest(join(root, manifest), fullView);
+  assert.deepEqual(suite.issues, []);
+  const lanes = present(suite.groups.get("openshell"));
+  const passedCounts = (passed: number) => ({
+    passed,
+    failed: 0,
+    skipped: 0,
+    todo: 0,
+    total: passed,
+  });
   const makeReceipt = (lane: string): Result => ({
     version: 1,
     command: "run",
@@ -259,19 +269,51 @@ test("both complete OpenShell receipts are required by targeted and full aggrega
     sourceSha: testedSha,
     status: "passed",
     exitCode: 0,
-    files: suite.lane(lane).files.map(({ path, expectedTests }) => ({
-      path,
-      status: "passed",
-      counts: { total: expectedTests.length },
-      tests: expectedTests.map((name) => ({ name, status: "passed" })),
-      cleanup: { status: "passed" },
-    })),
+    files: present(suite.lanes.get(lane)).files.map((file) => {
+      const { path, expectedTests, expectedSubtests } = file;
+      const passed = { path, status: "passed", cleanup: { status: "passed" } };
+      if (!expectedSubtests) {
+        return {
+          ...passed,
+          counts: { total: expectedTests.length },
+          tests: expectedTests.map((name) => ({ name, status: "passed" })),
+        };
+      }
+      // Node reports each direct child before its parent, with the helper as the source.
+      const tests = [
+        ...expectedSubtests.names.map((name, index) => ({
+          name,
+          status: "passed",
+          file: expectedSubtests.file,
+          testId: index + 2,
+          parentId: 1,
+          nesting: 1,
+        })),
+        {
+          name: present(expectedTests[0]),
+          status: "passed",
+          file: path,
+          testId: 1,
+          parentId: 0,
+          nesting: 0,
+        },
+      ];
+      return {
+        ...passed,
+        subtestDeclaration: subtestDeclaration(file),
+        counts: passedCounts(tests.length),
+        tests,
+      };
+    }),
   });
   const [policy, installers] = lanes;
   assert.ok(policy && installers);
   const needs = join(directory, "needs.json");
   writeJson(needs, { openshell: { result: "success", lanes } });
-  writeJson(join(directory, `${policy}.json`), makeReceipt(policy));
+  const declared = suite.lanes.get(policy)?.files.find((file) => file.expectedSubtests);
+  assert.ok(declared?.expectedSubtests);
+  const policyPath = join(directory, `${policy}.json`);
+  writeJson(policyPath, makeReceipt(policy));
   const receiptPath = join(directory, `${installers}.json`);
   const aggregate = (group: string) =>
     command(
@@ -296,6 +338,19 @@ test("both complete OpenShell receipts are required by targeted and full aggrega
     writeJson(receiptPath, makeReceipt(installers));
     const pass = aggregate(group);
     assert.equal(pass.status, 0, pass.stdout || pass.stderr);
+
+    // Keep the declaration and all remaining identities intact. A successful parent
+    // cannot substitute for a missing required child, even with accurate counts.
+    const incomplete = makeReceipt(policy);
+    const nested: Result["files"][number] = present(
+      incomplete.files.find((file) => file.path === declared.path),
+    );
+    assert.equal(nested.tests.shift()?.name, declared.expectedSubtests.names[0]);
+    nested.counts = passedCounts(nested.tests.length);
+    writeJson(policyPath, incomplete);
+    assertIssue(aggregate(group), "missing-expected-test");
+    writeJson(policyPath, makeReceipt(policy));
+
     const reject = (receipt: Result, code: string) => {
       writeJson(receiptPath, receipt);
       assertIssue(aggregate(group), code);
