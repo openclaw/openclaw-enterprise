@@ -137,7 +137,12 @@ use the admitted executable and carry no PAT. Other defaults keep their scope.
 
 Optional readiness observes an OCC-namespace Service/Pods; paired Gateways normally use Backend `endpoint`. Require positive `timeoutMs` and `pollIntervalMs` ≤ `2147483647` (default 1000). Development uses Harness readiness without `startupDelayMs`.
 
-Install OpenShell separately. `integrationMode` selects `legacy` (default) or
+Install OpenShell separately. Enable `enable_gateway_service_routing` under
+`gatewayConfig."openshell.gateway"` in the Helm values. OCC and the Agent
+Gateway need this setting for HTTP and WebSocket access to the Harness.
+The stock chart disables it by default.
+
+`integrationMode` selects `legacy` (default) or
 [`service`](kubernetes-openshell-compute.md), independently of OpenShell's workspace mode. OCE rejects `gateway.workspaceMode`.
 
 For legacy integration, configure the Gateway's Kubernetes driver with `workspaceMode: operator`, a

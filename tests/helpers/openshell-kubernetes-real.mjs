@@ -761,6 +761,23 @@ export function createOpenShellInstallationConfiguration(options) {
   return installation;
 }
 
+export const openShellTestGatewayValues = [
+  "--set=pkiInitJob.enabled=false",
+  "--set=server.disableTls=true",
+  "--set=server.auth.allowUnauthenticatedUsers=true",
+  "--set=server.drivers.kubernetes.allowDriverConfig=true",
+  // Route Harness HTTP and WebSocket traffic through the Gateway as in the development profile.
+  "--set=gatewayConfig.openshell\\.gateway.enable_gateway_service_routing=true",
+  // The Gateway rejects unlisted Sandbox labels. Harness
+  // Pods carry the OCE selector labels that NetworkPolicies and Services match.
+  `--set-json=gatewayConfig.openshell\\.drivers\\.kubernetes.allowed_pod_labels=${JSON.stringify(OPENSHELL_HARNESS_POD_LABEL_ALLOWLIST)}`,
+  "--set=server.drivers.kubernetes.resourceAdmission.enabled=false",
+  "--set-string=server.drivers.kubernetes.workspaceMode=operator",
+  "--set-string=server.drivers.kubernetes.operatorNamespaceLabel=openshell.ai/openclaw-workspace=true",
+  "--set=workspaceResources.enabled=false",
+  "--set=podSecurityContext.seccompProfile.type=RuntimeDefault",
+];
+
 export function openShellChartImageValues(prefix, image) {
   assert.ok(image, `${prefix}.repository requires an explicit OpenShell image.`);
   const digest = image.match(/@sha256:[a-f0-9]{64}$/i)?.[0];
@@ -1285,20 +1302,7 @@ export function createOpenShellKubernetesFixture({
     async function gatewayValues() {
       const values = [
         `--set-string=fullnameOverride=${instance}`,
-        "--set=pkiInitJob.enabled=false",
-        "--set=server.disableTls=true",
-        "--set=server.auth.allowUnauthenticatedUsers=true",
-        "--set=server.drivers.kubernetes.allowDriverConfig=true",
-        // Route Harness HTTP and WebSocket traffic through the Gateway as in the development profile.
-        "--set=gatewayConfig.openshell\\.gateway.enable_gateway_service_routing=true",
-        // The gateway rejects every Sandbox template label it does not allow; Harness
-        // Pods carry the OCE selector labels that NetworkPolicies and Services match.
-        `--set-json=gatewayConfig.openshell\\.drivers\\.kubernetes.allowed_pod_labels=${JSON.stringify(OPENSHELL_HARNESS_POD_LABEL_ALLOWLIST)}`,
-        "--set=server.drivers.kubernetes.resourceAdmission.enabled=false",
-        "--set-string=server.drivers.kubernetes.workspaceMode=operator",
-        "--set-string=server.drivers.kubernetes.operatorNamespaceLabel=openshell.ai/openclaw-workspace=true",
-        "--set=workspaceResources.enabled=false",
-        "--set=podSecurityContext.seccompProfile.type=RuntimeDefault",
+        ...openShellTestGatewayValues,
         ...chartImageValues("gateway.image", openShellGatewayImage),
         ...chartImageValues("sandboxRuntime.image", openShellSandboxImage),
         ...chartImageValues("supervisor.image", openShellSupervisorImage),
