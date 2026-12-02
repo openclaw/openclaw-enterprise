@@ -393,13 +393,25 @@ function logHarnessPodOffsets(
 
 const dnsLabel = /^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?$/u;
 
+const controllerFields =
+  'jsonpath={.apiVersion}{"\\t"}{.kind}{"\\t"}{.metadata.name}{"\\t"}{.metadata.namespace}{"\\t"}{.metadata.uid}{"\\t"}{.metadata.creationTimestamp}{"\\t"}{.metadata.deletionTimestamp}';
+const replicaSetOwnerFields = controllerFields + '{"\\t"}{.metadata.ownerReferences}';
+
+const gatewayTimingBudgetMs = 2_000;
+
+interface GatewayTimingSample {
+  stack: KubernetesAccess;
+  namespace: string;
+  deadline: number;
+}
+
 async function gatewayTimingFields(
-  stack: KubernetesAccess,
-  namespace: string,
-  resource: "configmap" | "replicasets.v1.apps",
+  sample: GatewayTimingSample,
+  resource: "configmap" | "replicasets.v1.apps" | "deployments.v1.apps",
   name: string,
   projection: string,
-) {
+): Promise<string[] | undefined> {
+  const { stack, namespace, deadline } = sample;
   // Both identifiers can come from Pod metadata. Never interpret them as flags or paths.
   if (
     typeof namespace !== "string" ||
@@ -407,7 +419,8 @@ async function gatewayTimingFields(
     !dnsLabel.test(namespace) ||
     typeof name !== "string" ||
     name.length > 253 ||
-    !name.split(".").every((part) => dnsLabel.test(part))
+    !name.split(".").every((part) => dnsLabel.test(part)) ||
+    performance.now() >= deadline
   ) {
     return undefined;
   }
@@ -440,7 +453,8 @@ async function gatewayTimingFields(
         child.stdout.destroy();
       }
     };
-    const timer = setTimeout(stop, 2_000);
+    const remaining = Math.min(gatewayTimingBudgetMs, deadline - performance.now());
+    const timer = remaining > 0 ? setTimeout(stop, remaining) : undefined;
     child.stdout.on("data", (chunk: Buffer) => {
       if (stopped) {
         return;
@@ -458,21 +472,26 @@ async function gatewayTimingFields(
     });
     child.once("close", (code) => {
       clearTimeout(timer);
-      resolve(code === 0 && !stopped ? output.toString("utf8", 0, length) : undefined);
+      resolve(
+        code === 0 && !stopped && performance.now() < deadline
+          ? output.toString("utf8", 0, length)
+          : undefined,
+      );
     });
+    if (timer === undefined) {
+      stop();
+    }
   }).catch(() => undefined);
   return stdout?.split("\t");
 }
 
 async function gatewayConfigMapCreatedAt(
-  stack: KubernetesAccess,
-  namespace: string,
+  sample: GatewayTimingSample,
   configMap: string,
   agentId: string,
 ): Promise<number | undefined> {
   const fields = await gatewayTimingFields(
-    stack,
-    namespace,
+    sample,
     "configmap",
     configMap,
     'jsonpath={.metadata.name}{"\\t"}{.metadata.namespace}{"\\t"}{.metadata.labels.openclaw\\.dev/agent}{"\\t"}{.immutable}{"\\t"}{.metadata.creationTimestamp}{"\\t"}{.metadata.deletionTimestamp}',
@@ -483,7 +502,7 @@ async function gatewayConfigMapCreatedAt(
   const [name, observedNamespace, owner, immutable, createdAt, deletionTimestamp, extra] = fields;
   if (
     name === configMap &&
-    observedNamespace === namespace &&
+    observedNamespace === sample.namespace &&
     owner === agentId &&
     immutable === "true" &&
     deletionTimestamp === "" &&
@@ -494,51 +513,99 @@ async function gatewayConfigMapCreatedAt(
   return undefined;
 }
 
-async function gatewayReplicaSetCreatedAt(stack: KubernetesAccess, pod: Pod) {
-  const { namespace, ownerReferences, deletionTimestamp } = pod.metadata;
-  if (deletionTimestamp != null || !Array.isArray(ownerReferences) || ownerReferences.length > 64) {
+interface GatewayController {
+  kind: "ReplicaSet" | "Deployment";
+  name: string;
+  uid: string;
+}
+
+function controllingOwner(ownerReferences: unknown, kind: GatewayController["kind"]) {
+  if (!Array.isArray(ownerReferences) || ownerReferences.length > 64) {
     return undefined;
   }
-  if (
-    ownerReferences.some(
-      (ref) => ref == null || (ref.controller != null && typeof ref.controller !== "boolean"),
-    )
-  ) {
-    return undefined;
+  let owner: GatewayController | undefined;
+  for (const ref of ownerReferences as unknown[]) {
+    if (ref == null || typeof ref !== "object" || Array.isArray(ref)) {
+      return undefined;
+    }
+    const controller = wireField(ref, "controller");
+    if (controller != null && typeof controller !== "boolean") {
+      return undefined;
+    }
+    if (controller === true) {
+      const name = wireField(ref, "name");
+      const uid = wireField(ref, "uid");
+      if (
+        owner !== undefined ||
+        wireField(ref, "apiVersion") !== "apps/v1" ||
+        wireField(ref, "kind") !== kind ||
+        typeof name !== "string" ||
+        typeof uid !== "string" ||
+        !/^[a-zA-Z0-9._-]{1,128}$/u.test(uid)
+      ) {
+        return undefined;
+      }
+      owner = { kind, name, uid };
+    }
   }
-  const controllers = ownerReferences.filter((ref) => ref.controller === true);
-  const owner = controllers.length === 1 ? controllers[0] : undefined;
-  if (
-    owner?.apiVersion !== "apps/v1" ||
-    owner.kind !== "ReplicaSet" ||
-    typeof owner.uid !== "string" ||
-    !/^[a-zA-Z0-9._-]{1,128}$/u.test(owner.uid)
-  ) {
+  return owner;
+}
+
+async function gatewayControllerTiming(
+  sample: GatewayTimingSample,
+  owner: GatewayController | undefined,
+  projection = controllerFields,
+) {
+  if (owner === undefined) {
     return undefined;
   }
   const fields = await gatewayTimingFields(
-    stack,
-    namespace,
-    "replicasets.v1.apps",
+    sample,
+    owner.kind === "ReplicaSet" ? "replicasets.v1.apps" : "deployments.v1.apps",
     owner.name,
-    'jsonpath={.apiVersion}{"\\t"}{.kind}{"\\t"}{.metadata.name}{"\\t"}{.metadata.namespace}{"\\t"}{.metadata.uid}{"\\t"}{.metadata.creationTimestamp}{"\\t"}{.metadata.deletionTimestamp}',
+    projection,
   );
-  if (fields === undefined) {
+  if (fields?.length !== (projection === replicaSetOwnerFields ? 8 : 7)) {
     return undefined;
   }
-  const [apiVersion, kind, name, observedNamespace, uid, createdAt, deleted, extra] = fields;
+  const [apiVersion, observedKind, name, observedNamespace, uid, createdAt, deleted, owners] =
+    fields;
   if (
-    apiVersion === owner.apiVersion &&
-    kind === owner.kind &&
-    name === owner.name &&
-    observedNamespace === namespace &&
-    uid === owner.uid &&
-    deleted === "" &&
-    extra === undefined
+    apiVersion !== "apps/v1" ||
+    observedKind !== owner.kind ||
+    name !== owner.name ||
+    observedNamespace !== sample.namespace ||
+    uid !== owner.uid ||
+    deleted !== ""
   ) {
-    return kubernetesTimestamp(createdAt);
+    return undefined;
   }
-  return undefined;
+  return { created: kubernetesTimestamp(createdAt), owners };
+}
+
+async function logGatewayDeploymentOffsets(
+  sample: GatewayTimingSample,
+  context: GatewayTimingContext,
+  snapshotCreated: number | undefined,
+  replicaSet: GatewayController | undefined,
+  replicaSetCreated: number | undefined,
+) {
+  // Check the same ReplicaSet again before following its owner. Its original
+  // timing has already been logged and does not depend on this optional read.
+  const current = await gatewayControllerTiming(sample, replicaSet, replicaSetOwnerFields);
+  if (!current?.owners || current.created !== replicaSetCreated) {
+    return;
+  }
+  const owner = controllingOwner(JSON.parse(current.owners), "Deployment");
+  const deployment = await gatewayControllerTiming(sample, owner);
+  const before = podInterval(snapshotCreated, deployment?.created);
+  const after = podInterval(deployment?.created, replicaSetCreated);
+  if (before !== undefined && after !== undefined) {
+    logPodTiming(context, "sampled gateway Deployment offsets", [
+      ["gatewayConfigMapToDeploymentCreationMs", before],
+      ["gatewayDeploymentToReplicaSetCreationMs", after],
+    ]);
+  }
 }
 
 export async function readyGateway(
@@ -592,14 +659,19 @@ export async function readyGateway(
           namespace &&
           gateway.metadata.labels["openclaw.dev/revision"] === revisionId
         ) {
-          const [snapshotCreated, replicaSetCreated] = await Promise.all([
+          // All optional reads, including follow-ups, share one monotonic deadline.
+          const sample = { stack, namespace, deadline: performance.now() + gatewayTimingBudgetMs };
+          const replicaSetOwner =
+            gateway.metadata.deletionTimestamp == null
+              ? controllingOwner(gateway.metadata.ownerReferences, "ReplicaSet")
+              : undefined;
+          const [snapshotCreated, replicaSet] = await Promise.all([
             gatewayConfigMapCreatedAt(
-              stack,
-              namespace,
+              sample,
               `gateway-${idHash(agentId)}-rev-${idHash(revisionId)}`,
               agentId,
             ),
-            gatewayReplicaSetCreatedAt(stack, gateway),
+            gatewayControllerTiming(sample, replicaSetOwner),
           ]);
           const beforeSnapshot = podInterval(revisionCreated, snapshotCreated);
           const afterSnapshot = podInterval(snapshotCreated, podCreated);
@@ -608,13 +680,20 @@ export async function readyGateway(
               ["revisionToGatewayConfigMapCreationMs", beforeSnapshot],
               ["gatewayConfigMapToPodCreationMs", afterSnapshot],
             ]);
-            const beforeReplicaSet = podInterval(snapshotCreated, replicaSetCreated);
-            const afterReplicaSet = podInterval(replicaSetCreated, podCreated);
+            const beforeReplicaSet = podInterval(snapshotCreated, replicaSet?.created);
+            const afterReplicaSet = podInterval(replicaSet?.created, podCreated);
             if (beforeReplicaSet !== undefined && afterReplicaSet !== undefined) {
               logPodTiming(context, "sampled gateway ReplicaSet offsets", [
                 ["gatewayConfigMapToReplicaSetCreationMs", beforeReplicaSet],
                 ["gatewayReplicaSetToPodCreationMs", afterReplicaSet],
               ]);
+              await logGatewayDeploymentOffsets(
+                sample,
+                context,
+                snapshotCreated,
+                replicaSetOwner,
+                replicaSet?.created,
+              );
             }
           }
         }
