@@ -557,6 +557,7 @@ export function createDirectCredentialSourcesEditor(
 
 type RowWithdrawalState =
   | { kind: "loading" }
+  | { kind: "historical" }
   | { kind: "active" }
   | { kind: "recorded"; record: CredentialWithdrawalRecord }
   | { kind: "error"; message: string };
@@ -568,6 +569,14 @@ function withdrawalStatusPresentation(state: RowWithdrawalState): {
 } {
   if (state.kind === "loading") {
     return { label: "Checking…", tone: "neutral", detail: "" };
+  }
+  if (state.kind === "historical") {
+    return {
+      label: "Snapshot",
+      tone: "neutral",
+      detail:
+        "Not the active revision. Live withdrawal status applies only to the active deployment.",
+    };
   }
   if (state.kind === "active") {
     return { label: "Active", tone: "info", detail: "Available to this deployed Agent revision." };
@@ -612,11 +621,13 @@ export function createDirectCredentialWithdrawalPanel(
     agentId: string;
     sources: readonly DirectCredentialSourceEntry[];
     canWithdraw: boolean;
+    isActiveRevision?: boolean;
     heading?: string;
     intro?: string;
   },
 ) {
   const { agentId, sources: attached, canWithdraw } = options;
+  const isActiveRevision = options.isActiveRevision ?? canWithdraw;
   const feedback = element("p", { className: "hint", role: "status", hidden: true });
   const body = element("tbody");
   const sourceLabels = new Map<string, HTMLElement>();
@@ -826,7 +837,9 @@ export function createDirectCredentialWithdrawalPanel(
     });
 
     const renderRow = () => {
-      const state = rowStates.get(entry.sourceId) ?? { kind: "loading" };
+      const state =
+        rowStates.get(entry.sourceId) ??
+        (isActiveRevision ? { kind: "loading" } : { kind: "historical" });
       const presented = withdrawalStatusPresentation(state);
       statusBadge.textContent = presented.label;
       statusBadge.className = `badge badge--${presented.tone}`;
@@ -836,15 +849,15 @@ export function createDirectCredentialWithdrawalPanel(
       const isRevoked = state.kind === "recorded" && state.record.state === "revoked";
       const isPending = state.kind === "recorded" && state.record.state === "pending";
       withdrawBtn.textContent = isPending ? "Retry withdrawal" : "Withdraw";
-      withdrawBtn.hidden = !canWithdraw || isRevoked;
+      withdrawBtn.hidden = !isActiveRevision || !canWithdraw || isRevoked;
       withdrawBtn.disabled = state.kind === "loading";
-      refreshBtn.hidden = !isPending && state.kind !== "error";
+      refreshBtn.hidden = !isActiveRevision || (!isPending && state.kind !== "error");
       refreshBtn.disabled = state.kind === "loading";
     };
 
     actionsCell.append(withdrawBtn, refreshBtn);
     rowRenderers.set(entry.sourceId, renderRow);
-    rowStates.set(entry.sourceId, { kind: "loading" });
+    rowStates.set(entry.sourceId, isActiveRevision ? { kind: "loading" } : { kind: "historical" });
     renderRow();
 
     body.append(
@@ -858,7 +871,7 @@ export function createDirectCredentialWithdrawalPanel(
           element("code", {}, entry.environment),
         ),
         element("td", { "data-label": "Status" }, statusBadge, statusDetail),
-        element("td", { "data-label": "Actions" }, actionsCell),
+        ...(isActiveRevision ? [element("td", { "data-label": "Actions" }, actionsCell)] : []),
       ),
     );
   }
@@ -878,7 +891,7 @@ export function createDirectCredentialWithdrawalPanel(
         element("th", { scope: "col" }, "Credential Source"),
         element("th", { scope: "col" }, "Environment variable"),
         element("th", { scope: "col" }, "Status"),
-        element("th", { scope: "col" }, "Actions"),
+        ...(isActiveRevision ? [element("th", { scope: "col" }, "Actions")] : []),
       ),
     ),
     body,
@@ -918,8 +931,10 @@ export function createDirectCredentialWithdrawalPanel(
       // Keep raw sourceId labels when Source metadata cannot be listed.
     });
 
-  for (const entry of attached) {
-    void readStatus(entry.sourceId);
+  if (isActiveRevision) {
+    for (const entry of attached) {
+      void readStatus(entry.sourceId);
+    }
   }
 
   return section;

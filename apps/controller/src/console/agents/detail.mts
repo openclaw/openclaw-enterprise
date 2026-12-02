@@ -7310,6 +7310,7 @@ export async function renderAgentDetail(
               agentId: agent.id,
               sources: activeDirectSources,
               canWithdraw: currentAgent.activeRevisionId === revision.id,
+              isActiveRevision: currentAgent.activeRevisionId === revision.id,
               heading: "Active deployment direct API credentials",
               intro:
                 "Withdraw a Credential Source to revoke access for the currently deployed Agent revision.",
@@ -7492,16 +7493,17 @@ export async function renderAgentDetail(
         );
       } else {
         if (snapshotDirectSources.length > 0) {
+          const isActiveRevision = currentAgent.activeRevisionId === snapshot.id;
           content.append(
             createDirectCredentialWithdrawalPanel(context, {
               agentId: agent.id,
               sources: snapshotDirectSources,
-              canWithdraw: currentAgent.activeRevisionId === snapshot.id,
+              canWithdraw: isActiveRevision,
+              isActiveRevision,
               heading: "Direct API credentials",
-              intro:
-                currentAgent.activeRevisionId === snapshot.id
-                  ? "Attached template-associated Credential Sources for this active revision. Withdraw a source to revoke runtime access immediately or retire staged credentials."
-                  : "Attached template-associated Credential Sources recorded on this revision.",
+              intro: isActiveRevision
+                ? "Attached template-associated Credential Sources for this active revision. Withdraw a source to revoke runtime access immediately or retire staged credentials."
+                : "Attached template-associated Credential Sources recorded on this revision.",
             }),
           );
         }

@@ -43,7 +43,7 @@ const createUrl = (namespace: { id: string }) => `/console/agents/new?namespace=
 async function createDirectSourceFixture(
   t: TestContext,
   label: string,
-  options: { withDeploymentDrivers?: boolean } = {},
+  options: { withDeploymentDrivers?: boolean; recordOperations?: boolean } = {},
 ) {
   const secretDriver = createTestSecretDriver({ id: `direct-source-${randomUUID()}` });
   let state: PlatformStateStore | undefined;
@@ -193,7 +193,7 @@ async function createDirectSourceFixture(
       : {}),
     ...(options.withDeploymentDrivers
       ? {
-          recordOperations: true,
+          recordOperations: options.recordOperations ?? true,
           sandboxNetworkPolicyCeiling: deploymentNetworkGrants,
           driverConfigurations: [
             {
@@ -936,6 +936,130 @@ test("deployed revision direct API credentials and withdrawal controls stay immu
   await confirmDialog.getByRole("button", { name: "Withdraw credential", exact: true }).click();
   assert.equal((await withdrawPost).status(), 202);
   await activePanel.getByText("Pending", { exact: true }).waitFor();
+});
+
+test("historical revision snapshots omit live withdrawal status and do not query withdrawal", async (t) => {
+  const {
+    fixture,
+    namespace,
+    createStaticTemplate,
+    enrollTemplateSource,
+    enrollOpenAiModelSource,
+  } = await createDirectSourceFixture(t, "Direct historical revision", {
+    withDeploymentDrivers: true,
+    recordOperations: false,
+  });
+  const templateId = await createStaticTemplate(
+    "Reports API",
+    "reports.example.test",
+    "/reports/**",
+  );
+  const reportsSource = await enrollTemplateSource("Reports API key", templateId);
+  const modelSource = await enrollOpenAiModelSource("OpenAI model key", "openai");
+
+  const agent = await fixture.createAgent(
+    namespace.id,
+    "Historical Direct Agent",
+    nativeValues("direct-historical", { harnessId: "codex" }),
+    {
+      executionMode: "dedicated",
+      harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+      credentialSources: [
+        { sourceId: modelSource.id },
+        { sourceId: reportsSource.id, environment: "REPORTS_TOKEN" },
+      ],
+    },
+  );
+  if (!fixture.policy.identities.some((identity) => identity.id === agent.servicePrincipalId)) {
+    fixture.policy.identities.push({
+      id: agent.servicePrincipalId,
+      kind: "service_principal",
+      namespaceId: namespace.id,
+      agentId: agent.id,
+    });
+  }
+  const sourceRoleId = `direct-historical-operate-${randomUUID()}`;
+  fixture.policy.roles.push({
+    id: sourceRoleId,
+    namespaceId: namespace.id,
+    permissions: [{ action: "operate", resourceKind: "credential_source" }],
+  });
+  for (const sourceId of [modelSource.id, reportsSource.id]) {
+    fixture.policy.bindings.push({
+      id: `${sourceRoleId}-${sourceId}`,
+      namespaceId: namespace.id,
+      subjectKind: "identity",
+      subjectId: agent.servicePrincipalId,
+      roleId: sourceRoleId,
+      resourceKind: "credential_source",
+      resourceId: sourceId,
+    });
+  }
+  const policyBase = `/namespaces/${namespace.id}/agents/${agent.id}/sandbox-policy/networking`;
+  assert.equal(
+    (await fixture.request("PATCH", `${policyBase}/editing`, { body: { enabled: true } })).status,
+    200,
+  );
+  assert.equal(
+    (
+      await fixture.request("PUT", policyBase, {
+        body: {
+          expectedVersion: 1,
+          additions: [
+            {
+              id: "openai-responses",
+              binary: "/usr/bin/codex",
+              host: "api.openai.com",
+              ports: [{ from: 443, to: 443 }],
+            },
+            {
+              id: "reports-api",
+              binary: "/usr/bin/codex",
+              host: "reports.example.test",
+              ports: [{ from: 443, to: 443 }],
+            },
+          ],
+        },
+      })
+    ).status,
+    200,
+  );
+
+  // Deploy Revision 1 with REPORTS_TOKEN, then deploy and activate Revision 2 so Revision 1 is a historical, non-active revision.
+  const revision1 = await fixture.deployAgent(namespace.id, agent.id);
+  const { revision: revision2 } = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+  assert.notEqual(revision1.id, revision2.id);
+
+  const { page } = await newPage(t, fixture);
+  const requests = apiRequests(page, fixture.origin);
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, revision1.id).toString());
+  await page.getByRole("heading", { name: "Configuration snapshot", exact: true }).waitFor();
+
+  const historicalStatusCard = page.locator("section.direct-credentials-status");
+  await historicalStatusCard.getByText("REPORTS_TOKEN", { exact: true }).waitFor();
+  await historicalStatusCard.getByText("Snapshot", { exact: true }).waitFor();
+  await historicalStatusCard
+    .getByText(/Live withdrawal status applies only to the active deployment/i)
+    .waitFor();
+  assert.equal(
+    await historicalStatusCard.getByText("Active", { exact: true }).count(),
+    0,
+    "Historical revision panel must not display Active status",
+  );
+  assert.equal(
+    await historicalStatusCard.getByRole("button", { name: /Withdraw/i }).count(),
+    0,
+    "Historical revision panel must not display Withdraw buttons",
+  );
+  assert.equal(
+    pathRequests(
+      requests,
+      "GET",
+      `/namespaces/${namespace.id}/agents/${agent.id}/credential-sources/${reportsSource.id}/withdrawal`,
+    ).length,
+    0,
+    "Historical revision panel must not query active-revision withdrawal status",
+  );
 });
 
 test("saving Harness Authentication retains unsaved direct API credential edits", async (t) => {
