@@ -4558,6 +4558,66 @@ test(
           409,
         );
 
+        // A Secret binding added to the Configuration after the draft was saved refuses only
+        // updates that change the Sources or the Configuration; deployment checks it again.
+        const laterBindingConfig = (
+          await directRequest(
+            "POST",
+            `${directBase}/configurations`,
+            { kind: "agent", values: openclawConfigValues },
+            201,
+          )
+        ).data;
+        const laterBindingAgent = (
+          await directRequest(
+            "POST",
+            `${directBase}/agents`,
+            {
+              name: `Later Secret binding ${randomUUID()}`,
+              configurationId: laterBindingConfig.id,
+              executionMode: "dedicated",
+              harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+              credentialSources: [
+                { sourceId: modelSource.id },
+                { sourceId: crmSource.id, environment: "CRM_API_TOKEN" },
+              ],
+            },
+            201,
+          )
+        ).data;
+        await directRequest(
+          "PATCH",
+          `${directBase}/configurations/${laterBindingConfig.id}`,
+          {
+            values: { ...openclawConfigValues, cron: { webhookToken: "${CRM_API_TOKEN}" } },
+            secretBindings: {
+              CRM_API_TOKEN: {
+                source: {
+                  kind: "credential_source",
+                  namespaceId: directNamespaceId,
+                  id: modelSource.id,
+                },
+              },
+            },
+          },
+          200,
+        );
+        await directRequest(
+          "PATCH",
+          `${directBase}/agents/${laterBindingAgent.id}`,
+          { configurationId: laterBindingConfig.id },
+          200,
+        );
+        await directRequest(
+          "PATCH",
+          `${directBase}/agents/${laterBindingAgent.id}`,
+          {
+            configurationId: laterBindingConfig.id,
+            credentialSources: laterBindingAgent.credentialSources,
+          },
+          409,
+        );
+
         // Sandbox policy editing is allowed for direct-template drafts without a staged model source.
         const directOnlyDraft = (
           await directRequest(
