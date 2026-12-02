@@ -3842,22 +3842,22 @@ test("Paging a saved tool's approvers keeps the focused search and new people in
     await page.keyboard.press("Enter");
   }
 
-  function holdPage(region: string, nextCursor?: string) {
+  function holdPage(region: "east" | "west") {
     // Give each reply distinct people while preserving the same tall and short pages.
     const rows = candidates.map(({ id, displayName, name }) => ({
       id: `${id}${region.toUpperCase()}`,
       displayName,
       name: `${name}.${region}`,
     }));
-    if (nextCursor === undefined) {
+    if (region === "west") {
       // The final batch ends with one person on the last page.
       rows.pop();
       rows[1] = { id: "UTEST102WEST", displayName: "Alexandra Chen", name: "alexandra.chen.west" };
     }
     const data =
-      nextCursor === undefined
+      region === "west"
         ? { ...workspace, candidates: rows, complete: true }
-        : { ...workspace, candidates: rows, complete: false, nextCursor };
+        : { ...workspace, candidates: rows, complete: false, nextCursor: "last-people" };
     return holdRequests(t, page, directoryUrl, {
       method: "POST",
       once: true,
@@ -3868,7 +3868,7 @@ test("Paging a saved tool's approvers keeps the focused search and new people in
   // A taller page must respect a scroll the reader made while waiting.
   await next.click();
   await tool.getByRole("option", { name: /Taylor Reed.*@taylor\.reed/u }).waitFor();
-  const held = await holdPage("east", "last-people");
+  const held = await holdPage("east");
   await pageFromAbove(next, 1440, 524);
   await held.requested;
   await nextFrames(page);
@@ -3923,10 +3923,13 @@ test("Paging a saved tool's approvers keeps the focused search and new people in
   assert.ok(await previous.evaluate(hasVisibleFocus));
 
   // Return from the single result at a width where the second person's handle wraps.
-  await next.click();
-  await tool.getByRole("option", { name: /Jordan Bell.*@jordan\.bell\.west/u }).waitFor();
-  await pageFromAbove(previous, 390, 416);
-  await expectPage([["Alex Chen", "@alex.chen.west"]]);
+  async function returnToWrappedPage() {
+    await next.click();
+    await tool.getByRole("option", { name: /Jordan Bell.*@jordan\.bell\.west/u }).waitFor();
+    await pageFromAbove(previous, 390, 416);
+    await expectPage([["Alex Chen", "@alex.chen.west"]]);
+  }
+  await returnToWrappedPage();
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("ArrowDown");
   const second = tool.getByRole("option", { name: /Alexandra Chen.*@alexandra\.chen\.west/u });
@@ -3941,6 +3944,20 @@ test("Paging a saved tool's approvers keeps the focused search and new people in
   const active = await second.getAttribute("id");
   assert.ok(active);
   await expectPage([["Alexandra Chen", "@alexandra.chen.west"]], active);
+
+  // Start from the same page without activating anyone. Wheel down by one row.
+  await returnToWrappedPage();
+  await tool.getByRole("option").filter({ hasText: "@alex.chen.west" }).hover();
+  const { top, distance } = await second.evaluate((row) => {
+    const top = row.getBoundingClientRect().top;
+    return { top, distance: top - row.previousElementSibling!.getBoundingClientRect().top };
+  });
+  await page.mouse.wheel(0, distance);
+  await page.waitForFunction(
+    ({ id, top }) => document.getElementById(id)!.getBoundingClientRect().top < top,
+    { id: active, top },
+  );
+  await expectPage([["Alexandra Chen", "@alexandra.chen.west"]]);
   await settlePageRequests(page);
   assert.equal(pathRequests(requests, "POST", lookupPath).length, 3);
   assert.deepEqual(pathRequests(requests, "PATCH", path), []);

@@ -337,6 +337,7 @@ export function createSlackDirectoryField({
       pagingAbove = panel.hasAttribute("data-above");
       if (pagingAbove) {
         results.scrollTop = 0;
+        panel.scrollTop = 0;
       }
       // Bring the input back at the top, leaving the gap below its label for the focus ring.
       // Do this on the press so a slow reply cannot scroll the pane after the user moves.
@@ -619,20 +620,23 @@ export function createSlackDirectoryField({
     const anchor = field.getBoundingClientRect();
     const above = anchor.top - top;
     const below = top + pane.clientHeight - anchor.bottom;
-    const active =
-      activeOption >= 0 && document.activeElement === search
-        ? results.querySelector(".active")
-        : null;
-    if (pagingAbove) {
-      // The panel grows upward. Add the gap above it to the current list height.
-      const room = results.getBoundingClientRect().height + panel.getBoundingClientRect().top - top;
-      results.style.setProperty("--slack-directory-room", `${room}px`);
-      const target = active ?? results.firstElementChild;
-      if (above <= below || room < (target?.getBoundingClientRect().height ?? 0)) {
-        resetPagePlacement();
-      }
+    if (pagingAbove && above <= below) {
+      resetPagePlacement();
     }
-    if (!pagingAbove) {
+    if (pagingAbove) {
+      const bounds = panel.getBoundingClientRect();
+      // Account for the content beyond the panel when the whole page is scrolling.
+      // Both scroll metrics round to whole pixels. Leave room for their rounding at the cutoff.
+      const overflow = panel.scrollHeight - panel.clientHeight;
+      const space = results.getBoundingClientRect().height + bounds.top - top;
+      const room = space - (overflow > 0 ? overflow + 1 : 0);
+      const scrollPanel = [...results.children].some(
+        (row) => row.getBoundingClientRect().height > room,
+      );
+      results.style.maxHeight = scrollPanel ? "none" : `${room}px`;
+      panel.toggleAttribute("data-scroll-page", scrollPanel);
+      panel.style.maxHeight = scrollPanel ? `${bounds.bottom - top}px` : "";
+    } else {
       // Open below if neither side fits so the pane can scroll.
       const bounds = panel.getBoundingClientRect();
       const needed = panel.hasAttribute("data-above")
@@ -640,11 +644,15 @@ export function createSlackDirectoryField({
         : bounds.bottom - anchor.bottom;
       panel.toggleAttribute("data-above", needed > below && needed <= above);
     }
-    active?.scrollIntoView({ block: "nearest" });
+    if (activeOption >= 0 && document.activeElement === search) {
+      results.querySelector(".active")?.scrollIntoView({ block: "nearest" });
+    }
   }
   function resetPagePlacement() {
     pagingAbove = false;
-    results.style.removeProperty("--slack-directory-room");
+    results.style.removeProperty("max-height");
+    panel.removeAttribute("data-scroll-page");
+    panel.style.removeProperty("max-height");
   }
   function prepareSearch() {
     cancelSearch();
@@ -702,11 +710,7 @@ export function createSlackDirectoryField({
     options.forEach((option, index) => option.classList.toggle("active", index === activeOption));
     const active = options[activeOption]!;
     search.setAttribute("aria-activedescendant", active.id);
-    if (pagingAbove) {
-      placePanel();
-    } else {
-      active.scrollIntoView({ block: "nearest" });
-    }
+    active.scrollIntoView({ block: "nearest" });
   }
   async function load(index: number, activateFirst = false): Promise<void> {
     const sourceId = getSourceId();
