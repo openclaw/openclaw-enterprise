@@ -115,10 +115,26 @@ function validStockEndpoints(
   return hasOpenAi;
 }
 
+export type StrandsBoxNetworkEgressMode = "pinned-endpoints" | "public-https-443";
+
+/** Stock Box defaults to public-https-443 (Cedar L7 allowlist); receiver defaults to pinned-endpoints. */
+export function defaultStrandsBoxNetworkEgressMode(
+  options: Pick<StrandsBoxOptions, "kubernetes">,
+): StrandsBoxNetworkEgressMode {
+  return options.kubernetes?.stockLauncher !== undefined ? "public-https-443" : "pinned-endpoints";
+}
+
+export function effectiveStrandsBoxNetworkEgressMode(
+  options: Pick<StrandsBoxOptions, "kubernetes" | "policy">,
+): StrandsBoxNetworkEgressMode {
+  return options.policy.network.egressMode ?? defaultStrandsBoxNetworkEgressMode(options);
+}
+
 export function validStrandsBoxNetworkMode(
   network: StrandsBoxOptions["policy"]["network"],
+  defaultMode: StrandsBoxNetworkEgressMode = "pinned-endpoints",
 ): boolean {
-  const mode = network.egressMode ?? "pinned-endpoints";
+  const mode = network.egressMode ?? defaultMode;
   if (mode !== "pinned-endpoints" && mode !== "public-https-443") {
     return false;
   }
@@ -130,20 +146,22 @@ export function validStrandsBoxNetworkMode(
   if (mode === "pinned-endpoints") {
     return network.excludedCidrs === undefined;
   }
-  if (
-    !Array.isArray(network.excludedCidrs) ||
-    network.excludedCidrs.length === 0 ||
-    network.excludedCidrs.length > 64
-  ) {
-    return false;
-  }
-  const seen = new Set<string>();
-  for (const cidr of network.excludedCidrs) {
-    const parsed = parseStrandsBoxExcludedCidr(cidr);
-    if (!parsed || seen.has(parsed.canonical)) {
+  if (network.excludedCidrs !== undefined) {
+    if (
+      !Array.isArray(network.excludedCidrs) ||
+      network.excludedCidrs.length === 0 ||
+      network.excludedCidrs.length > 64
+    ) {
       return false;
     }
-    seen.add(parsed.canonical);
+    const seen = new Set<string>();
+    for (const cidr of network.excludedCidrs) {
+      const parsed = parseStrandsBoxExcludedCidr(cidr);
+      if (!parsed || seen.has(parsed.canonical)) {
+        return false;
+      }
+      seen.add(parsed.canonical);
+    }
   }
   if (network.endpoints.some((endpoint) => endpoint.ports.some((port) => port !== 443))) {
     return false;
@@ -155,13 +173,13 @@ export function validStockConfiguration(options: StrandsBoxOptions): boolean {
   const launcher = options.kubernetes.stockLauncher;
   const grants = launcher?.agentGrants;
   const grant = grants?.[0];
-  const egressMode = options.policy.network.egressMode ?? "pinned-endpoints";
+  const egressMode = effectiveStrandsBoxNetworkEgressMode(options);
   if (
     typeof launcher?.namespace !== "string" ||
     !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(launcher.namespace) ||
     launcher.namespace === options.kubernetes.controlPlanePeer?.namespace ||
     options.kubernetes.seccompProfile !== `${STOCK_BOX_PROFILE}.json` ||
-    !validStrandsBoxNetworkMode(options.policy.network)
+    !validStrandsBoxNetworkMode(options.policy.network, "public-https-443")
   ) {
     return false;
   }
@@ -327,9 +345,10 @@ export function supportsStockPolicy(
   capabilities: StockPolicyCapabilities = {},
 ): boolean {
   const allowRepositoryAccess = capabilities.allowRepositoryAccess === true;
+  const egressMode = capabilities.egressMode ?? "public-https-443";
   const allowActionsDownloads =
     allowRepositoryAccess &&
-    capabilities.egressMode === "public-https-443" &&
+    egressMode === "public-https-443" &&
     capabilities.allowActionsDownloads !== false;
   const endpoints = capabilities.endpoints ?? [
     { host: OPENAI_RESPONSES.host, ports: [OPENAI_RESPONSES.port] },
@@ -603,8 +622,8 @@ export function validateStockRevision(
     ? grant?.allowRepositoryAccess === true
     : options?.allowRepositoryAccess === true;
   const egressMode = fromDriver
-    ? (options.policy.network.egressMode ?? "pinned-endpoints")
-    : options?.egressMode;
+    ? effectiveStrandsBoxNetworkEgressMode(options)
+    : (options?.egressMode ?? "public-https-443");
   // Saved-revision execution preserves frozen Actions download grants even if
   // the admission-only opt-out (grant.allowActionsDownloads: false) is later toggled.
   const allowActionsDownloads = fromDriver

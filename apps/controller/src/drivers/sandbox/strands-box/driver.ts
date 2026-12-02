@@ -25,7 +25,7 @@ import { networkPolicySpecToJson, networkPolicyToSdk } from "../../kubernetes/ne
 import type { KubernetesAuthentication } from "../../kubernetes/authentication.ts";
 import { requireWorkspaceSetupConfiguration } from "../../compute/workspace-setup-runtime.ts";
 import { withComputeAbortSignal } from "../../compute/operation-context.ts";
-import { compileStockPolicy, validateStockRevision, validStockConfiguration, validStrandsBoxNetworkMode } from "./model.ts";
+import { compileStockPolicy, defaultStrandsBoxNetworkEgressMode, effectiveStrandsBoxNetworkEgressMode, type StrandsBoxNetworkEgressMode, validateStockRevision, validStockConfiguration, validStrandsBoxNetworkMode } from "./model.ts";
 import {
   strandsBoxEndpointEgress,
   strandsBoxGatewayEgress,
@@ -222,12 +222,15 @@ export const configurationSchema = Object.freeze({
 
 export function validateConfiguration(input: Readonly<StrandsBoxOptions>): readonly ErrorDetail[] {
   const errors: ErrorDetail[] = [];
-  if (input.policy?.network && !validStrandsBoxNetworkMode(input.policy.network)) {
+  if (
+    input.policy?.network &&
+    !validStrandsBoxNetworkMode(input.policy.network, defaultStrandsBoxNetworkEgressMode(input))
+  ) {
     errors.push({
       path: "/policy/network",
       code: "INVALID_VALUE",
       message:
-        "Use egressMode pinned-endpoints (without excludedCidrs) or public-https-443 (port 443 endpoints only with non-empty unique canonical excludedCidrs covering cluster Pod, Service, and Node CIDRs).",
+        "Use egressMode public-https-443 (stock launcher default; port 443 endpoints only, optional non-empty unique canonical excludedCidrs for non-RFC1918 cluster ranges) or pinned-endpoints (receiver default and stock opt-out; without excludedCidrs).",
     });
   }
   if (input.kubernetes?.stockLauncher !== undefined && !validStockConfiguration(input)) {
@@ -570,8 +573,8 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
   >;
   readonly observeNetworkPolicy?: NonNullable<SandboxDriver["observeNetworkPolicy"]>;
 
-  get networkEgressMode(): "pinned-endpoints" | "public-https-443" {
-    return this.options.policy.network.egressMode ?? "pinned-endpoints";
+  get networkEgressMode(): StrandsBoxNetworkEgressMode {
+    return effectiveStrandsBoxNetworkEgressMode(this.options);
   }
 
   get agentResponsesGrant() {
@@ -1198,6 +1201,33 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     }
   }
 
+  private runtimeHashOptions() {
+    const stockLauncher = this.options.kubernetes.stockLauncher;
+    const normalizedGrants = stockLauncher?.agentGrants?.map((grant) => {
+      const { allowActionsDownloads: _optOut, ...rest } = grant;
+      return rest;
+    });
+    return {
+      ...this.options,
+      kubernetes: {
+        ...this.options.kubernetes,
+        ...(stockLauncher !== undefined && {
+          stockLauncher: {
+            ...stockLauncher,
+            ...(normalizedGrants !== undefined && { agentGrants: normalizedGrants }),
+          },
+        }),
+      },
+      policy: {
+        ...this.options.policy,
+        network: {
+          ...this.options.policy.network,
+          egressMode: this.networkEgressMode,
+        },
+      },
+    };
+  }
+
   private async provision(context: SandboxHarnessContext): Promise<SandboxResourceRef> {
     this.requireHarness(context.revision.harness);
     const ref = this.harnessResource(context);
@@ -1211,7 +1241,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
       );
     }
     const hash = sha256Hex(
-      JSON.stringify([4, context.requirements, this.options, this.dns, this.routing]),
+      JSON.stringify([4, context.requirements, this.runtimeHashOptions(), this.dns, this.routing]),
     );
     const labels = this.labels(context);
     // Validate the revision and tenant before adopting or creating a deployment.

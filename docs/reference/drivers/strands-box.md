@@ -242,7 +242,7 @@ agentGrants:
     sourceId: <OpenAI Source ID>
     profile: openai-responses
     allowRepositoryAccess: true # optional: GitHub App repository access
-    allowActionsDownloads: true # optional under egressMode: public-https-443; set false to opt out
+    allowActionsDownloads: true # default under stock public-https-443; set false to opt out
 ```
 
 Under `v8` `standalone` admission, this Source grant covers every process
@@ -259,25 +259,24 @@ are proposed.
 - **No repository access.** Omit `allowRepositoryAccess` and leave `repositoryNetworkPolicyCeiling` empty.
 - **Direct API Sources.** Attach `static` or configured `manual` OAuth Sources in `agent.credentialSources` with safe placeholder names, list each DNS host on port `443` in `policy.network.endpoints` (no IPv4 literals or wildcards), and make sure no path covers another binding's path or a public route on the same host, including `github.com`/`api.github.com` (prefer Repository Access for repository workflows); sibling paths such as `/v1/reports/**` and `/v1/reports-archive/**` do not overlap. Box admits `/usr/bin/curl` only with direct API or repository bindings and serves each over `credsd://api_<N>` (`secret-sources = true`), never the launcher environment. Static keys omit `expires_at` and `-refresh` (verified via `materialProof`); OAuth hot-reloads via `-refresh`. Adding endpoints stops refresh on running revisions until redeploy.
 - **Node seccomp profile.** Regenerate [stock node profiles](../../../deploy/runtime/strands-box/profiles/README.md) with `seccomp.py`; stock requires the private PID namespace and `0x1026` remount for `git`, `gh` and `curl`.
-- **Public HTTPS egress mode and Actions downloads:** `policy.network.egressMode`
-  defaults to `pinned-endpoints`, which resolves each configured endpoint to
-  `/32` or `/128` Kubernetes `NetworkPolicy` peers, forbids `excludedCidrs`, and
-  omits [GitHub Actions download egress](../repository-credentials/access-levels.md#github-actions-download-egress).
-  Set `policy.network.egressMode: public-https-443` (with all configured
-  endpoints on port `443`) to replace DNS-to-IP pinning with Kubernetes
-  `NetworkPolicy` TCP `443` egress to `0.0.0.0/0` and `::/0` excluding RFC1918,
-  loopback, link-local, documentation, and reserved ranges plus a required
-  non-empty `policy.network.excludedCidrs` list naming the cluster's Pod,
-  Service, and Node CIDRs (for example, non-RFC1918 cluster ranges such as
-  `11.64.0.0/16`). Omitted or empty `excludedCidrs` is rejected under
-  `public-https-443`. Box Cedar policy remains the exact hostname and HTTP
-  method allowlist. Under `public-https-443` with `allowRepositoryAccess: true`,
-  eligible `actions: read` or `actions: write` Sources automatically admit the
-  141-host Actions download bundle as one grouped Cedar `GET`-only rule with
-  zero `[egress.*]` credential blocks; set `allowActionsDownloads: false` on
-  the grant to opt out for new revisions (already-saved revisions retain their
-  frozen download grants while their Source and Namespace `actions` permissions
-  remain approved).
+- **Public HTTPS egress mode and Actions downloads:** For the stock launcher,
+  `policy.network.egressMode` defaults to `public-https-443` (requiring all
+  configured endpoints on port `443`), which renders Kubernetes `NetworkPolicy`
+  TCP `443` egress to `0.0.0.0/0` and `::/0` excluding built-in RFC1918, CGNAT,
+  loopback, link-local/metadata, documentation, and reserved IPv4/IPv6 ranges.
+  Supply optional non-empty canonical `policy.network.excludedCidrs` when your
+  cluster uses non-RFC1918 Pod, Service, or Node ranges (such as `11.64.0.0/16`).
+  Box Cedar policy remains the exact hostname and HTTP method allowlist. With
+  `allowRepositoryAccess: true`, eligible `actions: read` or `actions: write`
+  Sources automatically admit the 141-host
+  [GitHub Actions download bundle](../repository-credentials/access-levels.md#github-actions-download-egress)
+  as one grouped Cedar `GET`-only rule with zero `[egress.*]` credential blocks;
+  set `allowActionsDownloads: false` on the grant to opt out for new revisions
+  (already-saved revisions retain their frozen download grants while their
+  Source and Namespace `actions` permissions remain approved). For stricter L3/L4
+  IP pinning (which disables Actions downloads and forbids `excludedCidrs`), set
+  `policy.network.egressMode: pinned-endpoints` (the default for the non-stock
+  receiver).
 - **Node seccomp profile.** Follow the [stock node profile instructions](../../../deploy/runtime/strands-box/profiles/README.md)
   to regenerate the profile from the node's RuntimeDefault with `seccomp.py`.
   The stock launcher needs the private PID namespace as well as the `0x1026`
