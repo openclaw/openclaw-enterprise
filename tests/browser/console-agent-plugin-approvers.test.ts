@@ -3748,14 +3748,20 @@ test("Paging a saved tool's approvers keeps the focused search and new people in
   await pluginRow(dialog, pluginId).click();
   const tool = dialog.locator(`details.plugin-tool-row[data-tool="${toolId}"]`);
   await tool.locator("summary").click();
-  await tool.getByRole("combobox", { name: / tool approvers mode$/u }).selectOption("chosen");
+  const mode = tool.getByRole("combobox", { name: / tool approvers mode$/u });
+  for (let i = 0; i < 10 && !(await mode.evaluate(hasVisibleFocus)); i++) {
+    await page.keyboard.press("Tab");
+  }
+  assert.ok(await mode.evaluate(hasVisibleFocus));
+  await page.keyboard.press("End");
+  assert.equal(await mode.inputValue(), "chosen");
   const people = tool.getByRole("combobox", { name: / tool approvers people$/u });
   const next = tool.getByRole("button", { name: "Next page" });
   const previous = tool.getByRole("button", { name: "Previous page" });
   const pane = dialog.locator(".plugin-detail");
   const draft = page.locator("#agent-plugins");
   const before = await draft.inputValue();
-  const first = await discoveryResponse(page, directoryUrl, () => people.click());
+  const first = await discoveryResponse(page, directoryUrl, () => page.keyboard.press("Tab"));
   assert.deepEqual(lookupBody(first.request().postDataJSON()), browse);
   await tool.getByRole("option", { name: /Morgan Kim.*@morgan\.kim/u }).waitFor();
 
@@ -3783,10 +3789,11 @@ test("Paging a saved tool's approvers keeps the focused search and new people in
         const box = node.closest(".slack-directory-input")!;
         const clip = node.closest(".plugin-detail")!;
         const style = getComputedStyle(box);
-        const ring = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+        const width = parseFloat(style.outlineWidth);
+        const ring = width + parseFloat(style.outlineOffset);
         const top = clip.getBoundingClientRect().top + clip.clientTop;
         const rect = box.getBoundingClientRect();
-        return rect.top - ring >= top && rect.bottom + ring <= top + clip.clientHeight;
+        return width > 0 && rect.top - ring >= top && rect.bottom + ring <= top + clip.clientHeight;
       }),
       "the search and its focus ring fit inside the pane",
     );
@@ -3795,6 +3802,8 @@ test("Paging a saved tool's approvers keeps the focused search and new people in
     assert.equal(await draft.inputValue(), before);
   }
 
+  // Check the focus ring on first entry, before scrolling to the pager or any result.
+  await expectPage([]);
   assert.equal(pathRequests(requests, "POST", lookupPath).length, 1);
   await next.evaluate((node) => node.scrollIntoView({ block: "end" }));
   assert.ok(

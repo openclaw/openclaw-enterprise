@@ -16,6 +16,8 @@ These stories use production Console controls with simulated Agent, Credential S
 
 9. Open **Pages / Agent detail / Tool policy while saved tools load**. Select Calendar. While **Loading tools…** is visible, choose **Selected Slack users** in the Calendar plugin approvers field and type `Ale` in the people picker. Wait for **Create event** and **Delete event** to appear. Check that the picker stays focused with `Ale` visible, then type `x` to continue to `Alex`. Do not select a result. Check that Plugin selections JSON has not changed. This story simulates delayed tool details and does not exercise the saved OpenClaw catalog.
 
+   At 390 × 844 and 1440 × 740, reset and select Calendar with **Tab** and **Enter**. Wait for **Delete event**, then open it with **Tab** and **Enter**. Tab to its approvers mode and press **End** for **Selected Slack users**. Press **Tab** once. Check that the empty people search and its full focus outline are visible without manually scrolling.
+
    Reset the story at a 1440 × 480 preview size. Select Calendar, wait for **Delete event**, expand it, and choose **Selected Slack users** for its tool approvers. Click the empty people search to show the list. Without typing, scroll to **Next page** and select it. Check that the search has focus and Jordan Bell (@jordan.bell) and Taylor Reed (@taylor.reed) are readable without another scroll.
 
 See [Slack directory](slack-directory-workflow.md) for channel and user name lookup stories.
