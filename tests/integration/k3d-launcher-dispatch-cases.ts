@@ -32,6 +32,27 @@ export function registerLauncherDispatchCases() {
     );
   });
 
+  test("recursive down removes matching Podman state for a custom socket", async (context) => {
+    const stdout = await runLauncher(context, "podman", ["down"], {
+      platform: "Linux",
+      customPodmanSocket: true,
+      expectedCleanup: "removed",
+    });
+    assert.match(stdout, /k3d environment removed\./);
+  });
+
+  test("recursive down checks the selected Podman state for a custom socket", async (context) => {
+    await assert.rejects(
+      runLauncher(context, "podman", ["down"], {
+        platform: "Linux",
+        customPodmanSocket: true,
+        stateContainerEndpoint: "unix:///other.sock",
+        expectedCleanup: "untouched",
+      }),
+      /prepared state belongs to the unix:\/\/\/other\.sock container endpoint/,
+    );
+  });
+
   test("Linux Podman uses its native API socket", async (context) => {
     await runLauncher(context, "podman", ["test"], { platform: "Linux" });
   });

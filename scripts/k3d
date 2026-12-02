@@ -442,7 +442,7 @@ if [ -z "${OCC_K3D_STATE_DIR:-}" ] && [ "$harness_explicit" = "false" ] && [ "$a
     candidate_state_dir="$state_base/openclaw-enterprise/k3d-$engine-$candidate_harness"
     if [ -f "$candidate_state_dir/state.json" ] || [ -f "$candidate_state_dir/demo.json" ]; then
       found_state="true"
-      "$script_dir/k3d" down --harness "$candidate_harness"
+      OCC_K3D_CONTAINER_ENGINE="$engine" "$script_dir/k3d" down --harness "$candidate_harness"
     fi
   done
   if [ "$found_state" = "false" ]; then

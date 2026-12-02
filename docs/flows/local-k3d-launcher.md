@@ -1,7 +1,7 @@
 ---
 created: 2026-11-27
-updated: "2026-11-30 09:05"
-last_updated_session: "authoring-run/b502b841-6891-4eca-b62b-853a9d1f4b9c"
+updated: "2026-12-02 17:35"
+last_updated_session: "authoring-run/9f39fe33-22e5-4d89-bd40-3b9ed1234f63"
 ---
 
 # Local k3d launcher
@@ -21,10 +21,19 @@ host through the same preparation CI uses.
 ```mermaid
 graph TD
   A["Developer action"] --> E["Select the container engine and socket"]
-  E --> P{"Linux Podman preflight"}
+  E -->|Linux Podman| C["Export the socket environment"]
+  C --> P{"Linux Podman preflight"}
+  E -->|Docker or macOS| D
   P -->|refused| F["Print the host remediation"]
-  P -->|passed| C["Export the socket environment"]
-  C --> R["scripts/ci/prepare.ts"]
+  P -->|passed| D{"Action"}
+  D -->|demo or test| R["scripts/ci/prepare.ts"]
+  D -->|bare down with no state override| H["Call down --harness for each matching directory"]
+  D -->|down with a Harness or state override| S["Lock the directory and check for demo and state files"]
+  H -->|each child| S
+  S -->|no state| N["Report already down"]
+  S -->|state exists| V{"Recorded endpoint matches?"}
+  V -->|mismatch| X["Refuse cleanup"]
+  V -->|match or unrecorded| K["Invoke cleanup with the saved state"]
   R --> I["Image admission"]
   I --> T["Run the selected test files"]
 ```
@@ -37,8 +46,9 @@ graph TD
 `OCC_K3D_CONTAINER_ENGINE` selects `docker`, `podman` or `podman-rootful`
 explicitly; `OCC_K3D_PODMAN_SOCKET` names one exact socket, and an exported
 `DOCKER_HOST=unix://…` socket is honored instead of being reset to the
-discovered rootless socket. The state directory is
-`k3d-<engine>-<harness>` under `OCC_K3D_STATE_DIR`.
+discovered rootless socket. The default state directory is
+`${XDG_STATE_HOME:-$HOME/.local/state}/openclaw-enterprise/k3d-<engine>-<harness>`;
+`OCC_K3D_STATE_DIR` replaces that path with an explicit absolute directory.
 
 On Linux the selection exports `DOCKER_SOCK` (the socket k3d mounts into
 its tools node) and `CONTAINER_HOST` (the variable the Podman CLI honors;
@@ -84,6 +94,20 @@ Podman diagnostics, including Podman 6's
 `Error: unable to inspect "<reference>": …: image not known` with exit
 code 125; every other failure stays loud.
 
+### 4. Dispatch cleanup
+
+With no `--harness` or `OCC_K3D_STATE_DIR`, `scripts/k3d down` looks for
+`state.json` or `demo.json` in the selected engine’s Codex and OpenClaw
+directories. It calls `down --harness` for each match and passes the selected
+engine in `OCC_K3D_CONTAINER_ENGINE`. That keeps a Podman socket with a name
+like `custom.sock` on Podman when the child reads `DOCKER_HOST`. An explicit
+Harness or state directory skips this search.
+
+The per-Harness path takes the lifecycle lock, handles stale demo state,
+and reports an absent state file as already down. If a state file exists,
+`scripts/k3d:verify_prepared_endpoint` refuses a different recorded
+endpoint before the launcher invokes `scripts/ci/cleanup.ts`.
+
 ## Debugging and Verification
 
 Each preflight refusal prints the host command that fixes it. Host setup
@@ -99,5 +123,6 @@ and teardown for both routes are documented in
 
 ## Changelog
 
+- 2026-12-02 17:35: Trace recursive down engine propagation and endpoint refusal. (authoring-run/9f39fe33-22e5-4d89-bd40-3b9ed1234f63 - 8ba8a880)
 - 2026-11-30 09:05: Record socket pinning and state endpoint binding. (authoring-run/c3f1a2d4-5e67-48b0-9a41-2c7d8e5f6a90 - f832fc7a23)
 - 2026-11-27 10:41: Trace the local launcher's engine selection, preflight and socket exports. (authoring-run/b502b841-6891-4eca-b62b-853a9d1f4b9c - 8b893b445)

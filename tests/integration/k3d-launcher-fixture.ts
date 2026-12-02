@@ -69,6 +69,8 @@ interface LauncherOptions {
   namespaceListFailure?: boolean;
   afterReset?: boolean;
   realPreparationAdmission?: boolean;
+  customPodmanSocket?: boolean;
+  expectedCleanup?: "removed" | "untouched";
   stateContainerEndpoint?: string;
   inheritedConnection?: string;
   stateDirOverride?: string;
@@ -158,6 +160,8 @@ export async function runLauncher(
     namespaceListFailure = false,
     afterReset = false,
     realPreparationAdmission = false,
+    customPodmanSocket = false,
+    expectedCleanup,
     stateContainerEndpoint,
     inheritedConnection,
     stateDirOverride,
@@ -179,6 +183,8 @@ export async function runLauncher(
   const imagePulls = join(root, "image-pulls");
   const clipboard = join(root, "clipboard");
   const resetCalled = join(root, "reset-called");
+  const journal = join(state, "state.json");
+  const cleanupLog = join(root, "cleanup-log");
   await mkdir(bin);
 
   await writeCommand(bin, "uname", `printf '${platform}\\n'\n`);
@@ -192,7 +198,15 @@ export async function runLauncher(
     context.after(
       () => new Promise<void>((resolvePromise) => server.close(() => resolvePromise())),
     );
-    const socket = join(await socketDirectory(context, "oce-k3d-podman-socket-"), "podman.sock");
+    const prefix = customPodmanSocket ? "oce-k3d-socket-" : "oce-k3d-podman-socket-";
+    const socketName = customPodmanSocket ? "engine.sock" : "podman.sock";
+    const socket = join(await socketDirectory(context, prefix), socketName);
+    if (customPodmanSocket) {
+      assert.doesNotMatch(socket, /podman/);
+      // A mistaken recursive switch to Docker must reach the wrong-state check,
+      // even on a machine without Docker.
+      await writeCommand(bin, "docker", "exit 0\n");
+    }
     await new Promise<void>((resolvePromise, reject: (reason: unknown) => void) => {
       server.once("error", reject);
       server.listen(socket, resolvePromise);
@@ -278,10 +292,21 @@ assert.match(result.stderr, /must be an immutable image@sha256 reference/);
 `,
     );
   }
+  const cleanupCommand = expectedCleanup
+    ? `  printf 'attempt\\n' >> '${cleanupLog}' || exit 1
+  [ "$#" -eq 3 ] && [ "$2" = --state ] && [ "$3" = '${journal}' ] &&
+    [ "$OCC_K3D_CONTAINER_ENDPOINT" = '${expectedEndpoint}' ] || exit 98
+  rm -- '${journal}' || exit 1
+  printf 'removed\\n' >> '${cleanupLog}' || exit 1
+  exit 0`
+    : `  rm -f '${journal}'; exit 0`;
   await writeCommand(
     bin,
     "node",
-    `if [ "$1" = -e ]; then exec '${process.execPath}' "$@"; fi
+    `if [ "$1" = scripts/ci/cleanup.ts ]; then
+${cleanupCommand}
+fi
+if [ "$1" = -e ]; then exec '${process.execPath}' "$@"; fi
 if printf '%s' "$*" | grep -q 'scripts/ci/prepare.ts'; then
   printf '%s' "$*" | grep -q -- '--lane ${selectedHarness === "openclaw" ? "openshell" : "gateway-routing"}' || exit 93
   [ -z "$OCC_TEST_KUBERNETES_GATEWAY_IMAGE" ] || exit 92
@@ -305,7 +330,6 @@ ${engine === "podman" && platform === "Linux" ? `  [ -z "\${CONTAINER_CONNECTION
   exit 0
 fi
 if printf '%s' "$*" | grep -q 'scripts/ci/reset-k3d-model.ts'; then touch '${resetCalled}'; exit 0; fi
-if [ "$1" = scripts/ci/cleanup.ts ]; then rm -f '${join(state, "state.json")}'; exit 0; fi
 /usr/bin/env -i PATH=/usr/bin:/bin INVOCATION='${invocation}' \
   DOCKER_HOST="\${DOCKER_HOST:-}" DOCKER_SOCK="\${DOCKER_SOCK:-}" CONTAINER_HOST="\${CONTAINER_HOST:-}" CONTAINER_CONNECTION="\${CONTAINER_CONNECTION:-}" OCC_DOCKER_BIN="$OCC_DOCKER_BIN" \
   PODMAN_COMPOSE_PROVIDER="\${PODMAN_COMPOSE_PROVIDER:-}" OCC_K3D_DEMO_STATE="\${OCC_K3D_DEMO_STATE:-}" \
@@ -430,9 +454,16 @@ if [ "$1" = scripts/ci/cleanup.ts ]; then rm -f '${join(state, "state.json")}'; 
     }
   }
 
-  const { stdout } = await execute("scripts/k3d", args, {
+  if (expectedCleanup) {
+    await writeFile(cleanupLog, "");
+  }
+  const originalJournal = expectedCleanup === "untouched" ? await readFile(journal) : undefined;
+  const execution = execute("scripts/k3d", args, {
     env: {
       ...process.env,
+      ...(customPodmanSocket
+        ? { OCC_K3D_CONTAINER_ENGINE: "", OCC_K3D_PODMAN_SOCKET: expectedDockerSock }
+        : {}),
       DOCKER_HOST: "",
       OPENAI_API_KEY: apiKey,
       CODEX_ACCESS_TOKEN: "",
@@ -469,6 +500,15 @@ if [ "$1" = scripts/ci/cleanup.ts ]; then rm -f '${join(state, "state.json")}'; 
       await assert.rejects(access(join(state, "env")), { code: "ENOENT" });
     }
     throw error;
+  });
+  const { stdout } = await execution.finally(async () => {
+    if (expectedCleanup === "removed") {
+      assert.equal(await readFile(cleanupLog, "utf8"), "attempt\nremoved\n");
+      await assert.rejects(access(journal), { code: "ENOENT" });
+    } else if (expectedCleanup === "untouched") {
+      assert.equal(await readFile(cleanupLog, "utf8"), "");
+      assert.deepEqual(await readFile(journal), originalJournal);
+    }
   });
 
   if (action === "reset") {
