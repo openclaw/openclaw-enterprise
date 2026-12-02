@@ -1198,35 +1198,38 @@ test("stock-credsd serves rotating tokens over Unix socket and reloads renewals 
   const socketPath = join(dir, "credsd.sock");
   const refreshPath = join(dir, "tokens.json");
   let nowMs = Date.parse("2026-12-01T00:00:00.000Z");
+  const initial = {
+    version: "v1",
+    value: "ghs_initialtoken1234567890",
+    expiresAt: "2026-12-01T01:00:00.000Z",
+  };
+  const renewed = {
+    version: "v2",
+    value: "ghs_renewedtoken0987654321",
+    expiresAt: "2026-12-01T02:00:00.000Z",
+  };
   const server = await startStockCredsd({
     socketPath,
     refreshPath,
     now: () => nowMs,
     credentials: [
-      {
-        credential: "github_git",
-        sourceId: "src-gh",
-        format: "github_basic",
-        initial: {
-          version: "v1",
-          value: "ghs_initialtoken1234567890",
-          expiresAt: "2026-12-01T01:00:00.000Z",
-        },
-      },
-      {
-        credential: "github_api",
-        sourceId: "src-gh",
-        format: "bearer",
-        initial: {
-          version: "v1",
-          value: "ghs_initialtoken1234567890",
-          expiresAt: "2026-12-01T01:00:00.000Z",
-        },
-      },
+      { credential: "github_git", sourceId: "src-gh", format: "github_basic", initial },
+      { credential: "github_api", sourceId: "src-gh", format: "bearer", initial },
     ],
   });
-
   const rpc = credsdClient(socketPath);
+  const get = (credential: string) => rpc({ method: "credential/get", params: { credential } });
+  const expectToken = async (credential: string, token: string, expiresAt: string) => {
+    assert.deepEqual((await get(credential)).result, {
+      material: { type: "access_token", token, token_type: "Bearer" },
+      expires_at: expiresAt,
+    });
+  };
+  const expired = {
+    jsonrpc: "2.0",
+    id: 1,
+    error: { code: -32000, message: "Credential expired", data: { code: "REAUTH_REQUIRED" } },
+  };
 
   try {
     assert.deepEqual((await rpc({ method: "system/health" })).result, { protocol: 1 });
@@ -1236,65 +1239,27 @@ test("stock-credsd serves rotating tokens over Unix socket and reloads renewals 
         { credential: "github_api", kind: "access_token" },
       ],
     });
-    assert.deepEqual(
-      (await rpc({ method: "credential/get", params: { credential: "github_git" } })).result,
-      {
-        material: {
-          type: "access_token",
-          token: "x-access-token:ghs_initialtoken1234567890",
-          token_type: "Bearer",
-        },
-        expires_at: "2026-12-01T01:00:00.000Z",
-      },
-    );
-    assert.deepEqual(
-      (await rpc({ method: "credential/get", params: { credential: "github_api" } })).result,
-      {
-        material: {
-          type: "access_token",
-          token: "ghs_initialtoken1234567890",
-          token_type: "Bearer",
-        },
-        expires_at: "2026-12-01T01:00:00.000Z",
-      },
-    );
+    await expectToken("github_git", `x-access-token:${initial.value}`, initial.expiresAt);
+    await expectToken("github_api", initial.value, initial.expiresAt);
 
-    // Renewed token written to tokens.json is immediately picked up.
-    await writeFile(
-      refreshPath,
-      JSON.stringify({
-        tokens: {
-          "src-gh": {
-            version: "v2",
-            value: "ghs_renewedtoken0987654321",
-            expiresAt: "2026-12-01T02:00:00.000Z",
-          },
-        },
-      }),
-    );
-    assert.deepEqual(
-      (await rpc({ method: "credential/get", params: { credential: "github_git" } })).result,
-      {
-        material: {
-          type: "access_token",
-          token: "x-access-token:ghs_renewedtoken0987654321",
-          token_type: "Bearer",
-        },
-        expires_at: "2026-12-01T02:00:00.000Z",
-      },
-    );
-
-    // Unknown credential returns CREDENTIAL_NOT_FOUND.
-    const missing = await rpc({ method: "credential/get", params: { credential: "nope" } });
+    await writeFile(refreshPath, JSON.stringify({ tokens: { "src-gh": renewed } }));
+    await expectToken("github_git", `x-access-token:${renewed.value}`, renewed.expiresAt);
+    const missing = await get("nope");
     assert.equal(
       (missing.error as { data?: { code?: string } }).data?.code,
       "CREDENTIAL_NOT_FOUND",
     );
 
-    // Expired credential returns REAUTH_REQUIRED.
-    nowMs = Date.parse("2026-12-01T02:00:01.000Z");
-    const expired = await rpc({ method: "credential/get", params: { credential: "github_api" } });
-    assert.equal((expired.error as { data?: { code?: string } }).data?.code, "REAUTH_REQUIRED");
+    // The first draft lookup after renewal must still work once the seed has expired.
+    nowMs = Date.parse(initial.expiresAt) + 1;
+    await expectToken("github_api", renewed.value, renewed.expiresAt);
+    await expectToken("github_git", `x-access-token:${renewed.value}`, renewed.expiresAt);
+
+    nowMs = Date.parse(renewed.expiresAt);
+    assert.deepEqual(await get("github_git"), expired);
+    assert.deepEqual(await get("github_api"), expired);
+    nowMs += 1000;
+    assert.deepEqual(await get("github_api"), expired);
   } finally {
     server.close();
   }
