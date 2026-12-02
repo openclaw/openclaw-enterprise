@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { NAME_MAX_CHARACTERS } from "@openclaw-enterprise/contracts";
 import { createAuthPrincipalSeed } from "@openclaw-enterprise/iam";
 import type { PostgresPlatformState } from "./postgres-state.ts";
 import type { AuthorizedScimContext } from "./scim-configuration.ts";
@@ -48,7 +49,11 @@ function accountProfile(profile: ScimProfile) {
   if (selected) {
     selected.value = email;
   }
-  return { email, name: profile.displayName?.trim() || profile.name?.formatted?.trim() || email };
+  const name = profile.displayName?.trim() || profile.name?.formatted?.trim();
+  if (name && Array.from(name).length > NAME_MAX_CHARACTERS) {
+    throw new ScimError(400, "The account name is too long.", "invalidValue");
+  }
+  return { email, name: name || Array.from(email).slice(0, NAME_MAX_CHARACTERS).join("") };
 }
 
 const projection = `u.resource_id AS id, a.name AS "displayName", u.external_id AS "externalId",
@@ -145,11 +150,20 @@ export class PostgresScimUsers {
   }
 
   // Compare the native login identifier too. Account display names are not identifiers.
-  private async checkUserName(context: AuthorizedScimContext, userId: string, name: string) {
+  private async checkUserName(
+    context: AuthorizedScimContext,
+    userId: string,
+    name: string,
+    previous?: string,
+  ) {
+    if (name === previous) {
+      return;
+    }
     const result = await this.state.queryInTransaction(
       context.unit,
-      `SELECT 1 FROM occ."user" WHERE lower(btrim(email))=lower($1) AND id<>$2 LIMIT 1`,
-      [name, userId],
+      `SELECT 1 FROM occ."user" WHERE lower(btrim(email))=lower($1) AND id<>$2
+       AND lower($1) IS DISTINCT FROM lower($3) LIMIT 1`,
+      [name, userId, previous ?? null],
     );
     if (result.rows.length) {
       throw new ScimError(409, "An account already uses this identifier.", "uniqueness");
@@ -356,7 +370,7 @@ export class PostgresScimUsers {
     }
     const { externalId, ...profile } = next;
     const { name, email } = accountProfile(profile);
-    await this.checkUserName(context, userId, profile.userName);
+    await this.checkUserName(context, userId, profile.userName, current.profile.userName);
     await query(
       `UPDATE occ.scim_users SET profile=$2,external_id=$3,updated_at=clock_timestamp()
       WHERE user_id=$1`,

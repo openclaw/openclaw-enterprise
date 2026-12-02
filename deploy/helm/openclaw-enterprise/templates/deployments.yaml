@@ -392,7 +392,7 @@ spec:
             {{- include "openclaw.secretEnv" (dict "name" "OCC_AUTH_SECRET" "secretName" $.Values.auth.secretName "key" $.Values.auth.secretKey) | nindent 12 }}
             - name: OCC_AUTH_BASE_URL
               value: {{ $.Values.auth.baseUrl | quote }}
-            {{- if $.Values.auth.scim.enabled }}
+            {{- if and $.Values.auth.scim $.Values.auth.scim.enabled }}
             - name: OCC_SCIM_SOURCE
               value: {{ $.Values.auth.scim.source | quote }}
             - name: OCC_SCIM_ANCHOR
@@ -411,7 +411,7 @@ spec:
             - name: OCC_AUTH_OIDC_ENROLLMENT
               value: {{ toJson $.Values.auth.oidc.enrollment | quote }}
             {{- end }}
-            {{- if ne $.Values.auth.oidc.scopes "" }}
+            {{- if $.Values.auth.oidc.scopes }}
             - name: OCC_AUTH_OIDC_SCOPES
               value: {{ $.Values.auth.oidc.scopes | quote }}
             {{- end }}

@@ -479,7 +479,9 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
       [400, { emails: addresses.map(({ value }) => ({ value })) }],
       [400, { emails: [] }],
       [400, { emails: [{ value: "bad" }] }],
+      [400, { displayName: "x".repeat(201) }],
       [409, { userName: profile.userName.toUpperCase() }],
+      [409, { userName: email.toUpperCase() }],
       [409, { emails: profile.emails }],
     ] as const) {
       await check(url, "PUT", status, { ...before, ...change });
@@ -489,6 +491,16 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
       });
       assert.deepEqual(await check(url, "GET", 200), before);
     }
+    // Another account can later acquire the username as its primary email.
+    const alias = "alias@example.test";
+    await check(url, "PATCH", 200, replace("userName", alias));
+    const other = await check("/Users", "POST", 201, {
+      userName: "other-login",
+      emails: [{ value: alias }],
+    });
+    assert.equal((await check(url, "PATCH", 200, deactivate)).active, false);
+    await check(url, "PATCH", 200, replace("userName", alias.toUpperCase()));
+    await check("/Users/" + other.id, "DELETE", 204);
     // Directory clients can send their usual media type on a bodyless DELETE.
     const typedDelete = (body?: string) =>
       fetch(base + url, {
@@ -498,6 +510,30 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
       });
     assert.equal((await typedDelete("{")).status, 400);
     assert.equal((await typedDelete()).status, 204);
+  });
+  await t.test("an accepted profile at both input limits can still be deactivated", async () => {
+    const address = "user@" + ("a".repeat(50) + ".").repeat(4) + "test";
+    const body = {
+      schemas: [core],
+      userName: address,
+      externalId: "bounded",
+      nickName: "",
+      ...Object.fromEntries(Array.from({ length: 60 }, (_, i) => ["custom" + i, "é".repeat(532)])),
+    };
+    body.nickName = "x".repeat(
+      65536 - Buffer.byteLength(JSON.stringify({ ...body, active: true })),
+    );
+    await check("/Users", "POST", 400, { ...body, nickName: body.nickName + "x" });
+    const created = await check("/Users", "POST", 201, body);
+    assert.equal(created.displayName, address.slice(0, 200));
+    const url = "/Users/" + created.id;
+    const result = await check(url, "PATCH", 200, {
+      schemas: patch(false).schemas,
+      Operations: [{ op: "replace", value: { active: false } }],
+    });
+    assert.equal(result.active, false);
+    assert.equal(result.externalId, body.externalId);
+    await check(url, "DELETE", 204);
   });
   const renamed = await check(path, "PATCH", 200, replace("externalId", metadataSubject));
   assert.equal(renamed.id, user.id);

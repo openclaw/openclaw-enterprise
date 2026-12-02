@@ -43,6 +43,14 @@ export function registerProviderCases() {
         render(values).then((objects) => signInSettings(deploymentEnv(objects, "api")));
       assert.equal((await select({})).OCC_SCIM_SOURCE, undefined);
       assert.equal((await select({})).OCC_SCIM_ANCHOR, undefined);
+      // Helm upgrades can reuse values saved before these settings existed.
+      const previous = await select({
+        ...oidcUpgradeValues(recoveryUserId),
+        "auth.scim": "null",
+        "auth.oidc.scopes": "null",
+      });
+      assert.equal(previous.OCC_SCIM_SOURCE, undefined);
+      assert.equal(previous.OCC_AUTH_OIDC_SCOPES, undefined);
       const values = {
         ...oidcUpgradeValues(recoveryUserId),
         "auth.scim.enabled": true,

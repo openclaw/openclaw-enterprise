@@ -97,8 +97,10 @@ On `429`, wait the number of seconds in `Retry-After` before retrying.
 Require a nonblank `userName` unique without regard to case. Supply one email
 or mark exactly one of several addresses as primary. With no addresses, OCE
 uses `userName` if it is a valid email. It trims and lowercases the selected
-address. The displayed name is the first nonblank value among `displayName`,
-`name.formatted` and that address. Invalid or ambiguous profiles return `400`.
+address. OCE uses `displayName`, then `name.formatted`, ignoring blank values.
+The selected name must fit in 200 characters. If both are blank, OCE displays
+the first 200 characters of the email and stores the full address.
+Invalid or ambiguous profiles return `400`.
 Username or email conflicts return `409`. Passwords are discarded.
 
 An exact provider and stable identity match takes over an existing account,

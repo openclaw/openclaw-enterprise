@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { ScimProfile, ScimUserRecord } from "@openclaw-enterprise/occ";
 import { findField, hasControlOrSurrogate, scimParser, type Fields } from "./scim-parser.ts";
 
@@ -272,9 +273,17 @@ function edit(draft: Fields, operation: string, inputPath: string, value: unknow
 }
 
 export function scimPatch(input: unknown, current: ScimUserRecord): ScimProfile {
-  const draft: Fields = { ...structuredClone(current.profile), externalId: current.externalId };
+  const stored = { ...current.profile };
+  if (current.externalId !== null) {
+    stored.externalId = current.externalId;
+  }
+  const draft: Fields = structuredClone(stored);
   for (const { operation, path, value } of parser.patch(input)) {
     edit(draft, operation, path, value);
+  }
+  // Defaults and the extra byte in "false" can push a stored profile past input limits.
+  if (isDeepStrictEqual({ ...draft, active: stored.active }, stored)) {
+    return { ...stored, active: booleanValue(draft.active) };
   }
   return scimInput(draft, current);
 }

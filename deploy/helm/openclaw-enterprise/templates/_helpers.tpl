@@ -177,7 +177,7 @@ true
 {{- $external := or (and $google $google.enabled) (and $oidc $oidc.enabled) -}}
 {{- if and $recoveryUserId (not $external) -}}{{- fail "auth.recoveryUserId requires auth.google.enabled or auth.oidc.enabled" -}}{{- end -}}
 {{- $passwordSignIn := toString (default "all" .Values.auth.passwordSignIn) -}}
-{{- $scim := .Values.auth.scim -}}
+{{- $scim := default dict .Values.auth.scim -}}
 {{- if $scim.enabled -}}
 {{- if or (not $scim.source) (not $oidc.enabled) (not $recoveryUserId) (ne $passwordSignIn "recovery-only") -}}{{- fail "auth.scim requires a named source, guarded OIDC and recovery-only password sign-in" -}}{{- end -}}
 {{- if and (eq $scim.anchor "oid") (or (not (regexMatch "^https://login[.]microsoftonline[.]com/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/v2[.]0$" $oidc.issuer)) (contains "/00000000-0000-0000-0000-000000000000/" $oidc.issuer)) -}}{{- fail "auth.scim oid requires a tenant-specific Entra v2 issuer" -}}{{- end -}}
