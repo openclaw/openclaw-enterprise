@@ -319,7 +319,6 @@ function expandEnvironmentNames(rawName: string): readonly string[] {
 
 function reservedDeploymentEnvironments(
   secretBindings: SecretBindings,
-  harnessAuth: HarnessAuthSnapshot,
   configuration: Readonly<OpenClawConfigurationDocument>,
   modelProjectionEnvironment?: string,
 ): ReadonlySet<string> {
@@ -331,14 +330,6 @@ function reservedDeploymentEnvironments(
   };
   for (const key of Object.keys(secretBindings)) {
     reserve(key);
-  }
-  if (harnessAuth.method === "api_key") {
-    reserve("OPENAI_API_KEY");
-    reserve("ANTHROPIC_API_KEY");
-    reserve("OCE_MODEL_API_KEY");
-  } else if (harnessAuth.method === "codex_pat") {
-    reserve("CODEX_ACCESS_TOKEN");
-    reserve("OPENAI_API_KEY");
   }
   const providers = asRecord(asRecord(configuration.models)?.providers);
   for (const provider of Object.values(providers ?? {})) {
@@ -1719,11 +1710,6 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           namespaceId: namespace.id,
         });
       }
-      if (admittedSources.directBindings.length > 0 && lockedAgent.executionMode !== "dedicated") {
-        throw new ResourceStateConflictError(
-          "Direct template-associated credential sources require dedicated execution.",
-        );
-      }
       if (
         stagedCredential &&
         ((repositoryCredentials !== undefined && stagedRepository === undefined) ||
@@ -1753,7 +1739,6 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           : undefined;
       const reservedEnvironments = reservedDeploymentEnvironments(
         secretBindings,
-        harnessAuth,
         admittedConfiguration,
         stagedModel?.preset.projection.environment,
       );
