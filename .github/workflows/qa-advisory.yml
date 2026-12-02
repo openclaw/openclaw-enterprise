@@ -242,8 +242,13 @@ jobs:
           CODEX_ACCESS_TOKEN: ${{ secrets.CODEX_ACCESS_TOKEN }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: node scripts/ci/qa-matrix-credentials.mjs
+      - name: Materialize focused Codex credentials
+        if: matrix.focused && matrix.preset == 'Codex'
+        env:
+          CODEX_ACCESS_TOKEN: ${{ secrets.CODEX_ACCESS_TOKEN }}
+        run: node scripts/ci/qa-matrix-credentials.mjs
       - name: Materialize focused OpenClaw credentials
-        if: matrix.focused
+        if: matrix.focused && matrix.preset == 'OpenClaw'
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: |
