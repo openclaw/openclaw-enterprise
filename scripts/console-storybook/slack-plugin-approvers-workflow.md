@@ -18,4 +18,6 @@ These stories use production Console controls with simulated Agent, Credential S
 
    Reset the story at a 1440 × 480 preview size. Select Calendar, wait for **Delete event**, expand it, and choose **Selected Slack users** for its tool approvers. Click the empty people search to show the list. Without typing, scroll to **Next page** and select it. Check that the search has focus and Jordan Bell (@jordan.bell) and Taylor Reed (@taylor.reed) are readable without another scroll.
 
+   Repeat at 1440 × 620. After **Next page**, scroll until the search is near the bottom of the pane. Increase the preview height to 628 px so the two results open above it. Tab to **Previous page** and press Enter. The search keeps its focus ring. Read both Alex Chen handles (@alex.chen and @alex.ops) before moving. Press Arrow Down through Morgan Lee, then Tab to **Next page**. Check that you can read each active row and reach the button without adding anyone. The draft stays unchanged.
+
 See [Slack directory](slack-directory-workflow.md) for channel and user name lookup stories.

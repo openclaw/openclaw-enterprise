@@ -4207,7 +4207,7 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 .slack-directory-results {
   display: grid;
   gap: var(--space-1);
-  max-height: 16rem;
+  max-height: min(16rem, var(--slack-directory-room, 16rem));
   overflow: auto;
 }
 .slack-directory-result {

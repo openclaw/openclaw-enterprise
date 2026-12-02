@@ -332,8 +332,12 @@ export function createSlackDirectoryField({
     commitManual();
   });
   function changePage(index: number) {
-    const pane = field.closest(".slack-approver-field")?.closest(".plugin-detail");
+    const pane = approverPane();
     if (pane) {
+      pagingAbove = panel.hasAttribute("data-above");
+      if (pagingAbove) {
+        results.scrollTop = 0;
+      }
       // Bring the input back at the top, leaving the gap below its label for the focus ring.
       // Do this on the press so a slow reply cannot scroll the pane after the user moves.
       const top = pane.getBoundingClientRect().top + pane.clientTop;
@@ -387,6 +391,7 @@ export function createSlackDirectoryField({
   let searchAsName = false;
   let activeOption = -1;
   let placement: ResizeObserver | undefined;
+  let pagingAbove = false;
   const values = () => [
     ...new Set(
       control.value
@@ -610,22 +615,38 @@ export function createSlackDirectoryField({
       placement = undefined;
       return;
     }
-    // The pane clips the menu. Keep opening below if neither side fits so it can scroll.
     const top = pane.getBoundingClientRect().top + pane.clientTop;
     const anchor = field.getBoundingClientRect();
-    const bounds = panel.getBoundingClientRect();
-    const needed = panel.hasAttribute("data-above")
-      ? anchor.top - bounds.top
-      : bounds.bottom - anchor.bottom;
     const above = anchor.top - top;
     const below = top + pane.clientHeight - anchor.bottom;
-    panel.toggleAttribute("data-above", needed > below && needed <= above);
+    if (pagingAbove) {
+      // The panel grows upward. Add the gap above it to the current list height.
+      const room = results.getBoundingClientRect().height + panel.getBoundingClientRect().top - top;
+      results.style.setProperty("--slack-directory-room", `${room}px`);
+      const first = results.firstElementChild;
+      if (above <= below || room < (first?.getBoundingClientRect().height ?? 0)) {
+        resetPagePlacement();
+      }
+    }
+    if (!pagingAbove) {
+      // Open below if neither side fits so the pane can scroll.
+      const bounds = panel.getBoundingClientRect();
+      const needed = panel.hasAttribute("data-above")
+        ? anchor.top - bounds.top
+        : bounds.bottom - anchor.bottom;
+      panel.toggleAttribute("data-above", needed > below && needed <= above);
+    }
     if (activeOption >= 0 && document.activeElement === search) {
       results.querySelector(".active")?.scrollIntoView({ block: "nearest" });
     }
   }
+  function resetPagePlacement() {
+    pagingAbove = false;
+    results.style.removeProperty("--slack-directory-room");
+  }
   function prepareSearch() {
     cancelSearch();
+    resetPagePlacement();
     const addWasVisible = !panel.hidden && !addExact.hidden;
     panel.hidden = false;
     nameStatus.style.visibility = "hidden";
@@ -813,6 +834,9 @@ export function createSlackDirectoryField({
       pagination.hidden = index === 0 && !hasNext;
       previous.disabled = index === 0;
       next.disabled = !hasNext;
+      if (pagingAbove) {
+        placePanel();
+      }
       if (activateFirst && candidates.length && document.activeElement === search) {
         // Reveal the first option on the final side, before the resize callback runs.
         if (placement) {

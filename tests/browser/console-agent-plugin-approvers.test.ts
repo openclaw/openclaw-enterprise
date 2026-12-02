@@ -3815,18 +3815,52 @@ test("Paging a saved tool's approvers keeps the focused search and new people in
   await expectPage([["Alex Chen", "@alex.chen"]]);
   assert.equal(pathRequests(requests, "POST", lookupPath).length, 1);
 
-  // A later cursor reply must respect a scroll the reader made while waiting.
+  // Put the short menu above the search before growing it. Resize after scrolling so the
+  // open picker measures the available space, as it does when the user resizes the window.
+  async function nextFromShortPage() {
+    const field = tool.locator(".slack-directory-field");
+    await page.setViewportSize({ width: 1440, height: 520 });
+    await field.evaluate((node) => node.scrollIntoView({ block: "end" }));
+    await page.setViewportSize({ width: 1440, height: 524 });
+    await nextFrames(page);
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
+    assert.ok(await next.evaluate(hasVisibleFocus));
+    assert.ok(
+      await field.evaluate((node) => {
+        const panel = node.querySelector(".slack-directory-panel")!.getBoundingClientRect();
+        const clip = node.closest(".plugin-detail")!;
+        return (
+          panel.top >= clip.getBoundingClientRect().top + clip.clientTop &&
+          panel.bottom <= node.getBoundingClientRect().top
+        );
+      }),
+      "the short page fits above the search before Next",
+    );
+    await page.keyboard.press("Enter");
+  }
+
+  function holdPage(region: string, nextCursor?: string) {
+    // Give each reply distinct people while preserving the same tall and short pages.
+    const rows = candidates.map(({ id, displayName, name }) => ({
+      id: `${id}${region.toUpperCase()}`,
+      displayName,
+      name: `${name}.${region}`,
+    }));
+    const data = { ...workspace, candidates: rows, complete: nextCursor === undefined, nextCursor };
+    return holdRequests(t, page, directoryUrl, {
+      method: "POST",
+      once: true,
+      fulfill: { json: { data, meta } },
+    });
+  }
+
+  // A taller page must respect a scroll the reader made while waiting.
   await next.click();
   await tool.getByRole("option", { name: /Taylor Reed.*@taylor\.reed/u }).waitFor();
-  const more = { id: "UTEST108", displayName: "Casey Hill", name: "casey.hill" };
-  const held = await holdRequests(t, page, directoryUrl, {
-    method: "POST",
-    once: true,
-    fulfill: { json: { data: { ...workspace, candidates: [more], complete: true }, meta } },
-  });
-  await next.click();
+  const held = await holdPage("east", "last-people");
+  await nextFromShortPage();
   await held.requested;
-  assert.equal(lastBody(pathRequests(requests, "POST", lookupPath)).cursor, "more-people");
   await nextFrames(page);
   const height = await pane.evaluate((node) => node.clientHeight);
   await pane.hover({ position: { x: 2, y: 2 } });
@@ -3845,13 +3879,37 @@ test("Paging a saved tool's approvers keeps the focused search and new people in
     ...browse,
     cursor: "more-people",
   });
-  await tool.getByRole("option", { name: /Casey Hill.*@casey\.hill/u }).waitFor();
+  await tool.getByRole("option", { name: /Alex Chen.*@alex\.chen\.east/u }).waitFor();
   await nextFrames(page);
   assert.equal(await pane.evaluate((node) => node.scrollTop), moved);
   assert.equal(await people.evaluate((node) => node === document.activeElement), true);
+  assert.equal(await people.getAttribute("aria-activedescendant"), null);
+  assert.equal(await tool.locator(".slack-directory-chip").count(), 0);
   assert.equal(await draft.inputValue(), before);
+
+  // This time, leave the pane alone. The first new person must be readable on arrival.
+  await next.click();
+  await tool.getByRole("option", { name: /Taylor Reed.*@taylor\.reed\.east/u }).waitFor();
+  const arriving = await holdPage("west");
+  await nextFromShortPage();
+  await arriving.requested;
+  await nextFrames(page);
+  assert.ok(await people.evaluate(hasVisibleFocus));
+  const reply = await discoveryResponse(page, directoryUrl, async () => arriving.release());
+  assert.deepEqual(lookupBody(reply.request().postDataJSON()), {
+    ...browse,
+    cursor: "last-people",
+  });
+  await tool.getByRole("option", { name: /Alex Chen.*@alex\.chen\.west/u }).waitFor();
+  await expectPage([["Alex Chen", "@alex.chen.west"]]);
+
+  // Going back and forward must keep the same person readable without another lookup.
+  await previous.click();
+  await tool.getByRole("option", { name: /Taylor Reed.*@taylor\.reed\.east/u }).waitFor();
+  await nextFromShortPage();
+  await expectPage([["Alex Chen", "@alex.chen.west"]]);
   await settlePageRequests(page);
-  assert.equal(pathRequests(requests, "POST", lookupPath).length, 2);
+  assert.equal(pathRequests(requests, "POST", lookupPath).length, 3);
   assert.deepEqual(pathRequests(requests, "PATCH", path), []);
 });
 
