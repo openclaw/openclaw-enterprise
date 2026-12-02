@@ -75,7 +75,6 @@ async function openCreateForm(t: TestContext, fixture: ConsoleFixture, namespace
   await trackSettledFetches(page);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.getByRole("heading", { name: "Create Agent" }).waitFor();
-  await page.getByRole("button", { name: "Start without Preset" }).click();
   // Wide enough that the page is wider than the form (finding 2423).
   await page.setViewportSize({ width: 1440, height: 900 });
   await pickCodexCredential(page);
@@ -518,7 +517,14 @@ test("an unreadable phase keeps the status line's last confirmed message", async
   // saved-resource line stays empty because nothing was saved.
   const state = await meterState(page);
   assert.equal(state.phase, "Runtime credentials created.");
-  assert.equal(await page.locator("#create-agent-form ~ p[role=status]").textContent(), "");
+  // The saved-resource line stays empty because nothing was saved; main's capability hint
+  // (also a p[role=status] beside the form) is not part of that answer.
+  assert.equal(
+    await page
+      .locator("#create-agent-form ~ p[role=status]:not(#create-agent-capability-status)")
+      .textContent(),
+    "",
+  );
   assert.equal(await page.getByText("Runtime credentials created.").count(), 1);
   assert.equal(await focusIsPhaseLine(), true);
   const paints = await page.evaluate(() => globalThis.statusPaints);

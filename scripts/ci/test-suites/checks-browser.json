@@ -9,6 +9,7 @@
     "tests/browser/console-namespace-recheck.test.ts",
     "tests/browser/console-namespace-create.test.ts",
     "tests/browser/console-create-agent-member.test.ts",
+    "tests/browser/console-create-agent-progress.test.ts",
     "tests/browser/console-shell.test.ts",
     "tests/browser/console-json-error-feedback.test.ts",
     "tests/browser/console-agent-detail-2.test.ts",
@@ -95,7 +96,8 @@
       "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
     },
     {
-      "path": "tests/browser/console-create-agent-progress.test.ts"
+      "path": "tests/browser/console-create-agent-progress.test.ts",
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
     },
     {
       "path": "tests/browser/console-shell.test.ts",
