@@ -531,13 +531,14 @@ test("gateway timings report bounded intervals from the exact Ready Pod", async 
   const podList = join(directory, "pods.json");
   const snapshotProjection = join(directory, "snapshot-projection");
   const replicaSetProjection = join(directory, "replicaset-projection");
+  const deploymentProjection = join(directory, "deployment-projection");
   await writeFile(
     join(directory, "kubectl"),
     `#!/bin/sh
 printf "%s\\n" "$*" >> "$SMOKE_POD_CALLS"
 case "$6" in
   pods) exec /bin/cat "$SMOKE_POD_LIST" ;;
-  configmap|replicasets.v1.apps)
+  configmap|replicasets.v1.apps|deployments.v1.apps)
     # A quiet parent can still collect stderr. Check the child's open descriptor.
     if [ -d /proc/self/fd ] && ! [ /proc/self/fd/2 -ef /dev/null ]; then
       exit 1
@@ -545,9 +546,28 @@ case "$6" in
     if [ "$6" = configmap ]; then
       /bin/cat "$SMOKE_SNAPSHOT_PROJECTION"
       error=$SMOKE_SNAPSHOT_ERROR
+    elif [ "$6" = replicasets.v1.apps ]; then
+      case "\${11}" in
+        *'.metadata.ownerReferences}')
+          printf '%s' "$SMOKE_REPLICASET_OWNERS"
+          error=$SMOKE_REPLICASET_OWNERS_ERROR
+          ;;
+        *)
+          /bin/cat "$SMOKE_REPLICASET_PROJECTION"
+          if [ -n "$SMOKE_REPLICASET_STALL" ]; then
+            exec "$SMOKE_TEST_NODE" -e '
+              const fs = require("node:fs");
+              const marker = process.env.SMOKE_REPLICASET_STALL;
+              fs.writeFileSync(marker, String(process.pid));
+              setTimeout(() => fs.appendFileSync(marker, " expired"), 10_000);
+            '
+          fi
+          error=$SMOKE_REPLICASET_ERROR
+          ;;
+      esac
     else
-      /bin/cat "$SMOKE_REPLICASET_PROJECTION"
-      error=$SMOKE_REPLICASET_ERROR
+      /bin/cat "$SMOKE_DEPLOYMENT_PROJECTION"
+      error=$SMOKE_DEPLOYMENT_ERROR
     fi
     if [ -n "$error" ]; then
       printf "%s\\n" "$error" >&2
@@ -738,6 +758,42 @@ esac
       fields: "revisionToGatewayConfigMapCreationMs=1875 gatewayConfigMapToPodCreationMs=10000",
     },
   };
+  const deploymentOwner = {
+    ...owner,
+    kind: "Deployment",
+    name: "unlogged-deployment",
+    uid: "08a6fffa-edf6-4c8b-8c48-10069d39d65d",
+  };
+  const controlledReplicaSet = {
+    stdout: replicaSetOutput,
+    fields: "gatewayConfigMapToReplicaSetCreationMs=6000 gatewayReplicaSetToPodCreationMs=4000",
+  };
+  const ownerOutput =
+    replicaSetOutput + "\t" + JSON.stringify([{ ...owner, controller: false }, deploymentOwner]);
+  const deploymentOutput = [
+    deploymentOwner.apiVersion,
+    deploymentOwner.kind,
+    deploymentOwner.name,
+    pod.metadata.namespace,
+    deploymentOwner.uid,
+    "2026-03-02T06:59:52Z",
+    "",
+  ].join("\t");
+  const invalidDeployments: [label: string, stdout: string, stderr?: string][] = [
+    [
+      "replacement Deployment at the same time",
+      deploymentOutput.replace(deploymentOwner.uid, "other-uid"),
+    ],
+    ["Deployment predates ConfigMap", deploymentOutput.replace("06:59:52", "06:59:49")],
+    ["Deployment follows ReplicaSet", deploymentOutput.replace("06:59:52", "06:59:57")],
+    [
+      "wrong Deployment namespace",
+      deploymentOutput.replace(pod.metadata.namespace, "other-namespace"),
+    ],
+    ["deleting Deployment", deploymentOutput + "2026-03-02T07:00:01Z"],
+    ["oversized Deployment output", deploymentOutput + "x".repeat(1_024)],
+    ["Deployment read denied", deploymentOutput, "forbidden"],
+  ];
   const invalidReplicaSets: [label: string, stdout: string, stderr?: string][] = [
     ["same name, replacement UID", replicaSetOutput.replace(owner.uid, "unlogged-other-uid")],
     ["wrong namespace", replicaSetOutput.replace(pod.metadata.namespace, "other-namespace")],
@@ -763,7 +819,10 @@ esac
     harnessFields?: string[];
     podName?: string;
     snapshot?: { name: string; stdout?: string; stderr?: string; fields?: string };
-    replicaSet?: { stdout: string; stderr?: string; fields?: string };
+    replicaSet?: { stdout: string; stderr?: string; fields?: string; stall?: true };
+    ownerRead?: { stdout: string; stderr?: string };
+    deployment?: { stdout: string; stderr?: string; fields?: string };
+    expireAfterReplicaSet?: boolean;
   }[] = [
     {
       label: "initial Harness is Ready before Gateway creation",
@@ -811,11 +870,73 @@ esac
     {
       ...splitTiming,
       label: "exact controlling ReplicaSet splits the selected Pod's configuration gap",
-      replicaSet: {
-        stdout: replicaSetOutput,
-        fields: "gatewayConfigMapToReplicaSetCreationMs=6000 gatewayReplicaSetToPodCreationMs=4000",
+      replicaSet: controlledReplicaSet,
+      ownerRead: { stdout: replicaSetOutput + "\t" },
+    },
+    {
+      ...splitTiming,
+      label: "the controlling Deployment's creation splits the ConfigMap to ReplicaSet interval",
+      replicaSet: controlledReplicaSet,
+      ownerRead: { stdout: ownerOutput },
+      deployment: {
+        stdout: deploymentOutput,
+        fields:
+          "gatewayConfigMapToDeploymentCreationMs=2000 gatewayDeploymentToReplicaSetCreationMs=4000",
       },
     },
+    {
+      ...splitTiming,
+      label: "Deployment and ReplicaSet created in the same second",
+      replicaSet: controlledReplicaSet,
+      ownerRead: { stdout: ownerOutput },
+      deployment: {
+        stdout: deploymentOutput.replace("06:59:52", "06:59:56"),
+        fields:
+          "gatewayConfigMapToDeploymentCreationMs=6000 gatewayDeploymentToReplicaSetCreationMs=0",
+      },
+    },
+    {
+      ...splitTiming,
+      label: "an expired sample preserves the ReplicaSet split and skips the owner read",
+      replicaSet: controlledReplicaSet,
+      expireAfterReplicaSet: true,
+    },
+    ...invalidDeployments.map(([label, stdout, stderr]) => ({
+      ...splitTiming,
+      label,
+      replicaSet: controlledReplicaSet,
+      ownerRead: { stdout: ownerOutput },
+      deployment: { stdout, ...(stderr === undefined ? {} : { stderr }) },
+    })),
+    ...[
+      { label: "owner read denied", stdout: ownerOutput, stderr: "forbidden" },
+      {
+        label: "replacement ReplicaSet on owner read",
+        stdout: ownerOutput.replace(owner.uid, "other-uid"),
+      },
+      {
+        label: "deleting ReplicaSet on owner read",
+        stdout: ownerOutput.replace("\t\t", "\t2026-03-02T07:00:01Z\t"),
+      },
+      { label: "malformed ReplicaSet owners", stdout: replicaSetOutput + "\t{" },
+      {
+        label: "ambiguous ReplicaSet controller",
+        stdout: replicaSetOutput + "\t" + JSON.stringify([deploymentOwner, owner]),
+      },
+      {
+        label: "too many ReplicaSet owners",
+        stdout: replicaSetOutput + "\t" + JSON.stringify([...Array(64).fill({}), deploymentOwner]),
+      },
+      {
+        label: "oversized ReplicaSet owners",
+        stdout: replicaSetOutput + "\t" + JSON.stringify(Array(65).fill(deploymentOwner)),
+      },
+    ].map(({ label, ...ownerRead }) => ({
+      ...splitTiming,
+      label,
+      replicaSet: controlledReplicaSet,
+      ownerRead,
+    })),
     {
       ...splitTiming,
       label: "ReplicaSet and Pod created in the same second",
@@ -823,12 +944,18 @@ esac
         stdout: replicaSetOutput.replace("06:59:56", "07:00:00"),
         fields: "gatewayConfigMapToReplicaSetCreationMs=10000 gatewayReplicaSetToPodCreationMs=0",
       },
+      ownerRead: { stdout: replicaSetOutput.replace("06:59:56", "07:00:00") + "\t" },
     },
     {
       ...splitTiming,
       label: "valid ReplicaSet without a verified snapshot",
       snapshot: { name: configMap, stdout: splitTiming.snapshot.stdout.replace("true", "false") },
       replicaSet: { stdout: replicaSetOutput },
+    },
+    {
+      ...splitTiming,
+      label: "stalled ReplicaSet preserves snapshot timing",
+      replicaSet: { stdout: replicaSetOutput, stall: true },
     },
     ...invalidReplicaSets.map(([label, stdout, stderr]) => ({
       ...splitTiming,
@@ -1004,11 +1131,22 @@ esac
       SMOKE_SNAPSHOT_ERROR: undefined,
       SMOKE_REPLICASET_PROJECTION: replicaSetProjection,
       SMOKE_REPLICASET_ERROR: undefined,
+      SMOKE_REPLICASET_OWNERS: undefined,
+      SMOKE_DEPLOYMENT_PROJECTION: deploymentProjection,
+      SMOKE_DEPLOYMENT_ERROR: undefined,
     },
     async () => {
+      // Advance only between the two reads, without a slow or racy wall-clock assertion.
+      const now = performance.now.bind(performance);
+      let offset = 0;
+      let expireAfterReplicaSet = false;
+      const clock = t.mock.method(performance, "now", () => now() + offset);
       // Capture both streams so failed lookups cannot leak identifiers or diagnostics.
       const lines: string[] = [];
       const write = t.mock.method(process.stdout, "write", (chunk: string) => {
+        if (expireAfterReplicaSet && chunk.includes("sampled gateway ReplicaSet offsets")) {
+          offset += 2_000;
+        }
         lines.push(chunk);
         return true;
       });
@@ -1019,13 +1157,23 @@ esac
       });
       try {
         for (const observation of observations) {
+          expireAfterReplicaSet = observation.expireAfterReplicaSet === true;
           await writeFile(podList, JSON.stringify({ items: observation.items }));
           await writeFile(snapshotProjection, observation.snapshot?.stdout ?? "");
           await writeFile(replicaSetProjection, observation.replicaSet?.stdout ?? "");
+          await writeFile(deploymentProjection, observation.deployment?.stdout ?? "");
+          const stallMarker = observation.replicaSet?.stall
+            ? join(directory, "stalled-replicaset.pid")
+            : undefined;
           const result = await withEnvironment(
             {
+              SMOKE_TEST_NODE: process.execPath,
+              SMOKE_REPLICASET_STALL: stallMarker,
               SMOKE_SNAPSHOT_ERROR: observation.snapshot?.stderr,
               SMOKE_REPLICASET_ERROR: observation.replicaSet?.stderr,
+              SMOKE_REPLICASET_OWNERS: observation.ownerRead?.stdout,
+              SMOKE_REPLICASET_OWNERS_ERROR: observation.ownerRead?.stderr,
+              SMOKE_DEPLOYMENT_ERROR: observation.deployment?.stderr,
             },
             () =>
               readyGateway(stack, agentId, observation.submitted ?? revision, observation.context),
@@ -1059,8 +1207,18 @@ esac
               `${prefix} sampled gateway ReplicaSet offsets ${observation.replicaSet.fields}\n`,
             );
           }
+          if (observation.deployment?.fields !== undefined) {
+            expected.push(
+              `${prefix} sampled gateway Deployment offsets ${observation.deployment.fields}\n`,
+            );
+          }
           assert.deepEqual(lines.splice(0), expected, observation.label);
           assert.deepEqual(warnings, [], observation.label);
+          if (stallMarker) {
+            const pid = await readFile(stallMarker, "utf8");
+            assert.match(pid, /^[1-9][0-9]*$/u, observation.label);
+            assert.throws(() => process.kill(Number(pid), 0), { code: "ESRCH" });
+          }
         }
         // Timing must neither convert a selection failure to success nor log either candidate.
         await writeFile(podList, JSON.stringify({ items: [pod, pod] }));
@@ -1071,6 +1229,7 @@ esac
         assert.deepEqual(lines, []);
         assert.deepEqual(warnings, []);
       } finally {
+        clock.mock.restore();
         write.mock.restore();
         writeWarning.mock.restore();
       }
@@ -1097,7 +1256,8 @@ esac
     "{.metadata.deletionTimestamp}",
   ].join('{"\\t"}');
   const actual = (await readFile(calls, "utf8")).trimEnd().split("\n");
-  for (const { label, snapshot, replicaSet } of observations) {
+  const getReplicaSet = `${command} replicasets.v1.apps ${owner.name} -n ${pod.metadata.namespace} -o jsonpath=${replicaSetFields}`;
+  for (const { label, snapshot, replicaSet, ownerRead, deployment } of observations) {
     assert.equal(actual.shift(), listPods, label);
     // The two optional named reads can finish in either order.
     const expected: string[] = [];
@@ -1107,11 +1267,19 @@ esac
       );
     }
     if (replicaSet !== undefined) {
-      expected.push(
-        `${command} replicasets.v1.apps ${owner.name} -n ${pod.metadata.namespace} -o jsonpath=${replicaSetFields}`,
-      );
+      expected.push(getReplicaSet);
     }
     assert.deepEqual(actual.splice(0, expected.length).sort(), expected.sort(), label);
+    if (ownerRead !== undefined) {
+      assert.equal(actual.shift(), getReplicaSet + '{"\\t"}{.metadata.ownerReferences}', label);
+    }
+    if (deployment !== undefined) {
+      assert.equal(
+        actual.shift(),
+        `${command} deployments.v1.apps ${deploymentOwner.name} -n ${pod.metadata.namespace} -o jsonpath=${replicaSetFields}`,
+        label,
+      );
+    }
   }
   assert.deepEqual(actual, [listPods]);
 });
