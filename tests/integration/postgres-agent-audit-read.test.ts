@@ -60,6 +60,7 @@ test(
       stateOptions: { workQueue: { controlPlaneAuditEnabled: true } },
       appOptions: {
         agentAuditCursorSecret: authSecret,
+        nativeAdmin: { enabled: false, domain: "agent.oce.localhost" },
         nativeAdminGatewayApiKey: async () => auditGatewayKey,
       },
     });

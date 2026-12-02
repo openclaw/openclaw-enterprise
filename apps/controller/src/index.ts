@@ -597,20 +597,22 @@ function requestAuditDrain(routes: FastifyInstance) {
       // A failed diagnostic must neither skip the wait nor prevent State cleanup.
     }
   }
-  routes.addHook("onClose", (_instance, done) => {
-    const first = pending.entries().next();
-    if (first.done) {
-      closing = { done, finished: true, started: performance.now() };
-      done();
-      return;
-    }
-    closing = { done, finished: false, started: performance.now() };
-    const [requestId, operationId] = first.value;
-    report("info", {
-      event: "http.audit_drain_started",
-      pending: pending.size,
-      requestId,
-      operationId,
+  void routes.register(async (scope) => {
+    scope.addHook("onClose", (_instance, done) => {
+      const first = pending.entries().next();
+      if (first.done) {
+        closing = { done, finished: true, started: performance.now() };
+        done();
+        return;
+      }
+      closing = { done, finished: false, started: performance.now() };
+      const [requestId, operationId] = first.value;
+      report("info", {
+        event: "http.audit_drain_started",
+        pending: pending.size,
+        requestId,
+        operationId,
+      });
     });
   });
 
@@ -913,6 +915,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     }
   >();
   const requestAuditSink = options.durableRequestAuditSink;
+  const drain = requestAuditSink === undefined ? undefined : requestAuditDrain(app);
   if (options.gatewayRuntimeAuditWriter !== undefined) {
     registerGatewayRuntimeAudit(app, options.gatewayRuntimeAuditWriter);
   }
@@ -1334,16 +1337,22 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     request: FastifyRequest,
     operation: { readonly operationId: string; readonly method: string },
   ): Promise<void> {
+    const audit = requestAuditState.get(request);
     if (
       requestAuditSink !== undefined &&
       controller !== undefined &&
-      requestAuditState.has(request) &&
-      !(await appendRequestAudit(requestAuditSink, request, operation, {
-        action: API_REQUEST_AUDIT_ACTIONS.admitted,
-        outcome: "success",
-      }))
+      audit !== undefined &&
+      !audit.resultSelected
     ) {
-      throw dependencyUnavailable();
+      drain?.start(request.id, operation.operationId);
+      if (
+        !(await appendRequestAudit(requestAuditSink, request, operation, {
+          action: API_REQUEST_AUDIT_ACTIONS.admitted,
+          outcome: "success",
+        }))
+      ) {
+        throw dependencyUnavailable();
+      }
     }
   }
 
@@ -1352,10 +1361,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     await requireRequestAuditAdmission(request, operation);
   }
 
-  function requestAuditHooks(
-    operation: { readonly operationId: string; readonly method: string },
-    drain?: ReturnType<typeof requestAuditDrain>,
-  ) {
+  function requestAuditHooks(operation: { readonly operationId: string; readonly method: string }) {
     if (requestAuditSink === undefined) {
       return {};
     }
@@ -2703,6 +2709,12 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
                   [{ path: "/name", code: "TOO_LONG" }],
                 );
               }
+              if (
+                error instanceof PostgresCommitOutcomeUnknownError ||
+                error instanceof AuditAppendUnavailableError
+              ) {
+                throw error;
+              }
               throw dependencyUnavailable();
             }
             reply.status(201).send({ data: key, meta: { requestId: request.id } });
@@ -2727,7 +2739,13 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
               } else {
                 removed = await options.auth.serviceKeyMutations.revoke(key, audit(key));
               }
-            } catch {
+            } catch (error) {
+              if (
+                error instanceof PostgresCommitOutcomeUnknownError ||
+                error instanceof AuditAppendUnavailableError
+              ) {
+                throw error;
+              }
               throw dependencyUnavailable();
             }
             if (!removed) {
@@ -2889,6 +2907,8 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           refuseUnstorableText(request);
           await resolveIdentity(request, operation);
         },
+        preHandler: async (request: FastifyRequest) =>
+          requireRequestAuditAdmission(request, operation),
       };
     }
 
@@ -3069,7 +3089,6 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         ...requestAuditHooks(accountReadOperation),
         schema: authSchemas.readAccount(accountReadOperation),
         ...accountAdmission(accountReadOperation),
-        preHandler: async (request) => requireRequestAuditAdmission(request, accountReadOperation),
       },
       async (request, reply) => {
         const context = contexts.get(request);
@@ -3140,7 +3159,6 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           ...requestAuditHooks(operation),
           schema: authSchemas.changeAccount(operation, operationName),
           ...accountAdmission(operation),
-          preHandler: async (request) => requireRequestAuditAdmission(request, operation),
         },
         async (request, reply) => {
           const context = contexts.get(request);
@@ -3193,6 +3211,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         schema: authSchemas.readRecovery(recoveryReadOperation),
         onRequest: async (request) => admit(request, recoveryReadOperation),
         preValidation: async (request) => resolveIdentity(request, recoveryReadOperation),
+        preHandler: async (request) => requireRequestAuditAdmission(request, recoveryReadOperation),
       },
       async (request, reply) => {
         const context = contexts.get(request);
@@ -3302,7 +3321,6 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         ...requestAuditHooks(enrolOperation),
         schema: authSchemas.enrolAccount(enrolOperation),
         ...accountAdmission(enrolOperation),
-        preHandler: async (request) => requireRequestAuditAdmission(request, enrolOperation),
       },
       async (request, reply) => {
         const context = contexts.get(request);
@@ -3628,7 +3646,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           }
           await admit(request, connectionCallbackOperation);
         },
-        preHandler: async (request) => resolveIdentity(request, connectionCallbackOperation),
+        preHandler: async (request) => resolveAuditedIdentity(request, connectionCallbackOperation),
       },
       createConnectionCallback({
         withCurrentSession: (request, work) => {
@@ -3693,7 +3711,6 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       });
     }
     const pluginUploadRateLimit = new RequestRateLimiter(20, 1 / 3);
-    const drain = requestAuditDrain(routes);
 
     for (const operation of occApiRoutes) {
       // Bootstrap has its own admission boundary. A runtime log view has a separate disclosure
@@ -3720,7 +3737,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       >[0] = {
         method: operation.method as HTTPMethods,
         url: operation.path,
-        ...(auditRequest ? requestAuditHooks(operation, drain) : {}),
+        ...(auditRequest ? requestAuditHooks(operation) : {}),
         ...(operation.operationId === "chatWithAgent" ? { bodyLimit: AGENT_CHAT_BODY_LIMIT } : {}),
         ...(operation.operationId === "putAgentWorkspaceFile"
           ? { bodyLimit: WORKSPACE_FILE_BODY_LIMIT }
@@ -3788,11 +3805,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           }
           // Admission here means the request can enter the handler. The handler still
           // checks the caller's permission for the exact operation and target.
-          const audit = requestAuditState.get(request);
-          if (controller !== undefined && audit !== undefined && !audit.resultSelected) {
-            drain.start(request.id, operation.operationId);
-            await requireRequestAuditAdmission(request, operation);
-          }
+          await requireRequestAuditAdmission(request, operation);
           if (controller === undefined) {
             await performFenced(request, reply, operation);
           } else {

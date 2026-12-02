@@ -5946,11 +5946,11 @@ export const AGENT_WITH_NODE_ENTRYPOINT = agentWithNodeEntrypoint(providerCodexA
 export const PROTECTED_CODEX_WITH_NODE_ENTRYPOINT = agentWithNodeEntrypoint(
   protectedProviderCodexArguments,
 );
-export const COMPUTE_AGENT_WITH_NODE_ENTRYPOINT = agentWithNodeEntrypoint(
-  nodeProgramArguments(agentRuntimeEntrypoint({ withNode: true, computeOwned: true })),
-);
-// This child must fit the 64 KiB command budget with audit reporting enabled.
+// Both children must fit the 64 KiB command budget with audit reporting enabled.
 // Quality 8 leaves room for the launcher and keeps module initialization fast.
+export const COMPUTE_AGENT_WITH_NODE_ENTRYPOINT = agentWithNodeEntrypoint(
+  compactNodeChildArguments(agentRuntimeEntrypoint({ withNode: true, computeOwned: true }), 8),
+);
 export const COMPUTE_PROTECTED_CODEX_WITH_NODE_ENTRYPOINT = agentWithNodeEntrypoint(
   compactNodeChildArguments(
     agentRuntimeEntrypoint({ withNode: true, computeOwned: true, protected: true }),

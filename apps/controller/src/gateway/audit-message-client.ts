@@ -165,9 +165,13 @@ export async function readAgentAuditMessage(input: AuditMessageRead) {
     const deadline = AbortSignal.timeout(MESSAGE_READ_TIMEOUT_MS);
     const signal = input.signal ? AbortSignal.any([input.signal, deadline]) : deadline;
     const apiKey = await gatewayApiKey();
+    if (!isNonEmptyString(apiKey)) {
+      throw unavailable();
+    }
     return await withPrivateGatewayClient(url.href, apiKey, signal, async (client, { auth }) => {
       if (
         auth?.role !== "operator" ||
+        !Array.isArray(auth.scopes) ||
         auth.scopes.length !== 1 ||
         auth.scopes[0] !== AUDIT_MESSAGE_SCOPE
       ) {

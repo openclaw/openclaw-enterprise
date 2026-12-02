@@ -86,6 +86,18 @@ export async function relayAgentChat(options: AgentChatOptions): Promise<void> {
   let recheck: ReturnType<typeof setInterval> | undefined;
   let terminalAudit: (() => Promise<void>) | undefined;
   let result: "completed" | "interrupted" | "failed" = "interrupted";
+  const recordTerminalAudit = async () => {
+    const pendingAudit = terminalAudit;
+    if (pendingAudit === undefined) {
+      return;
+    }
+    terminalAudit = undefined;
+    try {
+      await pendingAudit();
+    } catch (error) {
+      options.auditFailure(error);
+    }
+  };
   const disconnect = () => {
     if (!finished) {
       abort.abort(failure(502, "BAD_GATEWAY", "The caller disconnected."));
@@ -348,8 +360,8 @@ export async function relayAgentChat(options: AgentChatOptions): Promise<void> {
           throw dependencyUnavailable();
         }
         completionIdHash ??= observeIdentity?.(chunk);
-        const text = String(chunk);
         if (body.stream === true) {
+          const text = String(chunk);
           // Native SSE errors also end with [DONE]. Observe only each line's bounded
           // prefix so a failed turn is not audited as success, without retaining content.
           for (const line of text.split(/(?<=\n)/u)) {
@@ -383,6 +395,7 @@ export async function relayAgentChat(options: AgentChatOptions): Promise<void> {
       await verifyCurrentAdmission();
       finished = true;
       result = response.statusCode === 200 && !nativeStreamError ? "completed" : "failed";
+      await recordTerminalAudit();
       reply.raw.end(pending);
     } catch {
       if (reply.raw.headersSent || reply.sent) {
@@ -401,10 +414,6 @@ export async function relayAgentChat(options: AgentChatOptions): Promise<void> {
     request.raw.off("aborted", disconnect);
     reply.raw.off("close", disconnect);
     abort.abort();
-    try {
-      await terminalAudit?.();
-    } catch (error) {
-      options.auditFailure(error);
-    }
+    await recordTerminalAudit();
   }
 }
