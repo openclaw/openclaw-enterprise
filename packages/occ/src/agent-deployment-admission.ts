@@ -199,7 +199,7 @@ export type SupportsCredentialDeployment = (input: {
   readonly sandbox: SandboxDriver;
   readonly proxy: CredentialProxyDriver;
   readonly policy: DeploymentPolicy;
-  /** Supplied at admission. A Worker can also qualify a saved policy without current Templates. */
+  /** Current Source Templates supplied at admission; required when native qualification depends on Template method bounds (for example OpenShell GET-implies-HEAD). */
   readonly templates?: ReadonlyMap<string, ConnectionTemplateVersion>;
 }) => boolean;
 

@@ -196,15 +196,17 @@ const dnsHostPattern =
   /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const ipv4Pattern = /^(?:0|[1-9][0-9]{0,2})(?:\.(?:0|[1-9][0-9]{0,2})){3}$/;
 
+/** Accept a canonical lowercase multi-label DNS hostname (no IP literals, wildcards, or single-label hosts). */
+export function isDirectTemplateDnsHost(host: string): boolean {
+  return host.length <= 253 && dnsHostPattern.test(host);
+}
+
 /** Accept an exact DNS name or canonical RFC 1918 IPv4 address. */
 export function isApprovedDestinationHost(host: string): boolean {
-  if (host.length > 253) {
-    return false;
-  }
-  if (dnsHostPattern.test(host)) {
+  if (isDirectTemplateDnsHost(host)) {
     return true;
   }
-  if (!ipv4Pattern.test(host)) {
+  if (host.length > 253 || !ipv4Pattern.test(host)) {
     return false;
   }
   const octets = host.split(".").map(Number);

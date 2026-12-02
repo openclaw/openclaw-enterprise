@@ -2947,9 +2947,12 @@ async function assertDirectTemplateCredentialSourcesUpgrade(
     mismatchedSource.credential_deployment.bindings[1].consumer.sourceId = secondDirectSourceId;
     await refused(mismatchedSource);
 
-    // Non-443 port, wildcard host, non-standard method, MCP requestPolicy
+    // Non-443 port, wildcard/IPv4/single-label host, non-standard method, MCP requestPolicy
     await refused(makeDirectSpec({ port: 8443 }));
     await refused(makeDirectSpec({ host: "*.example.org" }));
+    await refused(makeDirectSpec({ host: "127.0.0.1" }));
+    await refused(makeDirectSpec({ host: "169.254.169.254" }));
+    await refused(makeDirectSpec({ host: "localhost" }));
     await refused(makeDirectSpec({ method: "OPTIONS" }));
     await refused(makeDirectSpec({ method: "*" }));
     const mcpRequest = structuredClone(binaryDirect);
@@ -6093,7 +6096,7 @@ test(
       assert.equal(direct.tag, "0106_direct_template_credential_sources");
       // The preview applied these exact bytes at 0105. Its ledger must never be relabeled as
       // proof that GitHub grants were narrowed, even if both migrations later ran in reverse.
-      const previewHash = "ac48c9778f712fabed6dcbd9e0223e57ce8eb6f64b3914200fc07e20a4916ea2";
+      const previewHash = "187edaa25dccd9f3f48a8532fcc95d19854a4ab3ffd0f42feb0f759b1ab254de";
       await installCanonicalPrefix(db, 105, {
         entries: [{ ...direct, idx: github.idx, when: github.when }],
       });
