@@ -55,6 +55,8 @@ import {
 } from "../helpers/upgrade-doctor-observations.ts";
 
 const doctorPod = createDoctorPodFixture(runtime);
+const workspaceReminder =
+  /keep workspace writes paused.*replacement Gateway.*matches your saved copy/i;
 
 function readUpgradeFailure(error: unknown) {
   assert.ok(error instanceof Error);
@@ -952,6 +954,18 @@ exec "$real_python" "$@"
         assert.equal(existsSync(join(f.evidence, "helm-started")), false);
       });
     }
+  });
+
+  test("a live API stop that retains a replica leaves the Worker running", async (t) => {
+    const f = await fixture(t);
+    // Mutating admission can retain a replica even when the live API PATCH succeeds.
+    await f.failNext("retain-live-api-replica");
+    const failure = await expectUpgradeFailure(f.run(), "API replicas must gate Worker shutdown");
+    const state = await f.state();
+    assert.deepEqual([state.api, state.worker, state.version], [1, 1, 1]);
+    assert.deepEqual(await f.events(), ["scale-api"]);
+    assert.equal(existsSync(join(f.evidence, "helm-started")), false);
+    assert.match(failure.stderr, /Could not confirm zero replicas for the original API Deployment/);
   });
 
   test("an interrupted quiescence never starts migration while the worker still runs", async (t) => {
@@ -2208,7 +2222,8 @@ exec "$real_python" "$@"
       inventoryNamespaces: [embeddedDoctorNamespace("agt_a", "agt_b", "agt_c")],
     });
     await updateDoctorFixtureState(f, { doctorSpanMs: 500 });
-    await f.run();
+    const { stderr } = await f.run();
+    assert.equal(stderr.split("\n").filter((line) => workspaceReminder.test(line)).length, 1);
     assert.deepEqual(
       (await f.events()).filter((event) => /^(gateway-memory|doctor)/.test(event)),
       Array.from({ length: 3 }, () => [
@@ -2261,10 +2276,12 @@ exec "$real_python" "$@"
       failure.stderr,
       /OpenClaw Doctor ran out of its 384 MiB heap in Agent agt_test's gateway\. Repeat the command with --resume and a larger --doctor-heap-mib/,
     );
+    assert.doesNotMatch(failure.stderr, workspaceReminder);
     assert.deepEqual(await doctorEvents(f), ["gateway-memory missing", doctorCommand(384)]);
     // 1100 MiB is short of one read's 1408 MiB at a 768 MiB cap, so two reads are needed.
     await scriptGatewayMemory(f, [1100, 1100]);
-    await f.run("--resume", "--doctor-heap-mib", "768");
+    const resumed = await f.run("--resume", "--doctor-heap-mib", "768");
+    assert.match(resumed.stderr, workspaceReminder);
     assert.equal((await f.state()).dispatches, 1);
     assert.deepEqual((await doctorEvents(f)).slice(2), [
       "gateway-memory 1100",

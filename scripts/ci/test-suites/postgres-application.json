@@ -230,7 +230,14 @@
         "Agent delete reauthorizes the recorded actor before Compute mutation",
         "a deployment during active cleanup supersedes the remaining Agent stop effects",
         "a deployment during candidate cleanup supersedes the remaining Agent stop effects",
-        "maintenance retains its real lease across consecutive short predecessor retirements"
+        "maintenance retains its real lease across consecutive short predecessor retirements",
+        "a never-ready OCC-owned Namespace deletes without tenant grants or participant cleanup",
+        "a Namespace whose Compute ensure completed keeps participant cleanup when the participant ensure failed",
+        "a ready Namespace still runs participant cleanup before Compute teardown",
+        "a delete that lands during participant setup keeps the durable participants-ran stamp",
+        "a delete that lands before the participants-ran stamp settles the ensure work as superseded",
+        "a blocked delete of a ready Namespace stays permanent and records its bounded reason",
+        "Namespace reads keep persistence-only participant facts internal"
       ]
     },
     {

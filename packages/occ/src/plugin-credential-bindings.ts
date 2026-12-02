@@ -7,6 +7,7 @@ import {
   type CredentialSourceReference,
   type DeploymentRequestMatch,
   type PluginCredentialConnection,
+  type PluginConnectionRelease,
   type PluginDeploymentDescription,
   type PluginDesiredState,
   type PluginDriver,
@@ -47,6 +48,7 @@ export async function describePluginBindings(
   plugins: PluginDesiredState | undefined,
   bindings: readonly SelectedPluginBinding[],
   sources: readonly StoredCredentialSource[],
+  releases?: Readonly<Record<string, PluginConnectionRelease>>,
 ): Promise<ReadonlyMap<string, PluginDeploymentDescription>> {
   const descriptions = new Map<string, PluginDeploymentDescription>();
   const authorized = new Map(sources.map((source) => [source.id, source]));
@@ -74,6 +76,7 @@ export async function describePluginBindings(
     }
     const description = await driver.describeDeployment({
       plugin: { catalog: "driver", pluginId },
+      ...(releases?.[pluginId] && { release: releases[pluginId] }),
       selection,
       connections,
     });
@@ -153,7 +156,7 @@ export function pluginCredentialRequests(
         destination.host === host &&
         destination.port === port &&
         ("method" in destination
-          ? template.mode === "static_bearer" &&
+          ? template.mode === "static" &&
             destination.method === "POST" &&
             pathCovered(path, destination.path)
           : template.mode === "mcp_discovery" && destination.path === path),

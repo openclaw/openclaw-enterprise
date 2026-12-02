@@ -99,7 +99,13 @@ function validateLifecycle(config: SourceLifecycleConfig): void {
 function staticCredential(value: string): string {
   if (!isNonEmptyString(value) || value.includes("\0") || !value.isWellFormed()) {
     throw new TokenServiceSourceInputError(
-      "A static Source requires one nonempty UTF-8 credential value.",
+      "A static Source requires one nonempty UTF-8 credential value without NUL, CR, or LF.",
+    );
+  }
+  if (/[\r\n]/.test(value)) {
+    throw new TokenServiceSourceInputError(
+      "OpenShell static credentials must not contain CR or LF.",
+      "line_break_not_allowed",
     );
   }
   if (Buffer.byteLength(value, "utf8") > maxProviderCredentialBytes) {
@@ -459,7 +465,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     if (update.lifecycleConfig) {
       validateLifecycle(update.lifecycleConfig);
     }
-    const credential = update.secret ? staticCredential(update.secret) : undefined;
+    const credential = update.secret !== undefined ? staticCredential(update.secret) : undefined;
     const updated = await this.options.state.transact(async ({ namespaces, credentialSources }) => {
       const namespace = await namespaces.lockNamespace(ref.namespaceId);
       if (namespace?.status !== "ready") {

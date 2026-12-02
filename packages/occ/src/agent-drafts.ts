@@ -25,6 +25,7 @@ import {
   type HarnessAuthBinding,
   type HarnessExecutionMode,
   type InitialWorkspaceFiles,
+  type InspectedPluginPackage,
   type Namespace,
   type OpenClawConfigurationDocument,
   type PluginApprovers,
@@ -266,6 +267,7 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
     harnessAuth: HarnessAuthBinding | null | undefined,
     resolveSource: (sourceId: string) => Promise<Readonly<StoredCredentialSource> | undefined>,
     resolved: readonly StoredCredentialSource[] = [],
+    releases?: Readonly<Record<string, InspectedPluginPackage>>,
   ) {
     const selected = selectedPluginBindings(driver, plugins);
     const plugin = await dependencies.credentialAccess.authorizePluginCredentialSources(
@@ -282,10 +284,17 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
       plugin.sources,
       harnessAuth,
       plugin.templates,
+      releases,
     );
     const staged = selected.filter(({ sourceId }) => plugin.templates.has(sourceId));
     if (staged.length > 0) {
-      const descriptions = await describePluginBindings(driver, plugins, staged, plugin.sources);
+      const descriptions = await describePluginBindings(
+        driver,
+        plugins,
+        staged,
+        plugin.sources,
+        releases,
+      );
       validatePluginRequestAuthority(descriptions, plugin.templates);
     }
     const stagedPluginIds = new Set(staged.map(({ pluginId }) => pluginId));
@@ -502,7 +511,10 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
           (await savedConfiguration()).values,
         );
       }
-      const driver = await dependencies.validateAgentPlugins(
+      const { driver, releases } = await dependencies.validateAgentPlugins(
+        state,
+        namespace.id,
+        principalId,
         plugins,
         pluginApprovers,
         async () => (await savedConfiguration()).values,
@@ -516,6 +528,7 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
         harnessAuth,
         (sourceId) => state.credentialSources.lockCredentialSource(namespace.id, sourceId),
         sources,
+        releases,
       );
       const repositoryAccess = dependencies.repositoryPolicy.repositorySettings(
         namespace.id,
@@ -663,7 +676,10 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
       await configurationDriver.validateSize?.(values);
       dependencies.validateConfigurationContent(values, secretBindings);
       await configurationDriver.validate(configuration);
-      const driver = await dependencies.validateAgentPlugins(
+      const { driver, releases } = await dependencies.validateAgentPlugins(
+        state,
+        namespace.id,
+        principalId,
         plugins,
         pluginApprovers,
         () => values,
@@ -681,6 +697,8 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
         plugins,
         harnessAuth?.method === "credential_source" ? harnessAuth : null,
         (sourceId) => state.credentialSources.findCredentialSource(namespace.id, sourceId),
+        [],
+        releases,
       );
       await dependencies.validateSavedAgentTopology(
         resolveHarness,
@@ -871,7 +889,10 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
         );
       }
       const selections = plugins ?? agent.plugins;
-      const driver = await dependencies.validateAgentPlugins(
+      const { driver, releases } = await dependencies.validateAgentPlugins(
+        state,
+        namespace.id,
+        principalId,
         selections,
         pluginApprovers === null ? undefined : (pluginApprovers ?? agent.pluginApprovers),
         async () => (await savedConfiguration()).values,
@@ -920,6 +941,7 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
           auth,
           (sourceId) => state.credentialSources.lockCredentialSource(namespace.id, sourceId),
           sources,
+          releases,
         );
         selectedSourceIds = selected.sourceIds;
         stagedPluginIds = selected.stagedPluginIds;

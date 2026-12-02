@@ -17,6 +17,7 @@ import {
   RESOURCE_KINDS,
   SANDBOX_FACETS,
   freezeAgentRevision,
+  validPluginRevisionState,
   isDriverCapability,
   isSecretHarnessAuth,
   isServiceAccountHarnessAuth,
@@ -39,6 +40,34 @@ import { registerDeploymentPolicyCases } from "./contracts-deployment-policy-cas
 import { registerConfigurationCases } from "./contracts-configuration-cases.ts";
 import { registerRuntimeDiagnosticCases } from "./contracts-runtime-diagnostic-cases.ts";
 
+test("revision decoding rejects missing, retargeted, or expanded imported release pins", () => {
+  const digest = "a".repeat(64);
+  const pluginId = `occ-import:${digest}`;
+  const selected = {
+    driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
+    plugins: { [pluginId]: { enabled: true } },
+  };
+  const server = { name: "reports", url: "https://reports.example.org/mcp" };
+  const pin = { name: "reports", digest, mcpServers: [server] };
+  const withPin = (record: unknown) => ({ ...selected, importedReleases: { [pluginId]: record } });
+  assert.ok(validPluginRevisionState(withPin(pin)));
+
+  // A persisted revision must still point at the release selected on admission.
+  assert.equal(validPluginRevisionState(selected), false);
+  assert.equal(validPluginRevisionState(withPin({ ...pin, digest: "b".repeat(64) })), false);
+  assert.equal(validPluginRevisionState(withPin({ ...pin, mcpServers: [server, server] })), false);
+  // Executable bytes and credential material belong to their separate owners.
+  assert.equal(validPluginRevisionState(withPin({ ...pin, skills: [{ files: [] }] })), false);
+  assert.equal(
+    validPluginRevisionState(withPin({ ...pin, mcpServers: [{ ...server, token: "invalid" }] })),
+    false,
+  );
+  assert.equal(
+    validPluginRevisionState({ ...withPin(pin), plugins: { [pluginId]: { enabled: false } } }),
+    false,
+  );
+});
+
 test("inference URLs preserve canonical private IPv4 destinations and reject unsafe aliases", () => {
   const baseUrl = "https://10.77.43.42:8443/v1";
   assert.equal(normalizeInferenceBaseUrl(baseUrl), baseUrl);
@@ -56,7 +85,7 @@ test("inference URLs preserve canonical private IPv4 destinations and reject uns
   }
 });
 
-test("static bearer templates canonicalize and version every approved HTTP destination", () => {
+test("Static Templates canonicalize and version every approved HTTP destination", () => {
   const destinations = normalizeStaticKeyDestinations([
     { host: "service.example.org", port: 8443, path: "/reports/**", method: "GET" },
     { host: "10.77.43.42", port: 443, path: "/v1/responses", method: "POST" },
@@ -66,7 +95,7 @@ test("static bearer templates canonicalize and version every approved HTTP desti
     { host: "10.77.43.42", port: 443, path: "/v1/responses", method: "POST" },
     { host: "service.example.org", port: 8443, path: "/reports/**", method: "GET" },
   ]);
-  const template = { mode: "static_bearer" as const, destinations };
+  const template = { mode: "static" as const, destinations };
   assert.equal(
     connectionValuesChanged(template, { ...template, destinations: [...destinations].reverse() }),
     false,
@@ -102,7 +131,7 @@ test("static bearer templates canonicalize and version every approved HTTP desti
 test("a provider request must match a static template's approved method and destination", () => {
   const provider = { baseUrl: "https://10.77.43.42/v1", protocol: "openai-responses" as const };
   const request = inferenceKeyDestination(provider.baseUrl, provider.protocol);
-  const template = { mode: "static_bearer" as const, destinations: [request] };
+  const template = { mode: "static" as const, destinations: [request] };
   assert.equal(modelProviderRequestApproved(provider, template), true);
   assert.equal(
     modelProviderRequestApproved(provider, {

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { credentialFreeRepository as repository } from "../fixtures/egress-custody-repository-origin.mjs";
+import { credentialFreeRepository as repository } from "../fixtures/egress-custody-repository-origin.ts";
 import { sourceAccessBindingBody } from "./egress-connected-inputs.mjs";
 import { activateRepositoryAgent } from "./egress-custody-installed-agent.mjs";
 import {

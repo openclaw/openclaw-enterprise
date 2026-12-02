@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
-updated: 2026-11-26
-last_updated_session: authoring-run/f45ede94-8b6c-4c71-86c4-3cf15cd0540c
+updated: 2026-11-30
+last_updated_session: authoring-run/eecdf67e-f323-49aa-970b-30933b04d342
 ---
 
 # Secret Storage and Gateway Delivery Flow
@@ -206,7 +206,7 @@ pair, backtick pair, or multiline fence. Custom answers stay verbatim.
 The key stays in the embedded OpenClaw Gateway container or dedicated Codex Pod
 or Sandbox. Kubernetes Compute owns experimental two-cluster placement.
 The helper ignores execution mode for placement.
-`scripts/first-agent.ts:main` distinguishes credential rejection from policy refusal
+`scripts/first-agent.ts:main` distinguishes authentication failure from policy refusal
 before verification. See [deployment recovery](../guides/operate/local-setup-troubleshooting.md#first-agent-deployment-fails).
 On model failure, the CLI prints the original error and [revision diagnostics](../../scripts/first-agent-diagnostics.ts).
 The API resolves Kubernetes and OpenShell Harness ownership. Pod UID or restart
@@ -331,6 +331,7 @@ stop the workloads or revoke the credential at its issuer.
 
 ## Changelog
 
+- 2026-11-30 11:04: Clarify first-Agent authentication failure. (authoring-run/eecdf67e-f323-49aa-970b-30933b04d342 - 66bd721e1c291dc60b1a38e21c2cec70773a28d9)
 - 2026-11-26 17:37: Confirm Kubernetes Secret absence before removing its OCC record. (authoring-run/f45ede94-8b6c-4c71-86c4-3cf15cd0540c - 972a23356848ff30bc40eaa375536eb1424eddca)
 - 2026-11-26 10:21: Describe Slack Source delivery separately from remaining Namespace Secret bindings. (authoring-run/289d45aa-7fc1-43db-bc12-472d3ac827c5 - 3733308f3a1a47555563c351f97f5113c8993091)
 - 2026-11-21 16:05: Allow simple formatting in assistant nonce proof. (authoring-run/1065fff4-04fa-4b9e-b140-4ed9dbdde80f - ff770f5bef21b30cc12018e776add31a606d6f0d)

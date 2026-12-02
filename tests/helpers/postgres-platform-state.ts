@@ -18,7 +18,7 @@ import {
   type SecretResponse,
 } from "../../packages/contracts/src/index.ts";
 import { verifyPlatformStateStoreContract } from "../conformance/platform-state-store.contract.ts";
-import { admittedConfiguration } from "./admitted-configuration.mjs";
+import { admittedConfiguration } from "./admitted-configuration.ts";
 import { authenticatedHeaders, signInWithEmailPassword } from "./auth-session.ts";
 import { reservePort, reservedPortArgs } from "./available-port.ts";
 import { ensureDevelopmentBootstrap } from "./bootstrap-installation.mjs";
@@ -491,7 +491,7 @@ async function createDurableController(pool: Pool) {
     import("../../packages/iam/src/index.ts"),
     import("../../packages/occ/src/index.ts"),
     import("../../packages/occ/src/state/postgres-state.ts"),
-    import("../helpers/development.mjs"),
+    import("../helpers/development.ts"),
     import("../../apps/controller/src/composition/production-harness.ts"),
   ]);
   const state = new PostgresPlatformState(pool);

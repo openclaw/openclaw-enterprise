@@ -23,7 +23,7 @@ import { controllerIAMConfiguration, defaultUsersIAM } from "../helpers/default-
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { fixtureOAuthIssuer } from "../helpers/oauth-issuer.ts";
 import { controlDeviceIssuer } from "../helpers/device-token-service.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { gatewayRouting } from "../helpers/kubernetes-routed-options.ts";
 import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
@@ -168,8 +168,8 @@ test(
     const path = `/namespaces/${namespaceId}/agents/device-authorizations`;
     const staticTemplate = await first.inject("POST", "/connection-templates", {
       namespaceId,
-      displayName: "Static Bearer",
-      mode: "static_bearer",
+      displayName: "Static Template",
+      mode: "static",
       destinations: [{ method: "POST", host: "api.example.test", port: 443, path: "/v1/**" }],
     });
     assert.equal(staticTemplate.statusCode, 201, staticTemplate.body);
@@ -543,8 +543,6 @@ test(
       ports: [{ from: 443, to: 443 }],
     };
     const installation = buildSandboxInstallation();
-    Reflect.deleteProperty(installation.drivers, "credential_gateway");
-    Reflect.deleteProperty(installation.backend[0]?.drivers ?? {}, "credential_gateway");
     Object.assign(installation.drivers, { token_service: { id: "occ", configuration: {} } });
     Reflect.deleteProperty(installation.drivers.compute.configuration.network, "gatewayClients");
     Object.assign(installation.drivers.compute.configuration, { gatewayRouting });

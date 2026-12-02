@@ -52,12 +52,12 @@ import { authenticatedHeaders, signInToControllerApp } from "../helpers/auth-ses
 import { channelEgressOptions } from "../helpers/channel-egress.ts";
 import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
 import { createPostgresControllerAuth } from "../helpers/password-hasher.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import type { RevisionFixture } from "../helpers/postgres-worker-refused-candidate.ts";
-import { requiresPostgres } from "../helpers/postgres-backend-state.mjs";
+import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { jsonLineDestination } from "../helpers/json-lines.ts";
-import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.mjs";
+import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
 import type { FixtureDriver } from "../helpers/kubernetes-workspace-setup.ts";
 import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
@@ -271,8 +271,7 @@ async function enrollSlack(worker: Awaited<ReturnType<typeof gatewaySourceWorker
     effects.providerCalls += 1;
     return Response.json({ ok: true, bot_id: "B0123456789", team_id: "T0123456789" });
   }) satisfies typeof fetch);
-  controller.registerDriver(channel);
-  controller.selectDriver("channel", channel.id);
+  controller.installChannelDrivers([{ provider: "slack", driver: channel }]);
 
   const bot = await enroll(`xoxb-${randomUUID()}`, null);
   const app = await enroll(`xapp-${randomUUID()}`, null);
@@ -871,7 +870,9 @@ cases.revisionTest(
     });
     for (const secret of core.secrets.values()) {
       if (secret.metadata.namespace === namespace) {
-        transport.save({ kind: "Secret", ...secret });
+        const { name } = secret.metadata;
+        assert.ok(name);
+        transport.save({ kind: "Secret", ...secret, metadata: { ...secret.metadata, name } });
       }
     }
     const configuration = await controller.createConfiguration(fixture.actor.id, {
@@ -1018,7 +1019,9 @@ cases.revisionTest(
     });
     for (const secret of core.secrets.values()) {
       if (secret.metadata.namespace === namespace) {
-        transport.save({ kind: "Secret", ...secret });
+        const { name } = secret.metadata;
+        assert.ok(name);
+        transport.save({ kind: "Secret", ...secret, metadata: { ...secret.metadata, name } });
       }
     }
     // Each alias is legal; their combined decoded values exceed the one-Secret limit.
@@ -1080,7 +1083,9 @@ async function gatewaySourceCandidate(
   });
   for (const secret of core.secrets.values()) {
     if (secret.metadata.namespace === namespace) {
-      transport.save({ kind: "Secret", ...secret });
+      const { name } = secret.metadata;
+      assert.ok(name);
+      transport.save({ kind: "Secret", ...secret, metadata: { ...secret.metadata, name } });
     }
   }
   const configuration = await controller.createConfiguration(fixture.actor.id, {
@@ -1285,7 +1290,9 @@ test(
     const source = await enroll(basic, null);
     for (const secret of core.secrets.values()) {
       if (secret.metadata.namespace === namespace) {
-        transport.save({ kind: "Secret", ...secret });
+        const { name } = secret.metadata;
+        assert.ok(name);
+        transport.save({ kind: "Secret", ...secret, metadata: { ...secret.metadata, name } });
       }
     }
     const egress = Reflect.get(compute, "channelEgress") as KubernetesChannelEgress;
@@ -1821,8 +1828,6 @@ async function stagedCredentialScenario(
     ports: [{ from: 443, to: 443 }],
   };
   const installation = buildSandboxInstallation();
-  Reflect.deleteProperty(installation.drivers, "credential_gateway");
-  Reflect.deleteProperty(installation.backend[0]!.drivers, "credential_gateway");
   Object.assign(installation.drivers, { token_service: { id: "occ", configuration: {} } });
   installation.drivers.compute.id = fixture.compute.id;
   const baseline = installation.drivers.sandbox.configuration.policy.networkPolicies[0]!;
@@ -3124,7 +3129,9 @@ cases.revisionTest(
     });
     for (const secret of core.secrets.values()) {
       if (secret.metadata.namespace === namespace) {
-        transport.save({ kind: "Secret", ...secret });
+        const { name } = secret.metadata;
+        assert.ok(name);
+        transport.save({ kind: "Secret", ...secret, metadata: { ...secret.metadata, name } });
       }
     }
     const configuration = await controller.createConfiguration(actorId, {

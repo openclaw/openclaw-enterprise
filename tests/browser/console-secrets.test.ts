@@ -54,7 +54,7 @@ import { createConsoleAppFixture } from "../helpers/console-app.mjs";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 import { consoleStorage } from "../helpers/console-storage.ts";
 import { fixtureOAuthIssuer } from "../helpers/oauth-issuer.ts";
-import { createTestSecretDriver } from "../helpers/secret-driver.mjs";
+import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import {
   accessibleDescription,
   apiRequests,
@@ -262,7 +262,7 @@ test("Credentials opens the unified inventory and lets an Installation administr
   assert.equal(await editor.getByLabel("Template availability").inputValue(), "");
 });
 
-test("an administrator manages static Bearer templates without OAuth client registration", async (t) => {
+test("an administrator manages Static Templates without OAuth client registration", async (t) => {
   const { fixture, namespace } = await createReadyConsoleNamespace(t, "Static template owners");
   const { page } = await newPage(t, fixture, { browser });
   await login(page, fixture, `/console/secrets?namespace=${namespace.id}`);
@@ -275,7 +275,7 @@ test("an administrator manages static Bearer templates without OAuth client regi
   const authentication = editor.getByLabel("Authentication method");
   // This is the missing production control on the previous OAuth-only editor.
   assert.equal(await authentication.count(), 1);
-  await authentication.selectOption({ label: "Static Bearer" });
+  await authentication.selectOption({ label: "Static Template" });
   await editor.getByLabel("Template name").fill("Reports API");
   const destinations = editor.getByRole("table", { name: "HTTP destinations" });
   await destinations.getByLabel("Method", { exact: true }).fill("REPORT-1");
@@ -287,7 +287,7 @@ test("an administrator manages static Bearer templates without OAuth client regi
   const created = await posted;
   assert.equal(created.status(), 201, await created.text());
   const template = (await created.json()).data;
-  assert.equal(template.current.mode, "static_bearer");
+  assert.equal(template.current.mode, "static");
   assert.deepEqual(template.current.destinations, [
     { method: "REPORT-1", host: "reports.example.test", port: 443, path: "/reports/**" },
   ]);
@@ -296,7 +296,7 @@ test("an administrator manages static Bearer templates without OAuth client regi
     page
       .getByRole("row")
       .filter({ has: page.getByRole("rowheader", { name: "Reports API", exact: true }) });
-  await row().getByRole("cell", { name: "Static Bearer", exact: true }).waitFor();
+  await row().getByRole("cell", { name: "Static Template", exact: true }).waitFor();
 
   // A rename preserves the template version; editing a destination advances it.
   await row().getByRole("button", { name: "Edit Reports API" }).click();

@@ -806,7 +806,55 @@
       "idx": 101,
       "version": "7",
       "when": 1787000000101,
-      "tag": "0101_agent_network_proxy_credential_sources",
+      "tag": "0101_agent_deployment_subjects",
+      "breakpoints": true,
+      "sha256": "2199fcbdcfc28642441cea0cd114ad86ef1ebf8fa552c9e19daf0bbfbca56446"
+    },
+    {
+      "idx": 102,
+      "version": "7",
+      "when": 1787000000102,
+      "tag": "0102_namespace_plugin_releases",
+      "breakpoints": true,
+      "sha256": "42c15c0f9f8c7805c7a79e522c1b53ce0f14d68ee499a0df8d0ac75fc78294e2"
+    },
+    {
+      "idx": 103,
+      "version": "7",
+      "when": 1787000000103,
+      "tag": "0103_strands_box_agent_github_pr",
+      "breakpoints": true,
+      "sha256": "4946994afab69d03a54391fc0315149e9c5214161aadaca6edf2d4be5959ee65"
+    },
+    {
+      "idx": 104,
+      "version": "7",
+      "when": 1787000000104,
+      "tag": "0104_namespace_participants_ran",
+      "breakpoints": true,
+      "sha256": "7932a5b4429bee30d8e5907bfca200c12ad866c70801950554bf707ad787c8dd"
+    },
+    {
+      "idx": 105,
+      "version": "7",
+      "when": 1787000000105,
+      "tag": "0105_narrow_github_token_scopes",
+      "breakpoints": true,
+      "sha256": "dee897c06fbb2bf3667f0f3963a122d430f05ba41e70d035df4354fe94a3109e"
+    },
+    {
+      "idx": 106,
+      "version": "7",
+      "when": 1787000000106,
+      "tag": "0106_credential_client_receipts",
+      "breakpoints": true,
+      "sha256": "3d6ebe564cd0d1ddda8ff6a2984ab534840e32577135927fb6ee0bd017fef9f3"
+    },
+    {
+      "idx": 107,
+      "version": "7",
+      "when": 1787000000107,
+      "tag": "0107_agent_network_proxy_credential_sources",
       "breakpoints": true,
       "sha256": "67dcf26deb5d86ba2dcd669d2c4fe9ba22decae59e75e83870f2f9cd64dbca4b"
     }
@@ -822,18 +870,8 @@
     "ownerOnly": {
       "owner": "occ_migrator",
       "privileges": [
-        [
-          "occ_migrator",
-          "occ_migrator",
-          "CREATE",
-          false
-        ],
-        [
-          "occ_migrator",
-          "occ_migrator",
-          "USAGE",
-          false
-        ]
+        ["occ_migrator", "occ_migrator", "CREATE", false],
+        ["occ_migrator", "occ_migrator", "USAGE", false]
       ],
       "objects": 0,
       "defaultPrivileges": 0,
@@ -1091,18 +1129,72 @@
       "c57b9c2957581c2ed30321e19095038f313f1d00de341cd4d4b81c57eb4473b4",
       "db64d890738c55aec3a4c388ff9e99e7bf83599073a1b1d3a43ce04d4f7a693d"
     ],
-    "9a6cd60a4514e74758c6374c9f3d5daf4fec0ac0dd470255cb1a0aaf4b6bb563": [
-      "3fe51fa8a77dafa75f1506e876744758a3f016b15f42e9093d975169c20c24b0",
-      "7f76bce358464e7b669e7eaf82d98d4c7567f0bdf9b77123bcde2a4ef07d5d1f",
-      "a0268909474212219e696a4c32a09de4fda7d329d2719ed1b86e2fb19f1d37bd",
-      "aeb0ecd7fdba85175fc297412d44b526785a56e14d0ff8eb48f909b2da7974c9",
-      "d99fa1c317f1bb4a9caeb7d50dacc1b745f0635693a525e78099edc771bbff1f",
-      "e3bacc65f09406f1f687a6367ca96b15087e5907f6076236971cfa2584f3478d",
-      "f3da46dfb9641333f0f6d8448cc3f793e3c2d287d987b54f57a5b2fb47f4fc87"
+    "0182c02fcbbcd561a9164ee759524b2d8c1ba82968189e738a1ed14368ae4598": [
+      "21455a40248ed6905a401c011081a22e62bed7499644b9828e00c8f51002aa2f",
+      "248d58a7874bb94d5c7d8fdaa356e991bc38fe6c670374c27004b39395b23397",
+      "3eb94dee23e59088c2aaf8544a1499b85187389d0dc8e3e06fe27a0eb6fd9a83",
+      "4242f2e10abce17df519f5bf96f7194fa2e0b7e373277c20ca01ee70d8e1f525",
+      "46e4a05b56b566c6be0db6a04921617231442a63bd6c5e114bfc50352dbaaeff",
+      "ea50140aa32ce8499aa2046ebfd9c07849a0b5b5587efdd028a43ed490a712a4",
+      "eefb18f9d3e33b143fa1b4ab8d804b595a9ce8301cc53b05cdf17b0a07c02285"
+    ],
+    "2ddc68159a19cfdd56d9eb38c00ecac67d5e43b012170fcfc472d40d6ea2d7b7": [
+      "09be801c5de1f9e7e73efd5a96f236afcdf3ad923c3c42609914a6e378d2273f",
+      "198286b849979378fe322114b6de1bfe117003ba8f998d36b0f445fd5ab4e39a",
+      "214adb102b30d3c7522a058cba25537a14b778469c942b7ff5a66c6265f1b394",
+      "9ec9a5bc3152846962443b966910e00c78414c37daed564df4cc29a4cd7f2753",
+      "abf02fa1cc45d006b64dde8b16cbb6680717658ad6f6b913deb097b60ca1f8f3",
+      "ed99cdfda900b0e4e7b89975214ea6afaecf1e2df8812bdc464e3cea53d1029b",
+      "f249b8c75cab6057c57daa68901ddbc2ff55d4df51d5272ab6ca93130dc836ef"
+    ],
+    "5225ad4e6c277e494e28a85f02bc664427a92634c312c8d3140f5b62c2863a83": [
+      "14e39626a1966e42ac7c798553d3fc13f36a44b16ca5662e15acaebe8a1eca88",
+      "39f0c3f6feb8861b2d995a525972f870371dd449d1ff574fc3f6c882bfc3239a",
+      "59d35b29d0a90fcf5d33a441ae3cbe2db86dd335895f81e5fab27ef3ced03ea6",
+      "7d91a165df0b4ec56df8575b59e682507dc6c98e13916371c376b253a29593ba",
+      "8924330673720d4e1d6a3db1cefc99e63ce30060eb0ab03d5603c415f59f96b3",
+      "c1d6d82f63c478d3a1b8e787a7ae97c037d9c75a889929525cdedb3dd1a2b0cb",
+      "ce9624048a3ea113277a1da830cbfc185679fdcda41cb4d60df0458ac124134f"
+    ],
+    "10569c224075c7c8c236bc628880ac64a058fbc4162cfb7694c552e8737e17ec": [
+      "3d2d3cbfe630d9d3d1e9d1fe886312c9487cd16b98179fe0b29346162cd4c374",
+      "8ab68e6e340d7ad201a48385037def4e0e342d99654b4facc04432d705b95e60",
+      "9c5dac8d28dd58b17e6dc49a795253476420f852ecb0f1c9d691c89fba01ca82",
+      "b30d5d7aa8b8bc948e63e40116b9972b54a5afe946d22f7a907ea5584889d4a1",
+      "b4520475299af34dc70f21f3287e03191d2722cf3c4a88b5336bb1d32f81b1a7",
+      "cffe068aa1710028e93dd26b9d9299ab1321a51f307b587eaba2ae5b7b3c40ab",
+      "e349965f4f504037130b2dfe318e5713d5b4442ab9373db33b3c606a212cae90"
+    ],
+    "f4f866b8362386c2a1d264730b34f8defa027905b61171e7bd5b339deb08dc23": [
+      "21e43528866062a00e50ef745dd556fb11f413dfe37f8b9da7a0427b670d62ec",
+      "2f2dd85b80dd01ac6b58b70816e3ff920d084a74e5cefbe1a896cb4b7ca9d5f8",
+      "8845a5d1602edb9b028c696b9be4e47a88bf09d1bb8cfa6c04065bd4d0d359c5",
+      "9b75ad42d937b7230c05f5b74f5478eb31ec085c03b38b68478dcc3de07fb2cc",
+      "9c3767d36fa9b0d9946097e8b8bc23507121ec74cd9042b32fe35516af2a6fbf",
+      "a99729def90426c2b9f96635a0c9bfb9a09cb709fe43932726a5611d24f94db0",
+      "dacb743947e7a8e06737dae034d9150b878e4692b54ec0a98bb0d6a7f01b28c0"
+    ],
+    "8c7857b4e8d86974c405417c0512b4a57e98a5959c400fde4b044cc04e6d9e58": [
+      "2357ade11b5aebe5e029fa92b62d8ba40fccb23912da2bf1aa1cb5c384005fc5",
+      "4b37e4aff70cb7d4c278ce7d7bd15a5847179beaa2358eab324e57907eb684e9",
+      "5b85b83f597a819329ec10daf27ffd4b8c29db8e5ab0a329ba90089134bcadc0",
+      "6251a9fa778ef0aeb723ddbc0ce2aab6aa6e7de1cd66cb12c872ead2c6f874a4",
+      "85470d17a119667f3c4ed4df6765faed9a3575f4d5d7a7dc34296c78cdf2acd9",
+      "a053bbd39a32972e28bac77726f3929bfd01aa10dc56b6eea59732702caa7228",
+      "aa30b4b293ed76bf674198d92268e29c2b8a2b3001c295dff3bb29272a0926b1"
+    ],
+    "582c5dabfca60a957c1f9001f2f8ec7c92bda2a3e37500488e7990daeb5dd59c": [
+      "2a11c9f0191dd0bc0afe1473df4285a1b4d8660595922cefc6d699e3838fadf2",
+      "46638fd55f1412ae4e0fc695e9b2c31882d2aa03a83259a16bc6e4c4823975be",
+      "4f972640d943668a243e9ddbb380ab4b10428a3c93043c3c24933505a096ab61",
+      "d7c5b979cdf3bf8a637c2568a732ea2ec2d65eb554294e0759692f1ac100e501",
+      "e13a9945ef33cfeb31b57b9919631c51c31b6419befcff6b58d4dcc7e15072ab",
+      "e65c0829fd2083fd05898c4af93ea0fb469dbead8debe9e56959404bc712d5d8",
+      "f12e80e971037d2d15903851512c1d30219990547bbf6778f0053a20efe111ee"
     ]
   },
   "catalogs": {
-    "completed": "9a6cd60a4514e74758c6374c9f3d5daf4fec0ac0dd470255cb1a0aaf4b6bb563",
+    "completed": "582c5dabfca60a957c1f9001f2f8ec7c92bda2a3e37500488e7990daeb5dd59c",
     "empty": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
     "prePresetsMain": "7fe2e7ccc13ce974d03137b5117752ff03e7c001d2916d50c300ddbdf826207a",
     "main": "bd490d16dd23ec1ea722bb370155e9454fb52187bd2b16cd8a0fe277e3e41bde",
@@ -1178,7 +1270,13 @@
     "preSharedGitSourceRepositoryGrants": "a44fc9a21dc89366b538065b2d43353ba6901b4b2ceae115a0752242a345f323",
     "preGatewayStartupCredentials": "1e94152f097386bbe3413ab5f319a2617f017b89c685ac059cbe646594a91155",
     "preNativeGitHubPullRequestPublication": "c36527db89096b5bf0eae3bfa880986db02d195c9c17da00e45ac1aa91d8eb10",
-    "preUpstreamProxyCredentialSources": "27515391035c1b59d678970feca31da0abd9a64921c0cf1f4cd3cec9c85fea47"
+    "preAgentDeploymentSubjects": "27515391035c1b59d678970feca31da0abd9a64921c0cf1f4cd3cec9c85fea47",
+    "preNamespacePluginReleases": "0182c02fcbbcd561a9164ee759524b2d8c1ba82968189e738a1ed14368ae4598",
+    "preStrandsBoxAgentGitHubPr": "2ddc68159a19cfdd56d9eb38c00ecac67d5e43b012170fcfc472d40d6ea2d7b7",
+    "preNamespaceParticipantsRan": "5225ad4e6c277e494e28a85f02bc664427a92634c312c8d3140f5b62c2863a83",
+    "preNarrowGitHubTokenScopes": "10569c224075c7c8c236bc628880ac64a058fbc4162cfb7694c552e8737e17ec",
+    "preCredentialClientReceipts": "f4f866b8362386c2a1d264730b34f8defa027905b61171e7bd5b339deb08dc23",
+    "preUpstreamProxyCredentialSources": "8c7857b4e8d86974c405417c0512b4a57e98a5959c400fde4b044cc04e6d9e58"
   },
   "ledgerCatalogs": {
     "initialized": "62946da6b1fc2b06df09e97dda4cf1831f170a2f3d5ff35a9f107af206c425dc",
@@ -1187,7 +1285,7 @@
   "catalogEvidence": {
     "postgres": "18.6",
     "drizzleOrm": "0.45.4",
-    "method": "Historical catalogs retain their recorded qualification. The catalog through 0075 was measured on PostgreSQL 18.6 after stock Drizzle execution with occ_migrator. Logical restore aliases were measured using pg_dump and pg_restore for canonical and Provider histories through 0075 and upgraded canonical restores from prefixes 51 and 74. The native catalog through 0076 was measured on PostgreSQL 18.6 with stock Drizzle. Its logical restore aliases were measured from completed canonical and Provider archives and restored canonical prefixes 51, 74, and 75 upgraded to 0076. The native catalog through 0078 was measured on PostgreSQL 18.6 with stock Drizzle after the unchanged public 0077. Its logical restore aliases were measured from completed canonical and Provider archives and restored canonical prefixes 51, 74, 75, 76, and 77 upgraded to 0078. The 0079 catalogs were measured with stock Drizzle on PostgreSQL 18.6 for canonical and Provider histories, including pg_dump and pg_restore of prefixes 51, 74 through 79. The same procedure qualified 0080, including archives through 0080. The native catalog through 0081 was measured on PostgreSQL 18.6 after stock Drizzle execution with occ_migrator. Its logical restore aliases were measured from completed canonical and Provider archives and restored canonical prefixes 51 and 74 through 80 upgraded to 0081. The same PostgreSQL 18.6 procedure qualified 0082 on canonical and Provider histories, including their completed archives and restored canonical prefixes 51 and 74 through 81 upgraded to 0082. The native catalog through 0083 was measured on PostgreSQL 18.6 after stock Drizzle execution as occ_migrator. Logical restore aliases for 0083 were measured with real pg_dump/pg_restore for completed canonical and Provider histories and restored canonical prefixes 51 and 74 through 82 upgraded with stock Drizzle. The native catalog through 0084 was measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator. Logical restore aliases were measured with pg_dump/pg_restore of completed canonical and Provider histories and canonical prefixes 51 and 74 through 83 upgraded with stock Drizzle. The native catalog through 0085 was measured on PostgreSQL 18.6 after stock Drizzle execution as occ_migrator. Its completed canonical logical restore alias was measured with real pg_dump/pg_restore. Its upgraded logical restore aliases were measured with real pg_dump/pg_restore of canonical prefixes 51 and 63 through 84 upgraded with stock Drizzle. The native catalog through 0086 was measured on PostgreSQL 18.6 after stock Drizzle execution as occ_migrator. Its completed canonical logical restore alias was measured with real pg_dump/pg_restore. Its upgraded logical restore aliases were measured with real pg_dump/pg_restore of canonical prefixes 51 and 63 through 85 upgraded with stock Drizzle. The native catalogs through 0085\u20130087 were measured on PostgreSQL 18.6 using stock Drizzle. The 0085 aliases include a restore at 0084 followed by stock 0085. The 0086 and 0087 aliases were measured with pg_dump/pg_restore at 0051 and 0074 through the target migration followed by the stock suffix. A further 0087 alias was measured the same way from canonical prefixes 63 through 68 upgraded to 0087 with stock Drizzle. The native catalog through 0088 was measured on PostgreSQL 18.6 after stock Drizzle execution as occ_migrator for canonical and Provider histories. Its logical restore aliases were measured with pg_dump/pg_restore for completed canonical and Provider histories and restored canonical prefixes 51 and 74 through 87 upgraded with stock Drizzle. A further 0088 alias was measured with real pg_dump/pg_restore of canonical prefixes 63 through 68 upgraded with stock Drizzle, directly and through 0085 and 0086. The native catalog through 0089 was measured on PostgreSQL 18.6 after stock Drizzle execution as occ_migrator. Its completed canonical restore and restored prefix representatives 51, 63, 74, 75, 81, 84, and 88 upgraded through the stock and production suffixes were measured with real pg_dump/pg_restore. The 0090 catalog and seven logical restore variants were measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator, using pg_dump and pg_restore on completed canonical and Provider histories and canonical prefixes 51, 63 through 68 and 74 through 89. The 0091 and 0092 Agent network proxy catalogs were measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator. Completed canonical logical restores and seven supported restored-prefix catalog variants were measured with pg_dump and pg_restore. The 0093 catalog and seven logical restore variants were measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator, using pg_dump and pg_restore on completed canonical and Provider histories and canonical prefixes 51 and 63 through 92. The 0094 native catalog was measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator. Seven 0094 logical restore aliases were measured with pg_dump and pg_restore of canonical prefix lengths 51, 63, 69, 75, 76, 82, and 85 upgraded through 0094. A completed 0094 restore matched one of those aliases. The 0095 native catalog was measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator. Logical restore aliases were measured with pg_dump and pg_restore at canonical prefixes 51 and 63 through the completed 0095 catalog. The 0096 native catalog was measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator. Logical restore aliases were measured with pg_dump and pg_restore at canonical history counts 51 and 63 through 96, applying the remaining SQL after each restore. The 0097 native catalog was measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator. Logical restore aliases were measured with pg_dump and pg_restore at canonical history counts 51 and 63 through 97, applying the remaining SQL after each restore. The 0098 native catalog was measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator. Logical restore aliases were measured with pg_dump and pg_restore at canonical history counts 51 and 63 through 98, applying the remaining SQL after each restore. The 0099 native catalog was measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator. Logical restore aliases were measured with pg_dump and pg_restore at canonical history counts 51 and 63 through 98, applying the remaining SQL after each restore, and from the completed 0099 catalog. The 0100 GitHub pull request publication catalog was measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator after Gateway startup credentials. Logical restore aliases were measured with pg_dump and pg_restore at canonical history counts 51 and 63 through 100, applying the remaining SQL after each restore. The 0101 native catalog was measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator. Logical restore aliases were measured with pg_dump and pg_restore for representatives of every 0100 alias and for the completed catalog."
+    "method": "Historical catalogs retain their recorded qualification. The catalog through 0075 was measured on PostgreSQL 18.6 after stock Drizzle execution with occ_migrator. Logical restore aliases were measured using pg_dump and pg_restore for canonical and Provider histories through 0075 and upgraded canonical restores from prefixes 51 and 74. The native catalog through 0076 was measured on PostgreSQL 18.6 with stock Drizzle. Its logical restore aliases were measured from completed canonical and Provider archives and restored canonical prefixes 51, 74, and 75 upgraded to 0076. The native catalog through 0078 was measured on PostgreSQL 18.6 with stock Drizzle after the unchanged public 0077. Its logical restore aliases were measured from completed canonical and Provider archives and restored canonical prefixes 51, 74, 75, 76, and 77 upgraded to 0078. The 0079 catalogs were measured with stock Drizzle on PostgreSQL 18.6 for canonical and Provider histories, including pg_dump and pg_restore of prefixes 51, 74 through 79. The same procedure qualified 0080, including archives through 0080. The native catalog through 0081 was measured on PostgreSQL 18.6 after stock Drizzle execution with occ_migrator. Its logical restore aliases were measured from completed canonical and Provider archives and restored canonical prefixes 51 and 74 through 80 upgraded to 0081. The same PostgreSQL 18.6 procedure qualified 0082 on canonical and Provider histories, including their completed archives and restored canonical prefixes 51 and 74 through 81 upgraded to 0082. The native catalog through 0083 was measured on PostgreSQL 18.6 after stock Drizzle execution as occ_migrator. Logical restore aliases for 0083 were measured with real pg_dump/pg_restore for completed canonical and Provider histories and restored canonical prefixes 51 and 74 through 82 upgraded with stock Drizzle. The native catalog through 0084 was measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator. Logical restore aliases were measured with pg_dump/pg_restore of completed canonical and Provider histories and canonical prefixes 51 and 74 through 83 upgraded with stock Drizzle. The native catalog through 0085 was measured on PostgreSQL 18.6 after stock Drizzle execution as occ_migrator. Its completed canonical logical restore alias was measured with real pg_dump/pg_restore. Its upgraded logical restore aliases were measured with real pg_dump/pg_restore of canonical prefixes 51 and 63 through 84 upgraded with stock Drizzle. The native catalog through 0086 was measured on PostgreSQL 18.6 after stock Drizzle execution as occ_migrator. Its completed canonical logical restore alias was measured with real pg_dump/pg_restore. Its upgraded logical restore aliases were measured with real pg_dump/pg_restore of canonical prefixes 51 and 63 through 85 upgraded with stock Drizzle. The native catalogs through 0085–0087 were measured on PostgreSQL 18.6 using stock Drizzle. The 0085 aliases include a restore at 0084 followed by stock 0085. The 0086 and 0087 aliases were measured with pg_dump/pg_restore at 0051 and 0074 through the target migration followed by the stock suffix. A further 0087 alias was measured the same way from canonical prefixes 63 through 68 upgraded to 0087 with stock Drizzle. The native catalog through 0088 was measured on PostgreSQL 18.6 after stock Drizzle execution as occ_migrator for canonical and Provider histories. Its logical restore aliases were measured with pg_dump/pg_restore for completed canonical and Provider histories and restored canonical prefixes 51 and 74 through 87 upgraded with stock Drizzle. A further 0088 alias was measured with real pg_dump/pg_restore of canonical prefixes 63 through 68 upgraded with stock Drizzle, directly and through 0085 and 0086. The native catalog through 0089 was measured on PostgreSQL 18.6 after stock Drizzle execution as occ_migrator. Its completed canonical restore and restored prefix representatives 51, 63, 74, 75, 81, 84, and 88 upgraded through the stock and production suffixes were measured with real pg_dump/pg_restore. The 0090 catalog and seven logical restore variants were measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator, using pg_dump and pg_restore on completed canonical and Provider histories and canonical prefixes 51, 63 through 68 and 74 through 89. The 0091 and 0092 Agent network proxy catalogs were measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator. Completed canonical logical restores and seven supported restored-prefix catalog variants were measured with pg_dump and pg_restore. The 0093 catalog and seven logical restore variants were measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator, using pg_dump and pg_restore on completed canonical and Provider histories and canonical prefixes 51 and 63 through 92. The 0094 native catalog was measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator. Seven 0094 logical restore aliases were measured with pg_dump and pg_restore of canonical prefix lengths 51, 63, 69, 75, 76, 82, and 85 upgraded through 0094. A completed 0094 restore matched one of those aliases. The 0095 native catalog was measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator. Logical restore aliases were measured with pg_dump and pg_restore at canonical prefixes 51 and 63 through the completed 0095 catalog. The 0096 native catalog was measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator. Logical restore aliases were measured with pg_dump and pg_restore at canonical history counts 51 and 63 through 96, applying the remaining SQL after each restore. The 0097 native catalog was measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator. Logical restore aliases were measured with pg_dump and pg_restore at canonical history counts 51 and 63 through 97, applying the remaining SQL after each restore. The 0098 native catalog was measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator. Logical restore aliases were measured with pg_dump and pg_restore at canonical history counts 51 and 63 through 98, applying the remaining SQL after each restore. The 0099 native catalog was measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator. Logical restore aliases were measured with pg_dump and pg_restore at canonical history counts 51 and 63 through 98, applying the remaining SQL after each restore, and from the completed 0099 catalog. The 0100 GitHub pull request publication catalog was measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator after Gateway startup credentials. Logical restore aliases were measured with pg_dump and pg_restore at canonical history counts 51 and 63 through 100, applying the remaining SQL after each restore. The 0101 Agent deployment subjects catalog was measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator. Logical restore aliases were measured with pg_dump and pg_restore at canonical history counts 51, 63, 69, 75, 76, 82, 85, and 100, and from the completed 0101 catalog, applying the remaining SQL after each restore. The 0102 Namespace plugin release catalog was measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator. Logical restore aliases were measured with pg_dump and pg_restore at canonical history counts 51 and 63 through 102, applying the remaining migrations after each restore. The 0103 Strands Box Agent GitHub PR publication catalog was measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator. Logical restore aliases were measured with pg_dump and pg_restore at canonical history counts 51, 63, 69, 75, 76, 82, 85, 100, 101, and 102, and from the completed 0103 catalog, applying the remaining SQL after each restore. The 0104 Namespace participant history catalog was measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator. Logical restore aliases were measured with pg_dump and pg_restore at canonical history counts 51 and 63 through 104, applying the remaining migrations after each restore. The 0105 GitHub token scope narrowing catalog was measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator. Logical restore aliases were measured with pg_dump and pg_restore at canonical history counts 51, 63, 69, 75, 76, 82, 85, and 100 through 105, applying the remaining migrations after each restore. The 0106 Credential Client custody catalog was measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator. Logical restore aliases were measured with pg_dump and pg_restore at canonical history counts 51, 63, 69, 75, 76, 82, 85, 100, 101, 102, 103, 104, 105, and 106, applying the remaining migrations after each restore. The 0107 upstream proxy Source catalog was measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator. Logical restore aliases were measured with pg_dump and pg_restore at canonical history counts 51 and 63 through 107, applying the remaining migrations after each restore."
   },
   "compatibleLineages": {
     "providerCompleted": {

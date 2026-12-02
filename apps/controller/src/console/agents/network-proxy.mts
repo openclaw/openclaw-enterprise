@@ -1,5 +1,5 @@
 import type { AgentNetworkProxy, CredentialSourceReference } from "@openclaw-enterprise/contracts";
-import { button, element, field } from "../dom.mjs";
+import { button, element, field, fieldError } from "../dom.mjs";
 import { createInlineStaticCredentialSourcePicker } from "../credential-source-picker.mjs";
 
 type PickerContext = Parameters<typeof createInlineStaticCredentialSourcePicker>[0];
@@ -64,7 +64,8 @@ export function createNetworkProxyFields({
     value: initial?.url ?? "",
     placeholder: "https://proxy.example:8443",
   });
-  const validation = element("p", { className: "hint", role: "status" });
+  const validation = fieldError(input);
+  validation.node.setAttribute("role", "status");
   const node = element("div", { className: "network-proxy-fields" });
   const picker = createInlineStaticCredentialSourcePicker(context, node, {
     id: `${id}-credential`,
@@ -103,14 +104,12 @@ export function createNetworkProxyFields({
       "password)>. Proxy credentials are separate from channel credentials.",
     ),
     remove,
-    validation,
   );
   picker.setRequired(false);
   picker.setActive(true);
   function changed() {
-    validation.textContent = "";
+    validation.clear();
     input.setCustomValidity("");
-    input.removeAttribute("aria-invalid");
     remove.hidden = source === null || picker.creating;
     onChange();
   }
@@ -143,9 +142,8 @@ export function createNetworkProxyFields({
       };
     },
     showValidation(message: string) {
-      validation.textContent = message;
+      validation.show(message);
       input.setCustomValidity(message);
-      input.setAttribute("aria-invalid", "true");
       input.focus();
     },
     draft(): NetworkProxyDraft {

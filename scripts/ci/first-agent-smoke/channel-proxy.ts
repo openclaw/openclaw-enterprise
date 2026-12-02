@@ -10,7 +10,7 @@ import { selfSigned, signedLeaf } from "../../../tests/helpers/certificates.ts";
 import {
   agentPods,
   chatTurn,
-  deployAgent,
+  deployAgentRevision,
   idHash,
   readyGateway,
   stopAgent,
@@ -24,6 +24,7 @@ import {
   run,
   waitFor,
   waitForChannelProxyReadiness,
+  type ChannelProxyDeployment,
   type SmokeStep,
 } from "./process.ts";
 import { kubectl, modelEvents, wireField, type SmokeStack } from "./setup.ts";
@@ -465,16 +466,14 @@ async function grantSource(
 ) {
   const base = `/namespaces/${stack.namespaceId}`;
   const name = `smoke-${label}-${randomUUID()}`;
-  const credential = await stack.api("POST", `${base}/credential-sources`, {
-    name,
-    type: "static",
-    secret: value,
-  });
-  const agent = await stack.api("GET", `${base}/agents/${admission.agent.id}`);
-  const role = await stack.api("POST", `${base}/iam/roles`, {
-    name: `Smoke ${label} ${randomUUID()}`,
-    permissions: [{ action: "operate", resourceKind: "credential_source" }],
-  });
+  const [credential, agent, role] = await Promise.all([
+    stack.api("POST", `${base}/credential-sources`, { name, type: "static", secret: value }),
+    stack.api("GET", `${base}/agents/${admission.agent.id}`),
+    stack.api("POST", `${base}/iam/roles`, {
+      name: `Smoke ${label} ${randomUUID()}`,
+      permissions: [{ action: "operate", resourceKind: "credential_source" }],
+    }),
+  ]);
   await stack.api("POST", `${base}/iam/access-bindings`, {
     subjectKind: "identity",
     subjectId: wireField(agent, "servicePrincipalId"),
@@ -499,26 +498,27 @@ async function enableSlack(
   proxy: ControlledProxy,
 ) {
   const base = `/namespaces/${stack.namespaceId}`;
-  const configuration = (await stack.api(
-    "GET",
-    `${base}/configurations/${admission.configurationId}`,
-  )) as { values: unknown; secretBindings?: Record<string, unknown> };
+  const [configuration, appSource, botSource, credential] = await Promise.all([
+    stack.api("GET", `${base}/configurations/${admission.configurationId}`) as Promise<{
+      values: unknown;
+      secretBindings?: Record<string, unknown>;
+    }>,
+    grantSource(stack, admission, `xapp-1-smoke-${suffix}`, `${suffix}-slack_app_token`),
+    grantSource(stack, admission, `xoxb-smoke-${suffix}`, `${suffix}-slack_bot_token`),
+    grantSource(stack, admission, proxy.authorization, `${suffix}-proxy`),
+  ]);
   const harnessPolicy = structuredClone(codexNetworkPolicy(configuration.values));
-  const bindings = { ...configuration.secretBindings };
-  let botSourceId = "";
-  for (const [name, value] of [
-    ["SLACK_APP_TOKEN", `xapp-1-smoke-${suffix}`],
-    ["SLACK_BOT_TOKEN", `xoxb-smoke-${suffix}`],
-  ] as const) {
-    const source = await grantSource(stack, admission, value, `${suffix}-${name.toLowerCase()}`);
-    if (name === "SLACK_BOT_TOKEN") {
-      botSourceId = source.id;
-    }
-    bindings[name] = {
-      source: source.ref,
+  const bindings = {
+    ...configuration.secretBindings,
+    SLACK_APP_TOKEN: {
+      source: appSource.ref,
       delivery: { type: "env" },
-    };
-  }
+    },
+    SLACK_BOT_TOKEN: {
+      source: botSource.ref,
+      delivery: { type: "env" },
+    },
+  };
   const values = asRecord(configuration.values);
   const plugins = asRecord(values?.plugins);
   const entries = asRecord(plugins?.entries);
@@ -535,15 +535,16 @@ async function enableSlack(
       groupPolicy: "allowlist",
     },
   };
-  await stack.api("PATCH", `${base}/configurations/${admission.configurationId}`, {
-    values,
-    secretBindings: bindings,
-  });
-  const credential = await grantSource(stack, admission, proxy.authorization, `${suffix}-proxy`);
-  await stack.api("PATCH", `${base}/agents/${admission.agent.id}`, {
-    networkProxy: { url: proxy.url, credentialSourceId: credential.id },
-  });
-  return { credential, botSourceId, harnessPolicy };
+  await Promise.all([
+    stack.api("PATCH", `${base}/configurations/${admission.configurationId}`, {
+      values,
+      secretBindings: bindings,
+    }),
+    stack.api("PATCH", `${base}/agents/${admission.agent.id}`, {
+      networkProxy: { url: proxy.url, credentialSourceId: credential.id },
+    }),
+  ]);
+  return { credential, botSourceId: botSource.id, harnessPolicy };
 }
 
 async function rawConnect(
@@ -664,10 +665,15 @@ async function agentAuditRows(stack: SmokeStack, agentId: string): Promise<unkno
   return rows;
 }
 
+interface ProxyDeployment {
+  admission: CodexAdmission;
+  revisionId: string;
+  readGateway: () => Promise<GatewayPod>;
+}
+
 async function containment(
   stack: SmokeStack,
-  admission: CodexAdmission,
-  revisionId: string,
+  { admission, revisionId, readGateway }: ProxyDeployment,
   credentials: string[],
   harnessPolicy: unknown,
 ) {
@@ -678,7 +684,7 @@ async function containment(
     return [value, Buffer.from(value).toString("base64"), token, decoded, password];
   });
   const base = `/namespaces/${stack.namespaceId}/agents/${admission.agent.id}`;
-  const gateway = await readyGateway(stack, admission.agent.id, revisionId);
+  const gateway = await readGateway();
   const pods = await agentPods(stack, admission.agent.id);
   const harness = pods.find(
     (pod) => pod.metadata.labels?.["openclaw.dev/workload-role"] === "agent",
@@ -781,30 +787,40 @@ export async function proveControlledChannelProxy(
   modelDirectory: string,
   smokeStep: SmokeStep,
 ) {
-  const address = await bridgeAddress(stack);
-  const ca = await readFile(join(modelDirectory, "ca.pem"), "utf8");
-  const material = await signedLeaf(
-    modelDirectory,
-    { caPath: join(modelDirectory, "ca.pem"), caKeyPath: join(modelDirectory, "ca-key.pem") },
-    { name: "channel-proxy", commonName: address, subjectAltName: `IP:${address}` },
-  );
-  const wrong = await signedLeaf(
-    modelDirectory,
-    { caPath: join(modelDirectory, "ca.pem"), caKeyPath: join(modelDirectory, "ca-key.pem") },
-    {
-      name: "channel-proxy-wrong",
-      commonName: "wrong.invalid",
-      subjectAltName: "DNS:wrong.invalid",
-    },
-  );
-  const untrusted = await selfSigned(modelDirectory, {
-    name: "channel-proxy-untrusted",
-    commonName: address,
-    subjectAltName: `IP:${address}`,
-  });
-  const http = await proxyServer(address);
-  const https = await proxyServer(address, material);
-  const bad = await proxyServer(address, wrong);
+  const [address, ca] = await Promise.all([
+    bridgeAddress(stack),
+    readFile(join(modelDirectory, "ca.pem"), "utf8"),
+  ]);
+  // Keep CA-signed leaf issuance serial so OpenSSL does not race on ca.srl.
+  const [[material, wrong], untrusted] = await Promise.all([
+    (async () => {
+      const caPaths = {
+        caPath: join(modelDirectory, "ca.pem"),
+        caKeyPath: join(modelDirectory, "ca-key.pem"),
+      };
+      const leaf = await signedLeaf(modelDirectory, caPaths, {
+        name: "channel-proxy",
+        commonName: address,
+        subjectAltName: `IP:${address}`,
+      });
+      const wrongLeaf = await signedLeaf(modelDirectory, caPaths, {
+        name: "channel-proxy-wrong",
+        commonName: "wrong.invalid",
+        subjectAltName: "DNS:wrong.invalid",
+      });
+      return [leaf, wrongLeaf] as const;
+    })(),
+    selfSigned(modelDirectory, {
+      name: "channel-proxy-untrusted",
+      commonName: address,
+      subjectAltName: `IP:${address}`,
+    }),
+  ]);
+  const [http, https, bad] = await Promise.all([
+    proxyServer(address),
+    proxyServer(address, material),
+    proxyServer(address, wrong),
+  ]);
   const proxies = [http, https, bad];
   const gatewayNamespaces = new Map<string, string>();
   let scenarioError: unknown;
@@ -816,12 +832,27 @@ export async function proveControlledChannelProxy(
       enableSlack(stack, a, "a", http),
       enableSlack(stack, b, "b", https),
     ]);
-    const [aRevision, bRevision] = await smokeStep("channel-proxy-initial-deploy", () =>
+    // Keep the timing label with the Agent and revision that produced it.
+    // Read the Pod only when the scenario reaches its existing readiness check.
+    async function deploy(
+      admission: CodexAdmission,
+      context: ChannelProxyDeployment,
+    ): Promise<ProxyDeployment> {
+      const agentId = admission.agent.id;
+      const revision = await deployAgentRevision(stack, admission.agent, { smokeStep, context });
+      return {
+        admission,
+        revisionId: revision.id,
+        readGateway: () => readyGateway(stack, agentId, revision, context),
+      };
+    }
+    const [initialA, initialB] = await smokeStep("channel-proxy-initial-deploy", () =>
       Promise.all([
-        deployAgent(stack, a.agent, { smokeStep, context: "channel-proxy-initial-deploy-a" }),
-        deployAgent(stack, b.agent, { smokeStep, context: "channel-proxy-initial-deploy-b" }),
+        deploy(a, "channel-proxy-initial-deploy-a"),
+        deploy(b, "channel-proxy-initial-deploy-b"),
       ]),
     );
+    const aRevision = initialA.revisionId;
     await Promise.all([waitSocket("A"), waitSocket("B")]);
     const admissionEvents = await modelEvents();
     for (const caller of ["A", "B"]) {
@@ -856,15 +887,13 @@ export async function proveControlledChannelProxy(
     const [aGateway, bGateway] = await Promise.all([
       containment(
         stack,
-        a,
-        aRevision,
+        initialA,
         proxies.map((proxy) => proxy.authorization),
         aSetup.harnessPolicy,
       ),
       containment(
         stack,
-        b,
-        bRevision,
+        initialB,
         proxies.map((proxy) => proxy.authorization),
         bSetup.harnessPolicy,
       ),
@@ -884,22 +913,23 @@ export async function proveControlledChannelProxy(
           proxy.observations.filter((item) => deniedAuthorities.includes(item.authority)).length,
       );
     const before = deniedObservations();
-    const peerListener = await managedProxy(stack, bGateway);
-    const tcpDenials = await Promise.allSettled([
-      deniedTcp(stack, aGateway, peerListener.hostname, Number(peerListener.port)),
+    const policyDenials = await Promise.allSettled([
+      managedProxy(stack, bGateway).then((peerListener) =>
+        deniedTcp(stack, aGateway, peerListener.hostname, Number(peerListener.port)),
+      ),
       deniedTcp(stack, aGateway, modelAddress, 443),
+      ...deniedAuthorities.map(async (authority) => {
+        assert.equal(
+          await rawConnect(stack, aGateway, authority),
+          403,
+          `Envoy accepted forbidden ${authority}`,
+        );
+      }),
     ]);
-    for (const denial of tcpDenials) {
+    for (const denial of policyDenials) {
       if (denial.status === "rejected") {
         throw denial.reason;
       }
-    }
-    for (const authority of deniedAuthorities) {
-      assert.equal(
-        await rawConnect(stack, aGateway, authority),
-        403,
-        `Envoy accepted forbidden ${authority}`,
-      );
     }
     assert.deepEqual(deniedObservations(), before, "a denied route reached an upstream proxy");
     const beforeModel = proxyCounts(proxies);
@@ -947,40 +977,50 @@ export async function proveControlledChannelProxy(
     await waitSocket("B", bSockets);
 
     const base = `/namespaces/${stack.namespaceId}/agents/${a.agent.id}`;
-    const moved = await grantSource(stack, a, https.authorization, "a-moved-proxy");
-    const runningRevision = await stack.api("GET", `${base}/revisions/${aRevision}`);
+    const [moved, runningRevision] = await Promise.all([
+      grantSource(stack, a, https.authorization, "a-moved-proxy"),
+      stack.api("GET", `${base}/revisions/${aRevision}`),
+    ]);
     await stack.api("PATCH", base, {
       networkProxy: { url: https.url, credentialSourceId: moved.id },
     });
-    const edited = await stack.api("GET", base);
+    const [edited, unchangedRevision, unchangedGateway] = await Promise.all([
+      stack.api("GET", base),
+      stack.api("GET", `${base}/revisions/${aRevision}`),
+      readyGateway(stack, a.agent.id, aRevision),
+    ]);
     assert.equal(wireField(edited, "activeRevisionId"), aRevision);
     assert.deepEqual(
-      await stack.api("GET", `${base}/revisions/${aRevision}`),
+      unchangedRevision,
       runningRevision,
       "editing the Agent changed its running revision configuration",
     );
     assert.deepEqual(
-      await readyGateway(stack, a.agent.id, aRevision),
+      unchangedGateway,
       aGateway,
       "editing the Agent replaced its running Gateway before redeploy",
     );
-    const movedRevision = await smokeStep("channel-proxy-move-deploy", () =>
-      deployAgent(stack, a.agent, { smokeStep, context: "channel-proxy-move-deploy-a" }),
+    const movedDeployment = await smokeStep("channel-proxy-move-deploy", () =>
+      deploy(a, "channel-proxy-move-deploy-a"),
     );
-    assert.notEqual(movedRevision, aRevision, "proxy edit did not create a new revision");
+    assert.notEqual(
+      movedDeployment.revisionId,
+      aRevision,
+      "proxy edit did not create a new revision",
+    );
     await waitFor(
       "old HTTP proxy tunnels to retire",
       async () => ({ done: http.active() === 0 }),
       minute,
     );
-    const movedGateway = await readyGateway(stack, a.agent.id, movedRevision);
+    const movedGateway = await movedDeployment.readGateway();
     assert.equal(await rawConnect(stack, movedGateway, "slack.com:443"), 200);
 
     await stack.api("PATCH", base, { networkProxy: null });
     const aSocketsBeforeClear = await socketCount("A");
     const proxiesBeforeClear = proxyCounts(proxies);
-    const directRevision = await smokeStep("channel-proxy-clear-deploy", () =>
-      deployAgent(stack, a.agent, { smokeStep, context: "channel-proxy-clear-deploy-a" }),
+    const directDeployment = await smokeStep("channel-proxy-clear-deploy", () =>
+      deploy(a, "channel-proxy-clear-deploy-a"),
     );
     await waitSocket("A", aSocketsBeforeClear);
     assert.deepEqual(
@@ -988,7 +1028,7 @@ export async function proveControlledChannelProxy(
       proxiesBeforeClear,
       "cleared selection contacted an upstream proxy",
     );
-    const directGateway = await readyGateway(stack, a.agent.id, directRevision);
+    const directGateway = await directDeployment.readGateway();
     assert.equal(
       await rawConnect(stack, directGateway, "slack.com:443"),
       200,
@@ -1004,10 +1044,10 @@ export async function proveControlledChannelProxy(
     await stack.api("PATCH", base, {
       networkProxy: { url: bad.url, credentialSourceId: badCredential.id },
     });
-    const badRevision = await smokeStep("channel-proxy-tls-control-deploy", () =>
-      deployAgent(stack, a.agent, { smokeStep, context: "channel-proxy-tls-control-deploy-a" }),
+    const badDeployment = await smokeStep("channel-proxy-tls-control-deploy", () =>
+      deploy(a, "channel-proxy-tls-control-deploy-a"),
     );
-    const badGateway = await readyGateway(stack, a.agent.id, badRevision);
+    const badGateway = await badDeployment.readGateway();
     assert.equal(
       await rawConnect(stack, badGateway, "slack.com:443"),
       503,

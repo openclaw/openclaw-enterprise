@@ -29,7 +29,10 @@ import {
   element,
   field as formField,
   fieldError,
+  focusSaveOutcome,
+  followEditorError,
   jsonObjectDiagnostic,
+  mayReturnFocus,
   setFieldError,
   setHidden,
   setStatusTone,
@@ -747,6 +750,32 @@ async function finishProvisioningAttempt({
   });
 }
 
+// The warning can wrap onto more lines than the default scroll padding allows.
+// Measure the mounted bar so native focus scrolling clears it, including after Back.
+const createActionsSelector = "#create-agent-form ~ .form-actions";
+let actionSize: ResizeObserver | undefined;
+function observeCreateActions(actions = document.querySelector(createActionsSelector)) {
+  if (!actions) {
+    return;
+  }
+  actionSize ??= new ResizeObserver((entries, observer) => {
+    for (const { target } of entries) {
+      if (!target.isConnected) {
+        observer.unobserve(target);
+        if (!document.querySelector(createActionsSelector)) {
+          document.documentElement.style.removeProperty("--create-actions-height");
+        }
+        continue;
+      }
+      document.documentElement.style.setProperty(
+        "--create-actions-height",
+        `${Math.ceil(target.getBoundingClientRect().height)}px`,
+      );
+    }
+  });
+  actionSize.observe(actions, { box: "border-box" });
+}
+
 export function renderCreateAgent(
   context: CreateAgentContext,
   restored?: unknown,
@@ -1227,6 +1256,35 @@ function renderAgentForm(
     ...(useModelChoices ? [choiceField, toggleModel] : []),
     modelField,
   );
+  type ModelTextControl = typeof model | typeof configuration;
+  const controlsWithEdits = new Set<ModelTextControl>();
+  let modelHistory: "edited" | "discarded" | undefined;
+  function isModelField(target: EventTarget | null): target is ModelTextControl {
+    return target === model || target === configuration;
+  }
+  function setModelFieldValue(control: ModelTextControl, value: string) {
+    if (control.value === value) {
+      return;
+    }
+    const parent = control.parentNode;
+    if (!parent || !controlsWithEdits.delete(control)) {
+      control.value = value;
+      return;
+    }
+    // Assigning to .value leaves native Undo able to replay edits against unrelated text.
+    // Detach the edited control to clear that history while keeping its listeners and label.
+    if (modelHistory) {
+      modelHistory = "discarded";
+    }
+    const next = control.nextSibling;
+    const wasFocused = document.activeElement === control;
+    control.remove();
+    control.value = value;
+    parent.insertBefore(control, next);
+    if (wasFocused) {
+      control.focus({ preventScroll: true });
+    }
+  }
   function resetModelChoices(
     resetTransport = false,
     selectedModel = "",
@@ -1237,7 +1295,7 @@ function renderAgentForm(
       return false;
     }
     manualModel = !useModelChoices;
-    model.value = nextModel;
+    setModelFieldValue(model, nextModel);
     modelChoice.replaceChildren(
       element("option", { value: "" }, "Choose a model"),
       ...modelChoices().map((id) => element("option", { value: id }, id)),
@@ -1256,7 +1314,7 @@ function renderAgentForm(
         return;
       }
       manualModel = false;
-      model.value = modelChoice.value;
+      setModelFieldValue(model, modelChoice.value);
       updateModelConfiguration(false, values);
     });
   }
@@ -1489,7 +1547,7 @@ function renderAgentForm(
     pendingPrimaryModel = undefined;
     pendingModelSelections = undefined;
     nativeCodexEntry = undefined;
-    configuration.value = currentTemplate();
+    setModelFieldValue(configuration, currentTemplate());
     configurationError.clear();
     feedback.textContent = "";
     renderChannelEditor();
@@ -1501,7 +1559,11 @@ function renderAgentForm(
     targetHarness = harness.value,
   ): Record<string, unknown> | "invalid-json" | "number-range" | "invalid-allow" {
     const diagnostic = jsonObjectDiagnostic(configuration.value);
-    const values = parseObject(configuration, diagnostic.kind === "number-range", diagnostic);
+    const values = parseObject(
+      configuration,
+      diagnostic.kind === "number-range" ? configurationError : undefined,
+      diagnostic,
+    );
     // Keep the existing control transitions for invalid JSON; only the merge is skipped.
     if (values === undefined) {
       return diagnostic.kind === "number-range" ? "number-range" : "invalid-json";
@@ -1780,7 +1842,7 @@ function renderAgentForm(
     } else if (resetTransport && pluginHarness === "codex" && codex && !disabled) {
       delete pluginEntries.codex;
     }
-    configuration.value = JSON.stringify(values, null, 2);
+    setModelFieldValue(configuration, JSON.stringify(values, null, 2));
     // Read the written selections: omitted primaries and -0 must match subsequent draft reads.
     // Unrelated JSON edits keep provenance; changed selections cannot borrow clear-state trust.
     const writtenValues = !selectedModel && sharedPrimary ? parseObject(configuration) : undefined;
@@ -1900,7 +1962,7 @@ function renderAgentForm(
     if (typeof ref === "string" && selectedHarness) {
       if (selectedHarness === "openclaw" && nativeCodexEntry) {
         if (restoreNativeCodexEntry(objectFields(objectFields(values?.plugins).entries))) {
-          configuration.value = JSON.stringify(values, null, 2);
+          setModelFieldValue(configuration, JSON.stringify(values, null, 2));
         }
       }
       harness.value = selectedHarness;
@@ -1926,7 +1988,7 @@ function renderAgentForm(
           mode.value = "embedded";
         }
       }
-      model.value = ref.slice(ref.indexOf("/") + 1);
+      setModelFieldValue(model, ref.slice(ref.indexOf("/") + 1));
       if (useModelChoices) {
         manualModel = true;
         modelChoice.value = "";
@@ -1940,6 +2002,8 @@ function renderAgentForm(
 
   const plugins = element("textarea", { id: "agent-plugins", rows: "4", spellcheck: "false" });
   plugins.value = JSON.stringify(agent.plugins ?? {}, null, 2);
+  const pluginsError = fieldError(plugins);
+  plugins.addEventListener("input", pluginsError.clear);
   let pluginDiscoveryCredential: "none" | "required" | null = null;
   let catalogUnavailable = false;
   let pluginSlots: readonly AgentPluginCredentialSlot[] = [];
@@ -2077,6 +2141,7 @@ function renderAgentForm(
       }),
   });
   const pluginFields = pluginDiscovery.fields;
+  plugins.after(pluginsError.node);
   function applyPluginCapabilities() {
     const capabilities = installationCapabilities;
     const catalog = capabilities?.pluginCatalogs?.find(
@@ -2101,6 +2166,7 @@ function renderAgentForm(
     if (pluginHarness !== harness.value) {
       pluginHarness = harness.value;
       plugins.value = "{}";
+      pluginsError.clear();
       pluginSlots = [];
       pluginConnectionNotice = undefined;
       applyPluginCapabilities();
@@ -2152,7 +2218,6 @@ function renderAgentForm(
       pluginApprovers = value;
       edited = true;
     },
-    inheritedLabel: "Existing OpenClaw approval routing (no Agent default set)",
     lazyNames: true,
     directorySetup,
     onDirectoryVisibilityChange: (visible) =>
@@ -2563,9 +2628,37 @@ function renderAgentForm(
       workspaceSection,
     ),
   );
+  form.addEventListener("beforeinput", (event) => {
+    // Model ID and JSON can undo each other's edits. Dropping a stale edit must
+    // not silently redirect the same action to an unrelated field such as Name.
+    if (
+      modelHistory === "discarded" &&
+      isModelField(document.activeElement) &&
+      !isModelField(event.target) &&
+      event instanceof InputEvent &&
+      (event.inputType === "historyUndo" || event.inputType === "historyRedo")
+    ) {
+      event.preventDefault();
+    }
+  });
+  // Record the edit before the Configuration JSON input handler can replace its own text.
+  form.addEventListener(
+    "input",
+    (event) => {
+      if (event.isTrusted && event instanceof InputEvent) {
+        if (isModelField(event.target)) {
+          controlsWithEdits.add(event.target);
+          modelHistory ??= "edited";
+        } else {
+          modelHistory = undefined;
+        }
+      }
+    },
+    { capture: true },
+  );
   form.addEventListener("input", (event) => {
-    edited = true;
     const control = event.target;
+    edited = true;
     if (
       control instanceof HTMLInputElement ||
       control instanceof HTMLSelectElement ||
@@ -2692,32 +2785,65 @@ function renderAgentForm(
   }
   function parseObject(
     input: HTMLTextAreaElement,
-    reportInvalid = false,
+    error?: ReturnType<typeof fieldError>,
     diagnostic = jsonObjectDiagnostic(input.value),
   ): Record<string, unknown> | undefined {
     if (diagnostic.kind === "valid") {
       return diagnostic.value;
     }
-    if (reportInvalid && input === configuration) {
-      configurationError.show(diagnostic.message);
-      focusConfiguration();
-    } else if (reportInvalid) {
-      const details = input.closest("details");
-      if (details) {
-        details.open = true;
-      }
-      input.setCustomValidity("Enter a valid JSON object.");
-      validateFields([input]);
+    if (error) {
+      error.show(diagnostic.message);
+      focusJsonEditor(
+        input,
+        error.node,
+        diagnostic.kind === "invalid-json" ? diagnostic.offset : undefined,
+      );
+      followEditorError(input, {
+        actions,
+        beforeResize: () => {
+          if (input === configuration) {
+            sizeConfigurationEditor();
+          }
+        },
+        isCurrent: () => context.isCurrent(),
+      });
     }
     return undefined;
   }
-  // The JSON is the thing to fix: open its section and put the caret there (finding 1903).
+  // Size the editor before the user selects text. Shrinking it when the error appears
+  // can hide the selection at the bottom of a long draft.
+  function sizeConfigurationEditor() {
+    configuration.style.setProperty(
+      "--create-editor-actions-height",
+      `${Math.ceil(actions.getBoundingClientRect().height)}px`,
+    );
+  }
+  configuration.addEventListener("focus", sizeConfigurationEditor);
   function focusConfiguration() {
-    const details = configuration.closest("details");
+    focusJsonEditor(configuration, configurationError.node);
+  }
+  // The JSON is the thing to fix: open its section and put the caret there (finding 1903).
+  function focusJsonEditor(input: HTMLTextAreaElement, error: HTMLElement, offset?: number) {
+    const details = input.closest("details");
     if (details) {
       details.open = true;
     }
-    configuration.focus();
+    if (offset !== undefined) {
+      input.setSelectionRange(offset, offset);
+    }
+    input.focus();
+    if (error.hidden) {
+      return;
+    }
+    // Reveal the message above the sticky actions if the editor can stay in view.
+    const limit = Math.min(
+      document.documentElement.clientHeight,
+      actions.getBoundingClientRect().top,
+    );
+    const shift = Math.ceil(error.getBoundingClientRect().bottom - limit);
+    if (shift > 0 && shift <= input.getBoundingClientRect().top) {
+      window.scrollBy(0, shift);
+    }
   }
   function hasEnabledChannel(values: Record<string, unknown>) {
     const channels = values.channels;
@@ -2861,17 +2987,31 @@ function renderAgentForm(
         }
         context.drafts.forget("channels");
         edited = true;
-        configuration.value = JSON.stringify(updatedValues, null, 2);
+        setModelFieldValue(configuration, JSON.stringify(updatedValues, null, 2));
         if (options.secretBindings !== undefined) {
           updateConfigurationBindings(options.secretBindings);
           stagedChannelSecrets = [...stagedChannelSecrets, ...(options.changedSecrets ?? [])];
         }
         configurationError.clear();
-        setTimeout(() => {
-          if (context.isCurrent()) {
-            renderChannelEditor();
-          }
-        }, 0);
+      },
+      onSaved: (focus) => {
+        if (
+          !context.isCurrent() ||
+          !channels.isConnected ||
+          channels.parentElement !== channelEditor
+        ) {
+          return;
+        }
+        // Closing the drawer may have returned focus to the opener we are about to replace.
+        const restoreFocus = mayReturnFocus(channels);
+        renderChannelEditor();
+        if (restoreFocus && focus) {
+          const action = [
+            ...channelEditor.querySelectorAll<HTMLButtonElement>(".channel-actions button"),
+          ].find((node) => node.textContent === focus && !node.closest("[hidden], [inert]"));
+          const heading = action?.closest(".channel-card")?.querySelector("h2");
+          focusSaveOutcome(channelEditor, [action], heading);
+        }
       },
     });
     const excludeKeys = slack.support(values).supported
@@ -4106,6 +4246,18 @@ function renderAgentForm(
       ? { method: authMethod.value }
       : undefined;
   }
+  form.addEventListener("keydown", (event) => {
+    const { target } = event;
+    if (
+      event.key === "Enter" &&
+      target instanceof HTMLInputElement &&
+      target.form === form &&
+      (event.isComposing || target.type === "radio" || target.type === "checkbox")
+    ) {
+      // Enter can submit the form while the user is composing text or choosing an option.
+      event.preventDefault();
+    }
+  });
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     // A restored draft sets the name and files without an input event.
@@ -4133,16 +4285,16 @@ function renderAgentForm(
     ) {
       return;
     }
-    const values = parseObject(configuration, true);
-    // Stop at the Configuration JSON message so the plugin field's bubble cannot take its focus.
+    const values = parseObject(configuration, configurationError);
+    // Report Configuration first when both JSON drafts are invalid.
     if (values === undefined) {
       return;
     }
-    const desiredPlugins = parseObject(plugins, true);
-    const bindings = configurationSecretBindings;
-    if (values === undefined || desiredPlugins === undefined) {
+    const desiredPlugins = parseObject(plugins, pluginsError);
+    if (desiredPlugins === undefined) {
       return;
     }
+    const bindings = configurationSecretBindings;
     if (!savedAgent && !repositories.validate({ required: requiresRepositories() })) {
       return;
     }
@@ -4736,6 +4888,8 @@ function renderAgentForm(
     recovery,
     actions,
   );
+  observeCreateActions(actions);
+  context.onResume?.(observeCreateActions);
   context.setDraftCapture(captureDraft, unsavedDraft);
   context.drafts.forget("preset");
   context.setDiscardOnExit(false);

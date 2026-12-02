@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: "2026-11-24 23:47"
-last_updated_session: "authoring-run/f9dc0945-c022-47d3-8c97-555d11f20d19"
+updated: "2026-11-28 23:24"
+last_updated_session: "authoring-run/eb2cee4a-6969-409f-867c-481c54948d22"
 ---
 
 # Compose development startup
@@ -348,29 +348,29 @@ identity resolution.
 
 `internal/occdev/up.go:waitReady`,
 `internal/occdev/bootstrap.go:verifyBootstrapKey`,
-`internal/occdev/down.go:Down`, `internal/occdev/down.go:cleanup`,
+`internal/occdev/down.go` (`Down`, `cleanup`),
 `internal/occdev/state.go:readState`.
 
-After API/worker readiness, `verifyBootstrapKey` authenticates with local
-`bootstrap-client-key.json` before exclusive CLI export. The response supplies
-the Installation ID; cancellation triggers cleanup. OpenShell also waits for
-Namespace and Workspace readiness. Readiness and repository discovery use
-`occclient.Client.WithContext` deadlines.
-Both Compose Kubernetes profiles verify the HTTPS session route using the
-generated CA and console name.
+Once API/worker are ready, `verifyBootstrapKey` authenticates with
+`bootstrap-client-key.json` for the Installation ID before exclusive CLI export.
+Cancellation triggers cleanup. OpenShell waits for Namespace and Workspace
+readiness. Readiness and repository discovery use `occclient.Client.WithContext`
+deadlines. Both Compose Kubernetes profiles verify the HTTPS session route using
+the generated CA and console name.
 
-Both Kubernetes profiles pass `OCC_DEVELOPMENT_STARTUP_TIMEOUT_SECONDS` to `k3d cluster create --timeout`; node readiness timeout fails startup.
+Kubernetes profiles set `k3d cluster create --timeout` from
+`OCC_DEVELOPMENT_STARTUP_TIMEOUT_SECONDS`. Node readiness timeout aborts startup.
 
-`internal/occdev/state.go:exclusiveWrite` removes new outputs, including partial
-external keys, when chmod, writing or closing fails. Existing targets stay untouched;
-errors include failed removal.
+If chmod, writing or closing fails, `internal/occdev/state.go:exclusiveWrite` removes
+only new files (including partial external keys), reporting removal failures.
 
-Failure triggers cleanup. Shutdown validates the marker, state and Compose
-snapshot, then stops API/worker and deletes owned k3d and Compose resources through
-the recorded engine. Cleanup continues after errors, retaining state on failure;
-success removes state and the helper-owned key. External `--key-output` files
-remain operator-owned, except startup removes a newly written key if later
-OpenShell readiness fails.
+Shutdown validates the marker, state and Compose snapshot, stops API/worker
+and deletes owned resources through the recorded engine. k3d uses temporary kubeconfigs,
+preserving separately saved contexts. Cleanup continues after errors, retaining
+state on failure. If `TMPDIR` changes, the printed retry command targets the
+original state directory. Success removes state and the helper-owned key.
+Shutdown preserves external `--key-output` files. Startup rollback attempts to
+remove newly exported keys.
 
 ### 15. Start and remove the optional Keycloak profile
 
@@ -420,6 +420,8 @@ Ambiguity, success and cleanup yield none; stdout is unauthenticated.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-11-28 23:24: Isolate k3d cleanup. (authoring-run/eb2cee4a-6969-409f-867c-481c54948d22 - 4a42825e8e)
 
 - 2026-11-24 23:47: Document private Namespace creation during Compose and OpenShell startup. (authoring-run/f9dc0945-c022-47d3-8c97-555d11f20d19 - 454af32efa)
 

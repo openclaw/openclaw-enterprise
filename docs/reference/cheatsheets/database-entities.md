@@ -33,6 +33,7 @@ Tracks platform Namespaces, their lifecycle status, and any existing Kubernetes 
 - `status`
 - `created_at`
 - `deleted_at`
+- `participants_ran`
 
 ### `agents`
 
@@ -77,6 +78,10 @@ See [per-Agent policies](../sandbox-policies.md).
 - `agent_id`
 - `version`
 - `document` (additions, pending/latest application, last confirmed live version)
+
+### `plugin_releases`
+
+Retains an immutable [imported plugin release](../agent-plugins.md#current-support). The primary key combines `namespace_id` and `digest`. The row records the publishing `actor_id` and the inspected `document`, including the skill files and hosted server definitions.
 
 ### `agent_revisions`
 
@@ -171,7 +176,7 @@ Stores the scope, authentication method, and current version of each Connection 
 
 ### `static_key_template_versions`
 
-Stores each immutable static Bearer template version, including the exact HTTP method, host, and port, plus the exact path or subtree for each allowed destination.
+Stores each immutable Static Template version, including the exact HTTP method, host, and port, plus the exact path or subtree for each allowed destination.
 
 - `template_id`, `version`, `destinations`, `created_at`
 
@@ -187,11 +192,12 @@ Pins the saved OAuth configuration and the HTTPS destinations that can receive t
 
 ### `oauth_clients`
 
-Stores Installation- or Namespace-scoped OAuth2 and GitHub App Client metadata. The selected TokenService owns private Client material. A cleanup deadline hides a retired Client until private cleanup completes.
+Stores Installation- or Namespace-scoped OAuth2 and GitHub App Client metadata. The selected TokenService owns private Client material. A hidden registration reserves its Client ID during creation and cleanup. Drivers with external object identities also retain the original store and the private receipt.
 
 - `id`, `kind`, `namespace_id`, `display_name`, `issuer`, `client_id`
 - `token_endpoint_auth_method`
-- `app_id`, `token_service_instance_id`, `cleanup_after`, `created_at`
+- `app_id`, `token_service_instance_id`, `created_at`
+- `registration_state`, `cleanup_after`, `registration_ref`, `backend_ref`
 
 ### `connection_token_custody`
 

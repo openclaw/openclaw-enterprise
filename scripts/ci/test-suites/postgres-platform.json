@@ -7,11 +7,13 @@
       "tests/integration/postgres-production-wireup.test.ts"
     ]
   },
-  "fileConcurrency": 4,
+  "fileConcurrency": 8,
   "parallelFiles": [
     "tests/integration/postgres-password-sign-in-limit.test.ts",
     "tests/integration/postgres-bootstrap-failures.test.ts",
     "tests/integration/postgres-agent-provisioning.test.ts",
+    "tests/integration/postgres-agent-provisioning-handoff.test.ts",
+    "tests/integration/postgres-agent-provisioning-retry.test.ts",
     "tests/integration/postgres-device-authorization.test.ts",
     "tests/integration/postgres-codex-pat-source.test.ts",
     "tests/integration/postgres-plugin-discovery.test.ts",
@@ -63,6 +65,9 @@
     "tests/integration/postgres-openshell-git-routes.test.ts",
     "tests/integration/postgres-openshell-standing-route.test.ts",
     "tests/integration/postgres-external-protected-git.test.ts",
+    "tests/integration/postgres-external-protected-git-online.test.ts",
+    "tests/integration/postgres-external-protected-git-reduction.test.ts",
+    "tests/integration/postgres-external-protected-git-stop-recovery.test.ts",
     "tests/integration/postgres-openshell-standing-git-transfer.test.ts",
     "tests/integration/postgres-egress-send-receipts.test.ts",
     "tests/integration/postgres-protected-credential-free.test.ts",
@@ -77,6 +82,7 @@
     "tests/integration/postgres-worker-process-shutdown.test.ts",
     "tests/integration/postgres-preset-template-validation.test.ts",
     "tests/integration/postgres-readiness-capacity.test.ts",
+    "tests/integration/postgres-metrics-listener-capacity.test.ts",
     "tests/integration/postgres-private-secret-create.test.ts",
     "tests/integration/postgres-iam-durable-authority.test.ts",
     "tests/integration/postgres-egress-replacement.test.ts"
@@ -160,6 +166,7 @@
       "expectedTests": [
         "production bootstrap registers supplied administrator credentials that can authenticate",
         "configured read grants fence Namespace IAM mutations through COMMIT",
+        "plugin publication holds its configured Namespace grant through COMMIT",
         "create Role: configuration first",
         "create Role: policy first",
         "delete Role: configuration first",
@@ -225,6 +232,10 @@
         "static Connection Templates preserve configured request destinations across scoped CRUD and immutable versions",
         "the Installation starts with an editable Google OAuth template and preserves saved destination versions",
         "an administrator registers independent OAuth clients and Namespace consent discovers compatible choices",
+        "PostgreSQL publishes a private Client receipt atomically and retains it through retirement",
+        "Namespace teardown can claim a failed registration but cannot bypass ownership confirmation",
+        "losing the first reservation commit response permits retry without a private write",
+        "an interrupted registration releases its reservation if the private write never started",
         "OAuth client secret mutations refuse an enclosing controller transaction",
         "OAuth client rotation updates its stable private reference across an unknown commit",
         "the worker removes an unpublished OAuth client after interrupted creation",
@@ -249,7 +260,7 @@
         "PostgreSQL native IAM rolls back policy mutations when transaction audit fails",
         "PostgreSQL native IAM grants and revokes existing human access to exact Namespace and Agent targets",
         "PostgreSQL native IAM confines Console share grants to the shared Agent and Namespace discovery",
-        "PostgreSQL native IAM grants Namespace Roles only Namespace read",
+        "PostgreSQL native IAM limits Namespace Roles to read and plugin publication",
         "PostgreSQL exact Namespace grants serialize with Namespace deletion",
         "PostgreSQL native IAM authorizes Namespace-local service identities without Agent ownership",
         "PostgreSQL native IAM creates exact AgentRevision bindings with limited app privileges",
@@ -308,7 +319,13 @@
         "a provisioning failure takes the Namespace lock before its claimed work row",
         "provisioning worker reauthorizes after admission and revoked authority creates no backend effects",
         "a retained legacy proxy provisioning plan refuses status and retry with recovery guidance",
-        "failed provisioning can retry through the API and resume without duplicating the Agent",
+        "a Plugin Driver switch leaves the provisioning status readable; retry still refuses the plan",
+        "native admin opt-in provisions the exact origin in the first version and preserves retry identity"
+      ]
+    },
+    {
+      "path": "tests/integration/postgres-agent-provisioning-handoff.test.ts",
+      "expectedTests": [
         "Guarded stop protects a queued successor and stops the exact deployed Agent",
         "Stop and Delete cancel failed pre-handoff provisioning Agents without deployment resurrection",
         "Stop during an interrupted runtime-credential write lets the Agent deploy once the claim's lease ends",
@@ -317,10 +334,14 @@
         "Delete after the first deployment's admission waits for provisioning to finish, then removes it",
         "a provisioning handoff that takes the Namespace lock before Stop admits its deployment, which Stop then ends",
         "Stop that takes the Namespace lock before a waiting provisioning handoff rolls the whole handoff back",
-        "Delete before admission cancels provisioning while a worker holds its claim, and finishes without a deployment",
-        "failed provisioning keeps the accepted plan reserved until retry or deletion",
-        "a Plugin Driver switch leaves the provisioning status readable; retry still refuses the plan",
-        "native admin opt-in provisions the exact origin in the first version and preserves retry identity"
+        "Delete before admission cancels provisioning while a worker holds its claim, and finishes without a deployment"
+      ]
+    },
+    {
+      "path": "tests/integration/postgres-agent-provisioning-retry.test.ts",
+      "expectedTests": [
+        "failed provisioning can retry through the API and resume without duplicating the Agent",
+        "failed provisioning keeps the accepted plan reserved until retry or deletion"
       ]
     },
     {
@@ -533,14 +554,32 @@
         "protected Codex artifact admission freezes the acknowledged subset and refuses unsupported or ignored purpose",
         "an installed external Driver fetches private Git across rotation and receives the next fetch after withdrawal",
         "an installed external Driver uses an explicit GitHub installation for private Git fetch, push, REST and GraphQL until withdrawal",
+        "built-in repository policy admits authenticated native Git, survives worker restart, and denies withdrawn access",
+        "production composition separates repository policy from protected and explicitly selected native senders"
+      ]
+    },
+    {
+      "path": "tests/integration/postgres-external-protected-git-online.test.ts",
+      "expectedTests": [
         "an online sender uses the admitted GitHub installation for real Git and API requests until withdrawal",
         "an installed external Driver pushes only the granted ref and opens one draft pull request under git-write until withdrawal",
-        "built-in repository policy admits authenticated native Git, survives worker restart, and denies withdrawn access",
+        "a capable registered Driver observes only the original lost rotation across worker replacement and withdrawal"
+      ]
+    },
+    {
+      "path": "tests/integration/postgres-external-protected-git-reduction.test.ts",
+      "expectedTests": [
         "a capable external Driver reduces Git on the original running execution through cleanup and worker replacement",
         "a capable external Driver reduces finite Git binding removal on the original execution across worker replacement",
-        "a capable registered Driver observes only the original lost rotation across worker replacement and withdrawal",
-        "production composition separates repository policy from protected and explicitly selected native senders",
+        "a capable external Driver settles committed finite removal while Stop remains pending",
         "external Git reduction authenticates and observes exact policy without mutation replay"
+      ]
+    },
+    {
+      "path": "tests/integration/postgres-external-protected-git-stop-recovery.test.ts",
+      "expectedTests": [
+        "a capable external Driver observes an earlier source reduction before finite removal after denied Stop",
+        "finite removal preserves maintenance when running intent returns during stopped binding"
       ]
     },
     {

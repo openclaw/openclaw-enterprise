@@ -23,7 +23,14 @@ function compatibleTemplate(
   template: ConnectionTemplate,
 ): template is OAuthTemplate {
   const version = template.current;
-  if (version.mode === "static_bearer" || !slot.issuers?.includes(version.issuer)) {
+  if (slot.pluginId.startsWith("occ-import:") && slot.serverUrl) {
+    return (
+      version.mode === "mcp_discovery" &&
+      version.mcp?.serverUrl === slot.serverUrl &&
+      (!slot.issuers?.length || slot.issuers.includes(version.issuer))
+    );
+  }
+  if (version.mode === "static" || !slot.issuers?.includes(version.issuer)) {
     return false;
   }
   if (slot.recipient?.mode === "manual") {
@@ -59,7 +66,7 @@ export function pluginConnectionControl(
   connections: SlotConnection,
   stage: (sourceId: string) => boolean,
 ) {
-  if (!slot.issuers?.length) {
+  if (!slot.issuers?.length && !(slot.pluginId.startsWith("occ-import:") && slot.serverUrl)) {
     return null;
   }
   const feedback = connections.feedback?.(slot);
@@ -158,7 +165,9 @@ export function pluginConnectionControl(
               if (slot.issuers?.length === 1) {
                 settings.searchParams.set("issuer", slot.issuers[0]!);
               }
-              if (slot.recipient?.mode === "mcp_discovery") {
+              if (slot.pluginId.startsWith("occ-import:") && slot.serverUrl) {
+                settings.searchParams.set("mcpServerUrl", slot.serverUrl);
+              } else if (slot.recipient?.mode === "mcp_discovery") {
                 settings.searchParams.set("mcpServerUrl", slot.recipient.serverUrl);
               } else if (slot.recipient?.mode === "manual") {
                 settings.searchParams.set("tokenUrl", slot.recipient.tokenUrl);
