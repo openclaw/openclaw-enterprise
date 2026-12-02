@@ -33,8 +33,11 @@ Installation-wide or belong to the Agent's Namespace.
 The endpoint host must be a DNS hostname. A Template can list a private IPv4
 address, but OpenShell cannot compile a credential rule for an IP literal, so
 deployment returns `409`. The [native transport limits](../credential-sources.md#implementation-status)
-apply to Template-backed Sources too: a matching plaintext request can receive
-the key until native substitution enforces HTTPS.
+apply to Template-backed Sources. On OpenShell 0.1.9 the selected executable or
+one of its descendants can send a matching plaintext request and the proxy can
+inject the key, including on a custom port. [OpenShell #6138](https://github.com/ai-openshell/openshell/pull/6138)
+proposes requiring TLS by default. The exception remains until OCE ships and
+verifies that enforcement on credentialed routes.
 
 At deployment, OCC appends `/responses` or `/chat/completions` to the configured
 base path, depending on the protocol. For example, a Responses base URL ending in
@@ -90,10 +93,11 @@ In a ready Namespace, send `POST /namespaces/:namespaceId/credential-sources` wi
 
 To associate a Source with a Connection Template, supply `connectionTemplateId` in the POST. OCC checks create authority and requires a ready Namespace, then accepts a `static_bearer` Template available Installation-wide or in that Namespace. A malformed ID or unsupported version field returns `400`; an unavailable or foreign Template returns `404`; a different mode returns `409`. OCC rejects an invalid selection before TokenService takes custody.
 
-Before you enroll a model key, check who can edit the Template. A Template
-administrator can approve a new destination for that key on a future deployment
-without asking you to enroll it again. Removing a destination does not revoke
-access in an existing Agent revision. To remove that access,
+Before you enroll a model key, check who can edit the Template. An Installation
+administrator can approve a new destination for that key. An authorized deployer
+can then select it on the next deployment without asking you to enroll the key
+again. Removing a destination leaves existing Agent revisions unchanged. To
+revoke access,
 [withdraw the Source](withdrawal.md) or stop the Agent.
 
 Omit `connectionTemplateId` for a Source that uses a Harness provider preset, as in the example above. A Template-associated Source cannot also use `config.provider_preset`; POST or PATCH returns `409` before changing custody or configuration.
