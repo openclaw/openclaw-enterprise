@@ -228,7 +228,8 @@ export async function composeProduction(
         gatewayStartupSourceDelivery: gatewayStartupSourceDelivery(config.drivers),
         namespaceLifecycleBindings: config.drivers.namespaceLifecycleBindings,
         state,
-        ...(auditEnabled ? { agentAuditState: postgresAgentAuditState(state) } : {}),
+        // The Agent audit list reads stored history with audit off too.
+        agentAuditState: postgresAgentAuditState(state),
         ...(config.drivers.tokenService && { preparedTokens: config.drivers.tokenService }),
         recordOperations: true,
         backends: installation.backend,

@@ -203,7 +203,8 @@ export async function composePostgresDevelopment(
         gatewayStartupSourceDelivery: gatewayStartupSourceDelivery(drivers),
         namespaceLifecycleBindings: drivers?.namespaceLifecycleBindings,
         state,
-        ...(auditEnabled ? { agentAuditState: postgresAgentAuditState(state) } : {}),
+        // The Agent audit list reads stored history with audit off too.
+        agentAuditState: postgresAgentAuditState(state),
         ...(drivers?.tokenService && { preparedTokens: drivers.tokenService }),
         recordOperations: true,
         defaultPresets: drivers?.defaultPresets ?? [],
