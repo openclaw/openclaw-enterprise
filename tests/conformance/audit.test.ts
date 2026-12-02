@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
-import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, writeFile } from "node:fs/promises";
 import { createServer as createHttpsServer } from "node:https";
 import { createRequire, registerHooks } from "node:module";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { getCACertificates, setDefaultCACertificates } from "node:tls";
+import { pathToFileURL } from "node:url";
 import { readAgentAuditMessage } from "../../apps/controller/src/gateway/audit-message-client.ts";
 import {
   AUDIT_MESSAGE_SCOPE,
@@ -34,7 +35,7 @@ import { createAuditSink } from "../../deploy/runtime/managed-runtime-audit/sink
 import { selfSigned } from "../helpers/certificates.ts";
 import { listen } from "../helpers/listen.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
-import { waitUntil } from "../helpers/wait-for.ts";
+import { waitUntil, within } from "../helpers/wait-for.ts";
 
 // Production callers create an event with the factory, then append it to the sink.
 async function record(sink: InMemoryAuditSink, input: AuditEventCreationInput) {
@@ -241,24 +242,18 @@ test("audit redaction matches real GitHub token spellings", () => {
   assert.equal(redactAuditDetails("ghp-aaaaaaaaaaaaaaaa"), "ghp-aaaaaaaaaaaaaaaa");
 });
 
-test("standalone runtime audit modules stay self-contained and hash empty references", async () => {
-  // deploy/runtime/Dockerfile copies these files directly into the Gateway plugin directory,
-  // so any non-node external package import would fail only in the packaged runtime image.
-  for (const relativePath of [
-    "../../packages/audit/src/runtime-reference.ts",
-    "../../packages/audit/src/runtime-replay.ts",
-  ]) {
-    const source = await readFile(new URL(relativePath, import.meta.url), "utf8");
-    const specifiers = [
-      ...source.matchAll(/\b(?:import|export)\s+[^'"]*?\bfrom\s+["']([^"']+)["']/gu),
-    ].map((match) => match[1]!);
-    assert.ok(specifiers.length > 0, relativePath);
-    for (const specifier of specifiers) {
-      assert.ok(
-        specifier.startsWith("node:") || specifier.startsWith("./") || specifier.startsWith("../"),
-        `${relativePath} must only import node:* or relative modules (found ${specifier})`,
-      );
-    }
+test("standalone runtime audit modules stay self-contained and hash empty references", async (t) => {
+  // The Gateway image copies only these two package modules into the plugin directory.
+  const directory = await temporaryDirectory(t, "runtime-audit-modules-");
+  const modules = ["runtime-reference.ts", "runtime-replay.ts"];
+  for (const file of modules) {
+    await copyFile(
+      new URL(`../../packages/audit/src/${file}`, import.meta.url),
+      join(directory, file),
+    );
+  }
+  for (const file of modules) {
+    await import(pathToFileURL(join(directory, file)).href);
   }
   assert.match(runtimeAuditReference(""), /^sha256:[0-9a-f]{64}$/);
   assert.equal(runtimeAuditReference("session-123"), "session-123");
@@ -268,24 +263,30 @@ test("dedicated runtime model attempt subscriber accepts HTTP status codes 100..
   const events: Record<string, unknown>[] = [];
   const close = subscribeDedicatedCalls((event: Record<string, unknown>) => events.push(event));
   try {
-    channel("openclaw.worker.model").publish({
-      sessionId: randomUUID(),
-      runId: randomUUID(),
-      modelCallId: randomUUID(),
-      provider: "openai",
-      model: "gpt-4.1",
-      stage: "attempt",
-      attempt: 1,
-      httpStatus: 100,
-      occurredAtMs: Date.now(),
-    });
+    for (const httpStatus of [99, 100, 599, 600]) {
+      channel("openclaw.worker.model").publish({
+        sessionId: randomUUID(),
+        runId: randomUUID(),
+        modelCallId: randomUUID(),
+        provider: "openai",
+        model: "gpt-4.1",
+        stage: "attempt",
+        attempt: 1,
+        httpStatus,
+        occurredAtMs: Date.now(),
+      });
+    }
     await new Promise<void>((resolve) => setImmediate(resolve));
   } finally {
     close();
   }
-  assert.equal(events.length, 1);
-  assert.equal(events[0]?.action, "openclaw.runtime.model_attempt.observed");
-  assert.equal(events[0]?.httpStatus, 100);
+  assert.deepEqual(
+    events.map(({ action, httpStatus }) => [action, httpStatus]),
+    [
+      ["openclaw.runtime.model_attempt.observed", 100],
+      ["openclaw.runtime.model_attempt.observed", 599],
+    ],
+  );
 });
 
 async function runtimeAuditSinkFixture(
@@ -999,16 +1000,14 @@ test("audit message lookup rejects non-user, truncated, oversized UTF-8, and mis
   const turnId = "turn-audit-msg";
   const messageId = "msg-audit-1";
 
+  const userMessage = {
+    role: "user",
+    content: "hello from user",
+    __openclaw: { id: messageId, runId: turnId },
+  };
   let messageHandler: (
     params: Record<string, unknown>,
-  ) => Promise<Record<string, unknown>> = async () => ({
-    ok: true,
-    message: {
-      role: "user",
-      content: "hello from user",
-      __openclaw: { id: messageId, runId: turnId },
-    },
-  });
+  ) => Promise<Record<string, unknown>> = async () => ({ ok: true, message: userMessage });
   let messageGetCalls = 0;
 
   peers.on("connection", (peer, request) => {
@@ -1089,65 +1088,21 @@ test("audit message lookup rejects non-user, truncated, oversized UTF-8, and mis
   const oversizedUtf8 = "é".repeat(Math.floor(AGENT_AUDIT_MESSAGE_BYTES / 2) + 1);
   assert.ok(oversizedUtf8.length <= AGENT_AUDIT_MESSAGE_BYTES);
   assert.ok(Buffer.byteLength(oversizedUtf8) > AGENT_AUDIT_MESSAGE_BYTES);
-  const rejectedPayloads: [string, Record<string, unknown>][] = [
-    [
-      "assistant role",
-      {
-        ok: true,
-        message: {
-          role: "assistant",
-          content: "reply",
-          __openclaw: { id: messageId, runId: turnId },
-        },
-      },
-    ],
-    [
-      "system role",
-      {
-        ok: true,
-        message: {
-          role: "system",
-          content: "prompt",
-          __openclaw: { id: messageId, runId: turnId },
-        },
-      },
-    ],
+  const rejectedMessages = [
+    ["assistant role", { ...userMessage, role: "assistant" }],
+    ["system role", { ...userMessage, role: "system" }],
     [
       "truncated message",
-      {
-        ok: true,
-        message: {
-          role: "user",
-          content: "partial",
-          __openclaw: { id: messageId, runId: turnId, truncated: true },
-        },
-      },
+      { ...userMessage, __openclaw: { ...userMessage.__openclaw, truncated: true } },
     ],
-    [
-      "oversized UTF-8 text",
-      {
-        ok: true,
-        message: {
-          role: "user",
-          content: oversizedUtf8,
-          __openclaw: { id: messageId, runId: turnId },
-        },
-      },
-    ],
+    ["oversized UTF-8 text", { ...userMessage, content: oversizedUtf8 }],
     [
       "runId mismatch",
-      {
-        ok: true,
-        message: {
-          role: "user",
-          content: "wrong turn",
-          __openclaw: { id: messageId, runId: "other-turn" },
-        },
-      },
+      { ...userMessage, __openclaw: { ...userMessage.__openclaw, runId: "other-turn" } },
     ],
-  ];
-  for (const [label, payload] of rejectedPayloads) {
-    messageHandler = async () => payload;
+  ] as const;
+  for (const [label, message] of rejectedMessages) {
+    messageHandler = async () => ({ ok: true, message });
     assert.equal(await read(), undefined, `expected ${label} to be rejected`);
   }
 
@@ -1161,27 +1116,30 @@ test("audit message lookup rejects non-user, truncated, oversized UTF-8, and mis
       allFourArrived.resolve();
     }
     await release.promise;
-    return {
-      ok: true,
-      message: {
-        role: "user",
-        content: "concurrent ok",
-        __openclaw: { id: messageId, runId: turnId },
-      },
-    };
+    return { ok: true, message: { ...userMessage, content: "concurrent ok" } };
   };
   const inFlight = [read(), read(), read(), read()];
-  await allFourArrived.promise;
-  const callsBeforeFifth = messageGetCalls;
-  await assert.rejects(read(), DependencyUnavailableError);
-  assert.equal(
-    messageGetCalls,
-    callsBeforeFifth,
-    "5th concurrent read must be rejected before contacting the Gateway",
-  );
-  release.resolve();
+  const results = Promise.all(inFlight);
+  void results.catch(allFourArrived.reject);
+  try {
+    await within(
+      allFourArrived.promise,
+      "waiting for four concurrent audit message lookups",
+      10_000,
+    );
+    const callsBeforeFifth = messageGetCalls;
+    await assert.rejects(read(), DependencyUnavailableError);
+    assert.equal(
+      messageGetCalls,
+      callsBeforeFifth,
+      "5th concurrent read must be rejected before contacting the Gateway",
+    );
+  } finally {
+    release.resolve();
+    await Promise.allSettled(inFlight);
+  }
   assert.deepEqual(
-    await Promise.all(inFlight),
+    await results,
     Array.from({ length: 4 }, () => ({ role: "user", text: "concurrent ok" })),
   );
   // Active count returns to 0 after completion so subsequent reads succeed.

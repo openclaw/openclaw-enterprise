@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 
 import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
@@ -138,13 +138,13 @@ test("HTTP chat conceals and audits an Agent outside a service key's Namespace",
   assert.ok(!JSON.stringify(denial).includes(issued.data.key));
 });
 
-test("HTTP chat records the reason for interruption during the final permission check", async (t) => {
+async function streamingChatFixture(t: TestContext, streamBody: () => string) {
   const f = await createConsoleAppFixture(t);
   await f.bootstrap();
-  const namespace = await f.createNamespace("HTTP chat rechecks", { ready: true });
+  const namespace = await f.createNamespace("HTTP chat streaming", { ready: true });
   const agent = await f.createAgent(
     namespace.id,
-    "HTTP chat rechecks",
+    "HTTP chat streaming",
     createHarnessConfiguration("openclaw", "gpt-4.1"),
     { executionMode: "embedded" },
   );
@@ -155,14 +155,12 @@ test("HTTP chat records the reason for interruption during the final permission 
   ]);
   const session = await f.signIn(member.credentials);
   const path = `/agents/${agent.id}/chat`;
-  let forwarded = false;
   const port = await listen(
     t,
     createServer((request, response) => {
       request.resume();
-      forwarded = true;
       response.writeHead(200, { "content-type": "text/event-stream" });
-      response.end('data: {"id":"completion-1"}\n\ndata: [DONE]\n\n');
+      response.end(streamBody());
     }),
   );
   // Keep the real revision selection and authorization. Redirect only the Gateway transport.
@@ -178,6 +176,25 @@ test("HTTP chat records the reason for interruption during the final permission 
     url.protocol = "http:";
     url.host = `127.0.0.1:${port}`;
     return { ...selected, url: url.href };
+  });
+
+  const post = (signal?: AbortSignal) =>
+    f.fetch(
+      new Request(new URL(path, f.origin), {
+        method: "POST",
+        headers: authenticatedHeaders(session, { "content-type": "application/json" }),
+        body: JSON.stringify({ messages: [{ role: "user", content: "Hello" }], stream: true }),
+        signal: signal ?? null,
+      }),
+    );
+  return { f, agent, revision, post };
+}
+
+test("HTTP chat records the reason for interruption during the final permission check", async (t) => {
+  let forwarded = false;
+  const { f, agent, revision, post } = await streamingChatFixture(t, () => {
+    forwarded = true;
+    return 'data: {"id":"completion-1"}\n\ndata: [DONE]\n\n';
   });
 
   for (const scenario of [
@@ -221,14 +238,7 @@ test("HTTP chat records the reason for interruption during the final permission 
 
       const client = new AbortController();
       t.after(() => client.abort());
-      const result = f.fetch(
-        new Request(new URL(path, f.origin), {
-          method: "POST",
-          headers: authenticatedHeaders(session, { "content-type": "application/json" }),
-          body: JSON.stringify({ messages: [{ role: "user", content: "Hello" }], stream: true }),
-          signal: client.signal,
-        }),
-      );
+      const result = post(client.signal);
       const interrupted = assert.rejects(result, {
         code: scenario === "disconnect" ? "ABORT_ERR" : "ECONNRESET",
       });
@@ -283,55 +293,13 @@ test("HTTP chat records the reason for interruption during the final permission 
 });
 
 test("HTTP chat streaming distinguishes SSE error frames from truncated streams", async (t) => {
-  const f = await createConsoleAppFixture(t);
-  await f.bootstrap();
-  const namespace = await f.createNamespace("HTTP chat SSE audit", { ready: true });
-  const agent = await f.createAgent(
-    namespace.id,
-    "HTTP chat SSE Agent",
-    createHarnessConfiguration("openclaw", "gpt-4.1"),
-    { executionMode: "embedded" },
-  );
-  const { revision } = await f.seedActiveAgentRevision(namespace.id, agent.id);
-  const member = await f.createNamespaceMember("chat-sse-member", namespace.id, [
-    ["read", "agent"],
-    ["operate", "agent"],
-  ]);
-  const session = await f.signIn(member.credentials);
-  const path = `/agents/${agent.id}/chat`;
   let streamBody = "";
-  const port = await listen(
-    t,
-    createServer((request, response) => {
-      request.resume();
-      response.writeHead(200, { "content-type": "text/event-stream" });
-      response.end(streamBody);
-    }),
-  );
-  const compute = f.controller.selectedDriver("compute");
-  assert.ok(compute instanceof KubernetesComputeDriver);
-  const select = compute.getChatCompletionsEndpoint.bind(compute);
-  t.mock.method(compute, "getChatCompletionsEndpoint", (active: AgentRevision) => {
-    const selected = select(active);
-    if (selected.status !== "available") {
-      return selected;
-    }
-    const url = new URL(selected.url);
-    url.protocol = "http:";
-    url.host = `127.0.0.1:${port}`;
-    return { ...selected, url: url.href };
-  });
+  const { f, revision, post } = await streamingChatFixture(t, () => streamBody);
 
   // An SSE error frame ending with [DONE] completes the HTTP stream as a recorded chat failure.
   const errorStart = f.auditSink.events.length;
   streamBody = 'data: {"error":{"message":"upstream failure"}}\n\ndata: [DONE]\n\n';
-  const failedResponse = await f.fetch(
-    new Request(new URL(path, f.origin), {
-      method: "POST",
-      headers: authenticatedHeaders(session, { "content-type": "application/json" }),
-      body: JSON.stringify({ messages: [{ role: "user", content: "Hello" }], stream: true }),
-    }),
-  );
+  const failedResponse = await post();
   assert.equal(failedResponse.status, 200);
   assert.equal(await failedResponse.text(), streamBody);
   const failedEvents = f.auditSink.events
@@ -349,15 +317,7 @@ test("HTTP chat streaming distinguishes SSE error frames from truncated streams"
   const truncatedStart = f.auditSink.events.length;
   streamBody = 'data: {"id":"completion-trunc","choices":[{"delta":{"content":"hi"}}]}\n\n';
   await assert.rejects(
-    f
-      .fetch(
-        new Request(new URL(path, f.origin), {
-          method: "POST",
-          headers: authenticatedHeaders(session, { "content-type": "application/json" }),
-          body: JSON.stringify({ messages: [{ role: "user", content: "Hello" }], stream: true }),
-        }),
-      )
-      .then((response) => response.text()),
+    post().then((response) => response.text()),
     { code: "ECONNRESET" },
   );
   const truncatedEvents = () =>
