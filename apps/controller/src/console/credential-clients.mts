@@ -112,7 +112,6 @@ export function renderCredentialClients(
     openCredentialClientRegistration(context, {
       parent: section,
       namespaces,
-      currentNamespace,
       onClose(client) {
         void refresh(client ? "Registered " + client.displayName + "." : undefined);
       },
