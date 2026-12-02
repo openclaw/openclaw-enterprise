@@ -299,9 +299,8 @@ remain unavailable. Executable-specific rules cannot authorize a whole Agent.
   and rotating API Sources over `credsd://api_<N>` (zero direct keys in
   launcher env), verifies static values in `materialProof`, omits `expires_at`
   for static entries (`BoundSecret::Fixed`, no `-refresh` Secret), and
-  hot-reloads rotating OAuth via `-refresh`. A new endpoint changes the
-  Driver configuration: running revisions keep their startup credentials but
-  get no further refresh, so redeploy the Agent right after the change.
+  hot-reloads rotating OAuth via `-refresh`. A new endpoint (Driver
+  configuration change) stops refresh for running revisions: redeploy.
 - **Node seccomp profile.** Follow the [stock node profile instructions](../../../deploy/runtime/strands-box/profiles/README.md)
   to regenerate the profile from the node's RuntimeDefault with `seccomp.py`.
   The stock launcher needs the private PID namespace as well as the `0x1026`
@@ -313,15 +312,13 @@ remain unavailable. Executable-specific rules cannot authorize a whole Agent.
 - **Live rotation.** Box reads refreshed GitHub App and OAuth tokens from the
   Pod's credential service without restarting the Pod. On a conflicting Secret
   write, the Driver reads the latest Secret and resolves the token again. OAuth
-  tokens renew ten minutes before expiry, or halfway through a shorter lifetime.
-  Box sees a renewed token only after the kubelet syncs the `-refresh` volume,
-  often a minute or more later, so a token that lives only a few minutes can
-  expire in the Pod before its successor arrives. Each
-  material or refresh file can hold up to 64 KiB of UTF-8 JSON. Each delivered
-  secret value (model keys, direct API keys, and refreshed tokens) must be
-  16–4096 printable non-whitespace ASCII characters (`0x21`–`0x7E`, no spaces,
-  control characters, or non-ASCII bytes) and must not start with
-  `strands_box_`. An oversized renewal leaves the previous file in place.
+  tokens renew ten minutes before expiry (half a shorter lifetime); the
+  kubelet's volume sync delays them about a minute, so very short-lived tokens
+  can lapse. Each material or refresh file can hold up to 64 KiB of UTF-8 JSON.
+  Each delivered secret value (model keys, direct API keys, and refreshed
+  tokens) must be 16–4096 printable ASCII characters (`0x21`–`0x7E`) and must
+  not start with `strands_box_`. An oversized renewal leaves the previous file
+  in place.
   Updating a static model or API Source returns `409` while an active or
   retained revision references it. To rotate a static key, retire the revision,
   update the Source and deploy a new revision under the same registration.
@@ -344,4 +341,4 @@ remain unavailable. Executable-specific rules cannot authorize a whole Agent.
   Keep the original API, Worker and grant until cleanup finishes.
   Removing the pair disables its checks for retained copies. Deployment,
   refresh and observation require the unchanged registration; Stop and cleanup
-  also work after a configuration change of the same Driver id.
+  tolerate a changed configuration.

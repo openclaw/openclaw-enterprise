@@ -1693,7 +1693,7 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
         '(context.input.method == "GET" && (context.input.path == "/v1/charges" || context.input.path like "/v1/charges/*")) || ' +
         '(context.input.method == "POST" && context.input.path == "/v1/charges")) };',
     ),
-    stripeRules[0],
+    stripeRules[0]!,
   );
   assert.ok(requestRules.length >= 2);
   assert.ok(requestRules.every((rule) => rule.includes(" && context.input.intercepted && ")));
