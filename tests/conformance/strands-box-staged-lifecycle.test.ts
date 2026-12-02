@@ -1937,38 +1937,51 @@ test("staged Box direct static + rotating OAuth sources verify multi-static mate
   const modelVer = randomUUID();
   const staticDirectVer = randomUUID();
   const oauthDirectVer = randomUUID();
-  const currentVersions: Record<string, string> = {
-    [sourceId]: modelVer,
-    [staticDirectId]: staticDirectVer,
-    [oauthDirectId]: oauthDirectVer,
-  };
-  proxy.bindProjectionVerifier(async (source, projected) => ({
-    version: currentVersions[source.sourceRef.id] === projected.version ? "current" : "changed",
-    checkSelection: () => undefined,
-  }));
-
   const modelSecret = "sk-model-direct-test-1234";
   const stripeSecret = "sk-stripe-direct-test-5678";
-  const oauthInitialSecret = "lin-oauth-direct-test-9012";
+  const currentCredentials: Record<
+    string,
+    { version: string; credential: string; expiresAt?: string }
+  > = {
+    [sourceId]: { credential: modelSecret, version: modelVer },
+    [staticDirectId]: { credential: stripeSecret, version: staticDirectVer },
+    [oauthDirectId]: {
+      credential: "lin-oauth-direct-test-9012",
+      version: oauthDirectVer,
+      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+    },
+  };
+  proxy.bindProjectionVerifier(async (source, projected) => {
+    const current = currentCredentials[source.sourceRef.id]!;
+    const checkSelection = () => undefined;
+    if (current.version !== projected.version) {
+      return { version: "changed", checkSelection };
+    }
+    if (current.credential !== projected.credential) {
+      return { conflict: "The projected credential does not match its Source." };
+    }
+    return {
+      version: "current",
+      ...(current.expiresAt !== undefined ? { expiresAt: current.expiresAt } : {}),
+      checkSelection,
+    };
+  });
+
   const { credentialProjections } = await proxy.configureDeployment(context, {
     ...expected,
     injectionPolicies: directDeployment.injectionPolicies,
     bindings: [
       {
         binding: directDeployment.bindings[0]!,
-        resolveCredential: async () => ({ credential: modelSecret, version: modelVer }),
+        resolveCredential: async () => currentCredentials[sourceId]!,
       },
       {
         binding: directDeployment.bindings[1]!,
-        resolveCredential: async () => ({ credential: stripeSecret, version: staticDirectVer }),
+        resolveCredential: async () => currentCredentials[staticDirectId]!,
       },
       {
         binding: directDeployment.bindings[2]!,
-        resolveCredential: async () => ({
-          credential: oauthInitialSecret,
-          version: oauthDirectVer,
-          expiresAt: "2026-12-01T01:00:00.000Z",
-        }),
+        resolveCredential: async () => currentCredentials[oauthDirectId]!,
       },
     ],
   });
@@ -2057,10 +2070,10 @@ test("staged Box direct static + rotating OAuth sources verify multi-static mate
       version: randomUUID(),
       expiresAt: new Date(Date.now() + 1_800_000).toISOString(),
     };
-    currentVersions[oauthDirectId] = older.version;
+    currentCredentials[oauthDirectId] = older;
     const current = async () => {
-      if (currentVersions[oauthDirectId] === older.version) {
-        currentVersions[oauthDirectId] = newer.version;
+      if (currentCredentials[oauthDirectId]!.version === older.version) {
+        currentCredentials[oauthDirectId] = newer;
         await proxy.notifyCredentialUpdated(notify, current, context.signal);
         return older;
       }

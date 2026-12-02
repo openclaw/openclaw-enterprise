@@ -735,7 +735,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     source: TokenServiceSourceInstance,
     projected: { version: string; credential: string },
     signal: AbortSignal,
-  ): Promise<{ version: "current" | "changed" } | { conflict: string }> {
+  ): Promise<{ version: "current" | "changed"; expiresAt?: string } | { conflict: string }> {
     signal.throwIfAborted();
     const ref = this.ownedRef(source);
     const found = this.ownedSource(

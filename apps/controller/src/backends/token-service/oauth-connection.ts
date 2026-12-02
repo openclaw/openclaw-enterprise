@@ -73,6 +73,9 @@ const RENEWAL_BUDGET_MS = 5 * 60_000;
 
 type StoredConnection = OAuthMaterial | FailedRefresh;
 
+type OAuthProjectionCheck =
+  { version: "current"; expiresAt: string } | { version: "changed" } | { conflict: string };
+
 function material(value: string): StoredConnection {
   let data: Record<string, unknown> | undefined;
   try {
@@ -380,7 +383,7 @@ export class OAuthGrantStore {
     projected: { version: string; credential: string },
     matchesCredential: (actual: string, candidate: string) => boolean,
     signal: AbortSignal,
-  ): Promise<{ version: "current" | "changed" } | { conflict: string }> {
+  ): Promise<OAuthProjectionCheck> {
     signal.throwIfAborted();
     return this.secrets.withValue(custody.secret, async (value) => {
       signal.throwIfAborted();
@@ -397,7 +400,7 @@ export class OAuthGrantStore {
       if (!matchesCredential(stored.accessToken, projected.credential)) {
         return { conflict: "The projected OAuth credential does not match its Source." };
       }
-      return { version: "current" as const };
+      return { version: "current" as const, expiresAt: stored.expiresAt };
     });
   }
 }
@@ -585,7 +588,7 @@ export class OAuthAccountTokens {
     projected: { version: string; credential: string },
     matchesCredential: (actual: string, candidate: string) => boolean,
     signal: AbortSignal,
-  ): Promise<{ version: "current" | "changed" } | { conflict: string }> {
+  ): Promise<OAuthProjectionCheck> {
     signal.throwIfAborted();
     let custody: OAuthTokenCustody | undefined;
     try {

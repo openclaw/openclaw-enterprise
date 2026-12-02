@@ -192,6 +192,13 @@ test("the Token Service keeps the first access token in custody and serializes r
   const accepted = (await worker.observe(custody, t.signal, 0)).token;
   assert.ok(accepted);
   assert.equal(accepted.accessToken, first);
+  const verify = (version: string, credential: string) =>
+    worker.verifyProjection(custody, { version, credential }, (a, b) => a === b, t.signal);
+  const firstProjection = { version: "current", expiresAt: grant.expiresAt };
+  assert.deepEqual(await verify(accepted.version, first), firstProjection);
+  assert.deepEqual(await verify(accepted.version, second), {
+    conflict: "The projected OAuth credential does not match its Source.",
+  });
   assert.deepEqual(schedule, {
     version: accepted.version,
     nextRefreshAt: accepted.nextRefreshAt,
@@ -225,6 +232,8 @@ test("the Token Service keeps the first access token in custody and serializes r
   );
   const renewing = service.renew(custody, t.signal, resolveClient);
   await renewalSent.promise;
+  // The renewal claim has its own deadline. The projected token still has its issued expiry.
+  assert.deepEqual(await verify(accepted.version, first), firstProjection);
   t.mock.timers.tick(12_000);
   assert.equal((await worker.renew(custody, t.signal, resolveClient)).state, "pending");
   respond.resolve();
@@ -238,6 +247,11 @@ test("the Token Service keeps the first access token in custody and serializes r
   assert.ok(renewed);
   assert.equal(renewed.accessToken, second);
   assert.notEqual(renewed.version, accepted.version);
+  assert.deepEqual(await verify(accepted.version, first), { version: "changed" });
+  assert.deepEqual(await verify(renewed.version, second), {
+    version: "current",
+    expiresAt: renewed.expiresAt,
+  });
 
   // The sender recovers after the successor's scheduled renewal time. Its earlier published
   // version still identifies a delivery retry, so the worker can project the unexpired successor.
