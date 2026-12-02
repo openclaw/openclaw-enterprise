@@ -157,7 +157,7 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
       ) {
         throw new ScopeViolationError("The connection template does not exist.");
       }
-      if (template.current.mode === "static_bearer") {
+      if (template.current.mode === "static") {
         throw new ResourceStateConflictError("A static template cannot use an OAuth client.");
       }
       const version = template.current;
@@ -194,7 +194,7 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
         throw new ScopeViolationError("The connection template does not exist.");
       }
       const version = template.current;
-      if (version.mode === "static_bearer") {
+      if (version.mode === "static") {
         throw new ResourceStateConflictError("A static template cannot start OAuth consent.");
       }
       const selectedScopes = connectionConsentScopes(version, input.selectedScopes);
