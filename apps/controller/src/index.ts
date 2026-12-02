@@ -102,6 +102,7 @@ import {
   isDevelopmentBrowserOrigin,
 } from "./auth/configuration.ts";
 import {
+  isAuthCommitOutcomeUnknown,
   OCC_SERVICE_KEY_HEADER,
   SERVICE_KEY_NAME_MAX_LENGTH,
   ServiceKeyNameRefused,
@@ -662,6 +663,60 @@ function requestAuditDrain(routes: FastifyInstance) {
   };
 }
 
+// Fastify does not wait for hijacked chat relays on close. Abort active relays and hold State
+// open briefly so each relay's terminal audit can finish before root onClose ends the pool.
+function agentChatDrain(routes: FastifyInstance) {
+  const active = new Set<{ readonly abort: AbortController; readonly done: Promise<void> }>();
+  let closing = false;
+  void routes.register(async (scope) => {
+    scope.addHook("onClose", async () => {
+      closing = true;
+      if (active.size === 0) {
+        return;
+      }
+      const pending: Promise<void>[] = [];
+      for (const entry of active) {
+        if (!entry.abort.signal.aborted) {
+          entry.abort.abort(
+            failure(503, "DEPENDENCY_UNAVAILABLE", "The controller is shutting down."),
+          );
+        }
+        pending.push(entry.done);
+      }
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          Promise.allSettled(pending),
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, 5_000);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    });
+  });
+
+  return {
+    track(work: (abort: AbortController) => Promise<void>): Promise<void> {
+      if (closing) {
+        throw dependencyUnavailable();
+      }
+      const abort = new AbortController();
+      let resolveDone!: () => void;
+      const done = new Promise<void>((resolve) => {
+        resolveDone = resolve;
+      });
+      const entry = { abort, done };
+      active.add(entry);
+      return work(abort).finally(() => {
+        active.delete(entry);
+        resolveDone();
+      });
+    },
+  };
+}
+
 export function createFastifyApp(options: ControllerAppOptions): FastifyInstance {
   const readManagedMcpToolNames = (
     endpoint: string,
@@ -915,6 +970,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
   >();
   const requestAuditSink = options.durableRequestAuditSink;
   const drain = requestAuditSink === undefined ? undefined : requestAuditDrain(app);
+  const chatDrain = agentChatDrain(app);
   if (options.gatewayRuntimeAuditWriter !== undefined) {
     registerGatewayRuntimeAudit(app, options.gatewayRuntimeAuditWriter);
   }
@@ -1370,6 +1426,9 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         }
         // Record the first selected response once, even if a transport error re-enters onSend.
         audit.resultSelected = true;
+        if (isAuthCommitOutcomeUnknown(request)) {
+          audit.reasonCode = "COMMIT_OUTCOME_UNKNOWN";
+        }
         const statusCode = reply.statusCode;
         let outcome: "success" | "denied" | "failure" = "success";
         if (
@@ -1837,27 +1896,31 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       if (controller === undefined || admission === undefined) {
         throw dependencyUnavailable();
       }
-      return relayAgentChat({
-        installationId,
-        controller,
-        request,
-        reply,
-        context,
-        admission,
-        factory,
-        auditSink: options.auditSink,
-        gatewayApiKey: options.nativeAdminGatewayApiKey,
-        permissionCheckUnavailable: () => markChatCheckUnavailable(request),
-        auditFailure: (error) =>
-          logRequestAuditFailure(request, operation, operation.action, error),
-        reauthenticate: async () => {
-          await admit(request, operation);
-          await resolveIdentity(request, operation);
-          if (contexts.get(request)?.actorId !== context.actorId) {
-            throw dependencyUnavailable();
-          }
-        },
-      });
+      const activeController = controller;
+      return chatDrain.track((abort) =>
+        relayAgentChat({
+          installationId,
+          controller: activeController,
+          request,
+          reply,
+          context,
+          admission,
+          factory,
+          auditSink: options.auditSink,
+          gatewayApiKey: options.nativeAdminGatewayApiKey,
+          abort,
+          permissionCheckUnavailable: () => markChatCheckUnavailable(request),
+          auditFailure: (error) =>
+            logRequestAuditFailure(request, operation, operation.action, error),
+          reauthenticate: async () => {
+            await admit(request, operation);
+            await resolveIdentity(request, operation);
+            if (contexts.get(request)?.actorId !== context.actorId) {
+              throw dependencyUnavailable();
+            }
+          },
+        }),
+      );
     }
     const params = request.params as Record<string, string>;
     const body = request.body as Record<string, unknown> | undefined;
@@ -3751,17 +3814,6 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
                   : {}),
         schema,
         onRequest: async (request) => {
-          if (
-            operation.operationId === "chatWithAgent" &&
-            requestAuditSink &&
-            requestAuditState.has(request)
-          ) {
-            // Receipt is an observation. Only admission requires a successful write.
-            await appendRequestAudit(requestAuditSink, request, operation, {
-              action: API_REQUEST_AUDIT_ACTIONS.received,
-              outcome: "success",
-            });
-          }
           await admit(request, operation);
           if (authorizesBeforeBody(operation)) {
             await resolveIdentity(request, operation);
@@ -3908,15 +3960,6 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       .map(({ method }) => method);
     if (allowed.length > 0) {
       reply.header("allow", [...new Set(allowed)].join(", "));
-      if (requestAuditSink !== undefined && controller !== undefined) {
-        // A path can support several operations. No operation or resource was admitted here.
-        await appendRequestAudit(
-          requestAuditSink,
-          request,
-          { operationId: "methodNotAllowed", method: request.method },
-          { action: API_REQUEST_AUDIT_ACTIONS.result, outcome: "failure", statusCode: 405 },
-        );
-      }
       canonicalFailure(
         reply,
         failure(405, "METHOD_NOT_ALLOWED", "The requested HTTP method is not supported."),

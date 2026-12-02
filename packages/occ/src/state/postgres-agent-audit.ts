@@ -11,14 +11,14 @@ import {
 
 import { PersistedStateInvalidError } from "../errors.ts";
 
-const runtimeActionSql = RUNTIME_AUDIT_ACTIONS.map((action) => `'${action}'`).join(", ");
-const httpChatActionSql = AGENT_HTTP_CHAT_AUDIT_ACTIONS.map((action) => `'${action}'`).join(", ");
-const agentLifecycleActionSql = AGENT_LIFECYCLE_AUDIT_ACTIONS.agent
-  .map((action) => `'${action}'`)
-  .join(", ");
-const revisionLifecycleActionSql = AGENT_LIFECYCLE_AUDIT_ACTIONS.revision
-  .map((action) => `'${action}'`)
-  .join(", ");
+function sqlStringList(actions: readonly string[]): string {
+  return actions.map((action) => `'${action}'`).join(", ");
+}
+
+const runtimeActionSql = sqlStringList(RUNTIME_AUDIT_ACTIONS);
+const httpChatActionSql = sqlStringList(AGENT_HTTP_CHAT_AUDIT_ACTIONS);
+const agentLifecycleActionSql = sqlStringList(AGENT_LIFECYCLE_AUDIT_ACTIONS.agent);
+const revisionLifecycleActionSql = sqlStringList(AGENT_LIFECYCLE_AUDIT_ACTIONS.revision);
 const lifecyclePredicate = `kind = 'mutation' AND (
     (resource_kind = 'agent' AND (
       (outcome = 'success' AND action IN (${agentLifecycleActionSql}))
@@ -48,7 +48,8 @@ export const SELECT_LINKED_TURN = `
     AND details ? 'messageId'
 `;
 
-// Bound each source in page order before merging it with the other sources.
+// Bound each source in page order before merging it with the other sources, then
+// run correlated lookups only for the final page rows.
 export const SELECT_AGENT_AUDIT = `
   SELECT ${publicColumns},
          details->>'operationId' AS "operationId",
@@ -70,13 +71,13 @@ export const SELECT_AGENT_AUDIT = `
            WHERE turn.namespace_id = $1 AND turn.resource_kind = 'agent' AND turn.resource_id = $2
              AND turn.kind = 'runtime_activity'
              AND turn.action IN ('openclaw.runtime.turn.started', 'openclaw.runtime.turn.completed')
-             AND turn.details->>'agentRevisionId' = scoped_events.details->>'revisionId'
+             AND turn.details->>'agentRevisionId' = page.details->>'revisionId'
              AND turn.details->>'sessionId' IS NOT NULL
-             AND turn.occurred_at BETWEEN (scoped_events.details->>'startedAt')::timestamptz
-                                      AND (scoped_events.details->>'finishedAt')::timestamptz
+             AND turn.occurred_at BETWEEN (page.details->>'startedAt')::timestamptz - interval '5 seconds'
+                                      AND (page.details->>'finishedAt')::timestamptz + interval '5 seconds'
              AND turn.occurred_at <= statement_timestamp()
              AND encode(sha256(convert_to('audit-chat-completion-v1:' || (turn.details->>'turnId'), 'UTF8')), 'hex')
-               = scoped_events.details->>'completionIdHash'
+               = page.details->>'completionIdHash'
          ) END AS "turnId",
          CASE WHEN kind = 'runtime_activity' THEN details END AS "runtimeDetails",
          agent_lifecycle AS "agentLifecycle",
@@ -85,7 +86,7 @@ export const SELECT_AGENT_AUDIT = `
                                                'openclaw.agents.provision.failure') THEN (
              SELECT revision.id FROM occ.agent_revisions AS revision
              WHERE revision.namespace_id = $1 AND revision.agent_id = $2
-               AND revision.id = details->>'revisionId'
+               AND revision.id = page.details->>'revisionId'
            ) END AS "agentRevisionId",
          CASE WHEN agent_lifecycle AND action IN ('openclaw.agents.provision.checkpoint',
                                                   'openclaw.agents.provision.failure')
@@ -134,8 +135,9 @@ export const SELECT_AGENT_AUDIT = `
       ) AS lifecycle
       WHERE revision.namespace_id = $1 AND revision.agent_id = $2
       ORDER BY lifecycle.occurred_at DESC, lifecycle.id DESC LIMIT $7)
-  ) AS scoped_events
-  ${pageOrder}
+    ${pageOrder}
+  ) AS page
+  ORDER BY page.occurred_at DESC, page.id DESC
 `;
 
 type ControlPlaneEntry = Exclude<
@@ -158,6 +160,7 @@ const allowedWorkStates = new Set<unknown>([
   "failed_permanent",
   "superseded",
 ]);
+const httpChatActions = new Set<unknown>(AGENT_HTTP_CHAT_AUDIT_ACTIONS);
 
 const UUID_V4 = "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
 const actorIdPattern = new RegExp(`^(prn|spn)_${UUID_V4}$`);
@@ -199,7 +202,7 @@ export function projectAgentAuditRow(row: Record<string, unknown>): AgentAuditEn
     return { ...common, ...lifecycle };
   }
 
-  if ((AGENT_HTTP_CHAT_AUDIT_ACTIONS as readonly unknown[]).includes(row.action)) {
+  if (httpChatActions.has(row.action)) {
     const chat = projectAgentHttpChatAuditDetails(
       row.action,
       row.chatRevisionId,

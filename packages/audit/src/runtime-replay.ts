@@ -11,7 +11,10 @@ const privatePrefix = Buffer.from("302e020100300506032b657004220420", "hex");
 const publicPrefix = Buffer.from("302a300506032b6570032100", "hex");
 
 function privateKey(token: string) {
-  if (!/^[A-Za-z0-9_-]{43}$/.test(token) || Buffer.from(token, "base64url").length !== 32) {
+  if (
+    !/^[A-Za-z0-9_-]{43}$/.test(token) ||
+    Buffer.from(token, "base64url").toString("base64url") !== token
+  ) {
     throw new Error("Invalid runtime audit credential.");
   }
   // Use the full credential with a separate domain. The stored SHA-256 token digest

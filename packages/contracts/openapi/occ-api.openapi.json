@@ -2155,7 +2155,8 @@
                     "description": "The linked message cannot be returned from chat history.",
                     "type": "string"
                   }
-                ]
+                ],
+                "description": "`credential_registration_pending` (503 on credential source DELETE): registration may still be completing; retry after `Retry-After`. `revision_unavailable` or `message_unavailable` (404 on audit message lookup): the event's Agent revision cannot serve the lookup, or chat history cannot return the linked message."
               },
               "remainingResources": {
                 "description": "Present for NAMESPACE_NOT_EMPTY. Each remaining resource kind reports its total count and up to 20 IDs, only of resources the caller can read. Pending Agent provisioning has no resource IDs. Remove the listed resources and retry to discover any others.",
@@ -24630,7 +24631,8 @@
                                   "outcome",
                                   "event",
                                   "action",
-                                  "agentRevisionId"
+                                  "agentRevisionId",
+                                  "messageCount"
                                 ],
                                 "type": "object"
                               },

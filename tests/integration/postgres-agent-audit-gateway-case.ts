@@ -41,12 +41,6 @@ async function startListener(t: TestContext, app: App) {
     loadTls: async () => tls,
     onTlsReloadError: () => assert.fail("Cannot reload the certificate."),
   });
-  t.after(
-    () =>
-      new Promise<void>((resolve, reject) =>
-        listener.close((error) => (error ? reject(error) : resolve())),
-      ),
-  );
   const address = listener.address();
   assert.ok(address && typeof address !== "string");
   const agent = new HttpsAgent({
@@ -54,7 +48,14 @@ async function startListener(t: TestContext, app: App) {
     // Verify the listener's real 127.0.0.1 certificate even when a test sends a spoofed Host header.
     checkServerIdentity: (_host, cert) => checkServerIdentity("127.0.0.1", cert),
   });
-  t.after(() => agent.destroy());
+  // Destroy keep-alive sockets before closing the server so teardown never hangs on idle connections.
+  t.after(async () => {
+    agent.destroy();
+    listener.closeAllConnections();
+    await new Promise<void>((resolve, reject) =>
+      listener.close((error) => (error ? reject(error) : resolve())),
+    );
+  });
   const post = (
     event: unknown,
     token: string,
@@ -214,6 +215,11 @@ export async function checkGatewayAudit(
   assert.equal(await post({ ...started, agentRevisionId: replacementId }, token), 400);
   assert.equal(await post({ ...started, prompt: "private input" }, token), 400);
   assert.equal(await post({ ...started, action: "openclaw.agents.create" }, token), 400);
+  // Pre-2020 and year-0 timestamps must fail validation with 400 rather than causing a 503 storage error.
+  assert.equal(await post({ ...started, occurredAt: "0000-01-01T00:00:00.000Z" }, token), 400);
+  // Unauthenticated callers must get 401 before payload validation reveals schema rules.
+  assert.equal(await post({ invalid: true }, "not-a-valid-token"), 401);
+  assert.equal(await post({ invalid: true }, randomBytes(32).toString("base64url")), 401);
   // Lone UTF-16 surrogates must fail validation with 400 rather than a 503 PostgreSQL encoding retry loop.
   assert.equal(await post({ ...started, sessionId: "\ud800" }, token), 400);
   assert.equal(
@@ -434,7 +440,7 @@ export async function checkGatewayAudit(
       revoked = state.removeGatewayRuntimeGrant(grant);
       void revoked.catch(() => {});
       await waitForLockWaiter(pool, appendPid, "Gateway credential revocation", {
-        queryLike: "DELETE FROM occ.gateway_runtime_audit_grants%",
+        queryLike: "SELECT id FROM occ.agents%FOR NO KEY UPDATE%",
       });
     } finally {
       await holder.query("ROLLBACK").finally(() => holder.release());

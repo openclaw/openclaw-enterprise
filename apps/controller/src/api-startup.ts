@@ -500,6 +500,7 @@ export async function startApi(env: ApiEnvironment): Promise<void> {
     if (listener !== undefined) {
       await new Promise<void>((resolve, reject) => {
         listener.close((error) => (error === undefined ? resolve() : reject(error)));
+        listener.closeIdleConnections();
       });
     }
   });

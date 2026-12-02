@@ -9,7 +9,7 @@ import { authenticatedHeaders, signInToControllerApp } from "../helpers/auth-ses
 import { createFixtureResponse } from "../helpers/console-fixture-response.ts";
 import { jsonLineDestination, requireLogRecord } from "../helpers/json-lines.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
-import { databaseUrl, withPool } from "../helpers/postgres-database.mjs";
+import { disposableMigrationUrl, withPool } from "../helpers/postgres-database.mjs";
 import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
 import { callbackGate, waitFor, within } from "../helpers/wait-for.ts";
 
@@ -22,29 +22,12 @@ const postgresRequestAudit = {
 const admittedAction = "openclaw.api.request.admitted";
 const resultAction = "openclaw.api.request.result";
 
-function disposableMigrationUrl(): string {
-  const migrationUrl = fixtureUrl;
-  assert.ok(databaseUrl && migrationUrl, "The test needs app and migrator URLs.");
-  assert.ok(URL.canParse(databaseUrl) && URL.canParse(migrationUrl), "Invalid fixture URLs.");
-  const appTarget = new URL(databaseUrl);
-  const migratorTarget = new URL(migrationUrl);
-  assert.ok(
-    [appTarget, migratorTarget].every(
-      (url) =>
-        url.protocol === "postgresql:" &&
-        url.hostname === "127.0.0.1" &&
-        url.port !== "" &&
-        /^\/openclaw_ci_postgres_api_request_audit_[a-f0-9]{12}$/.test(url.pathname) &&
-        url.search === "" &&
-        url.hash === "",
-    ) &&
-      appTarget.port === migratorTarget.port &&
-      appTarget.pathname === migratorTarget.pathname &&
-      appTarget.username === "occ_app" &&
-      migratorTarget.username === "occ_migrator",
+function apiRequestAuditMigrationUrl(): string {
+  return disposableMigrationUrl(
+    fixtureUrl,
+    /^\/openclaw_ci_postgres_api_request_audit_[a-f0-9]{12}$/,
     "Both roles must use the same disposable API request audit database.",
   );
-  return migrationUrl;
 }
 
 async function withRejectedAuditRows<T>(migrator: Pool, check: string, run: () => Promise<T>) {
@@ -63,7 +46,7 @@ test(
   postgresRequestAudit,
   async (t) => {
     // The test temporarily changes the ledger schema. Require this file's disposable CI database.
-    const migrationUrl = disposableMigrationUrl();
+    const migrationUrl = apiRequestAuditMigrationUrl();
 
     const logs: unknown[] = [];
     const { app, pool, state, principal, inject, deployAgent } = await createPostgresAgentApp(t, {
@@ -381,7 +364,6 @@ test(
       [head, "getNamespace", "HEAD", 200, principal.id, "success", true, namespaceResource],
       [invalid, "createNamespace", "POST", 400, "unresolved", "failure", false],
       [invalidPath, "getNamespace", "GET", 400, "unresolved", "failure", false],
-      [methodNotAllowed, "methodNotAllowed", "PATCH", 405, "unresolved", "failure", false],
       [refused, "listNamespaces", "GET", 401, "unresolved", "denied", false],
       [nativeAdminRefused, "getAgentNativeAdmin", "GET", 401, "unresolved", "denied", false],
       [sessionRead, "getAuthSession", "GET", 200, "unresolved", "success", false],
@@ -420,7 +402,9 @@ test(
         assert.deepEqual(admission.details, { operationId, method });
       }
     }
+    // Unmatched paths (404) and unsupported methods (405) must not write unauthenticated audit rows.
     assert.deepEqual(forRequest(unmatched), []);
+    assert.deepEqual(forRequest(methodNotAllowed), []);
     for (const [response, action] of [
       [issuedKey, "openclaw.auth.service-keys.create"],
       [revokedKey, "openclaw.auth.service-keys.revoke"],
@@ -643,7 +627,7 @@ test(
 );
 
 async function checkShutdownAfterDisconnect(t: TestContext) {
-  const migrationUrl = disposableMigrationUrl();
+  const migrationUrl = apiRequestAuditMigrationUrl();
   const logs: unknown[] = [];
   const fixture = await createPostgresAgentApp(t, {
     label: "api-audit-disconnect",

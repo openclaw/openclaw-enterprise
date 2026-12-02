@@ -129,9 +129,11 @@ Audit is off by default. Set Helm `controlPlaneAudit.enabled: true` or
 Restrict API access. [Check ledger capacity](../../guides/topics/audit-log.md)
 before enablement. Rejected requests can fill the ledger.
 
-With Helm-managed routing, changing the setting can restart affected
-Gateways and dedicated Codex workers on the control cluster.
-A restart can interrupt a turn. See
+With Helm-managed routing and Control Plane audit enabled, Helm sets
+`OCC_CHART_RUNTIME_AUDIT` on the API and worker with the private runtime
+audit listener's service identity and ports. Not an operator input.
+Changing `controlPlaneAudit.enabled` takes effect when Agents are deployed
+or redeployed. See
 [Agent runtime audit](../../guides/topics/audit-log.md#agent-runtime-activity).
 
 ### External sign-in and trusted proxies

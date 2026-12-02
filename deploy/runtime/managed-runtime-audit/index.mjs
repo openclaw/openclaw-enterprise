@@ -3,10 +3,11 @@ import {
   resolveAgentRunLifecycleTerminalFacts,
 } from "openclaw/plugin-sdk/agent-lifecycle";
 
-import { subscribeCodexAttempts, subscribeCodexResponses } from "./codex.mjs";
+import { subscribeCodexResponses } from "./codex.mjs";
 import { recordDedicatedModel, subscribeDedicatedCalls } from "./dedicated.mjs";
 import { subscribeOpenClawAttempts } from "./openclaw.mjs";
 import { createAuditSink } from "./sink.mjs";
+import { isoTimestamp, remember } from "./util.mjs";
 
 const id = "oce-runtime-audit";
 const maxTrackedTurns = 4096;
@@ -24,14 +25,6 @@ const terminalOutcomes = {
 
 // The service owns delivery. Short-lived plugin registries can register hooks for a turn.
 let active;
-
-function remember(map, key, value) {
-  map.delete(key);
-  if (map.size >= maxTrackedTurns) {
-    map.delete(map.keys().next().value);
-  }
-  map.set(key, value);
-}
 
 function inputRunId(message, source) {
   const metadata = message.__openclaw;
@@ -61,7 +54,7 @@ function inputRunId(message, source) {
   }
 }
 
-function recordInput({ inputs, sink, attempts }, { target, messageId, message }) {
+function recordInput({ inputs, sink }, { target, messageId, message }) {
   if (!target?.sessionId || !messageId || message?.role !== "user") {
     return;
   }
@@ -92,11 +85,7 @@ function recordInput({ inputs, sink, attempts }, { target, messageId, message })
   } else if (previous && previous.status !== "linked") {
     status = previous.status;
   }
-  remember(inputs, key, { messageId, status });
-  if (attempts && metadata?.runId && metadata.mirrorOrigin === "codex-app-server") {
-    const nativeTurnId = metadata.mirrorIdentity.slice(0, -":prompt".length);
-    attempts.link(nativeTurnId, status === "multiple_inputs" || status === "unknown" ? null : key);
-  }
+  remember(inputs, key, { messageId, status }, maxTrackedTurns);
 }
 
 function recordLifecycle({ sessionId, runId, ts, data }) {
@@ -114,13 +103,9 @@ function recordLifecycle({ sessionId, runId, ts, data }) {
     return;
   }
   // Repeated starts share the active run. A start after settlement opens it again.
-  remember(turns, key, started);
-  active.attempts?.wake();
+  remember(turns, key, started, maxTrackedTurns);
   const input = inputs.get(key);
-  const occurredAt =
-    Number.isFinite(ts) && Number.isFinite(new Date(ts).getTime())
-      ? new Date(ts).toISOString()
-      : undefined;
+  const occurredAt = isoTimestamp(ts);
   const identity = {
     sessionId,
     turnId: runId,
@@ -166,6 +151,7 @@ function recordModel(
 
 function createService(runtime) {
   let subscriptions;
+  let closeSink;
   return {
     id,
     start() {
@@ -176,14 +162,22 @@ function createService(runtime) {
       let sink;
       try {
         sink = createAuditSink();
-      } catch {
-        process.emitWarning("Runtime audit could not start. Gateway audit records may be missing.");
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        process.emitWarning(
+          `Runtime audit could not start (${reason}). Gateway audit records may be missing.`,
+        );
         return;
       }
       if (!sink) {
         return;
       }
-      setup.defer(sink.close);
+      let started = false;
+      setup.defer(() => {
+        if (!started) {
+          void sink.close();
+        }
+      });
       const inputs = new Map();
       const owner = { sink, turns: new Map(), inputs };
       setup.defer(
@@ -204,14 +198,6 @@ function createService(runtime) {
       }
       if (sink.source === "codex") {
         setup.defer(subscribeCodexResponses(sink.emit));
-        if (process.env.OCE_CODEX_ATTEMPT_AUDIT === "1") {
-          try {
-            owner.attempts = subscribeCodexAttempts(sink.emit);
-            setup.defer(owner.attempts.close);
-          } catch {
-            process.emitWarning("Codex HTTP attempt reporting is unavailable.");
-          }
-        }
       }
       active = owner;
       setup.defer(() => {
@@ -219,11 +205,17 @@ function createService(runtime) {
           active = undefined;
         }
       });
+      started = true;
+      closeSink = sink.close;
       subscriptions = setup.move();
     },
-    stop() {
-      subscriptions?.dispose();
+    async stop() {
+      const dispose = subscriptions;
+      const close = closeSink;
       subscriptions = undefined;
+      closeSink = undefined;
+      dispose?.dispose();
+      await close?.();
     },
   };
 }

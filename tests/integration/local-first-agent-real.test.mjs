@@ -1294,28 +1294,12 @@ test(
             const httpReader = await createReader();
             await httpReader.grantContent();
             const commandOptions = { ...chartOptions, signal: httpContext.signal };
-            // OpenShell records each model request from this worker, including retries.
-            const providerOrigin = new URL(configuration.models.providers.openai.baseUrl).origin;
-            const countModelRequests = async () => {
-              const logs = await request(
-                "GET",
-                `${nativePath}/deployments/${initialRevisionId}/runtime/logs?source=sandbox&tailLines=1000`,
-                undefined,
-                httpContext.signal,
-              );
-              assert.equal(logs.truncated, false);
-              return logs.records.filter(
-                ({ message }) =>
-                  message?.startsWith("HTTP:POST ") && message.includes(` ${providerOrigin}/`),
-              ).length;
-            };
             await checkHttpTurnAudit(
               { ...chartStack, commandOptions, api: createApi(env.OCC_URL, serviceKey) },
               { id: nativeAgent.id, label: "Dedicated OpenClaw" },
               initialRevisionId,
               httpReader,
               "dedicated-openclaw",
-              countModelRequests,
             );
             await expectPersistedRuntimeAudit(
               chartStack,

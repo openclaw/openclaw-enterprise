@@ -1,11 +1,18 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
-import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer as createHttpsServer } from "node:https";
+import { createRequire, registerHooks } from "node:module";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { getCACertificates, setDefaultCACertificates } from "node:tls";
+import { readAgentAuditMessage } from "../../apps/controller/src/gateway/audit-message-client.ts";
+import {
+  AUDIT_MESSAGE_SCOPE,
+  auditMessageRoute,
+} from "../../apps/controller/src/gateway/audit-message-route.ts";
 import {
   AuditEventFactory,
   InMemoryAuditSink,
@@ -16,21 +23,16 @@ import {
   type AuditEventInput,
   type AuditEventKind,
 } from "../../packages/audit/src/index.ts";
-import { API_REQUEST_AUDIT_ACTIONS } from "../../packages/contracts/src/index.ts";
 import {
-  AuditAppendUnavailableError,
-  ResourceConflictError,
-  ScopeViolationError,
-} from "../../packages/occ/src/index.ts";
-import { startHttpChatAuditQueue } from "../../packages/occ/src/state/http-chat-audit-queue.ts";
-import {
-  configureServingAudit,
-  mergeNoProxy,
-} from "../../deploy/runtime/managed-runtime-audit/codex-worker.mjs";
+  AGENT_AUDIT_MESSAGE_BYTES,
+  type AgentRevision,
+  type ComputeDriver,
+} from "../../packages/contracts/src/index.ts";
+import { DependencyUnavailableError } from "../../packages/occ/src/index.ts";
 import { subscribeDedicatedCalls } from "../../deploy/runtime/managed-runtime-audit/dedicated.mjs";
 import { createAuditSink } from "../../deploy/runtime/managed-runtime-audit/sink.mjs";
 import { selfSigned } from "../helpers/certificates.ts";
-import { withEnvironment } from "../helpers/environment.ts";
+import { listen } from "../helpers/listen.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 import { waitUntil } from "../helpers/wait-for.ts";
 
@@ -262,40 +264,6 @@ test("standalone runtime audit modules stay self-contained and hash empty refere
   assert.equal(runtimeAuditReference("session-123"), "session-123");
 });
 
-test("codex serving audit merges NO_PROXY and no_proxy for loopback trace export", async () => {
-  assert.equal(
-    mergeNoProxy("10.0.0.1, .cluster.local ", "internal.svc, 10.0.0.1", "", undefined),
-    "10.0.0.1,.cluster.local,internal.svc,127.0.0.1",
-  );
-  const servingEnvironment: Record<string, string> = {
-    OTEL_EXPORTER_OTLP_ENDPOINT: "https://untrusted.example.invalid",
-    NO_PROXY: "10.0.0.1, .cluster.local",
-    no_proxy: "internal.svc, 10.0.0.1",
-  };
-  const nativeArguments = ["--existing", "serve"];
-  await withEnvironment(
-    {
-      APP_SERVER_TOKEN: randomBytes(32).toString("base64url"),
-      OPENCLAW_AGENT_REVISION_ID: "rev_test_codex_worker",
-      OPENCLAW_HARNESS_MODEL: "codex/gpt-4.1",
-      NO_PROXY: "env-upper.local",
-      no_proxy: "env-lower.local, internal.svc",
-    },
-    async () => {
-      await configureServingAudit(servingEnvironment, nativeArguments);
-    },
-  );
-  const expectedNoProxy =
-    "10.0.0.1,.cluster.local,internal.svc,env-upper.local,env-lower.local,127.0.0.1";
-  assert.equal(servingEnvironment.NO_PROXY, expectedNoProxy);
-  assert.equal(servingEnvironment.no_proxy, expectedNoProxy);
-  assert.equal(servingEnvironment.OTEL_EXPORTER_OTLP_ENDPOINT, undefined);
-  assert.match(
-    servingEnvironment.OTEL_EXPORTER_OTLP_TRACES_HEADERS ?? "",
-    /^authorization=Bearer /,
-  );
-});
-
 test("dedicated runtime model attempt subscriber accepts HTTP status codes 100..599", async () => {
   const events: Record<string, unknown>[] = [];
   const close = subscribeDedicatedCalls((event: Record<string, unknown>) => events.push(event));
@@ -353,12 +321,15 @@ test("runtime audit sink holds invalid queue rows without blocking subsequent va
       resolve();
     });
   });
-  t.after(
-    () =>
-      new Promise<void>((resolve, reject) => {
-        server.close((error) => (error ? reject(error) : resolve()));
-      }),
-  );
+  const activeSinks: Array<{ close(): Promise<void> }> = [];
+  // Close sinks and active keep-alive connections before server.close() so FIFO teardown never hangs.
+  t.after(async () => {
+    await Promise.all(activeSinks.map((entry) => entry.close()));
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+  });
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const endpointUrl = `https://127.0.0.1:${address.port}/internal/runtime-audit`;
@@ -376,7 +347,7 @@ test("runtime audit sink holds invalid queue rows without blocking subsequent va
   // Initialize the SQLite schema through the real sink, then inject two invalid rows ahead of a valid one.
   const initializer = createAuditSink(paths);
   assert.ok(initializer);
-  initializer.close();
+  await initializer.close();
   const scope = createHash("sha256")
     .update(JSON.stringify([source, endpointUrl, revisionId]))
     .digest("hex");
@@ -419,7 +390,7 @@ test("runtime audit sink holds invalid queue rows without blocking subsequent va
 
   const sink = createAuditSink(paths);
   assert.ok(sink);
-  t.after(() => sink.close());
+  activeSinks.push(sink);
   const validEventId = randomUUID();
   sink.emit({
     action: "openclaw.runtime.session.started",
@@ -450,7 +421,7 @@ test("runtime audit sink holds invalid queue rows without blocking subsequent va
   } finally {
     observer.close();
   }
-  sink.close();
+  await sink.close();
 
   // Same-revision credential rotation: rows signed by an older verifier must route through
   // /internal/runtime-audit/replay, and deferring that old verifier must not block live events.
@@ -485,7 +456,7 @@ test("runtime audit sink holds invalid queue rows without blocking subsequent va
   replayStatus = 503;
   const rotatedSink = createAuditSink(paths);
   assert.ok(rotatedSink);
-  t.after(() => rotatedSink.close());
+  activeSinks.push(rotatedSink);
   const liveEventId = randomUUID();
   rotatedSink.emit({
     action: "openclaw.runtime.session.started",
@@ -513,217 +484,739 @@ test("runtime audit sink holds invalid queue rows without blocking subsequent va
   );
 });
 
-test("HTTP chat audit queue scopes capacity, initializes retry_at to 0, holds permanent errors, and closes idempotently", async (t) => {
-  const queueDir = await temporaryDirectory(t, "http-chat-audit-queue-");
-  await chmod(queueDir, 0o700);
-  const installation = {
-    id: `ins_${randomUUID()}`,
-    name: "Queue hardening",
-    createdAt: "2026-12-01T00:00:00.000Z",
-  };
-  const factory = new AuditEventFactory({ clock: () => "2026-12-01T00:01:00.000Z" });
-  const chatEvent = (actorId: string) =>
-    factory.create({
-      installationId: installation.id,
-      kind: "api_request",
-      source: "occ",
-      actorId,
-      action: API_REQUEST_AUDIT_ACTIONS.received,
-      resource: { kind: "installation", id: installation.id },
-      outcome: "success",
-      details: { operationId: "chatWithAgent", method: "POST" },
-    });
+test("runtime audit sink enforces per-scope and total caps, caps held rows without starving live writes, and defers HTTP 401", async (t) => {
+  const root = await temporaryDirectory(t, "runtime-audit-sink-caps-");
+  const certDir = join(root, "tls");
+  const queueDirectory = join(root, "queue");
+  await mkdir(certDir, { mode: 0o700 });
+  await mkdir(queueDirectory, { mode: 0o700 });
+  await chmod(queueDirectory, 0o700);
+  const material = await selfSigned(certDir, { subjectAltName: "IP:127.0.0.1" });
+  const warnings: string[] = [];
+  t.mock.method(process, "emitWarning", (warning: string | Error) => {
+    warnings.push(typeof warning === "string" ? warning : warning.message);
+  });
 
-  // Pre-seed 4096 rows from a prior installation on the same kept PVC; they must not starve the new one.
-  const seed = startHttpChatAuditQueue(
-    { ...installation, createdAt: "2026-11-01T00:00:00.000Z" },
-    "development",
-    async () => {
-      throw new Error("seed does not deliver");
+  let directStatus = 503;
+  let replayStatus = 503;
+  const deliveredDirect = new Set<string>();
+  const deliveredReplay = new Set<string>();
+  let attemptedAuthEvent = false;
+  const server = createHttpsServer(
+    { key: material.key, cert: material.cert },
+    (request, response) => {
+      const chunks: Buffer[] = [];
+      request.on("data", (chunk: Buffer) => chunks.push(chunk));
+      request.on("end", () => {
+        const payload = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<
+          string,
+          unknown
+        >;
+        if (request.url === "/internal/runtime-audit/replay") {
+          if (replayStatus === 204 && typeof payload.body === "string") {
+            const inner = JSON.parse(payload.body) as { eventId?: string };
+            if (inner.eventId) {
+              deliveredReplay.add(inner.eventId);
+            }
+          }
+          response.writeHead(replayStatus).end();
+          return;
+        }
+        if (directStatus === 401 && payload.sessionId === "auth-deferred") {
+          attemptedAuthEvent = true;
+        }
+        if (directStatus === 204 && typeof payload.eventId === "string") {
+          deliveredDirect.add(payload.eventId);
+        }
+        response.writeHead(directStatus).end();
+      });
     },
-    queueDir,
   );
-  const seedEvent = chatEvent("prn_old");
-  assert.equal(await seed.enqueue(seedEvent), true);
-  await seed.close();
-  const db = new DatabaseSync(join(queueDir, "events.sqlite"));
-  try {
-    db.exec("BEGIN");
-    const insert = db.prepare(
-      "INSERT INTO events (id, installation_id, installation_created_at, payload, retry_at) VALUES (?, ?, ?, ?, ?)",
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+  const openSinks: Array<{ close(): Promise<void> }> = [];
+  t.after(async () => {
+    await Promise.all(openSinks.map((entry) => entry.close()));
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+  });
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const endpointUrl = `https://127.0.0.1:${address.port}/internal/runtime-audit`;
+  const destinationFile = join(root, "destination.json");
+  const caFile = join(root, "ca.pem");
+  const tokenFile = join(root, "token");
+  await writeFile(caFile, material.cert);
+  const paths = { destinationFile, caFile, tokenFile, queueDirectory };
+
+  const openRevisionSink = async (revisionId: string, token: string) => {
+    await writeFile(
+      destinationFile,
+      JSON.stringify({ url: endpointUrl, source: "openclaw", revisionId }),
     );
-    const placeholder = JSON.stringify(seedEvent);
-    for (let i = 0; i < 4095; i += 1) {
-      insert.run(`aud_old_${i}`, installation.id, "2026-11-01T00:00:00.000Z", placeholder, 0);
+    await writeFile(tokenFile, `${token}\n`);
+    const sink = createAuditSink(paths);
+    assert.ok(sink);
+    openSinks.push(sink);
+    return sink;
+  };
+  const seedRows = (
+    revisionId: string,
+    token: string,
+    count: number,
+    heldStatus: number | null,
+    prefix: string,
+  ) => {
+    const scope = createHash("sha256")
+      .update(JSON.stringify(["openclaw", endpointUrl, revisionId]))
+      .digest("hex");
+    const signReplay = createRuntimeAuditReplaySigner(token);
+    const db = new DatabaseSync(join(queueDirectory, "observations.sqlite"));
+    const ids: string[] = [];
+    try {
+      db.exec("BEGIN");
+      const insert = db.prepare(
+        "INSERT INTO observations(scope, revision_id, source, endpoint, body, verifier, signature, held_status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      );
+      for (let i = 0; i < count; i += 1) {
+        const eventId = randomUUID();
+        ids.push(eventId);
+        const body = JSON.stringify({
+          action: "openclaw.runtime.session.started",
+          sessionId: `${prefix}-${i}`,
+          eventId,
+          occurredAt: new Date().toISOString(),
+        });
+        const signed = signReplay({ revisionId, source: "openclaw", endpoint: endpointUrl, body });
+        insert.run(
+          scope,
+          revisionId,
+          "openclaw",
+          endpointUrl,
+          body,
+          signed.verifier,
+          signed.signature,
+          heldStatus,
+        );
+      }
+      db.exec("COMMIT");
+    } finally {
+      db.close();
     }
-    db.exec("COMMIT");
+    return ids;
+  };
+  const readRows = () => {
+    const db = new DatabaseSync(join(queueDirectory, "observations.sqlite"), { readOnly: true });
+    try {
+      return (
+        db
+          .prepare(
+            "SELECT json_extract(body, '$.eventId') AS eventId, held_status FROM observations ORDER BY rowid",
+          )
+          .all() as { eventId: string; held_status: number | null }[]
+      ).map(({ eventId, held_status }) => ({ eventId, held_status }));
+    } finally {
+      db.close();
+    }
+  };
+  const clearRows = () => {
+    const db = new DatabaseSync(join(queueDirectory, "observations.sqlite"));
+    try {
+      db.exec("DELETE FROM observations");
+    } finally {
+      db.close();
+    }
+  };
+  const overflowWarning =
+    "The Gateway could not queue a runtime audit event. The record is missing.";
+
+  // 1. Per-scope cap (256) and total cap across scopes (512) emit overflow warnings and drain cleanly.
+  const tokenA = randomBytes(32).toString("base64url");
+  const tokenB = randomBytes(32).toString("base64url");
+  const tokenC = randomBytes(32).toString("base64url");
+  const initSink = await openRevisionSink("rev_cap_a", tokenA);
+  await initSink.close();
+  seedRows("rev_cap_a", tokenA, 254, null, "a");
+  const sinkA = await openRevisionSink("rev_cap_a", tokenA);
+  sinkA.emit({ action: "openclaw.runtime.session.started", sessionId: "a-254" });
+  sinkA.emit({ action: "openclaw.runtime.session.started", sessionId: "a-255" });
+  assert.equal(warnings.filter((w) => w === overflowWarning).length, 0);
+  sinkA.emit({ action: "openclaw.runtime.session.started", sessionId: "a-overflow" });
+  assert.equal(warnings.filter((w) => w === overflowWarning).length, 1);
+  assert.equal(readRows().length, 256);
+  await sinkA.close();
+
+  seedRows("rev_cap_b", tokenB, 255, null, "b");
+  const sinkB = await openRevisionSink("rev_cap_b", tokenB);
+  sinkB.emit({ action: "openclaw.runtime.session.started", sessionId: "b-255" });
+  assert.equal(warnings.filter((w) => w === overflowWarning).length, 1);
+  sinkB.emit({ action: "openclaw.runtime.session.started", sessionId: "b-overflow" });
+  assert.equal(warnings.filter((w) => w === overflowWarning).length, 2);
+  assert.equal(readRows().length, 512);
+  await sinkB.close();
+
+  // Total pending capacity (512) blocks a third scope until older rows drain.
+  const sinkC = await openRevisionSink("rev_cap_c", tokenC);
+  sinkC.emit({ action: "openclaw.runtime.session.started", sessionId: "c-overflow" });
+  assert.equal(warnings.filter((w) => w === overflowWarning).length, 3);
+  assert.equal(readRows().length, 512);
+  await sinkC.close();
+
+  // Keep 4 replayable rows from prior scopes and confirm replay drain clears the backlog.
+  clearRows();
+  const replayIds = [
+    ...seedRows("rev_cap_a", tokenA, 2, null, "a-drain"),
+    ...seedRows("rev_cap_b", tokenB, 2, null, "b-drain"),
+  ];
+  directStatus = 204;
+  replayStatus = 204;
+  const drainer = await openRevisionSink("rev_cap_c", tokenC);
+  const liveAfterDrain = randomUUID();
+  drainer.emit({
+    action: "openclaw.runtime.session.started",
+    sessionId: "c-live",
+    eventId: liveAfterDrain,
+  });
+  await waitUntil("prior-scope backlog and live row to drain cleanly", () => {
+    return (
+      replayIds.every((id) => deliveredReplay.has(id)) &&
+      deliveredDirect.has(liveAfterDrain) &&
+      readRows().length === 0
+    );
+  });
+  await drainer.close();
+
+  // 2. Held 400 rows are capped at 64 (oldest evicted) and do not starve 256 fresh pending writes.
+  const heldToken = randomBytes(32).toString("base64url");
+  const seededHeldIds = seedRows("rev_held_cap", heldToken, 62, 400, "old-held");
+  directStatus = 400;
+  const heldSink = await openRevisionSink("rev_held_cap", heldToken);
+  const freshBadIds: string[] = [];
+  for (let i = 0; i < 6; i += 1) {
+    const eventId = randomUUID();
+    freshBadIds.push(eventId);
+    heldSink.emit({ action: "openclaw.runtime.session.started", sessionId: `bad-${i}`, eventId });
+  }
+  await waitUntil("all 6 HTTP 400 rows to be held and total held rows pruned to 64", () => {
+    const rows = readRows();
+    return (
+      rows.length === 64 &&
+      rows.every((row) => row.held_status === 400) &&
+      freshBadIds.every((id) => rows.some((row) => row.eventId === id))
+    );
+  });
+  assert.deepEqual(
+    readRows().map((row) => row.eventId),
+    [...seededHeldIds.slice(4), ...freshBadIds],
+    "oldest held rows must be evicted when exceeding the 64-row held cap",
+  );
+  await heldSink.close();
+
+  // Even with 64 held rows already in SQLite, the full 256 per-scope pending quota remains usable.
+  seedRows("rev_held_cap", heldToken, 255, null, "pending-with-held");
+  directStatus = 503;
+  const liveAfterHeld = await openRevisionSink("rev_held_cap", heldToken);
+  const overflowBefore = warnings.filter((w) => w === overflowWarning).length;
+  const finalPendingId = randomUUID();
+  liveAfterHeld.emit({
+    action: "openclaw.runtime.session.started",
+    sessionId: "live-256th",
+    eventId: finalPendingId,
+  });
+  assert.equal(
+    warnings.filter((w) => w === overflowWarning).length,
+    overflowBefore,
+    "held rows must not count against the 256 per-scope pending capacity",
+  );
+  liveAfterHeld.emit({ action: "openclaw.runtime.session.started", sessionId: "live-257th" });
+  assert.equal(warnings.filter((w) => w === overflowWarning).length, overflowBefore + 1);
+  await liveAfterHeld.close();
+
+  // Keep 3 pending rows alongside the 64 held rows and verify pending drains without touching held rows.
+  const db = new DatabaseSync(join(queueDirectory, "observations.sqlite"));
+  try {
+    db.exec("DELETE FROM observations WHERE held_status IS NULL");
   } finally {
     db.close();
   }
-
-  const conflictEvent = chatEvent("prn_conflict");
-  const scopeEvent = chatEvent("prn_scope");
-  const okEvent = chatEvent("prn_ok");
-  const delivered: string[] = [];
-  const gate = Promise.withResolvers<void>();
-  const queue = startHttpChatAuditQueue(
-    installation,
-    "development",
-    async (event) => {
-      await gate.promise;
-      if (event.id === conflictEvent.id) {
-        throw new ResourceConflictError("already exists with different evidence");
-      }
-      if (event.id === scopeEvent.id) {
-        throw new ScopeViolationError("invalid scope");
-      }
-      delivered.push(event.id);
-    },
-    queueDir,
+  const drainLiveIds = seedRows("rev_held_cap", heldToken, 3, null, "drain-live");
+  directStatus = 204;
+  const drainLive = await openRevisionSink("rev_held_cap", heldToken);
+  await waitUntil(
+    "pending live rows to drain while 64 held rows remain",
+    () => drainLiveIds.every((id) => deliveredDirect.has(id)) && readRows().length === 64,
   );
-  t.after(() => queue.close());
+  await drainLive.close();
 
-  assert.equal(await queue.enqueue(conflictEvent), true);
-  assert.equal(await queue.enqueue(scopeEvent), true);
-  assert.equal(await queue.enqueue(okEvent), true);
+  // 3. HTTP 401 on direct /internal/runtime-audit is deferred (not permanently held) and recovers.
+  directStatus = 401;
+  warnings.length = 0;
+  const authToken = randomBytes(32).toString("base64url");
+  const authSink = await openRevisionSink("rev_auth_defer", authToken);
+  const authEventId = randomUUID();
+  authSink.emit({
+    action: "openclaw.runtime.session.started",
+    sessionId: "auth-deferred",
+    eventId: authEventId,
+  });
+  await waitUntil("receiver to answer 401 to the direct audit event", () => attemptedAuthEvent);
+  const after401 = readRows().find((row) => row.eventId === authEventId);
+  assert.deepEqual(after401, { eventId: authEventId, held_status: null });
+  assert.equal(
+    warnings.some((message) => message.includes("held for manual retry (HTTP 401)")),
+    false,
+  );
+  await authSink.close();
 
-  // Confirm newly enqueued rows start with retry_at = 0 before commit completes.
-  const beforeCommit = new DatabaseSync(join(queueDir, "events.sqlite"), { readOnly: true });
-  try {
-    const rows = (
-      beforeCommit
-        .prepare(
-          "SELECT id, retry_at FROM events WHERE installation_id=? AND installation_created_at=? ORDER BY rowid",
-        )
-        .all(installation.id, installation.createdAt) as { id: string; retry_at: number }[]
-    ).map((row) => ({ id: row.id, retry_at: row.retry_at }));
-    assert.deepEqual(rows, [
-      { id: conflictEvent.id, retry_at: 0 },
-      { id: scopeEvent.id, retry_at: 0 },
-      { id: okEvent.id, retry_at: 0 },
-    ]);
-  } finally {
-    beforeCommit.close();
-  }
-
-  gate.resolve();
-  const afterCommit = new DatabaseSync(join(queueDir, "events.sqlite"), { readOnly: true });
-  try {
-    const rows = () =>
-      (
-        afterCommit
-          .prepare(
-            "SELECT id, retry_at FROM events WHERE installation_id=? AND installation_created_at=? ORDER BY rowid",
-          )
-          .all(installation.id, installation.createdAt) as { id: string; retry_at: number }[]
-      ).map((row) => ({ id: row.id, retry_at: row.retry_at }));
-    // The queue's worker thread deletes a delivered row after the delivery callback returns.
-    await waitUntil(
-      "valid chat audit event to drain past permanently rejected rows",
-      () => delivered.includes(okEvent.id) && rows().length === 2,
-    );
-    assert.deepEqual(rows(), [
-      { id: conflictEvent.id, retry_at: Number.MAX_SAFE_INTEGER },
-      { id: scopeEvent.id, retry_at: Number.MAX_SAFE_INTEGER },
-    ]);
-  } finally {
-    afterCommit.close();
-  }
-  await Promise.all([queue.close(), queue.close()]);
-  await queue.close();
+  directStatus = 204;
+  const recoveredSink = await openRevisionSink("rev_auth_defer", authToken);
+  await waitUntil("deferred HTTP 401 row to deliver once credentials recover", () =>
+    deliveredDirect.has(authEventId),
+  );
+  await recoveredSink.close();
 });
 
-test("HTTP chat audit queue keeps SQLite off the caller's thread and commits before it answers", async (t) => {
-  const parent = await temporaryDirectory(t, "http-chat-audit-worker-");
-  await chmod(parent, 0o700);
-  const queueDir = join(parent, "pending");
-  const installation = {
-    id: `ins_${randomUUID()}`,
-    name: "Queue worker",
-    createdAt: "2026-12-02T00:00:00.000Z",
-  };
-  const factory = new AuditEventFactory({ clock: () => "2026-12-02T00:01:00.000Z" });
-  const chatEvent = (actorId: string) =>
-    factory.create({
-      installationId: installation.id,
-      kind: "api_request",
-      source: "occ",
-      actorId,
-      action: API_REQUEST_AUDIT_ACTIONS.received,
-      resource: { kind: "installation", id: installation.id },
-      outcome: "success",
-      details: { operationId: "chatWithAgent", method: "POST" },
-    });
-  const delivered = new Set<string>();
-  const queue = startHttpChatAuditQueue(
-    installation,
-    "development",
-    async (event) => {
-      delivered.add(event.id);
+test("openclaw attempt subscriber tracks all three model APIs, suppresses ambiguous traceparents, and emits once per request", async (t) => {
+  const diagnosticModuleUrl = `data:text/javascript,${encodeURIComponent(`
+    export function formatDiagnosticTraceparent(trace) {
+      if (!trace || typeof trace.traceId !== "string" || typeof trace.spanId !== "string") {
+        return undefined;
+      }
+      if (!/^[a-f0-9]{32}$/.test(trace.traceId) || !/^[a-f0-9]{16}$/.test(trace.spanId)) {
+        return undefined;
+      }
+      const flags = typeof trace.traceFlags === "string" && /^[a-f0-9]{2}$/.test(trace.traceFlags)
+        ? trace.traceFlags
+        : "01";
+      return "00-" + trace.traceId + "-" + trace.spanId + "-" + flags;
+    }
+  `)}`;
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === "openclaw/plugin-sdk/diagnostic-runtime") {
+        return { url: diagnosticModuleUrl, shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
     },
-    queueDir,
+  });
+  t.after(() => hooks.deregister());
+
+  const { subscribeOpenClawAttempts } =
+    await import("../../deploy/runtime/managed-runtime-audit/openclaw.mjs");
+  const events: Record<string, unknown>[] = [];
+  const subscriber = subscribeOpenClawAttempts((event: Record<string, unknown>) =>
+    events.push(event),
   );
-  t.after(() => queue.close());
+  t.after(() => subscriber.close());
 
-  // A failed open is not sticky: once the directory is usable, the next write succeeds.
-  await writeFile(queueDir, "");
-  await assert.rejects(queue.enqueue(chatEvent("prn_open")), AuditAppendUnavailableError);
-  await rm(queueDir);
-  const first = chatEvent("prn_first");
-  assert.equal(await queue.enqueue(first), true);
+  const created = channel("undici:request:create");
+  const received = channel("undici:request:headers");
+  const failed = channel("undici:request:error");
+  const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 
-  // Another process holds the queue's write lock. The caller's event loop keeps
-  // turning while the write waits, and the write fails closed after the busy timeout.
-  const lock = new DatabaseSync(join(queueDir, "events.sqlite"));
-  lock.exec("BEGIN IMMEDIATE");
-  let settled = false;
-  const blocked = queue.enqueue(chatEvent("prn_blocked"));
-  blocked.then(
-    () => (settled = true),
-    () => (settled = true),
+  const traceFor = (byte: string) => ({
+    traceId: byte.repeat(32),
+    spanId: byte.repeat(16),
+    traceFlags: "01",
+  });
+  const traceparentFor = (byte: string) => `00-${byte.repeat(32)}-${byte.repeat(16)}-01`;
+
+  const responsesFields = {
+    sessionId: "sess-1",
+    turnId: "turn-1",
+    modelCallId: "call-responses",
+    provider: "openai",
+    model: "gpt-4.1",
+  };
+  const completionsFields = {
+    sessionId: "sess-1",
+    turnId: "turn-1",
+    modelCallId: "call-completions",
+    provider: "compatible",
+    model: "gpt-4.1",
+  };
+  const messagesFields = {
+    sessionId: "sess-1",
+    turnId: "turn-1",
+    modelCallId: "call-messages",
+    provider: "anthropic",
+    model: "claude-sonnet-4-5",
+  };
+
+  subscriber.model(responsesFields, traceFor("a"), true, "openai-responses");
+  subscriber.model(completionsFields, traceFor("b"), true, "openai-completions");
+  subscriber.model(messagesFields, traceFor("c"), true, "anthropic-messages");
+
+  // 1. /responses with query string: headers followed by stream error emits ONLY the HTTP status once.
+  const reqResponses = {
+    method: "POST",
+    path: "/v1/responses?stream=true",
+    headers: ["TraceParent", traceparentFor("a")],
+  };
+  created.publish({ request: reqResponses });
+  received.publish({ request: reqResponses, response: { statusCode: 200 } });
+  failed.publish({ request: reqResponses, error: new Error("late stream error") });
+
+  // 2. /chat/completions: HTTP 503 then retry HTTP 200 increments attempt 1 -> 2.
+  const reqComp1 = {
+    method: "POST",
+    path: "/v1/chat/completions",
+    headers: ["traceparent", traceparentFor("b")],
+  };
+  const reqComp2 = {
+    method: "POST",
+    path: "/v1/chat/completions",
+    headers: ["traceparent", traceparentFor("b")],
+  };
+  created.publish({ request: reqComp1 });
+  received.publish({ request: reqComp1, response: { statusCode: 503 } });
+  created.publish({ request: reqComp2 });
+  received.publish({ request: reqComp2, response: { statusCode: 200 } });
+
+  // 3. /messages: transport error before headers emits failureCode TRANSPORT_ERROR.
+  const reqMessages = {
+    method: "POST",
+    path: "/v1/messages",
+    headers: ["traceparent", traceparentFor("c")],
+  };
+  created.publish({ request: reqMessages });
+  failed.publish({ request: reqMessages, error: new Error("ECONNRESET") });
+
+  // 4. Duplicate traceparent across two concurrent model calls suppresses tracking as ambiguous.
+  const ambiguousTrace = traceFor("d");
+  subscriber.model(
+    { ...responsesFields, modelCallId: "call-ambiguous-1" },
+    ambiguousTrace,
+    true,
+    "openai-responses",
   );
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(settled, false);
-  await assert.rejects(blocked, AuditAppendUnavailableError);
-  lock.exec("ROLLBACK");
-  lock.close();
+  subscriber.model(
+    { ...responsesFields, modelCallId: "call-ambiguous-2" },
+    ambiguousTrace,
+    true,
+    "openai-responses",
+  );
+  const reqAmbiguous = {
+    method: "POST",
+    path: "/v1/responses",
+    headers: ["traceparent", traceparentFor("d")],
+  };
+  created.publish({ request: reqAmbiguous });
+  received.publish({ request: reqAmbiguous, response: { statusCode: 200 } });
 
-  // Writes that arrive together share one transaction and each resolves after it commits.
-  const together = Array.from({ length: 8 }, (_, i) => chatEvent(`prn_group_${i}`));
+  // 5. Duplicate traceparent headers on one request, wrong path, or ended call are ignored.
+  const reqDupHeader = {
+    method: "POST",
+    path: "/v1/responses",
+    headers: ["traceparent", traceparentFor("a"), "traceparent", traceparentFor("a")],
+  };
+  created.publish({ request: reqDupHeader });
+  received.publish({ request: reqDupHeader, response: { statusCode: 200 } });
+  subscriber.model(responsesFields, traceFor("a"), false, "openai-responses");
+  const reqAfterEnd = {
+    method: "POST",
+    path: "/v1/responses",
+    headers: ["traceparent", traceparentFor("a")],
+  };
+  created.publish({ request: reqAfterEnd });
+  received.publish({ request: reqAfterEnd, response: { statusCode: 200 } });
+
+  await flush();
+  assert.equal(events.length, 4);
   assert.deepEqual(
-    await Promise.all(together.map((event) => queue.enqueue(event))),
-    together.map(() => true),
+    events.map(({ modelCallId, attempt, httpStatus, failureCode, modelAttemptId }) => ({
+      modelCallId,
+      attempt,
+      httpStatus,
+      failureCode,
+      modelAttemptId,
+    })),
+    [
+      {
+        modelCallId: "call-responses",
+        attempt: 1,
+        httpStatus: 200,
+        failureCode: undefined,
+        modelAttemptId: createHash("sha256")
+          .update(`${traceparentFor("a")}:1`)
+          .digest("hex"),
+      },
+      {
+        modelCallId: "call-completions",
+        attempt: 1,
+        httpStatus: 503,
+        failureCode: undefined,
+        modelAttemptId: createHash("sha256")
+          .update(`${traceparentFor("b")}:1`)
+          .digest("hex"),
+      },
+      {
+        modelCallId: "call-completions",
+        attempt: 2,
+        httpStatus: 200,
+        failureCode: undefined,
+        modelAttemptId: createHash("sha256")
+          .update(`${traceparentFor("b")}:2`)
+          .digest("hex"),
+      },
+      {
+        modelCallId: "call-messages",
+        attempt: 1,
+        httpStatus: undefined,
+        failureCode: "TRANSPORT_ERROR",
+        modelAttemptId: createHash("sha256")
+          .update(`${traceparentFor("c")}:1`)
+          .digest("hex"),
+      },
+    ],
   );
-  // The queue's worker thread deletes a delivered row after the delivery callback returns.
-  const drained = new DatabaseSync(join(queueDir, "events.sqlite"), { readOnly: true });
-  try {
-    const stored = drained.prepare("SELECT count(*) AS n FROM events");
-    await waitUntil(
-      "grouped chat audit events to drain",
-      () =>
-        [first, ...together].every((event) => delivered.has(event.id)) &&
-        (stored.get() as { n: number }).n === 0,
+});
+
+test("audit message lookup rejects non-user, truncated, oversized UTF-8, and mismatched-runId replies and enforces concurrency limit", async (t) => {
+  const dir = await temporaryDirectory(t, "audit-message-client-");
+  const { key, cert } = await selfSigned(dir, { subjectAltName: "IP:127.0.0.1" });
+  const previousCa = getCACertificates("default");
+  setDefaultCACertificates([...previousCa, cert]);
+  t.after(() => setDefaultCACertificates(previousCa));
+
+  interface PeerSocket {
+    on(event: "message", handler: (data: Buffer) => void): void;
+    send(data: string): void;
+    terminate(): void;
+  }
+  const server = createHttpsServer({ key, cert });
+  const controllerRequire = createRequire(
+    new URL("../../apps/controller/package.json", import.meta.url),
+  );
+  const { WebSocketServer } = createRequire(controllerRequire.resolve("@openclaw/gateway-client"))(
+    "ws",
+  ) as {
+    WebSocketServer: new (options: { server: typeof server }) => {
+      clients: Set<PeerSocket>;
+      on(
+        event: "connection",
+        handler: (
+          peer: PeerSocket,
+          request: { url?: string; headers: Record<string, string | undefined> },
+        ) => void,
+      ): void;
+      close(callback: (error?: Error) => void): void;
+    };
+  };
+  const peers = new WebSocketServer({ server });
+  t.after(async () => {
+    for (const peer of peers.clients) {
+      peer.terminate();
+    }
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) => {
+      peers.close((error) => (error ? reject(error) : resolve()));
+    });
+  });
+
+  const revision = {
+    id: `rev_${randomUUID()}`,
+    namespaceId: `ns_${randomUUID()}`,
+    agentId: `agt_${randomUUID()}`,
+    compute: { id: "k8s-test", implementation: "kubernetes" },
+  } as unknown as AgentRevision;
+  const expectedPath = auditMessageRoute(revision);
+  const sessionId = "sess-audit-msg";
+  const turnId = "turn-audit-msg";
+  const messageId = "msg-audit-1";
+
+  let messageHandler: (
+    params: Record<string, unknown>,
+  ) => Promise<Record<string, unknown>> = async () => ({
+    ok: true,
+    message: {
+      role: "user",
+      content: "hello from user",
+      __openclaw: { id: messageId, runId: turnId },
+    },
+  });
+  let messageGetCalls = 0;
+
+  peers.on("connection", (peer, request) => {
+    assert.equal(request.url, expectedPath);
+    assert.equal(request.headers["x-api-key"], "gateway-audit-key");
+    peer.on("message", (data) => {
+      const frame = JSON.parse(data.toString("utf8")) as {
+        type: string;
+        id: string;
+        method: string;
+        params?: Record<string, unknown>;
+      };
+      if (frame.method === "connect") {
+        peer.send(
+          JSON.stringify({
+            type: "res",
+            id: frame.id,
+            ok: true,
+            payload: {
+              type: "hello-ok",
+              protocol: 4,
+              server: { version: "test", connId: "audit-msg-test" },
+              features: { methods: ["sessions.resolve", "chat.message.get"], events: [] },
+              snapshot: {},
+              auth: { role: "operator", scopes: [AUDIT_MESSAGE_SCOPE] },
+              policy: { maxPayload: 1048576, maxBufferedBytes: 1048576, tickIntervalMs: 30000 },
+            },
+          }),
+        );
+        return;
+      }
+      if (frame.method === "sessions.resolve") {
+        peer.send(
+          JSON.stringify({
+            type: "res",
+            id: frame.id,
+            ok: true,
+            payload: { ok: true, key: "agent:main:audit" },
+          }),
+        );
+        return;
+      }
+      assert.equal(frame.method, "chat.message.get");
+      messageGetCalls += 1;
+      void messageHandler(frame.params ?? {}).then((payload) => {
+        peer.send(JSON.stringify({ type: "res", id: frame.id, ok: true, payload }));
+      });
+    });
+    peer.send(
+      JSON.stringify({
+        type: "event",
+        event: "connect.challenge",
+        payload: { nonce: "audit-msg-nonce", ts: Date.now() },
+      }),
     );
-  } finally {
-    drained.close();
+  });
+
+  const port = await listen(t, server);
+  const computeDriver = {
+    id: "k8s-test",
+    implementation: "kubernetes",
+    getGatewayEndpoint: () => `wss://127.0.0.1:${port}`,
+  } as unknown as ComputeDriver;
+  const read = () =>
+    readAgentAuditMessage({
+      computeDriver,
+      revision,
+      gatewayApiKey: async () => "gateway-audit-key",
+      sessionId,
+      turnId,
+      messageId,
+    });
+
+  // Valid user message succeeds.
+  assert.deepEqual(await read(), { role: "user", text: "hello from user" });
+
+  // Non-user roles, truncated flag, runId mismatch, and oversized UTF-8 text all return undefined.
+  const oversizedUtf8 = "é".repeat(Math.floor(AGENT_AUDIT_MESSAGE_BYTES / 2) + 1);
+  assert.ok(oversizedUtf8.length <= AGENT_AUDIT_MESSAGE_BYTES);
+  assert.ok(Buffer.byteLength(oversizedUtf8) > AGENT_AUDIT_MESSAGE_BYTES);
+  const rejectedPayloads: [string, Record<string, unknown>][] = [
+    [
+      "assistant role",
+      {
+        ok: true,
+        message: {
+          role: "assistant",
+          content: "reply",
+          __openclaw: { id: messageId, runId: turnId },
+        },
+      },
+    ],
+    [
+      "system role",
+      {
+        ok: true,
+        message: {
+          role: "system",
+          content: "prompt",
+          __openclaw: { id: messageId, runId: turnId },
+        },
+      },
+    ],
+    [
+      "truncated message",
+      {
+        ok: true,
+        message: {
+          role: "user",
+          content: "partial",
+          __openclaw: { id: messageId, runId: turnId, truncated: true },
+        },
+      },
+    ],
+    [
+      "oversized UTF-8 text",
+      {
+        ok: true,
+        message: {
+          role: "user",
+          content: oversizedUtf8,
+          __openclaw: { id: messageId, runId: turnId },
+        },
+      },
+    ],
+    [
+      "runId mismatch",
+      {
+        ok: true,
+        message: {
+          role: "user",
+          content: "wrong turn",
+          __openclaw: { id: messageId, runId: "other-turn" },
+        },
+      },
+    ],
+  ];
+  for (const [label, payload] of rejectedPayloads) {
+    messageHandler = async () => payload;
+    assert.equal(await read(), undefined, `expected ${label} to be rejected`);
   }
 
-  // Close lets a write already sent finish before the database closes.
-  const last = chatEvent("prn_last");
-  const pending = queue.enqueue(last);
-  await queue.close();
-  assert.equal(await pending, true);
-  await assert.rejects(queue.enqueue(chatEvent("prn_closed")), AuditAppendUnavailableError);
-  const saved = new DatabaseSync(join(queueDir, "events.sqlite"), { readOnly: true });
-  try {
-    assert.deepEqual(
-      saved
-        .prepare("SELECT id FROM events")
-        .all()
-        .map(({ id }) => id),
-      [last.id],
-    );
-  } finally {
-    saved.close();
-  }
+  // Concurrency cap: 4 concurrent lookups are admitted, the 5th fails closed immediately.
+  let arrived = 0;
+  const allFourArrived = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  messageHandler = async () => {
+    arrived += 1;
+    if (arrived === 4) {
+      allFourArrived.resolve();
+    }
+    await release.promise;
+    return {
+      ok: true,
+      message: {
+        role: "user",
+        content: "concurrent ok",
+        __openclaw: { id: messageId, runId: turnId },
+      },
+    };
+  };
+  const inFlight = [read(), read(), read(), read()];
+  await allFourArrived.promise;
+  const callsBeforeFifth = messageGetCalls;
+  await assert.rejects(read(), DependencyUnavailableError);
+  assert.equal(
+    messageGetCalls,
+    callsBeforeFifth,
+    "5th concurrent read must be rejected before contacting the Gateway",
+  );
+  release.resolve();
+  assert.deepEqual(
+    await Promise.all(inFlight),
+    Array.from({ length: 4 }, () => ({ role: "user", text: "concurrent ok" })),
+  );
+  // Active count returns to 0 after completion so subsequent reads succeed.
+  assert.deepEqual(await read(), { role: "user", text: "concurrent ok" });
 });

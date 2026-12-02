@@ -118,7 +118,7 @@ Better Auth to PostgreSQL through the [public binding](../reference/postgres-aut
 The session token stays in an HttpOnly cookie. The
 [Console](platform-console.md#2-resolve-the-session-before-private-reads)
 clears retained views and drafts when the session key changes.
-`apps/controller/src/auth/password-sign-out.ts:passwordSignOut` clears the
+`apps/controller/src/auth/password-sign-out.ts:createPasswordSignOut` clears the
 cookie after it confirms session deletion. In PostgreSQL, State commits the
 deletion and the `authentication.logout` record together. Storage failure
 returns `503` and leaves the cookie intact for retry.

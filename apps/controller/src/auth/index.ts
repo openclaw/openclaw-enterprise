@@ -15,6 +15,7 @@ import {
   type AuthPrincipalSeedOptions,
 } from "@openclaw-enterprise/iam";
 import {
+  PostgresCommitOutcomeUnknownError,
   PostgresHumanAuthentication,
   CallerStateDeniedError,
   ScopeViolationError,
@@ -268,11 +269,10 @@ export interface ControllerAuthOptions {
    */
   readonly knownDeviceState?: KnownDeviceAccountState;
   /**
-   * Password-only sign-in observations. PostgreSQL records successful sign-ins in the
+   * Password-only sign-in refusal observations. PostgreSQL records successful sign-ins in the
    * State transaction that creates the session.
    */
   readonly passwordSignInAudit?: {
-    accepted?(userId: string): Promise<void>;
     refused(requestId: string): Promise<void>;
   };
   /** Receives runtime operational events, such as a sign-in lane entering the slow lane. */
@@ -580,8 +580,8 @@ function serviceKeyNameRefusal(error: unknown): boolean {
 
 /** A curated auth endpoint answered 5xx: its database or audit store failed. */
 class AuthDependencyUnavailable extends Error {
-  constructor() {
-    super("Authentication dependency unavailable.");
+  constructor(cause?: unknown) {
+    super("Authentication dependency unavailable.", cause === undefined ? undefined : { cause });
     this.name = "AuthDependencyUnavailable";
   }
 }
@@ -866,6 +866,26 @@ function privateEndpointOperation(path: string): AuthLibraryOperation {
   return path.endsWith("/result") ? "provider-result" : "provider-start";
 }
 
+const commitOutcomeUnknownRequests = new WeakSet<FastifyRequest>();
+
+/** Whether an auth endpoint answered 503 after an uncertain PostgreSQL commit outcome. */
+export function isAuthCommitOutcomeUnknown(request: FastifyRequest): boolean {
+  return commitOutcomeUnknownRequests.has(request);
+}
+
+function isCommitOutcomeUnknown(error: unknown): boolean {
+  const seen = new Set<unknown>();
+  let current: unknown = error;
+  while (current !== null && typeof current === "object" && !seen.has(current)) {
+    if (current instanceof PostgresCommitOutcomeUnknownError) {
+      return true;
+    }
+    seen.add(current);
+    current = (current as { readonly cause?: unknown }).cause;
+  }
+  return false;
+}
+
 async function sendAuthEndpoint(
   operation: AuthLibraryOperation,
   request: FastifyRequest,
@@ -886,6 +906,31 @@ async function sendAuthEndpoint(
       meta: { requestId: request.id },
     });
   } catch (error) {
+    if (isCommitOutcomeUnknown(error)) {
+      commitOutcomeUnknownRequests.add(request);
+      try {
+        const operationId =
+          (request.routeOptions?.schema as { readonly operationId?: string } | undefined)
+            ?.operationId ?? operation;
+        request.log.error({
+          event: "http.commit_outcome_unknown",
+          requestId: request.id,
+          operationId,
+          code: "COMMIT_OUTCOME_UNKNOWN",
+        });
+      } catch {
+        // A failed diagnostic must never replace the 503 response.
+      }
+      reply.status(503).send({
+        error: {
+          code: "DEPENDENCY_UNAVAILABLE",
+          message:
+            "The operation outcome is unknown. Do not retry automatically; inspect current state before a deliberate new action.",
+        },
+        meta: { requestId: request.id },
+      });
+      return;
+    }
     const failure = authFailure(error);
     if (error instanceof SignInRateLimited) {
       reply.header("retry-after", String(error.retryAfterSeconds));
@@ -1470,7 +1515,7 @@ function controllerAuth(
       } catch {
         // Logging never changes the answer.
       }
-      throw new AuthDependencyUnavailable();
+      throw new AuthDependencyUnavailable(error);
     }
     if (!response.ok) {
       if (response.status === 429) {
@@ -1679,16 +1724,6 @@ function controllerAuth(
             }
             throw error;
           }
-          if (audit?.accepted !== undefined) {
-            try {
-              await audit.accepted(result.response.user.id);
-            } catch (error) {
-              // No unaudited session is handed out.
-              const context = await auth.$context;
-              await context.internalAdapter.deleteSession(result.response.token).catch(() => {});
-              throw error;
-            }
-          }
           // Only a successful sign-in marks the browser as a known device for this email.
           // Rejections throw; a success leaves the status unset (200).
           if ((result.status ?? 200) === 200 && accountState !== undefined) {
@@ -1725,10 +1760,13 @@ function controllerAuth(
         // Better Auth server API calls skip origin middleware without a Request context.
         requireSessionMutationOrigin(authHeaders(request.headers), expectedBrowserOrigin);
         const headers = sessionHeaders(request.headers, sessionCookieName);
-        if (sessionKeyHeader(headers) !== undefined) {
-          // A pinned tab ends only its own session; a cookie replaced by another
-          // sign-in is neither revoked nor cleared.
-          const current = responseSessionId(
+        const pinnedKey = sessionKeyHeader(headers);
+        let currentSessionId: string | undefined;
+        if (pinnedKey !== undefined || !humanLogin) {
+          if (pinnedKey !== undefined) {
+            requireSessionKey(headers, options.secret, undefined);
+          }
+          currentSessionId = responseSessionId(
             await api.getSession({
               headers,
               query: { disableCookieCache: true, disableRefresh: true },
@@ -1737,16 +1775,19 @@ function controllerAuth(
               returnStatus: false,
             }),
           );
-          if (current === undefined) {
-            throw new AdmissionFailure(401, "UNAUTHENTICATED", "The session key does not match.");
+          if (pinnedKey !== undefined) {
+            // A pinned tab ends only its own session; a cookie replaced by another
+            // sign-in is neither revoked nor cleared.
+            if (currentSessionId === undefined) {
+              throw new AdmissionFailure(401, "UNAUTHENTICATED", "The session key does not match.");
+            }
+            requireSessionKey(headers, options.secret, currentSessionId);
           }
-          requireSessionKey(headers, options.secret, current);
         }
         // Guarded logout already holds the user in its original State transaction.
         if (humanLogin) {
           return runPrivateEndpoint(request, "/oce/sign-out");
         }
-        const current = await resolveSession(request);
         const signOut = () =>
           api.signOut({
             headers,
@@ -1755,7 +1796,9 @@ function controllerAuth(
             returnStatus: true,
           });
         const revoke = () => passwordSessions?.run(request.id, signOut) ?? signOut();
-        return current === undefined ? revoke() : withSessionAuthority(current.id, revoke);
+        return currentSessionId === undefined
+          ? revoke()
+          : withSessionAuthority(currentSessionId, revoke);
       },
       (response) => response,
       { refused: "The controller session could not be revoked.", action: "Sign-out" },

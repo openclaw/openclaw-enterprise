@@ -1718,7 +1718,6 @@ export type AuditEventKind =
 export type AuditOutcome = "success" | "denied" | "failure";
 
 export const API_REQUEST_AUDIT_ACTIONS = {
-  received: "openclaw.api.request.received",
   admitted: "openclaw.api.request.admitted",
   result: "openclaw.api.request.result",
 } as const;
@@ -1732,7 +1731,6 @@ export const CONTROLLER_WORK_AUDIT_ACTIONS = {
 } as const;
 
 export type ApiRequestAuditObservation =
-  | { readonly action: typeof API_REQUEST_AUDIT_ACTIONS.received; readonly outcome: "success" }
   | { readonly action: typeof API_REQUEST_AUDIT_ACTIONS.admitted; readonly outcome: "success" }
   | {
       readonly action: typeof API_REQUEST_AUDIT_ACTIONS.result;

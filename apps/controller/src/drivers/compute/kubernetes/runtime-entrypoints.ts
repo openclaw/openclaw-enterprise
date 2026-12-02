@@ -716,12 +716,13 @@ function pluginRuntimeHelpers(
   includeOpenClawInstaller: boolean,
   includeWorkspaceProbeTransport = false,
   inspectedWorkspace = false,
-  codexOwner?: "compute" | "provider",
+  immutableProviderCommand = false,
 ): string {
   // Provider-owned commands must match the stored admission byte for byte. Managed
   // PAT launches already skip disabled-only preparation with the transport verifier.
-  const skipDisabledCatalog =
-    codexOwner === "provider" ? "" : " || !hasEnabledPluginSelections(runtime)";
+  const skipDisabledCatalog = immutableProviderCommand
+    ? ""
+    : " || !hasEnabledPluginSelections(runtime)";
   // Keep the shared OpenShell launcher within its command size limit.
   const transport = includeWorkspaceProbeTransport
     ? {
@@ -1234,14 +1235,7 @@ function startPluginRuntimeStatusServer(readiness) {
       await answerRuntimeReadiness(response, readiness);
       return;
     }
-${
-  codexOwner === "compute"
-    ? `    if (request.method === "GET" && pathname === "/runtime/codex-attempts" && audit) {
-      return audit.serve(request, response);
-    }
-`
-    : ""
-}    const remote = pathname === REMOTE_PLUGIN_STATUS_PATH && process.env.OPENCLAW_REMOTE_PLUGIN_STATUS === "true";
+    const remote = pathname === REMOTE_PLUGIN_STATUS_PATH && process.env.OPENCLAW_REMOTE_PLUGIN_STATUS === "true";
     if (remote) {
       const expected = Buffer.from(remotePluginStatusAuthorization());
       const supplied = Buffer.from(typeof request.headers.authorization === "string" ? request.headers.authorization : "");
@@ -4553,7 +4547,7 @@ const { mkdirSync, mkdtempSync, rmSync } = require("node:fs");
 const { spawn, spawnSync } = require("node:child_process");
 const { performance } = require("node:perf_hooks");
 
-${pluginRuntimeHelpers(!withNode, false, false, computeOwned ? "compute" : "provider")}
+${pluginRuntimeHelpers(!withNode, false, false, !computeOwned)}
 ${AUTH_PROBE_FAILURE_HELPER}
 ${CODEX_FAILURE_OUTPUT_CLASS_HELPER}
 ${CODEX_STDERR_FILTER_HELPER}
@@ -4632,7 +4626,7 @@ ${
 }
 }
 
-${computeOwned ? "let audit;\n" : ""}startPluginRuntimeStatusServer(agentRuntimeReady);
+startPluginRuntimeStatusServer(agentRuntimeReady);
 const loginMode = process.env.CODEX_LOGIN_MODE;
 const apiKey = process.env.OPENAI_API_KEY;
 const accessToken = process.env.CODEX_ACCESS_TOKEN;
@@ -5181,27 +5175,14 @@ ${disableUnboundedConnectionRetries ? '    "--disable", "unbounded_connection_re
       return;
     }
   }
-${
-  computeOwned
-    ? `  const childEnv = codexChildEnvironment();
-  if (process.env.OCE_CODEX_ATTEMPT_AUDIT === "1") {
-    try {
-      audit = await require("/app/oce-plugins/oce-runtime-audit/codex-worker.mjs")
-        .configureServingAudit(childEnv, nativeArguments);
-    } catch {
-      console.warn("Codex request audit is unavailable.");
-    }
-  }
-`
-    : ""
-}  publishRuntimeReady();
+  publishRuntimeReady();
   // Preparation, when required, has exited before the serving process starts.
   logStartupPhase("native-spawn", startupPhaseOrigin);
   const child = spawn(
     "codex",
     [...nativeArguments, "--listen", "ws://0.0.0.0:" + process.env.APP_SERVER_PORT,
       "--ws-auth", "capability-token", "--ws-token-sha256", digest],
-    { stdio: ["inherit", "inherit", "pipe"], cwd: workspaceDirectory, env: ${computeOwned ? "childEnv" : "codexChildEnvironment()"} },
+    { stdio: ["inherit", "inherit", "pipe"], cwd: workspaceDirectory, env: codexChildEnvironment() },
   );
   forwardTermination(child);
   const codexStderrDone = child.stderr ? forwardCodexStderr(child.stderr) : Promise.resolve();
@@ -5946,15 +5927,12 @@ export const AGENT_WITH_NODE_ENTRYPOINT = agentWithNodeEntrypoint(providerCodexA
 export const PROTECTED_CODEX_WITH_NODE_ENTRYPOINT = agentWithNodeEntrypoint(
   protectedProviderCodexArguments,
 );
-// Both children must fit the 64 KiB command budget with audit reporting enabled.
-// Quality 8 leaves room for the launcher and keeps module initialization fast.
 export const COMPUTE_AGENT_WITH_NODE_ENTRYPOINT = agentWithNodeEntrypoint(
-  compactNodeChildArguments(agentRuntimeEntrypoint({ withNode: true, computeOwned: true }), 8),
+  nodeProgramArguments(agentRuntimeEntrypoint({ withNode: true, computeOwned: true })),
 );
 export const COMPUTE_PROTECTED_CODEX_WITH_NODE_ENTRYPOINT = agentWithNodeEntrypoint(
-  compactNodeChildArguments(
+  nodeProgramArguments(
     agentRuntimeEntrypoint({ withNode: true, computeOwned: true, protected: true }),
-    8,
   ),
 );
 

@@ -1019,14 +1019,11 @@ function job(
   }
   const application = preflightContainer(applicationReference);
   const container: Container = selectFields(application, containerFields);
-  // Startup checks neither serve chat nor open the audit transport. The current API
-  // can own the queue claim. On first upgrade, Helm has yet to create the claim
-  // and cert-manager has yet to issue the listener and CA Secrets.
+  // Startup checks do not open the runtime audit transport. On first upgrade,
+  // cert-manager has yet to issue the listener and CA Secrets.
   if (container.volumeMounts) {
     container.volumeMounts = container.volumeMounts.filter(({ name }) =>
-      component === "api"
-        ? name !== "http-chat-audit" && name !== "runtime-audit-tls"
-        : name !== "runtime-audit-ca",
+      component === "api" ? name !== "runtime-audit-tls" : name !== "runtime-audit-ca",
     );
   }
   // The image entrypoint is node; name it so a chart command cannot change the check.

@@ -609,7 +609,7 @@ test(
       );
       return rows;
     };
-    const unlockLedger = async () => {
+    const lockLedger = async () => {
       const locker = await migrator.connect();
       await locker.query("BEGIN");
       try {
@@ -631,7 +631,7 @@ test(
     // The ledger lock must prevent a valid login from committing any session, even
     // before the timeout response. A later compensating delete cannot pass this check.
     const countBefore = await sessionCount();
-    const releaseLoginLedger = await unlockLedger();
+    const releaseLoginLedger = await lockLedger();
     const pendingLogin = injectJson(app, "POST", "/api/auth/sign-in/email", {
       body: credentials,
       headers: { origin: authBaseURL },
@@ -665,7 +665,7 @@ test(
     assert.equal(await sessionCount(), countBefore + 1);
 
     // A failed audit write must roll back deletion and retain the valid browser session.
-    const releaseLogoutLedger = await unlockLedger();
+    const releaseLogoutLedger = await lockLedger();
     try {
       const refused = await injectJson(app, "POST", "/api/auth/sign-out", { session });
       assertApiError(refused, 503, "DEPENDENCY_UNAVAILABLE");

@@ -82,6 +82,27 @@ export function createCredentialClientCleanup(
     }
   }
 
+  async function auditCleanup(
+    audit: PlatformUnitOfWork["audit"],
+    id: string,
+    outcome: "success" | "failure",
+  ) {
+    await audit.append({
+      id: `aud_${crypto.randomUUID()}`,
+      installationId,
+      occurredAt: timestamp(),
+      kind: "mutation",
+      actorId: "unresolved",
+      actor: { unresolved: true },
+      source: "occ",
+      action: "openclaw.credential_clients.cleanup",
+      resource: { kind: "installation", id: installationId },
+      outcome,
+      ...(outcome === "failure" ? { reasonCode: "CREDENTIAL_CLIENT_CLEANUP_RETRY" } : {}),
+      details: { credentialClientId: id },
+    });
+  }
+
   async function remove(
     clients: CredentialClientRepository,
     client: StoredCredentialClient,
@@ -151,20 +172,7 @@ export function createCredentialClientCleanup(
         } else {
           await forget(credentialClients, id);
         }
-        await audit.append({
-          id: `aud_${crypto.randomUUID()}`,
-          installationId,
-          occurredAt: timestamp(),
-          kind: "mutation",
-          actorId: "unresolved",
-          actor: { unresolved: true },
-          source: "occ",
-          action: "openclaw.credential_clients.cleanup",
-          resource: { kind: "installation", id: installationId },
-          outcome: blocked ? "failure" : "success",
-          ...(blocked ? { reasonCode: "CREDENTIAL_CLIENT_CLEANUP_RETRY" } : {}),
-          details: { credentialClientId: id },
-        });
+        await auditCleanup(audit, id, blocked ? "failure" : "success");
         return blocked;
       });
       if (deferred) {
@@ -179,7 +187,7 @@ export function createCredentialClientCleanup(
     mode: "teardown" | "confirm",
     signal: AbortSignal,
   ) {
-    return recover(async ({ credentialClients }) => {
+    return recover(async ({ credentialClients, audit }) => {
       const clients = await credentialClients.lockNamespaceCleanups(namespaceId);
       let observed = false;
       for (const client of clients) {
@@ -204,6 +212,7 @@ export function createCredentialClientCleanup(
       if (mode === "confirm") {
         for (const client of clients) {
           await forget(credentialClients, client.id);
+          await auditCleanup(audit, client.id, "success");
         }
       }
       return undefined;

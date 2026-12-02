@@ -378,9 +378,6 @@ export async function composePostgresDevelopment(
       await checkDatabaseReadiness();
       return { status: "ready" };
     });
-    app.addHook("onReady", async () =>
-      state.startHttpChatAuditDelivery(persistedInstallation, "development"),
-    );
     const stopTokenMaintenance = tokenService
       ? scheduleTokenServiceMaintenance(app, tokenService, config.logger)
       : undefined;

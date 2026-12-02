@@ -246,7 +246,12 @@ test("HTTP chat records the reason for interruption during the final permission 
         const role = memberRole(f, "chat-member");
         const index = role.permissions.findIndex(({ action }) => action === "operate");
         assert.notEqual(index, -1);
-        role.permissions.splice(index, 1);
+        const [removed] = role.permissions.splice(index, 1);
+        t.after(() => {
+          if (removed !== undefined) {
+            role.permissions.splice(index, 0, removed);
+          }
+        });
         resume.resolve();
       }
       await within(interrupted, "waiting for the relay to close the stream", 9000);
@@ -275,4 +280,96 @@ test("HTTP chat records the reason for interruption during the final permission 
       );
     });
   }
+});
+
+test("HTTP chat streaming distinguishes SSE error frames from truncated streams", async (t) => {
+  const f = await createConsoleAppFixture(t);
+  await f.bootstrap();
+  const namespace = await f.createNamespace("HTTP chat SSE audit", { ready: true });
+  const agent = await f.createAgent(
+    namespace.id,
+    "HTTP chat SSE Agent",
+    createHarnessConfiguration("openclaw", "gpt-4.1"),
+    { executionMode: "embedded" },
+  );
+  const { revision } = await f.seedActiveAgentRevision(namespace.id, agent.id);
+  const member = await f.createNamespaceMember("chat-sse-member", namespace.id, [
+    ["read", "agent"],
+    ["operate", "agent"],
+  ]);
+  const session = await f.signIn(member.credentials);
+  const path = `/agents/${agent.id}/chat`;
+  let streamBody = "";
+  const port = await listen(
+    t,
+    createServer((request, response) => {
+      request.resume();
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.end(streamBody);
+    }),
+  );
+  const compute = f.controller.selectedDriver("compute");
+  assert.ok(compute instanceof KubernetesComputeDriver);
+  const select = compute.getChatCompletionsEndpoint.bind(compute);
+  t.mock.method(compute, "getChatCompletionsEndpoint", (active: AgentRevision) => {
+    const selected = select(active);
+    if (selected.status !== "available") {
+      return selected;
+    }
+    const url = new URL(selected.url);
+    url.protocol = "http:";
+    url.host = `127.0.0.1:${port}`;
+    return { ...selected, url: url.href };
+  });
+
+  // An SSE error frame ending with [DONE] completes the HTTP stream as a recorded chat failure.
+  const errorStart = f.auditSink.events.length;
+  streamBody = 'data: {"error":{"message":"upstream failure"}}\n\ndata: [DONE]\n\n';
+  const failedResponse = await f.fetch(
+    new Request(new URL(path, f.origin), {
+      method: "POST",
+      headers: authenticatedHeaders(session, { "content-type": "application/json" }),
+      body: JSON.stringify({ messages: [{ role: "user", content: "Hello" }], stream: true }),
+    }),
+  );
+  assert.equal(failedResponse.status, 200);
+  assert.equal(await failedResponse.text(), streamBody);
+  const failedEvents = f.auditSink.events
+    .slice(errorStart)
+    .filter((event) => event.action.startsWith("openclaw.agents.chat."));
+  assert.deepEqual(
+    failedEvents.map((event) => [event.action, event.outcome, event.details?.revisionId]),
+    [
+      ["openclaw.agents.chat.admitted", "success", revision.id],
+      ["openclaw.agents.chat.failed", "failure", revision.id],
+    ],
+  );
+
+  // A truncated SSE stream missing [DONE] destroys the downstream response and records interrupted.
+  const truncatedStart = f.auditSink.events.length;
+  streamBody = 'data: {"id":"completion-trunc","choices":[{"delta":{"content":"hi"}}]}\n\n';
+  await assert.rejects(
+    f
+      .fetch(
+        new Request(new URL(path, f.origin), {
+          method: "POST",
+          headers: authenticatedHeaders(session, { "content-type": "application/json" }),
+          body: JSON.stringify({ messages: [{ role: "user", content: "Hello" }], stream: true }),
+        }),
+      )
+      .then((response) => response.text()),
+    { code: "ECONNRESET" },
+  );
+  const truncatedEvents = () =>
+    f.auditSink.events
+      .slice(truncatedStart)
+      .filter((event) => event.action.startsWith("openclaw.agents.chat."));
+  await waitUntil("truncated SSE interruption record", () => truncatedEvents().length >= 2);
+  assert.deepEqual(
+    truncatedEvents().map((event) => [event.action, event.outcome, event.details?.revisionId]),
+    [
+      ["openclaw.agents.chat.admitted", "success", revision.id],
+      ["openclaw.agents.chat.interrupted", "failure", revision.id],
+    ],
+  );
 });

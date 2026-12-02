@@ -1,5 +1,4 @@
 import { CredentialDeliveryReductions } from "./credential-delivery-reductions.ts";
-import { startHttpChatAuditQueue } from "./http-chat-audit-queue.ts";
 import type { PreparedTokenCurrentProof } from "@openclaw-enterprise/contracts";
 import {
   isCanonicalRepositoryNetworkPolicy,
@@ -1626,7 +1625,6 @@ interface GatewayRuntimeReplayScope {
 
 export class PostgresPlatformState implements PlatformStateStore {
   readonly auditSink: PlatformAuditSink;
-  private chatQueue: ReturnType<typeof startHttpChatAuditQueue> | undefined;
   private readonly pool: PostgresPool;
   private readonly queueOptions: PostgresWorkQueueOptions;
   private readonly preparedTokenProof: NonNullable<
@@ -1644,11 +1642,8 @@ export class PostgresPlatformState implements PlatformStateStore {
     this.bootstrapNativeIAM = options.bootstrapNativeIAM;
     const auditWriteTimeoutMs = options.auditWriteTimeoutMs;
     this.auditSink = {
-      append: async (event) => {
-        if (await this.chatQueue?.enqueue(event)) {
-          return;
-        }
-        await this.execute({
+      append: async (event) =>
+        this.execute({
           mode: "write",
           work: async (state, context) => {
             if (auditWriteTimeoutMs !== undefined) {
@@ -1663,22 +1658,8 @@ export class PostgresPlatformState implements PlatformStateStore {
             }
             await state.audit.append(event);
           },
-        });
-      },
+        }),
     };
-  }
-
-  startHttpChatAuditDelivery(installation: Installation, mode: "development" | "production") {
-    this.chatQueue ??= startHttpChatAuditQueue(installation, mode, async (event) => {
-      await this.transactReadCommitted(async (unit) => {
-        await this.boundAgentAuditTransaction(unit);
-        const current = await unit.installations.findInstallation(event.installationId);
-        if (current?.createdAt !== installation.createdAt) {
-          throw new ScopeViolationError("The audit queue belongs to a different Installation.");
-        }
-        await unit.audit.append(event);
-      });
-    });
   }
 
   setBootstrapNativeIAM(state: PersistedNativeIAMState): void {
@@ -1992,7 +1973,6 @@ export class PostgresPlatformState implements PlatformStateStore {
   }
 
   async close(): Promise<void> {
-    await this.chatQueue?.close();
     await this.pool.end();
   }
 
@@ -2065,14 +2045,38 @@ export class PostgresPlatformState implements PlatformStateStore {
 
   /** Revoke the revision's grant whatever its token: the caller has stopped its Gateway. */
   async removeGatewayRuntimeGrant(grant: GatewayRuntimeAuditGrant): Promise<void> {
-    await this.transact((unit) =>
-      this.queryInTransaction(
+    await this.transactReadCommitted(async (unit) => {
+      // Match register/append lock order so concurrent revocations and appends cannot deadlock.
+      await this.queryInTransaction(
+        unit,
+        `SELECT id FROM occ.agents WHERE namespace_id = $1 AND id = $2 FOR NO KEY UPDATE`,
+        [grant.namespaceId, grant.agentId],
+      );
+      await this.queryInTransaction(
         unit,
         `DELETE FROM occ.gateway_runtime_audit_grants
-       WHERE (namespace_id, agent_id, revision_id, runtime_source) = ($1, $2, $3, $4)`,
+         WHERE (namespace_id, agent_id, revision_id, runtime_source) = ($1, $2, $3, $4)`,
         [grant.namespaceId, grant.agentId, grant.agentRevisionId, grant.runtimeSource],
-      ),
+      );
+    });
+  }
+
+  private async lockGatewayRuntimeAuditAgent(
+    unit: PlatformUnitOfWork,
+    tokenDigest: string,
+  ): Promise<boolean> {
+    // Lock the Agent before its grant row so appends match register/remove lock order
+    // regardless of the join plan in the credential query below.
+    const locked = await this.queryInTransaction(
+      unit,
+      `SELECT id FROM occ.agents
+       WHERE (namespace_id, id) = (
+         SELECT namespace_id, agent_id FROM occ.gateway_runtime_audit_grants WHERE token_digest = $1
+       ) AND status = 'active'
+       FOR SHARE`,
+      [tokenDigest],
     );
+    return locked.rows.length === 1;
   }
 
   async hasGatewayRuntimeGrant(grant: GatewayRuntimeAuditGrant): Promise<boolean> {
@@ -2090,6 +2094,9 @@ export class PostgresPlatformState implements PlatformStateStore {
   ): Promise<boolean> {
     return this.transactReadCommitted(async (unit) => {
       await this.boundAgentAuditTransaction(unit);
+      if (!(await this.lockGatewayRuntimeAuditAgent(unit, tokenDigest))) {
+        return false;
+      }
       // Hold the credential through COMMIT. A revoked credential must not authorize a later append.
       const result = await this.queryInTransaction(
         unit,
@@ -2133,6 +2140,9 @@ export class PostgresPlatformState implements PlatformStateStore {
   ): Promise<"saved" | "unauthenticated" | "forbidden"> {
     return this.transactReadCommitted(async (unit) => {
       await this.boundAgentAuditTransaction(unit);
+      if (!(await this.lockGatewayRuntimeAuditAgent(unit, tokenDigest))) {
+        return "unauthenticated";
+      }
       // Keep the current credential locked through COMMIT. Its holder can relay
       // records only for the same Agent and the same registered destination.
       const senderResult = await this.queryInTransaction(
@@ -2502,7 +2512,6 @@ export class PostgresPlatformState implements PlatformStateStore {
       "findWorkAttempt",
       "hasRepositoryExecutionRedeployRequired",
       "repositoryExpiryState",
-      "scheduleGatewayAuditMaintenance",
       "latestRevisionMaintenanceKey",
       "countRefusedStopWaits",
     ]);

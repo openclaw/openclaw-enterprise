@@ -44,9 +44,9 @@ export function nodeProgramArguments(program: string): string[] {
 }
 
 /** Use Brotli where a rendered launch must fit a smaller command budget. */
-export function compactNodeChildArguments(program: string, quality = 11): string[] {
+export function compactNodeChildArguments(program: string): string[] {
   const packed = brotliCompressSync(withoutLineComments(program), {
-    params: { [constants.BROTLI_PARAM_QUALITY]: quality },
+    params: { [constants.BROTLI_PARAM_QUALITY]: 11 },
   });
   return [
     NODE_PROGRAM_LOADER.replace("inflateRawSync", "brotliDecompressSync"),

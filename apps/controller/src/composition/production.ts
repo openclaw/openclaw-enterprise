@@ -398,9 +398,6 @@ export async function composeProduction(
       await checkDatabaseReadiness();
       return { status: "ready" };
     });
-    app.addHook("onReady", async () =>
-      state.startHttpChatAuditDelivery(persistedInstallation, "production"),
-    );
     const stopTokenMaintenance = tokenService
       ? scheduleTokenServiceMaintenance(app, tokenService, config.logger)
       : undefined;

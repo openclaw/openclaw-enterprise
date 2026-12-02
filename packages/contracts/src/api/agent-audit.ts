@@ -1,7 +1,7 @@
 import { Type } from "typebox";
 import { Check } from "typebox/value";
 
-import { linkedTurnEntry, runtimeAuditPageEntry } from "../runtime-audit.ts";
+import { linkedTurnEntry, runtimeAuditPageEntry, RuntimeAuditReference } from "../runtime-audit.ts";
 import { AuditId, Meta, RequestId, RevisionId, Timestamp } from "./common.ts";
 
 export const AGENT_AUDIT_PAGE_LIMIT = 100;
@@ -45,14 +45,11 @@ export const AgentAuditQuery = Type.Object(
       }),
     ),
     cursor: Type.Optional(AgentAuditCursor),
-    end: Type.Optional(
-      Type.String({
-        format: "date-time",
-        pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
-        description:
-          "UTC end of the 24-hour period. The default is the current time. Use this only on the first page.",
-      }),
-    ),
+    end: Type.Optional({
+      ...Timestamp,
+      description:
+        "UTC end of the 24-hour period. The default is the current time. Use this only on the first page.",
+    }),
   },
   { additionalProperties: false },
 );
@@ -121,20 +118,14 @@ const AgentLifecycleAuditEntry = Type.Object(
   { additionalProperties: false },
 );
 
-const HttpChatReference = Type.String({
-  minLength: 1,
-  maxLength: 256,
-  pattern: "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-});
-
 const AgentHttpChatAuditDetails = Type.Object(
   {
     event: Type.Literal("http_chat"),
     action: Type.Enum(AGENT_HTTP_CHAT_AUDIT_ACTIONS),
     agentRevisionId: RevisionId,
-    messageCount: Type.Optional(Type.Integer({ minimum: 0 })),
+    messageCount: Type.Integer({ minimum: 0 }),
     completionIdHash: Type.Optional(Type.String({ pattern: "^[a-f0-9]{64}$" })),
-    turnId: Type.Optional(HttpChatReference),
+    turnId: Type.Optional(RuntimeAuditReference),
   },
   { additionalProperties: false },
 );
@@ -155,9 +146,9 @@ export function projectAgentHttpChatAuditDetails(
     event: "http_chat",
     action,
     agentRevisionId,
-    ...(messageCount === null ? {} : { messageCount }),
-    ...(completionIdHash === null ? {} : { completionIdHash }),
-    ...(turnId === null ? {} : { turnId }),
+    ...(messageCount == null ? {} : { messageCount }),
+    ...(completionIdHash == null ? {} : { completionIdHash }),
+    ...(turnId == null ? {} : { turnId }),
   };
   return Check(AgentHttpChatAuditDetails, projected) ? projected : undefined;
 }
@@ -170,8 +161,8 @@ export function projectAgentLifecycleAuditDetails(
   const projected = {
     event: "agent_lifecycle",
     action,
-    ...(agentRevisionId === null ? {} : { agentRevisionId }),
-    ...(provisioningPhase === null ? {} : { provisioningPhase }),
+    ...(agentRevisionId == null ? {} : { agentRevisionId }),
+    ...(provisioningPhase == null ? {} : { provisioningPhase }),
   };
   return Check(AgentLifecycleAuditDetails, projected) ? projected : undefined;
 }

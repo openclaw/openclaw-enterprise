@@ -362,10 +362,6 @@ the install as ready:
   admin, wildcard DNS and TLS for native admin and the shared cookie parent domain.
 - A default ReadWriteOnce storage class for dedicated Codex workspace claims and
   `runtime.gatewayStorageClassName` for gateway state.
-- A 1 Gi ReadWriteOnce volume that honours `fsGroup` for the API's
-  [HTTP chat audit queue](../../reference/agent-http-chat.md#queue-storage), on
-  every installation, with Control Plane audit on or off. Without a default
-  StorageClass, set `api.httpChatAuditStorageClassName` in the rendered `values.yaml`.
 - For Codex, the configured localhost seccomp profile installed and verified on
   every node selected by `runtime.nodeSelector`.
 - For Slack, [managed channel egress](../../reference/drivers/kubernetes-compute/channel-egress.md)

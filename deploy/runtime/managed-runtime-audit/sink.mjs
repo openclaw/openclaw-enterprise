@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { request } from "node:https";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -18,7 +18,9 @@ const defaultPaths = {
 const scopeCapacity = 256;
 // Keep room for a new revision when its predecessor has a full backlog.
 const totalCapacity = 2 * scopeCapacity;
+const maxHeld = 64;
 const retryMs = 15_000;
+const closeFlushMs = 1500;
 
 function encode(event) {
   const sessionId = event.sessionId && runtimeAuditReference(event.sessionId);
@@ -59,7 +61,11 @@ function openQueue(command, directory = defaultPaths.queueDirectory) {
   if (!command) {
     mkdirSync(directory, { mode: 0o700, recursive: true });
   }
-  const dir = lstatSync(directory);
+  let dir = lstatSync(directory);
+  if (!command && dir.isDirectory() && dir.uid === process.getuid() && (dir.mode & 0o077) !== 0) {
+    chmodSync(directory, 0o700);
+    dir = lstatSync(directory);
+  }
   if (!dir.isDirectory() || dir.uid !== process.getuid() || (dir.mode & 0o077) !== 0) {
     throw new Error("Invalid runtime audit queue directory.");
   }
@@ -157,8 +163,9 @@ export function createAuditSink(paths = defaultPaths) {
   const db = openQueue(undefined, paths.queueDirectory);
   const enqueue = db.prepare(`
     INSERT INTO observations(scope, revision_id, source, endpoint, body, verifier, signature)
-    SELECT ?, ?, ?, ?, ?, ?, ? WHERE (SELECT count(*) FROM observations) < ?
-      AND (SELECT count(*) FROM observations WHERE scope = ?) < ?
+    SELECT ?, ?, ?, ?, ?, ?, ?
+    WHERE (SELECT count(*) FROM observations WHERE held_status IS NULL) < ?
+      AND (SELECT count(*) FROM observations WHERE scope = ? AND held_status IS NULL) < ?
   `);
   const next = db.prepare(
     `SELECT rowid, scope, revision_id, source, endpoint, body, verifier, signature
@@ -170,18 +177,44 @@ export function createAuditSink(paths = defaultPaths) {
   const hold = db.prepare(
     "UPDATE observations SET held_status = ? WHERE scope = ? AND rowid = ? AND body = ?",
   );
+  const pruneHeld = db.prepare(`
+    DELETE FROM observations
+    WHERE rowid IN (
+      SELECT rowid FROM observations
+      WHERE held_status IS NOT NULL
+      ORDER BY rowid DESC
+      LIMIT -1 OFFSET ?
+    )
+  `);
   if (db.prepare("SELECT 1 FROM observations WHERE endpoint <> ? LIMIT 1").get(endpoint.href)) {
     process.emitWarning(
       "The runtime audit queue retains events for a different destination. They were not sent.",
     );
   }
   let sending = false;
+  let closing = false;
   let closed = false;
   let deliveryDelayed = false;
   let retryTimer;
   let globalRetryAt = 0;
+  let activeDrain;
+  let closePromise;
   const deferredScopes = new Map();
   const shutdown = new AbortController();
+
+  function holdRow(status, row) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      hold.run(status, row.scope, row.rowid, row.body);
+      pruneHeld.run(maxHeld);
+      db.exec("COMMIT");
+    } catch (error) {
+      if (db.isTransaction) {
+        db.exec("ROLLBACK");
+      }
+      throw error;
+    }
+  }
 
   function warnDelay() {
     if (!deliveryDelayed) {
@@ -194,11 +227,11 @@ export function createAuditSink(paths = defaultPaths) {
     clearTimeout(retryTimer);
     retryTimer = undefined;
     const times = globalRetryAt > Date.now() ? [globalRetryAt] : [...deferredScopes.values()];
-    if (!closed && times.length) {
+    if (!closing && times.length) {
       retryTimer = setTimeout(
         () => {
           retryTimer = undefined;
-          void drain();
+          startDrain();
         },
         Math.max(0, Math.min(...times) - Date.now()),
       );
@@ -233,14 +266,7 @@ export function createAuditSink(paths = defaultPaths) {
   }
 
   async function drain() {
-    if (sending || closed) {
-      return;
-    }
     const now = Date.now();
-    if (globalRetryAt > now) {
-      scheduleRetry();
-      return;
-    }
     globalRetryAt = 0;
     for (const [deferred, until] of deferredScopes) {
       if (until <= now) {
@@ -251,12 +277,12 @@ export function createAuditSink(paths = defaultPaths) {
     try {
       for (
         let row = next.get(endpoint.href, JSON.stringify([...deferredScopes.keys()]));
-        row;
+        row && !closed;
         row = next.get(endpoint.href, JSON.stringify([...deferredScopes.keys()]))
       ) {
         const delivery = prepareDelivery(row);
         if (delivery.invalid) {
-          hold.run(400, row.scope, row.rowid, row.body);
+          holdRow(400, row);
           process.emitWarning("Runtime audit event held for manual retry (HTTP 400).");
           continue;
         }
@@ -266,13 +292,14 @@ export function createAuditSink(paths = defaultPaths) {
           return;
         }
         if (status !== 204) {
-          if (status === 408 || status === 429 || status >= 500) {
+          if (status === 401 || status === 408 || status === 429 || status >= 500) {
             // A refusal for one old revision or credential must not stop delivery for another.
+            // Defer 401 so a lost-Secret Pod rollout or grant recovery can still deliver or replay.
             deferredScopes.set(`${row.scope}:${row.verifier}`, Date.now() + retryMs);
             warnDelay();
             continue;
           }
-          hold.run(status, row.scope, row.rowid, row.body);
+          holdRow(status, row);
           process.emitWarning("Runtime audit event held for manual retry (HTTP " + status + ").");
           continue;
         }
@@ -289,18 +316,33 @@ export function createAuditSink(paths = defaultPaths) {
       }
     } finally {
       sending = false;
+      activeDrain = undefined;
       scheduleRetry();
     }
   }
 
+  function startDrain() {
+    if (sending || closing) {
+      return;
+    }
+    if (globalRetryAt > Date.now()) {
+      scheduleRetry();
+      return;
+    }
+    const run = drain();
+    if (sending) {
+      activeDrain = run;
+    }
+  }
+
   // A separate operator process can release a held row while chat is idle.
-  const poll = setInterval(() => void drain(), retryMs);
+  const poll = setInterval(() => startDrain(), retryMs);
   poll.unref();
-  void drain();
+  startDrain();
   return {
     source,
     emit(event) {
-      if (closed) {
+      if (closing) {
         return;
       }
       try {
@@ -328,7 +370,7 @@ export function createAuditSink(paths = defaultPaths) {
             scopeCapacity,
           ).changes === 1
         ) {
-          void drain();
+          startDrain();
           return;
         }
       } catch {
@@ -339,13 +381,37 @@ export function createAuditSink(paths = defaultPaths) {
       );
     },
     close() {
-      if (!closed) {
+      if (closePromise) {
+        return closePromise;
+      }
+      closing = true;
+      clearInterval(poll);
+      clearTimeout(retryTimer);
+      retryTimer = undefined;
+      const pending = activeDrain;
+      if (!pending) {
         closed = true;
-        clearInterval(poll);
-        clearTimeout(retryTimer);
         shutdown.abort();
         db.close();
+        closePromise = Promise.resolve();
+        return closePromise;
       }
+      closePromise = (async () => {
+        const timeout = setTimeout(() => {
+          closed = true;
+          shutdown.abort();
+        }, closeFlushMs);
+        timeout.unref();
+        try {
+          await pending;
+        } finally {
+          clearTimeout(timeout);
+          closed = true;
+          shutdown.abort();
+          db.close();
+        }
+      })();
+      return closePromise;
     },
   };
 }
@@ -374,29 +440,40 @@ function manageQueue([command, eventId, ...extra]) {
       db.prepare("UPDATE observations SET held_status = NULL WHERE rowid = ?").run(rows[0].rowid);
       db.exec("COMMIT");
     } catch (error) {
-      db.exec("ROLLBACK");
+      if (db.isTransaction) {
+        db.exec("ROLLBACK");
+      }
       throw error;
     }
     return;
   }
   db.exec("BEGIN");
-  const counts = db
-    .prepare(
-      `
-    SELECT count(*) FILTER (WHERE scope = ? AND held_status IS NULL) AS pending,
-           count(*) FILTER (WHERE scope <> ?) AS otherScope FROM observations
-  `,
-    )
-    .get(scope, scope);
-  const held = db
-    .prepare(
-      `
-    SELECT json_extract(body, '$.eventId') AS eventId, held_status AS status
-    FROM observations WHERE held_status IS NOT NULL ORDER BY rowid
-  `,
-    )
-    .all();
-  db.exec("COMMIT");
+  let counts;
+  let held;
+  try {
+    counts = db
+      .prepare(
+        `
+      SELECT count(*) FILTER (WHERE scope = ? AND held_status IS NULL) AS pending,
+             count(*) FILTER (WHERE scope <> ?) AS otherScope FROM observations
+    `,
+      )
+      .get(scope, scope);
+    held = db
+      .prepare(
+        `
+      SELECT json_extract(body, '$.eventId') AS eventId, held_status AS status
+      FROM observations WHERE held_status IS NOT NULL ORDER BY rowid
+    `,
+      )
+      .all();
+    db.exec("COMMIT");
+  } catch (error) {
+    if (db.isTransaction) {
+      db.exec("ROLLBACK");
+    }
+    throw error;
+  }
   process.stdout.write(JSON.stringify({ ...counts, held }) + "\n");
 }
 
