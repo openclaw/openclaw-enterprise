@@ -4,6 +4,7 @@ import type {
   CredentialClientSecretInstance,
   CredentialClientSecretRegistration,
   Namespace,
+  GitHubAppClientSecretInstance,
   OAuthClientSecretInstance,
 } from "@openclaw-enterprise/contracts";
 import {
@@ -73,7 +74,8 @@ function checkValue(value: string) {
 /** Reject any URL the Gateway would change, collapse or refuse before reserving a write. */
 function checkedEndpoints(client: CredentialClientSecretRegistration) {
   if (client.kind !== "oauth2") {
-    throw new ResourceStateConflictError("This installation cannot store a signing key.");
+    // App keys are used only by the checked GitHub issuer. They grant no Gateway renewal authority.
+    return [];
   }
   const urls = [...client.allowedTokenUrls].sort();
   if (
@@ -208,7 +210,7 @@ export class OpenShellClientSecrets {
     const operator = this.options.gateway.credentialClientForNamespace(workspace);
     if (!operator.revealSecret) {
       throw new DependencyUnavailableError(
-        "OAuth consent requires OpenShell operator Secret access.",
+        "Client custody requires OpenShell operator Secret access.",
       );
     }
     return operator.revealSecret.bind(operator);
@@ -335,9 +337,6 @@ export class OpenShellClientSecrets {
 
   async rotate(client: CredentialClientSecretInstance, value: string, signal: AbortSignal) {
     checkValue(value);
-    if (client.kind !== "oauth2") {
-      conflict();
-    }
     const placed = await this.current(client, signal);
     const updated = assertIdentity(
       placed,
@@ -360,6 +359,25 @@ export class OpenShellClientSecrets {
   }
 
   async resolve(client: OAuthClientSecretInstance, signal: AbortSignal) {
+    // Enforce the public resolution boundary even for an untyped caller.
+    if (client.kind !== "oauth2") {
+      conflict();
+    }
+    return this.readValue(client, signal);
+  }
+
+  async withSigningKey<T>(
+    client: GitHubAppClientSecretInstance,
+    signal: AbortSignal,
+    sign: (key: string) => Promise<T>,
+  ) {
+    if (client.kind !== "github-app") {
+      conflict();
+    }
+    return sign(await this.readValue(client, signal));
+  }
+
+  private async readValue(client: CredentialClientSecretInstance, signal: AbortSignal) {
     const placed = await this.current(client, signal);
     const value = await this.operator(placed.workspace)(placed.workspace, placed.name, signal);
     if (

@@ -19,6 +19,11 @@ import {
 } from "../repo/github/access/registry.ts";
 import type { GitHubAppRepositorySelection } from "../repo/github/access/repository-grant.ts";
 
+export interface GitHubAppEnrollment {
+  readonly registry: GitHubRepositoryRegistry;
+  readonly repositoryNetworkPolicyCeiling: RepositoryNetworkPolicyCeiling;
+}
+
 interface GitHubAppSourceReceipt extends Required<
   Pick<ResolvedCredential, "credential" | "version" | "expiresAt">
 > {

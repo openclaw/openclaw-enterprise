@@ -44,6 +44,7 @@ const deliveryLabel = "openclaw.dev/credential-proxy-delivery";
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export interface OpenShellNativeProvider {
+  readonly repositoryNamespace?: Readonly<Namespace>;
   readonly workspace: string;
   readonly workspaceId: string;
   readonly name: string;
@@ -53,6 +54,7 @@ export interface OpenShellNativeProvider {
 }
 
 interface SourceWorkspace {
+  readonly namespace: Readonly<Namespace>;
   readonly client: OpenShellGatewayClient;
   readonly workspace: string;
   readonly workspaceId: string;
@@ -117,7 +119,6 @@ export class OpenShellProviderStore {
     if (
       source?.ownerCapability !== "token_service" ||
       source.tokenServiceInstanceId !== this.options.tokenServiceInstanceId ||
-      source.type === "github-app-installation" ||
       source.state !== state
     ) {
       ownershipConflict();
@@ -138,11 +139,18 @@ export class OpenShellProviderStore {
     };
   }
 
-  profile(ref: CredentialSourceReference): OpenShellProviderProfile {
+  profile(
+    ref: CredentialSourceReference,
+    kind: "static" | "github-app-installation" = "static",
+  ): OpenShellProviderProfile {
     return openShellStaticBearerProfile({
       id: openShellProviderName(ref.id),
-      displayName: "OpenClaw Enterprise static credential",
-      environment: openShellSourceCredentialEnvironment(ref.id),
+      displayName:
+        kind === "static"
+          ? "OpenClaw Enterprise static credential"
+          : "OpenClaw Enterprise GitHub installation",
+      environment:
+        kind === "static" ? openShellSourceCredentialEnvironment(ref.id) : "GITHUB_TOKEN",
       annotations: this.labels(ref),
     });
   }
@@ -150,8 +158,9 @@ export class OpenShellProviderStore {
   profileVersion(
     profile: OpenShellStoredProviderProfile | undefined,
     ref: CredentialSourceReference,
+    kind: "static" | "github-app-installation" = "static",
   ): string {
-    const version = openShellStaticBearerProfileVersion(profile, this.profile(ref));
+    const version = openShellStaticBearerProfileVersion(profile, this.profile(ref, kind));
     if (version === undefined) {
       throw new ResourceStateConflictError(
         "The OpenShell Source profile uses an unsupported credential format. Enroll a new Source.",
@@ -209,7 +218,7 @@ export class OpenShellProviderStore {
     ) {
       ownershipConflict();
     }
-    return { client, workspace, workspaceId: found.id };
+    return { namespace: placed, client, workspace, workspaceId: found.id };
   }
 
   async renewableWorkspace(
@@ -251,7 +260,7 @@ export class OpenShellProviderStore {
   }
 
   async readProvider(
-    { client, workspace, workspaceId }: SourceWorkspace,
+    { namespace, client, workspace, workspaceId }: SourceWorkspace,
     ref: CredentialSourceReference,
     providerId: string,
     signal: AbortSignal,
@@ -270,7 +279,19 @@ export class OpenShellProviderStore {
       workspace,
       providerId,
     );
-    if (source.type !== "static" && purpose !== "withdrawal") {
+    if (source.type === "github-app-installation" && purpose !== "withdrawal") {
+      if (this.profileVersion(profile, ref, source.type) !== source.backendRef?.profileVersion) {
+        ownershipConflict();
+      }
+      const expiry = current.credentialExpirationTimes?.GITHUB_TOKEN;
+      if (!expiry || !(Date.parse(expiry) > Date.now())) {
+        throw new ActivationPendingError(
+          "CREDENTIAL_ACTIVATION_PENDING",
+          "Deployment is waiting for a usable GitHub credential.",
+        );
+      }
+    }
+    if (source.type === "oauth2-refresh-token" && purpose !== "withdrawal") {
       if (!profile || profileVersion !== source.backendRef?.profileVersion) {
         ownershipConflict();
       }
@@ -301,6 +322,7 @@ export class OpenShellProviderStore {
       workspaceId,
       name,
       id: current.id,
+      ...(source.type === "github-app-installation" && { repositoryNamespace: namespace }),
       resourceVersion: current.resourceVersion,
       profileVersion,
     };
@@ -356,7 +378,7 @@ export class OpenShellProviderStore {
         ownershipConflict();
       }
       this.provider(current, ref, workspace, providerId);
-      if (saved.type !== "static") {
+      if (saved.type === "oauth2-refresh-token") {
         const manager = custodyClient(client);
         const key = nativeCredentialKey(saved);
         const status = await manager.getProviderRefreshStatus(workspace, name, key, signal);

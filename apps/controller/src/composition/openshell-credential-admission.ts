@@ -1,4 +1,9 @@
+import { isDeepStrictEqual } from "node:util";
+import { injectionRequestMatch } from "@openclaw-enterprise/contracts";
 import type {
+  AgentRevision,
+  CredentialInjectionRule,
+  DeploymentRequestMatch,
   AdmittedRepositoryBinding,
   GitHubAppInstallationCredentialSource,
   RepositoryNetworkGrant,
@@ -100,25 +105,32 @@ export function resolveOpenShellRepositoryBinding(
 }
 
 /** Qualify Installation limits using only GitHub identities in this authorized Source. */
+function applyInstallationCeiling(
+  selected: RepositoryNetworkPolicyCeiling,
+  ceiling: RepositoryNetworkPolicyCeiling,
+): RepositoryNetworkPolicyCeiling {
+  return selected.flatMap((repository) => {
+    const configured = ceiling.filter((limit) =>
+      matchesConfiguredGitHubRepository(limit, repository),
+    );
+    if (!configured.length) {
+      return [];
+    }
+    return [
+      {
+        repository: repository.repository,
+        access: configured.every(({ access }) => access === "write") ? repository.access : "read",
+      },
+    ];
+  });
+}
+
 export function openShellRepositorySourceCeiling(
   registry: GitHubRepositoryRegistry,
   input: OpenShellRepositorySourceSelection,
 ): RepositoryNetworkPolicyCeiling {
   try {
-    return selectedSourceRepositories(registry, input).flatMap((selected) => {
-      const configured = input.ceiling.filter((limit) =>
-        matchesConfiguredGitHubRepository(limit, selected),
-      );
-      if (!configured.length) {
-        return [];
-      }
-      return [
-        {
-          repository: selected.repository,
-          access: configured.every(({ access }) => access === "write") ? selected.access : "read",
-        },
-      ];
-    });
+    return applyInstallationCeiling(selectedSourceRepositories(registry, input), input.ceiling);
   } catch {
     return [];
   }
@@ -199,7 +211,10 @@ export function resolveStagedRepositoryEligibility(
   }
   const { namespaceId, source, bindings, grants } = input;
   const scope = resolveSelectedRepositoryScope(registry, namespaceId, bindings);
-  const selected = selectedSourceRepositories(registry, input, scope);
+  const selected = applyInstallationCeiling(
+    selectedSourceRepositories(registry, input, scope),
+    input.ceiling,
+  );
   if (
     !grants.every((grant) =>
       selected.some(
@@ -258,4 +273,29 @@ export function admitOpenShellRepositoryCredentials(
   } catch {
     return undefined;
   }
+}
+
+/** Every frozen Git and publication route must still be approved. Newly eligible
+ * publication routes do not change an existing revision. */
+export function stagedRepositoryRequestsApproved(
+  policy: NonNullable<AgentRevision["credentialDeployment"]>,
+  bindingRef: string,
+  matches: readonly CredentialInjectionRule[] | undefined,
+): boolean {
+  const injections = policy.injectionPolicies.filter((entry) => entry.bindingRef === bindingRef);
+  const frozen = injections[0]?.allowedRequests ?? [];
+  const isGit = ({ host, ports }: DeploymentRequestMatch) =>
+    host.toLowerCase() === "github.com" && ports.some(({ from, to }) => from <= 443 && 443 <= to);
+  if (injections.length !== 1 || !matches?.some(isGit)) {
+    return false;
+  }
+  const approved = matches.filter(
+    (request) => isGit(request) || frozen.some((saved) => isDeepStrictEqual(saved, request)),
+  );
+  const requestedNetwork = frozen.map(injectionRequestMatch);
+  const network = policy.networkAccessPolicy.allowed.filter(
+    (request) =>
+      isGit(request) || requestedNetwork.some((saved) => isDeepStrictEqual(saved, request)),
+  );
+  return isDeepStrictEqual(frozen, approved) && isDeepStrictEqual(network, requestedNetwork);
 }

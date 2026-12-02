@@ -38,7 +38,9 @@ export function custodyClient(client: OpenShellGatewayClient): OpenShellRefreshC
 }
 
 export function nativeCredentialKey(source: Pick<CredentialSource, "id" | "type">) {
-  return openShellSourceCredentialEnvironment(source.id);
+  return source.type === "github-app-installation"
+    ? "GITHUB_TOKEN"
+    : openShellSourceCredentialEnvironment(source.id);
 }
 
 /** The qualified sender binds a Workspace Secret to the exact HTTPS endpoint.

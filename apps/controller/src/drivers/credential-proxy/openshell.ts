@@ -46,10 +46,15 @@ import {
   narrowOpenShellRepositoryRoutes,
   openShellRepositoryDeploymentPolicy,
 } from "./openshell-repository-policy.ts";
-import { openShellWorkspaceName, type OpenShellGateway } from "../../backends/openshell.ts";
+import {
+  openShellWorkspaceName,
+  openShellProviderName,
+  type OpenShellGateway,
+} from "../../backends/openshell.ts";
 import type {
   OpenShellGatewayClient,
   OpenShellPolicyStatus,
+  OpenShellProviderResponse,
   OpenShellSandboxResponse,
 } from "../sandbox/openshell-gateway-client.ts";
 import type { OpenShellNativeProvider } from "../token-service/openshell.ts";
@@ -76,6 +81,71 @@ import {
   updateOccTokenServiceProviderCopy,
 } from "./openshell-pushed-provider.ts";
 
+export type OpenShellRevisionResolver = (
+  sourceRef: CredentialSourceReference,
+  agentId: string,
+  revisionId: string,
+  signal: AbortSignal,
+) => Promise<{
+  readonly revision: Readonly<AgentRevision>;
+  readonly activeBindingRefs: ReadonlySet<string>;
+}>;
+
+async function readRecipient(
+  client: OpenShellGatewayClient,
+  workspace: string,
+  provider: string,
+  sandboxId: string,
+  sandboxName: string,
+  signal: AbortSignal,
+) {
+  const sandbox = await client.getSandbox({ workspace, name: sandboxName }, signal);
+  if (
+    !sandbox ||
+    sandbox.id !== sandboxId ||
+    sandbox.name !== sandboxName ||
+    sandbox.workspace !== workspace ||
+    !Array.isArray(sandbox.spec?.providers) ||
+    !sandbox.spec.providers.includes(provider)
+  ) {
+    throw new OpenShellCredentialDeliveryRefusedError();
+  }
+  return sandbox;
+}
+
+async function listRecipients(
+  client: OpenShellGatewayClient,
+  workspace: string,
+  name: string,
+  signal: AbortSignal,
+) {
+  if (!client.listSandboxes) {
+    throw new OpenShellCredentialDeliveryRefusedError();
+  }
+  const sandboxes = await client.listSandboxes(workspace, signal);
+  const ids = new Set<string>();
+  const recipients: { sandbox: OpenShellSandboxResponse; sandboxId: string }[] = [];
+  for (const sandbox of sandboxes) {
+    const sandboxId = sandbox.id;
+    const providers = sandbox.spec?.providers ?? [];
+    if (
+      !sandboxId ||
+      ids.has(sandboxId) ||
+      sandbox.workspace !== workspace ||
+      !sandbox.spec ||
+      !Array.isArray(providers) ||
+      !providers.every((name) => typeof name === "string" && name.length > 0)
+    ) {
+      throw new OpenShellCredentialDeliveryRefusedError();
+    }
+    ids.add(sandboxId);
+    if (providers.includes(name)) {
+      recipients.push({ sandbox, sandboxId });
+    }
+  }
+  return recipients;
+}
+
 /** Attach the Provider for a credential binding to the paired OpenShell Sandbox. */
 export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
   readonly capability = "credential_proxy_delivery" as const;
@@ -89,15 +159,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     sourceRef: CredentialSourceReference,
     signal: AbortSignal,
   ) => Promise<Readonly<Namespace>>;
-  private sourceRevisionResolver?: (
-    sourceRef: CredentialSourceReference,
-    agentId: string,
-    revisionId: string,
-    signal: AbortSignal,
-  ) => Promise<{
-    readonly revision: Readonly<AgentRevision>;
-    readonly activeBindingRefs: ReadonlySet<string>;
-  }>;
+  private sourceRevisionResolver?: OpenShellRevisionResolver;
   private nativeSourceResolver?: (
     sourceRef: CredentialSourceReference,
     signal: AbortSignal,
@@ -170,17 +232,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
   }
 
   /** The Proxy needs the admitted Agent policy to acknowledge a refreshed Git delivery. */
-  bindSourceRevisionResolver(
-    resolve: (
-      sourceRef: CredentialSourceReference,
-      agentId: string,
-      revisionId: string,
-      signal: AbortSignal,
-    ) => Promise<{
-      readonly revision: Readonly<AgentRevision>;
-      readonly activeBindingRefs: ReadonlySet<string>;
-    }>,
-  ): void {
+  bindSourceRevisionResolver(resolve: OpenShellRevisionResolver): void {
     this.sourceRevisionResolver = resolve;
   }
 
@@ -230,6 +282,51 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     return provider;
   }
 
+  /** Updating a directly attached Provider sends the token to every recipient.
+   * Check the current authorization and loaded policy before granting that access. */
+  async checkNativeGitRecipients(
+    namespace: Readonly<Namespace>,
+    sourceRef: CredentialSourceReference,
+    resolve: OpenShellRevisionResolver,
+    signal: AbortSignal,
+  ) {
+    if (!this.nativeSourceOwner || namespace.id !== sourceRef.namespaceId) {
+      throw new OpenShellCredentialDeliveryRefusedError();
+    }
+    const workspace = openShellWorkspaceName(namespace);
+    const client = this.backend.client.clientForNamespace(namespace.name);
+    const name = openShellProviderName(sourceRef.id);
+    for (const target of await listRecipients(client, workspace, name, signal)) {
+      const sandbox = await readRecipient(
+        client,
+        workspace,
+        name,
+        target.sandboxId,
+        target.sandbox.name,
+        signal,
+      );
+      const hash = sandbox.configurationAdmission?.policy_hash;
+      if (
+        sandbox.configurationActivated !== true ||
+        sandbox.configurationAdmission?.state !== 2 ||
+        typeof hash !== "string" ||
+        !/^[0-9a-f]{64}$/.test(hash)
+      ) {
+        throw new OpenShellCredentialDeliveryRefusedError();
+      }
+      await this.checkRepositoryPolicy(
+        client,
+        workspace,
+        namespace,
+        sourceRef,
+        sandbox,
+        signal,
+        hash,
+        resolve,
+      );
+    }
+  }
+
   async notifyCredentialUpdated(
     notification: CredentialUpdateNotification,
     resolveCredential: () => Promise<ResolvedCredential>,
@@ -249,7 +346,18 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       ) {
         throw new OpenShellCredentialDeliveryRefusedError();
       }
-      // OpenShell propagates updates to its own attached Providers.
+      if (provider.repositoryNamespace) {
+        const namespace = provider.repositoryNamespace;
+        await this.confirmProviderDelivery({
+          namespace,
+          client: this.backend.client.clientForNamespace(namespace.name),
+          workspace: provider.workspace,
+          sourceRef,
+          signal,
+          provider,
+          repositoryProvider: true,
+        });
+      }
       return;
     }
     if (!this.sourceNamespaceResolver) {
@@ -291,34 +399,9 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     const { client, workspace, signal } = input;
     const repositoryProvider =
       input.name === openShellProjectedCredentialProviderName(input.sourceRef.id, "GITHUB_TOKEN");
-    const listRecipients = async () => {
-      if (!client.listSandboxes) {
-        throw new OpenShellCredentialDeliveryRefusedError();
-      }
-      const sandboxes = await client.listSandboxes(workspace, signal);
-      const ids = new Set<string>();
-      const recipients: { sandbox: OpenShellSandboxResponse; sandboxId: string }[] = [];
-      for (const sandbox of sandboxes) {
-        const sandboxId = sandbox.id;
-        const providers = sandbox.spec?.providers ?? [];
-        if (
-          !sandboxId ||
-          ids.has(sandboxId) ||
-          sandbox.workspace !== workspace ||
-          !sandbox.spec ||
-          !Array.isArray(providers) ||
-          !providers.every((name) => typeof name === "string" && name.length > 0)
-        ) {
-          throw new OpenShellCredentialDeliveryRefusedError();
-        }
-        ids.add(sandboxId);
-        if (providers.includes(input.name)) {
-          recipients.push({ sandbox, sandboxId });
-        }
-      }
-      return recipients;
-    };
-    const recipients = repositoryProvider ? await listRecipients() : undefined;
+    const recipients = repositoryProvider
+      ? await listRecipients(client, workspace, input.name, signal)
+      : undefined;
     for (const { sandbox } of recipients ?? []) {
       if (sandbox.configurationActivated !== false) {
         await this.authorizedRepositoryTarget(input.namespace, input.sourceRef, sandbox, signal);
@@ -329,7 +412,25 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     if (!result) {
       return;
     }
-    const { provider, update } = result;
+    await this.confirmProviderDelivery({ ...input, ...result, repositoryProvider, recipients });
+  }
+
+  private async confirmProviderDelivery(input: {
+    readonly namespace: Readonly<Namespace>;
+    readonly client: OpenShellGatewayClient;
+    readonly workspace: string;
+    readonly sourceRef: CredentialSourceReference;
+    readonly signal: AbortSignal;
+    readonly provider: {
+      readonly id: string;
+      readonly name: string;
+      readonly resourceVersion: string;
+    };
+    readonly update?: OpenShellProviderResponse | undefined;
+    readonly repositoryProvider: boolean;
+    readonly recipients?: Awaited<ReturnType<typeof listRecipients>> | undefined;
+  }) {
+    const { provider, update, client, workspace, signal, repositoryProvider, recipients } = input;
     const targets: { sandboxId: string; sandboxName: string; receiptId?: string }[] = [];
     if (update) {
       if (!update.mutationId || !Array.isArray(update.targetReceipts)) {
@@ -360,7 +461,8 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
         });
       }
     } else {
-      for (const { sandbox, sandboxId } of recipients ?? (await listRecipients())) {
+      for (const { sandbox, sandboxId } of recipients ??
+        (await listRecipients(client, workspace, provider.name, signal))) {
         targets.push({ sandboxId, sandboxName: sandbox.name });
       }
     }
@@ -368,20 +470,8 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       ? "PROVIDER_MUTATION_KIND_UPDATE"
       : "PROVIDER_MUTATION_KIND_OBSERVE";
     for (const { sandboxId, sandboxName, receiptId: mutationReceiptId } of targets) {
-      const readTarget = async () => {
-        const sandbox = await client.getSandbox({ workspace, name: sandboxName }, signal);
-        if (
-          !sandbox ||
-          sandbox.id !== sandboxId ||
-          sandbox.name !== sandboxName ||
-          sandbox.workspace !== workspace ||
-          !Array.isArray(sandbox.spec?.providers) ||
-          !sandbox.spec.providers.includes(provider.name)
-        ) {
-          throw new OpenShellCredentialDeliveryRefusedError();
-        }
-        return sandbox;
-      };
+      const readTarget = () =>
+        readRecipient(client, workspace, provider.name, sandboxId, sandboxName, signal);
       let sandbox = await readTarget();
       if (sandbox.configurationActivated === false) {
         continue;
@@ -448,40 +538,15 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
         throw new OpenShellCredentialDeliveryRefusedError();
       }
       if (repositoryProvider) {
-        if (!client.getSandboxConfig || !client.getSandboxPolicyStatus) {
-          throw new OpenShellCredentialDeliveryRefusedError();
-        }
-        const { context, routes } = await this.authorizedRepositoryTarget(
+        await this.checkRepositoryPolicy(
+          client,
+          workspace,
           input.namespace,
           input.sourceRef,
           sandbox,
           signal,
+          desired.policyHash,
         );
-        const expected = this.repositoryPolicies(context, sandbox, routes).combined;
-        const [config, policyStatus] = await Promise.all([
-          client.getSandboxConfig(workspace, sandboxName, signal),
-          client.getSandboxPolicyStatus(workspace, sandboxName, signal),
-        ]);
-        const revision = asRecord(policyStatus.revision);
-        if (
-          revision?.status !== "POLICY_STATUS_LOADED" ||
-          policyStatus.active_version !== revision.version ||
-          config.version !== revision.version ||
-          config.policy_hash !== desired.policyHash ||
-          config.configuration_admitted !== true ||
-          config.configuration_error ||
-          !sameOpenShellPolicy(revision.policy, expected) ||
-          !openShellPushedPolicyMatches(revision.policy, config.policy, routes) ||
-          !this.repositoryEffectivePolicyMatches(
-            revision.policy,
-            config.policy,
-            context,
-            sandbox,
-            routes,
-          )
-        ) {
-          throw new OpenShellCredentialDeliveryRefusedError();
-        }
       }
     }
     if (!update) {
@@ -492,23 +557,67 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     }
   }
 
+  private async checkRepositoryPolicy(
+    client: OpenShellGatewayClient,
+    workspace: string,
+    namespace: Readonly<Namespace>,
+    sourceRef: CredentialSourceReference,
+    sandbox: OpenShellSandboxResponse,
+    signal: AbortSignal,
+    policyHash: string,
+    resolve = this.sourceRevisionResolver,
+  ) {
+    const sandboxName = sandbox.name;
+    if (!client.getSandboxConfig || !client.getSandboxPolicyStatus) {
+      throw new OpenShellCredentialDeliveryRefusedError();
+    }
+    const { context, routes } = await this.authorizedRepositoryTarget(
+      namespace,
+      sourceRef,
+      sandbox,
+      signal,
+      resolve,
+    );
+    const expected = this.repositoryPolicies(context, sandbox, routes).combined;
+    const [config, policyStatus] = await Promise.all([
+      client.getSandboxConfig(workspace, sandboxName, signal),
+      client.getSandboxPolicyStatus(workspace, sandboxName, signal),
+    ]);
+    const revision = asRecord(policyStatus.revision);
+    if (
+      revision?.status !== "POLICY_STATUS_LOADED" ||
+      policyStatus.active_version !== revision.version ||
+      config.version !== revision.version ||
+      config.policy_hash !== policyHash ||
+      config.configuration_admitted !== true ||
+      config.configuration_error ||
+      !sameOpenShellPolicy(revision.policy, expected) ||
+      !openShellPushedPolicyMatches(revision.policy, config.policy, routes) ||
+      !this.repositoryEffectivePolicyMatches(
+        revision.policy,
+        config.policy,
+        context,
+        sandbox,
+        routes,
+      )
+    ) {
+      throw new OpenShellCredentialDeliveryRefusedError();
+    }
+  }
+
   private async authorizedRepositoryTarget(
     namespace: Readonly<Namespace>,
     sourceRef: CredentialSourceReference,
     sandbox: OpenShellSandboxResponse,
     signal: AbortSignal,
+    resolve = this.sourceRevisionResolver,
   ) {
     const agentId = sandbox.annotations["openclaw.dev/agent-id"];
     const revisionId = sandbox.annotations["openclaw.dev/revision-id"];
-    if (!this.sourceRevisionResolver || !agentId || !revisionId) {
+    if (!resolve || !agentId || !revisionId) {
       throw new OpenShellCredentialDeliveryRefusedError();
     }
-    const { revision, activeBindingRefs } = await this.sourceRevisionResolver(
-      sourceRef,
-      agentId,
-      revisionId,
-      signal,
-    );
+    const { revision, activeBindingRefs } = await resolve(sourceRef, agentId, revisionId, signal);
     const context = { namespace, revision, signal };
     const deployment = revision.credentialDeployment;
     if (
@@ -1196,7 +1305,12 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       throw new OpenShellCredentialDeliveryRefusedError();
     }
     try {
-      return openShellRepositoryDeploymentPolicy(context.revision, baseline, routes);
+      return openShellRepositoryDeploymentPolicy(
+        context.revision,
+        baseline,
+        routes,
+        this.nativeSourceOwner,
+      );
     } catch {
       throw new OpenShellCredentialDeliveryRefusedError();
     }

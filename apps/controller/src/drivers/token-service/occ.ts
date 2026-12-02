@@ -18,7 +18,6 @@ import type {
   PrivateSecretRef,
   PrivateSecretStore,
   JSONSchema,
-  RepositoryNetworkPolicyCeiling,
   ResolvedCredential,
   SourceLifecycleConfig,
   SourceRefreshOperation,
@@ -55,8 +54,9 @@ import {
 } from "./github-app-issuer.ts";
 import { parseGitHubNumericId } from "../repo/github/access/repository-grant.ts";
 import { providerClockSkewMs } from "../repo/github/access/driver/lifetime.ts";
-import type { GitHubRepositoryRegistry } from "../repo/github/access/registry.ts";
+
 import {
+  type GitHubAppEnrollment,
   admitGitHubAppSourceScope,
   decodeGitHubAppSourceCredential,
   isGitHubAppSourceScopeCurrent,
@@ -64,15 +64,10 @@ import {
   resolveGitHubAppSourceCredential,
 } from "./github-app-source.ts";
 
+import { githubAppRenewalLeadMs, sourceMaintenanceResult } from "./source-maintenance.ts";
+
 const maxSecretValueBytes: number = Reflect.get(SecretValue, "maxLength");
 const removedCredential = JSON.stringify({ removed: true });
-// Renew before the next ordinary maintenance sweep; every new token has at least one minute of life.
-const githubAppRenewalLeadMs = 45_000;
-
-interface GitHubAppEnrollment {
-  readonly registry: GitHubRepositoryRegistry;
-  readonly repositoryNetworkPolicyCeiling: RepositoryNetworkPolicyCeiling;
-}
 
 function checkLifecycle(config: SourceLifecycleConfig): void {
   if (Object.keys(config.settings).length !== 0) {
@@ -134,24 +129,6 @@ function encodeGitHubAppCredential(
     );
   }
   return { stored, version };
-}
-
-function sourceMaintenanceResult(
-  sources: ReadonlyArray<{ readonly id: string }>,
-  limit: number,
-  outcomes: readonly PromiseSettledResult<unknown>[],
-) {
-  return {
-    cursor: sources.length === limit ? sources.at(-1)?.id : undefined,
-    failed: outcomes.some(
-      (outcome) =>
-        outcome.status === "rejected" && !(outcome.reason instanceof CredentialDeliveryFailedError),
-    ),
-    deliveryFailed: outcomes.some(
-      (outcome) =>
-        outcome.status === "rejected" && outcome.reason instanceof CredentialDeliveryFailedError,
-    ),
-  };
 }
 
 type StaticUpdateGuard = (

@@ -12,6 +12,7 @@ import {
   type CredentialSource,
   type CredentialSourceReference,
   type ErrorDetail,
+  type GitHubAppInstallationCredentialSource,
   type JSONSchema,
   type Namespace,
   type OAuthAccountRef,
@@ -33,6 +34,7 @@ import {
   ScopeViolationError,
   TokenServiceSourceInputError,
   type PlatformStateStore,
+  type PlatformUnitOfWork,
 } from "@openclaw-enterprise/occ";
 import { isNonEmptyString } from "@openclaw-enterprise/utils";
 
@@ -50,6 +52,9 @@ import {
   enrollCodexDeviceAuthorization,
   startCodexDeviceAuthorization,
 } from "./codex-device-authorization.ts";
+import type { GitHubAppEnrollment } from "./github-app-source.ts";
+import type { GitHubAppIssuerOptions } from "./github-app-issuer.ts";
+import { OpenShellGitHub } from "./openshell-github.ts";
 import { OpenShellOAuth } from "./openshell-oauth.ts";
 import { nativeCredentialKey, nativeRefreshStatus } from "./openshell-refresh.ts";
 import { OpenShellClientSecrets } from "./openshell-clients.ts";
@@ -68,6 +73,14 @@ export interface OpenShellTokenServiceOptions {
     ref: OAuthAccountRef,
     source?: Readonly<OAuthCredentialSource>,
   ) => Promise<OAuthConnectionClient>;
+  readonly checkGitRecipients?: (
+    namespace: Readonly<Namespace>,
+    ref: CredentialSourceReference,
+    transaction: PlatformUnitOfWork,
+    signal: AbortSignal,
+  ) => Promise<void>;
+  readonly githubApp?: GitHubAppEnrollment;
+  readonly githubAppIssuerOptions?: GitHubAppIssuerOptions;
   readonly credentialProxy?: Pick<CredentialProxyDriver, "notifyCredentialUpdated">;
 }
 
@@ -117,6 +130,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
   readonly capability = "token_service";
   readonly implementation = OpenShellTokenServiceDriver.implementation;
   readonly clientScopes: TokenServiceDriver["clientScopes"];
+  private readonly github: OpenShellGitHub;
   private readonly oauth: OpenShellOAuth;
   private readonly clients: OpenShellClientSecrets;
   readonly id: string;
@@ -127,7 +141,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     this.options = options;
     this.providers = new OpenShellProviderStore(options);
     this.clientScopes = options.backend.client.hasOperatorCredentials
-      ? { oauth2: ["namespace"] }
+      ? { oauth2: ["namespace"], "github-app": ["namespace"] }
       : {};
     this.clients = new OpenShellClientSecrets({
       id: this.id,
@@ -136,6 +150,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
       workspaceFor: this.providers.workspaceFor.bind(this.providers),
       checkStore: this.providers.checkStore.bind(this.providers),
     });
+    this.github = new OpenShellGitHub(options, this.providers, this.clients);
     this.oauth = new OpenShellOAuth(options, this.providers, this.clients);
     if (
       !isNonEmptyString(options.tokenServiceInstanceId) ||
@@ -181,13 +196,17 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     );
   }
 
-  prepareClientSecret(
+  async prepareClientSecret(
     client: CredentialClientSecretRegistration,
     secret: string,
     signal: AbortSignal,
     namespace?: Readonly<Namespace>,
   ) {
-    return this.clients.prepare(client, secret, signal, namespace);
+    const prepared = await this.clients.prepare(client, secret, signal, namespace);
+    if (client.kind === "github-app") {
+      await this.github.verifyKey(client.appId, secret, signal);
+    }
+    return prepared;
   }
 
   registerClientSecret(
@@ -198,7 +217,14 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     return this.clients.register(client, secret, signal);
   }
 
-  updateClientSecret(client: CredentialClientSecretInstance, secret: string, signal: AbortSignal) {
+  async updateClientSecret(
+    client: CredentialClientSecretInstance,
+    secret: string,
+    signal: AbortSignal,
+  ) {
+    if (client.kind === "github-app") {
+      await this.github.verifyKey(client.appId, secret, signal);
+    }
     return this.clients.rotate(client, secret, signal);
   }
 
@@ -243,6 +269,9 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     }
     if (input.type === "oauth2-refresh-token") {
       return this.oauth.enroll(input, signal);
+    }
+    if (input.type === "github-app-installation") {
+      return this.github.enroll(input, signal);
     }
     if (input.type !== "static") {
       throw new TokenServiceSourceInputError(
@@ -413,6 +442,17 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     });
   }
 
+  private deliveryWorkspace(
+    namespace: Readonly<Namespace>,
+    source: CredentialSource,
+    workspaceId: string,
+    signal: AbortSignal,
+  ) {
+    return source.type === "static"
+      ? this.providers.workspaceFor(namespace, signal, workspaceId)
+      : this.providers.renewableWorkspace(namespace, signal, workspaceId);
+  }
+
   /** Look up the authoritative Provider for same-Backend attachment without reading its value. */
   async resolveNativeProvider(
     source: TokenServiceSourceInstance<CredentialSourceReference>,
@@ -427,7 +467,13 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
       providerId,
       source: saved,
     } = await this.savedSource(ref, purpose);
-    const placed = await this.providers.workspaceFor(namespace, signal, workspaceId);
+    const placed =
+      purpose === "withdrawal"
+        ? await this.providers.workspaceFor(namespace, signal, workspaceId)
+        : await this.deliveryWorkspace(namespace, saved, workspaceId, signal);
+    if (saved.type === "github-app-installation" && purpose === "delivery") {
+      await this.github.assertScope(saved);
+    }
     return this.providers.readProvider(placed, ref, providerId, signal, saved, purpose);
   }
 
@@ -438,7 +484,10 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     signal.throwIfAborted();
     const ref = this.ownedRef(source);
     const { namespace, workspaceId, providerId, source: saved } = await this.savedSource(ref);
-    const placed = await this.providers.workspaceFor(namespace, signal, workspaceId);
+    const placed = await this.deliveryWorkspace(namespace, saved, workspaceId, signal);
+    if (saved.type === "github-app-installation") {
+      await this.github.assertScope(saved);
+    }
     const current = await this.providers.readProvider(placed, ref, providerId, signal, saved);
     const operator = this.options.backend.client.credentialClientForNamespace(current.workspace);
     const resolved = await operator.getProviderCredential(
@@ -447,7 +496,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
       nativeCredentialKey(saved),
       signal,
     );
-    const after = await this.providers.workspaceFor(namespace, signal, workspaceId);
+    const after = await this.deliveryWorkspace(namespace, saved, workspaceId, signal);
     if (
       !isDeepStrictEqual(
         current,
@@ -463,12 +512,25 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     };
   }
 
+  assertCurrentGitHubAppSourceScope(source: Readonly<GitHubAppInstallationCredentialSource>) {
+    return this.github.assertScope(source);
+  }
+
+  maintainGitSources(limit: number, afterId?: string) {
+    return this.github.maintain(limit, afterId);
+  }
+
   async forceRefresh(
     source: TokenServiceSourceInstance<CredentialSourceReference>,
     signal: AbortSignal,
   ): Promise<SourceRefreshOperation> {
     signal.throwIfAborted();
-    return this.oauth.withProvider(this.ownedRef(source), "ready", signal, async (current) => {
+    const ref = this.ownedRef(source);
+    if ((await this.savedSource(ref)).source.type === "github-app-installation") {
+      await this.github.renew(ref, signal, "forced");
+      return { ...source, operationId: randomUUID() };
+    }
+    return this.oauth.withProvider(ref, "ready", signal, async (current) => {
       const operationId = randomUUID();
       const result = await current.manager.rotateProviderCredential(
         current.workspace,
@@ -487,7 +549,11 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     signal: AbortSignal,
   ): Promise<CredentialRefreshStatus> {
     signal.throwIfAborted();
-    return this.oauth.withProvider(this.ownedRef(operation), "ready", signal, async (current) => {
+    const ref = this.ownedRef(operation);
+    if ((await this.savedSource(ref)).source.type === "github-app-installation") {
+      return this.github.status(ref, signal);
+    }
+    return this.oauth.withProvider(ref, "ready", signal, async (current) => {
       const result = await current.manager.getProviderRefreshStatus(
         current.workspace,
         current.name,
@@ -519,6 +585,9 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
         (await credentialSources.findBlockingReference(ref.namespaceId, ref.id))
       ) {
         throw new ResourceStateConflictError("The credential source is still referenced.");
+      }
+      if (saved.type === "github-app-installation") {
+        await this.github.revoke(namespace, ref, saved, signal);
       }
       await this.providers.removeNativeSource(
         namespace,

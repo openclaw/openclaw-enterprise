@@ -1,0 +1,22 @@
+import { CredentialDeliveryFailedError } from "@openclaw-enterprise/occ";
+
+// Renew before the next ordinary maintenance sweep; every new token has at least one minute of life.
+export const githubAppRenewalLeadMs = 45_000;
+
+export function sourceMaintenanceResult(
+  sources: ReadonlyArray<{ readonly id: string }>,
+  limit: number,
+  outcomes: readonly PromiseSettledResult<unknown>[],
+) {
+  return {
+    cursor: sources.length === limit ? sources.at(-1)?.id : undefined,
+    failed: outcomes.some(
+      (outcome) =>
+        outcome.status === "rejected" && !(outcome.reason instanceof CredentialDeliveryFailedError),
+    ),
+    deliveryFailed: outcomes.some(
+      (outcome) =>
+        outcome.status === "rejected" && outcome.reason instanceof CredentialDeliveryFailedError,
+    ),
+  };
+}
