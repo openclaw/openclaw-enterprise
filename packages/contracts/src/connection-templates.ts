@@ -109,13 +109,11 @@ export function validateOAuthUrl(
   field: "issuer" | "authorizationUrl" | "tokenUrl" | "revocationUrl",
   value: string,
 ): void {
-  if (
-    typeof value !== "string" ||
-    value.length > 2048 ||
-    !/^https:\/\/[^/?#@\s\\]+(?:[/?][^#\s\\]*)?$/.test(value) ||
-    !URL.canParse(value) ||
-    (field === "issuer" && value.includes("?"))
-  ) {
+  const parts =
+    typeof value === "string" && value.length <= 2048
+      ? /^https:\/\/[^/?#@\s\\]+(?:([/?])[^#\s\\]*)?$/.exec(value)
+      : null;
+  if (!parts || !URL.canParse(value) || (field === "issuer" && value.includes("?"))) {
     throw new ConnectionTemplateValidationError(
       field,
       `${field} must be a valid HTTPS URL without userinfo or a fragment${field === "issuer" ? " or query." : "."}`,
@@ -125,6 +123,8 @@ export function validateOAuthUrl(
   if (
     url.hostname.includes("*") ||
     url.port === "0" ||
+    // Stored authorization URLs require a slash before any query.
+    (field === "authorizationUrl" && parts[1] === "?") ||
     (field === "tokenUrl" && url.href !== value)
   ) {
     throw new ConnectionTemplateValidationError(
