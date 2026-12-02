@@ -203,7 +203,9 @@ test(
     ).length;
     await appendRevisionHistory(pool, revision.id, principal.id, settled + 1, 1, "queued");
     const waiting = await read();
-    const queued = waiting.revisions.filter(({ deploymentStatus }) => deploymentStatus === "queued");
+    const queued = waiting.revisions.filter(
+      ({ deploymentStatus }) => deploymentStatus === "queued",
+    );
     assert.equal(queued.length, queuedBefore + 1);
     assert.ok(queued.every(({ deploymentErrorCode }) => deploymentErrorCode === null));
   },
