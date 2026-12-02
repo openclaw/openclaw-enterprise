@@ -933,18 +933,18 @@ function diagnosticMessage(message: string): boolean {
 function preparationFailureDiagnostic(error: unknown): ComputePrepareRevisionFailureDiagnostic {
   const failure = preparationFailure(error);
   const cause = privateWriteEvidence(failure.error) ?? failure.error;
+  const diagnostic = (code: string, errorClass: string) => ({
+    code,
+    stage: failure.stage,
+    errorClass,
+  });
+
   if (cause instanceof CredentialDeploymentFailedError) {
-    return {
-      code: cause.code,
-      stage: failure.stage,
-      errorClass: "CredentialDeploymentFailedError",
-    };
+    return diagnostic(cause.code, "CredentialDeploymentFailedError");
   }
   if (cause instanceof CredentialSourceRevisionError) {
     return {
-      code: cause.code,
-      stage: failure.stage,
-      errorClass: "CredentialSourceRevisionError",
+      ...diagnostic(cause.code, "CredentialSourceRevisionError"),
       ...(cause.code === "GATEWAY_CREDENTIAL_DELIVERY_REFUSED" &&
       cause.message === GATEWAY_SECRET_LIMIT_MESSAGE
         ? { message: GATEWAY_SECRET_LIMIT_MESSAGE }
@@ -952,17 +952,11 @@ function preparationFailureDiagnostic(error: unknown): ComputePrepareRevisionFai
     };
   }
   if (cause instanceof OpenShellSandboxConfigurationFailure && cause.diagnosticCode !== undefined) {
-    return {
-      code: cause.diagnosticCode,
-      stage: failure.stage,
-      errorClass: "OpenShellSandboxConfigurationFailure",
-    };
+    return diagnostic(cause.diagnosticCode, "OpenShellSandboxConfigurationFailure");
   }
   if (cause instanceof ChannelPublicEgressPolicyConflict) {
     return {
-      code: "KUBERNETES_PREPARATION_FAILED",
-      stage: failure.stage,
-      errorClass: "ChannelPublicEgressPolicyConflict",
+      ...diagnostic("KUBERNETES_PREPARATION_FAILED", "ChannelPublicEgressPolicyConflict"),
       message: cause.operatorMessage(),
     };
   }
@@ -972,69 +966,57 @@ function preparationFailureDiagnostic(error: unknown): ComputePrepareRevisionFai
     // controller's own text, kept only while the worker would accept it: a message it
     // refuses would drop the whole diagnostic.
     return {
-      code: cause.code,
-      stage: failure.stage,
-      errorClass: "TransientDependencyError",
+      ...diagnostic(cause.code, "TransientDependencyError"),
       ...(diagnosticMessage(cause.message) ? { message: cause.message } : {}),
     };
   }
   if (cause instanceof ConfigurationFailure || cause instanceof ConfigurationHarnessError) {
     return {
-      code: "KUBERNETES_CONFIGURATION_INVALID",
-      stage: failure.stage,
-      errorClass:
+      ...diagnostic(
+        "KUBERNETES_CONFIGURATION_INVALID",
         cause instanceof ConfigurationHarnessError
           ? "ConfigurationHarnessError"
           : "ConfigurationFailure",
+      ),
       message: cause.message,
     };
   }
   if (cause instanceof OwnershipFailure) {
     return {
-      code: "KUBERNETES_OWNERSHIP_CONFLICT",
-      stage: failure.stage,
-      errorClass: "OwnershipFailure",
+      ...diagnostic("KUBERNETES_OWNERSHIP_CONFLICT", "OwnershipFailure"),
       message: cause.message,
     };
   }
   if (cause instanceof KubernetesRequestTimeout) {
     return {
-      code: "KUBERNETES_API_TIMEOUT",
-      stage: failure.stage,
-      errorClass: "KubernetesRequestTimeout",
+      ...diagnostic("KUBERNETES_API_TIMEOUT", "KubernetesRequestTimeout"),
       message: cause.message,
     };
   }
   if (cause instanceof KubernetesApiUnavailableError || unreachableSocketFailure(cause)) {
     return {
-      code: "KUBERNETES_API_UNAVAILABLE",
-      stage: failure.stage,
-      errorClass: "KubernetesApiUnavailableError",
+      ...diagnostic("KUBERNETES_API_UNAVAILABLE", "KubernetesApiUnavailableError"),
       message: "The Kubernetes API server is unreachable.",
     };
   }
   if (status !== undefined) {
     return {
-      code:
+      ...diagnostic(
         status === 429 || status >= 500 ? "KUBERNETES_API_UNAVAILABLE" : "KUBERNETES_API_REJECTED",
-      stage: failure.stage,
-      errorClass: "KubernetesApiError",
+        "KubernetesApiError",
+      ),
       message: "The Kubernetes API rejected revision preparation.",
       status,
     };
   }
   if (cause instanceof DependencyUnavailableError) {
     return {
-      code: "KUBERNETES_DEPENDENCY_UNAVAILABLE",
-      stage: failure.stage,
-      errorClass: "DependencyUnavailableError",
+      ...diagnostic("KUBERNETES_DEPENDENCY_UNAVAILABLE", "DependencyUnavailableError"),
       message: cause.message,
     };
   }
   return {
-    code: "KUBERNETES_PREPARATION_FAILED",
-    stage: failure.stage,
-    errorClass: "KubernetesPreparationFailure",
+    ...diagnostic("KUBERNETES_PREPARATION_FAILED", "KubernetesPreparationFailure"),
     message: "Kubernetes revision preparation failed.",
   };
 }
