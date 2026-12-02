@@ -192,6 +192,9 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 104 && completedCount > 104) {
     return "prePlatformDrivers";
   }
+  if (count === 105 && completedCount > 105) {
+    return "prePlatformUninstall";
+  }
   if (count === completedCount) {
     return "completed";
   }
