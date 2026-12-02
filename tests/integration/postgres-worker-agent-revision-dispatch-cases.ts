@@ -757,13 +757,16 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
       if (active) {
         await fixture.start(initial ? computeSupportingRepositoryPolicy(compute) : compute);
         if (overdue) {
-          const original = await waitFor("original activation is pending", () =>
-            queue.findWorkAttempt(older.idempotencyKey, "REVISION_FINALIZATION_INCOMPLETE"),
-          );
-          assert.ok(original);
-          // The Worker may have reclaimed the original since recording the attempt.
-          // Park it while queued so stopping the Worker cannot strand a live claim.
-          await waitFor("the original to be parked before stopping the Worker", async () => {
+          // After deferral, park the original before stopping the Worker so a
+          // concurrent reclaim cannot strand a live lease.
+          await waitFor("the original to defer and release its claim", async () => {
+            const original = await queue.findWorkAttempt(
+              older.idempotencyKey,
+              "REVISION_FINALIZATION_INCOMPLETE",
+            );
+            if (!original) {
+              return;
+            }
             const parked = await fixture.observerPool.query(
               `UPDATE occ.controller_work SET available_at = clock_timestamp() + interval '1 hour'
                WHERE idempotency_key = $1 AND state = 'queued' AND claim_token IS NULL`,
