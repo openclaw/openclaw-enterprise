@@ -434,6 +434,68 @@ test("tool content withholds credential flags, token formats, and Unicode dash l
   }
 });
 
+test("Codex shell commands link their arguments only for a simple file command", () => {
+  const emitted: Record<string, unknown>[] = [];
+  const tools = createToolAudit({
+    source: "codex",
+    emit(event: Record<string, unknown>) {
+      emitted.push(event);
+    },
+    pendingReviewIds: () => [],
+    updateReview: () => {},
+  });
+  // The Codex transcript mirror writes this shape for a native command item.
+  const sessionId = randomUUID();
+  const runId = randomUUID();
+  const call = (id: string, name: string, args: Record<string, unknown>) => {
+    const messageId = randomUUID();
+    tools.observeTranscript({
+      target: { sessionId },
+      messageId,
+      message: {
+        role: "assistant",
+        __openclaw: { runId },
+        content: [{ type: "toolCall", id, name, arguments: args }],
+      },
+    });
+    return messageId;
+  };
+  const command = "/usr/bin/bash -c 'cat AuditDir/ReadMe-Notes.txt'";
+  const messageId = call("exec-1", "bash", { command, cwd: "/sandbox/work" });
+  assert.deepEqual(runtimeToolArgumentSummary("exec", { command, cwd: "/sandbox/work" }), {
+    command,
+    cwd: "/sandbox/work",
+  });
+  // A script, a second command, nested quotes, another interpreter, or a
+  // credential word in the quoted text stays closed.
+  for (const unsupported of [
+    "/usr/bin/bash -c 'curl https://example.invalid'",
+    "/usr/bin/bash -c 'cat a; rm b'",
+    "/usr/bin/bash -c 'cat a' && rm b",
+    "/usr/bin/bash -c 'cat a'\\''b'",
+    "/usr/bin/bash -c 'cat token-file'",
+    "/usr/bin/python3 -c 'cat a'",
+    "/usr/bin/bash -x -c 'cat a'",
+  ]) {
+    assert.equal(runtimeToolArgumentSummary("exec", { command: unsupported }), undefined, unsupported);
+    call(`exec-${randomUUID()}`, "bash", { command: unsupported });
+  }
+  // A Code Mode script names no call it makes, so it gets no link.
+  call("call_outer", "exec", { title: "Read notes", code: "await tools.read({ path: 'a' })" });
+  assert.deepEqual(emitted, [
+    {
+      action: "openclaw.runtime.tool_content.linked",
+      sessionId,
+      turnId: runId,
+      toolCallId: "exec-1",
+      toolName: "exec",
+      observedBy: "runtime",
+      transcriptMessageId: messageId,
+      contentKind: "arguments",
+    },
+  ]);
+});
+
 test("standalone runtime audit modules stay self-contained and hash empty references", async () => {
   // deploy/runtime/Dockerfile copies these files directly into the Gateway plugin directory,
   // so any non-node external package import would fail only in the packaged runtime image.

@@ -63,7 +63,14 @@ export function runtimeToolArgumentSummary(name: string, args: Record<string, un
   if (name !== "exec") {
     return undefined;
   }
-  const command = permittedRuntimeToolText(args.command ?? args.cmd);
+  const raw = args.command ?? args.cmd;
+  // Codex runs every command as `/usr/bin/bash -c '<command>'`. The shell runs
+  // the quoted text unchanged, so check that text and show the full command.
+  const quoted =
+    typeof raw === "string"
+      ? /^(?:(?:\/usr)?\/bin\/)?(?:bash|sh) -l?c '([^']*)'$/u.exec(raw)?.[1]
+      : undefined;
+  const command = permittedRuntimeToolText(quoted ?? raw);
   // Arbitrary shell strings can embed credentials, tokens and full request bodies.
   // Show simple file operations only. Never expose a shell script or its environment.
   if (
@@ -75,5 +82,5 @@ export function runtimeToolArgumentSummary(name: string, args: Record<string, un
     return undefined;
   }
   const cwd = permittedRuntimeToolText(args.cwd ?? args.workdir);
-  return { command, ...(cwd ? { cwd } : {}) };
+  return { command: quoted === undefined ? command : raw, ...(cwd ? { cwd } : {}) };
 }
