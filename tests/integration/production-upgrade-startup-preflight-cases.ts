@@ -318,11 +318,13 @@ async function stopAtApplyCleanup(prepared: Awaited<ReturnType<typeof prepareSep
       ...stopped,
       preflightFault: { target: "job.batch", mode: "delete-refused" },
       preflightResults: {
-        migration: {
+        "--apply-for-installation": {
           phase: "Succeeded",
-          log:
-            '{"event":"migration.completed","history":"preAuthenticationStates"}\n' +
-            '{"event":"migration.checked","history":"completed"}\n',
+          log: '{"event":"migration.completed","history":"preAuthenticationStates"}\n',
+        },
+        "--require-current-for-installation": {
+          phase: "Succeeded",
+          log: '{"event":"migration.checked","history":"completed"}\n',
         },
       },
     }),
@@ -625,7 +627,43 @@ exec "$0.fixture" "$@"
       '{"event":"migration.failed","code":"MIGRATION_HISTORY_UNSUPPORTED","message":"private detail"}\n';
     const login =
       '{"event":"migration.failed","code":"MIGRATION_DEVICE_LOGIN_PENDING","message":"private detail"}\n';
+    const cutover =
+      '{"event":"migration.failed","code":"MIGRATION_CREDENTIAL_CUTOVER_BLOCKED","message":"private detail"}\n';
+    const cleanup =
+      '{"event":"migration.failed","code":"MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED","message":"private detail"}\n';
+    const connections =
+      '{"event":"migration.failed","code":"MIGRATION_OAUTH_CONNECTIONS_PENDING","message":"private detail"}\n';
     for (const [scenario, guarded, refusal] of [
+      [
+        "credential cutover blocked",
+        { phase: "Failed", log: "diagnostic\n" + cutover },
+        /MIGRATION_CREDENTIAL_CUTOVER_BLOCKED.*No OCC writer was stopped.*production-upgrade-credentials\.md/,
+      ],
+      [
+        "conflicting cutover receipt",
+        { phase: "Failed", log: cutover + ordinary.log },
+        /failed the guarded database migration check/,
+      ],
+      [
+        "retained OAuth connections",
+        { phase: "Failed", log: "diagnostic\n" + connections },
+        /MIGRATION_OAUTH_CONNECTIONS_PENDING.*No OCC writer was stopped.*credential owner.*installed release.*consent cleanup/,
+      ],
+      [
+        "conflicting OAuth receipts",
+        { phase: "Failed", log: connections + cleanup },
+        /failed the guarded database migration check/,
+      ],
+      [
+        "confidential OAuth Client",
+        { phase: "Failed", log: "diagnostic\n" + cleanup },
+        /MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED.*No OCC writer was stopped.*Client owner.*installed release.*private-material cleanup/,
+      ],
+      [
+        "conflicting cleanup receipt",
+        { phase: "Failed", log: cleanup + ordinary.log },
+        /failed the guarded database migration check/,
+      ],
       [
         "pending device login",
         { phase: "Failed", log: "diagnostic\n" + login },
@@ -645,6 +683,15 @@ exec "$0.fixture" "$@"
         "unsupported history",
         { phase: "Failed", log: "diagnostic\n" + unsupported },
         /does not support the installed database history \(MIGRATION_HISTORY_UNSUPPORTED\).*Preserve the database and select an image verified against this history/,
+      ],
+      [
+        "successful Job with a conflicting failure receipt",
+        {
+          phase: "Succeeded",
+          log:
+            '{"event":"migration.checked-for-installation","history":"completed"}\n' + unsupported,
+        },
+        /did not report a successful guarded database migration check/,
       ],
       [
         "conflicting guarded receipt",
@@ -668,19 +715,24 @@ exec "$0.fixture" "$@"
     ] as const) {
       await t.test(scenario, async (t) => {
         const { f, originalSecrets } = await separateMigrationFixture(t, fixture, helm, repository);
+        const blocksBothModes =
+          scenario === "credential cutover blocked" ||
+          scenario === "pending device login" ||
+          scenario === "confidential OAuth Client" ||
+          scenario === "retained OAuth connections";
         await writeFile(
           join(f.directory, "state.json"),
           JSON.stringify({
             ...(await f.state()),
-            // A confirmed login refusal applies to both modes. An ordinary success
+            // A confirmed migration refusal applies to both modes. An ordinary success
             // must never substitute for a guarded check before writer shutdown.
             preflightResults: {
-              "--check": scenario === "pending device login" ? guarded : ordinary,
+              "--check": blocksBothModes ? guarded : ordinary,
               "--check-for-installation": guarded,
             },
           }),
         );
-        if (scenario === "unsupported option" || scenario === "pending device login") {
+        if (scenario === "unsupported option" || blocksBothModes) {
           const check = f.run(
             "--migration-check-only",
             "--candidate-installation",
@@ -688,7 +740,7 @@ exec "$0.fixture" "$@"
             "--evidence-dir",
             join(f.directory, "standalone-migration-check"),
           );
-          if (scenario === "pending device login") {
+          if (blocksBothModes) {
             const failure = await runForFailure(check);
             assert.equal(failure.code, 1);
             matchOutput(failure.stderr, refusal);
@@ -700,6 +752,12 @@ exec "$0.fixture" "$@"
         assert.equal(code, 1);
         matchOutput(stderr, refusal);
         excludeOutput(stderr, /private detail/);
+        if (scenario === "conflicting cutover receipt") {
+          excludeOutput(stderr, /MIGRATION_CREDENTIAL_CUTOVER_BLOCKED/);
+        }
+        if (scenario === "conflicting cleanup receipt") {
+          excludeOutput(stderr, /MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED/);
+        }
         if (scenario === "conflicting login receipt") {
           excludeOutput(stderr, /MIGRATION_DEVICE_LOGIN_PENDING/);
         }
@@ -1350,30 +1408,44 @@ exec "$0.fixture" "$@"
       },
     );
 
-    await t.test("busy migration names the lock while keeping the original Job", async (t) => {
-      const { f, statePath, stopped, attempt, assertHeld } = await prepare(t);
-      const marker = "private-job-marker";
-      await writeFile(
-        statePath,
-        JSON.stringify({
-          ...stopped,
-          preflightResults: {
-            "--apply-for-installation": {
-              phase: "Failed",
-              log: marker + '\n{"event":"migration.failed","code":"MIGRATION_DATABASE_BUSY"}\n',
+    const busy = '{"event":"migration.failed","code":"MIGRATION_DATABASE_BUSY"}\n';
+    const completed = '{"event":"migration.completed","history":"completed"}\n';
+    for (const [name, phase, log] of [
+      ["busy migration names the lock while keeping the original Job", "Failed", busy],
+      [
+        "a check result alongside completion holds the original apply Job",
+        "Succeeded",
+        completed + '{"event":"migration.checked","history":"providerCompleted"}\n',
+      ],
+      ["conflicting apply receipts hold a successful Job", "Succeeded", completed + busy],
+      ["conflicting apply receipts do not diagnose a lock", "Failed", busy + completed],
+    ] as const) {
+      await t.test(name, async (t) => {
+        const { f, statePath, stopped, attempt, assertHeld } = await prepare(t);
+        const marker = "private-job-marker";
+        await writeFile(
+          statePath,
+          JSON.stringify({
+            ...stopped,
+            preflightResults: {
+              "--apply-for-installation": {
+                phase,
+                log: marker + "\n" + log,
+              },
             },
-          },
-        }),
-      );
-      const { stderr: message } = await runForFailure(attempt());
-      matchOutput(message, /MIGRATION_DATABASE_BUSY/);
-      matchOutput(message, /migration-deploy-apply\/preflight-migration\.log/);
-      matchOutput(message, /Do not replay the Job/);
-      assert.equal(message.includes(marker), false);
-      assert.equal(field((await readMigrationStages(f)).apply, "state"), "creating");
-      await assert.rejects(attempt(), /evidence directory is locked/);
-      await assertHeld(1);
-    });
+          }),
+        );
+        const { code, stderr } = await runForFailure(attempt());
+        assert.equal(code, 1);
+        assert.equal(stderr.includes("MIGRATION_DATABASE_BUSY"), log === busy);
+        matchOutput(stderr, /migration-deploy-apply\/preflight-migration\.log/);
+        matchOutput(stderr, /Do not replay the Job/);
+        assert.equal(stderr.includes(marker), false);
+        assert.equal(field((await readMigrationStages(f)).apply, "state"), "creating");
+        await assert.rejects(attempt(), /evidence directory is locked/);
+        await assertHeld(1);
+      });
+    }
 
     await t.test("an older candidate rejecting guarded apply never advances", async (t) => {
       const { f, statePath, stopped, attempt, assertHeld } = await prepare(t);
@@ -1547,7 +1619,8 @@ exec "$0.fixture" "$@"
             // Helm renders the real theme mount. The generated Pod command runs real source
             // loaders against actual files; only external cluster command protocols are fixtures.
             if (failure) {
-              const { stderr } = await runForFailure(f.run("--preflight-only"));
+              const { code, stderr } = await runForFailure(f.run("--preflight-only"));
+              assert.equal(code, 1);
               matchOutput(
                 stderr,
                 /the selected controller image cannot start the api with the candidate Installation:/,
@@ -1603,7 +1676,8 @@ exec "$0.fixture" "$@"
         }),
       },
     });
-    const { stderr } = await runForFailure(f.run());
+    const { code, stderr } = await runForFailure(f.run());
+    assert.equal(code, 1);
     matchOutput(
       stderr,
       /cannot start the api with the candidate Installation: .*Preset file \/app\/deploy\/presets\/devday\.json is unavailable\..*No OCC writer was stopped/s,
@@ -1641,7 +1715,8 @@ exec "$0.fixture" "$@"
         },
       },
     });
-    const { stderr } = await runForFailure(f.run());
+    const { code, stderr } = await runForFailure(f.run());
+    assert.equal(code, 1);
     matchOutput(
       stderr,
       /cannot start the api with the candidate Installation: .*DRIVER_CONFIGURATION_INVALID.*No OCC writer was stopped/s,
@@ -1693,7 +1768,8 @@ exec "$0.fixture" "$@"
         installationName,
         chart: { installation: (installation) => installation },
       });
-      const { stderr } = await runForFailure(f.run(...flags));
+      const { code, stderr } = await runForFailure(f.run(...flags));
+      assert.equal(code, 1);
       for (const stopped of ["api", "worker"]) {
         matchOutput(
           stderr,
@@ -1729,7 +1805,8 @@ exec "$0.fixture" "$@"
       installationName: null,
       chart: { installation: (installation) => installation },
     });
-    const { stderr } = await runForFailure(f.run());
+    const { code, stderr } = await runForFailure(f.run());
+    assert.equal(code, 1);
     matchOutput(
       stderr,
       /upgrade-startup-preflight: OCC did not return the stored Installation name\./,
@@ -1775,7 +1852,8 @@ exec "$0.fixture" "$@"
         },
       },
     });
-    const { stderr } = await runForFailure(f.run("--preflight-only"));
+    const { code, stderr } = await runForFailure(f.run("--preflight-only"));
+    assert.equal(code, 1);
     matchOutput(stderr, /OpenShell bearer token file must be readable in this Pod/);
     for (const component of ["api", "worker"]) {
       const log = await f.readEvidence(`preflight-${component}.log`);
@@ -1845,7 +1923,8 @@ exec "$0.fixture" "$@"
         },
       ],
     });
-    const { stderr } = await runForFailure(f.run());
+    const { code, stderr } = await runForFailure(f.run());
+    assert.equal(code, 1);
     for (const component of ["api", "worker"]) {
       matchOutput(
         stderr,
@@ -1871,7 +1950,8 @@ exec "$0.fixture" "$@"
       chart: { installation: (installation) => installation },
       kubernetesDenied: true,
     });
-    const { stderr } = await runForFailure(f.run());
+    const { code, stderr } = await runForFailure(f.run());
+    assert.equal(code, 1);
     for (const component of ["api", "worker"]) {
       matchOutput(
         stderr,
@@ -1934,7 +2014,8 @@ exec "$0.fixture" "$@"
       chart: { installation: (installation) => installation },
       executionCluster: { namespaces: tenantNamespaces, allows: tenantGrants(releaseTenantRules) },
     });
-    const { stderr } = await runForFailure(f.run());
+    const { code, stderr } = await runForFailure(f.run());
+    assert.equal(code, 1);
     for (const [component, missing] of [
       ["api", "get pods/log, get events, list events"],
       ["worker", "patch pods, get jobs, create jobs, delete jobs"],
@@ -2009,7 +2090,8 @@ exec "$0.fixture" "$@"
         allows: () => ({ allowed: false, evaluationError: "webhook authorizer unavailable" }),
       },
     });
-    const { stderr } = await runForFailure(f.run());
+    const { code, stderr } = await runForFailure(f.run());
+    assert.equal(code, 1);
     for (const component of ["api", "worker"]) {
       matchOutput(
         stderr,
@@ -2105,7 +2187,8 @@ exec "$0.fixture" "$@"
         migration: { phase: "Failed", log: "migration history is inconsistent\n" },
       },
     });
-    const { stderr } = await runForFailure(f.run());
+    const { code, stderr } = await runForFailure(f.run());
+    assert.equal(code, 1);
     matchOutput(
       stderr,
       /the api startup preflight Pod cannot start \(ImagePullBackOff\); no OCC writer was stopped\./,
@@ -2163,7 +2246,8 @@ exec "$0.fixture" "$@"
         worker: { phase: "Failed", log: "loading drivers\nworker cannot load the Installation\n" },
       },
     });
-    const { stderr } = await runForFailure(f.run());
+    const { code, stderr } = await runForFailure(f.run());
+    assert.equal(code, 1);
     const lines = stderr.split("\n");
     const api = lines.find((line) => line.includes("cannot start the api"));
     const worker = lines.find((line) => line.includes("cannot start the worker"));
@@ -2290,7 +2374,14 @@ exec "$0.fixture" "$@"
   test("a completed migration preflight without a valid check result leaves writers running", async (t) => {
     for (const log of [
       '{"event":"migration.completed","history":"providerCompleted"}\n',
+      '{"event":"migration.checked","history":"completed"}\n' +
+        '{"event":"migration.checked","history":"providerCompleted"}\n',
+      '{"event":"migration.checked","history":"completed"}\n' +
+        '{"event":"migration.completed","history":"providerCompleted"}\n',
+      '{"event":"migration.checked","history":" "}\n',
       '{"event":"migration.checked","history":null}\n',
+      '{"event":"migration.failed","code":"MIGRATION_FAILED"}\n' +
+        '{"event":"migration.checked","history":"completed"}\n',
     ]) {
       const f = await fixture(t, {
         controllerOnly: true,
@@ -2298,7 +2389,7 @@ exec "$0.fixture" "$@"
       });
       await assert.rejects(
         f.run("--preflight-only"),
-        /migration preflight succeeded without migration.checked/,
+        /migration preflight did not report a consistent migration\.checked result/,
       );
       assert.equal(existsSync(join(f.evidence, "startup-preflight-passed")), false);
       await assertStoppedBeforeWriters(f);
@@ -2325,7 +2416,8 @@ exec "$0.fixture" "$@"
         worker: { phase: "Failed", log: "worker cannot load the Installation\n" },
       },
     });
-    const { stderr } = await runForFailure(f.run("--timeout-seconds", "3"));
+    const { code, stderr } = await runForFailure(f.run("--timeout-seconds", "3"));
+    assert.equal(code, 1);
     matchOutput(
       stderr,
       /the api startup preflight did not finish before the timeout \(Unschedulable: 0\/3 nodes are available: Insufficient cpu\)/,
@@ -2575,7 +2667,10 @@ exec "$0.fixture" "$@"
           cfg_agt_test: { security: { preset: "corporate" }, tools: { exec: { mode: "full" } } },
         },
       });
-      const { stderr } = await runForFailure(f.run(...(preflightOnly ? ["--preflight-only"] : [])));
+      const { code, stderr } = await runForFailure(
+        f.run(...(preflightOnly ? ["--preflight-only"] : [])),
+      );
+      assert.equal(code, 1);
       matchOutput(
         stderr,
         /the selected controller image refuses to deploy 1 recorded Agent draft\(s\):\n {2}- Agent agt_test "Mail triage" in Namespace ns_test: Configuration setting security\.preset must be removed: the OpenClaw runtime retired it \(configure the individual security controls explicitly\)\.\nNo OCC writer was stopped; the old release keeps serving\./,
@@ -3096,6 +3191,7 @@ exec "$0.fixture" "$@"
           await assertStoppedBeforeWriters(f);
           assert.equal(existsSync(join(f.evidence, "helm-started")), false);
         } else if (foreignExecution) {
+          assert.equal(failure.code, 1);
           assert.deepEqual(f.stopRequests, []);
           matchOutput(
             failure.stderr,
@@ -3103,6 +3199,7 @@ exec "$0.fixture" "$@"
           );
           await assertStoppedBeforeWriters(f);
         } else if (foreign || inactive) {
+          assert.equal(failure.code, 1);
           assert.deepEqual(f.stopRequests, []);
           const reason = foreign ? "is not owned by the expected tenant" : "must be active";
           const placement = inactiveExecution
@@ -3116,6 +3213,7 @@ exec "$0.fixture" "$@"
           );
           await assertStoppedBeforeWriters(f);
         } else if (scenario === "no-result") {
+          assert.equal(failure.code, 1);
           assert.deepEqual(f.stopRequests, []);
           matchOutput(
             failure.stderr,
@@ -3123,6 +3221,7 @@ exec "$0.fixture" "$@"
           );
           await assertStoppedBeforeWriters(f);
         } else if (conflict) {
+          assert.equal(failure.code, 1);
           matchOutput(failure.stderr, /recorded Agents' drafts do not fit/);
           // This assertion distinguishes a real preflight refusal from later failure at Stop.
           assert.deepEqual(f.stopRequests, []);
@@ -3155,6 +3254,7 @@ exec "$0.fixture" "$@"
             /extra-gateway-egress|supervisor|0\.0\.0\.0\/0|172\.0\.0\.0\/8/,
           );
         } else {
+          assert.equal(failure.code, 1);
           matchOutput(failure.stderr, /Agent Stop is incomplete/);
           if (scenario === "listener-conflict") {
             assert.ok(
@@ -3254,7 +3354,8 @@ exec "$0.fixture" "$@"
         cfg_agt_test: { models: { providers: { openai: { baseUrl: "ftp://models.example/v1" } } } },
       },
     });
-    const { stderr } = await runForFailure(f.run("--preflight-only"));
+    const { code, stderr } = await runForFailure(f.run("--preflight-only"));
+    assert.equal(code, 1);
     matchOutput(
       stderr,
       /refuses to deploy 1 recorded Agent draft\(s\):\n {2}- Agent agt_test "Mail triage" in Namespace ns_test: Configuration field \/models\/providers\/openai\/baseUrl must be an absolute http or https URL\.\n/,
@@ -3310,7 +3411,8 @@ exec "$0.fixture" "$@"
           assert.equal((await f.state()).dispatches, 1);
           assert.match(await f.readEvidence("preflight-api.log"), /^agent-drafts-accepted$/m);
         } else {
-          const { stdout, stderr } = await runForFailure(f.run());
+          const { code, stdout, stderr } = await runForFailure(f.run());
+          assert.equal(code, 1);
           matchOutput(
             stderr,
             /Agent agt_test "Mail triage" in Namespace ns_test: Configuration setting models\.providers\.openai\.models may list only entries whose id names a primary or fallback model set in agents\.defaults\.model or agents\.entries\./,
@@ -3343,7 +3445,8 @@ exec "$0.fixture" "$@"
       configurationValues: { cfg_agt_test: {} },
       unavailableDraftResolver: true,
     });
-    const { stdout, stderr } = await runForFailure(f.run());
+    const { code, stdout, stderr } = await runForFailure(f.run());
+    assert.equal(code, 1);
     matchOutput(
       stderr,
       /upgrade-production-images: the selected controller image could not check saved Agent drafts because its configured Harness resolver is unavailable\. No OCC writer was stopped; the old release keeps serving\. Select a corrected controller image and start again with a new evidence directory\./,

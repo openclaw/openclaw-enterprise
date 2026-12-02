@@ -28,6 +28,29 @@ const missingPodWarning =
   /If the original Pod is gone, have an authorized operator recover missing edits from independent copies before resuming/;
 const runtimeEditWarning = /For each dedicated Codex Harness, pause workspace writes/;
 
+function assertRuntimeEditWarning(preview: string) {
+  assert.match(preview, runtimeEditWarning);
+  assert.match(preview, /wait for active writes to finish/);
+  assert.match(
+    preview,
+    /Compare every edited file on the persistent volume with an independent copy/,
+  );
+  assert.match(
+    preview,
+    /save response is missing, compare the file with both the last confirmed version and the submitted draft/,
+  );
+  assert.match(
+    preview,
+    /Keep all copies.*stop.*reconcile the files before approving or resuming the upgrade/,
+  );
+  assert.match(preview, /If any edit is unverified, do not approve the upgrade/);
+  assert.match(preview, /Keep the original Gateway Pod running if it still exists/);
+  assert.match(
+    preview,
+    /Keep writes paused until you verify the edits through the replacement Gateway/,
+  );
+}
+
 function kubeconfigFor(context: string, selected: Record<string, string | boolean> = {}) {
   return {
     apiVersion: "v1",
@@ -442,6 +465,22 @@ test("status keeps Helm uncertainty with absent or empty dispatch evidence and g
   assert.equal(prepared.status, 0, prepared.stderr);
   assert.match(prepared.stdout, /can stop the OCC API and Worker before Helm starts/u);
   assert.match(prepared.stdout, /check the API and Worker replica counts and readiness/u);
+  assert.match(prepared.stdout, /upgrade-preflight-resume\.\*/u);
+  assert.match(prepared.stdout, /preflight-api\.log/u);
+
+  // Earlier attempts must not supply a diagnosis or expose their private logs.
+  for (const [suffix, log] of [
+    ["zzzzzzzz", "private failure detail"],
+    ["aaaaaaaa", "installation-startup-ready"],
+  ] as const) {
+    const attempt = join(f.evidence, "upgrade-preflight-resume." + suffix);
+    await mkdir(attempt, { mode: 0o700 });
+    await writeFile(join(attempt, "preflight-api.log"), log, { mode: 0o600 });
+  }
+  const withHistory = run("status", f);
+  assert.equal(withHistory.status, 0, withHistory.stderr);
+  assert.equal(withHistory.stdout, prepared.stdout);
+  assert.equal(withHistory.stderr, prepared.stderr);
 
   await writeFile(join(f.evidence, "helm-started"), "", { mode: 0o600 });
 
@@ -456,7 +495,7 @@ test("status keeps Helm uncertainty with absent or empty dispatch evidence and g
       result.stdout,
       /verify that the original upgrade and Helm processes have stopped/u,
     );
-    assert.doesNotMatch(result.stdout, /before Helm starts/u);
+    assert.doesNotMatch(result.stdout, /before Helm starts|upgrade-preflight-resume/u);
     assert.doesNotMatch(result.stdout, /Agent deployments may|No deployment|safe to retry/iu);
   }
 
@@ -465,7 +504,10 @@ test("status keeps Helm uncertainty with absent or empty dispatch evidence and g
   const completed = run("status", f);
   assert.equal(completed.status, 0, completed.stderr);
   assert.match(completed.stdout, /Completion was recorded/u);
-  assert.doesNotMatch(completed.stdout, /Helm intent|Agent deployments may|Keep writes paused/u);
+  assert.doesNotMatch(
+    completed.stdout,
+    /Helm intent|Agent deployments may|Keep writes paused|upgrade-preflight-resume/u,
+  );
 });
 
 test("status keeps Helm uncertainty with linked, nonprivate, or unreadable dispatch evidence", async (t) => {
@@ -627,7 +669,7 @@ test("apply requires approval of the current target before reserving private evi
   assert.match(plan.stdout, /Database migration mode: hook/);
   assert.match(plan.stdout, /interrupts the OCC API and Worker even when no migration is pending/);
   assert.doesNotMatch(plan.stdout, /separate migration pause/);
-  assert.doesNotMatch(plan.stdout, /Qualify a recovery controller before maintenance/);
+  assert.doesNotMatch(plan.stdout, /Restoring an earlier backup can discard later writes/);
   assert.doesNotMatch(plan.stdout, runtimeEditWarning);
   assert.ok(plan.stdout.includes(profile.images.controller));
   assert.ok(plan.stdout.includes(`Kubeconfig: ${join(f.directory, profile.kubeconfig)}`));
@@ -748,17 +790,7 @@ test("runtime plan and apply warn about edits on the outgoing Gateway before app
   assert.ok(prompt > 0, declined.stdout);
   for (const preview of [plan.stdout, declined.stdout.slice(0, prompt)]) {
     assert.doesNotMatch(preview, missingPodWarning);
-    assert.match(preview, runtimeEditWarning);
-    assert.match(
-      preview,
-      /Compare every edited file on the persistent volume with an independent copy/,
-    );
-    assert.match(preview, /If any edit is unverified, do not approve the upgrade/);
-    assert.match(preview, /Keep the original Gateway Pod running if it still exists/);
-    assert.match(
-      preview,
-      /Keep writes paused until you verify the edits through the replacement Gateway/,
-    );
+    assertRuntimeEditWarning(preview);
   }
   assert.match(declined.stdout, /Apply cancelled; no command dispatched/);
   assert.deepEqual((await readdir(f.directory)).sort(), [
@@ -830,7 +862,8 @@ test("resume warns about Installation writes before approval even if the local f
   assert.match(beforeApproval, /write the recorded local Installation/);
   assert.match(beforeApproval, /replace the live mutable Installation Secret/);
   assert.match(beforeApproval, /switch to the recorded immutable Secret/);
-  assert.match(beforeApproval, runtimeEditWarning);
+  assert.doesNotMatch(beforeApproval, /upgrade-preflight-resume/u);
+  assertRuntimeEditWarning(beforeApproval);
   assert.match(beforeApproval, missingPodWarning);
   assert.match(declined.stdout, /Resume cancelled; no command dispatched/);
   assert.doesNotMatch(declined.stdout + declined.stderr, /OCC_URL must use HTTPS/);
@@ -1142,8 +1175,15 @@ test("the same local candidate is explained by plan and apply without printing i
   assert.match(plan.stdout, /compatibility receipt matches the selected controller/);
   assert.match(plan.stdout, /installed controller digest requires live preflight/);
   const historyWarning =
-    /released controller rejected the upgraded migration history in at least one reported check\. Qualify a recovery controller before maintenance/;
+    /released controller rejected the upgraded migration history in at least one reported check/;
+  const restoreWarning = /Restoring an earlier backup can discard later writes/;
   assert.match(plan.stdout, historyWarning);
+  assert.match(plan.stdout, /Helm rollback leaves committed migrations in place/);
+  assert.match(plan.stdout, restoreWarning);
+  assert.match(
+    plan.stdout,
+    /migrator must accept the upgraded history.*controller must be able to read later writes/,
+  );
   assert.ok(plan.stdout.includes(f.input.images.controller));
   const output = plan.stdout + plan.stderr + apply.stdout + apply.stderr;
   assert.doesNotMatch(output, /rejected the candidate migration history/);
@@ -1190,6 +1230,7 @@ test("the same local candidate is explained by plan and apply without printing i
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /installed controller digest requires live preflight/);
     assert.equal(historyWarning.test(result.stdout), warn);
+    assert.equal(restoreWarning.test(result.stdout), warn);
   }
 
   const valid = JSON.stringify(compatibilityReceipt);

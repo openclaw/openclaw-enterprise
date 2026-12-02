@@ -154,7 +154,10 @@ export function registerInstallationRecoveryCases({
       await writeFile(join(f.directory, "state.json"), JSON.stringify(state));
       const installation = join(f.directory, "installation.json");
       const before = await readFile(installation);
-      const { stderr } = await runForFailure(f.run(...(preflightOnly ? ["--preflight-only"] : [])));
+      const { code, stderr } = await runForFailure(
+        f.run(...(preflightOnly ? ["--preflight-only"] : [])),
+      );
+      assert.equal(code, 1);
       matchOutput(
         stderr,
         /Kubernetes denied update on Installation Secret system\/occ-installation-startup/,

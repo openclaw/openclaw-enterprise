@@ -846,6 +846,7 @@ exec "$real_python" "$@"
     initial.denyWorkerPatch = true;
     await writeFile(join(f.directory, "state.json"), JSON.stringify(initial));
     const failure = await runForFailure(f.run(), "the worker patch denial must stop the upgrade");
+    assert.equal(failure.code, 1);
     const { api, worker, version } = await f.state();
     const events = await f.events();
     t.diagnostic(JSON.stringify({ api, worker, version, events }));
@@ -934,7 +935,8 @@ exec "$real_python" "$@"
     const f = await fixture(t);
     // Mutating admission can retain a replica even when the live API PATCH succeeds.
     await f.failNext("retain-live-api-replica");
-    const { stderr } = await runForFailure(f.run(), "API replicas must gate Worker shutdown");
+    const { code, stderr } = await runForFailure(f.run(), "API replicas must gate Worker shutdown");
+    assert.equal(code, 1);
     const state = await f.state();
     assert.deepEqual([state.api, state.worker, state.version], [1, 1, 1]);
     assert.deepEqual(await f.events(), ["scale-api"]);

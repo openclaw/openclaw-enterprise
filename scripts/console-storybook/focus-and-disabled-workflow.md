@@ -218,13 +218,18 @@ expiry. Use the late Stop response story to inspect its generic result.
 
 ## Keep your place in the Configuration editor
 
-Open **Pages / Agent detail / Plugins Prefetch Return** and choose
-**Edit Configuration**. Enter enough lines of JSON to scroll. Place the caret
-after a word in the middle of the text. Hold Shift and press Left Arrow until
-you select that word. Choose **Plugins**, then **Configuration**. While focus is
-still on the Configuration tab, check that the same lines are visible. Tab back
-into **Configuration JSON** and type `X`. Check that only the selected word
-changes. Repeat at desktop width and at 390 px.
+At desktop and 390 px, open each **Pages / Agent detail** preview. Choose
+**Edit Configuration**. Select a word backward (Shift+Left) midway through
+a scrollable draft. Do not save.
+
+- **Plugins Prefetch Return**. Choose **Plugins**, then **Configuration**.
+  The tab keeps focus and the same lines stay visible. Tab into the editor.
+  `X` replaces only the word.
+- **New Version**. Follow the **Open draft** checklist. Each return from
+  **v1** shows the caret. `X` inserts before the word.
+
+Reset **Open draft**, select **v1**, then **Edit current Configuration**.
+The **New version** notice and focused editor appear together when both fit.
 
 ## Configuration save conflict
 

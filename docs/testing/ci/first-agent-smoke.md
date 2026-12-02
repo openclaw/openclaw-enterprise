@@ -47,6 +47,7 @@ it does not use a suite manifest.
 | Read gateway logs and dedicated Agent logs through the CLI.                        | `occ agent logs` returns nonempty logs for the selected sources.                                                                                                                          | Smoke script: `readLogs`.                                                           |
 | Withdraw public Git reader access and deploy a revision without that access.       | The old workload and policy are removed and open connections close. The retired revision and the successor without reader access make no further reads; the control Agent retains access. | Smoke script: `proveRetirement`.                                                    |
 | Write and read Codex `USER.md`, then stop and start both Agents.                   | Stopped Pods terminate and new revisions start. Before another write, the Codex file matches the saved edit. A new edit also reads back exactly, and both Agents can chat.                | `checkCodexWorkspaceFile`, `stopAgent`, `deployAgent`, and `chatTurn`.              |
+| Move Agent A's channel proxy while sampling A and checking Agent B's workspace.    | B returns the expected marker before and after deployment. If timing permits, a new B-only edit saves and reads back exactly.                                                             | Smoke script: `observeChannelProxyWorkspaceReads`.                                  |
 
 <a id="run-it"></a>
 
@@ -97,6 +98,12 @@ poll that sees a signal. Signals include `deployment-succeeded`, `active-revisio
 and selected previous-attempt codes. The selected codes are
 `PREDECESSOR_STOP_YIELDED`, `REVISION_INCOMPLETE`, `WORKSPACE_NODE_PENDING`, and
 `WORKSPACE_NODE_BINDING_PENDING`. `elapsedMs` is the time since the wait started.
+
+If either GET loses its socket before receiving response headers (`UND_ERR_SOCKET`),
+the wait logs which GET was lost and retries that GET once. Both reads share one
+retry for the entire wait. The original deadline still applies. HTTP errors,
+invalid bodies, and writes do not get this retry.
+
 Each poll reads the deployment and Agent separately, so the responses are not an
 atomic snapshot. The wait completes when the same poll reports deployment status
 `succeeded` and the intended revision in the Agent's `activeRevisionId`. A
@@ -150,17 +157,37 @@ the dedicated predecessor sweep, retries, or earlier preparation. If
 `gatewayConfigMapToPodCreationMs` is long, investigate remaining preparation,
 channel policy reconciliation, workload creation, or retries. The timestamp
 does not prove a phase start or historical object identity; the snapshot can be
-reused or recreated. Neither interval measures stop or channel duration. The
-test makes one optional named lookup after deployment where applicable.
-`kubectl` can receive the whole object internally, but the command outputs
-selected fields and the test logs only timings.
+reused or recreated. Neither interval measures stop or channel duration.
+
+When the sampled Pod has a controlling ReplicaSet, the test also looks up
+that ReplicaSet by name in the Pod's namespace, in parallel with the ConfigMap.
+If its UID matches the owner reference and its creation falls between ConfigMap
+and Pod creation, `gatewayConfigMapToReplicaSetCreationMs` and
+`gatewayReplicaSetToPodCreationMs` split that gap. These are differences
+between creation timestamps. They do not measure controller execution or Pod
+scheduling, or establish what caused a delay. Both lookups are optional.
+`kubectl` can receive whole objects, but outputs selected fields and the test
+logs only timings.
+
+After logging that split, the test reads the same ReplicaSet again to check its
+owner. If it has one controlling Deployment, the test reads that Deployment by
+name. When both UIDs match their owner references and Deployment creation falls
+between ConfigMap and ReplicaSet creation, the test reports two more intervals.
+
+- `gatewayConfigMapToDeploymentCreationMs` measures from ConfigMap creation to Deployment creation.
+- `gatewayDeploymentToReplicaSetCreationMs` measures from Deployment creation to ReplicaSet creation.
+
+These timestamps do not date a later Pod template update or explain the delay.
+If either follow-up read fails or the timestamps are out of order, the test omits
+both values. Timings already logged remain available. All optional ConfigMap,
+ReplicaSet and Deployment reads share a two-second deadline.
 
 Two existing deployments show how long the same Codex Agent takes before channels
 are configured. `reader-successor` deploys after the test has withdrawn public
 reader access and removed the old Harness Pod. `codex-after-stop` starts the
 Agent alongside an embedded Agent after both were stopped. Each samples the
 same configuration and Pod timestamps as the channel deployments. The optional
-metadata read happens during the reader retirement or post-start chat check,
+metadata reads happen during the reader retirement or post-start chat check,
 outside the deployment wait. Neither sample adds an artifact phase. The starting
 states differ, so subtracting the timings cannot isolate the cost of channels.
 
@@ -194,20 +221,37 @@ These samples cannot identify the cause of a failed read, establish continuous
 availability, or determine exact downtime.
 
 For `channel-proxy-move-deploy`, the `peer file check` line checks Agent B
-while only Agent A changes its proxy. The script saves a different `USER.md`
-marker for each Agent before the paired deployment. It requires B's exact marker
-before A's solo deployment and again after that deployment succeeds. If an A
-read is unconfirmed while the solo deployment is still running, the script
-starts one B read and continues sampling A. `during=confirmed-inside-action`
-means B returned its own exact marker before the deployment action ended. A
-can recover before B replies.
-`during=not-attempted` means no qualifying A read triggered the B sample, and
-`during=confirmed-late` means B's matching response arrived after the action
-ended.
-Neither establishes B's availability during A's unconfirmed read. An attempted
-B read that is unconfirmed or mismatched fails the phase, even if A recovers.
-`peerReadCompletedMs` records the B response completion offset, or `-1` if no
-sample was attempted. These checks establish sampled responses only.
+while Agent A changes its proxy. The script requires B's original `USER.md`
+marker before deployment. When an A read is unconfirmed and the deployment is
+still running, it starts one B read and continues sampling A.
+`during=confirmed-inside-action` means B returned its exact marker before the
+deployment ended. `during=confirmed-late` means the matching response arrived later. `during=not-attempted` means no A
+read triggered the sample. An unconfirmed or mismatched B read fails the phase.
+`peerReadCompletedMs` is the response completion offset from the observation
+start, or `-1` if no read was attempted.
+
+If B's read is confirmed before the deployment ends, the script sends one PUT
+to save a new B-only marker, then reads it back. The separate `peer save check`
+line reports `save` and `peerSaveCompletedMs`.
+
+- `confirmed-inside-action` means the PUT and matching readback completed before
+  A's deployment ended.
+- `confirmed-late` means both succeeded, but the readback completed after the
+  deployment ended.
+- `not-attempted` means no eligible B response arrived before the deployment
+  ended. The missed window does not fail the phase and provides no save evidence.
+- `failed` means the PUT or exact readback could not be confirmed. The phase
+  fails even if a later read finds the new marker. The script does not retry the
+  PUT because the write might have taken effect. An HTTP 421 response also
+  fails the check without resending the PUT.
+
+`peerSaveCompletedMs` records when the save check completed, using the same
+observation clock, or `-1` if no save was attempted. After a successful
+deployment, B must return the new marker if a save was attempted, or its original
+marker otherwise. A deployment failure skips this post-check and remains the
+primary error. A can recover before B's read or save completes. These samples
+do not establish continuous availability or an exact overlap with A's
+unconfirmed read.
 
 For tests with real model providers and browser interaction, use [QA Matrix Advisory](qa-advisory.md).
 A skipped job does not verify the installed Agent workflow.

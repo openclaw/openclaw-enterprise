@@ -56,7 +56,7 @@ function lookup(
   return context.request(`${namespacePath(context.namespaceId)}/channel-directory/lookup`, {
     method: "POST",
     readOnly: true,
-    body,
+    body: { ...body, provider: "slack" },
     ...(signal ? { signal } : {}),
   }) as Promise<ChannelDirectoryResult>;
 }
@@ -331,14 +331,22 @@ export function createSlackDirectoryField({
     search.focus();
     commitManual();
   });
-  const previous = button("Previous page", () => {
+  function changePage(index: number) {
+    const pane = field.closest(".slack-approver-field")?.closest(".plugin-detail");
+    if (pane) {
+      // Bring the input back at the top, leaving the gap below its label for the focus ring.
+      // Do this on the press so a slow reply cannot scroll the pane after the user moves.
+      const top = pane.getBoundingClientRect().top + pane.clientTop;
+      const offset = searchLabel.getBoundingClientRect().bottom - top;
+      if (offset < 0) {
+        pane.scrollTop += offset;
+      }
+    }
     search.focus();
-    void load(pageIndex - 1);
-  });
-  const next = button("Next page", () => {
-    search.focus();
-    void load(pageIndex + 1);
-  });
+    void load(index);
+  }
+  const previous = button("Previous page", () => changePage(pageIndex - 1));
+  const next = button("Next page", () => changePage(pageIndex + 1));
   const pagination = element(
     "div",
     { className: "slack-directory-pagination", hidden: true },
@@ -354,10 +362,11 @@ export function createSlackDirectoryField({
     results,
     pagination,
   );
+  const searchLabel = element("label", { for: search.id }, label);
   const field = element(
     "div",
     { className: "slack-directory-field" },
-    element("label", { for: search.id }, label),
+    searchLabel,
     control,
     element("div", { className: "slack-directory-input" }, chips, search),
     panel,
@@ -844,6 +853,12 @@ export function createSlackDirectoryField({
   control.addEventListener("change", refresh);
   refresh();
   return Object.assign(field, {
+    isCurrent: () => context.isCurrent() && boundSourceId === getSourceId(),
+    setLabel(value: string) {
+      searchLabel.textContent = value;
+      search.setAttribute("aria-label", value);
+      results.setAttribute("aria-label", `${value} results`);
+    },
     refreshValue: refresh,
     refreshNames() {
       namesActive = true;
