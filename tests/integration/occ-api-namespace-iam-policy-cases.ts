@@ -15,7 +15,7 @@ import {
   type Permission,
   type Role,
 } from "../../packages/contracts/src/index.ts";
-import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
+import { NativeIAMDriver, inMemoryNativeIAMStateStore } from "../../packages/iam/src/index.ts";
 import { BINDING_SUBJECT_EMAIL, BINDING_SUBJECT_INELIGIBLE } from "../helpers/refusal-text.mjs";
 import {
   createNamespace,
@@ -652,7 +652,7 @@ export function registerNamespaceIAMPolicyCases() {
       }));
     const before = await policy();
     const undeclared = new NativeIAMDriver(
-      { loadNativeIAMState: async () => transactionFixture.state },
+      inMemoryNativeIAMStateStore(async () => transactionFixture.state),
       { id: "iam-without-declared-transaction" },
     );
     assert(Reflect.deleteProperty(undeclared, "namespacePolicyTransaction"));

@@ -14,7 +14,11 @@ import { createControllerAuth } from "../helpers/password-hasher.ts";
 import { resolveApprovedHarness as resolveApprovedDevelopmentHarness } from "../../apps/controller/src/composition/production-harness.ts";
 import { createFastifyApp } from "../../apps/controller/src/index.ts";
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
-import { NativeIAMDriver, type NativeIAMState } from "../../packages/iam/src/index.ts";
+import {
+  NativeIAMDriver,
+  type NativeIAMState,
+  inMemoryNativeIAMStateStore,
+} from "../../packages/iam/src/index.ts";
 import { InMemoryPlatformState, OpenClawController } from "../../packages/occ/src/index.ts";
 import { signInWithEmailPassword } from "../helpers/auth-session.ts";
 import { jsonRequestInit } from "../helpers/inject-json.ts";
@@ -84,7 +88,7 @@ test("service API keys authenticate scoped automation without replacing sessions
     memberships: [],
     restrictions: [],
   };
-  const iamDriver = new NativeIAMDriver({ loadNativeIAMState: async () => policy });
+  const iamDriver = new NativeIAMDriver(inMemoryNativeIAMStateStore(async () => policy));
   const auditSink = new InMemoryAuditSink();
   const runtimeCredentialStatus = new Map<string, AgentRuntimeCredentialStatus>();
   const computeDriver = {
@@ -977,7 +981,7 @@ test("service key issuance cannot exceed the caller's own IAM grants", async (t)
   const auditSink = new InMemoryAuditSink();
   const app = createFastifyApp({
     auth,
-    iamDriver: new NativeIAMDriver({ loadNativeIAMState: async () => policy }),
+    iamDriver: new NativeIAMDriver(inMemoryNativeIAMStateStore(async () => policy)),
     auditSink,
     development: { enabled: true, installationId, browserOrigin: baseURL },
     computeDriver: createDevelopmentComputeDriver(),

@@ -36,6 +36,13 @@ export interface AgentReadRepository {
    * settings, for callers that resolve an opaque Agent address before authorizing it.
    */
   listAgentReferences(): Promise<readonly Readonly<Pick<Agent, "id" | "namespaceId">>[]>;
+  /**
+   * Look up one Agent's live-Namespace ownership by exact Agent ID without decoding saved
+   * settings. Returns `undefined` if the Agent does not exist or its Namespace is deleted.
+   */
+  findAgentReference(
+    agentId: string,
+  ): Promise<Readonly<Pick<Agent, "id" | "namespaceId">> | undefined>;
 }
 
 /** One Agent lifecycle fact, superseded when a different predecessor is replaced. */

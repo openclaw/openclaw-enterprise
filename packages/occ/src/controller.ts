@@ -1020,6 +1020,14 @@ export class OpenClawController {
   }
 
   /**
+   * Runs a short read-only admission/query pass on one PlatformReadView snapshot so IAM
+   * identity lookup, authorization, and pure-DB reads share a single connection and policy load.
+   */
+  withReadContext<T>(work: () => Promise<T>): Promise<T> {
+    return this.composition.transactions.withReadContext(work);
+  }
+
+  /**
    * Makes the configured Roles, Groups, and Group bindings in IAM policy match the `iam`
    * configuration. The composition calls it at startup, and Installation bootstrap calls it once
    * the Installation exists. It holds the IAM configuration lock exclusively, so a write of

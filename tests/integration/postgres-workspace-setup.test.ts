@@ -6,7 +6,7 @@ import type {
   InitialWorkspaceFiles,
   Namespace,
 } from "../../packages/contracts/src/index.ts";
-import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
+import { NativeIAMDriver, inMemoryNativeIAMStateStore } from "../../packages/iam/src/index.ts";
 import {
   InMemoryPlatformState,
   OpenClawController,
@@ -50,40 +50,38 @@ async function exerciseSetup(store: PlatformStateStore, reopened = store) {
   // Real OCC authorization and create transactions exercise both repository implementations.
   const controller = new OpenClawController(installation, { state: store });
   const iam = new NativeIAMDriver(
-    {
-      loadNativeIAMState: async () => ({
-        identities: ["creator", "outsider"].map((id) => ({
-          id,
-          kind: "principal",
-          issuer: "workspace-tests",
-          subject: id,
-        })),
-        groups: [],
-        memberships: [],
-        restrictions: [],
-        roles: [
-          {
-            id: "creator-role",
-            namespaceId: namespace.id,
-            permissions: [
-              { action: "create", resourceKind: "agent" },
-              { action: "read", resourceKind: "agent" },
-              { action: "delete", resourceKind: "agent" },
-              { action: "read", resourceKind: "configuration" },
-            ],
-          },
-        ],
-        bindings: [
-          {
-            id: "creator-binding",
-            namespaceId: namespace.id,
-            subjectKind: "identity",
-            subjectId: "creator",
-            roleId: "creator-role",
-          },
-        ],
-      }),
-    },
+    inMemoryNativeIAMStateStore(async () => ({
+      identities: ["creator", "outsider"].map((id) => ({
+        id,
+        kind: "principal",
+        issuer: "workspace-tests",
+        subject: id,
+      })),
+      groups: [],
+      memberships: [],
+      restrictions: [],
+      roles: [
+        {
+          id: "creator-role",
+          namespaceId: namespace.id,
+          permissions: [
+            { action: "create", resourceKind: "agent" },
+            { action: "read", resourceKind: "agent" },
+            { action: "delete", resourceKind: "agent" },
+            { action: "read", resourceKind: "configuration" },
+          ],
+        },
+      ],
+      bindings: [
+        {
+          id: "creator-binding",
+          namespaceId: namespace.id,
+          subjectKind: "identity",
+          subjectId: "creator",
+          roleId: "creator-role",
+        },
+      ],
+    })),
     { id: "workspace-iam" },
   );
   controller.registerDriver(iam);

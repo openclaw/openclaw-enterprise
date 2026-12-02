@@ -14,7 +14,7 @@ import type {
   SecretMetadata,
   SecretReference,
 } from "../../packages/contracts/src/index.ts";
-import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
+import { NativeIAMDriver, inMemoryNativeIAMStateStore } from "../../packages/iam/src/index.ts";
 import {
   AuthorizationDeniedError,
   DependencyUnavailableError,
@@ -180,7 +180,7 @@ async function buildFixture(options: FixtureOptions) {
     secret: ["read"],
   });
   const iam = new NativeIAMDriver(
-    { loadNativeIAMState: async () => iamState },
+    inMemoryNativeIAMStateStore(async () => iamState),
     { id: "secret-occ-iam" },
   );
   const controller = new OpenClawController(installation, { state: new InMemoryPlatformState() });

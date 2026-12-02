@@ -131,21 +131,19 @@ field as the detail path for invalid Role or binding input. Deleting a reference
 (`409 RESOURCE_CONFLICT`). Human Principals can receive bindings directly.
 ServicePrincipal subjects must belong to the exact Namespace.
 
-`PostgresPlatformState.loadNativeIAMState` reuses the original transaction inside
-a State callback, so authorization sees pending grants and removals. Outside a
-callback it opens a read transaction. Escaped work fails on the closed
-transaction after commit, rollback, or an unknown outcome, without obtaining a
-new client. Phases 2 and 3 describe write ordering. Human HTTP writes use
-`holdAuthenticationSession` in the original PostgreSQL unit.
+`PostgresPlatformState` IAM loaders reuse active transactions (seeing pending
+grants and removals) and open a read transaction outside one. Escaped work
+fails closed on closed transactions or read contexts without taking a new
+client. Phases 2 and 3 cover write ordering; human writes use
+`holdAuthenticationSession`.
 
-`readNativeIAMState` caches a policy snapshot per transaction. A read-only
-REPEATABLE READ unit reuses it for every decision and lookup, including every
-item in a list. A writing unit reuses it until the next statement, so IAM
-writes and locks precede the next read. Decisions sharing a snapshot miss
-intervening commits. `freezeSnapshot` makes it immutable. The native Driver
-validates and indexes it once by ID and issuer/subject for identities, by
-subject for bindings, and by action and kind for Restrictions. The next unit
-reads fresh policy.
+Read-only REPEATABLE READ units use `loadNativeIAMIdentityLookupState` for
+matching `occ.iam_identities` rows and `loadNativeIAMAuthorizationState` for
+one caller-scoped CTE (or list domain inside `withNativeIAMListDomain`) plus
+completeness `EXISTS` probes, cached and deduplicated per unit. Writable
+transactions use full `readNativeIAMState` until the next statement.
+`freezeSnapshot` freezes slices; the Driver validates and indexes them once,
+and later units read fresh policy.
 
 `packages/occ/src/agent-drafts.ts:updateAgent` rechecks Agent `update` after the Namespace lock. IAM writes share this lock. If a withdrawal commits first and leaves no Agent update grant, save returns `403` and preserves the draft.
 
@@ -297,6 +295,7 @@ behavior.
 
 ## Changelog
 
+- 2026-12-01 13:20: Scope read-only native IAM reads to caller-scoped SQL CTEs with list-domain batching and closed read-context rejection; keep full snapshots on writes. (perf/scoped-iam-reads)
 - 2026-11-30 13:48: Explain the Namespace publication grant and policy fence. (authoring-run/01a22e6c-47da-7c23-bf64-ba3c02cbc61c - 4ae1eb1db6f89cc9fab76188f903ad7a5d0072ef)
 - 2026-11-20 17:01: Point to deployment grant creation in the Agent credential access module. (authoring-run/fda3d531-de1b-4732-984e-f4c3f1c19868 - 91d5a4bc0ddd450d83d4ec939dd9c377cc145f8e)
 

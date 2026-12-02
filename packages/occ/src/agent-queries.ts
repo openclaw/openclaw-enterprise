@@ -10,6 +10,7 @@ import type {
   PermissionAction,
   ResourceRef,
 } from "@openclaw-enterprise/contracts";
+import { withNativeIAMListDomain } from "@openclaw-enterprise/iam";
 import { isNonEmptyString } from "@openclaw-enterprise/utils";
 
 import { workMatchesRevision, type DeploymentStatusResult } from "./controller-work.ts";
@@ -127,7 +128,7 @@ export function createAgentQueries(deps: AgentQueryDependencies) {
     readonly revision?: Readonly<AgentRevision>;
     readonly endpoint: AgentChatCompletionsResolution;
   }> {
-    const reference = await resolveAgentReference((candidate) => candidate.id === agentId);
+    const reference = await read((state) => state.agents.findAgentReference(agentId));
     if (!reference) {
       throw new ScopeViolationError("The requested Agent was not found.");
     }
@@ -313,33 +314,35 @@ export function createAgentQueries(deps: AgentQueryDependencies) {
           ...(nextBefore === undefined ? {} : { nextBefore }),
         });
       };
-      let before = page.before;
-      for (;;) {
-        const listed = await state.revisions.pageRevisionSummaries(agent.namespaceId, agent.id, {
-          ...(before === undefined ? {} : { before }),
-          limit: batch,
-        });
-        for (const revision of listed.revisions) {
-          if (
-            !(await canRead(principalId, {
-              kind: "agent_revision",
-              id: revision.id,
-              namespaceId: agent.namespaceId,
-              parentAgentId: agent.id,
-            }))
-          ) {
-            continue;
+      return withNativeIAMListDomain(async () => {
+        let before = page.before;
+        for (;;) {
+          const listed = await state.revisions.pageRevisionSummaries(agent.namespaceId, agent.id, {
+            ...(before === undefined ? {} : { before }),
+            limit: batch,
+          });
+          for (const revision of listed.revisions) {
+            if (
+              !(await canRead(principalId, {
+                kind: "agent_revision",
+                id: revision.id,
+                namespaceId: agent.namespaceId,
+                parentAgentId: agent.id,
+              }))
+            ) {
+              continue;
+            }
+            if (readable.length === page.limit) {
+              return listing(readable.at(-1)!.revision);
+            }
+            readable.push(revision);
           }
-          if (readable.length === page.limit) {
-            return listing(readable.at(-1)!.revision);
+          if (listed.nextBefore === undefined) {
+            return listing();
           }
-          readable.push(revision);
+          before = listed.nextBefore;
         }
-        if (listed.nextBefore === undefined) {
-          return listing();
-        }
-        before = listed.nextBefore;
-      }
+      });
     });
   }
 

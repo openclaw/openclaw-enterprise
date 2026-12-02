@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { withNativeIAMListDomain } from "@openclaw-enterprise/iam";
 import type {
   Agent,
   AuthorizationDecision,
@@ -235,13 +236,15 @@ export function createControllerAuthority({
     kind: "agent" | "service_account" | "preset",
     rows: readonly Row[],
   ): Promise<readonly Row[]> {
-    const readable: Row[] = [];
-    for (const row of rows) {
-      if (await canRead(principalId, { kind, id: row.id, namespaceId })) {
-        readable.push(row);
+    return withNativeIAMListDomain(async () => {
+      const readable: Row[] = [];
+      for (const row of rows) {
+        if (await canRead(principalId, { kind, id: row.id, namespaceId })) {
+          readable.push(row);
+        }
       }
-    }
-    return Object.freeze(readable);
+      return Object.freeze(readable);
+    });
   }
 
   async function canRead(principalId: string, target: AuthorizationTarget): Promise<boolean> {

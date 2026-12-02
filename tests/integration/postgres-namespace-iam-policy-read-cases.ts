@@ -17,16 +17,23 @@ import {
   identifier,
 } from "./postgres-namespace-iam-fixture.ts";
 
-/** Counts full policy reads (the one six-table statement) on every client the pool hands out. */
+/**
+ * Counts every IAM read query on every client the pool hands out, broken down into scoped
+ * authorization CTEs, scoped identity lookup SELECTs, and full six-table installation snapshots.
+ */
 function countPolicyReads(pool: Pool) {
-  const reads = { count: 0 };
+  const reads = { authzCtes: 0, identityLookups: 0, fullSnapshots: 0 };
   const countedPool: PostgresPool = {
     async connect() {
       const client = await pool.connect();
       return {
         query(statement, parameters) {
-          if (statement.includes("FROM occ.iam_identities) v")) {
-            reads.count += 1;
+          if (statement.includes("WITH target_identity")) {
+            reads.authzCtes += 1;
+          } else if (statement.includes("FROM occ.iam_identities AS i")) {
+            reads.identityLookups += 1;
+          } else if (statement.includes("FROM occ.iam_identities) v")) {
+            reads.fullSnapshots += 1;
           }
           return client.query<Record<string, unknown>, unknown[]>(statement, parameters?.slice());
         },
@@ -178,26 +185,48 @@ export async function policyReadsPerUnit(context: TestContext) {
   };
   const binding = await grantAgentRead(iam, state, agent, principal);
 
-  // Every decision and lookup in one read unit shares one policy read.
-  counted.reads.count = 0;
-  const [first, identity, second] = await state.read(
-    async () =>
-      [
-        await iam.authorize(read),
-        await iam.lookupIdentity({ issuer: principal.issuer, subject: principal.subject }),
-        await iam.authorize(read),
-      ] as const,
+  // Inside one read unit, repeated and concurrent identical authorization decisions share one
+  // scoped authorization CTE, repeated and concurrent identical identity lookups share one scoped
+  // identity query, and no full six-table snapshot is loaded.
+  counted.reads.authzCtes = 0;
+  counted.reads.identityLookups = 0;
+  counted.reads.fullSnapshots = 0;
+  const [first, identity, second, concurrentIdentities, concurrentDecisions] = await state.read(
+    async () => {
+      const firstDecision = await iam.authorize(read);
+      const firstIdentity = await iam.lookupIdentity({
+        issuer: principal.issuer,
+        subject: principal.subject,
+      });
+      const secondDecision = await iam.authorize(read);
+      const [idA, idB] = await Promise.all([
+        iam.lookupIdentity({ issuer: principal.issuer, subject: principal.subject }),
+        iam.lookupIdentity({ issuer: principal.issuer, subject: principal.subject }),
+      ]);
+      const [decA, decB] = await Promise.all([iam.authorize(read), iam.authorize(read)]);
+      return [firstDecision, firstIdentity, secondDecision, [idA, idB], [decA, decB]] as const;
+    },
   );
   assert.equal(first.allowed, true);
   assert.equal(identity?.id, principal.id);
   assert.deepEqual(second, first);
-  assert.equal(counted.reads.count, 1);
+  assert.equal(concurrentIdentities[0]?.id, principal.id);
+  assert.equal(concurrentIdentities[1]?.id, principal.id);
+  assert.deepEqual(concurrentDecisions[0], first);
+  assert.deepEqual(concurrentDecisions[1], first);
+  assert.equal(counted.reads.authzCtes, 1);
+  assert.equal(counted.reads.identityLookups, 1);
+  assert.equal(counted.reads.fullSnapshots, 0);
 
   // Decisions outside a unit each open their own: nothing is kept between them.
-  counted.reads.count = 0;
+  counted.reads.authzCtes = 0;
+  counted.reads.identityLookups = 0;
+  counted.reads.fullSnapshots = 0;
   assert.equal((await iam.authorize(read)).allowed, true);
   assert.equal((await iam.authorize(read)).allowed, true);
-  assert.equal(counted.reads.count, 2);
+  assert.equal(counted.reads.authzCtes, 2);
+  assert.equal(counted.reads.identityLookups, 0);
+  assert.equal(counted.reads.fullSnapshots, 0);
 
   // A revocation committed by one request is enforced on the next.
   await state.transact((unit) =>
@@ -255,11 +284,16 @@ export async function listAgentPolicyCost(context: TestContext) {
   controller.registerDriver(iam);
   controller.selectDriver("iam", iam.id);
 
-  counted.reads.count = 0;
+  counted.reads.authzCtes = 0;
+  counted.reads.identityLookups = 0;
+  counted.reads.fullSnapshots = 0;
   const listed = await controller.listAgents(principal.id, namespace.id);
   assert.equal(listed.length, 2000);
-  // One read for the Namespace check, which runs in its own unit, and one for the list.
-  assert.equal(counted.reads.count, 2);
+  // One scoped authorization CTE for the Namespace check, which runs in its own unit, and one
+  // list-domain CTE for all 2000 Agent checks.
+  assert.equal(counted.reads.authzCtes, 2);
+  assert.equal(counted.reads.identityLookups, 0);
+  assert.equal(counted.reads.fullSnapshots, 0);
 
   // The bound is relative to reading the same Agents plus one standalone decision, so a slow
   // or busy runner does not fail it; each is timed at its best of three. The list makes two

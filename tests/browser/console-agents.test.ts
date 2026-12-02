@@ -48,7 +48,7 @@ import {
   type IAMDriver,
 } from "../../packages/contracts/src/index.ts";
 
-import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
+import { NativeIAMDriver, inMemoryNativeIAMStateStore } from "../../packages/iam/src/index.ts";
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
 import { InMemoryPlatformState } from "../../packages/occ/src/index.ts";
 import { apiErrorResponse, proxyErrorResponse } from "../helpers/api-error-response.ts";
@@ -608,15 +608,13 @@ test("Agent creation blocks selective Agent-create IAM unavailability even when 
   const originalIAM = fixture.controller.selectedDriver("iam");
   const id = "selective-native-state-iam";
   const healthyIAM = new NativeIAMDriver(
-    { loadNativeIAMState: async () => fixture.policy },
+    inMemoryNativeIAMStateStore(async () => fixture.policy),
     { id },
   );
   const unavailableIAM = new NativeIAMDriver(
-    {
-      loadNativeIAMState: async () => {
-        throw new Error("Native IAM state unavailable");
-      },
-    },
+    inMemoryNativeIAMStateStore(async () => {
+      throw new Error("Native IAM state unavailable");
+    }),
     { id },
   );
   // Fault only the state dependency for Agent-create authorization. Every actual decision and

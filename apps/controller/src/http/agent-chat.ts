@@ -12,6 +12,27 @@ import { dependencyUnavailable, failure } from "./errors.ts";
 
 export const AGENT_CHAT_BODY_LIMIT = 20 * 1024 * 1024;
 
+/** Checks request-level chat input rules that must fail with 400 before Agent resolution. */
+export function validateChatRequestInputs(request: FastifyRequest): Error | undefined {
+  if (Object.keys(request.headers).some((name) => name.startsWith("x-openclaw-"))) {
+    return failure(400, "INVALID_REQUEST", "Native routing and authority headers are reserved.");
+  }
+  const body = request.body as Record<string, unknown> | undefined;
+  if (
+    body?.user !== undefined &&
+    (typeof body.user !== "string" ||
+      Buffer.byteLength(body.user, "utf8") < 1 ||
+      Buffer.byteLength(body.user, "utf8") > 128)
+  ) {
+    return failure(
+      400,
+      "INVALID_REQUEST",
+      "The conversation label must contain 1–128 UTF-8 bytes.",
+    );
+  }
+  return undefined;
+}
+
 interface AgentChatOptions {
   readonly installationId: string;
   readonly factory: AuditEventFactory;
@@ -19,16 +40,22 @@ interface AgentChatOptions {
   readonly controller: OpenClawController;
   readonly request: FastifyRequest;
   readonly reply: FastifyReply;
-  readonly context: RequestContext;
+  readonly context?: RequestContext;
   readonly admission: AdmittedCaller;
   readonly gatewayApiKey: (() => Promise<string>) | undefined;
-  readonly reauthenticate: () => Promise<void>;
+  readonly initialAdmission?: () => Promise<{
+    readonly context: RequestContext;
+    readonly selection?: Awaited<ReturnType<OpenClawController["resolveAgentChat"]>>;
+  }>;
+  readonly recheckAdmission: (
+    actorId: string,
+  ) => Promise<Awaited<ReturnType<OpenClawController["resolveAgentChat"]>>>;
   readonly auditFailure: (error: unknown) => void;
 }
 
 /** The wire response belongs to OpenClaw; OCC owns admission and the lifetime of its relay. */
 export async function relayAgentChat(options: AgentChatOptions): Promise<void> {
-  const { request, reply, controller, context, admission } = options;
+  const { request, reply, controller, admission } = options;
   const abort = new AbortController();
   let timedOut = false;
   let finished = false;
@@ -56,26 +83,27 @@ export async function relayAgentChat(options: AgentChatOptions): Promise<void> {
     disconnect();
   }
   try {
-    if (Object.keys(request.headers).some((name) => name.startsWith("x-openclaw-"))) {
-      throw failure(400, "INVALID_REQUEST", "Native routing and authority headers are reserved.");
+    let context = options.context;
+    let initialSelection: Awaited<ReturnType<OpenClawController["resolveAgentChat"]>> | undefined;
+    if (context === undefined) {
+      if (options.initialAdmission === undefined) {
+        throw dependencyUnavailable();
+      }
+      const admitted = await current(options.initialAdmission());
+      context = admitted.context;
+      initialSelection = admitted.selection;
+    }
+    const inputError = validateChatRequestInputs(request);
+    if (inputError !== undefined) {
+      throw inputError;
     }
     const body = request.body as Record<string, unknown>;
-    if (
-      body.user !== undefined &&
-      (typeof body.user !== "string" ||
-        Buffer.byteLength(body.user, "utf8") < 1 ||
-        Buffer.byteLength(body.user, "utf8") > 128)
-    ) {
-      throw failure(
-        400,
-        "INVALID_REQUEST",
-        "The conversation label must contain 1–128 UTF-8 bytes.",
-      );
-    }
     const { agentId } = request.params as { agentId: string };
-    const selected = await current(
-      controller.resolveAgentChat(context.actorId, agentId, admission.admittedScope.namespaceId),
-    );
+    const selected =
+      initialSelection ??
+      (await current(
+        controller.resolveAgentChat(context.actorId, agentId, admission.admittedScope.namespaceId),
+      ));
     const endpoint = match(selected.endpoint)
       .with({ status: "unsupported" }, () => {
         throw failure(
@@ -183,14 +211,7 @@ export async function relayAgentChat(options: AgentChatOptions): Promise<void> {
       }
       const deadline = setTimeout(() => abort.abort(), 5_000);
       inFlightCheck = (async () => {
-        await current(options.reauthenticate());
-        const latest = await current(
-          controller.resolveAgentChat(
-            context.actorId,
-            agent.id,
-            admission.admittedScope.namespaceId,
-          ),
-        );
+        const latest = await current(options.recheckAdmission(context.actorId));
         if (latest.endpoint.status !== "available" || latest.revision?.id !== revision.id) {
           throw dependencyUnavailable();
         }

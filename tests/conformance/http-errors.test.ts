@@ -10,7 +10,7 @@ import {
   ConfigurationValidationError,
 } from "../../apps/controller/src/drivers/configuration/kubernetes/index.ts";
 import { requestedValues } from "../../apps/controller/src/http/caller-denial.ts";
-import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
+import { NativeIAMDriver, inMemoryNativeIAMStateStore } from "../../packages/iam/src/index.ts";
 import {
   ERROR_CODES,
   PresetValidationError,
@@ -1385,16 +1385,16 @@ test("a submitted Secret binding destination names its rule and key, never the S
 // Finding 2586: Native IAM reports no identity for a principal it has not provisioned, so only the
 // principal the error records as checked tells the caller's own denial from another's.
 test("a denial for an unprovisioned principal other than the caller names no grant", async () => {
-  const driver = new NativeIAMDriver({
-    loadNativeIAMState: async () => ({
+  const driver = new NativeIAMDriver(
+    inMemoryNativeIAMStateStore(async () => ({
       identities: [],
       groups: [],
       memberships: [],
       restrictions: [],
       roles: [],
       bindings: [],
-    }),
-  });
+    })),
+  );
   const resource: ResourceRef = { kind: "secret", namespaceId: "ns_1", id: "sec_1" };
   const checked = (principalId: string) =>
     driver.authorize({ principalId, action: "operate", resource }).then((decision) => {

@@ -34,6 +34,7 @@
     "tests/integration/postgres-worker-stale-claim.test.ts",
     "tests/integration/postgres-worker-audit.test.ts",
     "tests/integration/postgres-namespace-iam-policy.test.ts",
+    "tests/integration/postgres-scoped-iam.test.ts",
     "tests/integration/postgres-agent-update-authority.test.ts",
     "tests/integration/postgres-connection-templates.test.ts",
     "tests/integration/postgres-static-token-service-lifecycle.test.ts",
@@ -767,6 +768,9 @@
     },
     {
       "path": "tests/integration/postgres-egress-replacement.test.ts"
+    },
+    {
+      "path": "tests/integration/postgres-scoped-iam.test.ts"
     }
   ]
 }

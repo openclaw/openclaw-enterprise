@@ -56,12 +56,18 @@ graph TD
 
 ### 1. Authenticate and select authority
 
-`apps/controller/src/index.ts:admit` and `resolveIdentity` use the existing
-session/CSRF or service-key verifier and selected IAM Driver. The HTTP route has
-no Namespace input. `packages/occ/src/agent-queries.ts:resolveAgentChat` finds stored
-ownership once per check, enforces a service key's Namespace scope and authorizes `operate`.
-Denial audit uses the error's authoritative resource; the route does not copy
-stored ownership into request parameters.
+`apps/controller/src/index.ts:admit` verifies the session/CSRF or service key.
+When durable request auditing is disabled, `chatWithAgent` defers identity
+resolution into `initialAdmission`, grouping `resolveIdentityReadOnly` and
+`packages/occ/src/agent-queries.ts:resolveAgentChat` inside one controller read
+unit (`withReadContext`). When durable request auditing is enabled, the route
+keeps early `preHandler` identity resolution so `admitted` request audit
+ordering is preserved before entering the handler. `resolveAgentChat` resolves
+stored ownership by exact Agent ID (`findAgentReference`), enforces a service
+key's Namespace scope, and authorizes `operate`. The read unit always closes
+and releases its database connection before writing denial audits or opening
+the upstream relay. Denial audit uses the error's authoritative resource; the
+route does not copy stored ownership into request parameters.
 A caller with only `read` gets `403`; a hidden or absent Agent gets `404`.
 
 ### 2. Select the running revision and private route
@@ -90,7 +96,9 @@ request. No retry or redirect follows.
 ### 4. Bound the relay and record the result
 
 `apps/controller/src/http/agent-chat.ts:relayAgentChat` streams bytes with
-backpressure. A timer reauthenticates and reauthorizes the pinned revision.
+backpressure. A timer started outside the admission read unit runs
+`recheckAdmission`, which opens a fresh controller read unit to reauthenticate
+and reauthorize the pinned revision before releasing the connection again.
 After the native body completes, terminal delivery awaits any in-flight periodic
 check and its cleanup, then starts a fresh bounded admission/revision check.
 Checks do not overlap, and terminal bytes stay withheld until the fresh check
@@ -124,6 +132,8 @@ without message content. An audit-write failure emits `http.audit_append_failed`
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-01 13:20: Group initial chat admission and each periodic/final recheck into bounded controller read units using exact-ID Agent lookup (`findAgentReference`), releasing the database connection before upstream streaming and denial audit writes while preserving pre-handler ordering when durable request auditing is enabled. (perf/scoped-iam-reads)
 
 - 2026-11-18 05:48: Note that the route proxy's `503` reaches a non-stream caller when a Gateway Pod is deleted. (fix-interrupted-turns-1118 - 8cbb31a68)
 

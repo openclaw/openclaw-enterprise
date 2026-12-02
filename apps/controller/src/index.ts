@@ -1,4 +1,8 @@
-import { AGENT_CHAT_BODY_LIMIT, relayAgentChat } from "./http/agent-chat.ts";
+import {
+  AGENT_CHAT_BODY_LIMIT,
+  relayAgentChat,
+  validateChatRequestInputs,
+} from "./http/agent-chat.ts";
 import { sandboxPolicyHandlers } from "./http/sandbox-policy.ts";
 import { createAgentAuditReader } from "./http/agent-audit.ts";
 import { isAgentAutomationOperation, relayAgentAutomation } from "./http/agent-automations.ts";
@@ -113,7 +117,7 @@ import type { ConsoleTheme } from "./console-theme.ts";
 import type { ControllerWorkspaceFilesAccess } from "./gateway/contracts.ts";
 import { normalizeNativeAdminDomain } from "./gateway/native-admin.ts";
 import type { NativeAdminAccessConfig } from "./gateway/native-admin.ts";
-import { createAgentHandlers } from "./http/agents.ts";
+import { clientAgent, createAgentHandlers } from "./http/agents.ts";
 import { createDeviceAuthorizationHandlers } from "./http/device-authorization.ts";
 import { callerDenialMessage, GENERIC_DENIAL, requestedValues } from "./http/caller-denial.ts";
 import { configurationHandlers } from "./http/configurations.ts";
@@ -1577,10 +1581,78 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     admissions.set(request, admitted);
   }
 
-  async function resolveIdentity(
+  type PureDbReadContextOperationId = Extract<
+    OccApiRoute["operationId"],
+    "listNamespaces" | "getNamespace" | "listAgents" | "getAgent"
+  >;
+  const PURE_DB_READ_CONTEXT_OPERATIONS: ReadonlySet<PureDbReadContextOperationId> =
+    new Set<PureDbReadContextOperationId>([
+      "listNamespaces",
+      "getNamespace",
+      "listAgents",
+      "getAgent",
+    ]);
+  function isPureDbReadContextOperation(
+    operationId: OccApiRoute["operationId"],
+  ): operationId is PureDbReadContextOperationId {
+    return PURE_DB_READ_CONTEXT_OPERATIONS.has(operationId as PureDbReadContextOperationId);
+  }
+
+  async function executePureDbRead(
+    activeController: OpenClawController,
+    actorId: string,
+    params: Record<string, string>,
+    operationId: PureDbReadContextOperationId,
+  ): Promise<{ readonly data: unknown; readonly auditTarget?: ResourceRef }> {
+    if (operationId === "listNamespaces") {
+      return { data: await activeController.listNamespaces(actorId) };
+    }
+    const namespaceId = params.namespaceId;
+    if (!namespaceId) {
+      throw failure(400, "INVALID_REQUEST", "The request does not match the operation contract.");
+    }
+    if (operationId === "getNamespace") {
+      const namespace = await activeController.getNamespace(actorId, namespaceId);
+      return {
+        data: namespace,
+        auditTarget: {
+          kind: "namespace",
+          id: namespace.id,
+          namespaceId: namespace.id,
+        },
+      };
+    }
+    if (operationId === "listAgents") {
+      const agents = await activeController.listAgents(actorId, namespaceId);
+      return { data: agents.map(clientAgent) };
+    }
+    const agentId = params.agentId;
+    if (!agentId) {
+      throw failure(400, "INVALID_REQUEST", "The request does not match the operation contract.");
+    }
+    const agent = await activeController.getAgentForBrowsing(actorId, namespaceId, agentId);
+    return {
+      data: clientAgent(agent),
+      auditTarget: {
+        kind: "agent",
+        id: agent.id,
+        namespaceId: agent.namespaceId,
+      },
+    };
+  }
+
+  type IdentityResolutionResult =
+    | { readonly ok: true; readonly context: RequestContext }
+    | {
+        readonly ok: false;
+        readonly context?: RequestContext;
+        readonly message: string;
+      };
+
+  async function resolveIdentityReadOnly(
     request: FastifyRequest,
     operation: RequestOperation,
-  ): Promise<void> {
+  ): Promise<IdentityResolutionResult> {
     const admitted = admissions.get(request);
     if (!admitted) {
       throw dependencyUnavailable();
@@ -1617,8 +1689,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           identity.issuer !== admitted.externalIdentity.issuer ||
           identity.subject !== admitted.externalIdentity.subject)
     ) {
-      await denial(operation, request, "authorization_denial");
-      throw failure(403, "FORBIDDEN", GENERIC_DENIAL);
+      return { ok: false, message: GENERIC_DENIAL };
     }
 
     const context: RequestContext = {
@@ -1629,21 +1700,44 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       admissionDecisionId: admitted.decisionId,
       operation,
     };
-    contexts.set(request, context);
     if (
       admitted.method === "api_key" &&
       operation.operationId !== "chatWithAgent" &&
       admitted.admittedScope.namespaceId !== undefined &&
       admitted.admittedScope.namespaceId !== (request.params as Record<string, unknown>).namespaceId
     ) {
-      await denial(operation, request, "authorization_denial", context);
       // Names only the key's own Namespace, never the requested one (finding D763).
-      throw failure(
-        403,
-        "FORBIDDEN",
-        `This service key works only in Namespace ${admitted.admittedScope.namespaceId}; this request is outside it. Ask an Installation administrator to run it.`,
-      );
+      return {
+        ok: false,
+        context,
+        message: `This service key works only in Namespace ${admitted.admittedScope.namespaceId}; this request is outside it. Ask an Installation administrator to run it.`,
+      };
     }
+    contexts.set(request, context);
+    return { ok: true, context };
+  }
+
+  async function finishResolveIdentity(
+    resolved: IdentityResolutionResult,
+    request: FastifyRequest,
+    operation: RequestOperation,
+  ): Promise<RequestContext> {
+    if (resolved.ok) {
+      return resolved.context;
+    }
+    if (resolved.context !== undefined) {
+      contexts.set(request, resolved.context);
+    }
+    await denial(operation, request, "authorization_denial", resolved.context);
+    throw failure(403, "FORBIDDEN", resolved.message);
+  }
+
+  async function resolveIdentity(
+    request: FastifyRequest,
+    operation: RequestOperation,
+  ): Promise<void> {
+    const resolved = await resolveIdentityReadOnly(request, operation);
+    await finishResolveIdentity(resolved, request, operation);
   }
 
   /**
@@ -1709,35 +1803,125 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     reply: FastifyReply,
     operation: OccApiRoute,
   ): Promise<void> {
-    const context = contexts.get(request);
-    if (!context) {
-      throw dependencyUnavailable();
-    }
     if (operation.operationId === "chatWithAgent") {
       const admission = admissions.get(request);
-      if (controller === undefined || admission === undefined) {
+      if (admission === undefined) {
         throw dependencyUnavailable();
       }
+      if (controller === undefined) {
+        if (!contexts.has(request)) {
+          await resolveIdentity(request, operation);
+        }
+        throw dependencyUnavailable();
+      }
+      const activeController = controller;
+      const { agentId } = request.params as { agentId: string };
+      const existingContext = contexts.get(request);
       return relayAgentChat({
         installationId,
-        controller,
+        controller: activeController,
         request,
         reply,
-        context,
+        ...(existingContext === undefined ? {} : { context: existingContext }),
         admission,
         factory,
         auditSink: options.auditSink,
         gatewayApiKey: options.nativeAdminGatewayApiKey,
+        ...(existingContext !== undefined
+          ? {}
+          : {
+              initialAdmission: async () => {
+                const invalidInputs = validateChatRequestInputs(request) !== undefined;
+                const init = await activeController.withReadContext(async () => {
+                  const idRes = await resolveIdentityReadOnly(request, operation);
+                  if (!idRes.ok) {
+                    return { ok: false as const, idRes, selection: undefined };
+                  }
+                  if (invalidInputs) {
+                    return { ok: true as const, idRes, selection: undefined };
+                  }
+                  const selection = await activeController.resolveAgentChat(
+                    idRes.context.actorId,
+                    agentId,
+                    admission.admittedScope.namespaceId,
+                  );
+                  return { ok: true as const, idRes, selection };
+                });
+                const resolvedContext = await finishResolveIdentity(init.idRes, request, operation);
+                return {
+                  context: resolvedContext,
+                  ...(init.selection === undefined ? {} : { selection: init.selection }),
+                };
+              },
+            }),
         auditFailure: (error) =>
           logRequestAuditFailure(request, operation, operation.action, error),
-        reauthenticate: async () => {
+        recheckAdmission: async (actorId) => {
           await admit(request, operation);
-          await resolveIdentity(request, operation);
-          if (contexts.get(request)?.actorId !== context.actorId) {
-            throw dependencyUnavailable();
-          }
+          const check = await activeController.withReadContext(async () => {
+            const idRes = await resolveIdentityReadOnly(request, operation);
+            if (!idRes.ok) {
+              return { ok: false as const, idRes, latest: undefined };
+            }
+            if (idRes.context.actorId !== actorId) {
+              throw dependencyUnavailable();
+            }
+            const latest = await activeController.resolveAgentChat(
+              actorId,
+              agentId,
+              admission.admittedScope.namespaceId,
+            );
+            return { ok: true as const, idRes, latest };
+          });
+          await finishResolveIdentity(check.idRes, request, operation);
+          return check.latest!;
         },
       });
+    }
+    if (isPureDbReadContextOperation(operation.operationId)) {
+      const pureDbOperationId = operation.operationId;
+      if (controller === undefined) {
+        if (!contexts.has(request)) {
+          await resolveIdentity(request, operation);
+        }
+        throw failure(404, "NOT_FOUND", "The requested platform resource was not found.");
+      }
+      const activeController = controller;
+      const params = request.params as Record<string, string>;
+      const existingContext = contexts.get(request);
+      if (existingContext === undefined) {
+        const readResult = await activeController.withReadContext(async () => {
+          const idRes = await resolveIdentityReadOnly(request, operation);
+          if (!idRes.ok) {
+            return { ok: false as const, idRes, data: undefined };
+          }
+          const result = await executePureDbRead(
+            activeController,
+            idRes.context.actorId,
+            params,
+            pureDbOperationId,
+          );
+          return { ok: true as const, idRes, data: result.data };
+        });
+        await finishResolveIdentity(readResult.idRes, request, operation);
+        reply.send({ data: readResult.data, meta: { requestId: request.id } });
+        return;
+      }
+      const result = await executePureDbRead(
+        activeController,
+        existingContext.actorId,
+        params,
+        pureDbOperationId,
+      );
+      if (result.auditTarget !== undefined) {
+        setAuditReadTarget(request, result.auditTarget);
+      }
+      reply.send({ data: result.data, meta: { requestId: request.id } });
+      return;
+    }
+    const context = contexts.get(request);
+    if (!context) {
+      throw dependencyUnavailable();
     }
     const params = request.params as Record<string, string>;
     const body = request.body as Record<string, unknown> | undefined;
@@ -1950,30 +2134,9 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       return;
     }
 
-    if (operation.operationId === "listNamespaces") {
-      reply.send({
-        data: await controller.listNamespaces(context.actorId),
-        meta: { requestId: request.id },
-      });
-      return;
-    }
-
     const namespaceId = params.namespaceId;
     if (!namespaceId) {
       throw failure(400, "INVALID_REQUEST", "The request does not match the operation contract.");
-    }
-    if (operation.operationId === "getNamespace") {
-      const namespace = await controller.getNamespace(context.actorId, namespaceId);
-      setAuditReadTarget(request, {
-        kind: "namespace",
-        id: namespace.id,
-        namespaceId: namespace.id,
-      });
-      reply.send({
-        data: namespace,
-        meta: { requestId: request.id },
-      });
-      return;
     }
 
     if (operation.operationId === "getNamespaceAgentCapabilities") {
@@ -3600,7 +3763,11 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
             throw unstorable;
           }
         },
-        ...(authorizesBeforeBody(operation) || isPluginReleaseUpload(operation)
+        ...(authorizesBeforeBody(operation) ||
+        isPluginReleaseUpload(operation) ||
+        (routeAuditSink === undefined &&
+          (operation.operationId === "chatWithAgent" ||
+            isPureDbReadContextOperation(operation.operationId)))
           ? {}
           : { preHandler: async (request: FastifyRequest) => resolveIdentity(request, operation) }),
         handler: async (request, reply) => {

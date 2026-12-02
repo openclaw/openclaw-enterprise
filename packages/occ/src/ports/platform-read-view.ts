@@ -94,6 +94,7 @@ export const platformReadMethods = deepFreeze({
     "findAgentForBrowsing",
     "listAgentsForBrowsing",
     "listAgentReferences",
+    "findAgentReference",
   ],
   revisions: [
     "findFirstDeploymentReceipt",

@@ -13,7 +13,7 @@ import {
   type AuthorizationRequest,
   type FirstDeploymentReceipt,
 } from "../../packages/contracts/src/index.ts";
-import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
+import { NativeIAMDriver, inMemoryNativeIAMStateStore } from "../../packages/iam/src/index.ts";
 import {
   bindHarnessKey,
   bootstrapInstallation,
@@ -139,7 +139,7 @@ export function registerDeploymentAuthorizationEvidenceCase(
     await bindHarnessKey(fixture, namespace.id, agent);
 
     const laterIAMDriver = new NativeIAMDriver(
-      { loadNativeIAMState: async () => fixture.state },
+      inMemoryNativeIAMStateStore(async () => fixture.state),
       { id: "iam-selected-after-deploy-decision" },
     );
     const sharedEvidence = ["matching-restriction"];
