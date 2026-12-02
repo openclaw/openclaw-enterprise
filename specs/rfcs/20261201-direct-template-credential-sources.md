@@ -10,7 +10,7 @@ author: freeqaz
 
 - **ID** RFC-20261201-direct-template-credential-sources
 - **Created** 2026-12-01
-- **Last updated** 2026-12-01
+- **Last updated** 2026-12-02
 - **RFC PR** [#7766](https://github.com/openclaw/openclaw-enterprise/pull/7766)
 
 <a id="summary"></a>
@@ -94,7 +94,7 @@ A `static_bearer` Template specifies a `method` per destination. A `manual` OAut
 |                             | OpenShell                                                                                                                                         | Strands Box 0.3.3                                                                                                           |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | Who can use the binding?    | One executable per destination, including its descendants                                                                                         | The whole Agent                                                                                                             |
-| Who allows it?              | The Agent's [network policy](../../docs/reference/sandbox-policies.md) names the executable, exact host and port within the Installation ceiling. | The administrator enables `allowManagedApiSources` for that Agent and lists each destination in `policy.network.endpoints`. |
+| Who allows it?              | The Agent's [network policy](../../docs/reference/sandbox-policies.md) names the executable, exact host and port within the Installation ceiling. | The Installation administrator approves the Connection Template, grants `credential_source:operate`, and lists each destination host (`port: 443`) in `policy.network.endpoints` for an Agent with a stock Box grant. |
 | How does withdrawal finish? | The Worker removes that binding from the running Sandbox and verifies removal. The Agent and its separate repository grant can keep running.      | **Stop the Agent** and confirm Pod retirement. Until then, withdrawal stays pending.                                        |
 
 On **OpenShell 0.1.9**, HTTP rules replace the broader port grant. The Driver denies `HEAD` when the Template allows `GET` without `HEAD`. OpenShell does not strictly check Bearer format or require TLS. Even a matching plaintext request on port 443 can receive the token. Before it pushes a renewed OAuth token, OCC rechecks the Agent's Source permission, the user's consent and the binding's withdrawal state.
@@ -124,7 +124,7 @@ A forward migration updates PostgreSQL validation for Agent bindings, Template d
 
 ### Driver contracts
 
-A [deployment binding](../../packages/contracts/src/credential-deployment.ts) identifies the direct consumer by `kind: "credential_source"` and `sourceId`. Drivers use existing delivery and removal methods. The Box opt-in in `stockLauncher.agentGrants[]` defaults to off.
+A [deployment binding](../../packages/contracts/src/credential-deployment.ts) identifies the direct consumer by `kind: "credential_source"` and `sourceId`. Drivers use existing delivery and removal methods. Strands Box has no separate `allowManagedApiSources` opt-in flag or per-`sourceId` pinning in `stockLauncher.agentGrants[]`; a stock Box grant plus an admin-approved Connection Template, IAM `credential_source:operate`, and `policy.network.endpoints` (`port: 443`) suffice, matching OpenShell parity.
 
 ## Simplifications
 
@@ -136,7 +136,7 @@ Exercise the Agent API through Fastify, PostgreSQL, TokenService and a controlle
 
 1. **AC-1** Deploy both Source types through each supported Harness. Verify the frozen version, each placeholder where Agent code reads it, and the real token at the service. Reject missing, duplicate or reserved names, aliases that collide, a name on a model or repository Source, invalid Templates (including wildcard methods), unsupported targets and missing authority.
 2. **AC-2** On OpenShell, allow the report read and deny another path, `POST` and `HEAD`. Refuse ambiguous executables, wildcard or overlapping grants and duplicate native Source use. Confirm live withdrawal preserves repository access. Remove the Agent principal's permission and verify OAuth renewal cannot push a token.
-3. **AC-3** On Box, use curl and Node with a fixed key, then OAuth across renewal in the same Pod. Verify the immutable static key against its proof. With no expiry, Box must never poll for its replacement. Reject stale Kubernetes resource versions on OAuth updates. Check that children cannot read either credential and the launcher environment holds neither direct token. Refuse missing opt-in, unlisted endpoints and overlapping prefixes. Withdraw with the Worker offline. Check that starts and fresh token delivery fail, chat still works and a static update returns `409`. Confirm Stop records `revoked` and unblocks the update.
+3. **AC-3** On Box, use curl and Node with a fixed key, then OAuth across renewal in the same Pod. Verify the immutable static key against its proof. With no expiry, Box must never poll for its replacement. Reject stale Kubernetes resource versions on OAuth updates. Check that children cannot read either credential and the launcher environment holds neither direct token. Refuse Agents without a stock Box grant, unlisted endpoints and overlapping prefixes. Withdraw with the Worker offline. Check that starts and fresh token delivery fail, chat still works and a static update returns `409`. Confirm Stop records `revoked` and unblocks the update.
 4. **AC-4** Upgrade PostgreSQL before writing the new bindings. Verify existing model, Plugin and repository revisions remain readable and valid.
 
 <a id="coordination-with-in-flight-credential-10-prs"></a>
@@ -149,9 +149,9 @@ Review the implementation in order. Start with [contracts and migration (#7767)]
 
 <a id="alternatives-and-open-decisions"></a>
 
-## Unresolved questions
+## Design decisions
 
-- Should Box and Security require administrators to list individual Source IDs as well as enabling the Agent and approving endpoints?
-- Should Security and Repository owners reserve `github.com` and `api.github.com` for [repository access](https://github.com/openclaw/openclaw-enterprise/pull/7482)? The proposal allows disjoint, approved routes. A generic Template cannot track a renamed repository by ID, apply Namespace API limits, check that the Agent can read every repository a token covers, or narrow a personal access token.
+- **Strands Box parity with OpenShell (no extra opt-in toggle or per-`sourceId` pinning):** Strands Box omits any per-Agent `allowManagedApiSources` boolean and rejects per-`sourceId` pinning in `stockLauncher.agentGrants[]` cluster config. Once an Installation administrator approves a Connection Template, grants IAM `credential_source:operate`, and lists the destination host (`port: 443`) in `policy.network.endpoints`, an Agent with a stock Box grant can attach direct Template-associated `credentialSources` without an extra opt-in flag—matching OpenShell's authorization model.
+- **Allow admin-approved disjoint `github.com` and `api.github.com` REST routes (no hardcoded host blocklist):** Direct Templates may target `github.com` and `api.github.com` on admin-approved REST routes whose prefixes do not overlap with a [Repository Access](https://github.com/openclaw/openclaw-enterprise/pull/7482) grant (overlapping prefixes remain rejected). Only Installation administrators can create Connection Templates, so the risk is bounded; hardcoding a blocklist for two SaaS hosts hurts operator UX, blocks legitimate non-repository GitHub APIs (such as organization audit or billing endpoints), and would not cover GitHub Enterprise Server. Tradeoff: generic Templates enforce path-based matching rather than repository-ID tracking across renames and do not apply Namespace `apiLimits`, verify full Agent read coverage across a token's repositories, or apply GitHub App token narrowing to personal access tokens, so administrators should prefer Repository Access for repository workflows.
 
 Bearer is the only format here. [Other credential presentations](https://github.com/openclaw/openclaw-enterprise/pull/7385) remain a separate decision for the Credential owners. The Template keeps control of the format.
