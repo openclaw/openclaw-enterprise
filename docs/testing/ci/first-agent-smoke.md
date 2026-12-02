@@ -164,24 +164,26 @@ reused or recreated snapshot. Timestamps do not measure controller execution,
 Pod scheduling, stop, or channel duration. `kubectl` can receive whole objects,
 outputs selected fields, and logs only timings.
 
-After logging that split, the test reads the same ReplicaSet again to check its
-owner. If it has one controlling Deployment, the test reads that Deployment by
-name. When both UIDs match their owner references and Deployment creation falls
-between ConfigMap and ReplicaSet creation, the test reports two more intervals.
+The test then checks the ReplicaSet's controlling Deployment by matching UIDs.
+If Deployment creation falls between ConfigMap and ReplicaSet creation, it logs
+`gatewayConfigMapToDeploymentCreationMs` and `gatewayDeploymentToReplicaSetCreationMs`.
+These do not date later Pod template updates or explain delays; failed or
+out-of-order reads omit both. All optional ConfigMap, ReplicaSet, and Deployment
+reads share a two-second deadline.
 
-- `gatewayConfigMapToDeploymentCreationMs` measures from ConfigMap creation to Deployment creation.
-- `gatewayDeploymentToReplicaSetCreationMs` measures from Deployment creation to ReplicaSet creation.
+For `channel-proxy-move-deploy-a`, two log samples share the remaining time:
+`channelPrepareMs` (longest Worker channel preparation, including
+`channelWaitInstalledMs`) and the Harness workspace-node connection timings:
 
-These timestamps do not date a later Pod template update or explain the delay.
-If either follow-up read fails or the timestamps are out of order, the test omits
-both values. Timings already logged remain available. All optional ConfigMap,
-ReplicaSet and Deployment reads share a two-second deadline.
+- `revisionToEarliestSampledHelloMs`: revision creation to earliest sampled connection.
+- `lastSampled503ToHelloMs`: last sampled 503 WebSocket upgrade to that connection (omitted without a preceding 503).
 
-Compare `reader-successor` (after reader access and the old Harness Pod are
-removed) with `codex-after-stop` (both Agents restart). Both deployments sample
-the same timestamps before channel setup. The optional reads run outside
-the wait, during reader retirement or chat. Different starting states prevent
-a direct measure of channel cost.
+Samples can miss earlier attempts; check the workspace reads below for file match times.
+
+Compare `reader-successor` (after reader access and old Harness Pod removal) with
+`codex-after-stop` (both Agents restart). Both sample the same pre-channel
+timestamps outside the deployment wait, so different starting states prevent
+isolating channel cost.
 
 Either Pod can be a replacement. Pod timestamps have whole-second precision.
 Clocks can differ. The script omits missing or invalid values and offsets
