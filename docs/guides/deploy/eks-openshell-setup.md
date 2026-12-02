@@ -177,6 +177,8 @@ Retain these values for image publication. Builder login does not authorize node
 
 Version 0.1.9 applies migration 10. The 0.1.8 Gateway refuses to open the migrated database. To return to 0.1.8, stop the 0.1.9 Gateway, restore the pre-upgrade database and its matching key if used, then start 0.1.8. Restoration discards Gateway database writes made after the backup. For a SQLite database, include its `-wal` and `-shm` files in the backup and the restore. After the restore, redeploy every running Agent. A Sandbox whose supervisor renewed its session after the backup can no longer authenticate, and its Agent fails every request while it still shows as active. [SQLite migration](https://github.com/NVIDIA/OpenShell/blob/v0.1.9/crates/openshell-server/migrations/sqlite/010_add_mutation_admission_expiry_index.sql) · [PostgreSQL migration](https://github.com/NVIDIA/OpenShell/blob/v0.1.9/crates/openshell-server/migrations/postgres/010_add_mutation_admission_expiry_index.sql)
 
+Before upgrading to 0.1.11, render the Gateway chart with your existing values and compare `resources.requests` with `resources.limits`. The chart now defaults to limits of 2 CPUs and `2Gi` of memory. Kubernetes rejects a request above its limit. For example, if you request `4Gi`, set `resources.limits.memory` to at least `4Gi`. If your cluster policy permits running without limits, set `resources.limits` to `null` to keep only the requests.
+
 Keep `enable_gateway_service_routing` set to `true` under `gatewayConfig."openshell.gateway"`, as in the installation template. OCC and the Agent Gateway connect to Harness HTTP and WebSocket services through the Gateway listener. The stock 0.1.11 chart disables this route by default.
 
 <a id="openshell-gateway-admission-limit"></a>
