@@ -87,7 +87,7 @@ the paths.
 | --- | --- |
 | [Authentication](#authentication) | 23 operations |
 | [Backends](#backends) | 1 operation |
-| [Connections](#connections) | 14 operations |
+| [Connections](#connections) | 15 operations |
 | [Installation](#installation) | 10 operations |
 | [Namespaces](#namespaces) | 9 operations |
 | [Agents](#agents) | 61 operations |
@@ -1532,6 +1532,7 @@ Example response
 | [`POST /namespaces/{namespaceId}/connections`](#post-namespacesnamespaceidconnections) | Start consent for a reusable account in this Namespace |
 | [`GET /namespaces/{namespaceId}/connections/oauth-clients`](#get-namespacesnamespaceidconnectionsoauthclients) | List OAuth clients eligible for a connection template in this Namespace |
 | [`GET /oauth/callback`](#get-oauthcallback) | Complete a browser connection for the signed-in person who started it |
+| [`GET /oauth/callback/{callbackId}`](#get-oauthcallbackcallbackid) | Complete a browser connection for the signed-in person who started it |
 
 #### `GET /connection-templates`
 
@@ -1567,6 +1568,7 @@ List all Installation-wide and Namespace-scoped connection templates
 | `data[].createdAt` | `string` | Yes | — |
 | `data[].current` | `OAuth connection template version or Static-key connection template version` | Yes | — |
 | **`data[].current`: OAuth connection template version** | — | — | Fields below apply to this variant. |
+| `data[].current.approved` | `boolean` | Yes | An administrator saved these settings for consent. |
 | `data[].current.authorizationParameters` | `object<string, string>` | Yes | max properties: 32 |
 | `data[].current.authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data[].current.createdAt` | `string` | Yes | — |
@@ -1575,13 +1577,12 @@ List all Installation-wide and Namespace-scoped connection templates
 | `data[].current.destinations[].path` | `string` | Yes | — |
 | `data[].current.destinations[].port` | `integer` | Yes | — |
 | `data[].current.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.issuerVerification` | `object` | No | Present only after issuer metadata verifies this version's OAuth endpoints. |
-| `data[].current.issuerVerification.tokenEndpointAuthMethods` | `array<"none" or "client_secret_basic" or "client_secret_post">` | Yes | — |
 | `data[].current.mcp` | `object` | No | — |
 | `data[].current.mcp.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data[].current.mcp.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data[].current.mode` | `"manual" or "mcp_discovery"` | Yes | — |
 | `data[].current.observed` | `object` | No | — |
+| `data[].current.observed.authorizationResponseIssParameterSupported` | `boolean` | No | — |
 | `data[].current.observed.authorizationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data[].current.observed.issuer` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data[].current.observed.issuers` | `array<string>` | Yes | — |
@@ -1594,6 +1595,7 @@ List all Installation-wide and Namespace-scoped connection templates
 | `data[].current.observed.supportedScopes` | `array<string>` | No | — |
 | `data[].current.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
 | `data[].current.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.redirectUri` | `string` | No | Register this exact callback URI with the authorization server. |
 | `data[].current.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data[].current.scopes` | `array<string>` | Yes | unique items: true; Scopes approved by the administrator. An empty list leaves scope selection to the account owner and provider. |
 | `data[].current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
@@ -1613,7 +1615,6 @@ List all Installation-wide and Namespace-scoped connection templates
 | `data[].id` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data[].namespaceId` | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `meta` | `object` | Yes | — |
-| `meta.redirectUri` | `string` | No | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
 No readable resources
@@ -1633,6 +1634,7 @@ Example response
     {
       "createdAt": "2026-10-01T12:00:00.000Z",
       "current": {
+        "approved": true,
         "authorizationParameters": {},
         "authorizationUrl": "https://accounts.example.com/authorize",
         "createdAt": "2026-10-01T12:00:00.000Z",
@@ -1644,12 +1646,8 @@ Example response
           }
         ],
         "issuer": "https://accounts.example.com",
-        "issuerVerification": {
-          "tokenEndpointAuthMethods": [
-            "client_secret_basic"
-          ]
-        },
         "mode": "manual",
+        "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
         "scopes": [
           "profile.read"
         ],
@@ -1776,6 +1774,7 @@ Example request
 | `data.createdAt` | `string` | Yes | — |
 | `data.current` | `OAuth connection template version or Static-key connection template version` | Yes | — |
 | **`data.current`: OAuth connection template version** | — | — | Fields below apply to this variant. |
+| `data.current.approved` | `boolean` | Yes | An administrator saved these settings for consent. |
 | `data.current.authorizationParameters` | `object<string, string>` | Yes | max properties: 32 |
 | `data.current.authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.createdAt` | `string` | Yes | — |
@@ -1784,13 +1783,12 @@ Example request
 | `data.current.destinations[].path` | `string` | Yes | — |
 | `data.current.destinations[].port` | `integer` | Yes | — |
 | `data.current.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.issuerVerification` | `object` | No | Present only after issuer metadata verifies this version's OAuth endpoints. |
-| `data.current.issuerVerification.tokenEndpointAuthMethods` | `array<"none" or "client_secret_basic" or "client_secret_post">` | Yes | — |
 | `data.current.mcp` | `object` | No | — |
 | `data.current.mcp.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.mcp.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.mode` | `"manual" or "mcp_discovery"` | Yes | — |
 | `data.current.observed` | `object` | No | — |
+| `data.current.observed.authorizationResponseIssParameterSupported` | `boolean` | No | — |
 | `data.current.observed.authorizationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.observed.issuer` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.observed.issuers` | `array<string>` | Yes | — |
@@ -1803,6 +1801,7 @@ Example request
 | `data.current.observed.supportedScopes` | `array<string>` | No | — |
 | `data.current.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
 | `data.current.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.redirectUri` | `string` | No | Register this exact callback URI with the authorization server. |
 | `data.current.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.scopes` | `array<string>` | Yes | unique items: true; Scopes approved by the administrator. An empty list leaves scope selection to the account owner and provider. |
 | `data.current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
@@ -1822,7 +1821,6 @@ Example request
 | `data.id` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.namespaceId` | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `meta` | `object` | Yes | — |
-| `meta.redirectUri` | `string` | No | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
 Example response
@@ -1831,6 +1829,7 @@ Example response
   "data": {
     "createdAt": "2026-10-01T12:00:00.000Z",
     "current": {
+      "approved": true,
       "authorizationParameters": {},
       "authorizationUrl": "https://accounts.example.com/authorize",
       "createdAt": "2026-10-01T12:00:00.000Z",
@@ -1842,12 +1841,8 @@ Example response
         }
       ],
       "issuer": "https://accounts.example.com",
-      "issuerVerification": {
-        "tokenEndpointAuthMethods": [
-          "client_secret_basic"
-        ]
-      },
       "mode": "manual",
+      "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
       "scopes": [
         "profile.read"
       ],
@@ -1917,6 +1912,7 @@ Example request
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `data` | `object` | Yes | — |
+| `data.authorizationResponseIssParameterSupported` | `boolean` | No | — |
 | `data.authorizationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.issuer` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.issuers` | `array<string>` | Yes | — |
@@ -1930,7 +1926,6 @@ Example request
 | `data.tokenEndpointAuthMethods` | `array<string>` | No | — |
 | `data.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `meta` | `object` | Yes | — |
-| `meta.redirectUri` | `string` | No | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
 Example response
@@ -2034,6 +2029,7 @@ Get one connection template
 | `data.createdAt` | `string` | Yes | — |
 | `data.current` | `OAuth connection template version or Static-key connection template version` | Yes | — |
 | **`data.current`: OAuth connection template version** | — | — | Fields below apply to this variant. |
+| `data.current.approved` | `boolean` | Yes | An administrator saved these settings for consent. |
 | `data.current.authorizationParameters` | `object<string, string>` | Yes | max properties: 32 |
 | `data.current.authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.createdAt` | `string` | Yes | — |
@@ -2042,13 +2038,12 @@ Get one connection template
 | `data.current.destinations[].path` | `string` | Yes | — |
 | `data.current.destinations[].port` | `integer` | Yes | — |
 | `data.current.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.issuerVerification` | `object` | No | Present only after issuer metadata verifies this version's OAuth endpoints. |
-| `data.current.issuerVerification.tokenEndpointAuthMethods` | `array<"none" or "client_secret_basic" or "client_secret_post">` | Yes | — |
 | `data.current.mcp` | `object` | No | — |
 | `data.current.mcp.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.mcp.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.mode` | `"manual" or "mcp_discovery"` | Yes | — |
 | `data.current.observed` | `object` | No | — |
+| `data.current.observed.authorizationResponseIssParameterSupported` | `boolean` | No | — |
 | `data.current.observed.authorizationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.observed.issuer` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.observed.issuers` | `array<string>` | Yes | — |
@@ -2061,6 +2056,7 @@ Get one connection template
 | `data.current.observed.supportedScopes` | `array<string>` | No | — |
 | `data.current.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
 | `data.current.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.redirectUri` | `string` | No | Register this exact callback URI with the authorization server. |
 | `data.current.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.scopes` | `array<string>` | Yes | unique items: true; Scopes approved by the administrator. An empty list leaves scope selection to the account owner and provider. |
 | `data.current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
@@ -2080,7 +2076,6 @@ Get one connection template
 | `data.id` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.namespaceId` | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `meta` | `object` | Yes | — |
-| `meta.redirectUri` | `string` | No | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
 Example response
@@ -2089,6 +2084,7 @@ Example response
   "data": {
     "createdAt": "2026-10-01T12:00:00.000Z",
     "current": {
+      "approved": true,
       "authorizationParameters": {},
       "authorizationUrl": "https://accounts.example.com/authorize",
       "createdAt": "2026-10-01T12:00:00.000Z",
@@ -2100,12 +2096,8 @@ Example response
         }
       ],
       "issuer": "https://accounts.example.com",
-      "issuerVerification": {
-        "tokenEndpointAuthMethods": [
-          "client_secret_basic"
-        ]
-      },
       "mode": "manual",
+      "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
       "scopes": [
         "profile.read"
       ],
@@ -2225,6 +2217,7 @@ Example request
 | `data.createdAt` | `string` | Yes | — |
 | `data.current` | `OAuth connection template version or Static-key connection template version` | Yes | — |
 | **`data.current`: OAuth connection template version** | — | — | Fields below apply to this variant. |
+| `data.current.approved` | `boolean` | Yes | An administrator saved these settings for consent. |
 | `data.current.authorizationParameters` | `object<string, string>` | Yes | max properties: 32 |
 | `data.current.authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.createdAt` | `string` | Yes | — |
@@ -2233,13 +2226,12 @@ Example request
 | `data.current.destinations[].path` | `string` | Yes | — |
 | `data.current.destinations[].port` | `integer` | Yes | — |
 | `data.current.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.issuerVerification` | `object` | No | Present only after issuer metadata verifies this version's OAuth endpoints. |
-| `data.current.issuerVerification.tokenEndpointAuthMethods` | `array<"none" or "client_secret_basic" or "client_secret_post">` | Yes | — |
 | `data.current.mcp` | `object` | No | — |
 | `data.current.mcp.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.mcp.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.mode` | `"manual" or "mcp_discovery"` | Yes | — |
 | `data.current.observed` | `object` | No | — |
+| `data.current.observed.authorizationResponseIssParameterSupported` | `boolean` | No | — |
 | `data.current.observed.authorizationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.observed.issuer` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.observed.issuers` | `array<string>` | Yes | — |
@@ -2252,6 +2244,7 @@ Example request
 | `data.current.observed.supportedScopes` | `array<string>` | No | — |
 | `data.current.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
 | `data.current.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.redirectUri` | `string` | No | Register this exact callback URI with the authorization server. |
 | `data.current.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.scopes` | `array<string>` | Yes | unique items: true; Scopes approved by the administrator. An empty list leaves scope selection to the account owner and provider. |
 | `data.current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
@@ -2271,7 +2264,6 @@ Example request
 | `data.id` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.namespaceId` | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `meta` | `object` | Yes | — |
-| `meta.redirectUri` | `string` | No | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
 Example response
@@ -2280,6 +2272,7 @@ Example response
   "data": {
     "createdAt": "2026-10-01T12:00:00.000Z",
     "current": {
+      "approved": true,
       "authorizationParameters": {},
       "authorizationUrl": "https://accounts.example.com/authorize",
       "createdAt": "2026-10-01T12:00:00.000Z",
@@ -2291,12 +2284,8 @@ Example response
         }
       ],
       "issuer": "https://accounts.example.com",
-      "issuerVerification": {
-        "tokenEndpointAuthMethods": [
-          "client_secret_basic"
-        ]
-      },
       "mode": "manual",
+      "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
       "scopes": [
         "profile.read"
       ],
@@ -2346,7 +2335,6 @@ List registered credential clients
 | --- | --- | --- | --- |
 | `data` | `array<object or object>` | Yes | — |
 | `meta` | `object` | Yes | — |
-| `meta.redirectUri` | `string` | No | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
 No readable resources
@@ -2364,6 +2352,9 @@ Example response
 {
   "data": [
     {
+      "allowedTokenUrls": [
+        "https://accounts.example.com/token"
+      ],
       "clientId": "example-client",
       "createdAt": "2026-10-01T12:00:00.000Z",
       "displayName": "Example provider client",
@@ -2404,6 +2395,7 @@ Register an OAuth or GitHub App credential client
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
+| `allowedTokenUrls` | `array<string>` | Yes | min items: 1; unique items: true; Exact HTTPS token URLs approved for this Client, including path and query. The list stays fixed through secret rotation. |
 | `clientId` | `string` | Yes | min length: 1; max length: 256 |
 | `clientSecret` | `string` | No | min length: 1; max length: 4096 |
 | `displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -2425,6 +2417,9 @@ Register an OAuth or GitHub App credential client
 Example request
 ```json
 {
+  "allowedTokenUrls": [
+    "https://accounts.example.com/token"
+  ],
   "clientId": "example-client",
   "clientSecret": "example-client-secret",
   "displayName": "Example provider client",
@@ -2456,13 +2451,15 @@ Example request
 | --- | --- | --- | --- |
 | `data` | `object or object` | Yes | — |
 | `meta` | `object` | Yes | — |
-| `meta.redirectUri` | `string` | No | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
 Example response
 ```json
 {
   "data": {
+    "allowedTokenUrls": [
+      "https://accounts.example.com/token"
+    ],
     "clientId": "example-client",
     "createdAt": "2026-10-01T12:00:00.000Z",
     "displayName": "Example provider client",
@@ -2580,13 +2577,15 @@ Example request
 | --- | --- | --- | --- |
 | `data` | `object or object` | Yes | — |
 | `meta` | `object` | Yes | — |
-| `meta.redirectUri` | `string` | No | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
 Example response
 ```json
 {
   "data": {
+    "allowedTokenUrls": [
+      "https://accounts.example.com/token"
+    ],
     "clientId": "example-client",
     "createdAt": "2026-10-01T12:00:00.000Z",
     "displayName": "Example provider client",
@@ -2642,6 +2641,7 @@ List connection templates available in this Namespace
 | `data[].createdAt` | `string` | Yes | — |
 | `data[].current` | `OAuth connection template version or Static-key connection template version` | Yes | — |
 | **`data[].current`: OAuth connection template version** | — | — | Fields below apply to this variant. |
+| `data[].current.approved` | `boolean` | Yes | An administrator saved these settings for consent. |
 | `data[].current.authorizationParameters` | `object<string, string>` | Yes | max properties: 32 |
 | `data[].current.authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data[].current.createdAt` | `string` | Yes | — |
@@ -2650,13 +2650,12 @@ List connection templates available in this Namespace
 | `data[].current.destinations[].path` | `string` | Yes | — |
 | `data[].current.destinations[].port` | `integer` | Yes | — |
 | `data[].current.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.issuerVerification` | `object` | No | Present only after issuer metadata verifies this version's OAuth endpoints. |
-| `data[].current.issuerVerification.tokenEndpointAuthMethods` | `array<"none" or "client_secret_basic" or "client_secret_post">` | Yes | — |
 | `data[].current.mcp` | `object` | No | — |
 | `data[].current.mcp.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data[].current.mcp.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data[].current.mode` | `"manual" or "mcp_discovery"` | Yes | — |
 | `data[].current.observed` | `object` | No | — |
+| `data[].current.observed.authorizationResponseIssParameterSupported` | `boolean` | No | — |
 | `data[].current.observed.authorizationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data[].current.observed.issuer` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data[].current.observed.issuers` | `array<string>` | Yes | — |
@@ -2669,6 +2668,7 @@ List connection templates available in this Namespace
 | `data[].current.observed.supportedScopes` | `array<string>` | No | — |
 | `data[].current.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
 | `data[].current.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.redirectUri` | `string` | No | Register this exact callback URI with the authorization server. |
 | `data[].current.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data[].current.scopes` | `array<string>` | Yes | unique items: true; Scopes approved by the administrator. An empty list leaves scope selection to the account owner and provider. |
 | `data[].current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
@@ -2707,6 +2707,7 @@ Example response
     {
       "createdAt": "2026-10-01T12:00:00.000Z",
       "current": {
+        "approved": true,
         "authorizationParameters": {},
         "authorizationUrl": "https://accounts.example.com/authorize",
         "createdAt": "2026-10-01T12:00:00.000Z",
@@ -2718,12 +2719,8 @@ Example response
           }
         ],
         "issuer": "https://accounts.example.com",
-        "issuerVerification": {
-          "tokenEndpointAuthMethods": [
-            "client_secret_basic"
-          ]
-        },
         "mode": "manual",
+        "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
         "scopes": [
           "profile.read"
         ],
@@ -2859,6 +2856,7 @@ List OAuth clients eligible for a connection template in this Namespace
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `data` | `array<object>` | Yes | — |
+| `data[].allowedTokenUrls` | `array<string>` | Yes | unique items: true; An empty list prevents code exchange and renewal. |
 | `data[].clientId` | `string` | Yes | min length: 1; max length: 256 |
 | `data[].createdAt` | `string` | Yes | — |
 | `data[].displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -2885,6 +2883,9 @@ Example response
 {
   "data": [
     {
+      "allowedTokenUrls": [
+        "https://accounts.example.com/token"
+      ],
       "clientId": "example-client",
       "createdAt": "2026-10-01T12:00:00.000Z",
       "displayName": "Example provider client",
@@ -2923,6 +2924,47 @@ Complete a browser connection for the signed-in person who started it
 | `code` | query | `string` | No | max length: 4096 | "example-provider-code" |
 | `error` | query | `string` | No | max length: 256 | "access_denied" |
 | `iss` | query | `string` | No | max length: 2048 | "https://accounts.example.com" |
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | Browser consent completion page |
+| `303` | Redirect to the console with the connection outcome |
+| `429` | Too many requests; wait for Retry-After |
+
+**`200` response body:** `text/html`
+
+Schema: `string`.
+
+Browser consent completion page
+```json
+"<!doctype html><html>Account connected</html>"
+```
+
+#### `GET /oauth/callback/{callbackId}`
+
+<span id="get-oauthcallbackcallbackid"></span>
+
+Complete a browser connection for the signed-in person who started it
+
+**Operation ID:** `completeNamespaceConnectionAtCallback`
+
+**Permissions:** Requires the signed-in human session that started the connection, permission to create a credential source in the starting Namespace, and a template available there. The provider redirects here with `state` and `code`, or with `error`. Browser success returns a small HTML page that confirms the saved Source to the initiating Console tab; other requests redirect to the console without the provider query.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `create` | `credential_source` | `namespace` |
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `state` | query | `string` | No | max length: 512 | "example-browser-bound-state" |
+| `code` | query | `string` | No | max length: 4096 | "example-provider-code" |
+| `error` | query | `string` | No | max length: 256 | "access_denied" |
+| `iss` | query | `string` | No | max length: 2048 | "https://accounts.example.com" |
+| `callbackId` | path | `string` | Yes | pattern: `^[A-Za-z0-9_-]{22}$` | "pna_exsFLTf_QoGvUipvvQ" |
 
 ##### Responses
 

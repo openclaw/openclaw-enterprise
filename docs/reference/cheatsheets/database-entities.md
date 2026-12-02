@@ -186,7 +186,7 @@ Pins the saved OAuth configuration and the HTTPS destinations that can receive t
 
 - `template_id`, `version`, `mode`
 - `issuer`, `authorization_url`, `token_url`, `revocation_url`
-- `scopes`, `authorization_parameters`, `observed_metadata`, `issuer_verification`
+- `scopes`, `authorization_parameters`, `observed_metadata`, `callback_path` (null until approval)
 - `destinations` (exact host, port, and path for each allowed HTTPS destination)
 - `created_at`
 
@@ -195,7 +195,7 @@ Pins the saved OAuth configuration and the HTTPS destinations that can receive t
 Stores Installation- or Namespace-scoped OAuth2 and GitHub App Client metadata. The selected TokenService owns private Client material. A hidden registration reserves its Client ID during creation and cleanup. Drivers with external object identities also retain the original store and the private receipt.
 
 - `id`, `kind`, `namespace_id`, `display_name`, `issuer`, `client_id`
-- `token_endpoint_auth_method`
+- `token_endpoint_auth_method`, `allowed_token_urls`
 - `app_id`, `token_service_instance_id`, `created_at`
 - `registration_state`, `cleanup_after`, `registration_ref`, `backend_ref`
 
