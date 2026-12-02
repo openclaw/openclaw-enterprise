@@ -1223,6 +1223,12 @@ export function createControllerComposition(
       signal,
       record,
       options,
+      (mode) =>
+        credentials.credentialClientAdministration.recoverNamespaceClients(
+          namespace.id,
+          mode,
+          signal,
+        ),
     );
   }
   function pendingOperations(): readonly Readonly<ReconciliationOperation>[] {

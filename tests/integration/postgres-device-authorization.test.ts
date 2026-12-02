@@ -168,8 +168,8 @@ test(
     const path = `/namespaces/${namespaceId}/agents/device-authorizations`;
     const staticTemplate = await first.inject("POST", "/connection-templates", {
       namespaceId,
-      displayName: "Static Bearer",
-      mode: "static_bearer",
+      displayName: "Static Template",
+      mode: "static",
       destinations: [{ method: "POST", host: "api.example.test", port: 443, path: "/v1/**" }],
     });
     assert.equal(staticTemplate.statusCode, 201, staticTemplate.body);

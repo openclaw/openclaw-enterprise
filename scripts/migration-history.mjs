@@ -193,9 +193,12 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preNarrowGitHubTokenScopes";
   }
   if (count === 105 && completedCount > 105) {
-    return "preInstallationNetworkPolicyCeiling";
+    return "preCredentialClientReceipts";
   }
   if (count === 106 && completedCount > 106) {
+    return "preInstallationNetworkPolicyCeiling";
+  }
+  if (count === 107 && completedCount > 107) {
     return "preDynamicInstallationNetworkPolicyCeiling";
   }
   if (count === completedCount) {

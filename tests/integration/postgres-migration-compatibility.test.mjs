@@ -1826,8 +1826,9 @@ test(
       [102, "preStrandsBoxAgentGitHubPr"],
       [103, "preNamespaceParticipantsRan"],
       [104, "preNarrowGitHubTokenScopes"],
-      [105, "preInstallationNetworkPolicyCeiling"],
-      [106, "preDynamicInstallationNetworkPolicyCeiling"],
+      [105, "preCredentialClientReceipts"],
+      [106, "preInstallationNetworkPolicyCeiling"],
+      [107, "preDynamicInstallationNetworkPolicyCeiling"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -2635,8 +2636,9 @@ test(
       [102, "preStrandsBoxAgentGitHubPr"],
       [103, "preNamespaceParticipantsRan"],
       [104, "preNarrowGitHubTokenScopes"],
-      [105, "preInstallationNetworkPolicyCeiling"],
-      [106, "preDynamicInstallationNetworkPolicyCeiling"],
+      [105, "preCredentialClientReceipts"],
+      [106, "preInstallationNetworkPolicyCeiling"],
+      [107, "preDynamicInstallationNetworkPolicyCeiling"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -4911,8 +4913,9 @@ test(
       [102, "preStrandsBoxAgentGitHubPr"],
       [103, "preNamespaceParticipantsRan"],
       [104, "preNarrowGitHubTokenScopes"],
-      [105, "preInstallationNetworkPolicyCeiling"],
-      [106, "preDynamicInstallationNetworkPolicyCeiling"],
+      [105, "preCredentialClientReceipts"],
+      [106, "preInstallationNetworkPolicyCeiling"],
+      [107, "preDynamicInstallationNetworkPolicyCeiling"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -5063,8 +5066,9 @@ test(
       [102, "preStrandsBoxAgentGitHubPr"],
       [103, "preNamespaceParticipantsRan"],
       [104, "preNarrowGitHubTokenScopes"],
-      [105, "preInstallationNetworkPolicyCeiling"],
-      [106, "preDynamicInstallationNetworkPolicyCeiling"],
+      [105, "preCredentialClientReceipts"],
+      [106, "preInstallationNetworkPolicyCeiling"],
+      [107, "preDynamicInstallationNetworkPolicyCeiling"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -5253,8 +5257,9 @@ test(
       [102, "preStrandsBoxAgentGitHubPr"],
       [103, "preNamespaceParticipantsRan"],
       [104, "preNarrowGitHubTokenScopes"],
-      [105, "preInstallationNetworkPolicyCeiling"],
-      [106, "preDynamicInstallationNetworkPolicyCeiling"],
+      [105, "preCredentialClientReceipts"],
+      [106, "preInstallationNetworkPolicyCeiling"],
+      [107, "preDynamicInstallationNetworkPolicyCeiling"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -5283,7 +5288,8 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
-                [106, "ALTER TABLE"],
+                [107, "ALTER TABLE"],
+                [106, "GRANT"],
                 [105, "GRANT"],
                 [104, "ALTER TABLE"],
                 [103, "GRANT"],
