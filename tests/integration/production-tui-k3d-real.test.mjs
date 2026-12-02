@@ -18,7 +18,7 @@ import {
 } from "../helpers/production-tui-proxy.ts";
 import { createProductionTuiRequest } from "../helpers/production-tui-request.ts";
 import { observeControllerEndpoints } from "../helpers/controller-endpoint-observation.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { installProductionHelmControlPlane } from "../helpers/production-helm-real.ts";
 import {
   createKubernetesClient,
@@ -48,6 +48,7 @@ import {
   readGatewayContinuity,
   readImmutableInstallationSecret,
   rehearsePopulatedReturn,
+  selectIndependentUpgradeImages,
   selectRehearsalControllers,
 } from "../helpers/staging-upgrade-return.ts";
 import { rehearseOnlineMigration } from "../helpers/staging-online-migration.ts";
@@ -191,27 +192,9 @@ test(
       postgres: importedImage("postgres", "OCC_TEST_PRODUCTION_POSTGRES_IMAGE"),
       node: importedImage("node", "OCC_TEST_PRODUCTION_NODE_IMAGE"),
     };
-    const upgradeImageVariables = {
-      controller: "OCC_TEST_PRODUCTION_UPGRADE_CONTROLLER_IMAGE",
-      runtime: "OCC_TEST_PRODUCTION_UPGRADE_RUNTIME_IMAGE",
-    };
-    const upgradeImages = Object.fromEntries(
-      Object.entries(upgradeImageVariables).map(([name, variable]) => [
-        name,
-        process.env[variable],
-      ]),
-    );
-    const upgradeSelected = !rehearsalSelected && Object.values(upgradeImages).some(Boolean);
-    if (upgradeSelected) {
-      for (const [name, value] of Object.entries(upgradeImages)) {
-        assert.match(
-          value ?? "",
-          /^\S+@sha256:[a-f0-9]{64}$/,
-          `${upgradeImageVariables[name]} must select a real immutable image`,
-        );
-        assert.notEqual(value, images[name], `${name} upgrade image must change the digest`);
-      }
-    }
+    const upgradeImages = rehearsalSelected
+      ? undefined
+      : selectIndependentUpgradeImages(images, process.env);
     if (!rehearsalSelected) {
       assert.ok(process.env.OPENAI_API_KEY, "A real model credential is required");
     }
@@ -413,7 +396,7 @@ test(
         const object = protectedJSON(options.input);
         assert.ok(Check(fixtureObject, object), "Expected a protected Kubernetes fixture object");
         if (
-          (rehearsalSelected || upgradeSelected) &&
+          (rehearsalSelected || upgradeImages) &&
           object.kind === "Secret" &&
           object.metadata.name === "occ-installation-startup"
         ) {
@@ -565,7 +548,7 @@ test(
           metadata: { name, labels: { "oce-test": suffix } },
         });
       }
-      if (upgradeSelected) {
+      if (upgradeImages) {
         // The initial Helm install uses the incumbent image. The forward upgrade
         // will use the chart from the candidate release checkout.
         const { initialUpgradeChart, inspectWorkerProbe } =
@@ -1201,7 +1184,7 @@ test(
         300_000,
       );
       let stoppedWork;
-      if (upgradeSelected) {
+      if (upgradeImages) {
         const gateway = await readyGateway(stoppedAgent.id, stoppedRevision.id);
         const digest = runningGatewayDigest(gateway, images.runtime);
         const turn = await restart.start(gateway.metadata.name);
@@ -1215,7 +1198,7 @@ test(
         return (
           current.desiredRuntimeState === "stopped" &&
           current.activeRevisionId === undefined &&
-          (!upgradeSelected || (await agentPods(stoppedAgent.id)).length === 0)
+          (!upgradeImages || (await agentPods(stoppedAgent.id)).length === 0)
         );
       });
       return {
@@ -1614,7 +1597,7 @@ test(
     }
 
     async function exerciseIndependentImageUpgrades(finalGateway) {
-      if (!upgradeSelected) {
+      if (!upgradeImages) {
         context.diagnostic(
           "SKIP distinct-image lifecycle and independent upgrade checks: set both OCC_TEST_PRODUCTION_UPGRADE_*_IMAGE values",
         );

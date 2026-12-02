@@ -594,13 +594,19 @@ test("pinned manifests bound cached files and chunked responses before verificat
   await assert.rejects(stat(join(directory, "download.yaml")), { code: "ENOENT" });
 });
 
-test("fetchPinnedBytes retries 5xx, resets and timeouts, then returns the body", async (t) => {
-  const server = await flakyServer(t, [answer(503), reset, hang, answer(200, "pinned")]);
+test("fetchPinnedBytes retries 5xx, 618, resets and timeouts, then returns the body", async (t) => {
+  const server = await flakyServer(t, [
+    answer(503),
+    answer(618),
+    reset,
+    hang,
+    answer(200, "pinned"),
+  ]);
 
   const data = await fetchPinnedBytes({ name: "artifact", url: server.url }, quick);
 
   assert.equal(data.toString(), "pinned");
-  assert.equal(server.requests(), 4);
+  assert.equal(server.requests(), 5);
 });
 
 test("fetchPinnedBytes fails a 404 at once", async (t) => {

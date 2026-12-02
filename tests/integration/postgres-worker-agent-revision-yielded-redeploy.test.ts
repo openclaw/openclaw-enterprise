@@ -12,7 +12,7 @@ import {
   computeStopShouldYield,
   computeWorkWaiting,
 } from "../../apps/controller/src/drivers/compute/operation-context.ts";
-import { requiresPostgres } from "../helpers/postgres-backend-state.mjs";
+import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { waitFor } from "../helpers/wait-for.ts";
 import {
   createWorkerRevisionFixtures,

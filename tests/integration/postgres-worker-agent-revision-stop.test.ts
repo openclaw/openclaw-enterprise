@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { createRequire } from "node:module";
 import test, { after, type TestContext, type TestOptions } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import type {
@@ -7,7 +8,11 @@ import type {
   AgentRevision,
   ComputeDriver,
   Namespace,
+  SandboxDriver,
 } from "../../packages/contracts/src/index.ts";
+import { sandboxNamespaceLifecycleBinding } from "../../apps/controller/src/composition/namespace-lifecycle.ts";
+import type { InstallationRuntimeDrivers } from "../../apps/controller/src/composition/installation-config.ts";
+import { DEDICATED_OPENCLAW_SUPPORT } from "../helpers/sandbox-driver.ts";
 import type {
   RepositorySessionAttempt,
   RepositorySessionReadRepository,
@@ -15,6 +20,7 @@ import type {
 import type { ControllerWorkerOptions } from "../../apps/controller/src/worker.ts";
 import { createOccMetrics } from "../../apps/controller/src/metrics/index.ts";
 import { createOccLogger, createWorkerLogEmitter } from "../../apps/controller/src/logging.ts";
+import { DELETED_NAMESPACE_NAME_CONFLICT } from "../../packages/occ/src/errors.ts";
 import { PostgresMetricsSnapshot, PostgresPlatformState } from "../../packages/occ/src/index.ts";
 import {
   ComputeStopYieldedError,
@@ -22,10 +28,10 @@ import {
   computeWorkWaiting,
   currentComputeAbortSignal,
 } from "../../apps/controller/src/drivers/compute/operation-context.ts";
-import { requiresPostgres } from "../helpers/postgres-backend-state.mjs";
+import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { resolveApprovedHarness } from "../../apps/controller/src/composition/production-harness.ts";
-import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.mjs";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import {
   repositoryRestartInventory,
   repositoryRestartState,
@@ -106,6 +112,120 @@ after(fixtures.cleanup);
 function required<T>(value: T | null | undefined): T {
   assert.ok(value !== null && value !== undefined);
   return value;
+}
+
+/** The real Kubernetes SDK denial a Sandbox cleanup sees without tenant RoleBindings. */
+function forbiddenCleanup(): Error {
+  const require = createRequire(new URL("../../apps/controller/package.json", import.meta.url));
+  const { ApiException } = require("@kubernetes/client-node") as {
+    ApiException: new (code: number, reason: string, body: string, headers: object) => Error;
+  };
+  return new ApiException(403, "Forbidden", JSON.stringify({ code: 403 }), {});
+}
+
+/**
+ * Start the real worker with the production composition binding for one Sandbox participant.
+ * Compute simulates Kubernetes eligibility and teardown; the binding classifies the Sandbox
+ * cleanup error exactly as production does.
+ */
+async function startNamespaceCleanupWorker(
+  fixture: Fixture,
+  options: {
+    readonly ensureComputeNamespace?: () => Promise<void>;
+    readonly ensureNamespace?: () => Promise<void>;
+    readonly cleanup?: () => Promise<void>;
+    readonly checkNamespaceDeletion?: ComputeDriver["checkNamespaceDeletion"];
+    readonly deleteNamespace?: ComputeDriver["deleteNamespace"];
+    readonly emit?: ControllerWorkerOptions["emit"];
+    readonly convergenceTimeoutMs?: number;
+  } = {},
+) {
+  const sandbox: SandboxDriver = {
+    id: `sandbox-${randomUUID()}`,
+    implementation: "test/namespace-cleanup",
+    capability: "sandbox",
+    facets: ["networking"],
+    supportsHarnessExecutionMode: DEDICATED_OPENCLAW_SUPPORT,
+    ...(options.ensureNamespace === undefined
+      ? {}
+      : {
+          async ensureNamespace() {
+            await options.ensureNamespace!();
+          },
+        }),
+    async cleanup() {
+      await (options.cleanup ?? (() => Promise.reject(forbiddenCleanup())))();
+    },
+  };
+  const compute: ComputeDriver = {
+    ...fixture.compute,
+    ...(options.ensureComputeNamespace === undefined
+      ? {}
+      : {
+          async ensureNamespace(namespace: Namespace) {
+            await options.ensureComputeNamespace!();
+            return { namespaceId: namespace.id, namespaceReady: true };
+          },
+        }),
+    async resolveSandboxNamespaceContext() {
+      return {} as never;
+    },
+    async checkNamespaceDeletion(namespace) {
+      return options.checkNamespaceDeletion === undefined
+        ? { namespaceId: namespace.id, deletionAllowed: true }
+        : options.checkNamespaceDeletion(namespace, new AbortController().signal);
+    },
+    ...(options.deleteNamespace === undefined
+      ? {
+          async deleteNamespace(namespace: Namespace) {
+            return { namespaceId: namespace.id, namespaceDeleted: true };
+          },
+        }
+      : { deleteNamespace: options.deleteNamespace }),
+  };
+  await fixture.start(compute, {
+    ...(options.emit === undefined ? {} : { emit: options.emit }),
+    ...(options.convergenceTimeoutMs === undefined
+      ? {}
+      : { convergenceTimeoutMs: options.convergenceTimeoutMs }),
+    transformDrivers: (drivers) =>
+      ({
+        ...drivers,
+        installation: {
+          ...drivers.installation,
+          drivers: {
+            ...drivers.installation.drivers,
+            sandbox: {
+              id: sandbox.id,
+              implementation: sandbox.implementation,
+              configuration: {},
+            },
+          },
+        },
+        sandboxDriver: sandbox,
+        namespaceLifecycleBindings: [sandboxNamespaceLifecycleBinding(compute, sandbox)],
+      }) as unknown as InstallationRuntimeDrivers,
+  });
+  return { compute, sandbox };
+}
+
+async function liveNamespace(fixture: Fixture, status: "provisioning" | "ready") {
+  const namespace: Namespace = {
+    id: `ns_${randomUUID()}`,
+    name: `cleanup-${randomUUID()}`,
+    status,
+    createdAt: new Date().toISOString(),
+  };
+  await fixture.state.transact(async (unit) => {
+    await unit.namespaces.createNamespace(namespace);
+    // A ready Namespace completed its Compute ensure, which is what lets participants run.
+    // Seed that durable fact as the ensure pass does; otherwise the delete pass treats the
+    // row as never provisioned and skips participant cleanup.
+    if (status === "ready") {
+      await unit.namespaces.noteParticipantsRan(namespace.id);
+    }
+  });
+  return namespace;
 }
 
 function assertTakeoverAudit(
@@ -2163,6 +2283,313 @@ revisionTest(
 );
 
 revisionTest(
+  "a never-ready OCC-owned Namespace deletes without tenant grants or participant cleanup",
+  async (fixture) => {
+    // Provisioning never installed the tenant RoleBindings, so the Sandbox cleanup would return
+    // 403 for objects it never created. The Namespace must still delete and tombstone.
+    const namespace = await liveNamespace(fixture, "provisioning");
+    let cleanupCalls = 0;
+    let deleteCalls = 0;
+    const events: WorkerEvent[] = [];
+    await startNamespaceCleanupWorker(fixture, {
+      emit: (event) => events.push(checkedWorkerEvent(event)),
+      async cleanup() {
+        cleanupCalls += 1;
+        throw forbiddenCleanup();
+      },
+      async deleteNamespace(target) {
+        deleteCalls += 1;
+        return { namespaceId: target.id, namespaceDeleted: true };
+      },
+    });
+    await fixture.controller.deleteNamespace(fixture.actor.id, namespace.id);
+    await fixture.work(namespaceDeletion(namespace), "succeeded");
+    assert.equal(cleanupCalls, 0, "participant cleanup must not run for a never-ready Namespace");
+    assert.equal(deleteCalls, 1);
+    assert.equal(
+      await fixture.state.read((view) => view.namespaces.findNamespace(namespace.id)),
+      undefined,
+      "the tombstoned Namespace leaves public reads",
+    );
+    // The tombstone keeps its name reserved. Re-creating it must report the deleted-name conflict,
+    // not RESOURCE_CONFLICT, which was the stuck-deleting state this fix removes.
+    await assert.rejects(
+      fixture.controller.createNamespace(fixture.actor.id, { name: namespace.name }),
+      { name: "ResourceStateConflictError", message: DELETED_NAMESPACE_NAME_CONFLICT },
+    );
+    const completed = events.find(
+      (event) => event.event === "worker.completed" && event.namespaceId === namespace.id,
+    );
+    assert.equal(completed?.outcome, "success");
+    // The audit distinguishes OCC's never-ready skip from Compute's unclaimed-namespace skip.
+    const { rows } = await fixture.observerPool.query<{ details: unknown }>(
+      `SELECT details FROM occ.audit_events
+       WHERE namespace_id = $1 AND action = 'openclaw.namespaces.lifecycle.delete'
+       ORDER BY occurred_at, id`,
+      [namespace.id],
+    );
+    assert.deepEqual(
+      rows.map(({ details }) => auditDetails(details).participantCleanupSkipped),
+      ["never-ready"],
+    );
+  },
+);
+
+revisionTest(
+  "a Namespace whose Compute ensure completed keeps participant cleanup when the participant ensure failed",
+  async (fixture) => {
+    // Compute completes its ensure, then the Sandbox participant ensure fails, so the Namespace
+    // never reached ready while participant effects may exist outside the backing namespace.
+    // Deletion must keep participant cleanup; only a Namespace whose participants never ran skips.
+    const namespace = await fixture.controller.createNamespace(fixture.actor.id, {
+      name: `compute-completed-${randomUUID()}`,
+    });
+    const effects: string[] = [];
+    await startNamespaceCleanupWorker(fixture, {
+      async ensureNamespace() {
+        throw forbiddenCleanup();
+      },
+      async cleanup() {
+        effects.push("sandbox");
+      },
+      async deleteNamespace(target) {
+        effects.push("compute");
+        return { namespaceId: target.id, namespaceDeleted: true };
+      },
+    });
+    // The permanent participant failure leaves the Namespace failed, never ready, after Compute
+    // completed its ensure, so the stamp must land on this ensure pass.
+    await fixture.work(
+      { id: namespace.id, idempotencyKey: `namespace:${namespace.id}:reconcile:ready` },
+      "failed_permanent",
+    );
+    const failed = required(
+      await fixture.state.read((view) => view.namespaces.findNamespaceRecord(namespace.id)),
+    );
+    assert.equal(failed.status, "failed");
+    assert.equal(failed.participantsRan, true);
+    await fixture.controller.deleteNamespace(fixture.actor.id, namespace.id);
+    await fixture.work(namespaceDeletion(namespace), "succeeded");
+    // Participant cleanup runs before Compute teardown, unlike the never-ready no-participant case.
+    assert.deepEqual(effects, ["sandbox", "compute"]);
+    assert.equal(
+      await fixture.state.read((view) => view.namespaces.findNamespace(namespace.id)),
+      undefined,
+    );
+  },
+);
+
+revisionTest(
+  "a ready Namespace still runs participant cleanup before Compute teardown",
+  async (fixture) => {
+    const namespace = await liveNamespace(fixture, "ready");
+    const effects: string[] = [];
+    await startNamespaceCleanupWorker(fixture, {
+      async cleanup() {
+        effects.push("sandbox");
+      },
+      async deleteNamespace(target) {
+        effects.push("compute");
+        return { namespaceId: target.id, namespaceDeleted: true };
+      },
+    });
+    await fixture.controller.deleteNamespace(fixture.actor.id, namespace.id);
+    await fixture.work(namespaceDeletion(namespace), "succeeded");
+    assert.deepEqual(effects, ["sandbox", "compute"]);
+    assert.equal(
+      await fixture.state.read((view) => view.namespaces.findNamespace(namespace.id)),
+      undefined,
+    );
+  },
+);
+
+revisionTest(
+  "a delete that lands during participant setup keeps the durable participants-ran stamp",
+  async (fixture) => {
+    const namespace = await fixture.controller.createNamespace(fixture.actor.id, {
+      name: `mid-pass-${randomUUID()}`,
+    });
+    // Hold the ensure pass inside the Sandbox participant hook, which runs only after Compute's
+    // ensure completed. A concurrent DELETE in this window must not drop the participants-ran
+    // stamp, or the later delete pass would skip cleanup while participant effects remain.
+    let startedParticipant!: () => void;
+    const participantStarted = new Promise<void>((resolve) => {
+      startedParticipant = resolve;
+    });
+    let releaseParticipant!: () => void;
+    const participantMayFinish = new Promise<void>((resolve) => {
+      releaseParticipant = resolve;
+    });
+    const effects: string[] = [];
+    await startNamespaceCleanupWorker(fixture, {
+      async ensureNamespace() {
+        startedParticipant();
+        await participantMayFinish;
+        effects.push("ensure");
+      },
+      async cleanup() {
+        effects.push("sandbox");
+      },
+      async deleteNamespace(target) {
+        effects.push("compute");
+        return { namespaceId: target.id, namespaceDeleted: true };
+      },
+    });
+    await within(participantStarted, "the participant hook to start");
+    try {
+      // This delete arrives after Compute's ensure completed but before the participant settles.
+      await fixture.controller.deleteNamespace(fixture.actor.id, namespace.id);
+      // A second worker cannot claim teardown until the worker holding the setup claim finishes.
+      const competingQueue = new fixture.PostgresWorkQueue(fixture.observerPool, {
+        workKind: "namespace",
+      });
+      assert.equal(await competingQueue.claim(), undefined);
+      assert.deepEqual(effects, []);
+    } finally {
+      releaseParticipant();
+    }
+    // The ensure pass settles against an already-deleting Namespace without reaching ready.
+    await fixture.work(
+      { id: namespace.id, idempotencyKey: `namespace:${namespace.id}:reconcile:ready` },
+      "succeeded",
+    );
+    // The stamp written before the participant ran must still force participant cleanup.
+    await fixture.work(namespaceDeletion(namespace), "succeeded");
+    assert.deepEqual(effects, ["ensure", "sandbox", "compute"]);
+    assert.equal(
+      await fixture.state.read((view) => view.namespaces.findNamespace(namespace.id)),
+      undefined,
+    );
+  },
+);
+
+test(
+  "a delete that lands before the participants-ran stamp settles the ensure work as superseded",
+  requiresPostgres,
+  async (context) => {
+    // One attempt makes the stamp's supersession decisive: without a specific SUPERSEDED_TARGET
+    // settlement, the single retry exhausts the budget and leaves the setup work failed_permanent
+    // with a dependency-failure code an operator would chase as an infrastructure problem.
+    const fixture = await setup(context, { maxAttempts: 1 });
+    const namespace = await fixture.controller.createNamespace(fixture.actor.id, {
+      name: `stamp-superseded-${randomUUID()}`,
+    });
+    // Hold the ensure pass inside Compute's ensure, before the participants-ran stamp. A DELETE
+    // that commits in this window is the ordering the stamp transaction must detect, not assume
+    // away: the Namespace is already deleting and its delete claim owns the teardown.
+    let startedCompute!: () => void;
+    const computeStarted = new Promise<void>((resolve) => {
+      startedCompute = resolve;
+    });
+    let releaseCompute!: () => void;
+    const computeMayFinish = new Promise<void>((resolve) => {
+      releaseCompute = resolve;
+    });
+    const events: WorkerEvent[] = [];
+    await startNamespaceCleanupWorker(fixture, {
+      emit: (event) => events.push(checkedWorkerEvent(event)),
+      async ensureComputeNamespace() {
+        startedCompute();
+        await computeMayFinish;
+      },
+    });
+    await within(computeStarted, "Compute ensure to start");
+    try {
+      await fixture.controller.deleteNamespace(fixture.actor.id, namespace.id);
+    } finally {
+      releaseCompute();
+    }
+    // The stamp transaction sees the deleting row, so the setup pass settles exactly like the
+    // dispatch-time superseded check instead of retrying a Namespace that will never be ready.
+    await fixture.work(
+      { id: namespace.id, idempotencyKey: `namespace:${namespace.id}:reconcile:ready` },
+      "succeeded",
+    );
+    // The queue row can read succeeded before the worker emits its completion event, so wait
+    // for the event instead of reading the list once.
+    const completed = await completion(
+      events,
+      "the superseded ensure pass to complete",
+      (event) =>
+        event.event === "worker.completed" &&
+        event.namespaceId === namespace.id &&
+        event.operation === "namespace.ensure",
+    );
+    assert.equal(completed.outcome, "success");
+    assert.equal(completed.code, "SUPERSEDED_TARGET");
+    // Superseding the setup work must not block the delete claim that caused it.
+    await fixture.work(namespaceDeletion(namespace), "succeeded");
+    assert.equal(
+      await fixture.state.read((view) => view.namespaces.findNamespace(namespace.id)),
+      undefined,
+    );
+  },
+);
+
+revisionTest(
+  "a blocked delete of a ready Namespace stays permanent and records its bounded reason",
+  async (fixture) => {
+    const namespace = await liveNamespace(fixture, "ready");
+    let deleteCalls = 0;
+    const events: WorkerEvent[] = [];
+    await startNamespaceCleanupWorker(fixture, {
+      emit: (event) => events.push(checkedWorkerEvent(event)),
+      async cleanup() {
+        throw forbiddenCleanup();
+      },
+      async deleteNamespace(target) {
+        deleteCalls += 1;
+        return { namespaceId: target.id, namespaceDeleted: true };
+      },
+    });
+    await fixture.controller.deleteNamespace(fixture.actor.id, namespace.id);
+    await fixture.work(namespaceDeletion(namespace), "failed_permanent");
+    assert.equal(deleteCalls, 0, "a refused participant cleanup blocks Compute teardown");
+    const completed = events.find(
+      (event) =>
+        event.event === "worker.completed" &&
+        event.namespaceId === namespace.id &&
+        event.operation === "namespace.delete",
+    );
+    assert.equal(completed?.outcome, "permanent");
+    assert.equal(completed?.reason, "Namespace cleanup failed.");
+    assert.equal(completed?.hintCode, "KUBERNETES_TENANT_ACCESS_DENIED");
+    const { rows } = await fixture.observerPool.query<{ details: unknown }>(
+      `SELECT details FROM occ.audit_events
+       WHERE namespace_id = $1 AND action = 'openclaw.namespaces.lifecycle.delete'
+       ORDER BY occurred_at, id`,
+      [namespace.id],
+    );
+    assert.ok(rows.length > 0);
+    const details = auditDetails(rows.at(-1)?.details);
+    assert.equal(details.failure, "permanent");
+    assert.equal(details.reason, "Namespace cleanup failed.");
+    assert.equal(details.participantCleanupSkipped, undefined);
+    const blocked = await fixture.state.read((view) => view.namespaces.findNamespace(namespace.id));
+    assert.equal(required(blocked).status, "deleting");
+  },
+);
+
+revisionTest(
+  "Namespace reads keep persistence-only participant facts internal",
+  async (fixture) => {
+    const namespace = await fixture.controller.createNamespace(fixture.actor.id, {
+      name: `cleanup-${randomUUID()}`,
+    });
+    await fixture.controller.deleteNamespace(fixture.actor.id, namespace.id);
+    const listed = await fixture.controller.listNamespaces(fixture.actor.id);
+    const read = await fixture.controller.getNamespace(fixture.actor.id, namespace.id);
+    for (const value of [listed.find(({ id }) => id === namespace.id), read]) {
+      assert.ok(value);
+      assert.equal(Object.hasOwn(value, "participantsRan"), false);
+      assert.equal(Object.hasOwn(value, "deletedAt"), false);
+    }
+    // The API sends these values as JSON, so the persistence-only field must not appear at all.
+    assert.equal(JSON.stringify(listed).includes("participantsRan"), false);
+  },
+);
+
+revisionTest(
   "Namespace teardown audits one pending pass and the terminal pass, not every pass",
   async (fixture) => {
     // D323: each worker pass while Kubernetes namespaces terminated wrote its own
@@ -2260,14 +2687,25 @@ test(
         ...fixture.compute,
         async deleteNamespace(target) {
           deletes += 1;
-          return deletes === 1
-            ? {
-                namespaceId: target.id,
-                namespaceDeleted: false,
-                failure: "retryable",
-                reason: timedOut,
-              }
-            : { namespaceId: target.id, namespaceDeleted: true };
+          if (deletes === 1) {
+            return {
+              namespaceId: target.id,
+              namespaceDeleted: false,
+              failure: "retryable",
+              reason: timedOut,
+            };
+          }
+          if (deletes === 2) {
+            // An unpaired UTF-16 surrogate serializes to a jsonb-invalid escape. The worker must
+            // drop the whole reason so the audit insert cannot wedge the delete pass.
+            return {
+              namespaceId: target.id,
+              namespaceDeleted: false,
+              failure: "retryable",
+              reason: `forbidden${String.fromCharCode(0xd800)}`,
+            };
+          }
+          return { namespaceId: target.id, namespaceDeleted: true };
         },
         async ensureNamespace(target) {
           const result = results[Math.min(attempts, results.length - 1)];
@@ -2325,22 +2763,37 @@ test(
     assert.ok(rows.length > 0);
     assert.equal(JSON.stringify(rows).includes("another tenant"), false);
     assert.equal(JSON.stringify(rows).includes("timed out"), false);
-    // A delete pass logs no reason, even when its Driver returns one.
+    // A failed delete pass now logs the bounded reason its Driver returned, like ensure.
     await fixture.controller.deleteNamespace(fixture.actor.id, namespace.id);
     await fixture.work(namespaceDeletion(namespace), "succeeded");
-    const deleted = await waitFor("both Namespace delete passes", async () => {
+    const deleted = await waitFor("every Namespace delete pass", async () => {
       const passes = events.filter(
         (event) =>
           event.event === "worker.completed" &&
           event.namespaceId === namespace.id &&
           event.operation === "namespace.delete",
       );
-      return passes.length === 2 ? passes : undefined;
+      return passes.length === 3 ? passes : undefined;
     });
+    // The valid retryable reason is kept; the lone-surrogate reason is dropped, and the pass
+    // still settles instead of failing forever on the audit insert.
     assert.deepEqual(
-      deleted.map((event) => Object.hasOwn(event, "reason")),
-      [false, false],
+      deleted.map((event) => event.reason),
+      [timedOut, undefined, undefined],
     );
+    const { rows: deleteAudits } = await fixture.observerPool.query<{ details: unknown }>(
+      `SELECT details FROM occ.audit_events
+       WHERE namespace_id = $1 AND action = 'openclaw.namespaces.lifecycle.delete'
+       ORDER BY occurred_at, id`,
+      [namespace.id],
+    );
+    assert.deepEqual(
+      deleteAudits.map(({ details }) => auditDetails(details).reason),
+      [timedOut, undefined, undefined],
+    );
+    for (const { details } of deleteAudits) {
+      assert.equal(JSON.stringify(details).includes("\\ud800"), false);
+    }
   },
 );
 

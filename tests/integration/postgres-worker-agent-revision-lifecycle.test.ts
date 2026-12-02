@@ -12,7 +12,7 @@ import {
   type OpenClawController,
 } from "../../packages/occ/src/index.ts";
 import { jsonLineDestination, requireLogRecord } from "../helpers/json-lines.ts";
-import { requiresPostgres } from "../helpers/postgres-backend-state.mjs";
+import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { withNamespaceLockHeld } from "../helpers/postgres-locks.ts";
 import type { RevisionFixture, WorkerEvent } from "../helpers/postgres-worker-refused-candidate.ts";
 import { createWorkerRevisionFixtures } from "../helpers/postgres-worker-revision-fixture.mjs";

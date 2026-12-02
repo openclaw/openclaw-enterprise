@@ -329,6 +329,7 @@ test(
               );
               observed = rows[0]?.wait_event_type;
               checkDeadline();
+              assert.ok(pending > 0, `Collection settled before confirmation: ${details()}`);
               return observed === "Lock" ? observed : undefined;
             },
             collectorTimeoutMs,

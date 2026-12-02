@@ -218,6 +218,12 @@ export type HarnessExecutionModeSupport =
   | { readonly supported: true; readonly reason?: never }
   | { readonly supported: false; readonly reason?: string };
 
+export interface SandboxNetworkPolicyScope {
+  readonly repositoryCredentials?: boolean;
+  /** Staged plugin downloads use this executable. Null removes the declared artifact rules. */
+  readonly pluginArtifactConsumer?: string | null;
+}
+
 export interface SandboxDriver extends Driver {
   /**
    * OpenClaw mode support, set in the constructor from Driver identity and Installation settings.
@@ -245,7 +251,7 @@ export interface SandboxDriver extends Driver {
     additions: readonly SandboxNetworkGrant[],
     version: number,
     defaults?: SandboxPolicySnapshot["defaults"],
-    scope?: { readonly repositoryCredentials?: boolean },
+    scope?: SandboxNetworkPolicyScope,
   ): SandboxPolicySnapshot;
   /**
    * Side-effect-free admission of the exact ACL against the base network snapshot.
@@ -256,6 +262,7 @@ export interface SandboxDriver extends Driver {
   admitRepositoryNetworkPolicy?(
     policy: RepositoryNetworkPolicy,
     network: SandboxPolicySnapshot,
+    scope?: SandboxNetworkPolicyScope,
   ): SandboxPolicySnapshot["defaults"];
   /** Revalidate effective policy and the current credential scope on the frozen revision. */
   validateProtectedRepositoryNetworkPolicy?(
