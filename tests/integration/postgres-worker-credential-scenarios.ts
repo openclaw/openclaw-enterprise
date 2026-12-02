@@ -113,12 +113,14 @@ export async function gatewaySourceWorkerFixture(
     installation: {
       ...loaded.installation,
       ...(paired && {
-        sandboxNetworkPolicyCeiling: ["chatgpt.com", "auth.openai.com"].map((host, index) => ({
-          id: `account-egress-${index}`,
-          binary: OPEN_SHELL_CODEX_BINARIES[0],
-          host,
-          ports: [{ from: 443, to: 443 }],
-        })),
+        sandboxNetworkPolicyCeiling: ["chatgpt.com", "auth.openai.com", "api.openai.com"].map(
+          (host, index) => ({
+            id: `account-egress-${index}`,
+            binary: OPEN_SHELL_CODEX_BINARIES[0],
+            host,
+            ports: [{ from: 443, to: 443 }],
+          }),
+        ),
       }),
       drivers: {
         ...loaded.installation.drivers,

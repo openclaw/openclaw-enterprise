@@ -1968,6 +1968,105 @@ async function copyProvisioningActorBindings(fixture: RevisionFixture, principal
 }
 
 cases.revisionTest(
+  "queued model provisioning rechecks the caller grant on replay and the Template before Worker effects",
+  async (fixture, context) => {
+    const worker = await gatewaySourceWorkerFixture(fixture, context, { paired: "occ" });
+    const { controller, compute, runtime, namespaceId } = worker;
+    const {
+      configuration,
+      configurationDriver,
+      channel,
+      effects,
+      bot,
+      app: slackApp,
+    } = await enrollSlack(worker);
+    const { app, headers, principalId } = await authenticatedSourceOperator(fixture, controller);
+    context.after(() => app.close());
+    await copyProvisioningActorBindings(fixture, principalId);
+    const route = { method: "POST", host: "api.openai.com", port: 443, path: "/v1/responses" };
+    const template = await app.inject({
+      method: "POST",
+      url: "/connection-templates",
+      headers,
+      payload: { displayName: "Model", namespaceId, mode: "static", destinations: [route] },
+    });
+    assert.equal(template.statusCode, 201, template.body);
+    const connectionTemplateId = template.json().data.id;
+    const model = await app.inject({
+      method: "POST",
+      url: `/namespaces/${namespaceId}/credential-sources`,
+      headers,
+      payload: { name: "Model", type: "static", connectionTemplateId, secret: randomUUID() },
+    });
+    assert.equal(model.statusCode, 201, model.body);
+    const sourceId = model.json().data.id;
+    const caller = randomUUID();
+    await fixture.copyActorGrants(caller, { withoutActions: ["operate"] });
+    const grant = (id: string) =>
+      grantOperator(
+        controller,
+        fixture.actor.id,
+        namespaceId,
+        caller,
+        "operate",
+        "credential_source",
+        id,
+      );
+    await grant(bot.id);
+    await grant(slackApp.id);
+    const access = await grant(sourceId);
+    const request = {
+      namespaceId,
+      requestId: `req_${randomUUID()}`,
+      name: "Queued model",
+      executionMode: "dedicated" as const,
+      configuration,
+      harnessAuth: { method: "credential_source" as const, sourceId },
+    };
+    const { provisioning } = await controller.provisionAgent(caller, request);
+    await controller.deleteIAMAccessBinding(fixture.actor.id, namespaceId, access.id);
+    await assert.rejects(controller.provisionAgent(caller, request), {
+      name: "AuthorizationDeniedError",
+    });
+    const jobs = await fixture.observerPool.query(
+      "SELECT work_id FROM occ.agent_provisioning_work WHERE namespace_id = $1",
+      [namespaceId],
+    );
+    assert.deepEqual(jobs.rows, [{ work_id: provisioning.workId }]);
+    assert.equal(effects.providerCalls, 1);
+    await grant(sourceId);
+
+    // The caller is authorized again, but the administrator removed the admitted route.
+    const changed = await app.inject({
+      method: "PATCH",
+      url: `/connection-templates/${connectionTemplateId}`,
+      headers,
+      payload: { mode: "static", destinations: [{ ...route, path: "/v1/other" }] },
+    });
+    assert.equal(changed.statusCode, 200, changed.body);
+    await fixture.start(compute, {
+      transformDrivers: () => ({
+        ...runtime,
+        configurationDriver,
+        channelDrivers: [{ provider: "slack", driver: channel }],
+      }),
+    });
+    const status = await waitFor("refusal before provisioning effects", async () => {
+      const result = await controller.getAgentProvisioning(
+        caller,
+        namespaceId,
+        provisioning.workId,
+      );
+      return result.provisioning.status === "failed" ? result.provisioning : undefined;
+    });
+    assert.equal(status.error?.code, "PROVISIONING_REJECTED");
+    assert.equal(status.phase, "admitted");
+    assert.equal(status.configurationId, undefined);
+    assert.equal(status.agentId, undefined);
+  },
+);
+
+cases.revisionTest(
   "guided provisioning admits a dedicated model Source through the Worker handoff",
   async (fixture, context) => {
     const worker = await gatewaySourceWorkerFixture(fixture, context, { paired: "occ" });

@@ -54,14 +54,18 @@ graph TD
 
 `apps/controller/src/console/agents/create.mts:renderCreateAgent`
 
-Dedicated OpenClaw and Codex share provisioning and retry navigation. Preset
-restoration and Credentials resolve the Harness through `harness-auth.mts:configuredHarnessId`.
+On supported dedicated Installations, a Preset with a fixed model Source can
+start provisioning. Interactive model Source selection or enrollment and
+scoped repositories still use drafts. Codex PAT enrollment can precede Apps
+discovery. Direct authentication runs preflight before writing a Namespace Secret.
 
-The Slack editor selects a ready static Source or calls `POST /namespaces/:namespaceId/credential-sources` with Namespace Source `create`. Pending enrollment holds navigation. Unconfirmed results, including `409`, block another create; check inventory and owner before reloading. Apply stages the reference in `Configuration.secretBindings`; saving requires exact Source `operate`.
+Slack accepts a ready static Source. Inline enrollment requires Namespace
+Source `create` and holds navigation. Check Credentials after an uncertain
+result or conflict before retrying. Apply sets `Configuration.secretBindings`.
+Saving requires exact Source `operate`.
 
-For supported models, Console enrolls a TokenService Source. Codex PAT enrollment can precede Apps discovery. Retries reuse confirmed Sources; check Credentials after uncertain enrollment. Direct authentication runs preflight before writing a Namespace Secret.
-
-Create Agent sends a stable request ID, inline Configuration, credential and model-auth references, Agent options, and repository bindings with an explicit access profile. Retry reuses the ID and inputs after uncertain admission.
+Create Agent sends Configuration, credential references, Agent options and
+repository access profiles. Retry reuses the same request ID and inputs.
 
 Draft creation saves the Configuration and Agent. At deployment, admission checks Source access. OCC-managed transactional Native IAM can create missing exact Agent grants; otherwise, selected IAM must authorize the Agent. Credential-access retry retains the Agent but cannot grant Slack Source access.
 
@@ -69,16 +73,15 @@ Draft creation saves the Configuration and Agent. At deployment, admission check
 
 `packages/occ/src/agent-provisioning-requests.ts:provisionAgent`
 
-`apps/controller/src/http/agents.ts:createAgentHandlers` receives schema-validated inputs after shared admission. It supplies the Namespace from the route and creates the audit event inside the controller transaction.
+`apps/controller/src/http/agents.ts:createAgentHandlers` takes the Namespace from the route and records the audit event in the controller transaction.
 
 OCC requires Agent `create`, Configuration `create`, and Installation `administer` for the Namespace; status and retry require the same grants or return `403`. It validates Configuration, references, workspace inputs, execution mode, and authority. A taken Agent name returns `409`; reserved Secret destinations, cross-Namespace references, or missing/`runtime` Harness authentication return `400 INVALID_REQUEST` naming the rule. An absent Secret returns `404`. Before Compute planning, Secret bindings receive Agent save’s Harness authentication check and named `400`.
 
-For supported dedicated models, the API requires a Source and Console saves a
-draft. `agent-deployment-admission.ts:validateProvisioningModel` checks the
-Source metadata, approved route, and selected Drivers before Channel provider
-calls. At handoff, [ordinary deployment admission](credential-source-lifecycle.md#3-bind-and-admit-an-agent-revision)
-rechecks model policy and saves the binding. Worker resolves the credential
-when configuring Proxy delivery.
+OCC checks model policy before Channel calls. Replay checks grants again.
+Before provisioning writes, `agent-deployment-admission.ts:validateProvisioningModel`
+checks current routes. A Template edit can stop queued work. Authorized users
+can still read status. [Deployment admission](credential-source-lifecycle.md#3-bind-and-admit-an-agent-revision)
+checks policy again before Worker resolves the Source for Credential Proxy.
 
 After a Secret Driver change, authorized request, status, and retry return `503` for Secrets owned by the previous Driver and ask for replacement Secrets and a new request. The worker fails with `PROVISIONING_REJECTED`; an unavailable Driver still retries.
 

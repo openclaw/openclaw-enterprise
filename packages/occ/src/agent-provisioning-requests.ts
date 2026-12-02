@@ -338,10 +338,15 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
             input.namespaceId,
             harnessAuth,
           );
-          await dependencies.validateProvisioningModel(
+          const auth = await harnessOperations.credentialSourceHarnessAuthSnapshot(
             state,
             input.namespaceId,
             harnessAuth,
+          );
+          await dependencies.validateProvisioningModel(
+            state,
+            input.namespaceId,
+            auth,
             compute,
             harness,
             configurationInput.values,
@@ -833,7 +838,6 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
           id: binding.sourceId,
         });
       }
-      requireCredentialSourceSandbox(sandboxPolicy.sandboxDriver());
     } else if (isSecretHarnessAuth(binding)) {
       auth = harnessOperations.secretHarnessAuthSnapshot(binding);
     } else if (agent !== undefined) {
@@ -864,9 +868,6 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       mode: plan.executionMode,
     };
     const sandbox = sandboxPolicy.sandboxDriver();
-    if (auth !== undefined) {
-      harnessOperations.requireCredentialSourceDrivers(auth, sandbox);
-    }
     // Runtime image native worker support is admission for writes (replay, retry, the worker), like
     // the plugin policy below: a status read still reports the stored work after the image loses it.
     requireDedicatedNativeSupport(harness, sandbox, dependencies.nativeWorkers, {
@@ -874,6 +875,11 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       stored: !admission,
       configuration: plan.configuration.values,
     });
+    if (auth !== undefined) {
+      harnessOperations.requireCredentialSourceDrivers(auth, sandbox);
+    } else if (binding.method === "credential_source") {
+      requireCredentialSourceSandbox(sandbox);
+    }
     // Static support and real Configuration transformation are write admission; status reads
     // must still report stored work after Installation settings change.
     if (!statusRead) {
@@ -901,22 +907,36 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       if (auth === undefined) {
         throw new DependencyUnavailableError("The Harness authentication snapshot is unavailable.");
       }
-      try {
-        compute.validateHarnessAuth(
-          harness,
+      if (auth.method === "credential_source") {
+        // A Template can change while the request is queued. Check its current routes
+        // before the Worker creates a Configuration, Agent or transport credentials.
+        await dependencies.validateProvisioningModel(
+          state,
+          namespaceId,
           auth,
-          effectiveConfiguration,
+          compute,
+          harness,
+          plan.configuration.values,
           plan.configuration.secretBindings,
         );
-      } catch (error) {
-        // As in deployment, a Driver that names unsupported Configuration content the caller
-        // owns keeps that message (a 400; the caller was authorized above).
-        if (error instanceof ConfigurationHarnessError) {
-          throw error;
+      } else {
+        try {
+          compute.validateHarnessAuth(
+            harness,
+            auth,
+            effectiveConfiguration,
+            plan.configuration.secretBindings,
+          );
+        } catch (error) {
+          // As in deployment, a Driver that names unsupported Configuration content the caller
+          // owns keeps that message (a 400; the caller was authorized above).
+          if (error instanceof ConfigurationHarnessError) {
+            throw error;
+          }
+          throw new ResourceStateConflictError(
+            "The configured model, authentication, or channel bindings cannot be provisioned.",
+          );
         }
-        throw new ResourceStateConflictError(
-          "The configured model, authentication, or channel bindings cannot be provisioned.",
-        );
       }
       if (asRecord(record.plan)?.initialWorkspaceFiles !== undefined) {
         validateWorkspaceSetupTopology(compute, harness, effectiveConfiguration, sandbox?.id);

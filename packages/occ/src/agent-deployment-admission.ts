@@ -40,7 +40,6 @@ import {
   type ExecutionAdmission,
   type FirstDeploymentReceipt,
   type HarnessExecutionMode,
-  type HarnessAuthBinding,
   type HarnessAuthSnapshot,
   type LoggingLevel,
   type Namespace,
@@ -473,17 +472,12 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
   async function validateProvisioningModel(
     state: PlatformUnitOfWork,
     namespaceId: string,
-    binding: Extract<HarnessAuthBinding, { readonly method: "credential_source" }>,
+    auth: HarnessAuthSnapshot,
     compute: ComputeDriver,
     harness: RevisionHarnessDescriptor,
     values: OpenClawConfigurationDocument,
     secretBindings: SecretBindings | undefined,
   ): Promise<void> {
-    const auth = await dependencies.harnessAuth.credentialSourceHarnessAuthSnapshot(
-      state,
-      namespaceId,
-      binding,
-    );
     const source = await lockModelCredentialSource(state, namespaceId, auth);
     const sandbox = dependencies.sandboxDriver();
     const { revisionHarness, stagedModel } = prepareHarnessDeployment(
