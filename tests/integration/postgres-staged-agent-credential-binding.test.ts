@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { isDeepStrictEqual } from "node:util";
 import pg from "pg";
 
 import {
@@ -3595,16 +3596,17 @@ test(
       async (sub) => {
         const issuer = "https://oauth.direct.example";
         const tokenUrl = `${issuer}/token`;
+        const movedIssuer = "https://oauth-moved.direct.example";
         const oauthIssuer = oauthIssuerWithTransport({
           resolveHost: async () => [{ address: "1.1.1.1", family: 4 }],
           async fetchMetadata(value) {
             const url = new URL(String(value));
-            if (url.origin === issuer) {
+            if (url.origin === issuer || url.origin === movedIssuer) {
               return Response.json({
-                issuer,
-                authorization_endpoint: `${issuer}/authorize`,
-                token_endpoint: tokenUrl,
-                revocation_endpoint: `${issuer}/revoke`,
+                issuer: url.origin,
+                authorization_endpoint: `${url.origin}/authorize`,
+                token_endpoint: `${url.origin}/token`,
+                revocation_endpoint: `${url.origin}/revoke`,
                 response_types_supported: ["code"],
                 token_endpoint_auth_methods_supported: [
                   "none",
@@ -5449,6 +5451,192 @@ test(
           202,
           manualGrantApp,
         );
+
+        const draftWithGrant = async (
+          label: string,
+          sourceId: string,
+          environment: string,
+          grant: object,
+        ) => {
+          const agent = (
+            await directRequest(
+              "POST",
+              `${directBase}/agents`,
+              {
+                name: `${label} ${randomUUID()}`,
+                configurationId: openclawConfigurationId,
+                executionMode: "dedicated",
+                harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+                credentialSources: [{ sourceId: modelSource.id }, { sourceId, environment }],
+              },
+              201,
+            )
+          ).data;
+          const agentPath = `${directBase}/agents/${agent.id}`;
+          await directRequest(
+            "PATCH",
+            `${agentPath}/sandbox-policy/networking/editing`,
+            { enabled: true },
+            200,
+          );
+          await directRequest(
+            "PUT",
+            `${agentPath}/sandbox-policy/networking`,
+            { expectedVersion: 1, additions: [grant] },
+            200,
+          );
+          return agent;
+        };
+
+        // A direct binding that replaces port 443 of the model's own grant keeps the model route.
+        const filesTemplate = (
+          await directRequest(
+            "POST",
+            "/connection-templates",
+            {
+              namespaceId: directNamespaceId,
+              displayName: "Files API on the model host",
+              mode: "static_bearer",
+              destinations: [
+                { method: "GET", host: "api.openai.com", port: 443, path: "/v1/files/**" },
+              ],
+            },
+            201,
+          )
+        ).data;
+        const filesSource = await createDirectStaticSource("Files Direct Source", {
+          connectionTemplateId: filesTemplate.id,
+        });
+        const sharedGrantAgent = await draftWithGrant(
+          "Shared model grant",
+          filesSource.id,
+          "FILES_API_TOKEN",
+          directInstallation.sandboxNetworkPolicyCeiling[0]!,
+        );
+        const sharedGrantRevision = (
+          await directRequest("POST", `${directBase}/agents/${sharedGrantAgent.id}/deploy`, {}, 202)
+        ).data;
+        const storedSharedGrant = await state.read((view) =>
+          view.revisions.findRevision(
+            directNamespaceId,
+            sharedGrantAgent.id,
+            sharedGrantRevision.id,
+          ),
+        );
+        const sharedGrantPolicy = storedSharedGrant?.credentialDeployment;
+        assert.ok(sharedGrantPolicy);
+        const modelRequests = sharedGrantPolicy.injectionPolicies.find(
+          ({ bindingRef }) => bindingRef === "model",
+        )?.allowedRequests;
+        assert.ok(modelRequests && modelRequests.length > 0);
+        assert.equal(
+          sharedGrantPolicy.networkAccessPolicy.allowed.some(
+            (request) =>
+              request.binary === "/usr/local/bin/node" &&
+              request.host === "api.openai.com" &&
+              request.requestPolicy === undefined &&
+              request.ports.some(({ from, to }) => from <= 443 && to >= 443),
+          ),
+          false,
+        );
+        for (const request of modelRequests) {
+          assert.ok(
+            sharedGrantPolicy.networkAccessPolicy.allowed.some((allowed) =>
+              isDeepStrictEqual(allowed, request),
+            ),
+            JSON.stringify(request),
+          );
+        }
+
+        // An OAuth Template whose issuer moved needs a new consent before a direct deploy.
+        const ledgerSettings = (origin: string) => ({
+          mode: "manual",
+          issuer: origin,
+          authorizationUrl: `${origin}/authorize`,
+          tokenUrl: `${origin}/token`,
+          scopes: ["ledger:read"],
+          authorizationParameters: {},
+          destinations: [
+            { host: "api.billing.example", port: 443, path: "/v3/ledger/**", methods: ["GET"] },
+          ],
+        });
+        const ledgerTemplate = (
+          await directRequest(
+            "POST",
+            "/connection-templates",
+            {
+              namespaceId: directNamespaceId,
+              displayName: "Ledger Manual OAuth API",
+              ...ledgerSettings(issuer),
+            },
+            201,
+          )
+        ).data;
+        const ledgerSource = await owner.createSource(
+          {
+            type: "oauth2-refresh-token",
+            namespaceId: directNamespaceId,
+            name: "Ledger OAuth Direct Source",
+            connectionTemplateId: ledgerTemplate.id,
+            consent: {
+              kind: "connection_template",
+              version: ledgerTemplate.current.version,
+              oauthClientId: oauthClient.id,
+              ownerPrincipalId: principal.id,
+            },
+            grant: {
+              accessToken: randomUUID(),
+              refreshToken: randomUUID(),
+              expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+              requestedScopes: ["ledger:read"],
+              grantedScopes: ["ledger:read"],
+            },
+          },
+          AbortSignal.timeout(5_000),
+        );
+        const ledgerAgent = await draftWithGrant(
+          "Moved issuer",
+          ledgerSource.id,
+          "LEDGER_API_TOKEN",
+          billingGrant,
+        );
+        await directRequest(
+          "PATCH",
+          `/connection-templates/${ledgerTemplate.id}`,
+          ledgerSettings(movedIssuer),
+          200,
+        );
+        const movedIssuerRefused = await directRequest(
+          "POST",
+          `${directBase}/agents/${ledgerAgent.id}/deploy`,
+          {},
+          409,
+        );
+        assert.equal(
+          movedIssuerRefused.error.message,
+          "Reconnect the direct Source after its Connection Template mode, issuer, or token endpoint changes.",
+        );
+
+        // A direct Source that stops being ready after the draft was saved is refused at deploy.
+        const leavingSource = await createDirectStaticSource("Leaving Direct Source", {
+          connectionTemplateId: crmTemplateV1.id,
+        });
+        const leavingAgent = await draftWithGrant(
+          "Source leaving",
+          leavingSource.id,
+          "CRM_API_TOKEN",
+          crmGrant,
+        );
+        await pool.query("UPDATE occ.credential_sources SET state='deleting' WHERE id=$1", [
+          leavingSource.id,
+        ]);
+        const leavingRefused = await directRequest(
+          "POST",
+          `${directBase}/agents/${leavingAgent.id}/deploy`,
+          {},
+          404,
+        );
+        assert.equal(leavingRefused.error.code, "NOT_FOUND");
 
         // 11. Embedded OpenClaw on OpenShell (400) & No-Sandbox Kubernetes (409) fail closed.
         const embeddedAgent = (
