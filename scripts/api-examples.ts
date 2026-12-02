@@ -327,6 +327,7 @@ const oauthSource = {
 };
 
 export const parameterExamples = {
+  driverId: "tickets",
   automationId: "cron-example",
   expectedConfigRevision: "revision-1",
   modelProviderId: modelProvider.id,

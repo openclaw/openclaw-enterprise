@@ -1780,8 +1780,26 @@ revisionTest(
     assert.equal((await fixture.currentAgent(owner)).activeRevisionId, undefined);
     assert.equal((await fixture.currentAgent(owner)).desiredRuntimeState, "stopped");
 
-    const unknownOwner = await fixture.agent("unknown-platform", { executionMode: "dedicated" });
     await fixture.stop();
+    // An operator must be able to finish an already recorded withdrawal after
+    // a Harness upgrade. The old version still cannot start.
+    const historical = await fixture.revision(owner, 2, {
+      harness: { ...fixture.productionHarness, version: "0.9.0", mode: "dedicated" },
+      platform: snapshot("kerberos"),
+    });
+    await fixture.state.transactWithQueue((_unit, queue) =>
+      queue.markPlatformWithdrawn(historical),
+    );
+    await fixture.start(compute);
+    await fixture.work(historical, "failed_permanent");
+    assert.equal(
+      (await fixture.workResult(historical)).rows[0].reason_code,
+      "PLATFORM_AUTHORITY_WITHDRAWN",
+    );
+    assert.ok(stopped.includes(historical.id));
+    await fixture.stop();
+
+    const unknownOwner = await fixture.agent("unknown-platform", { executionMode: "dedicated" });
     const unknown = await fixture.revision(unknownOwner, 1, { platform: snapshot("unknown") });
     await fixture.state.transactWithQueue(async (_unit, queue) => {
       await queue.markPlatformWithdrawn(unknown);
@@ -1874,6 +1892,7 @@ revisionTest(
         return decision;
       },
       async prepare() {},
+      async uninstallNamespace() {},
       async cleanup() {},
     };
     const compute = {

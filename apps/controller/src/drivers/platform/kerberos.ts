@@ -274,6 +274,10 @@ function kerberosDriver(id: string, config: Configuration): PlatformDriver {
         throw new PlatformCheckpointError(decision);
       }
     },
+    async uninstallNamespace({ signal }) {
+      // Compute retires the companion and projections. The operator owns the source keytab.
+      signal.throwIfAborted();
+    },
     cleanup: cleanupKerberos,
   } satisfies PlatformDriver);
 }

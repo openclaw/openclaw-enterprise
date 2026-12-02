@@ -1271,7 +1271,7 @@ export const ErrorResponse = Type.Object(
             {
               maxItems: 7,
               description:
-                "Present for NAMESPACE_NOT_EMPTY. Each remaining resource kind reports its total count and up to 20 IDs, only of resources the caller can read. Pending Agent provisioning has no resource IDs. Remove the listed resources and retry to discover any others.",
+                "For NAMESPACE_NOT_EMPTY, each kind reports the total and up to 20 readable IDs. Pending Agent provisioning has no IDs. Remove listed resources and retry to discover others. For incomplete Platform Driver uninstall, the Installation administrator receives the failed Namespace count and up to 20 IDs. Keep the Driver configured and retry cleanup.",
             },
           ),
         ),

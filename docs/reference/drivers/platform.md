@@ -63,13 +63,37 @@ releases revision-owned material. A failed candidate also releases its
 companion and keytab when OCC records terminal failure. Stopping a Pod cannot
 invalidate a service ticket copied outside it. Restrict service access and ticket lifetime at the KDC.
 
-Before removing a Driver, stop or replace its dependent Agents. If a worker
-restarts after Kerberos has already been removed, it can still retire saved
-Kerberos revisions. Compute owns their Pod, Secret copies, and cache. A
-cleanup-only handler checks the saved owner and cannot start a workload.
-An unknown implementation still requires its own cleanup handler. An
-[uninstall API and lifecycle hook](https://github.com/openclaw/openclaw-enterprise/issues/7811)
-for all dependent Agents and Namespaces remain follow-up work.
+## Uninstall
 
-See [Kerberos setup](../../guides/integrations/kerberos.md) and the
+Before uninstall, the operator must stop new use and wait for dependent
+workloads and revision cleanup to finish. Keep deployments and Namespace
+changes paused until all API and worker instances load the updated configuration.
+OCC does not check this precondition or prevent concurrent use.
+
+`POST /platform-drivers/{driverId}/uninstall` requires `administer` on the
+singleton Installation. The API calls the configured Driver's
+`uninstallNamespace` hook for every live Namespace, including those with no
+Agents. Each call receives the Namespace and an abort signal. Remove only the
+Driver's own dependencies. Resolve when cleanup is complete, even if nothing
+exists. Throw if cleanup is incomplete. Preserve Namespace infrastructure,
+other Drivers, and operator-owned resources.
+
+The API must record the caller and Driver before it starts cleanup. It audits
+the outcome after the hooks finish. HTTP 204 means every call
+succeeded. On hook failure, HTTP 503 includes the failed Namespace count and
+up to 20 IDs in `error.remainingResources`. Correct the failure and repeat
+the POST. After an interruption or lost response, repeat it as well. Every
+request visits all live Namespaces again.
+
+A recorded withdrawal can finish retiring an older Harness version after an
+upgrade. The worker still checks revision ownership, Harness identity, and
+Compute identity. It cannot start that older version. See the
 [worker flow](../../flows/controller-worker.md).
+
+The Driver remains usable until the operator removes its static registration
+and rolls out the change. An unknown Driver ID returns HTTP 404. See
+[Kerberos removal](../../guides/integrations/kerberos.md#remove-the-driver).
+
+If Kerberos configuration is already missing, a cleanup-only handler can
+still retire saved Kerberos revisions. It checks ownership and cannot start a
+workload. Other implementations need their own cleanup handler.

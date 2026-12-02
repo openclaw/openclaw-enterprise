@@ -27,5 +27,18 @@ proves only that the Harness can use its ticket. Verify that the Harness cache
 has exactly the approved HTTP service ticket and no ticket-granting ticket.
 Check renewal, reacquisition, withdrawal of a signed binding after a worker
 restart, and cleanup separately. The scenario removes the Helm releases,
-test tenant, and KDC. Delete the
+test tenants, and KDC. Delete the
 disposable cluster to remove any default Namespace that bootstrap created.
+
+The scenario also drains Agents in two Namespaces through signed withdrawal.
+It checks that companions, projected keytabs, network rules, and leases are
+gone before it calls uninstall twice. It removes the static entry and restarts
+the API and worker. The source keytabs and unrelated Harness must survive.
+
+For a credential-free check, run
+`tests/integration/postgres-platform-uninstall.test.ts` in the
+[PostgreSQL application lane](postgresql.md). The worker sets up directory
+dependencies through two test Drivers. A nonempty directory causes a real
+cleanup failure. The test checks the HTTP result, IAM denial, audit evidence,
+retry with a fresh API, and preservation of the other Driver's directories.
+This case does not exercise Kubernetes or ticket delivery.

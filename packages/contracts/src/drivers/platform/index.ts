@@ -1,6 +1,6 @@
 import type { Driver } from "../index.ts";
 import type { Namespace, SecretBackendRef } from "../../index.ts";
-import type { NamespaceLifecycleHooks } from "../namespace-lifecycle.ts";
+import type { NamespaceLifecycleContext, NamespaceLifecycleHooks } from "../namespace-lifecycle.ts";
 
 export interface PlatformScope {
   readonly namespaceId: string;
@@ -69,6 +69,8 @@ export class PlatformCheckpointError extends Error {
 export interface PlatformDriver extends Driver {
   readonly capability: "platform";
   readonly namespaceLifecycleHooks: NamespaceLifecycleHooks;
+  /** Release only this Driver's Namespace dependencies. Repeats must be safe. Throw if incomplete. */
+  uninstallNamespace(context: NamespaceLifecycleContext): Promise<void>;
   admit(
     scope: PlatformScope,
     resolve: (id: string, digest: string) => Promise<PlatformSecret>,

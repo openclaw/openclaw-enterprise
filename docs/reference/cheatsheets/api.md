@@ -76,6 +76,7 @@
 - [`bootstrapInstallation`](../api.md#post-installationbootstrap): Bootstrap the singleton Installation.
 - [`createModelProvider`](../api.md#post-modelproviders): Create an Installation model provider.
 - [`updateModelProvider`](../api.md#put-modelprovidersmodelproviderid): Replace model provider settings if the saved fingerprint matches.
+- [`uninstallPlatformDriver`](../api.md#post-platformdriversdriveriduninstall): Clean up a Platform Driver in all Namespaces after the operator drains its Agents and prevents new use.
 
 ### Namespaces
 

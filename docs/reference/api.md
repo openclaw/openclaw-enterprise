@@ -72,7 +72,7 @@ the paths.
 | `error.details[].path` | `string` | Yes | max length: 512; pattern: `^(?:/(?:[^~/]\|~0\|~1)*)*$` |
 | `error.message` | `string` | Yes | min length: 1; max length: 256 |
 | `error.reason` | `"credential_registration_pending"` | No | On credential source DELETE with 503 DEPENDENCY_UNAVAILABLE, registration may still be completing. Retry after the whole seconds in the Retry-After header; the source remains until deletion completes. |
-| `error.remainingResources` | `array<object>` | No | max items: 7; Present for NAMESPACE_NOT_EMPTY. Each remaining resource kind reports its total count and up to 20 IDs, only of resources the caller can read. Pending Agent provisioning has no resource IDs. Remove the listed resources and retry to discover any others. |
+| `error.remainingResources` | `array<object>` | No | max items: 7; For NAMESPACE_NOT_EMPTY, each kind reports the total and up to 20 readable IDs. Pending Agent provisioning has no IDs. Remove listed resources and retry to discover others. For incomplete Platform Driver uninstall, the Installation administrator receives the failed Namespace count and up to 20 IDs. Keep the Driver configured and retry cleanup. |
 | `error.remainingResources[].count` | `integer` | Yes | minimum: 0 |
 | `error.remainingResources[].ids` | `array<string>` | Yes | max items: 20 |
 | `error.remainingResources[].kind` | `string` | Yes | min length: 1; max length: 64 |
@@ -88,7 +88,7 @@ the paths.
 | [Authentication](#authentication) | 23 operations |
 | [Backends](#backends) | 1 operation |
 | [Connections](#connections) | 14 operations |
-| [Installation](#installation) | 10 operations |
+| [Installation](#installation) | 11 operations |
 | [Namespaces](#namespaces) | 9 operations |
 | [Agents](#agents) | 61 operations |
 | [Agent deployments](#agent-deployments) | 4 operations |
@@ -2957,6 +2957,7 @@ Browser consent completion page
 | [`PUT /model-providers/{modelProviderId}`](#put-modelprovidersmodelproviderid) | Replace model provider settings if the saved fingerprint matches |
 | [`GET /namespaces/{namespaceId}/model-providers`](#get-namespacesnamespaceidmodelproviders) | List the model providers available when creating an Agent |
 | [`GET /observability`](#get-observability) | Get the configured external observability destination |
+| [`POST /platform-drivers/{driverId}/uninstall`](#post-platformdriversdriveriduninstall) | Clean up a Platform Driver in all Namespaces after the operator drains its Agents and prevents new use |
 
 #### `GET /installation`
 
@@ -3878,6 +3879,39 @@ Example response
   }
 }
 ```
+
+#### `POST /platform-drivers/{driverId}/uninstall`
+
+<span id="post-platformdriversdriveriduninstall"></span>
+
+Clean up a Platform Driver in all Namespaces after the operator drains its Agents and prevents new use
+
+**Operation ID:** `uninstallPlatformDriver`
+
+**Permissions:** Requires administer permission on the requested Installation.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `driverId` | path | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,39}$` | "tickets" |
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `204` | No Content |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `409` | The requested operation conflicts with the current resource state. |
+| `500` | The platform request could not be completed. |
+| `503` | A required dependency is unavailable. |
 
 <span id="namespaces"></span>
 

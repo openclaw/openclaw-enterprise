@@ -1207,6 +1207,37 @@ export function createControllerComposition(
       principalId,
     );
   }
+  async function uninstallPlatformDriver(
+    principalId: string,
+    driverId: string,
+    signal: AbortSignal,
+    recordStart: () => Promise<void>,
+  ): Promise<string[]> {
+    await authority.authorize(principalId, "administer", {
+      kind: "installation",
+      id: admittedInstallation.id,
+    });
+    const driver = options.platformDrivers?.find((entry) => entry.id === driverId);
+    if (!driver) {
+      throw new ScopeViolationError("The Platform Driver is not installed.");
+    }
+    const namespaces = await transactions.read((view) => view.namespaces.listNamespaces());
+    // External cleanup cannot roll back. Record intent before the first effect.
+    await recordStart();
+    const failed: string[] = [];
+    for (const namespace of namespaces) {
+      try {
+        signal.throwIfAborted();
+        const deadline = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
+        await driver.uninstallNamespace({ namespace, signal: deadline });
+        deadline.throwIfAborted();
+      } catch {
+        // Driver errors can contain credentials. Report only the affected Namespace.
+        failed.push(namespace.id);
+      }
+    }
+    return failed;
+  }
   function observeNamespaceLifecycle(
     namespace: Readonly<Namespace>,
     target: "ready" | "deleted",
@@ -1258,6 +1289,7 @@ export function createControllerComposition(
     deploymentRequests,
     drivers,
     getInstallationDeploymentInventory,
+    uninstallPlatformDriver,
     iamPolicy,
     installationCapabilityQueries,
     namespaces,

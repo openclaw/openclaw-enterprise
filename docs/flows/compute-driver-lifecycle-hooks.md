@@ -1,7 +1,7 @@
 ---
 created: 2026-08-20
-updated: 2026-11-22
-last_updated_session: authoring-run/e2bf3c80-1ad0-4e71-b380-f12048c9fc37
+updated: 2026-12-02
+last_updated_session: 01a2340d-2a2f-7b01-912f-9e5cc95757c8
 ---
 
 # Compute Driver Lifecycle Hooks Flow
@@ -12,11 +12,11 @@ Selected Drivers can participate in workload lifecycles through Compute and
 Namespace lifecycles through OCC without owning
 infrastructure or receiving deployment authority. This flow starts when trusted startup composition
 selects hook owners, follows Compute readiness, workload preparation, revocation, and teardown, and
-stops when Compute returns its existing lifecycle observation to OCC or the independent worker.
+explains how an operator removes a Platform Driver after workload retirement.
 
 ## Entry Points
 
-- Trigger: OCC reconciliation or an independently claimed Namespace or Agent revision lifecycle job.
+- Trigger: OCC reconciliation, a Namespace or Agent revision lifecycle job, or an operator uninstall request.
 - Source: `apps/controller/src/composition/installation-config.ts:loadInstallationConfiguration`,
   `packages/occ/src/driver-registry.ts:DriverRegistry.selectDriver`, and
   `apps/controller/src/worker.ts:ControllerWorker`.
@@ -150,6 +150,20 @@ Namespace deletion. It verifies any existing network before teardown and removes
 after the remaining resources. The worker settles deletion only from the resulting
 `namespaceDeleted` observation.
 
+### 6. Clean up a Platform Driver after operator drain
+
+After the operator drains dependent revisions and prevents new use,
+`apps/controller/src/index.ts:perform` handles
+`POST /platform-drivers/{driverId}/uninstall`.
+`packages/occ/src/controller-composition.ts:uninstallPlatformDriver` checks
+Installation `administer`, selects the configured Driver, and lists live
+Namespaces. The API records intent before external effects. OCC calls
+`uninstallNamespace` once per Namespace. The signal requests cancellation on
+disconnect or after 10 seconds per call. A hook failure does not stop later
+calls. A disconnect prevents new calls. The API audits the result and reports failed Namespace IDs without
+returning Driver errors. The operator retries the whole request if necessary,
+then removes the static entry. See [Platform Driver uninstall](../reference/drivers/platform.md#uninstall).
+
 ## Debugging and Verification
 
 - Run `node --test tests/conformance/utils.test.ts tests/conformance/compute-lifecycle-hooks.test.ts`
@@ -179,6 +193,8 @@ after the remaining resources. The worker settles deletion only from the resulti
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-02 09:01: Document synchronous Platform Driver cleanup after operator drain. (01a2340d-2a2f-7b01-912f-9e5cc95757c8 - b8a7e3f)
 
 - 2026-11-22 21:57: Correct Namespace readiness and workload hook cleanup branches. (authoring-run/e2bf3c80-1ad0-4e71-b380-f12048c9fc37 - 51156ad89111a818a4515e3f902d7e6fbc09f065)
 

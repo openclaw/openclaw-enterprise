@@ -5558,6 +5558,22 @@ export class ControllerWorker {
         return;
       }
       const approvedHarness = resolveApprovedHarness(revision.harness.id, revision.harness.mode);
+      const computeMatches =
+        revision.compute.id === this.compute.id &&
+        revision.compute.implementation === this.compute.implementation;
+      // A controller upgrade can retire a Harness version while revisions still own
+      // resources. Only a durable withdrawal may bypass the version check for cleanup.
+      if (
+        revision.platform?.length &&
+        approvedHarness !== undefined &&
+        typeof revision.harness.version === "string" &&
+        revision.harness.version.trim().length > 0 &&
+        computeMatches &&
+        (await this.queue.platformWithdrawn(revision))
+      ) {
+        await this.withdrawPlatform(claim, namespace, agent, revision);
+        return;
+      }
       if (approvedHarness === undefined || revision.harness.version !== approvedHarness.version) {
         await refuseAdmission({
           outcome: "permanent",
@@ -5565,10 +5581,7 @@ export class ControllerWorker {
         });
         return;
       }
-      if (
-        revision.compute.id !== this.compute.id ||
-        revision.compute.implementation !== this.compute.implementation
-      ) {
+      if (!computeMatches) {
         await refuseAdmission({
           outcome: "permanent",
           code: "COMPUTE_DRIVER_MISMATCH",
@@ -5578,17 +5591,10 @@ export class ControllerWorker {
       const maintenance = claim.idempotencyKey.startsWith(
         `agent_revision:${revision.id}:maintenance:`,
       );
-      if (revision.platform?.length) {
-        // A prior refusal always finishes cleanup, even when the verifier is offline.
-        if (await this.queue.platformWithdrawn(revision)) {
-          await this.withdrawPlatform(claim, namespace, agent, revision);
-          return;
-        }
-        if (agent.desiredRuntimeState !== "stopped") {
-          await this.withClaimHeartbeat(claim, (signal) =>
-            this.checkPlatform(claim, revision, signal),
-          );
-        }
+      if (revision.platform?.length && agent.desiredRuntimeState !== "stopped") {
+        await this.withClaimHeartbeat(claim, (signal) =>
+          this.checkPlatform(claim, revision, signal),
+        );
       }
       const repositoryWithdrawal =
         revision.repositoryCredentials !== undefined &&

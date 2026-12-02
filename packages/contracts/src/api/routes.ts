@@ -481,6 +481,26 @@ export const occApiRoutes = [
     },
   },
   {
+    operationId: "uninstallPlatformDriver",
+    method: "POST",
+    path: "/platform-drivers/:driverId/uninstall",
+    action: "openclaw.platform_drivers.uninstall",
+    iamAction: "administer",
+    resourceKind: "installation",
+    authorizationTarget: "installation",
+    summary:
+      "Clean up a Platform Driver in all Namespaces after the operator drains its Agents and prevents new use",
+    tags: ["Installation"],
+    schema: {
+      params: Type.Object(
+        { driverId: Type.String({ pattern: "^[a-z][a-z0-9-]{0,39}$" }) },
+        { additionalProperties: false },
+      ),
+      querystring: EmptyQuery,
+      response: { 204: Type.Null(), ...mutationErrors },
+    },
+  },
+  {
     operationId: "getInstallation",
     method: "GET",
     path: "/installation",

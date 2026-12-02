@@ -62,3 +62,21 @@ For withdrawal, remove the binding from the list and sign the updated list.
 Revoking a keytab `operate` grant does not withdraw Platform access. Verify that the affected Harness and its Platform Secrets disappear.
 For recovery, restore a valid binding, then deploy a new revision.
 An old revision with a recorded withdrawal cannot start again.
+
+## Remove the Driver
+
+Keep `tickets` configured until cleanup succeeds. You must prevent new use
+throughout this procedure. OCC does not enforce the pause.
+
+1. Pause new deployments and Namespace changes. Wait for in-flight work to
+   finish. Remove `tickets` from affected Agent drafts. Stop the Agents or
+   deploy replacements without the Driver.
+2. Wait for all dependent revisions to retire. Verify that their companions,
+   projected keytabs, and ticket lease Secrets are gone. Keep the operator's
+   source keytabs and signed approval files separate.
+3. With Installation `administer`, send `POST /platform-drivers/tickets/uninstall`.
+   Kerberos has no additional Namespace resources. Expect HTTP 204. If the
+   request fails or the response is lost, keep the Driver configured and
+   [retry cleanup](../../reference/drivers/platform.md#uninstall).
+4. Remove the entry from `drivers.platform`. Roll out the configuration to
+   every API and worker instance before you resume normal operations.
