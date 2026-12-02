@@ -2,9 +2,9 @@
 
 Replace or revoke OpenClaw Control Plane (OCC) service keys,
 provider credentials, and runtime Secrets. First identify the credential's owner
-and every application or Agent that uses it. After replacing a credential,
-verify it through the affected application before revoking the old value, unless
-the old value has been compromised.
+and every application or Agent that uses it. If the credential is exposed, revoke it
+immediately. For routine rotation, verify the replacement through the affected
+application before revoking the old value when the provider allows overlap.
 
 For managed Sources, see [Credential Proxy setup](../credential-proxy.md).
 
@@ -91,13 +91,14 @@ Revoke exposed credentials immediately and stop affected workloads. Before
 routine rotation, inspect the entire `consumers` object from
 `occ secret get "$SECRET_ID" -o json`. Check `unreadable` and `truncated`.
 Follow indirect references and resolve missing consumers with authorized owners.
-A denied or incomplete read cannot establish a complete inventory. Review drafts
-and deploy only Agents intended to run. Running processes retain their environment.
+A denied or incomplete read cannot establish a complete inventory. Record
+which running Agents should resume. Running processes retain their environment.
 See [Find a Secret's consumers](../../reference/drivers/kubernetes-secret.md#find-a-secrets-consumers).
 
-1. [Update the existing OCC Secret](../../reference/drivers/kubernetes-secret.md#update-and-redeploy), retaining its reference.
-2. Run `occ agent deploy "$AGENT_ID"` for each intended running consumer, even
-   when its Configuration and `harnessAuth` reference are unchanged.
+1. [Update the existing OCC Secret](../../reference/drivers/kubernetes-secret.md#update-and-redeploy), retaining its reference. Wait for all required updates to succeed.
+2. Review each recorded Agent's draft and run `occ agent deploy "$AGENT_ID"`
+   for that Agent, even when its Configuration and `harnessAuth` reference are
+   unchanged.
 3. Wait for the new revision to be ready and make a
    [model request](../operate/model-verification.md). Verify which key was used.
    If the provider permits overlap, revoke the old key after verification.
