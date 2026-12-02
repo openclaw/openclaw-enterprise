@@ -242,7 +242,8 @@ Set `limit` to 1–100 records per page. The default is 50. Send `nextCursor` as
 OCC keeps the first page's time window.
 
 OCC saves a disclosure record before it sends each page, including an empty
-page. If it cannot confirm the write, it returns `503` and withholds the page.
+page. The list also answers while Control Plane audit is off, so stored history
+stays readable. If it cannot confirm the write, it returns `503` and withholds the page.
 Give your platform operator the request ID if the error persists.
 
 ### Open the message for a turn
@@ -252,7 +253,7 @@ and `read_audit_content` directly on the Agent. The same Role can contain
 both permissions. The content grant gives you access to linked user messages
 and selected tool fields, including chats that other users started.
 
-1. List the Agent's audit events. Find a turn with `details.messageLink: linked` or a `tool_content.linked` event.
+1. List the Agent's audit events. Find a turn with `details.messageLink: linked` or a `tool_content.linked` event. Other events have no link and answer `404` without a `reason`.
 2. Copy the event's top-level `id` into the following request.
 
 ```http
@@ -265,7 +266,7 @@ contains the turn in `data.event` and the text from chat history in
 this request. PostgreSQL stores the message ID and a record of who opened
 the event. The text stays in chat history.
 
-For a tool event, the same request returns `data.message.arguments` for a
+For a `tool_content.linked` event, the same request returns `data.message.arguments` for a
 supported file path or simple file command. For a linked review result it
 returns `data.message.classifierReason`. The audit list contains no file text,
 request body, or classifier text. A deleted message, an inactive revision,
