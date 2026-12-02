@@ -411,7 +411,7 @@ async function gatewayTimingFields(
   name: string,
   projection: string,
 ): Promise<string[] | undefined> {
-  const { stack, namespace, deadline } = sample;
+  const { namespace, deadline } = sample;
   // Both identifiers can come from Pod metadata. Never interpret them as flags or paths.
   if (
     typeof namespace !== "string" ||
@@ -424,26 +424,31 @@ async function gatewayTimingFields(
   ) {
     return undefined;
   }
-  const stdout = await new Promise<string | undefined>((resolve) => {
+  const stdout = await gatewayTimingOutput(
+    sample,
+    ["get", resource, name, "-n", namespace, "-o", projection],
+    resource === "configmap" ? 256 : 512,
+  );
+  return stdout?.split("\t");
+}
+
+async function gatewayTimingOutput(
+  sample: GatewayTimingSample,
+  args: string[],
+  maxBytes: number,
+): Promise<string | undefined> {
+  const { deadline } = sample;
+  if (performance.now() >= deadline) {
+    return undefined;
+  }
+  return new Promise<string | undefined>((resolve) => {
     const child = spawn(
       "kubectl",
-      [
-        "--kubeconfig",
-        stack.kubeconfig,
-        "--context",
-        stack.context,
-        "get",
-        resource,
-        name,
-        "-n",
-        namespace,
-        "-o",
-        projection,
-      ],
+      ["--kubeconfig", sample.stack.kubeconfig, "--context", sample.stack.context, ...args],
       { cwd: root, stdio: ["ignore", "pipe", "ignore"] },
     );
-    // Bound the projected identifiers and timestamps. Discard stderr at spawn.
-    const output = Buffer.alloc(resource === "configmap" ? 256 : 512);
+    // Bound stdout and discard stderr at spawn.
+    const output = Buffer.alloc(maxBytes);
     let length = 0;
     let stopped = false;
     const stop = () => {
@@ -482,7 +487,6 @@ async function gatewayTimingFields(
       stop();
     }
   }).catch(() => undefined);
-  return stdout?.split("\t");
 }
 
 async function gatewayConfigMapCreatedAt(
@@ -583,12 +587,93 @@ async function gatewayControllerTiming(
   return { created: kubernetesTimestamp(createdAt), owners };
 }
 
+// Report the slowest channel preparation in the sampled tail, with its own nested
+// wait. A later, cheap reconciliation can be the last pass. Never print log text.
+async function logChannelPreparation(
+  sample: GatewayTimingSample,
+  context: GatewayTimingContext,
+  agentId: string,
+  revisionId: string,
+) {
+  const ns = sample.stack.state.platformNamespace;
+  if (typeof ns !== "string" || ns.length > 63 || !dnsLabel.test(ns)) {
+    return;
+  }
+  // Ask for one extra byte so a truncated, oversized tail exceeds the local cap.
+  const maxBytes = 64 * 1024;
+  const output = await gatewayTimingOutput(
+    sample,
+    [
+      "logs",
+      "deployment/openclaw-enterprise-worker",
+      "-n",
+      ns,
+      "-c",
+      "worker",
+      "--tail=64",
+      `--limit-bytes=${maxBytes + 1}`,
+    ],
+    maxBytes,
+  );
+  if (!output) {
+    return;
+  }
+  let slowest: { prepare: number; wait: number | undefined } | undefined;
+  for (const line of output.split("\n").slice(0, -1)) {
+    let record: unknown;
+    try {
+      record = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (
+      !record ||
+      typeof record !== "object" ||
+      wireField(record, "service") !== "occ-worker" ||
+      wireField(record, "event") !== "worker.completed" ||
+      wireField(record, "operation") !== "agent_revision.reconcile" ||
+      wireField(record, "agentId") !== agentId ||
+      wireField(record, "revisionId") !== revisionId ||
+      wireField(record, "workId") !== `agent_revision:${revisionId}:reconcile`
+    ) {
+      continue;
+    }
+    const prepare = wireField(record, "channelPrepareMs");
+    const wait = wireField(record, "channelWaitInstalledMs");
+    if (
+      typeof prepare !== "number" ||
+      !Number.isSafeInteger(prepare) ||
+      prepare < 0 ||
+      prepare > 60 * minute
+    ) {
+      continue;
+    }
+    if (
+      wait !== undefined &&
+      (typeof wait !== "number" || !Number.isSafeInteger(wait) || wait < 0 || wait > prepare)
+    ) {
+      continue;
+    }
+    if (!slowest || prepare > slowest.prepare) {
+      slowest = { prepare, wait };
+    }
+  }
+  if (slowest && performance.now() < sample.deadline) {
+    logPodTiming(context, "longest sampled Worker channel preparation", [
+      ["channelPrepareMs", slowest.prepare],
+      ["channelWaitInstalledMs", slowest.wait],
+    ]);
+  }
+}
+
 async function logGatewayDeploymentOffsets(
   sample: GatewayTimingSample,
   context: GatewayTimingContext,
   snapshotCreated: number | undefined,
   replicaSet: GatewayController | undefined,
   replicaSetCreated: number | undefined,
+  agentId: string,
+  revisionId: string,
 ) {
   // Check the same ReplicaSet again before following its owner. Its original
   // timing has already been logged and does not depend on this optional read.
@@ -605,6 +690,9 @@ async function logGatewayDeploymentOffsets(
       ["gatewayConfigMapToDeploymentCreationMs", before],
       ["gatewayDeploymentToReplicaSetCreationMs", after],
     ]);
+    if (context === "channel-proxy-move-deploy-a") {
+      await logChannelPreparation(sample, context, agentId, revisionId);
+    }
   }
 }
 
@@ -693,6 +781,8 @@ export async function readyGateway(
                 snapshotCreated,
                 replicaSetOwner,
                 replicaSet?.created,
+                agentId,
+                revisionId,
               );
             }
           }
