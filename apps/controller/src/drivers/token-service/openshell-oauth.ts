@@ -14,7 +14,7 @@ import type { OpenShellStoredProviderProfile } from "../sandbox/openshell-gatewa
 import { oauthSource } from "./oauth-source.ts";
 import type { OpenShellTokenServiceOptions } from "./openshell.ts";
 import type { OpenShellClientSecrets } from "./openshell-clients.ts";
-import { type OpenShellProviderStore, ownershipConflict } from "./openshell-providers.ts";
+import { type OpenShellProviderStore, ownershipConflict } from "./openshell-provider.ts";
 import {
   checkRenewableProfile,
   custodyClient,

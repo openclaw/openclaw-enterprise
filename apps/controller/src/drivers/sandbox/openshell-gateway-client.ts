@@ -10,6 +10,7 @@ import {
   OpenShellProviderAlreadyExistsError,
   OpenShellRequestReplayRefusedError,
   OpenShellSandboxAlreadyExistsError,
+  OpenShellSecretCreateRefusedError,
   OpenShellWorkspaceAlreadyExistsError,
   REPLAY_REFUSAL_REASONS,
   openShellErrorReason,
@@ -17,7 +18,6 @@ import {
 } from "./openshell-gateway-errors.ts";
 import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 import {
-  ClientRegistrationRefusedError,
   DependencyUnavailableError,
   SandboxRevisionUnsupportedError,
   gatewayEndpointRewritesIpv4,
@@ -55,6 +55,7 @@ export {
   OpenShellProviderAlreadyExistsError,
   OpenShellRequestReplayRefusedError,
   OpenShellSandboxAlreadyExistsError,
+  OpenShellSecretCreateRefusedError,
   OpenShellWorkspaceAlreadyExistsError,
 } from "./openshell-gateway-errors.ts";
 
@@ -471,7 +472,6 @@ export interface OpenShellRefreshClient {
 }
 
 export interface OpenShellSecretClient {
-  hasNoWorkspaceMembers(workspace: string, signal: AbortSignal): Promise<boolean>;
   createSecret(
     workspace: string,
     name: string,
@@ -548,6 +548,8 @@ export interface OpenShellGatewayClient
     sandbox: string,
     signal: AbortSignal,
   ): Promise<RecordValue>;
+  /** Checks explicit memberships at the time of the read. Platform Admins and operators can bypass membership. */
+  hasNoWorkspaceMembers?(workspace: string, signal: AbortSignal): Promise<boolean>;
   getWorkspace(name: string, signal: AbortSignal): Promise<OpenShellWorkspaceResponse | undefined>;
   createWorkspace(
     name: string,
@@ -1827,7 +1829,6 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
     return this.unary("GetGatewayInfo", {}, signal);
   }
 
-  /** A snapshot, never a lock against a later operator attachment. */
   async hasNoWorkspaceMembers(workspace: string, signal: AbortSignal) {
     const response = await this.unary(
       "ListWorkspaceMembers",
@@ -3276,7 +3277,7 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
       // The guarded write has not reached gRPC. This includes a bearer read
       // that fails after the deadline and never reaches the abort check.
       if (method === "CreateSecret") {
-        throw new ClientRegistrationRefusedError();
+        throw new OpenShellSecretCreateRefusedError();
       }
       throw canDispatch === undefined ? error : unsent();
     }
@@ -3315,7 +3316,7 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
                 details ===
                   "workspace secrets are not enabled; set enable_workspace_secrets after every gateway supports them"
               ) {
-                reject(new ClientRegistrationRefusedError());
+                reject(new OpenShellSecretCreateRefusedError());
                 return;
               }
               // Never include server-supplied details from operations on private material.

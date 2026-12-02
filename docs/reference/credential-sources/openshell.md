@@ -25,11 +25,21 @@ for Agent and Plugin limits.
    active built-in `default` Workspace. OCC checks that Workspace's UUID and
    requires exactly one advertised credential driver, `openshell-driver-db-credstore`
    of type `openshell/openshell-driver-db-credstore`.
-3. Give this Installation exclusive control of its Workspaces. Keep other
-   writers out, including other holders of administrator credentials. A check
-   for Workspace members cannot detect those credentials. Never reuse a managed
-   Workspace name. Some Gateway operations select by name and a pending write
-   can outlive the original object. See [OpenShell #5931](https://github.com/ai-openshell/openshell/issues/5931).
+3. Never reuse a managed Workspace name. Some Gateway operations select by
+   name and a pending write can outlive the original object. See
+   [OpenShell #5931](https://github.com/ai-openshell/openshell/issues/5931).
+
+Give OCC exclusive control of the Workspace. Leave its member list empty. Do
+not add OCC itself as a member. Before accessing a Client Secret or setting up renewal, TokenService checks
+[`ListWorkspaceMembers`](https://github.com/ai-openshell/openshell/blob/2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2/crates/openshell-server/src/grpc/workspace.rs#L616-L657)
+and refuses the operation if it finds any explicit Workspace User or Workspace
+Admin. That check cannot prevent someone from adding a member later.
+
+Use a dedicated Platform Admin identity for management.
+[Platform Admins and authenticated operators](https://github.com/ai-openshell/openshell/blob/2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2/crates/openshell-server/src/auth/workspace_authz.rs#L125-L205)
+can administer the Workspace without a membership record. Restrict both forms
+of access separately. If the Gateway’s admin role is empty, it treats every
+authenticated user as a Platform Admin for Workspace access.
 
 Direct Provider attachment uses the management connection. Configure a separate
 `operatorTls` identity for Namespace Client registration and for callers that

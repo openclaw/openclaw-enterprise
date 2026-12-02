@@ -65,7 +65,7 @@ export function ownershipConflict(): never {
 }
 
 interface StoreOptions {
-  readonly id: string;
+  readonly driverId: string;
   readonly tokenServiceInstanceId: string;
   readonly backend: Backend<OpenShellGateway>;
   readonly storeIdentity: string;
@@ -134,7 +134,7 @@ export class OpenShellProviderStore {
       [MANAGED_BY_LABEL]: MANAGED_BY,
       [SOURCE_ID_LABEL]: ref.id,
       [namespaceLabel]: ref.namespaceId,
-      [tokenServiceLabel]: this.options.id,
+      [tokenServiceLabel]: this.options.driverId,
     };
   }
 
@@ -241,7 +241,7 @@ export class OpenShellProviderStore {
       provider.profileWorkspace !== workspace ||
       !openShellOwnedBy(provider, ref.id) ||
       provider.labels[namespaceLabel] !== ref.namespaceId ||
-      provider.labels[tokenServiceLabel] !== this.options.id ||
+      provider.labels[tokenServiceLabel] !== this.options.driverId ||
       provider.labels[deliveryLabel] !== undefined ||
       !/^[1-9]\d*$/.test(provider.resourceVersion)
     ) {
