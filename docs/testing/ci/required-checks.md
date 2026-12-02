@@ -131,11 +131,26 @@ disk so memory pressure can reclaim their page cache. Each verification step
 starts with an empty artifact directory and removes it before committing the
 layer. Test selection and the final runtime remain unchanged.
 
-To inspect a run, replace the example PR number with yours:
+For a pull request, replace `4695` with its number and list the required checks.
 
 ```sh
-gh pr checks 4695 --repo openclaw/openclaw-enterprise
+gh pr checks 4695 --required --repo openclaw/openclaw-enterprise
 ```
+
+Follow the `CI Required` link. Verify that the job passed and that its run
+matches the current PR head. Omit `--required` to see all reported checks.
+That list can be green even when the CI workflow ran no jobs.
+
+If `CI Required` is missing, replace `HEAD_SHA` with the full PR head commit
+to find the workflow run.
+
+```sh
+gh run list --repo openclaw/openclaw-enterprise --workflow ci.yml \
+  --event pull_request --commit HEAD_SHA --json headSha,status,conclusion,url
+```
+
+For example, a run can finish with `action_required` before the first job
+starts. In that case, check with the workflow owner before merging.
 
 ## Results and limits
 
