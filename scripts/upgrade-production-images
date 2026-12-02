@@ -2443,7 +2443,7 @@ run_migration_stage() {
     die "the migration verification Job did not report completed history. Keep writers stopped. After investigating, repeat migration apply to retry verification only."
 }
 
-recorded_migration_guidance="An earlier verification Job reported completed history. Keep writers stopped. Confirm the selected database and its current history before resuming the original upgrade with --migration-history-checked."
+recorded_migration_guidance="An earlier verification Job reported completed history. Confirm the selected database and its current history before resuming the original upgrade with --migration-history-checked."
 
 apply_database_migration() {
   # Recovery can finish observing or cleaning up a Job that an earlier command started.
@@ -2473,7 +2473,7 @@ apply_database_migration() {
   if ((verification_started)); then
     printf 'Database migration verified and its Jobs and Pods are gone. Keep writers stopped. Resume the original upgrade with --migration-history-checked.\n'
   else
-    printf 'No new verification Job was submitted. %s\n' "$recorded_migration_guidance"
+    printf 'No new verification Job was submitted. Keep writers stopped. %s\n' "$recorded_migration_guidance"
   fi
 }
 
@@ -3505,13 +3505,15 @@ PYTHON
       mv "$staged_handoff" "$handoff"
     fi
     if jq -e '.verify.history == "completed"' <<<"$migration_progress" >/dev/null; then
-      die "$recorded_migration_guidance" 3
+      migration_instruction=$recorded_migration_guidance
+    else
+      migration_instruction="Use occ installation upgrade migration apply RUN --profile PROFILE with the original evidence directory and candidate options."
+      if ((channel_egress_one_off)); then
+        migration_instruction="Repeat the original scripts/upgrade-channel-egress run command with --migration-apply-only and without --resume, preserving all original inputs."
+      fi
+      migration_instruction+=" After verification, resume the original run with --migration-history-checked."
     fi
-    migration_instruction="Use occ installation upgrade migration apply RUN --profile PROFILE with the original evidence directory and candidate options."
-    if ((channel_egress_one_off)); then
-      migration_instruction="Repeat the original scripts/upgrade-channel-egress run command with --migration-apply-only and without --resume, preserving all original inputs."
-    fi
-    die "API and worker stopped for the separate database deployment. Keep other writers and autoscalers stopped. $migration_instruction After verification, resume the original run with --migration-history-checked. The Helm hook independently requires the complete candidate schema." 3
+    die "API and worker stopped for the separate database deployment. Keep other writers and autoscalers stopped. $migration_instruction The Helm hook independently requires the complete candidate schema." 3
   fi
 
   if [[ "$repository_enabled" == true ]]; then
