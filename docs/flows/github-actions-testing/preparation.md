@@ -1,6 +1,6 @@
 ---
 created: 2026-09-09
-updated: "2026-12-02 16:10"
+updated: "2026-12-02 16:13"
 last_updated_session: "authoring-run/f41ca9d0-f2be-41a1-bb41-499507f6bdd9"
 ---
 
@@ -108,11 +108,13 @@ producer without upload status or a failed producer with upload skipped.
 Ambiguous uploads fail.
 
 After metadata checks, preparation starts k3d and PostgreSQL.
-`scripts/ci/prepare.ts:buildRuntimeImages` builds the controller, verifies and
-converts the archive, then journals the tag before Docker load. A failed final
-tag or deadline check withdraws that claim. Cleanup covers partial loads after
-dispatch. Import errors fail the lane. Both roles must match the host image
-and share one imported reference. Every node must match the verified config.
+`scripts/ci/prepare.ts:buildRuntimeImages` queues the controller build,
+verifies and converts the runtime archive, then journals the tag before
+Docker load. A failed final tag or deadline check withdraws the claim.
+After dispatch, cleanup covers partial loads. Import errors fail the lane.
+Controller preparation follows a successful load. Both runtime roles must
+share the loaded image and imported reference. Each node must match the
+verified config.
 
 Docker Model Runtime requires an ID on producer success and builds locally
 on failure or skip. Local import cancellation starts three minutes before the lane deadline.
@@ -293,7 +295,7 @@ See [lane verification](../../testing/ci/run-lanes.md).
 
 ## Changelog
 
-- 2026-12-02 16:10: Trace scheduled k3d runtime reuse and condense image preparation. (authoring-run/f41ca9d0-f2be-41a1-bb41-499507f6bdd9 - f0b69e637270673c2eea78dd65801d567f6c1620)
+- 2026-12-02 16:13: Trace scheduled k3d runtime reuse and condense image preparation. (authoring-run/f41ca9d0-f2be-41a1-bb41-499507f6bdd9 - 87f69b864992a7f04c18c87bdfc17098a0d2f7e4)
 
 - 2026-11-19 23:19: Stop queued logging pulls after failure. (authoring-run/b428bcb4-c4a3-4e68-b09d-cb10d3b8fc60 - d271eef41c4169a072750dca326fd4a00d19da00)
 
