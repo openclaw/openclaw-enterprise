@@ -276,6 +276,14 @@ a duplicate call ID or a missing review ID can prevent the read. The API
 omits unsupported arguments. It withholds a field that names a password,
 secret, token or key, or has 20 or more mixed-case letters and digits in a row.
 
+Only a call that chat history names can have a `tool_content.linked` event.
+Dedicated Codex links its shell commands, including the `/usr/bin/bash -c '…'`
+form it uses, and Guardian review reasons. OpenClaw, embedded or dedicated,
+links arguments and exec review reasons only for tools that the model calls
+directly. In Code Mode the model sends one `exec` script, and the calls that
+the script makes are not in chat history, so they have no link. OpenClaw turns
+on Code Mode by default for models that prefer it.
+
 The Gateway can link a browser chat turn to its input in all three runtimes.
 For HTTP chat in embedded and dedicated OpenClaw, the link is available when
 the request contains one user message and no earlier conversation entries.
