@@ -52,19 +52,47 @@ the existing managed runtime. The [current managed runtime limits](../../docs/re
 apply: dedicated Harness, one cluster, one worker, an OpenShell gateway that
 supports the required lifecycle operations, and OpenShell-managed persistent
 storage. Launchers and quickstarts must supply the matching server settings and
-scoped network rules. OCC must not acquire Kubernetes workload access in the
-OpenShell-managed namespace to make the new default work.
+scoped network rules.
 
-Kubernetes Compute still owns the Agent Gateway and its route in the OCE tenant
-namespace. OpenShell owns Harness placement and storage. The worker keeps the
-existing authorization, resource identity, and storage-owner checks before
-acting on a saved revision. It must refuse an operator-owned revision instead of
+### Kubernetes permissions and cluster support
+
+OCC must not acquire Kubernetes workload access in OpenShell-managed Harness
+namespaces. The OpenShell Gateway has a separate Kubernetes identity. With the
+[stock OpenShell 0.1.9 chart](https://github.com/ai-openshell/openshell/blob/ce58cf8e9b953281352d98a637e41616295b1318/deploy/helm/openshell/templates/clusterrole.yaml),
+managed mode lets that identity create and delete Namespaces and Secrets, and
+create and get ServiceAccounts, across the cluster. If managed SSH ingress is
+enabled, it can also patch and update NetworkPolicies across the cluster. In
+operator mode, a Workspace Role grants the Secret permissions in that namespace
+instead. Keeping OCC out of the Harness namespace does not limit the Gateway's
+cluster-wide authority.
+
+**Open decision:** Should stock-chart managed mode be limited to clusters
+dedicated to OCE, or may the existing-cluster quickstart also support clusters
+shared with other workloads? Maintainers must decide whether the installed
+Gateway grants are acceptable for each supported topology. A passing test on a
+disposable cluster does not establish shared-cluster support.
+
+### Agent lifecycle and cutover eligibility
+
+Kubernetes Compute still owns the Agent Gateway and its route in the OpenClaw
+Enterprise (OCE) tenant namespace. OpenShell owns Harness placement and storage.
+The worker keeps the existing authorization, resource identity, and storage-owner
+checks before acting on a saved revision. It must refuse an operator-owned revision instead of
 adopting its workload or cleaning up its storage as if OpenShell owned it. On
 managed replacement the worker stops the predecessor, checks and reads back the
 update, then starts and verifies the workload before activation. Stop and
 revision retirement preserve the Sandbox and workspace; final Agent deletion
 removes both. Keep [the current managed lifecycle](../../docs/flows/openshell-managed-workload.md)
 and its policy and credential checks.
+
+For cutover, use a fresh Installation or an existing Installation with no
+saved OpenShell revisions that use operator-owned storage.
+This includes stopped Agents and historical revisions: final Agent deletion
+retires every saved revision before removing the runtime. If an incompatible
+revision remains at cutover, the worker refuses to retire it, so final deletion
+cannot complete. Only a release and settings that still support operator-owned
+storage can retire those revisions and delete their Agents. An Installation that
+needs to retain those Agents in place is not eligible for cutover.
 
 The dashed arrows show proposed startup decisions. The solid arrows show the
 existing responsibilities of the managed runtime, not new qualification proof.
@@ -122,6 +150,9 @@ No changes. Keep saved storage ownership and reject incompatible admissions.
 - Remove `drivers.sandbox.configuration.integrationMode` from the [bundled OpenShell configuration](../../apps/controller/src/drivers/sandbox/openshell.ts).
   Both `legacy` and `service` values fail as unknown fields. Do not alias or
   ignore the field.
+- Remove `sandboxNamePrefix` from the bundled Sandbox Driver configuration.
+  Reject it even when set to `oc`. The managed runtime keeps its fixed `oc-`
+  prefix and derives the stable Sandbox name from the Agent ID.
 - Reject operator-only settings: `gateway.operatorNamespaceLabels`,
   `gateway.operatorWorkspaceResources`, `gateway.networkPolicyResources`,
   `gateway.readiness`, `gateway.namespaceGatewayResources`,
@@ -141,35 +172,43 @@ new infrastructure to replace the removed paths.
 
 ## Acceptance Criteria
 
-- **AC-1 — Configuration:** An operator starts the real Installation loader with
-  valid bundled OpenShell settings and no selector. It composes the managed
-  runtime. Either old value is rejected before resource I/O. Authorized
-  Installation inspection omits the removed fields and still redacts protected
-  values. A saved revision with the old storage owner fails before adoption,
-  start, or destructive cleanup. Check the startup and inspection integrations.
-- **AC-2 — Installation:** An operator uses the affected documented launcher or
-  quickstart with compatible OpenShell APIs on disposable Kubernetes. OCC reaches
-  Namespace readiness with managed storage and scoped network rules, without
-  giving the OCE worker access to the managed Harness namespace. Check the
-  generated inputs and verify actual installed permissions and connectivity.
+- **AC-1 — Configuration:** The real Installation loader composes the managed
+  runtime from the configuration generated by both the local launcher and the
+  Kubernetes quickstart. Both old selector values and `sandboxNamePrefix` are
+  rejected before resource I/O. Authorized Installation inspection omits the
+  removed fields and still redacts protected values. The worker refuses an
+  operator-owned revision before adoption, start, or destructive cleanup. Final
+  Agent deletion does not complete if even a historical revision has that owner.
+- **AC-2 — Installation:** The OpenShell launcher cases and a separate install
+  from the rendered Kubernetes quickstart reach Namespace readiness with managed
+  storage and enforce the scoped network rules on disposable Kubernetes. Check
+  both installed Kubernetes identities: the OpenShell Gateway has only the
+  grants approved for the supported topology, and the OCC worker has no
+  Kubernetes workload access in OpenShell-managed Harness namespaces. Verify
+  the effective permissions and allowed and denied connectivity, not just the
+  rendered manifests.
 - **AC-3 — Agent lifecycle:** An authorized operator deploys both dedicated
   Harnesses through the API and worker with approved images and model credentials.
   Each completes a real turn, preserves Sandbox and PVC identity and a workspace
-  file across replacement, and completes another turn. The scoped node route
-  works and an unauthorized peer remains denied. A refused update leaves the
-  Sandbox stopped without activating the candidate. Final Agent deletion removes
-  the Sandbox and workspace. Extend the managed QA workflows in the plan.
+  file across replacement, and completes another turn. For dedicated OpenClaw,
+  both turns use the same session through the Envoy node route. A fresh session
+  does not qualify. An unauthorized peer remains denied. A refused update leaves
+  the Sandbox stopped without activating the candidate. Final Agent deletion
+  removes the Sandbox and workspace.
 
 ## Delivery and verification
 
 [TASK-0056](../plans/0056-remove-openshell-legacy-integration.md) owns the file
 changes and proof. This proposal does not establish any of the three criteria.
 Earlier managed [Codex evidence](https://github.com/openclaw/openclaw-enterprise/pull/6641#verification)
-does not qualify dedicated OpenClaw or prove that today's launchers work without
-the selector. Complete AC-1 through AC-3 before removing the old default from
-supported installations. If an installation path cannot meet the requirements,
-return its support scope to reviewers rather than weakening isolation or leaving
-it with an invalid configuration.
+does not qualify dedicated OpenClaw or prove selector-free installation. In the
+[earlier dedicated OpenClaw run](https://github.com/openclaw/openclaw-enterprise/pull/6649#issuecomment-7078440213),
+replacement preserved storage and node identity, but the next turn in the same
+session timed out. Resolve the cluster support decision and complete AC-1
+through AC-3 before removing the old default from supported installations. If an
+installation path cannot meet the requirements, return its support scope to
+reviewers rather than weakening isolation or leaving it with an invalid
+configuration.
 
 ## Rationale and alternatives
 
