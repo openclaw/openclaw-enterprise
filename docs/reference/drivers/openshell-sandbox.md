@@ -1,8 +1,8 @@
 # OpenShell SandboxDriver
 
-Development requires [OpenShell v0.1.11](https://github.com/ai-openshell/openshell/releases/tag/v0.1.11), the pinned runtime, [Kubernetes Compute](kubernetes-compute.md), and dedicated Codex or native OpenClaw. Embedded execution is unsupported. The paired [Credential Proxy](credential-proxy.md) delivers managed Sources. Revision Providers supply enrollment and Codex files. See [credential support](../credential-sources.md#implementation-status) and [remaining production qualification](#remaining-qualification-work).
+Use [OpenShell v0.1.11](https://github.com/ai-openshell/openshell/releases/tag/v0.1.11) with [Kubernetes Compute](kubernetes-compute.md) and dedicated Codex or native OpenClaw. Embedded execution is unsupported. The [Credential Proxy](credential-proxy.md) delivers managed Sources. Revision Providers supply enrollment and Codex files. See [credential support](../credential-sources.md#implementation-status) and [qualification](#remaining-qualification-work).
 
-See [setup](openshell-sandbox/namespace-gateway.md) for Namespace-owned gateways. Settings below cover operator-owned gateways.
+For Namespace-owned Gateways, see [setup](openshell-sandbox/namespace-gateway.md).
 
 ## Ownership model
 
@@ -137,10 +137,8 @@ use the admitted executable and carry no PAT. Other defaults keep their scope.
 
 Optional readiness observes an OCC-namespace Service/Pods; paired Gateways normally use Backend `endpoint`. Require positive `timeoutMs` and `pollIntervalMs` ≤ `2147483647` (default 1000). Development uses Harness readiness without `startupDelayMs`.
 
-Install OpenShell separately. Enable `enable_gateway_service_routing` under
-`gatewayConfig."openshell.gateway"` in the Helm values. OCC and the Agent
-Gateway need this setting for HTTP and WebSocket access to the Harness.
-The stock chart disables it by default.
+Install OpenShell separately. For Harness HTTP and WebSocket traffic, set
+`enable_gateway_service_routing: true` under `gatewayConfig."openshell.gateway"`.
 
 `integrationMode` selects `legacy` (default) or
 [`service`](kubernetes-openshell-compute.md), independently of OpenShell's workspace mode. OCE rejects `gateway.workspaceMode`.
@@ -151,7 +149,7 @@ listing `openclaw.dev/*`, `app.kubernetes.io/name`, and
 `app.kubernetes.io/managed-by`; otherwise deployment fails with
 `SANDBOX_POD_LABELS_NOT_PERMITTED`. Workspace names match pre-provisioned namespaces: `oce-` plus a 15-character digest.
 
-The [development profile](../../guides/deploy/local-kubernetes-development.md#start-the-openshell-fail-closed-profile) installs a Gateway without workspace resources in `oce-system` (Kubernetes-only) or `openshell-system` (Compose), and Agent Sandbox in `agent-sandbox-system`. The launcher renders `openshell-workspace` into trusted Installation configuration once; the Driver applies it before Workspace creation without per-Namespace Helm releases.
+The [development profile](../../guides/deploy/local-kubernetes-development.md#start-the-openshell-fail-closed-profile) installs the Gateway in `oce-system` (Kubernetes) or `openshell-system` (Compose) and Agent Sandbox in `agent-sandbox-system`. The launcher renders `openshell-workspace` separately. The Driver applies these trusted resources before creating each Workspace without additional Helm releases.
 
 Kubernetes-only installations enable Gateway TLS, mTLS and authentication; static inference requires opt-in. Compose permits unauthenticated Gateway access. Control-plane RPCs and Harness traffic share a port; NetworkPolicies cannot give Agent Gateways service-only authority. Use only owned disposable development clusters.
 
