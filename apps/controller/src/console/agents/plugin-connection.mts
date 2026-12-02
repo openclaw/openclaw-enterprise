@@ -30,7 +30,7 @@ function compatibleTemplate(
       (!slot.issuers?.length || slot.issuers.includes(version.issuer))
     );
   }
-  if (version.mode === "static_bearer" || !slot.issuers?.includes(version.issuer)) {
+  if (version.mode === "static" || !slot.issuers?.includes(version.issuer)) {
     return false;
   }
   if (slot.recipient?.mode === "manual") {

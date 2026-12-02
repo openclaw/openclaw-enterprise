@@ -80,8 +80,10 @@ OpenShell execution.
    and the affected Helm and test inputs. Remove `integrationMode` and
    `sandboxNamePrefix` from both generated Installation configurations. Select
    managed storage on the OpenShell server. Verify scoped supervisor access to
-   the OpenShell Gateway and Envoy without giving the OpenClaw Control Plane
-   (OCC) worker workload access in the managed Harness namespace. Replace
+   the OpenShell Gateway and Envoy. Keep the Compose development launcher's
+   administrator kubeconfig for its own disposable k3d cluster. Do not grant
+   the OpenClaw Control Plane (OCC) worker workload access in managed Harness
+   namespaces in the Kubernetes-only launcher or quickstart. Replace
    operator workspace manifests and make sure preprovisioned Namespaces retain
    the required OCE network policies. Convert shared test and Storybook fixtures to the accepted
    shape; keep rejection coverage for old inputs and replace legacy-only runtime
@@ -121,12 +123,13 @@ Separately, follow the [Kubernetes quickstart](../../docs/guides/deploy/kubernet
 on disposable Kubernetes using its rendered Helm values and Installation. Check
 the same outcomes without substituting launcher-generated configuration.
 
-In both checks, verify that the installed OCC worker cannot read or manage
-workloads in the OpenShell-managed Harness namespace. Check effective
-permissions using the worker's actual Kubernetes identity, whether from a
-ServiceAccount or kubeconfig. Check that supervisors can reach the OpenShell
-Gateway and Envoy and that unrelated peers cannot. Check the Console's
-schema-driven view against rebuilt Storybook fixtures.
+For the Kubernetes-only launcher and quickstart, use the worker's installed
+identity to verify that it cannot read or manage workloads in OpenShell-managed
+Harness namespaces. For the Compose launcher, verify that the mounted
+administrator kubeconfig uses only the disposable cluster it created. In all
+profiles, check that supervisors can reach the OpenShell Gateway and Envoy and
+that unrelated peers cannot. Check the Console's schema-driven view against
+rebuilt Storybook fixtures.
 
 ### AC-3: Agent lifecycle and session recovery
 

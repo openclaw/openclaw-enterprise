@@ -207,7 +207,7 @@ dir=$(mktemp -d)
 cp "${CA_BUNDLE:?Supply the approved public CA bundle}" "$dir/ca-certificates.crt"
 # Read the upstream digest from the same checkout as the launcher.
 supervisor=$(sed -nE 's/^[[:space:]]*openShellSupervisorImage[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' internal/occdev/openshell.go)
-[[ $supervisor =~ ^ghcr.io/nvidia/openshell/supervisor:([0-9]+\.[0-9]+\.[0-9]+)@sha256:[a-f0-9]{64}$ ]]
+[[ $supervisor =~ ^quay.io/ai-openshell/supervisor:([0-9]+\.[0-9]+\.[0-9]+)@sha256:[a-f0-9]{64}$ ]]
 version=${BASH_REMATCH[1]}
 cat > "$dir/Dockerfile" <<DOCKERFILE
 FROM $supervisor
@@ -225,7 +225,7 @@ docker exec "$node" ctr -n k8s.io images tag "$tag" "$repo@$digest"
 # Reload only the OpenShell Gateway Helm release with the verified supervisor digest.
 helm --kube-context "$context" -n "$ns" get values openshell-gateway -o json > "$dir/values.json"
 helm --kube-context "$context" -n "$ns" upgrade openshell-gateway \
-  "$state/openshell/chart/helm-chart-$version.tgz" -f "$dir/values.json" \
+  "$state/openshell/chart/openshell-$version.tgz" -f "$dir/values.json" \
   --set-string supervisor.image.registry=docker.io \
   --set-string supervisor.image.repository=openclaw-development/openshell-supervisor \
   --set-string supervisor.image.digest="$digest" --wait
