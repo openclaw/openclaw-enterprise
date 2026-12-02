@@ -185,6 +185,12 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
     codexImage,
     cluster: kubernetesContext.replace(/^k3d-/, ""),
   });
+  // Existing tenant Pods use 7 GiB; the OpenShell supervisor needs another 2 GiB.
+  Reflect.set(
+    configuration.drivers.compute.configuration.resources.namespace.quota,
+    "limits.memory",
+    "10Gi",
+  );
   if (vaultConfigurationFile !== undefined) {
     Reflect.set(configuration.drivers.secret.configuration, "privateSecrets", {
       id: "vault-kv-v2",
