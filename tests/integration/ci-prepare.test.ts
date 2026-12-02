@@ -1351,6 +1351,153 @@ await template.cleanup();
     assert.deepEqual((await readdir(root)).sort(), ["state.json.lock"]);
   });
 
+  test("the CI state lock lets an active owner reenter directly and through another lock", async (t) => {
+    const root = await fixture(t);
+    const statePath = join(root, "state.json");
+    const otherPath = join(root, "other.json");
+    await writeState(statePath, []);
+    const update = (entry: string) =>
+      withStateLock(
+        statePath,
+        async () => {
+          const state: string[] = JSON.parse(await readFile(statePath, "utf8"));
+          await writeState(statePath, [...state, entry]);
+        },
+        { timeoutMs: 300 },
+      );
+    await withStateLock(statePath, async () => {
+      await update("direct");
+      await withStateLock(otherPath, () => update("nested"), { timeoutMs: 300 });
+    });
+    assert.deepEqual(JSON.parse(await readFile(statePath, "utf8")), ["direct", "nested"]);
+    assert.deepEqual(await readdir(root), ["state.json"]);
+  });
+
+  test("the CI state lock queues callbacks inherited from settled owners", async (t) => {
+    const lock = new URL("../../scripts/ci/state-lock.ts", import.meta.url).href;
+    for (const { outcome, nested } of [
+      { outcome: "completed", nested: false },
+      { outcome: "completed", nested: true },
+      { outcome: "rejected", nested: false },
+      { outcome: "rejected", nested: true },
+    ] as const) {
+      await t.test(`${outcome} owner with ${nested ? "nested" : "direct"} callback`, async (t) => {
+        const root = await fixture(t);
+        const statePath = join(root, "state.json");
+        const otherPath = join(root, "other.json");
+        const releasePath = join(root, "release-holder");
+        await writeState(statePath, []);
+        let releaseLate: (() => void) | undefined;
+        const gate = new Promise<void>((resolve) => {
+          releaseLate = resolve;
+        });
+        let entered = false;
+        let late: Promise<void> | undefined;
+        const schedule = () => {
+          // Register under the owner, but do not ask for the lock until it has settled.
+          late = gate.then(() =>
+            withStateLock(
+              statePath,
+              async () => {
+                entered = true;
+                const state: string[] = JSON.parse(await readFile(statePath, "utf8"));
+                await writeState(statePath, [...state, "late"]);
+              },
+              { timeoutMs: 10_000 },
+            ),
+          );
+        };
+        const failure = new Error("the original owner failed");
+        const owner = withStateLock(statePath, async () => {
+          if (nested) {
+            // A different lock copies the inherited ownership context.
+            await withStateLock(otherPath, schedule);
+          } else {
+            schedule();
+          }
+          if (outcome === "rejected") {
+            throw failure;
+          }
+        });
+        if (outcome === "rejected") {
+          await assert.rejects(owner, (error: unknown) => error === failure);
+        } else {
+          await owner;
+        }
+        assert.ok(releaseLate);
+        assert.ok(late);
+        const lateResult = late.then(
+          () => ({ ok: true as const }),
+          (error: unknown) => ({ ok: false as const, error }),
+        );
+
+        // The other process retains its old state until told to save and release. An
+        // inherited callback that bypasses acquisition would have its update overwritten.
+        const holder = spawnResult(
+          process.execPath,
+          [
+            "--input-type=module",
+            "-e",
+            `import { readdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+const { withStateLock } = await import(${JSON.stringify(lock)});
+const [statePath, root] = process.argv.slice(1);
+await withStateLock(statePath, async () => {
+  const state = JSON.parse(await readFile(statePath, "utf8"));
+  await writeFile(join(root, "holder-ready"), "held\\n");
+  const deadline = Date.now() + 25_000;
+  while (!(await readdir(root)).includes("release-holder")) {
+    if (Date.now() >= deadline) {
+      throw new Error("The test did not release the CI state lock holder.");
+    }
+    await delay(10);
+  }
+  await writeFile(statePath, JSON.stringify([...state, "holder"]) + "\\n");
+});`,
+            statePath,
+            root,
+          ],
+          { timeout: 30_000 },
+        );
+        let holderResult: Awaited<ReturnType<typeof spawnResult>> | undefined;
+        try {
+          await waitUntil(
+            "the other process to hold the state lock",
+            async () => (await readdir(root)).includes("holder-ready"),
+            { timeoutMs: 10_000, intervalMs: 10 },
+          );
+          releaseLate();
+          // Wait for an observable lock attempt instead of relying on a fixed sleep.
+          await waitUntil(
+            "the inherited callback to queue",
+            async () => entered || (await readdir(root)).some((name) => name.endsWith(".ticket")),
+            { timeoutMs: 5_000, intervalMs: 10 },
+          );
+          assert.equal(entered, false, "a settled owner's callback entered the held lock");
+          assert.deepEqual(JSON.parse(await readFile(statePath, "utf8")), []);
+        } finally {
+          releaseLate();
+          await writeFile(releasePath, "release\n");
+          holderResult = await holder;
+          await lateResult;
+        }
+        assert.ok(holderResult);
+        assert.equal(holderResult.status, 0, holderResult.stderr);
+        const result = await lateResult;
+        if (!result.ok) {
+          throw result.error;
+        }
+        assert.deepEqual(JSON.parse(await readFile(statePath, "utf8")), ["holder", "late"]);
+        assert.deepEqual((await readdir(root)).sort(), [
+          "holder-ready",
+          "release-holder",
+          "state.json",
+        ]);
+      });
+    }
+  });
+
   test("the CI state lock serves waiters in arrival order across processes", async (t) => {
     const root = await fixture(t);
     const statePath = join(root, "state.json");
