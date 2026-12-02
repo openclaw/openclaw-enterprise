@@ -12,6 +12,7 @@ import {
   type V1ConfigMap,
   type V1Deployment,
   type V1Pod,
+  type V1PodTemplateSpec,
   type V1Secret,
 } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
 import { ObjectSerializer } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/serializer.js";
@@ -378,11 +379,63 @@ export async function attachStagedBoxKubernetesHarness(
     core,
   });
 
+  // Keep the first start even if a later nudge or replacement fixes a missing binding.
+  let firstGatewayStart: (() => "pod-spec" | { atStart: unknown; current: unknown }) | undefined;
+  function startGateway(template: V1PodTemplateSpec) {
+    const gateway = template.spec?.containers.find(({ name }) => name === "gateway");
+    assert.ok(gateway);
+    const env = (key: string) => gateway.env?.find(({ name }) => name === key)?.value;
+    const path = env("OPENCLAW_WORKSPACE_NODE_PATH");
+    nodeState.gatewayWorkspaceNodeId = undefined;
+    if (!path) {
+      firstGatewayStart ??= () => "pod-spec";
+      return;
+    }
+
+    assert.equal(env("OPENCLAW_AGENT_REVISION_ID"), revision.id);
+    assert.equal(env("OPENCLAW_WORKSPACE_NODE_ID"), undefined);
+    // Follow the actual read-only projection. A detached ConfigMap cannot supply the node.
+    const labels = template.metadata?.labels;
+    assert.equal(labels?.["openclaw.dev/agent"], agentId);
+    assert.equal(labels?.["openclaw.dev/revision"], revision.id);
+    const mount = gateway.volumeMounts?.find(({ mountPath }) => path.startsWith(`${mountPath}/`));
+    assert.ok(mount?.readOnly && !mount.subPath && !mount.subPathExpr);
+    const source = template.spec?.volumes?.find(({ name }) => name === mount.name)?.configMap;
+    const item = source?.items?.find((entry) => join(mount.mountPath, entry.path) === path);
+    assert.ok(source?.name && item);
+    const key = transport.key("ConfigMap", source.name);
+    const readBinding = () => {
+      const map = transport.objects.get(key) as V1ConfigMap | undefined;
+      if (!map) {
+        assert.equal(source.optional, true, "Gateway must start before first pairing");
+        return undefined;
+      }
+      assert.equal(map.metadata?.labels?.["openclaw.dev/namespace"], namespaceId);
+      assert.equal(map.metadata?.labels?.["openclaw.dev/agent"], agentId);
+      const document = map.data?.[item.key];
+      return document === undefined ? undefined : JSON.parse(document);
+    };
+    const binding = readBinding();
+    firstGatewayStart ??= () => ({ atStart: binding, current: readBinding() });
+    const record = asRecord(binding);
+    if (record?.revisionId === revision.id && nodeState.gatewayAppliesBinding) {
+      nodeState.gatewayWorkspaceNodeId = record.deviceId;
+    }
+  }
+
   type DeploymentWrite = NonNullable<typeof transport.clients.apps.createNamespacedDeployment>;
   const wrapGatewayWrite =
     (fn: DeploymentWrite): DeploymentWrite =>
     async (request, opts) => {
-      const written = await fn(request, opts);
+      const starts = transport.templates.length;
+      const pending = fn(request, opts);
+      // The transport records the template synchronously. Capture the mount before
+      // yielding, while a concurrent ConfigMap write cannot change what started.
+      const start = transport.templates[starts];
+      if (start?.name === gatewayName) {
+        startGateway(start.template as V1PodTemplateSpec);
+      }
+      const written = await pending;
       if (request.body.metadata.name === gatewayName) {
         transport.markReady(gatewayName);
       }
@@ -475,6 +528,7 @@ export async function attachStagedBoxKubernetesHarness(
     harnessName,
     podUid,
     retainedObjects: transport.objects,
+    firstGatewayStart: () => firstGatewayStart?.(),
     getObject: <T extends KubernetesObject>(kind: string, name: string) =>
       transport.objects.get(transport.key(kind, name)) as T | undefined,
     hasObject: (kind: string, name: string) => transport.objects.has(transport.key(kind, name)),
