@@ -23,9 +23,9 @@ after 30 seconds and can continue credential cleanup.
 | `openclaw.runtime.session.ended`           | Session deletion.                                                                         |
 | `openclaw.runtime.turn.started`            | Start of a turn.                                                                          |
 | `openclaw.runtime.turn.completed`          | Final turn result in `details.outcome`.                                                   |
-| `openclaw.runtime.model_call.started`      | Start of an embedded OpenClaw or dedicated Codex model call.                              |
-| `openclaw.runtime.model_call.completed`    | Embedded OpenClaw result for the same `modelCallId`.                                      |
-| `openclaw.runtime.model_attempt.observed`  | Embedded OpenClaw or dedicated Codex HTTP attempt.                                        |
+| `openclaw.runtime.model_call.started`      | Start of an OpenClaw or dedicated Codex model call.                                       |
+| `openclaw.runtime.model_call.completed`    | OpenClaw result for the same `modelCallId`.                                               |
+| `openclaw.runtime.model_attempt.observed`  | OpenClaw or dedicated Codex HTTP attempt.                                                 |
 | `openclaw.runtime.model_response.observed` | Dedicated OpenClaw or Codex response. `responseIdHash` identifies the provider response.  |
 | `openclaw.runtime.model_error.observed`    | Dedicated OpenClaw worker saved an assistant error. `errorCode` can give the HTTP status. |
 
@@ -44,10 +44,11 @@ cannot prove a retry.
 - Embedded OpenClaw reports OpenAI Responses, Chat Completions and Anthropic
   Messages attempts. The full `traceparent` must match a model call. Background
   session recap calls are not reported. A trace exporter can prevent a match.
-- The current dedicated OpenClaw image reports saved responses and errors.
-  Call and retry records require worker support.
+- A dedicated OpenClaw worker reports the start, HTTP attempts and result of
+  each call, and the saved response or error.
 - Dedicated Codex requires a managed Pod on the control cluster with a
-  direct Gateway connection. An HTTP 503 retry can share the call ID.
+  direct Gateway connection. Codex in an OpenShell Sandbox does not meet
+  this condition and reports only responses. An HTTP 503 retry can share the call ID.
   A stream retry starts a new call. Call starts can appear after the request.
   Check Gateway logs for reporting warnings.
 
@@ -90,6 +91,15 @@ tool policy. `gateway_hook` is the check before OpenClaw dispatches a tool.
 leaves the result uncertain. A refusal stops that attempt. A retry has its own
 attempt ID if the runtime supplies one.
 
+Admission applies only to tools that run where the Gateway can check them.
+For embedded OpenClaw and dedicated Codex, a tool call in a turn waits for
+`tool_attempt.admitted` and is refused if OCC cannot save it. A dedicated
+OpenClaw worker runs its shell, file, browser and computer tools in its
+Sandbox without that check. They are only observed: they have `runtime`
+records sent after the tool starts, and they run even when OCC cannot save
+records. Its tools that run on the Gateway, such as `sessions_spawn`, are
+checked. Code Mode `exec` has no record; each tool that it calls has its own.
+
 For automatic review, `reviewTrigger` states which check required the review.
 `unavailable` means the reporter did not supply the check. This includes Codex
 Guardian reviews. A linked reason explains the decision. It can be absent even
@@ -111,13 +121,13 @@ OCE withholds structured data, labeled values and most command flags.
 It permits a leading `Denied: ` status. This can hide harmless text
 such as `ls -l` or a time. The filter cannot
 identify every secret in ordinary text. Limit access to review reasons.
-Shared credentials cannot identify a human reviewer. If OpenClaw
-supplies a private decision, OCE uses it to identify the reviewer.
+Shared credentials cannot identify a human reviewer. OpenClaw supplies a
+private decision, and OCE uses it to identify the reviewer.
 Its tool call ID comes from the requester, so a dedicated worker or plugin
-can name another call of the same turn. The pinned OpenClaw image has no
-private decision, so human exec reviews have no `approval.resolved`.
-Codex does not report each internal tool retry. The pinned OpenClaw image
-also lacks some attempt, trigger and reviewer details. A tool request for a
+can name another call of the same turn. An automatic OpenClaw exec review
+records `approval.resolved` with `reviewerType: auto`. OCE has no screen for
+human exec approval: an `ask` exec fails with `missing scope: operator.approvals`.
+Codex does not report each internal tool retry. A tool request for a
 file cannot prove that the Sandbox let the Agent open it.
 
 ### Recover local tool audit state
@@ -148,7 +158,7 @@ If native attempt storage fails, the Gateway refuses new attempts with
 native IDs. Restore storage and restart the Gateway.
 
 If the Gateway log shows `Runtime audit could not start` with a reason, the
-Gateway refuses tool calls. For example, the queue directory must not have
+Gateway refuses the tool calls it checks. For example, the queue directory must not have
 group or other permissions. Correct the cause and restart the Gateway.
 
 If review storage fails, a decision can be missing. The Gateway blocks

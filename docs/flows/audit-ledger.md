@@ -1,6 +1,6 @@
 ---
 created: "2026-09-26"
-updated: "2026-12-02 09:42"
+updated: "2026-12-02 11:41"
 last_updated_session: "authoring-run/214562d3-ff66-4116-aa22-2ed5970995a9"
 ---
 
@@ -271,18 +271,18 @@ It matches OpenClaw HTTP inputs by the `openai-http` channel and `<turn ID>:user
 `deploy/runtime/managed-runtime-audit/guardian.mjs:registerCodexGuardianSubscription`
 and `deploy/runtime/managed-runtime-audit/tool-content.mjs:createToolContentLinks`
 
-Covered tools require saved admission. Replay cannot release a tool.
+Gateway-run tools need saved admission. Dedicated OpenClaw Sandbox tools are
+only observed. Replay cannot release a tool.
 Other observations use the queue. Revision, session, turn and `toolCallId`
 identify a call. Attempts use `attemptId`. Reviews use `approvalId`. Codex Guardian needs a target item ID. Its `reviewTrigger`
 is `unavailable`.
 
 The Gateway saves hashed attempt IDs and refuses repeats after restart.
-`openNativeAttempts` deletes IDs after 30 days, and the oldest 8,192 when the
-file is full. Each call records one `gateway_tool_audit` denial, also after
-restart, unless the caller aborted. The original can finish. The Gateway
-ignores plugin-tagged starts. Only private decisions record human decisions.
-A private decision without its session ID is dropped, never matched to an
-active run.
+`openNativeAttempts` deletes IDs after 30 days, or the oldest 8,192 when full.
+Each call records one `gateway_tool_audit` denial, also after restart, unless
+the caller aborted. The original can finish. The Gateway ignores plugin-tagged
+starts. Only private decisions record human decisions.
+A private decision needs its session ID.
 
 The Gateway filters IDs before SQLite saves pending decisions and updates.
 Each reason link needs a saved revocation. A batch skips blocked revisions
@@ -342,6 +342,7 @@ upstream responses establish only what it observed.
 
 ## Changelog
 
+- 2026-12-02 11:41: Observe worker Sandbox tools. (authoring-run/18f9354c-9e6b-40d7-9a7d-435d9ca1fca0 - f7363c1fd2f88245587cdc7cd04fa597b958c68e)
 - 2026-12-02 09:42: Log lost OpenShell decisions; stop them at 75 %. (authoring-run/18f9354c-9e6b-40d7-9a7d-435d9ca1fca0 - 47026e3212710eed50f37eee707ecd61b761767a)
 - 2026-12-02 09:18: Add audit headroom; replace stale grants. (authoring-run/18f9354c-9e6b-40d7-9a7d-435d9ca1fca0 - 087027baf58e1757c33be7c7711c00f11baa0183)
 - 2026-12-02 09:10: Trace attempt retention. (authoring-run/18f9354c-9e6b-40d7-9a7d-435d9ca1fca0 - 739e875216d38188ef58f5d84246db11f76353ad)
