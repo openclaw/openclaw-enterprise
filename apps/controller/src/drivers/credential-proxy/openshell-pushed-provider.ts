@@ -33,6 +33,7 @@ import {
 import { statusCode } from "../sandbox/openshell-gateway-errors.ts";
 import {
   openShellCredentialProviderName,
+  openShellHostedPluginMethodLimits,
   openShellNetworksOverlappingCredentialPath,
   openShellProjectedCredentialProviderName,
   type OpenShellCredentialRoute,
@@ -339,7 +340,7 @@ export async function prepareOccTokenServiceProviderCopy(input: {
     }
     refuse();
   }
-  if (!resolved.credential || !resolved.version) {
+  if (!resolved.credential || /[\0\r\n]/.test(resolved.credential) || !resolved.version) {
     refuse();
   }
   signal.throwIfAborted();
@@ -433,6 +434,7 @@ export async function updateOccTokenServiceProviderCopy(input: {
   signal.throwIfAborted();
   if (
     !resolved.credential ||
+    /[\0\r\n]/.test(resolved.credential) ||
     !resolved.version ||
     (input.version !== undefined && input.version !== resolved.version)
   ) {
@@ -570,6 +572,7 @@ export function openShellPushedPolicyMatches(
             ...(route.protocol === "mcp" ? { mcp: route.mcp } : {}),
             enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
             rules: route.rules,
+            ...openShellHostedPluginMethodLimits(route),
             credential_binding: { provider: route.provider },
             provider_credentialed: true,
           },

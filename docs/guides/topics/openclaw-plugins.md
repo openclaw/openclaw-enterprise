@@ -7,6 +7,8 @@ last_verified: "2026-11-06"
 
 Add a reviewed Plugin to a dedicated OpenClaw Agent, select its account and tools, then deploy a new Agent revision.
 
+For your own skills or hosted servers, [import a Namespace release](plugins-configure.md#import-a-plugin-for-a-dedicated-openclaw-agent).
+
 <a id="use-a-pre-cutover-release"></a>
 <a id="evaluate-plugin-credentials-in-the-cutover-candidate"></a>
 

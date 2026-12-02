@@ -30,7 +30,11 @@ import type {
   CredentialSourceRepository,
 } from "../ports/credential-sources.ts";
 import type { InstallationRepository } from "../ports/installations.ts";
-import type { PersistedNamespace, NamespaceRepository } from "../ports/namespaces.ts";
+import {
+  publicNamespaceShape,
+  type NamespaceRepository,
+  type PersistedNamespace,
+} from "../ports/namespaces.ts";
 import type { PlatformOperation } from "../ports/platform-operations.ts";
 import type { PlatformStateStore } from "../ports/platform-state-store.ts";
 import type { OAuthTokenCustody, OAuthCredentialRepository } from "../ports/oauth-credentials.ts";
@@ -44,6 +48,7 @@ import type { ServiceAccountRepository } from "../ports/service-accounts.ts";
 import type { PlatformReadView } from "../ports/platform-read-view.ts";
 import type { PlatformUnitOfWork } from "../ports/platform-unit-of-work.ts";
 import type { PresetReadRepository, PresetRepository } from "../ports/presets.ts";
+import type { PluginReleaseRepository } from "../ports/plugin-releases.ts";
 import { cancelledDeviceAuthorization } from "../device-authorization.ts";
 import { repositoryRemovalWorkKey } from "../repository-withdrawal.ts";
 import type { PreparedTokenCurrentProof } from "@openclaw-enterprise/contracts";
@@ -107,6 +112,7 @@ import type {
   PluginDriverIdentity,
   PluginApprovers,
   Preset,
+  InspectedPluginPackage,
   Secret,
   SecretBindings,
   ServiceAccount,
@@ -117,6 +123,7 @@ import type {
 } from "@openclaw-enterprise/contracts";
 import {
   normalizeInitialWorkspaceFiles,
+  namespaceRoleMayGrant,
   normalizeWorkspaceDefaultsId,
   normalizePluginDesiredState,
   normalizePluginApprovers,
@@ -391,7 +398,7 @@ export async function assertRevisionAuthAvailable(
       readonly connectionTemplateId?: string;
     }[]
   >,
-): Promise<void> {
+): Promise<CredentialSourceSnapshot["connectionTemplate"]> {
   const snapshots: CredentialSourceSnapshot[] = [...(revision.credentialSources ?? [])];
   if (revision.harnessAuth?.method === "credential_source") {
     snapshots.push(revision.harnessAuth);
@@ -452,6 +459,19 @@ export async function assertRevisionAuthAvailable(
       );
     }
   }
+  if (revision.harnessAuth?.method !== "credential_source") {
+    return;
+  }
+  const { sourceId } = revision.harnessAuth;
+  const modelTemplate = revision.credentialSources?.find(
+    (snapshot) => snapshot.sourceId === sourceId,
+  )?.connectionTemplate;
+  if (sources.get(sourceId)?.connectionTemplateId !== undefined && !modelTemplate) {
+    throw new ScopeViolationError(
+      "The AgentRevision is missing the model Connection Template snapshot.",
+    );
+  }
+  return modelTemplate;
 }
 
 /** In-memory mirror of `agents_harness_credential_source_listed`. */
@@ -874,6 +894,10 @@ interface PlatformSnapshot {
   readonly connectionTemplateVersions: Map<string, Readonly<ConnectionTemplateVersion>>;
   readonly connectionTokenCustody: Map<string, Readonly<OAuthTokenCustody>>;
   readonly presets: Map<string, Readonly<Preset>>;
+  readonly pluginReleases: Map<
+    string,
+    { namespaceId: string; actorId: string; release: Readonly<InspectedPluginPackage> }
+  >;
   readonly authenticationStates: Map<string, AuthenticationState>;
   readonly secrets: Map<string, Readonly<Secret>>;
   readonly credentialSources: Map<string, Readonly<CredentialSource>>;
@@ -1037,6 +1061,7 @@ function cloneSnapshot(snapshot: PlatformSnapshot): PlatformSnapshot {
     connectionTemplateVersions: new Map(snapshot.connectionTemplateVersions),
     connectionTokenCustody: new Map(snapshot.connectionTokenCustody),
     presets: copyStoredMap(snapshot.presets),
+    pluginReleases: new Map(snapshot.pluginReleases),
     authenticationStates: new Map(snapshot.authenticationStates),
     secrets: copyStoredMap(snapshot.secrets),
     egressRejected: new Set(snapshot.egressRejected),
@@ -1079,14 +1104,10 @@ function iamPolicyKey(namespaceId: string, id: string): string {
 }
 
 /**
- * Namespace IAM Roles may grant only `read` on the `namespace` kind. Any other
- * action would let a Namespace-targeted binding authorize Namespace lifecycle
- * operations such as deletion.
+ * Keep Namespace creation and deletion outside delegated Namespace Roles.
  */
-export function namespaceRoleGrantsBeyondRead(role: Pick<Role, "permissions">): boolean {
-  return role.permissions.some(
-    (permission) => permission.resourceKind === "namespace" && permission.action !== "read",
-  );
+export function namespaceRoleGrantsLifecycleAccess(role: Pick<Role, "permissions">): boolean {
+  return role.permissions.some((permission) => !namespaceRoleMayGrant(permission));
 }
 
 /**
@@ -1616,19 +1637,32 @@ function repositories(
     holdIAMConfiguration: async () => undefined,
   };
 
+  // The public read projection omits persistence-only facts the stored row carries, matching the
+  // column list of the PostgreSQL public reads.
+  function publicNamespace(namespace: Readonly<PersistedNamespace>) {
+    return publicNamespaceShape(namespace);
+  }
+
   const namespaces: NamespaceRepository = {
     findNamespace: async (namespaceId) => {
       const namespace = snapshot.namespaces.get(namespaceId);
       return namespace !== undefined && namespace.deletedAt === undefined
-        ? immutableCopy(namespace)
+        ? publicNamespace(namespace)
         : undefined;
     },
     listNamespaces: async () =>
       Object.freeze(
         Array.from(snapshot.namespaces.values())
           .filter((namespace) => namespace.deletedAt === undefined)
-          .map((namespace) => immutableCopy(namespace)),
+          .map((namespace) => publicNamespace(namespace)),
       ),
+    findNamespaceRecord: async (namespaceId) => {
+      const namespace = snapshot.namespaces.get(namespaceId);
+      return namespace !== undefined && namespace.deletedAt === undefined
+        ? // Mirror the column default: a row that never recorded participant effects reads false.
+          immutableCopy({ participantsRan: false, ...namespace })
+        : undefined;
+    },
     createNamespace: async (namespace) => {
       assertInitialized(snapshot);
       const key = namespace.id;
@@ -1674,7 +1708,8 @@ function repositories(
       ) {
         return undefined;
       }
-      return immutableCopy(namespace);
+      // Mirror the column default so the one-shot delete decision sees the same record shape.
+      return immutableCopy({ participantsRan: false, ...namespace });
     },
     hasAgents: async (namespaceId) =>
       namespaceResourceExists(snapshot.agents.values(), namespaceId),
@@ -1717,9 +1752,20 @@ function repositories(
       if (!allowed) {
         throw new ScopeViolationError("The Namespace lifecycle transition is invalid.");
       }
-      const saved = immutableCopy({ ...namespace, status: next });
+      const saved = immutableCopy({
+        ...namespace,
+        status: next,
+      });
       snapshot.namespaces.set(key, saved);
       return saved;
+    },
+    noteParticipantsRan: async (namespaceId) => {
+      const namespace = snapshot.namespaces.get(namespaceId);
+      if (namespace === undefined || namespace.deletedAt !== undefined) {
+        return;
+      }
+      // Idempotent: recording the fact never clears it.
+      snapshot.namespaces.set(namespaceId, immutableCopy({ ...namespace, participantsRan: true }));
     },
     markNamespaceDeleted: async (namespaceId, deletedAt) => {
       const key = namespaceId;
@@ -1777,6 +1823,43 @@ function repositories(
     const preset = snapshot.presets.get(agentKey(namespaceId, presetId));
     return preset === undefined ? undefined : immutableCopy(preset);
   };
+  const pluginReleases: PluginReleaseRepository = {
+    find: async (namespaceId, digest) =>
+      snapshot.pluginReleases.get(agentKey(namespaceId, digest))?.release,
+    list: async (namespaceId) =>
+      Array.from(snapshot.pluginReleases.values())
+        .filter((item) => item.namespaceId === namespaceId)
+        .map(({ release: { name, digest, description, version, mcpServers } }) => ({
+          mcpServers,
+          name,
+          digest,
+          ...(description === undefined ? {} : { description }),
+          ...(version === undefined ? {} : { version }),
+        })),
+    publish: async (namespaceId, actorId, release) => {
+      const key = agentKey(namespaceId, release.digest);
+      if (!snapshot.pluginReleases.has(key)) {
+        snapshot.pluginReleases.set(key, { namespaceId, actorId, release: immutableCopy(release) });
+      }
+    },
+    purgeNamespace: async (namespaceId) => {
+      const namespace = snapshot.namespaces.get(namespaceId);
+      if (
+        namespace?.status !== "deleting" ||
+        Array.from(snapshot.agents.values()).some((agent) => agent.namespaceId === namespaceId)
+      ) {
+        throw new ScopeViolationError(
+          "Plugin releases can be purged only when deleting an empty Namespace.",
+        );
+      }
+      for (const [key, stored] of snapshot.pluginReleases) {
+        if (stored.namespaceId === namespaceId) {
+          snapshot.pluginReleases.delete(key);
+        }
+      }
+    },
+  };
+
   const versionKey = (templateId: string, version: number) => `${templateId}\u0000${version}`;
   const findConnectionTemplate: ConnectionTemplateReadRepository["findConnectionTemplate"] = async (
     templateId,
@@ -4250,8 +4333,10 @@ function repositories(
       if (role.namespaceId !== namespace.id || role.permissions.length === 0) {
         throw new ScopeViolationError("The IAM Role must be Namespace-scoped and nonempty.");
       }
-      if (namespaceRoleGrantsBeyondRead(role)) {
-        throw new ScopeViolationError("Namespace IAM Roles support only Namespace read.");
+      if (namespaceRoleGrantsLifecycleAccess(role)) {
+        throw new ScopeViolationError(
+          "Namespace IAM Roles can read the Namespace or publish plugins in it.",
+        );
       }
       const saved = immutableCopy(role);
       snapshot.roles.set(key, saved);
@@ -4302,10 +4387,10 @@ function repositories(
           "The IAM AccessBinding Role does not exist in this Namespace.",
         );
       }
-      if (binding.resourceKind === "namespace" && namespaceRoleGrantsBeyondRead(role)) {
+      if (binding.resourceKind === "namespace" && namespaceRoleGrantsLifecycleAccess(role)) {
         throw new IAMPolicyValidationError(
           "/roleId",
-          "Namespace IAM Roles support only Namespace read.",
+          "Namespace IAM Roles can read the Namespace or publish plugins in it.",
         );
       }
       assertBindingSubjectNotEmail(binding.subjectId);
@@ -4506,6 +4591,7 @@ function repositories(
     oauthCredentials,
     authenticationStates,
     presets,
+    pluginReleases,
     secrets,
     credentialSources,
     serviceAccounts,
@@ -4837,6 +4923,7 @@ export class InMemoryPlatformState implements PlatformStateStore {
     connectionTemplateVersions: new Map(),
     connectionTokenCustody: new Map(),
     presets: new Map(),
+    pluginReleases: new Map(),
     authenticationStates: new Map(),
     secrets: new Map(),
     credentialSources: new Map(),

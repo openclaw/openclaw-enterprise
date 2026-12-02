@@ -89,7 +89,7 @@ function gitPushDestinations(
   manifest: RuntimeRepositoryManifest,
   destination: string,
 ): readonly RuntimeRepositoryBinding[] {
-  if (!destination.startsWith("https://")) {
+  if (!/^https:\/\//i.test(destination)) {
     return [];
   }
   let url: URL;

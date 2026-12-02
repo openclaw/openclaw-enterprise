@@ -30,7 +30,7 @@ import {
 import {
   agentPods,
   cli,
-  deployAgent,
+  deployAgentRevision,
   gatewayChat,
   idHash,
   readyGateway,
@@ -253,64 +253,76 @@ async function assertSelectedReaderProjection(
   stack: SmokeStack,
   selected: CodexAdmission,
   gateway: GatewayPod,
+  harness: Pod,
 ) {
-  await observeReaderPeer(stack, selected, "inspect");
-  log("public reader admission: confirmed");
-  const harness = await revisionHarness(stack, selected.agent, selected.revisionId);
   const skillPath = "/home/node/.openclaw/skills/public-github-read/SKILL.md";
   const policy = `allow-public-github-read-${idHash(selected.agent.id)}-rev-${idHash(selected.revisionId)}`;
-  const granted = await kubectl(stack, [
-    "-n",
-    harness.metadata.namespace,
-    "get",
-    "networkpolicy",
-    policy,
-    "-o",
-    "name",
-  ]);
-  assert.ok(granted.stdout.trim(), "selected revision has no reader policy");
-  log("public reader policy: present");
-  for (const [namespace, pod, container] of [
-    [gateway.namespace, gateway.pod, "gateway"],
-    [harness.metadata.namespace, harness.metadata.name, "agent"],
-  ] as const) {
-    const observed: unknown = JSON.parse(
-      (await kubectl(stack, ["-n", namespace, "get", "pod", pod, "-o", "json"])).stdout,
-    );
-    const { spec } = observed as {
-      spec: {
-        containers: Array<{
-          name: string;
-          volumeMounts?: { mountPath: string; readOnly?: boolean; subPath?: string }[];
-        }>;
-      };
-    };
-    const mounts = spec.containers.find(({ name }) => name === container)?.volumeMounts ?? [];
-    const mount = mounts.find(({ mountPath }) => mountPath === skillPath);
-    assert.ok(
-      mount?.readOnly && mount.subPath === PUBLIC_GITHUB_READ_SKILL,
-      `${container} skill mount missing`,
-    );
-    await kubectl(stack, [
-      "exec",
+  await Promise.all([
+    observeReaderPeer(stack, selected, "inspect").then(() => {
+      log("public reader admission: confirmed");
+    }),
+    kubectl(stack, [
       "-n",
-      namespace,
-      pod,
-      "-c",
-      container,
-      "--",
-      "test",
-      "-r",
-      skillPath,
-    ]);
-    log(`public reader ${container} mount: present`);
-  }
+      harness.metadata.namespace,
+      "get",
+      "networkpolicy",
+      policy,
+      "-o",
+      "name",
+    ]).then((granted) => {
+      assert.ok(granted.stdout.trim(), "selected revision has no reader policy");
+      log("public reader policy: present");
+    }),
+    ...(
+      [
+        [gateway.namespace, gateway.pod, "gateway"],
+        [harness.metadata.namespace, harness.metadata.name, "agent"],
+      ] as const
+    ).map(async ([namespace, pod, container]) => {
+      const [{ stdout }] = await Promise.all([
+        kubectl(stack, ["-n", namespace, "get", "pod", pod, "-o", "json"]),
+        kubectl(stack, [
+          "exec",
+          "-n",
+          namespace,
+          pod,
+          "-c",
+          container,
+          "--",
+          "test",
+          "-r",
+          skillPath,
+        ]),
+      ]);
+      const observed: unknown = JSON.parse(stdout);
+      const { spec } = observed as {
+        spec: {
+          containers: Array<{
+            name: string;
+            volumeMounts?: { mountPath: string; readOnly?: boolean; subPath?: string }[];
+          }>;
+        };
+      };
+      const mounts = spec.containers.find(({ name }) => name === container)?.volumeMounts ?? [];
+      const mount = mounts.find(({ mountPath }) => mountPath === skillPath);
+      assert.ok(
+        mount?.readOnly && mount.subPath === PUBLIC_GITHUB_READ_SKILL,
+        `${container} skill mount missing`,
+      );
+      log(`public reader ${container} mount: present`);
+    }),
+  ]);
 }
 
 export async function publicReadTurn(stack: SmokeStack, selected: CodexAdmission, reader: Reader) {
-  const gateway = await readyGateway(stack, selected.agent.id, selected.revisionId);
-  await assertSelectedReaderProjection(stack, selected, gateway);
-  const status = await gatewaySkillStatus(stack, gateway);
+  const [gateway, harness] = await Promise.all([
+    readyGateway(stack, selected.agent.id, selected.revisionId),
+    revisionHarness(stack, selected.agent, selected.revisionId),
+  ]);
+  const [, status] = await Promise.all([
+    assertSelectedReaderProjection(stack, selected, gateway, harness),
+    gatewaySkillStatus(stack, gateway),
+  ]);
   assert.ok(
     status.skills.some(({ name }) => name === "public-github-read"),
     "managed skill was not discovered",
@@ -464,8 +476,10 @@ export async function proveRetirement(
     }
   }
 
-  const old = await revisionHarness(stack, selected.agent, selected.revisionId);
-  const live = await revisionHarness(stack, control.agent, control.revisionId);
+  const [old, live] = await Promise.all([
+    revisionHarness(stack, selected.agent, selected.revisionId),
+    revisionHarness(stack, control.agent, control.revisionId),
+  ]);
   const held = holdReaderSocket(stack, old, reader.peer.address, 28);
   const stillSelected = holdReaderSocket(stack, live, reader.peer.address, 30);
   try {
@@ -579,47 +593,51 @@ export async function proveRetirement(
       { values: unselected },
     );
     const successor = await retirementWait("successor-deploy", () =>
-      deployAgent(stack, selected.agent),
+      deployAgentRevision(stack, selected.agent),
     );
-    const current = await revisionHarness(stack, selected.agent, successor);
-    const successorPolicy = `allow-public-github-read-${idHash(selected.agent.id)}-rev-${idHash(successor)}`;
-    const { stdout: currentPolicy } = await kubectl(stack, [
-      "-n",
-      current.metadata.namespace,
-      "get",
-      "networkpolicy",
-      successorPolicy,
-      "--ignore-not-found",
-      "-o",
-      "name",
+    const [current, successorGateway] = await Promise.all([
+      revisionHarness(stack, selected.agent, successor.id),
+      readyGateway(stack, selected.agent.id, successor, "reader-successor"),
+    ]);
+    const successorPolicy = `allow-public-github-read-${idHash(selected.agent.id)}-rev-${idHash(successor.id)}`;
+    const [{ stdout: currentPolicy }, , , successorStatus] = await Promise.all([
+      kubectl(stack, [
+        "-n",
+        current.metadata.namespace,
+        "get",
+        "networkpolicy",
+        successorPolicy,
+        "--ignore-not-found",
+        "-o",
+        "name",
+      ]),
+      kubectl(stack, [
+        "exec",
+        "-n",
+        current.metadata.namespace,
+        current.metadata.name,
+        "-c",
+        "agent",
+        "--",
+        "sh",
+        "-c",
+        "test ! -e /home/node/.openclaw/skills/public-github-read/SKILL.md",
+      ]),
+      kubectl(stack, [
+        "exec",
+        "-n",
+        successorGateway.namespace,
+        successorGateway.pod,
+        "-c",
+        "gateway",
+        "--",
+        "sh",
+        "-c",
+        "test ! -e /home/node/.openclaw/skills/public-github-read/SKILL.md",
+      ]),
+      gatewaySkillStatus(stack, successorGateway),
     ]);
     assert.equal(currentPolicy.trim(), "", "unselected successor acquired a reader policy");
-    await kubectl(stack, [
-      "exec",
-      "-n",
-      current.metadata.namespace,
-      current.metadata.name,
-      "-c",
-      "agent",
-      "--",
-      "sh",
-      "-c",
-      "test ! -e /home/node/.openclaw/skills/public-github-read/SKILL.md",
-    ]);
-    const successorGateway = await readyGateway(stack, selected.agent.id, successor);
-    await kubectl(stack, [
-      "exec",
-      "-n",
-      successorGateway.namespace,
-      successorGateway.pod,
-      "-c",
-      "gateway",
-      "--",
-      "sh",
-      "-c",
-      "test ! -e /home/node/.openclaw/skills/public-github-read/SKILL.md",
-    ]);
-    const successorStatus = await gatewaySkillStatus(stack, successorGateway);
     assert.ok(
       !successorStatus.skills.some(({ name }) => name === "public-github-read"),
       "unselected successor discovered the reader skill",
@@ -685,7 +703,7 @@ req.on('error', error => { clearTimeout(timer); process.exit(error.message === '
       "selected=ok peer-withdrawal=confirmed held-socket=closed old-deployment-pod-policy=gone retired-reader-delta=0 retired-provider-delta=0 unselected-reader=0 unselected-provider=0 selected-control=ok controlled-model-provider";
     proofResults.push(proof);
     log(`public reader: ${proof}`);
-    return successor;
+    return successor.id;
   } finally {
     const cleanup = setTimeout(() => {
       held.child.kill("SIGKILL");
@@ -730,6 +748,45 @@ export function clusterEventLines(list: { items?: readonly ClusterEvent[] | null
       }`;
     })
     .join("\n");
+}
+
+// The initialization Job never restarts its containers. A waiting bootstrap can
+// make `logs --all-containers` fail even though an init stage has already exited.
+function reportFailedInit(pod: Pod) {
+  if (pod.metadata.labels?.["app.kubernetes.io/component"] !== "initialization") {
+    return;
+  }
+  type InitStatus = {
+    name?: string;
+    state?: { terminated?: { exitCode?: number; reason?: string } };
+  };
+  const statuses = wireField(pod.status ?? {}, "initContainerStatuses") as InitStatus[] | undefined;
+  if (!Array.isArray(statuses)) {
+    return;
+  }
+  for (const status of statuses) {
+    const stage = status?.name;
+    if (stage !== "installation-check" && stage !== "migration") {
+      continue;
+    }
+    const terminated = status.state?.terminated;
+    const code = terminated?.exitCode;
+    // Kubernetes defines exitCode as int32.
+    if (
+      typeof code !== "number" ||
+      !Number.isInteger(code) ||
+      code === 0 ||
+      code < -2147483648 ||
+      code > 2147483647
+    ) {
+      continue;
+    }
+    const reason = terminated?.reason;
+    const known = reason === "Error" || reason === "OOMKilled" || reason === "ContainerCannotRun";
+    process.stdout.write(
+      `----- platform Pod ${pod.metadata.name} init stage=${stage} state=terminated exitCode=${code} reason=${known ? reason : "unknown"}\n`,
+    );
+  }
 }
 
 export async function diagnostics(stack: (LocalSetup & Partial<SmokeStack>) | undefined) {
@@ -784,9 +841,19 @@ export async function diagnostics(stack: (LocalSetup & Partial<SmokeStack>) | un
       "get",
       "pods",
       "-o",
-      "jsonpath={.items[*].metadata.name}",
+      "json",
     ]);
-    for (const pod of stdout.split(/\s+/).filter(Boolean)) {
+    const pods = podList(stdout).filter(
+      ({ metadata }) =>
+        typeof metadata?.name === "string" &&
+        metadata.name.length <= 253 &&
+        /^[a-z0-9][a-z0-9.-]*$/.test(metadata.name),
+    );
+    for (const pod of pods) {
+      reportFailedInit(pod);
+    }
+    for (const item of pods) {
+      const pod = item.metadata.name;
       await attempt(`platform Pod ${pod} logs`, () =>
         kubectl(stack, [
           "-n",
@@ -799,9 +866,8 @@ export async function diagnostics(stack: (LocalSetup & Partial<SmokeStack>) | un
         ]),
       );
     }
-  } catch (error) {
-    process.stdout.write(
-      `----- platform Pods unavailable: ${(error as Error).message.slice(0, 500)}\n`,
-    );
+  } catch {
+    // Pod JSON, parse errors and kubectl stderr can contain private values.
+    process.stdout.write("----- platform Pods unavailable\n");
   }
 }
