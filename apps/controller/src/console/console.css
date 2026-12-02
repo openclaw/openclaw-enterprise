@@ -2248,7 +2248,8 @@ select:not([multiple])[size="1"] {
    Open Agent UI, finding 2714; dom.mts setUnavailable, finding 2878). It looks like
    button:disabled, but its label, fill and edge fade instead of the button, so its focus ring
    keeps full contrast (finding 2863). */
-button.control-unavailable {
+button.control-unavailable,
+.workspace-files button[aria-disabled="true"] {
   cursor: not-allowed;
   color: color-mix(in srgb, currentColor 60%, var(--color-surface));
   border-color: color-mix(in srgb, var(--color-border-strong) 60%, var(--color-surface));
@@ -3985,12 +3986,6 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 
 .workspace-files .configuration-editor {
   min-height: 200px;
-}
-/* Save stays focusable when the caller lacks Agent operate (aria-disabled, not disabled), so it
-   takes the disabled look here. */
-.workspace-files button[aria-disabled="true"] {
-  cursor: not-allowed;
-  opacity: 0.6;
 }
 
 .credential-status-list {
