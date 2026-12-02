@@ -17,6 +17,7 @@ import {
   providerEndpointFixture,
   tlsPinnedWorkspaceSetupCode,
 } from "../fixtures/kubernetes-provider-endpoint.mjs";
+import { selection } from "../fixtures/strands-box.ts";
 import { gatewayRouting, routedRevision, tenant } from "../helpers/kubernetes-routed-scenarios.mjs";
 
 type Resource = KubernetesObject & {
@@ -145,6 +146,12 @@ function harness(
         patch.metadata.resourceVersion !== current.metadata.resourceVersion
       ) {
         throw conflict();
+      }
+      if (patch.metadata.annotations) {
+        current.metadata.annotations = {
+          ...current.metadata.annotations,
+          ...patch.metadata.annotations,
+        };
       }
       current.spec = { ...current.spec, ...patch.spec };
       current.metadata.resourceVersion = "2";
@@ -767,4 +774,283 @@ test("Strands Box preserves pre-change input hash for interrupted receiver recov
   );
   f.resources.set(f.deployment, tamperedDeployment);
   await assert.rejects(f.provision(), /is not adoptable/);
+});
+
+test("Strands Box cuts over retained and interrupted stock deployments from main while failing closed on tampered policies", async () => {
+  const fixture = providerEndpointFixture({
+    servicePrincipalCredentials: { mode: "disabled" },
+    gatewayRouting,
+  });
+  Object.assign(fixture.sandbox, { implementation: "strands-box" });
+  Object.assign(fixture.revision.compute, {
+    admission: fixture.driver.admitRevision(fixture.revision),
+  });
+  await fixture.prepare();
+  fixture.setGatewayServing();
+  fixture.setSetupAvailable(true);
+  fixture.observePods([fixture.pod("ready")]);
+  assert.equal((await fixture.prepare()).ready, true);
+  const prepared: Context = fixture.provisions[0]!;
+  const stockSecrets = new Map<string, Resource>();
+  for (const name of ["OPENCLAW_NODE_SETUP_CODE", "APP_SERVER_TOKEN"]) {
+    const entry = prepared.requirements.environment.find((item) => item.name === name);
+    assert.ok(entry && "valueFrom" in entry);
+    const { name: secretName, key } = entry.valueFrom.secretKeyRef;
+    const secret = await fixture.core.readNamespacedSecret({ name: secretName });
+    assert.ok(secret.metadata);
+    const data: Record<string, string> = { ...secret.data };
+    if (name === "OPENCLAW_NODE_SETUP_CODE") {
+      const { namespaceId, agentId } = prepared.revision;
+      const url = `wss://${gatewayRouting.hostname}/namespaces/${namespaceId}/agents/${agentId}/node`;
+      data[key] = Buffer.from(tlsPinnedWorkspaceSetupCode(url, Date.now() + 600_000)).toString(
+        "base64",
+      );
+    }
+    stockSecrets.set(`Secret/${secretName}`, { ...secret, metadata: secret.metadata, data });
+  }
+  const dns = { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } };
+  const preChangeStockOptions = selection(prepared.namespace.name);
+  const expectedPreChangeHash = createHash("sha256")
+    .update(JSON.stringify([4, prepared.requirements, preChangeStockOptions, dns, gatewayRouting]))
+    .digest("hex");
+  const expectedNewHash = createHash("sha256")
+    .update(
+      JSON.stringify([
+        4,
+        prepared.requirements,
+        {
+          ...preChangeStockOptions,
+          policy: {
+            ...preChangeStockOptions.policy,
+            network: {
+              ...preChangeStockOptions.policy.network,
+              egressMode: "public-https-443",
+            },
+          },
+        },
+        dns,
+        gatewayRouting,
+      ]),
+    )
+    .digest("hex");
+  assert.notEqual(expectedPreChangeHash, expectedNewHash);
+
+  function stockHarness(options = preChangeStockOptions) {
+    const driver = new StrandsBoxSandboxDriver(options, {
+      id: prepared.revision.sandboxDriverId ?? "strands",
+      authentication: { mode: "inCluster" },
+      dns,
+      routing: gatewayRouting,
+    });
+    const ref = driver.harnessResource({
+      namespace: prepared.namespace,
+      revision: prepared.revision,
+    });
+    const resources = new Map<string, Resource>(
+      [...stockSecrets.entries()].map(([k, v]) => [k, structuredClone(v)]),
+    );
+    const creates: string[] = [];
+    const patches: Resource[] = [];
+    const key = ({ kind, metadata }: Resource) => `${kind}/${metadata.name}`;
+    const notFound = () => Object.assign(new Error("not found"), { statusCode: 404 });
+    const response = (resource: Resource) => {
+      const copy = structuredClone(resource);
+      if (resource.kind === "NetworkPolicy" || resource.kind === "ConfigMap") {
+        return ObjectSerializer.deserialize(copy, `V1${resource.kind}`);
+      }
+      return copy;
+    };
+    const client = {
+      async read(reference: Resource) {
+        const resource = resources.get(key(reference));
+        if (!resource) {
+          throw notFound();
+        }
+        return response(resource);
+      },
+      async create(resource: Resource) {
+        const id = key(resource);
+        creates.push(id);
+        const stored: Resource =
+          resource.kind === "NetworkPolicy"
+            ? JSON.parse(JSON.stringify(ObjectSerializer.serialize(resource, "V1NetworkPolicy")))
+            : structuredClone(resource);
+        stored.metadata.uid = `uid-${id}`;
+        stored.metadata.resourceVersion = "1";
+        resources.set(id, stored);
+        return response(stored);
+      },
+      async patch(
+        patch: Resource,
+        _pretty: string | undefined,
+        _dryRun: string | undefined,
+        _manager: string | undefined,
+        _force: boolean | undefined,
+        strategy: PatchStrategy,
+      ) {
+        patches.push(structuredClone(patch));
+        assert.equal(strategy, PatchStrategy.MergePatch);
+        const current = resources.get(key(patch));
+        assert.ok(current);
+        if (patch.metadata.annotations) {
+          current.metadata.annotations = {
+            ...current.metadata.annotations,
+            ...patch.metadata.annotations,
+          };
+        }
+        current.spec = { ...current.spec, ...patch.spec };
+        current.metadata.resourceVersion = "2";
+        return ObjectSerializer.deserialize(structuredClone(current), "V1NetworkPolicy");
+      },
+    };
+    Object.setPrototypeOf(client, KubernetesObjectApi.prototype);
+    const context: Context = {
+      ...prepared,
+      kubernetes: client,
+      signal: new AbortController().signal,
+    };
+    return {
+      ref,
+      resources,
+      creates,
+      patches,
+      configMap: `ConfigMap/${ref.resourceName}`,
+      deployment: `Deployment/${ref.resourceName}`,
+      policy: `NetworkPolicy/${ref.resourceName}`,
+      service: `Service/${ref.resourceName}`,
+      statusService: `Service/${ref.resourceName}-status`,
+      provision: () => driver.provisionHarness(context),
+    };
+  }
+
+  // Generate a complete set of baseline resources first, then simulate pre-change main resources
+  // carrying expectedPreChangeHash and strict /32 endpoint rules.
+  const baseline = stockHarness();
+  await baseline.provision();
+  const makePreChangeResources = () => {
+    const preChange = new Map<string, Resource>();
+    for (const [id, resource] of baseline.resources.entries()) {
+      const clone = structuredClone(resource);
+      if (clone.metadata.annotations?.["openclaw.dev/strands-box-input-sha256"]) {
+        clone.metadata.annotations["openclaw.dev/strands-box-input-sha256"] = expectedPreChangeHash;
+      }
+      if (clone.kind === "NetworkPolicy" && clone.spec?.egress) {
+        clone.spec.egress = [
+          ...clone.spec.egress.filter(
+            (rule) =>
+              !Array.isArray((rule as { to?: unknown[] }).to) ||
+              !(rule as { to: { ipBlock?: unknown }[] }).to.some(
+                (peer) => peer.ipBlock !== undefined,
+              ),
+          ),
+          {
+            to: [{ ipBlock: { cidr: "198.51.100.42/32" } }],
+            ports: [{ protocol: "TCP", port: 443 }],
+          },
+        ];
+      }
+      preChange.set(id, clone);
+    }
+    return preChange;
+  };
+
+  // 1) Interrupted stock deployment from main (ConfigMap + pinned NetworkPolicy exist before Deployment):
+  const interrupted = stockHarness();
+  const preChangeAll = makePreChangeResources();
+  interrupted.resources.set(
+    interrupted.configMap,
+    structuredClone(preChangeAll.get(interrupted.configMap)!),
+  );
+  interrupted.resources.set(
+    interrupted.policy,
+    structuredClone(preChangeAll.get(interrupted.policy)!),
+  );
+  assert.deepEqual(await interrupted.provision(), interrupted.ref);
+  assert.equal(interrupted.patches.length, 1);
+  // All resources of the resumed pre-change revision share expectedPreChangeHash (matching immutable ConfigMap
+  // for maintainStagedHarness), while NetworkPolicy egress is cut over to public-https-443.
+  assert.equal(
+    interrupted.resources.get(interrupted.policy)?.metadata.annotations?.[
+      "openclaw.dev/strands-box-input-sha256"
+    ],
+    expectedPreChangeHash,
+  );
+  assert.equal(
+    interrupted.resources.get(interrupted.deployment)?.metadata.annotations?.[
+      "openclaw.dev/strands-box-input-sha256"
+    ],
+    expectedPreChangeHash,
+  );
+  const interruptedIpRules = interrupted.resources
+    .get(interrupted.policy)!
+    .spec!.egress!.filter(
+      (rule) =>
+        Array.isArray((rule as { to?: unknown[] }).to) &&
+        (rule as { to: { ipBlock?: unknown }[] }).to.some((peer) => peer.ipBlock !== undefined),
+    );
+  assert.deepEqual(interruptedIpRules, [
+    {
+      to: [
+        { ipBlock: { cidr: "0.0.0.0/0", except: [...STRANDS_BOX_PUBLIC_HTTPS_443_IPV4_EXCEPT] } },
+      ],
+      ports: [{ protocol: "TCP", port: 443 }],
+    },
+    {
+      to: [{ ipBlock: { cidr: "::/0", except: [...STRANDS_BOX_PUBLIC_HTTPS_443_IPV6_EXCEPT] } }],
+      ports: [{ protocol: "TCP", port: 443 }],
+    },
+  ]);
+
+  // 2) Retained/completed stock deployment from main (Deployment + Services + pinned NetworkPolicy):
+  const retained = stockHarness();
+  for (const [id, resource] of makePreChangeResources().entries()) {
+    retained.resources.set(id, resource);
+  }
+  assert.deepEqual(await retained.provision(), retained.ref);
+  assert.equal(retained.creates.length, 0);
+  assert.equal(retained.patches.length, 1);
+  assert.equal(
+    retained.resources.get(retained.policy)?.metadata.annotations?.[
+      "openclaw.dev/strands-box-input-sha256"
+    ],
+    expectedPreChangeHash,
+  );
+  // Subsequent reconcile after cutover is a clean no-op.
+  await retained.provision();
+  assert.equal(retained.patches.length, 1);
+
+  // 3) Tampered pre-change stock NetworkPolicy (/16 range even with expectedPreChangeHash) fails closed:
+  const tamperedPreChange = stockHarness();
+  for (const [id, resource] of makePreChangeResources().entries()) {
+    tamperedPreChange.resources.set(id, resource);
+  }
+  const badPrePolicy = tamperedPreChange.resources.get(tamperedPreChange.policy)!;
+  badPrePolicy.spec!.egress = [
+    ...badPrePolicy.spec!.egress!.filter(
+      (rule) =>
+        !Array.isArray((rule as { to?: unknown[] }).to) ||
+        !(rule as { to: { ipBlock?: unknown }[] }).to.some((peer) => peer.ipBlock !== undefined),
+    ),
+    { to: [{ ipBlock: { cidr: "198.51.0.0/16" } }], ports: [{ protocol: "TCP", port: 443 }] },
+  ];
+  await assert.rejects(tamperedPreChange.provision(), /public-https-443 egress rules differ/);
+
+  // 4) Fresh stock deployment (carrying expectedNewHash) refuses /32 pinned rules:
+  assert.equal(
+    baseline.resources.get(baseline.policy)?.metadata.annotations?.[
+      "openclaw.dev/strands-box-input-sha256"
+    ],
+    expectedNewHash,
+  );
+  const freshTampered = structuredClone(baseline.resources.get(baseline.policy)!);
+  freshTampered.spec!.egress = [
+    ...freshTampered.spec!.egress!.filter(
+      (rule) =>
+        !Array.isArray((rule as { to?: unknown[] }).to) ||
+        !(rule as { to: { ipBlock?: unknown }[] }).to.some((peer) => peer.ipBlock !== undefined),
+    ),
+    { to: [{ ipBlock: { cidr: "198.51.100.42/32" } }], ports: [{ protocol: "TCP", port: 443 }] },
+  ];
+  baseline.resources.set(baseline.policy, freshTampered);
+  await assert.rejects(baseline.provision(), /public-https-443 egress rules differ/);
 });
