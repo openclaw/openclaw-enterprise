@@ -217,6 +217,16 @@ test(
       type: "github-app-installation",
       clientId,
     };
+    // Padding preserves a valid PEM. Reject it before asking GitHub to verify the key.
+    const requests = github.trace.length;
+    const oversized = await inject("POST", clientPath + "/rotate", {
+      kind: "github-app",
+      privateKey: key.padEnd(8193, "\n"),
+    });
+    assert.equal(github.trace.length, requests);
+    assert.equal(oversized.statusCode, 400);
+    assert.match(oversized.body, /8,192 UTF-8 bytes/);
+    assert.ok(!oversized.body.includes("PRIVATE KEY"));
     const wrong = await inject("POST", clientPath + "/rotate", {
       kind: "github-app",
       privateKey: sharedRsaPrivateKeyPem("wrong-app-key").toString(),

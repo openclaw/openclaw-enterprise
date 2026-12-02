@@ -27,7 +27,7 @@ import {
 } from "./github-app-source.ts";
 import type { OpenShellTokenServiceOptions } from "./openshell.ts";
 import type { OpenShellClientSecrets } from "./openshell-clients.ts";
-import { type OpenShellProviderStore, ownershipConflict } from "./openshell-providers.ts";
+import { type OpenShellProviderStore, ownershipConflict } from "./openshell-provider.ts";
 import { githubAppRenewalLeadMs, sourceMaintenanceResult } from "./source-maintenance.ts";
 
 // Keep the normal renewal margin ahead of the Gateway's five-minute minimum

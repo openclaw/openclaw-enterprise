@@ -131,7 +131,7 @@ export async function installTokenServiceDriver(
       ownerSelected: (): boolean => controller.selectedDriver("token_service") === owner,
     };
     const owner: OpenShellTokenServiceDriver = new OpenShellTokenServiceDriver({
-      id: selection.id,
+      driverId: selection.id,
       tokenServiceInstanceId: instanceId,
       backend,
       storeIdentity,

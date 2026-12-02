@@ -1,5 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
-
 import type {
   CredentialClientSecretInstance,
   CredentialClientSecretRegistration,
@@ -13,14 +11,19 @@ import {
   ResourceStateConflictError,
   TokenServiceSourceInputError,
 } from "@openclaw-enterprise/occ";
-import { isNonEmptyString, sha256Hex } from "@openclaw-enterprise/utils";
+import { sha256Hex } from "@openclaw-enterprise/utils";
 
 import { MANAGED_BY, MANAGED_BY_LABEL, type OpenShellGateway } from "../../backends/openshell.ts";
-import type {
-  OpenShellGatewayClient,
-  OpenShellSecretClient,
-  OpenShellWorkspaceSecret,
+import {
+  OpenShellSecretCreateRefusedError,
+  type OpenShellGatewayClient,
 } from "../sandbox/openshell-gateway-client.ts";
+
+import {
+  requireMatchingSecret,
+  secretEndpointDigest,
+  workspaceSecrets,
+} from "./openshell-workspace-secret.ts";
 
 interface Workspace {
   readonly client: OpenShellGatewayClient;
@@ -29,7 +32,7 @@ interface Workspace {
 }
 
 interface Options {
-  readonly id: string;
+  readonly driverId: string;
   readonly tokenServiceInstanceId: string;
   readonly gateway: OpenShellGateway;
   readonly checkStore: (signal: AbortSignal) => Promise<void>;
@@ -44,31 +47,6 @@ function conflict(): never {
   throw new ResourceStateConflictError(
     "The registered Client does not match its original OpenShell Workspace or Secret.",
   );
-}
-
-function requireManagedSecrets(
-  client: OpenShellGatewayClient,
-): asserts client is OpenShellGatewayClient & Omit<OpenShellSecretClient, "revealSecret"> {
-  if (
-    !client.hasNoWorkspaceMembers ||
-    !client.createSecret ||
-    !client.getSecret ||
-    !client.updateSecret ||
-    !client.deleteSecret
-  ) {
-    throw new DependencyUnavailableError(
-      "The Gateway does not support Workspace Secret management.",
-    );
-  }
-}
-
-function checkValue(value: string) {
-  if (!isNonEmptyString(value) || !value.isWellFormed() || Buffer.byteLength(value) > 8192) {
-    throw new TokenServiceSourceInputError(
-      "A Workspace Secret requires a value of at most 8,192 UTF-8 bytes.",
-      "client_secret_invalid",
-    );
-  }
 }
 
 /** Reject any URL the Gateway would change, collapse or refuse before reserving a write. */
@@ -123,29 +101,6 @@ function receipt(client: CredentialClientSecretInstance) {
   return client.backendRef.secretId;
 }
 
-function assertIdentity(
-  placed: {
-    readonly workspace: string;
-    readonly name: string;
-    readonly labels: Readonly<Record<string, string>>;
-    readonly endpoints: string;
-  },
-  secret: OpenShellWorkspaceSecret | undefined,
-  expectedId?: string,
-) {
-  if (
-    !secret ||
-    (expectedId && secret.id !== expectedId) ||
-    secret.workspace !== placed.workspace ||
-    secret.name !== placed.name ||
-    !isDeepStrictEqual(secret.labels, placed.labels) ||
-    sha256Hex(JSON.stringify(secret.allowedEndpoints)) !== placed.endpoints
-  ) {
-    conflict();
-  }
-  return secret;
-}
-
 /**
  * OCC serializes the Client's operations with its durable row lock. Only this Installation
  * may administer the Workspace. Names are never reused, and a late rotation also needs the
@@ -168,23 +123,11 @@ export class OpenShellClientSecrets {
     return client.namespaceId;
   }
 
-  private async exclusive(client: OpenShellGatewayClient, workspace: string, signal: AbortSignal) {
-    requireManagedSecrets(client);
-    if (!(await client.hasNoWorkspaceMembers(workspace, signal))) {
-      throw new ResourceStateConflictError(
-        "Native Client custody requires an exclusively managed Workspace.",
-      );
-    }
-    return client;
-  }
-
   async prepare(
     client: CredentialClientSecretRegistration,
-    value: string,
     signal: AbortSignal,
     namespace?: Readonly<Namespace>,
   ) {
-    checkValue(value);
     const endpoints = checkedEndpoints(client);
     if (
       !namespace ||
@@ -197,12 +140,12 @@ export class OpenShellClientSecrets {
       );
     }
     const placed = await this.options.workspaceFor(namespace, signal);
-    await this.exclusive(placed.client, placed.workspace, signal);
+    await workspaceSecrets(placed.client, placed.workspace, signal);
     this.operator(placed.workspace);
     return {
       workspace: placed.workspace,
       workspaceId: placed.workspaceId,
-      endpoints: sha256Hex(JSON.stringify(endpoints)),
+      endpoints: secretEndpointDigest(endpoints),
     };
   }
 
@@ -223,7 +166,7 @@ export class OpenShellClientSecrets {
   ) {
     const namespaceId = this.owner(client);
     const { workspace, endpoints } = registration(client);
-    const secrets = await this.exclusive(gateway, workspace, signal);
+    const secrets = await workspaceSecrets(gateway, workspace, signal);
     return {
       workspace,
       endpoints,
@@ -232,7 +175,7 @@ export class OpenShellClientSecrets {
       labels: {
         [MANAGED_BY_LABEL]: MANAGED_BY,
         "openclaw.dev/namespace-id": namespaceId,
-        "openclaw.dev/token-service": this.options.id,
+        "openclaw.dev/token-service": this.options.driverId,
         "openclaw.dev/client-id": client.id,
         "openclaw.dev/client-purpose": client.kind,
         "openclaw.dev/client-owner": sha256Hex(
@@ -277,12 +220,8 @@ export class OpenShellClientSecrets {
   }
 
   async register(client: CredentialClientSecretRegistration, value: string, signal: AbortSignal) {
-    checkValue(value);
     const endpoints = checkedEndpoints(client);
-    if (
-      client.backendRef ||
-      sha256Hex(JSON.stringify(endpoints)) !== registration(client).endpoints
-    ) {
+    if (client.backendRef || secretEndpointDigest(endpoints) !== registration(client).endpoints) {
       conflict();
     }
     // Rechecking the Workspace only reads metadata. A failure here proves this
@@ -290,19 +229,17 @@ export class OpenShellClientSecrets {
     const placed = await this.live(client, signal).catch(() => {
       throw new ClientRegistrationRefusedError();
     });
-    const created = assertIdentity(
-      placed,
-      await placed.secrets.createSecret(
-        placed.workspace,
-        placed.name,
-        value,
-        endpoints,
-        placed.labels,
-        signal,
-      ),
-    );
+    const created = await placed.secrets
+      .createSecret(placed.workspace, placed.name, value, endpoints, placed.labels, signal)
+      .catch((error: unknown) => {
+        if (error instanceof OpenShellSecretCreateRefusedError) {
+          throw new ClientRegistrationRefusedError();
+        }
+        throw error;
+      });
+    requireMatchingSecret(placed, created);
     const after = await this.live(client, signal);
-    assertIdentity(
+    requireMatchingSecret(
       after,
       await after.secrets.getSecret(after.workspace, after.name, signal),
       created.id,
@@ -313,7 +250,7 @@ export class OpenShellClientSecrets {
   private async current(client: CredentialClientSecretInstance, signal: AbortSignal) {
     const id = receipt(client);
     const placed = await this.live(client, signal);
-    const secret = assertIdentity(
+    const secret = requireMatchingSecret(
       placed,
       await placed.secrets.getSecret(placed.workspace, placed.name, signal),
       id,
@@ -336,9 +273,8 @@ export class OpenShellClientSecrets {
   }
 
   async rotate(client: CredentialClientSecretInstance, value: string, signal: AbortSignal) {
-    checkValue(value);
     const placed = await this.current(client, signal);
-    const updated = assertIdentity(
+    const updated = requireMatchingSecret(
       placed,
       await placed.secrets.updateSecret(
         placed.workspace,
@@ -393,7 +329,7 @@ export class OpenShellClientSecrets {
     const placed = await this.live(client, signal);
     const secret = await placed.secrets.getSecret(placed.workspace, placed.name, signal);
     if (secret) {
-      assertIdentity(placed, secret, id);
+      requireMatchingSecret(placed, secret, id);
       await placed.secrets.deleteSecret(placed.workspace, placed.name, signal);
     }
   }
@@ -418,7 +354,7 @@ export class OpenShellClientSecrets {
       // still executing. Once the original ID was committed, absence settles it.
       return expected && mode === "cleanup" ? "removed" : "pending";
     }
-    assertIdentity(placed, secret, expected);
+    requireMatchingSecret(placed, secret, expected);
     if (!expected) {
       return {
         observedRef: { workspaceId: registration(client).workspaceId, secretId: secret.id },
@@ -427,7 +363,7 @@ export class OpenShellClientSecrets {
     await placed.secrets.deleteSecret(placed.workspace, placed.name, signal);
     const remaining = await placed.secrets.getSecret(placed.workspace, placed.name, signal);
     if (remaining) {
-      assertIdentity(placed, remaining, expected);
+      requireMatchingSecret(placed, remaining, expected);
     }
     return !remaining && mode === "cleanup" ? "removed" : "pending";
   }
