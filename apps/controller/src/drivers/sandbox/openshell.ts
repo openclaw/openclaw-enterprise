@@ -4307,22 +4307,8 @@ export class OpenShellSandboxDriver implements SandboxDriver {
     const client = this.gatewayClientForNamespace(sandbox.namespaceName);
     const workspace = workspaceName(context.namespace);
     const selector = { name: sandbox.resourceName, workspace };
-    const enrollForAudit = async (live: OpenShellSandboxResponse) => {
-      if (this.runtimeAudit === undefined) {
-        return;
-      }
-      if (
-        live.id === undefined ||
-        live.annotations["openclaw.dev/namespace-id"] !== context.revision.namespaceId ||
-        live.annotations["openclaw.dev/agent-id"] !== context.revision.agentId ||
-        live.annotations["openclaw.dev/revision-id"] !== context.revision.id
-      ) {
-        throw new OpenShellSandboxConfigurationFailure(
-          "OpenShell returned no revision-owned Sandbox ID for audit.",
-        );
-      }
-      await this.runtimeAudit.bind(context.revision, live.id);
-    };
+    const enrollForAudit = (live: OpenShellSandboxResponse) =>
+      this.enrollForAudit(context.revision, live);
     const requestIds = createRequestIds(context.revision.id);
     const codex = context.revision.harness.id === "codex";
     const exposed = exposesHarnessPort(context.requirements, codex);
@@ -4498,6 +4484,42 @@ export class OpenShellSandboxDriver implements SandboxDriver {
     }
     await enrollForAudit(existing);
     return sandbox;
+  }
+
+  private async enrollForAudit(
+    revision: Readonly<AgentRevision>,
+    live: OpenShellSandboxResponse,
+  ): Promise<void> {
+    if (this.runtimeAudit === undefined) {
+      return;
+    }
+    if (
+      live.id === undefined ||
+      live.annotations["openclaw.dev/namespace-id"] !== revision.namespaceId ||
+      live.annotations["openclaw.dev/agent-id"] !== revision.agentId ||
+      live.annotations["openclaw.dev/revision-id"] !== revision.id
+    ) {
+      throw new OpenShellSandboxConfigurationFailure(
+        "OpenShell returned no revision-owned Sandbox ID for audit.",
+      );
+    }
+    await this.runtimeAudit.bind(revision, live.id);
+  }
+
+  async enrollStagedHarnessAudit(context: SandboxHarnessContext, sandboxId: string): Promise<void> {
+    if (this.runtimeAudit === undefined) {
+      return;
+    }
+    this.requireStagedRevision(context);
+    const ref = this.sandboxRef(context);
+    const live = await this.gatewayClientForNamespace(ref.namespaceName).getSandbox(
+      { workspace: workspaceName(context.namespace), name: ref.resourceName },
+      context.signal,
+    );
+    if (live === undefined || live.id !== sandboxId) {
+      throw new OpenShellSandboxConfigurationFailure("The staged Sandbox target is unavailable.");
+    }
+    await this.enrollForAudit(context.revision, live);
   }
 
   gitRuntimeProviderName(revision: Readonly<AgentRevision>): string {
