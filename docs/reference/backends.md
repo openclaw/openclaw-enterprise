@@ -136,8 +136,10 @@ Driver; admitted Agents must use a supported
 The OpenShell Backend holds the connection to one OpenShell gateway deployment.
 These paths are the files Helm `backend.openshell.clientSecretName` projects
 (`ca.crt`, `tls.crt`, `tls.key` under `/etc/openclaw/openshell`). The chart
-mounts the mTLS files for the ordinary Gateway connection. If you use a bearer
-token file or separate `operatorTls` pair, mount those files separately.
+mounts the mTLS files for the ordinary gateway connection. Supply any bearer
+token file separately. For OpenShell-owned Gateway credentials, use the
+[development API and Worker setup](drivers/kubernetes-compute/gateway-credentials.md#configure-both-development-processes).
+The stock production chart cannot select that TokenService owner.
 
 ```yaml
 backend:

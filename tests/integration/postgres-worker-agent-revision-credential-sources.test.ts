@@ -21,10 +21,7 @@ import {
 } from "../../packages/occ/src/index.ts";
 import { installationControllerOptions } from "../../apps/controller/src/composition/installation-config.ts";
 import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
-import {
-  gatewayStartupSourceDelivery,
-  installTokenServiceDriver,
-} from "../../apps/controller/src/composition/token-service.ts";
+import { installTokenServiceDriver } from "../../apps/controller/src/composition/token-service.ts";
 import { resolveApprovedHarness } from "../../apps/controller/src/composition/production-harness.ts";
 import {
   MANAGED_BY,
@@ -59,9 +56,6 @@ import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { jsonLineDestination } from "../helpers/json-lines.ts";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
-import type { FixtureDriver } from "../helpers/kubernetes-workspace-setup.ts";
-import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
-import { createDedicatedDeployKubernetesFixture } from "../conformance/kubernetes-dedicated-deploy-fixture.ts";
 import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
 import { waitFor } from "../helpers/wait-for.ts";
 import { auditEvent } from "./postgres-namespace-iam-fixture.ts";
@@ -69,6 +63,7 @@ import { buildSandboxInstallation } from "./sandbox-driver-installation-fixture.
 import { createRuntimeComputeDriver } from "./postgres-agent-provisioning-transport-fixture.ts";
 import {
   createCredentialSourceRevisionCases,
+  gatewaySourceWorkerFixture,
   removeSourceGrant,
 } from "./postgres-worker-credential-scenarios.ts";
 
@@ -76,185 +71,6 @@ import {
 // through the shared fixture and the process owns its teardown backstop.
 const cases = createCredentialSourceRevisionCases(import.meta.url);
 after(cases.cleanup);
-
-async function gatewaySourceWorkerFixture(
-  fixture: RevisionFixture,
-  context: TestContext,
-  options: { channelRuntime?: boolean; paired?: boolean } = {},
-) {
-  const installation = options.paired
-    ? buildSandboxInstallation()
-    : createInstallationDriverConfiguration();
-  installation.drivers.compute.id = fixture.compute.id;
-  if (options.paired) {
-    const { configuration } = installation.drivers.compute;
-    Reflect.deleteProperty(configuration.network, "gatewayClients");
-    Object.assign(configuration, {
-      gatewayRouting: {
-        hostname: "agents.example.test",
-        gatewayName: "gateways",
-        gatewayNamespace: "occ-system",
-        envoyNamespace: "envoy",
-      },
-    });
-    Object.assign(configuration.runtime, { channelEgress: channelEgressOptions });
-  }
-  Object.assign(installation.drivers, {
-    token_service: { id: "occ", configuration: {} },
-  });
-  const loaded = await loadInstallationFile(context, installation);
-  assert.ok(loaded);
-  const compute = options.paired
-    ? loaded.computeDriver
-    : createTestKubernetesComputeDriver(fixture.compute.id, {
-        gatewayRuntime: true,
-        ...(options.channelRuntime === undefined ? {} : { channelRuntime: options.channelRuntime }),
-        privateStatus: true,
-      });
-  const { core, driver: secretDriver } = useInstallationSecretDriver(fixture.controller);
-  core.secretUid = randomUUID();
-  const runtime = {
-    ...loaded,
-    computeDriver: compute,
-    secretDriver,
-    installation: {
-      ...loaded.installation,
-      ...(options.paired && {
-        sandboxNetworkPolicyCeiling: ["chatgpt.com", "auth.openai.com"].map((host, index) => ({
-          id: `account-egress-${index}`,
-          binary: OPEN_SHELL_CODEX_BINARIES[0],
-          host,
-          ports: [{ from: 443, to: 443 }],
-        })),
-      }),
-      drivers: {
-        ...loaded.installation.drivers,
-        secret: { ...loaded.installation.drivers.secret, id: secretDriver.id },
-      },
-    },
-  };
-  const controller = new OpenClawController(fixture.installation, {
-    state: fixture.state,
-    ...installationControllerOptions(runtime.installation),
-    gatewayStartupSourceDelivery: gatewayStartupSourceDelivery(runtime),
-    ...(options.paired && {
-      nativeWorkerSupport: "custom-image",
-      backends: runtime.installation.backend,
-      namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
-    }),
-    recordOperations: true,
-  });
-  for (const capability of ["iam", "configuration"] as const) {
-    const driver = fixture.controller.selectedDriver(capability);
-    controller.registerDriver(driver);
-    controller.selectDriver(capability, driver.id);
-  }
-  for (const driver of [compute, secretDriver]) {
-    controller.registerDriver(driver);
-    controller.selectDriver(driver.capability, driver.id);
-  }
-  installSelectedSandboxDrivers(controller, runtime);
-  await installTokenServiceDriver(controller, runtime, fixture.state);
-  assert.ok(controller.selectedDriver("token_service") instanceof OCCTokenServiceDriver);
-
-  const namespaceId = fixture.namespace.id;
-  const namespace = core.addNamespace(namespaceId);
-  const namespaceObject = core.namespaces.get(namespace);
-  assert.ok(namespaceObject);
-  const placeholder = { id: "pending" };
-  const transport = createDedicatedDeployKubernetesFixture(
-    {
-      namespace,
-      gatewayName: "pending",
-      state: { gatewayAppliesBinding: false },
-      revision: placeholder,
-      sandboxDriver: undefined,
-      clock: undefined,
-    },
-    (save) => {
-      save({ apiVersion: "v1", kind: "Namespace", ...namespaceObject });
-      for (const policy of (compute as unknown as FixtureDriver).networkPolicies(
-        { namespaceId },
-        { name: namespace, plane: "control" },
-      )) {
-        save(policy);
-      }
-    },
-  );
-  const stagedWrites: string[] = [];
-  const createSecret = transport.clients.core.createNamespacedSecret!;
-  Reflect.set(
-    compute,
-    "apiClients",
-    Promise.resolve({
-      ...transport.clients,
-      core: {
-        ...transport.clients.core,
-        listNamespace: core.listNamespace.bind(core),
-        async createNamespacedSecret(request: Parameters<typeof createSecret>[0]) {
-          if (request.body.metadata.name.startsWith("gateway-secrets-")) {
-            stagedWrites.push(request.body.metadata.name);
-          }
-          return createSecret(request);
-        },
-        async listNamespacedPod() {
-          return { items: [] };
-        },
-      },
-      apps: {
-        ...transport.clients.apps,
-        async listNamespacedDeployment() {
-          return { items: [] };
-        },
-      },
-      version: {
-        async getCode() {
-          return { gitVersion: "v1.35.0" };
-        },
-      },
-    }),
-  );
-
-  const beforeEnrollment = new Set(core.secrets.keys());
-  const enroll = (
-    secret: string = randomUUID(),
-    providerPreset: "openai" | "codex-pat" | null = "openai",
-  ) =>
-    controller.createManagedCredentialSource(
-      fixture.actor.id,
-      namespaceId,
-      {
-        type: "static",
-        name: `Gateway startup ${randomUUID()}`,
-        lifecycleConfig: { settings: {} },
-        ...(providerPreset === null ? {} : { providerPreset }),
-        secret,
-      },
-      (ref, phase) => ({
-        ...auditEvent(
-          fixture.installation.id,
-          namespaceId,
-          fixture.actor.id,
-          "openclaw.credential_sources.create",
-          ref,
-        ),
-        ...(phase ? { details: { phase } } : {}),
-      }),
-    );
-  return {
-    compute,
-    controller,
-    core,
-    runtime,
-    transport,
-    namespaceId,
-    namespace,
-    placeholder,
-    stagedWrites,
-    enroll,
-    beforeEnrollment,
-  };
-}
 
 async function enrollSlack(worker: Awaited<ReturnType<typeof gatewaySourceWorkerFixture>>) {
   const { controller, core, enroll, beforeEnrollment } = worker;
@@ -2154,7 +1970,7 @@ async function copyProvisioningActorBindings(fixture: RevisionFixture, principal
 cases.revisionTest(
   "guided provisioning admits a dedicated model Source through the Worker handoff",
   async (fixture, context) => {
-    const worker = await gatewaySourceWorkerFixture(fixture, context, { paired: true });
+    const worker = await gatewaySourceWorkerFixture(fixture, context, { paired: "occ" });
     const { controller, compute, runtime, namespaceId, enroll, core } = worker;
     const { channel, configuration, configurationDriver, effects } = await enrollSlack(worker);
     const before = new Set(core.secrets.keys());

@@ -18,7 +18,10 @@ import {
 import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
 import type { OpenShellStoredProviderProfile } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
 import { OpenShellTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/openshell.ts";
-import type { OpenShellBackendConfiguration } from "../../packages/contracts/src/index.ts";
+import {
+  createSourceWorkspace,
+  openShellSourceBackend,
+} from "./openshell-token-service-fixture.ts";
 import { createAuthenticatedControllerRequest } from "../helpers/auth-session.ts";
 import { controllerIAMConfiguration, defaultUsersIAM } from "../helpers/default-users-iam.ts";
 import { createCredentialProxyInstallationConfiguration } from "../helpers/installation-driver-configuration.ts";
@@ -26,12 +29,6 @@ import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { databaseUrl } from "../helpers/postgres-database.mjs";
-
-function required(name: string): string {
-  const value = process.env[`OCC_TEST_OPENSHELL_TOKEN_SERVICE_${name}`];
-  assert.ok(value, `Missing OpenShell TokenService test input: ${name}`);
-  return value;
-}
 
 function credentialEnvironment(profile: OpenShellStoredProviderProfile | undefined): string {
   const credentials = profile?.definition?.credentials;
@@ -60,14 +57,9 @@ test(
         database.pathname.startsWith("/openclaw_ci_"),
       "Use an isolated loopback PostgreSQL database with the limited application role.",
     );
-    const endpoint = new URL(required("GATEWAY_ENDPOINT"));
-    assert.equal(endpoint.protocol, "https:");
-    assert.ok(["127.0.0.1", "[::1]", "localhost"].includes(endpoint.hostname));
-
-    const ownerId = "openshell";
     const installationFixture = createCredentialProxyInstallationConfiguration();
     const { configuration, iam, compute, secret, sandbox } = installationFixture.drivers;
-    async function connect(operatorTls?: OpenShellBackendConfiguration["operatorTls"]) {
+    async function connect(operator: boolean) {
       const drivers = await loadInstallationFile(
         t,
         {
@@ -79,25 +71,9 @@ test(
             compute,
             secret,
             sandbox,
-            token_service: { id: ownerId, configuration: {} },
+            token_service: { id: "openshell", configuration: {} },
           },
-          backend: [
-            {
-              type: "openshell",
-              id: "openshell-token-service-gateway",
-              drivers: { sandbox: sandbox.id, token_service: ownerId },
-              configuration: {
-                endpoint: endpoint.origin,
-                rootCertificatePath: required("CA_FILE"),
-                auth: {
-                  mode: "mtls",
-                  certificatePath: required("MANAGEMENT_CERT_FILE"),
-                  privateKeyPath: required("MANAGEMENT_KEY_FILE"),
-                },
-                operatorTls,
-              },
-            },
-          ],
+          backend: [openShellSourceBackend(sandbox.id, operator)],
         },
         { mode: "development" },
       );
@@ -140,7 +116,7 @@ test(
       };
     }
 
-    const management = await connect();
+    const management = await connect(false);
     const { app, controller, inject, pool, principal, state, backend, occSecretStorage } =
       management;
     await controller.applyIAMConfiguration();
@@ -154,35 +130,12 @@ test(
     const namespaceId: string = createdNamespace.json().data.id;
     const workspace = occSecretStorage.addNamespace(namespaceId);
     await controller.handleNamespaceLifecycle(principal.id, namespaceId, "ready");
-    const client = backend.client.clientForNamespace(workspace);
-    const { id: workspaceId } = await client
-      .createWorkspace(
-        workspace,
-        { [MANAGED_BY_LABEL]: MANAGED_BY, "openclaw.dev/namespace-id": namespaceId },
-        t.signal,
-      )
-      .catch((error: unknown) => {
-        backend.client.close();
-        throw error;
-      });
-    assert.ok(workspaceId);
-    t.after(async () => {
-      try {
-        const signal = AbortSignal.timeout(15_000);
-        const current = await client.getWorkspace(workspace, signal);
-        if (current !== undefined) {
-          assert.equal(
-            current.id,
-            workspaceId,
-            "Cleanup owns only the Workspace created by this test.",
-          );
-          await client.deleteWorkspace(workspace, signal);
-          assert.equal(await client.getWorkspace(workspace, signal), undefined);
-        }
-      } finally {
-        backend.client.close();
-      }
-    });
+    const { client, workspaceId } = await createSourceWorkspace(
+      t,
+      backend.client,
+      workspace,
+      namespaceId,
+    );
     const owner = controller.selectedDriver("token_service");
     assert.ok(owner instanceof OpenShellTokenServiceDriver);
 
@@ -268,10 +221,7 @@ test(
       /requires operatorTls/,
     );
     // A second controller opens the same store with the separate operator identity.
-    const operator = await connect({
-      certificatePath: required("OPERATOR_CERT_FILE"),
-      privateKeyPath: required("OPERATOR_KEY_FILE"),
-    });
+    const operator = await connect(true);
     t.after(() => operator.backend.client.close());
     operator.occSecretStorage.addNamespace(namespaceId);
     const verifier = operator.backend.client.credentialClientForNamespace(workspace);
