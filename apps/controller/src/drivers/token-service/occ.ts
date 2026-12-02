@@ -609,7 +609,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     let source: OAuthCredentialSource;
     if (input.consent.kind === "connection_template") {
       if (!input.connectionTemplateId) {
-        throw new ScopeViolationError("The OAuth Source requires its approved Template.");
+        throw new ScopeViolationError("The OAuth Source requires its Connection Template.");
       }
       source = {
         ...common,

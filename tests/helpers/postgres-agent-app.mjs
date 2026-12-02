@@ -170,7 +170,10 @@ export async function createPostgresAgentApp(
       method,
       url,
       headers: {
-        host: "127.0.0.1",
+        host:
+          appOptions?.publicOrigin && url.startsWith("/oauth/callback")
+            ? new URL(appOptions.publicOrigin).host
+            : "127.0.0.1",
         ...authenticatedHeaders(session),
         ...(body === undefined ? {} : { "content-type": "application/json" }),
       },

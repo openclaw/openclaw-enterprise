@@ -52,6 +52,7 @@ function registrationFromRow(row: Row): Readonly<StoredCredentialClient> {
     ...common,
     kind: "oauth2",
     issuer: text(row, "issuer"),
+    allowedTokenUrls: row.allowed_token_urls as string[],
     clientId: text(row, "client_id"),
     tokenEndpointAuthMethod:
       row.token_endpoint_auth_method as OAuthClient["tokenEndpointAuthMethod"],
@@ -205,8 +206,8 @@ export function postgresCredentialClients(
       await client.query(
         `INSERT INTO occ.oauth_clients
          (id, kind, namespace_id, issuer, client_id, token_service_instance_id, created_at, display_name,
-          token_endpoint_auth_method, app_id, cleanup_after, registration_state, registration_ref)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+          token_endpoint_auth_method, app_id, cleanup_after, registration_state, registration_ref, allowed_token_urls)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
         [
           registration.id,
           registration.kind,
@@ -221,6 +222,7 @@ export function postgresCredentialClients(
           cleanupAfter ?? null,
           cleanupAfter === undefined ? "published" : "reserved",
           registration.registrationRef ?? null,
+          oauth?.allowedTokenUrls ?? [],
         ],
       );
       return immutableCopy(registration);

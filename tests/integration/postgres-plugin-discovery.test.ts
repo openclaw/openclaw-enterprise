@@ -294,6 +294,7 @@ test(
       issuer: slot.issuer,
       displayName: "Slack public client",
       clientId: `slack-probe-${randomUUID()}`,
+      allowedTokenUrls: [template.json().data.current.tokenUrl],
       tokenEndpointAuthMethod: "none",
     });
     assert.equal(client.statusCode, 201, client.body);
@@ -379,6 +380,7 @@ test(
       issuer,
       displayName: "Google confidential client",
       clientId: `google-admission-${randomUUID()}`,
+      allowedTokenUrls: [tokenUrl],
       tokenEndpointAuthMethod: "client_secret_basic",
       clientSecret: randomUUID(),
     });
