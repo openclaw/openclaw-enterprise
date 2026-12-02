@@ -156,7 +156,7 @@ export function pluginCredentialRequests(
         destination.host === host &&
         destination.port === port &&
         ("method" in destination
-          ? template.mode === "static_bearer" &&
+          ? template.mode === "static" &&
             destination.method === "POST" &&
             pathCovered(path, destination.path)
           : template.mode === "mcp_discovery" && destination.path === path),

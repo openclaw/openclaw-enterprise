@@ -58,6 +58,18 @@ const appliedPatches: readonly AppliedPatch[] = [
     file: "openclaw-http-chat-input.patch",
     sha256: "5a90575bfe5c44b76dab5c68d2ab21f219c2e66dc2b3d3d7660da2f70b1b2087",
   },
+  {
+    file: "openclaw-worker-model-observations.patch",
+    sha256: "478c10a8145f8877fb00e64b549566463c832ee65dce0f709c3c0d6824763f4a",
+  },
+  {
+    file: "openclaw-approval-reviewer-attribution.patch",
+    sha256: "3d171021444609867a280d44d53047e31e7a043e1db18ca65519d6146866485d",
+  },
+  {
+    file: "openclaw-tool-attempt-observations.patch",
+    sha256: "b135466e8a21996644ddcdedc6337628886f4cc3d34db4ec75d93ec00f077a27",
+  },
 ];
 const runtimePaths = new Set([
   "dist",

@@ -1,4 +1,5 @@
 import {
+  inferenceKeyDestination,
   modelProviderRequestApproved,
   normalizeInferenceBaseUrl,
   type StaticKeyTemplateValues,
@@ -9,7 +10,7 @@ import { asRecord, splitModelRef } from "@openclaw-enterprise/utils";
 import { OPEN_SHELL_CODEX_BINARIES } from "../drivers/sandbox/openshell-codex-artifacts.ts";
 
 const openAiStaticTemplate = {
-  mode: "static_bearer",
+  mode: "static",
   destinations: [{ method: "POST", host: "api.openai.com", port: 443, path: "/v1/responses" }],
 } as const satisfies StaticKeyTemplateValues;
 
@@ -21,10 +22,10 @@ const codexAccountDestinations = [
   { method: "GET", host: "chatgpt.com", port: 443, path: "/backend-api/wham/config/bundle" },
 ] as const satisfies StaticKeyTemplateValues["destinations"];
 
-/** The source preset chooses credential authority; the saved model selection chooses its consumer. */
+/** The source preset or Static Template chooses credential authority; the saved model selection chooses its consumer. */
 export const resolveModelCredentialPreset: NonNullable<
   ControllerOptions["modelCredentialPreset"]
-> = ({ presetId, configuration, harness }): ModelCredentialPreset | undefined => {
+> = ({ presetId, template, configuration, harness }): ModelCredentialPreset | undefined => {
   if (harness.id !== "openclaw" && harness.id !== "codex") {
     return undefined;
   }
@@ -70,7 +71,11 @@ export const resolveModelCredentialPreset: NonNullable<
       projection: { environment: "CODEX_ACCESS_TOKEN", presentation: "bearer" },
     };
   }
-  if (presetId !== "openai") {
+  if (presetId !== undefined && presetId !== "openai") {
+    return undefined;
+  }
+  const approvedTemplate = presetId === "openai" ? openAiStaticTemplate : template;
+  if (approvedTemplate?.mode !== "static") {
     return undefined;
   }
   if (
@@ -95,18 +100,23 @@ export const resolveModelCredentialPreset: NonNullable<
       baseUrl: normalizeInferenceBaseUrl(providerSettings.baseUrl),
       protocol,
     };
-    if (!modelProviderRequestApproved(provider, openAiStaticTemplate)) {
+    if (!modelProviderRequestApproved(provider, approvedTemplate)) {
       return undefined;
     }
-    const destinations =
+    const standaloneWebSearch =
       harness.id === "codex" &&
       harness.mode === "dedicated" &&
-      providerSettings.supportsStandaloneWebSearch === true
-        ? [
-            ...openAiStaticTemplate.destinations,
-            { method: "POST", host: "api.openai.com", port: 443, path: "/v1/alpha/search" },
-          ]
-        : openAiStaticTemplate.destinations;
+      providerSettings.supportsStandaloneWebSearch === true;
+    if (standaloneWebSearch && presetId !== "openai") {
+      return undefined;
+    }
+    const inferenceDestination = inferenceKeyDestination(provider.baseUrl, provider.protocol);
+    const destinations = standaloneWebSearch
+      ? [
+          inferenceDestination,
+          { method: "POST", host: "api.openai.com", port: 443, path: "/v1/alpha/search" },
+        ]
+      : [inferenceDestination];
     return {
       providerId: selected.provider,
       provider,
