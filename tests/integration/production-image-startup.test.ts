@@ -112,7 +112,6 @@ function productionInstallation() {
       sandbox: {
         id: "sandbox-openshell",
         configuration: {
-          integrationMode: "legacy",
           gateway: {},
           kubernetes: {
             serviceAccount: { mode: "gatewayConfigured" },

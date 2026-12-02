@@ -14,7 +14,6 @@ type RefusalDetail = ConfigurationValidationError["error"]["details"][number];
 
 export function openShellWorkspaceHarnessConfiguration() {
   const configuration = {
-    integrationMode: "legacy" as NonNullable<OpenShellSandboxDriverOptions["integrationMode"]>,
     gateway: {},
     kubernetes: {
       userNamespaces: false,
@@ -23,7 +22,7 @@ export function openShellWorkspaceHarnessConfiguration() {
       } satisfies OpenShellSandboxDriverOptions["kubernetes"]["serviceAccount"],
       sandboxDataMount: {
         subPath: "workspace",
-        mountPath: "/sandbox/enterprise",
+        mountPath: "/sandbox/oce/workspace",
         readOnly: false,
       },
     },

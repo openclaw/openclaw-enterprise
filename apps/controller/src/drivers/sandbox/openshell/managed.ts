@@ -12,6 +12,7 @@ import type {
   SandboxResourceRef,
 } from "@openclaw-enterprise/contracts";
 import {
+  SandboxNamespaceRefusedError,
   SandboxNetworkPolicyConflictError,
   SandboxRevisionUnsupportedError,
 } from "@openclaw-enterprise/occ";
@@ -26,8 +27,6 @@ import {
   verifyWorkspaceOwnership,
   workspaceLabels,
   workspaceName,
-  type OpenShellSandboxDriverOptions,
-  type OpenShellSandboxDriverSelection,
   type WorkspaceNodeBinding,
 } from "./driver.ts";
 import {
@@ -68,34 +67,7 @@ function requireManagedTemplate(sandbox: OpenShellSandboxResponse): void {
 export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
   readonly workspaceStorage = "provider" as const;
 
-  constructor(options: OpenShellSandboxDriverOptions, selection: OpenShellSandboxDriverSelection) {
-    super(options, selection);
-    if (
-      options.integrationMode !== "service" ||
-      options.gateway.operatorNamespaceLabels !== undefined ||
-      options.gateway.operatorWorkspaceResources !== undefined ||
-      options.gateway.networkPolicyResources !== undefined ||
-      options.gateway.readiness !== undefined ||
-      options.kubernetes.sandboxDataMount.claimName !== undefined ||
-      options.kubernetes.sandboxDataMount.subPath !== "workspace" ||
-      (options.sandboxNamePrefix !== undefined && options.sandboxNamePrefix !== "oc") ||
-      options.kubernetes.sandboxDataMount.mountPath !== DATA + "/workspace" ||
-      options.kubernetes.sandboxDataMount.readOnly ||
-      options.policy.filesystem?.readOnly?.some(
-        (path) => path === "/sandbox" || path.startsWith("/sandbox/"),
-      )
-    ) {
-      throw new Error(
-        "OpenShell service integration requires integrationMode: service, writable /sandbox, /sandbox/oce/workspace, and no operator namespace resources or PVC selection.",
-      );
-    }
-  }
-
   override readonly harnessHome = `${RUNTIME_ROOT}/home`;
-
-  protected override requireLegacyIntegration(_operation: string): void {
-    // All overridden storage and lifecycle paths use the managed Workspace API.
-  }
 
   protected override workspaceInitializationPath(_context: SandboxHarnessContext): string {
     // The image bootstrap owns this retained directory; managed storage has no PVC mounts.
@@ -103,6 +75,24 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
   }
 
   override async ensureNamespace(context: SandboxNamespaceContext): Promise<void> {
+    try {
+      await this.ensureWorkspace(context);
+    } catch (error) {
+      const response = asRecord(error);
+      // A gateway identity refusal is permanent; transient transport errors still retry.
+      const grpcCode = typeof response?.details === "string" ? response.code : undefined;
+      if (grpcCode === 7 || grpcCode === 16) {
+        const reason = grpcCode === 7 ? "PERMISSION_DENIED" : "UNAUTHENTICATED";
+        throw new SandboxNamespaceRefusedError(
+          `OpenShell refused the controller gateway identity with gRPC ${reason}.`,
+          { cause: error },
+        );
+      }
+      throw error;
+    }
+  }
+
+  private async ensureWorkspace(context: SandboxNamespaceContext): Promise<void> {
     const client = this.gatewayClientForNamespace(context.namespace.name);
     await client.health(context.signal);
     const name = workspaceName(context.namespace);
@@ -775,11 +765,6 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     return policy.state === "POLICY_STATUS_LOADED" && policy.activeVersion === policy.version
       ? observation
       : { state: "starting" };
-  }
-
-  override async workspaceNodePeerLabels(): Promise<undefined> {
-    // Managed nodes use OCE's Envoy route; their network placement belongs to OpenShell.
-    return undefined;
   }
 
   override async withdrawHarnessExposure(context: SandboxHarnessWithdrawalContext): Promise<void> {

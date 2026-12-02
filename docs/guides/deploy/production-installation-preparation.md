@@ -94,8 +94,7 @@ fi
 Use the controller from the same release as the runtime. Native Git does not
 require a controller built with approved runtime image digests. Select a
 Dedicated Codex or OpenClaw Agent, configure the paired OpenShell Sandbox and
-Credential Proxy, and grant repository access through the Agent API. Dedicated
-OpenClaw requires service mode. See [GitHub App setup](../repository-credentials.md#set-github-app-access-for-an-openshell-agent)
+Credential Proxy, and grant repository access through the Agent API. See [GitHub App setup](../repository-credentials.md#set-github-app-access-for-an-openshell-agent)
 and [manual Git verification](../../testing/manual-tests.md).
 
 ### Build through a package registry mirror

@@ -294,7 +294,7 @@ function openShellGitCase(mode: "configured" | "live") {
     assert.equal(installation.drivers.compute.configuration.images.gateway, fixtureRelease.gateway);
     assert.equal(installation.drivers.compute.configuration.images.agent, fixtureRelease.agent);
     const sandboxConfiguration = installation.drivers.sandbox.configuration;
-    sandboxConfiguration.integrationMode = "service";
+
     sandboxConfiguration.kubernetes.sandboxDataMount.mountPath = "/sandbox/oce/workspace";
     sandboxConfiguration.policy.networkPolicies[0]!.endpoints[0]!.host = "baseline.example.test";
     Object.assign(installation.drivers, {
@@ -4261,7 +4261,7 @@ test(
       agent: fixtureRelease.agent,
     };
     const sandboxConfiguration = installation.drivers.sandbox.configuration;
-    sandboxConfiguration.integrationMode = "service";
+
     sandboxConfiguration.kubernetes.sandboxDataMount.mountPath = "/sandbox/oce/workspace";
     sandboxConfiguration.policy.networkPolicies[0]!.endpoints[0]!.host = "baseline.example.test";
     Object.assign(installation.drivers, {
@@ -4967,8 +4967,6 @@ test(
       agent: fixtureRelease.agent,
     };
     const sandboxConfiguration = installation.drivers.sandbox.configuration;
-    sandboxConfiguration.integrationMode = "service";
-    sandboxConfiguration.kubernetes.sandboxDataMount.mountPath = "/sandbox/oce/workspace";
     sandboxConfiguration.policy.networkPolicies[0]!.endpoints[0]!.host = "baseline.example.test";
     Object.assign(installation.drivers, {
       credential_proxy: { id: "openshell-repository-delivery", implementation: "openshell" },

@@ -583,7 +583,6 @@ export function registerStartupDiagnosticsCases({
 
   test("refuses OpenShell service integration mode when OCC_CHART_OPENSHELL_AUDIT is enabled", async (t) => {
     const configuration = buildSandboxInstallation();
-    configuration.drivers.sandbox.configuration.integrationMode = "service";
     const path = await fixture(t, configuration as unknown as ValidationConfiguration);
     await assert.rejects(
       loadInstallationConfiguration({
@@ -593,7 +592,7 @@ export function registerStartupDiagnosticsCases({
           OCC_CHART_OPENSHELL_AUDIT: "true",
         },
       }),
-      /OpenShell network audit requires a separate Sandbox per revision \(integrationMode: legacy\)\./,
+      /OpenShell network audit is not supported with managed OpenShell Sandboxes\./,
     );
   });
 }

@@ -161,7 +161,7 @@ After `--replace-key` updates the Source or Secret, First Agent records the
 latest revision ID. That revision might still use the old key. Retries check
 for drift and reuse only a newer revision or deploy one. For stopped Agents
 the helper exits with the `occ agent deploy` command. Local OpenShell requires the Driver-owned
-`/sandbox/enterprise` workspace and frozen Codex policy: `sandbox: "danger-full-access"`
+`/sandbox/oce/workspace` workspace and frozen Codex policy: `sandbox: "danger-full-access"`
 and `approvalsReviewer: "user"` for API-key and PAT sources. Prior PAT revisions
 with `workspace-write` are recognized; new deployments use current policy.
 Other workspace or Configuration differences fail drift checks.
