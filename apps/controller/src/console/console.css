@@ -4194,6 +4194,9 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   justify-content: space-between;
   gap: var(--space-2);
 }
+:where(.slack-directory-results:focus-visible) {
+  scroll-margin-block: var(--space-1);
+}
 .slack-directory-results {
   display: grid;
   gap: var(--space-1);
