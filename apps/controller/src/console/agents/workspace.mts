@@ -235,18 +235,26 @@ export function renderWorkspaceFiles(
   const unreached = new Map<string, () => Promise<void>>();
   // Reads in progress. The notice waits for them, so files that fail together are announced once.
   let reading = 0;
-  const retry = button("Retry", () => {
-    for (const read of [...unreached.values()]) {
+  // A read leaves the offer as soon as it starts. New failures join only when all reads settle.
+  let offered = new Map(unreached);
+  let retryingGroup = false;
+  function startReads(...reads: Array<() => Promise<void>>) {
+    for (const read of reads) {
       void read();
     }
-  });
+    // Publish one offer after the whole group has started.
+    if (context.isCurrent() && reading) {
+      showUnreached();
+    }
+  }
+  const retry = button("Retry", () => startReads(...offered.values()));
   const unreachedText = element("p", { className: "status-body" });
   const unreachedNotice = statusBlock("danger", null, unreachedText, [retry]);
   // The alert stays in the page with no content, so the text written into it is announced.
   const unreachedParts = [...unreachedNotice.childNodes];
   unreachedNotice.replaceChildren();
   function retryMessage() {
-    const names = workspaceFiles.map(({ name }) => name).filter((name) => unreached.has(name));
+    const names = workspaceFiles.map(({ name }) => name).filter((name) => offered.has(name));
     const listed =
       names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
     return names.length
@@ -254,13 +262,14 @@ export function renderWorkspaceFiles(
       : "";
   }
   function showUnreached() {
-    if (reading) {
-      return;
+    if (!reading) {
+      offered = new Map(unreached);
+      retryingGroup = false;
+      unreachedText.style.minBlockSize = "";
     }
-    const text = retryMessage();
-    unreachedText.style.minBlockSize = "";
+    const text = retryMessage() || (retryingGroup ? "Retrying workspace files…" : "");
     setText(unreachedText, text);
-    setUnavailable(retry, false, unreachedText);
+    setUnavailable(retry, retryingGroup && !offered.size, unreachedText);
     if (text && !unreachedNotice.hasChildNodes()) {
       unreachedNotice.append(...unreachedParts);
     } else if (!text && unreachedNotice.hasChildNodes()) {
@@ -379,7 +388,7 @@ export function renderWorkspaceFiles(
     // A secondary button: the view's one primary action is the draft's Deploy new version or
     // a deployment recovery, not each file's Save (finding 1968).
     const save = element("button", { type: "submit", disabled: true }, `Save ${name}`);
-    const reload = button(`Reload ${name}`, () => void load(true));
+    const reload = button(`Reload ${name}`, () => startReads(() => load(true)));
     const changedFile = `${name} changed since you started editing. Save replaces the current file with your edits. Reload discards your edits.`;
     const missingCreate = `${name} is missing. Save to create it.`;
     const missingText = () => (operateDenied ? `${name} is missing.` : missingCreate);
@@ -499,28 +508,19 @@ export function renderWorkspaceFiles(
       pending = true;
       rereadFailed = false;
       const wasUnreached = unreached.delete(name);
-      retrying = wasUnreached && !discard && unreachedNotice.hasChildNodes();
+      retrying = wasUnreached && !discard && (offered.size > 0 || retryingGroup);
+      offered.delete(name);
       if (retrying) {
-        if (!unreachedText.style.minBlockSize) {
+        if (!retryingGroup) {
+          retryingGroup = true;
           // The shorter progress message must not move the focused button.
           unreachedText.style.minBlockSize = `${unreachedText.getBoundingClientRect().height}px`;
         }
-        // Once the reads have started, name only the files that Retry can still read.
-        queueMicrotask(() => {
-          if (context.isCurrent() && reading) {
-            setText(unreachedText, retryMessage() || "Retrying workspace files…");
-          }
-        });
         // The group reports progress. Keep the last error's space without showing its request ID.
         errorNotice.style.visibility = "hidden";
       } else {
-        showUnreached();
         errorNotice.textContent = "";
         status.textContent = `Loading ${name}…`;
-      }
-      // A version change may retry only some of the files in the notice.
-      if (!unreached.size && unreachedNotice.hasChildNodes()) {
-        setUnavailable(retry, true, unreachedText);
       }
       reading += 1;
       updateControls();
@@ -590,13 +590,15 @@ export function renderWorkspaceFiles(
           errorNotice.style.visibility = "";
           pending = false;
           writing = false;
-          showUnreached();
           updateControls();
           returnFocus(held, reload);
           // A version change during this request may have been answered by the old version.
           if (refreshAfterPending) {
             refreshAfterPending = false;
-            void refresh();
+            startReads(refresh);
+          }
+          if (!reading) {
+            showUnreached();
           }
         }
       }
@@ -667,7 +669,7 @@ export function renderWorkspaceFiles(
           // A version change during this request may have been answered by the old version.
           if (refreshAfterPending) {
             refreshAfterPending = false;
-            void refresh();
+            startReads(refresh);
           }
         }
       }
@@ -798,10 +800,6 @@ export function renderWorkspaceFiles(
       operateAnswered = true;
       applyOperate(allowed);
     },
-    refresh: () => {
-      for (const refresh of refreshers) {
-        void refresh();
-      }
-    },
+    refresh: () => startReads(...refreshers),
   };
 }

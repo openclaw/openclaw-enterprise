@@ -38,6 +38,7 @@ import {
 
 import {
   settledFetches,
+  startedFetches,
   trackSettledFetches,
   waitForIdleFetches,
   waitForSettledFetches,
@@ -845,6 +846,7 @@ async function watchRetry(retry: Locator) {
 // If the new version cannot read the file either, the same Retry must keep focus throughout.
 test("a deployment poll keeps focus on Workspace Retry while it rereads an unreachable file", async (t) => {
   const reads: string[] = [];
+  const unavailable = new Set(["AGENTS.md", "SOUL.md"]);
   const { fixture, page, requests, filePath, form, makeCurrent, versions } =
     await openWorkspaceVersions(
       t,
@@ -853,6 +855,8 @@ test("a deployment poll keeps focus on Workspace Retry while it rereads an unrea
         async read({ revision, filename }: Parameters<ControllerWorkspaceFilesAccess["read"]>[0]) {
           if (filename === "AGENTS.md") {
             reads.push(revision.id);
+          }
+          if (unavailable.has(filename)) {
             return { status: "unavailable" };
           }
           return { status: "ok", file: { name: filename, content: `# ${filename}\n` } };
@@ -862,16 +866,25 @@ test("a deployment poll keeps focus on Workspace Retry while it rereads an unrea
         },
       },
       2,
-      ["SOUL.md", "IDENTITY.md", "USER.md"],
+      ["IDENTITY.md", "USER.md"],
     );
-  const notice = page.getByText("AGENTS.md could not be read. Retry reads it again.", {
-    exact: true,
-  });
+  // IDENTITY.md loaded once, so after its Reload fails only the reader can retry it.
+  const identity = filePath("IDENTITY.md");
+  const soul = filePath("SOUL.md");
+  unavailable.add("IDENTITY.md");
+  await chooseWorkspaceFile(page, "IDENTITY.md");
+  const reload = responseTo(page, "GET", fixture.origin + identity);
+  await page.getByRole("button", { name: "Reload IDENTITY.md", exact: true }).click();
+  assert.equal((await reload).status(), 503);
+  const notice = page.getByText(
+    "AGENTS.md, SOUL.md and IDENTITY.md could not be read. Retry reads them again.",
+    { exact: true },
+  );
   await notice.waitFor();
   const retry = page
     .locator(".workspace-files")
     .getByRole("button", { name: "Retry", exact: true });
-  await page.getByRole("tab", { name: /AGENTS\.md/ }).focus();
+  await page.getByRole("tab", { name: /IDENTITY\.md/ }).focus();
   await page.keyboard.press("Shift+Tab");
   const position = await watchRetry(retry);
   const keptFocus = async () => {
@@ -887,19 +900,44 @@ test("a deployment poll keeps focus on Workspace Retry while it rereads an unrea
     once: true,
     afterServer: true,
   });
+  const reread = responseTo(page, "GET", fixture.origin + soul);
   await makeCurrent();
   const response = await held.requested;
   assert.ok(response);
   assert.equal(response.status(), 503);
+  const soulResponse = await reread;
+  assert.equal(soulResponse.status(), 503);
+  await waitForSettledFetches(page, soul, 2);
+  const checkFailure = async (name: string, id: string | undefined) => {
+    assert.ok(id);
+    assert.equal(
+      await form(name).getByText(WORKSPACE_READ_FAILED, { exact: false }).textContent(),
+      `${WORKSPACE_READ_FAILED} Request ID: ${id}`,
+    );
+  };
+  await checkFailure("SOUL.md", soulResponse.headers()["x-request-id"]);
   assert.ok(await keptFocus(), "Retry lost focus during the deployment reread");
+
+  // SOUL.md has already failed again, but Retry still offers only IDENTITY.md.
+  await page
+    .getByText("IDENTITY.md could not be read. Retry reads it again.", { exact: true })
+    .waitFor();
+  assert.ok(await retry.isEnabled());
+  const starts = () => Promise.all([path, soul, identity].map((p) => startedFetches(page, p)));
+  assert.deepEqual(await starts(), [2, 2, 2]);
+  const retried = responseTo(page, "GET", fixture.origin + identity);
+  await page.keyboard.press("Enter");
+  const identityResponse = await retried;
+  assert.equal(identityResponse.status(), 503);
+  await waitForSettledFetches(page, identity, 3);
+  assert.deepEqual(await starts(), [2, 2, 3], "Retry must read only the advertised IDENTITY.md");
   held.release();
   await waitForSettledFetches(page, path, 2);
   await notice.waitFor();
   assert.ok(await keptFocus(), "Retry lost focus after the deployment reread failed");
-  assert.equal(
-    await form("AGENTS.md").getByText(WORKSPACE_READ_FAILED, { exact: false }).textContent(),
-    `${WORKSPACE_READ_FAILED} Request ID: ${response.headers()["x-request-id"]}`,
-  );
+  await checkFailure("AGENTS.md", response.headers()["x-request-id"]);
+  await checkFailure("SOUL.md", soulResponse.headers()["x-request-id"]);
+  await checkFailure("IDENTITY.md", identityResponse.headers()["x-request-id"]);
   assert.deepEqual(
     reads,
     versions.map(({ id }) => id),
