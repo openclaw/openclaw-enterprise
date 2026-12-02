@@ -79,6 +79,16 @@ server:
       readOnly: true
 ```
 
+Enabling the exporter puts Sandbox traffic into the
+[audit storage limit](audit-log.md#manage-audit-storage). Each network
+decision is one audit row, and nothing deletes audit rows. At 75 % of the limit
+OCC refuses new decisions with HTTP 503 and logs
+`openshell_audit.batch_rejected` with reason `AUDIT_HEADROOM_EXCEEDED`.
+OpenShell retries, then drops the batch and reports the loss. Gateway runtime
+events continue to 90 %, and repository and egress send records to the full
+limit, so Agents can still push and send. Increase the limit or free space to
+record decisions again.
+
 OpenShell gives the exporter credential to each supervisor at launch. The
 credential authenticates the OpenShell deployment. A compromised supervisor
 could report decisions for other enrolled Sandboxes. Keep both Secrets out

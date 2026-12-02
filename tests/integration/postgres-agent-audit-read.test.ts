@@ -333,9 +333,11 @@ test(
             label: "agent-audit-headroom",
             authSecret,
             requestAudit: true,
+            openShellAuditHeaders,
+            appOptions: { logger },
             poolOptions: { options: `-c occ.control_plane_audit_max_bytes=${maxBytes}` },
           });
-          return { app: capped.app, state: capped.state };
+          return { app: capped.app, state: capped.state, pool: capped.pool };
         },
         revision,
         other: other.revision,

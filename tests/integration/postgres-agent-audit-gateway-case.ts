@@ -27,7 +27,7 @@ import { selfSigned } from "../helpers/certificates.ts";
 import { withPool } from "../helpers/postgres-database.mjs";
 import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
 import { checkManagedMcpAudit } from "./postgres-agent-audit-mcp-case.ts";
-import { checkSandboxAudit } from "./postgres-agent-audit-sandbox-case.ts";
+import { checkOpenShellHeadroom, checkSandboxAudit } from "./postgres-agent-audit-sandbox-case.ts";
 import { checkToolAudit } from "./postgres-agent-audit-tools-case.ts";
 
 type App = Parameters<typeof startGatewayRuntimeAuditListener>[0];
@@ -116,7 +116,9 @@ export async function checkGatewayAudit(
     state: PostgresPlatformState;
     migrationUrl: string;
     /** The same API and receiver over a pool whose shared audit storage limit is `maxBytes`. */
-    startCappedApp: (maxBytes: bigint) => Promise<{ app: App; state: PostgresPlatformState }>;
+    startCappedApp: (
+      maxBytes: bigint,
+    ) => Promise<{ app: App; state: PostgresPlatformState; pool: pg.Pool }>;
     revision: AgentRevision;
     other: AgentRevision;
     codex: AgentRevision;
@@ -832,6 +834,21 @@ export async function checkGatewayAudit(
   );
   // The Sandbox case ends by removing this grant. Restore it for the headroom cases below.
   await state.registerGatewayRuntimeGrant(replacement.grant, registration(replacement.token));
+  await checkOpenShellHeadroom({
+    pool,
+    state,
+    revision: { ...revision, id: replacementId },
+    startCapped: async (maxBytes) => {
+      const capped = await input.startCappedApp(maxBytes);
+      return { post: (await startListener(t, capped.app)).post, pool: capped.pool };
+    },
+    post,
+    gateway: {
+      token: replacement.token,
+      event: () => ({ ...envelope(), ...session, action: "openclaw.runtime.session.started" }),
+    },
+    warnings: input.warnings,
+  });
 
   // Gateway rows stop at 90 % of the shared audit storage limit. Size the limit so the
   // table is already past 90 % but below the limit: the Gateway row is refused with a

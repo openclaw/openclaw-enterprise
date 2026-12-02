@@ -1221,8 +1221,11 @@ const AUDIT_ROW_CHECKS = new Set([
   "audit_events_outcome_valid",
   "audit_events_details_object",
 ]);
-// Tiers that refuse workload-produced rows below the shared limit (migration 0106).
-const AUDIT_HEADROOM_CONSTRAINTS = new Set(["gateway_runtime_audit_capacity"]);
+// Tiers that refuse workload-produced rows below the shared limit (migrations 0106, 0107).
+const AUDIT_HEADROOM_CONSTRAINTS = new Set([
+  "gateway_runtime_audit_capacity",
+  "openshell_audit_capacity",
+]);
 
 function databaseError(error: unknown): Error {
   if (

@@ -1,6 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 
-import type { PostgresPlatformState } from "@openclaw-enterprise/occ";
+import { AuditAppendUnavailableError, type PostgresPlatformState } from "@openclaw-enterprise/occ";
 import type { FastifyInstance } from "fastify";
 
 import {
@@ -88,8 +88,14 @@ export function registerOpenShellRuntimeAudit(
                 ),
             );
           } catch (error) {
+            // At 75 % of the audit storage limit the OpenShell tier refuses the batch (503).
+            // OpenShell retries, then drops it and reports the loss in a later batch.
             const mapped = requestFailure(error);
-            rejected({ status: mapped.status, reason: mapped.code, records, sandboxId });
+            const reason =
+              error instanceof AuditAppendUnavailableError && error.reasonCode !== undefined
+                ? error.reasonCode
+                : mapped.code;
+            rejected({ status: mapped.status, reason, records, sandboxId });
             throw error;
           }
           if (!bound) {

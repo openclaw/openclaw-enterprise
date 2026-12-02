@@ -3,10 +3,14 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import type { AgentAuditPage, AgentRevision } from "@openclaw-enterprise/contracts";
+import type pg from "pg";
 
 import { OPENSHELL_AUDIT_BYTES } from "../../apps/controller/src/http/openshell-network-audit.ts";
 import type { startGatewayRuntimeAuditListener } from "../../apps/controller/src/http/runtime-audit.ts";
-import type { PostgresPlatformState } from "../../packages/occ/src/index.ts";
+import {
+  appendReceiptAuthorization,
+  type PostgresPlatformState,
+} from "../../packages/occ/src/index.ts";
 
 type App = Parameters<typeof startGatewayRuntimeAuditListener>[0];
 
@@ -165,7 +169,10 @@ function lossReport(sandboxId: string, dropped: number) {
                 body: { string_value: `OCSF log records dropped before export: ${dropped}` },
                 attributes: [
                   { key: "openshell.ocsf.gap.dropped", value: { int_value: dropped } },
-                  { key: "openshell.ocsf.gap.since_unix_ms", value: { int_value: 1_764_633_600_000 } },
+                  {
+                    key: "openshell.ocsf.gap.since_unix_ms",
+                    value: { int_value: 1_764_633_600_000 },
+                  },
                 ],
               },
             ],
@@ -452,4 +459,86 @@ export async function checkSandboxAudit(
   const thirdEvents = events.filter((event) => event.details.sandboxId === third);
   assert.equal(thirdEvents.length, 1);
   assert.equal(thirdEvents[0]?.outcome, "denied");
+}
+
+type Post = (
+  event: unknown,
+  token: string,
+  source?: string,
+  path?: string,
+) => Promise<number | undefined>;
+
+// OpenShell network decisions follow Sandbox traffic, so they stop at 75 % of the shared audit
+// storage limit. Gateway rows stop at 90 %, and repository and egress send receipts, which
+// authorize a send, only at the full limit. One busy Sandbox must not block every Agent's sends.
+export async function checkOpenShellHeadroom(input: {
+  pool: pg.Pool;
+  state: PostgresPlatformState;
+  revision: AgentRevision;
+  // The API and receiver over a pool whose audit storage limit is `maxBytes`.
+  startCapped: (maxBytes: bigint) => Promise<{ post: Post; pool: pg.Pool }>;
+  post: Post;
+  gateway: { token: string; event: () => unknown };
+  warnings: () => readonly Readonly<Record<string, unknown>>[];
+}) {
+  const { pool, state, revision } = input;
+  const sandboxId = randomUUID();
+  assert.equal(await state.bindSandboxRuntimeAudit(revision, sandboxId), true);
+  const stored = async (id: string) =>
+    (
+      await pool.query(
+        `SELECT 1 FROM occ.audit_events
+         WHERE kind = 'runtime_activity' AND details->>'sandboxId' = $1`,
+        [id],
+      )
+    ).rowCount;
+  // Size the limit so the table is at 80 %: past the OpenShell tier, below the Gateway tier.
+  const used = await pool.query<{ size: string }>(
+    "SELECT pg_total_relation_size('occ.audit_events')::text AS size",
+  );
+  const capped = await input.startCapped((BigInt(used.rows[0]!.size) * 5n) / 4n);
+  const decision = batch(sandboxId, randomUUID(), 2);
+  // 503 makes OpenShell retry, then drop the batch and report the loss in a later batch.
+  assert.equal(await capped.post(decision, token, "openshell", route), 503);
+  assert.equal(await stored(sandboxId), 0);
+  const refused = input
+    .warnings()
+    .filter(
+      (entry) =>
+        entry.event === "openshell_audit.batch_rejected" &&
+        entry.sandboxId === sandboxId &&
+        entry.status === 503,
+    );
+  assert.deepEqual(
+    refused.map((entry) => [entry.reason, entry.records]),
+    [["AUDIT_HEADROOM_EXCEEDED", 1]],
+  );
+  // The same table still admits a Gateway row and a repository send receipt.
+  assert.equal(await capped.post(input.gateway.event(), input.gateway.token), 204);
+  const installation = await state.loadInstallation();
+  assert.ok(installation);
+  const receiptId = randomUUID();
+  await appendReceiptAuthorization(
+    capped.pool,
+    {
+      installationId: installation.id,
+      namespaceId: revision.namespaceId,
+      agentId: revision.agentId,
+      revisionId: revision.id,
+    },
+    { policy: "repository_send", receiptId },
+  );
+  assert.equal(
+    (
+      await pool.query(
+        "SELECT 1 FROM occ.audit_events WHERE kind = 'runtime_activity' AND details->>'receiptId' = $1",
+        [receiptId],
+      )
+    ).rowCount,
+    1,
+  );
+  // OpenShell's retry stores the decision once the table is below the tier again.
+  assert.equal(await input.post(decision, token, "openshell", route), 200);
+  assert.equal(await stored(sandboxId), 1);
+  await state.unbindSandboxRuntimeAudit(revision);
 }
