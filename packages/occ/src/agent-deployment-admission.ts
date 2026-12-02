@@ -774,6 +774,9 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           ports: [{ from: port, to: port }],
           requestPolicy: { type: "http", method, path },
         }));
+        // The ceiling check below cannot limit these: the whole-Agent Sandbox Driver does, in
+        // supportsCredentialDeployment (Strands Box: every request on an Installation endpoint,
+        // no path overlap between bindings, the model route or Repository Access routes).
         agentCeiling.push(...allowedRequests);
       } else {
         const resolved: DeploymentRequestMatch[] = [];
