@@ -153,8 +153,24 @@ export async function checkToolAudit(
   });
   oc.observeAgentEvent({ ...publicDenial, data: { ...publicDenial.data, pluginId: "untrusted" } });
   oc.observeAgentEvent(publicDenial);
+  // A late resolution from an earlier session can arrive while this is the
+  // only active session for the reused run ID. Do not attach it to this call.
+  const unboundApprovalId = randomUUID();
   oc.observeApprovalDecision({
     runId,
+    ts: Date.now(),
+    stream: "approval_audit",
+    data: {
+      phase: "resolved",
+      kind: "exec",
+      decision: "deny",
+      approvalId: unboundApprovalId,
+      toolCallId: second.toolCallId,
+      reviewerId: "earlier-reviewer",
+    },
+  });
+  oc.observeApprovalDecision({
+    ...scope,
     ts: Date.now(),
     stream: "approval_audit",
     data: {
@@ -582,6 +598,11 @@ export async function checkToolAudit(
     );
   }
   const decisions = rows.filter((entry) => entry.action === resolved);
+  assert.equal(
+    decisions.some(({ details }) => details.approvalId === unboundApprovalId),
+    false,
+    "A run ID alone cannot authorize attribution to the current session.",
+  );
   assert.equal(decisions.length, 5);
   const automatic = decisions.find(({ details }) => details.approvalId === reviewId);
   assert.equal(automatic?.details.reviewTrigger, "allowlist-miss");

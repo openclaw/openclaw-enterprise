@@ -380,7 +380,9 @@ export function createToolAudit(
   // The runtime exposes verified human identities only through this private
   // callback. A label on a public chat progress event cannot identify the reviewer.
   function observeApprovalDecision({ sessionId, runId, ts, data }) {
+    // A late settlement can outlive its session. A reused run ID cannot identify it.
     if (
+      !isReference(sessionId) ||
       data?.phase !== "resolved" ||
       (data.kind !== "exec" && data.kind !== "plugin") ||
       data.pluginId === "oce-managed-mcp-policy" ||

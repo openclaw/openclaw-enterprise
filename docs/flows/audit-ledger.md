@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: "2026-12-01 15:48"
-last_updated_session: "authoring-run/e21079c6-71b3-45b9-9320-73f9fd14701a"
+updated: "2026-12-02 03:28"
+last_updated_session: "authoring-run/214562d3-ff66-4116-aa22-2ed5970995a9"
 ---
 
 # Audit ledger flow
@@ -278,6 +278,8 @@ is `unavailable`.
 
 The Gateway saves hashed attempt IDs and refuses repeats after restart.
 It ignores plugin-tagged starts. Only private decisions identify human reviewers.
+The private decision must carry its session ID. The Gateway drops it if the
+session is missing instead of guessing from an active run.
 
 The Gateway filters IDs before SQLite saves pending decisions and updates.
 Each reason link needs a saved revocation. A batch skips blocked revisions
@@ -336,6 +338,7 @@ upstream responses establish only what it observed.
 
 ## Changelog
 
+- 2026-12-02 03:28: Require the session on private decisions. (authoring-run/214562d3-ff66-4116-aa22-2ed5970995a9 - c0046a68005d077c79611d02c2b66d2279af650c)
 - 2026-12-01 15:48: Trace revocation delivery across revisions. (authoring-run/e21079c6-71b3-45b9-9320-73f9fd14701a - 4e2d14d0eff947c1bc3d5035e56306b21e24a632)
 
 - 2026-12-01 15:40: Trace review storage recovery. (authoring-run/12405175-ccc7-45b6-9c1b-ecbe47d28582 - 0e12ed14b7f8309db9f86f54de3b8d03e8f93629)
