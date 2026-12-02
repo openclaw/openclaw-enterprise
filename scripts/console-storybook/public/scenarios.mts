@@ -1724,7 +1724,7 @@ const authoredScenarios = {
     ],
     description: "File edits, including empty text, survive tabs and pages until Save or Reload.",
     steps: [
-      "Choose User context and clear its text. Switch between Instructions and User context; check the Unsaved indicators and role descriptions. On a phone use Workspace file.",
+      "Choose User context and clear its text. Switch between Instructions and User context. Check the role descriptions and Unsaved indicators. On a phone, switch with Workspace file and look for Unsaved beside the filename above the editor.",
       "Switch to Configuration and back to Workspace files; the selected file and unsaved contents remain.",
       "Open Namespaces and return with Back. Instructions still contains the unsaved guidance, and AGENTS.md warns that it changed since editing started.",
       "Type Previous guidance in Instructions. Open Namespaces and return with Back again. Check that the warning stays visible and Save is enabled.",
@@ -1799,7 +1799,9 @@ const authoredScenarios = {
     agentPermissionSummary: { update: true, deploy: true, operate: false, delete: true },
     description:
       "The Agent permission answer denies operate: the files load read-only, and each Save stays in the Tab order, looks disabled and is described by the note naming Agent operate.",
-    steps: ["Tab to Save AGENTS.md and press Enter. Nothing is sent and the file is unchanged."],
+    steps: [
+      "Tab from Reload AGENTS.md to Save AGENTS.md. Save looks unavailable, but its focus ring is as clear as Reload’s. Press Enter. Nothing is sent and the file is unchanged.",
+    ],
     gap: "Simulated files and the first permission answer only. Operate answer on return covers a later grant and revocation while this editor stays mounted. The API still refuses the write.",
   } satisfies LocalScenario,
   workspaceOperateRestored: {

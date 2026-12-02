@@ -178,6 +178,26 @@ test("live workspace drafts survive navigation, stay Agent-scoped, and clear on 
     .getByRole("combobox", { name: "Workspace file", exact: true })
     .selectOption("AGENTS.md");
   assert.equal(await file.inputValue(), draft);
+  // The closed phone picker can clip the state even when its option has the full text.
+  await page.setViewportSize({ width: 320, height: 800 });
+  const panel = page.getByRole("tabpanel", { name: "Instructions · AGENTS.md", exact: true });
+  const unsaved = panel.getByText("Unsaved", { exact: true });
+  assert.equal(await unsaved.isVisible(), true, "Show the reselected file's unsaved state");
+  const label = await panel.getByText("AGENTS.md", { exact: true }).boundingBox();
+  const badge = await unsaved.boundingBox();
+  assert.ok(label && badge);
+  assert.ok(badge.x >= label.x + label.width && badge.y < label.y + label.height);
+  assert.ok(
+    await unsaved.evaluate(
+      (node) =>
+        node.scrollWidth <= node.clientWidth &&
+        node.getBoundingClientRect().right <= document.documentElement.clientWidth,
+    ),
+    "The full word Unsaved fits beside the filename",
+  );
+  await file.fill(originalText);
+  assert.equal(await unsaved.isVisible(), false);
+  await file.fill(draft);
   await page.setViewportSize({ width: 1200, height: 800 });
   await page.getByRole("tab", { name: "Configuration", exact: true }).click();
   await page.getByRole("tab", { name: "Workspace files", exact: true }).click();
@@ -1086,7 +1106,9 @@ test("an unreachable Workspace gateway shows one notice whose Retry rereads the 
     { times: 1 },
   );
   await login(page, fixture, url);
-  const attention = section.getByText("Needs attention", { exact: true });
+  const attention = section
+    .getByRole("tablist", { name: "Workspace file" })
+    .getByText("Needs attention", { exact: true });
   const user = page.getByRole("tab", { name: /USER\.md/ });
   const limited = form("USER.md").getByText(tooManyRequestsIn(30), { exact: false });
   const hasFocus = (locator: Locator) =>

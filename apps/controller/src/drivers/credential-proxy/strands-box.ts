@@ -22,6 +22,7 @@ import {
   type TokenServiceSourceInstance,
 } from "@openclaw-enterprise/contracts";
 import {
+  ActivationPendingError,
   CredentialWithdrawalRefusedError,
   DependencyUnavailableError,
   ResourceStateConflictError,
@@ -34,9 +35,17 @@ import type { StrandsBoxSandboxDriver } from "../sandbox/strands-box.ts";
 type Projection = { version: string; credential: string };
 type ProjectionFailure = { conflict: string } | { unavailable: string };
 type ProjectionCheck =
-  | { version: "current" | "changed"; checkSelection: () => { unavailable: string } | undefined }
+  | {
+      version: "current" | "changed";
+      expiresAt?: string;
+      checkSelection: () => { unavailable: string } | undefined;
+    }
   | ProjectionFailure;
-type ProjectionStatus = { current: boolean; requireOwner: () => undefined };
+type ProjectionStatus = {
+  current: boolean;
+  expiresAt: string | undefined;
+  requireOwner: () => undefined;
+};
 type VerifyProjection = (
   source: TokenServiceSourceInstance,
   projected: Projection,
@@ -481,6 +490,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     }
     return {
       current: check.version === "current",
+      expiresAt: check.expiresAt,
       requireOwner: () => {
         if (!bound()) {
           refuse();
@@ -517,6 +527,8 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     let refreshTokens: Record<string, RefreshTokenRecord> | undefined;
     const ownerChecks: (() => undefined)[] = [];
     let current = true;
+    let expiryMatches = true;
+    let releaseBefore = Infinity;
     for (const delivery of projected.deliveries) {
       const sourceRef = sourceById.get(delivery.sourceId);
       if (!sourceRef) {
@@ -530,6 +542,10 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
       );
       ownerChecks.push(status.requireOwner);
       if (status.current) {
+        expiryMatches &&= status.expiresAt === delivery.expiresAt;
+        if (status.expiresAt !== undefined) {
+          releaseBefore = Math.min(releaseBefore, Date.parse(status.expiresAt));
+        }
         continue;
       }
       // Pre-release held-launcher readiness (`target.status?.released !== true`) must ONLY be
@@ -589,6 +605,19 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
       requireOwner: () => {
         for (const check of ownerChecks) {
           check();
+        }
+        // Only a new release invokes this callback. Recovery and maintenance
+        // can still observe an existing release after the immutable seed expires.
+        if (!expiryMatches) {
+          throw new ResourceStateConflictError(
+            "The projected Box credential expiry differs from its Source.",
+          );
+        }
+        if (releaseBefore <= Date.now()) {
+          throw new ActivationPendingError(
+            "CREDENTIAL_ACTIVATION_PENDING",
+            "The held Box credential has expired.",
+          );
         }
         return undefined;
       },

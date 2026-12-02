@@ -122,11 +122,14 @@ test("stock Git destinations match real smart HTTP and the remote decides which 
     ]);
     return (await git(["rev-parse", "HEAD"])).stdout.trim();
   };
-  const branch = "refs/heads/contribution";
+  // A branch can itself be named "refs/heads/contribution". Only its full ref should resolve.
+  const shorterRef = "refs/heads/contribution";
+  const branch = "refs/heads/" + shorterRef;
   const first = await commit("first");
   const push = ["push", "--atomic", url, "HEAD:" + branch];
   await git(push);
   assert.equal(await remote.ref(branch), first);
+  await assert.rejects(remote.ref(shorterRef), { message: "command failed (exit 128)" });
   const wire = [
     "GET " + base + "/info/refs?service=git-receive-pack",
     "POST " + base + "/git-receive-pack",
