@@ -22,50 +22,44 @@ presets:
 ```
 
 `includeDefaults: true` seeds `default-codex`, **Standard Codex**, and **Standard OpenClaw**.
-Omitting or disabling it stops bundled seeding; explicit `files`
-still load. Each JSON file contains one `{ "name": "...", "template": { ... } }`
-object. Relative paths resolve beside the Installation YAML. The Helm chart mounts
-only that YAML, so on Helm list only files shipped in the controller image, by
-absolute path. Missing, malformed, invalid, or duplicate-name files, and names
-that break the API Name rule (edge whitespace, control characters, line or
-paragraph separators, more than 200 characters), prevent
-startup (`PRESET_FILE_INVALID`); a file named like a bundled default, such
-as `default-codex`, replaces it; the API (not the worker, which never applies
-defaults) logs `presets.bundled-default-shadowed`.
-API startup adds missing defaults to ready
-or provisioning Namespaces, including the bootstrap Namespace; new Namespaces
+Omitting or disabling it stops bundled seeding; explicit `files` still load. Each JSON
+file contains one `{ "name": "...", "template": { ... } }` object. Relative paths resolve
+beside the Installation YAML. Helm mounts only that YAML; use absolute paths to files
+shipped in the controller image. Missing, malformed, invalid, or duplicate-name files
+prevent startup (`PRESET_FILE_INVALID`), as do names violating the API Name rule (edge
+whitespace, control characters, line/paragraph separators, or over 200 characters).
+A file named like a bundled default replaces it; the API logs
+`presets.bundled-default-shadowed`. The worker never applies defaults. API startup adds
+missing defaults to ready or provisioning Namespaces, including bootstrap; new Namespaces
 receive them atomically.
 
-Each copy is an ordinary Namespace-owned Preset with its own ID and normal
-read/update/delete permissions. Startup can restore a deleted or renamed
-default while enabled. Removing the files and disabling
-`includeDefaults` stops seeding and leaves saved Presets and Agents unchanged.
-Restart the API after changing the YAML, keeping the worker configuration in sync.
+Each copy is a Namespace-owned Preset with its own ID and read/update/delete permissions.
+Startup can restore deleted or renamed defaults while enabled. Remove the files and disable
+`includeDefaults` to stop seeding; saved Presets and Agents remain. Restart the API after
+YAML changes and keep worker configuration in sync.
 
 ### Bundled default upgrades
 
-Earlier shipped versions of the bundled defaults are archived in
-`deploy/presets/archive/`. While `includeDefaults` is enabled, startup replaces
-a same-name copy that still equals an earlier version (normalized JSON) with the
-current template, keeping its ID and AccessBindings, and audits
-`openclaw.presets.update` with `source: installation-defaults-refresh`. Copies
-matching no shipped version are operator edits and stay; so do `presets.files`
-copies and retired names such as `standard-codex`. To keep an earlier version,
-rename the copy or change any field. A refused refresh (say, a deny Restriction
-on `preset:update`) keeps the copy and logs `presets.default-refresh-skipped`.
+Bundled versions are archived in `deploy/presets/archive/`. When refresh is enabled,
+the configured name and template must equal the current bundled definition. This includes
+an identical `presets.files` entry, but excludes a customized template. Startup updates
+only a stored copy matching a superseded version of the same bundled file and name
+(normalized JSON). It keeps the ID and AccessBindings and audits `openclaw.presets.update`
+with `source: installation-defaults-refresh`. Other copies and retired names such as
+`standard-codex` stay unchanged. Rename or edit a copy to retain it. A refused refresh
+keeps it and logs `presets.default-refresh-skipped`.
 
 Namespace deletion removes copies that equal, by name and template, a configured
 default or any shipped bundled version, even with `includeDefaults` disabled.
-Other Presets block it with `409 NAMESPACE_NOT_EMPTY`.
+Other Presets block it with `409 NAMESPACE_NOT_EMPTY`. The request also needs
+[`preset:delete` on each matching copy](namespaces.md#deletion-and-tombstones).
 
-Startup selects a persisted Principal authorized to administer the Installation
-and requires `preset:create` wherever defaults are missing and `preset:update`
-on each copy it refreshes; a deny Restriction on `preset:create` skips that
-default and logs `presets.default-create-skipped`. Namespace creation with
-defaults also needs `preset:create`. Other authorization or template
-validation failures roll back initialization and prevent startup or Namespace
-creation. The Configuration Driver validates native values; seeding creates no
-workloads or credentials.
+Startup uses a persisted Installation administrator and requires `preset:create` for missing
+defaults and `preset:update` for refreshed copies. A deny Restriction on create skips the
+default and logs `presets.default-create-skipped`. Creating a Namespace requires
+`preset:create` when it seeds configured defaults. Other authorization or validation failures roll back initialization and
+prevent startup or Namespace creation. The Configuration Driver validates native values;
+seeding creates no workloads or credentials.
 
 ## Configuration inventory
 
@@ -134,8 +128,8 @@ and adds Slack Socket Mode and workspace instructions for software engineering.
 It uses the Codex harness with **Service Accounts** authentication (`codex_pat`).
 The `model` variable defaults to `gpt-6-astra` and remains editable; its rendered
 model reference is `codex/gpt-6-astra`. The preset exposes only `name` and `model`
-variables. After **Use Preset**, choose an existing service account Secret or
-**Create new Secret...** before creating the Agent.
+variables. After **Use Preset**, choose a ready service account Credential Source,
+add one through TokenService, or choose a Secret in **Service account token Secret** when shown.
 
 List the shipped container file as above; `includeDefaults` alone does not add it.
 
@@ -285,22 +279,19 @@ appear only as a whole token in `agent.harnessAuth.secret`, with method
 }
 ```
 
-A method-only `agent.harnessAuth`, such as `{ "method": "codex_pat" }`,
-preselects authentication without supplying credentials. The creation form still
-requires a Secret selection; a concrete Agent requires a complete credential binding.
+Method-only `agent.harnessAuth`, such as `{ "method": "codex_pat" }`, preselects
+authentication without a binding. **Use existing Secret** lists readable same-Namespace
+metadata, requires exact `operate`, and never fetches the value. An unbound password
+enrolls a static Credential Source through TokenService when Dedicated OpenAI API-key or
+Codex-token capabilities require it; otherwise submission creates a Namespace Secret.
+Rendering creates nothing. Values never enter Preset storage, Agent JSON or Configuration
+JSON; ordinary creation requires a complete binding and handles grants.
 
-For an authentication password variable, the Console offers **Create new Secret**
-or **Use existing Secret**. Existing mode lists readable Namespace Secret metadata
-and uses the selected reference without fetching its value. Switching modes clears
-the entered token; the saved Preset remains unchanged.
-
-In new mode, **Use Preset** carries the value into the masked credential input, and
-**Create Agent** creates a Namespace Secret. Both modes then grant the Agent exact
-access through the ordinary creation flow. The value never belongs in Preset
-storage, Agent JSON, or Configuration JSON. API clients must create a Secret and
-replace `secret` with `source: <SecretRef>` before submitting an ordinary Agent
-request; rendering alone creates no resources. Partial saves follow normal
-recovery; retrying credential access does not recreate the Agent.
+API clients must replace `secret` with a supported binding, for example
+`source: <SecretRef>` after creating a Secret. Reuse confirmed credentials; after
+an unknown write, check Secrets or Credential Sources before acting again. Follow
+[creation recovery](../flows/platform-console/agent-creation.md#4-submit-provisioning-or-an-ordinary-draft);
+grant retries retain the Agent.
 
 String variables can still supply existing credential reference IDs.
 [SecretRefs](configuration/secrets.md) remain structured, unresolved references;
@@ -376,8 +367,8 @@ or required Driver capabilities return `503`.
 Create and update Presets via HTTP; list, read and delete them with the
 [CLI](cli.md#resource-commands). The Console selects and applies them. Presets
 lack inheritance, version history and Agent attribution. Configuration and Agent
-saves are separate; follow [partial-save recovery](console/create-and-deploy.md#create-an-agent)
-after a failure or lost response.
+saves are separate; trace an [uncertain Configuration save](../flows/platform-console/agent-creation.md#4-submit-provisioning-or-an-ordinary-draft)
+or follow [partial-save recovery](console/create-and-deploy.md#create-an-agent) after an Agent failure.
 
 The Console reads each Preset once; **Use Preset** creates an independent draft
 requiring Agent validation. **Start over** discards it and reopens the chooser

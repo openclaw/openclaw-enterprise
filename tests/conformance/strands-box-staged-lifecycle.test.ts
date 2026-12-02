@@ -830,7 +830,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
       const readSecret = fixture.clients.core.readNamespacedSecret;
       Object.assign(fixture.clients.core, {
         async readNamespacedSecret(request: { name: string; namespace: string }) {
-          const secret = await readSecret(request);
+          const secret: V1Secret = await readSecret(request);
           if (secret.data?.deviceId) {
             secret.data.enrolledRevisionId = Buffer.from(revision.id).toString("base64");
           }

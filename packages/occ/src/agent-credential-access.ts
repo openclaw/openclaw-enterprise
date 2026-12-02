@@ -71,7 +71,7 @@ export interface DirectTemplateCredentialBinding {
 function directTemplateDestinations(
   template: ConnectionTemplateVersion,
 ): readonly DirectDestination[] {
-  if (template.mode !== "static_bearer" && template.mode !== "manual") {
+  if (template.mode !== "static" && template.mode !== "manual") {
     throw new ResourceStateConflictError(
       "Direct Credential Source attachment does not support MCP discovery Connection Templates.",
     );
@@ -82,8 +82,8 @@ function directTemplateDestinations(
     );
   }
   const invalidDestination =
-    template.mode === "static_bearer"
-      ? "Direct static bearer Connection Templates require DNS hostnames on port 443 with canonical HTTP paths and standard HTTP methods."
+    template.mode === "static"
+      ? "Direct Static Templates require DNS hostnames on port 443 with canonical HTTP paths and standard HTTP methods."
       : "Direct manual OAuth Connection Templates require DNS hostnames on port 443 with canonical HTTP paths and explicit standard HTTP methods.";
   const destinations = new Map<string, DirectDestination>();
   function add({ host, port, path }: ConnectionEndpoint, methods: readonly string[] | undefined) {
@@ -103,7 +103,7 @@ function directTemplateDestinations(
       destinations.set(JSON.stringify([host, method, path]), { host, port, method, path });
     }
   }
-  if (template.mode === "static_bearer") {
+  if (template.mode === "static") {
     for (const destination of template.destinations) {
       add(destination, [destination.method]);
     }
@@ -225,24 +225,21 @@ function agentOperateSources(
   return referenced.values();
 }
 
-export type StaticBearerTemplateVersion = Extract<
-  ConnectionTemplateVersion,
-  { mode: "static_bearer" }
->;
+export type StaticTemplateVersion = Extract<ConnectionTemplateVersion, { mode: "static" }>;
 
-export async function qualifyStaticBearerModelTemplate(
+export async function qualifyStaticModelTemplate(
   state: PlatformReadView,
   namespaceId: string,
   templateId: string,
-): Promise<StaticBearerTemplateVersion> {
+): Promise<StaticTemplateVersion> {
   const template = await state.connectionTemplates.findConnectionTemplate(templateId);
   if (
     !template ||
     (template.namespaceId !== undefined && template.namespaceId !== namespaceId) ||
-    template.current.mode !== "static_bearer"
+    template.current.mode !== "static"
   ) {
     throw new ResourceStateConflictError(
-      "The Harness credential source requires an approved static Bearer Connection Template in this Namespace.",
+      "The Harness credential source requires an approved Static Template in this Namespace.",
     );
   }
   return template.current;
@@ -347,7 +344,7 @@ export function createAgentCredentialAccess({
             );
           }
           if (source.type === "static" && source.connectionTemplateId !== undefined) {
-            await qualifyStaticBearerModelTemplate(state, namespaceId, source.connectionTemplateId);
+            await qualifyStaticModelTemplate(state, namespaceId, source.connectionTemplateId);
           }
         } else if (source.connectionTemplateId !== undefined) {
           if (environment === undefined) {
@@ -465,15 +462,15 @@ export function createAgentCredentialAccess({
     }
     const current = template.current;
     if (source.type === "static") {
-      if (current.mode !== "static_bearer") {
+      if (current.mode !== "static") {
         throw new ResourceStateConflictError(
-          `The static ${label} Source requires a static bearer Connection Template.`,
+          `The static ${label} Source requires a Static Template.`,
         );
       }
       return { current };
     }
     if (
-      current.mode === "static_bearer" ||
+      current.mode === "static" ||
       source.type !== "oauth2-refresh-token" ||
       source.consent.kind !== "connection_template" ||
       source.consent.revocationRequestedBy !== undefined ||
@@ -577,7 +574,7 @@ export function createAgentCredentialAccess({
     releases?: Readonly<Record<string, InspectedPluginPackage>>,
     modelTemplate?: {
       readonly sourceId: string;
-      readonly version: StaticBearerTemplateVersion;
+      readonly version: StaticTemplateVersion;
     },
   ) {
     const explicit = agent.credentialSources ?? [];

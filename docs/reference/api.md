@@ -1607,7 +1607,7 @@ List all Installation-wide and Namespace-scoped connection templates
 | `data[].current.destinations[].method` | `string` | Yes | min length: 1; max length: 16; pattern: ``^[!#$%&'*+.^_`\|~0-9A-Z-]{1,16}$`` |
 | `data[].current.destinations[].path` | `string` | Yes | min length: 1; max length: 512; pattern: `^/` |
 | `data[].current.destinations[].port` | `integer` | Yes | minimum: 1; maximum: 65535 |
-| `data[].current.mode` | `"static_bearer"` | Yes | — |
+| `data[].current.mode` | `"static"` | Yes | — |
 | `data[].current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data[].current.version` | `integer` | Yes | minimum: 1 |
 | `data[].displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -1689,7 +1689,7 @@ Create an Installation-wide or Namespace-scoped connection template
 
 **Content type:** `application/json`
 
-**`mode: "static_bearer"`**
+**`mode: "static"`**
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
@@ -1699,7 +1699,7 @@ Create an Installation-wide or Namespace-scoped connection template
 | `destinations[].path` | `string` | Yes | min length: 1; max length: 512; pattern: `^/` |
 | `destinations[].port` | `integer` | Yes | minimum: 1; maximum: 65535 |
 | `displayName` | `string` | Yes | min length: 1; max length: 200 |
-| `mode` | `"static_bearer"` | Yes | — |
+| `mode` | `"static"` | Yes | — |
 | `namespaceId` | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
 **`mode: "manual"`**
@@ -1818,7 +1818,7 @@ Example request
 | `data.current.destinations[].method` | `string` | Yes | min length: 1; max length: 16; pattern: ``^[!#$%&'*+.^_`\|~0-9A-Z-]{1,16}$`` |
 | `data.current.destinations[].path` | `string` | Yes | min length: 1; max length: 512; pattern: `^/` |
 | `data.current.destinations[].port` | `integer` | Yes | minimum: 1; maximum: 65535 |
-| `data.current.mode` | `"static_bearer"` | Yes | — |
+| `data.current.mode` | `"static"` | Yes | — |
 | `data.current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.current.version` | `integer` | Yes | minimum: 1 |
 | `data.displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -2077,7 +2077,7 @@ Get one connection template
 | `data.current.destinations[].method` | `string` | Yes | min length: 1; max length: 16; pattern: ``^[!#$%&'*+.^_`\|~0-9A-Z-]{1,16}$`` |
 | `data.current.destinations[].path` | `string` | Yes | min length: 1; max length: 512; pattern: `^/` |
 | `data.current.destinations[].port` | `integer` | Yes | minimum: 1; maximum: 65535 |
-| `data.current.mode` | `"static_bearer"` | Yes | — |
+| `data.current.mode` | `"static"` | Yes | — |
 | `data.current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.current.version` | `integer` | Yes | minimum: 1 |
 | `data.displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -2159,7 +2159,7 @@ Rename a connection template or create a version with updated settings
 | --- | --- | --- | --- |
 | `displayName` | `string` | Yes | min length: 1; max length: 200 |
 
-**`mode: "static_bearer"`**
+**`mode: "static"`**
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
@@ -2169,7 +2169,7 @@ Rename a connection template or create a version with updated settings
 | `destinations[].path` | `string` | Yes | min length: 1; max length: 512; pattern: `^/` |
 | `destinations[].port` | `integer` | Yes | minimum: 1; maximum: 65535 |
 | `displayName` | `string` | No | min length: 1; max length: 200 |
-| `mode` | `"static_bearer"` | Yes | — |
+| `mode` | `"static"` | Yes | — |
 
 **`mode: "manual"`**
 
@@ -2270,7 +2270,7 @@ Example request
 | `data.current.destinations[].method` | `string` | Yes | min length: 1; max length: 16; pattern: ``^[!#$%&'*+.^_`\|~0-9A-Z-]{1,16}$`` |
 | `data.current.destinations[].path` | `string` | Yes | min length: 1; max length: 512; pattern: `^/` |
 | `data.current.destinations[].port` | `integer` | Yes | minimum: 1; maximum: 65535 |
-| `data.current.mode` | `"static_bearer"` | Yes | — |
+| `data.current.mode` | `"static"` | Yes | — |
 | `data.current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.current.version` | `integer` | Yes | minimum: 1 |
 | `data.displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -2688,7 +2688,7 @@ List connection templates available in this Namespace
 | `data[].current.destinations[].method` | `string` | Yes | min length: 1; max length: 16; pattern: ``^[!#$%&'*+.^_`\|~0-9A-Z-]{1,16}$`` |
 | `data[].current.destinations[].path` | `string` | Yes | min length: 1; max length: 512; pattern: `^/` |
 | `data[].current.destinations[].port` | `integer` | Yes | minimum: 1; maximum: 65535 |
-| `data[].current.mode` | `"static_bearer"` | Yes | — |
+| `data[].current.mode` | `"static"` | Yes | — |
 | `data[].current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data[].current.version` | `integer` | Yes | minimum: 1 |
 | `data[].displayName` | `string` | Yes | min length: 1; max length: 200 |

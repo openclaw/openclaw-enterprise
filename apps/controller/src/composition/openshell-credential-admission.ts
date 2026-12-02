@@ -39,7 +39,7 @@ function templateAllowsRouteMethod(
   method: "HEAD",
 ): boolean {
   const routeHost = route.host.toLowerCase();
-  if (template.mode === "static_bearer") {
+  if (template.mode === "static") {
     return template.destinations.some(
       ({ host, port, path, method: allowed }) =>
         host.toLowerCase() === routeHost &&

@@ -14,7 +14,10 @@ import { publicCaBundle } from "@openclaw-enterprise/utils";
 import { Type } from "typebox";
 import { Check } from "typebox/value";
 import type { ErrorDetail } from "./api/common.ts";
-import type { ConnectionEndpoint } from "./connection-templates.ts";
+import {
+  isDirectCredentialSourceRequest,
+  type ConnectionEndpoint,
+} from "./connection-templates.ts";
 import type {
   CredentialInjectionPolicy,
   CredentialProxyRouting,
@@ -399,6 +402,14 @@ export function validateDeploymentPolicy(
           invalid(
             pointer,
             "The request exceeds the source destinations or reviewed requests for this binding.",
+          ),
+        ];
+      }
+      if (binding.consumer.kind === "credential_source" && !isDirectCredentialSourceRequest(rule)) {
+        return [
+          invalid(
+            pointer,
+            "A direct credential Source request needs a DNS host, port 443 and a standard HTTP method.",
           ),
         ];
       }

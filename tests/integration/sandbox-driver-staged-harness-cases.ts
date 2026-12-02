@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess, type SpawnSyncReturns } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -68,6 +69,13 @@ import {
   runtimeSandboxFixture,
 } from "./sandbox-driver-startup-orchestration.ts";
 import { workspaceGatewayClient } from "./sandbox-workspace-gateway-fixture.ts";
+
+// Captured from the pre-direct launcher. Pin the serialized command, including its
+// wrapper and packed arguments, because the Gateway persists those bytes on creation.
+function assertRetainedCommand(command: unknown, expected: string): void {
+  assert.ok(Array.isArray(command));
+  assert.equal(createHash("sha256").update(JSON.stringify(command)).digest("hex"), expected);
+}
 
 export async function verifyStagedModelPolicyObservation(
   t: TestContext,
@@ -162,8 +170,16 @@ export async function verifyStagedModelPolicyObservation(
   gateway.getService = async (_workspace, name) =>
     harnessService(name, "", "http://codex.example.test:8080/");
   await driver.ensureNamespace(context);
-  await driver.provisionStagedHarness(context);
+  const modelTarget = await driver.provisionStagedHarness(context);
   const sandbox = [...gateway.sandboxes.values()][0]!;
+  if (mode === "service") {
+    assertRetainedCommand(
+      sandbox.spec!.command,
+      "7c36de1791b969aa095ea50bdbf45e1d54d5afe4839279f5d4ab4e4d7f0b79ec",
+    );
+    assert.deepEqual(await driver.provisionStagedHarness(context), modelTarget);
+    assert.strictEqual(gateway.sandboxes.get(sandbox.name), sandbox);
+  }
   const idle = sandbox.spec!.policy as Record<string, unknown> & {
     network_policies: Record<string, unknown>;
   };
@@ -357,9 +373,17 @@ ${NATIVE_WORKER_ENTRYPOINT}
   // Exercise native Repository composition on a fresh target; the staged recipient must not
   // enter the old prepared Git broker or attach its Provider before Proxy configuration.
   gateway.sandboxes.clear();
-  await driver.provisionStagedHarness(repositoryContext);
+  const repositoryTarget = await driver.provisionStagedHarness(repositoryContext);
   const repositorySandboxName = driver.harnessResource(repositoryContext).resourceName;
   const repositorySandbox = gateway.sandboxes.get(repositorySandboxName)!;
+  if (mode === "service") {
+    assertRetainedCommand(
+      repositorySandbox.spec!.command,
+      "6618b11d9a2d3917b3d1e514e23a33994f86e144a6468c293feb905eea69f78a",
+    );
+    assert.deepEqual(await driver.provisionStagedHarness(repositoryContext), repositoryTarget);
+    assert.strictEqual(gateway.sandboxes.get(repositorySandboxName), repositorySandbox);
+  }
   const repositoryProvider = openShellCredentialProviderName(repositoryBinding);
   const idleProviders = repositorySandbox.spec!.providers;
   assert.ok(Array.isArray(idleProviders));
@@ -959,7 +983,7 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<Record<s
     [
       sharedPluginSource.id,
       {
-        mode: "static_bearer",
+        mode: "static",
         templateId: "ctp_shared",
         version: 1,
         createdAt: "2026-01-01T00:00:00Z",
@@ -976,7 +1000,7 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<Record<s
     [
       sharedPluginSource.id,
       {
-        mode: "static_bearer",
+        mode: "static",
         templateId: "ctp_shared",
         version: 1,
         createdAt: "2026-01-01T00:00:00Z",
@@ -996,7 +1020,7 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<Record<s
       templates: sharedGetOnlyTemplates,
     }),
     false,
-    "static_bearer GET-only templates must not implicitly admit HEAD on OpenShell",
+    "static GET-only templates must not implicitly admit HEAD on OpenShell",
   );
   assert.equal(
     supportsOpenShellCredentialDeployment({
@@ -1669,6 +1693,21 @@ ${NATIVE_WORKER_ENTRYPOINT}
   assert.equal(target.sandboxId, "sandbox-fixture");
   // The next worker may find the idle Sandbox if creation succeeded before Compute
   // recorded its identity. It must adopt that exact Sandbox before any Provider attachment.
+  const retained = [...gateway.sandboxes.values()][0]!;
+  const retainedCommand = retained.spec!.command;
+  assert.ok(Array.isArray(retainedCommand));
+  assertRetainedCommand(
+    retainedCommand,
+    "78b772dd0181d1b484cc7d3428749077fdc615f39acf5546126162a318b5c5f2",
+  );
+  gateway.sandboxes.set(retained.name, {
+    ...retained,
+    spec: { ...retained.spec!, command: [...retainedCommand, "foreign-argument"] },
+  });
+  await assert.rejects(driver.provisionStagedHarness(context), {
+    diagnosticCode: "OPENSHELL_SANDBOX_OWNERSHIP_MISMATCH",
+  });
+  gateway.sandboxes.set(retained.name, retained);
   const recovered = await driver.provisionStagedHarness(context);
   assert.deepEqual(recovered, target);
   assert.deepEqual(events, ["create-idle"]);
