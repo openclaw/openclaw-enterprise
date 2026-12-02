@@ -32,7 +32,11 @@ import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/san
 import { compileOpenShellCredentialPolicy } from "../../apps/controller/src/drivers/sandbox/openshell-credential-policy.ts";
 import type { OpenShellSandboxProviderStatus } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
 import { stagedCredentialPolicies } from "../../apps/controller/src/drivers/sandbox/openshell-staged-credential-policy.ts";
+import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box.ts";
+import { validateStockRevision } from "../../apps/controller/src/drivers/sandbox/strands-box-model.ts";
 import { refreshCodexOAuthGrant } from "../../apps/controller/src/drivers/token-service/codex-device-authorization.ts";
+import { createGitHubAppSourceIssuer } from "../../apps/controller/src/drivers/token-service/github-app-issuer.ts";
+import { decodeGitHubAppSourceCredential } from "../../apps/controller/src/drivers/token-service/github-app-source.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import {
@@ -65,6 +69,7 @@ import { databaseUrl } from "../helpers/postgres-database.mjs";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { waitFor } from "../helpers/wait-for.ts";
 import { buildSandboxInstallation } from "./sandbox-driver-installation-fixture.ts";
+import { attachStagedBoxKubernetesHarness } from "./strands-box-staged-fixture.ts";
 import { workspaceGatewayClient } from "./sandbox-workspace-gateway-fixture.ts";
 
 test(
@@ -178,7 +183,7 @@ test(
       expectedRepositoryIds: repositories.map(({ repositoryId }) => repositoryId),
       allowRequestedSubset: true,
       additionalRepositories: [repositories[1]!],
-      additionalPermissions: [permissions],
+      additionalPermissions: [{ metadata: "read", contents: "write", pull_requests: "write" }],
       tokenResponse(packet) {
         if (corruptedReply === undefined) {
           return packet;
@@ -1202,6 +1207,12 @@ test(
       gitSource.scope.repositories,
       repositories.map(({ repositoryId, repository }) => ({ repositoryId, repository })),
     );
+    // Staged TokenService Git never exposes /issues routes, so Source issuance drops unreachable issues permission.
+    assert.deepEqual(gitSource.scope.permissions, {
+      contents: "write",
+      metadata: "read",
+      pull_requests: "write",
+    });
     // A requested ref outside the configured Repository choices cannot reach Source issuance.
     const mintsBeforeDeniedSelection = github.issuesOfTokens.length;
     const outside = await request("POST", `${base}/agents`, {
@@ -2640,7 +2651,11 @@ test(
     );
     assert.equal(limitedSource.statusCode, 200, limitedSource.body);
     assert.deepEqual(limitedSource.json().data.scope.repositories, gitSource.scope.repositories);
-    assert.equal(limitedSource.json().data.scope.permissions.pull_requests, "write");
+    assert.deepEqual(limitedSource.json().data.scope.permissions, {
+      contents: "write",
+      metadata: "read",
+      pull_requests: "write",
+    });
     const limitedRequests = limitedPolicy.injectionPolicies.find(
       ({ bindingRef }) => bindingRef === limitedGit.bindingRef,
     )?.allowedRequests;
@@ -3420,7 +3435,7 @@ test(
     const github = createGitHubProtocol({
       clock,
       expectedRepositoryIds: [fixtureRepositoryId],
-      additionalPermissions: [permissions],
+      additionalPermissions: [{ metadata: "read", contents: "write", pull_requests: "write" }],
     });
     const apiOrigin = await listen(t, createServer(tls, github.handleRequest));
     const k8sNamespace = kubernetesNamespaceName(namespaceId);
@@ -3565,6 +3580,7 @@ test(
       const app = createApp(boxed);
       return {
         runtime,
+        boxConfig: installation.drivers.sandbox.configuration,
         boxed,
         owner,
         request: (
@@ -3776,17 +3792,754 @@ test(
       true,
     );
 
-    // (c) Persisted Source withdrawal while Worker is offline immediately blocks renewal.
-    await pool.query(
-      `INSERT INTO occ.credential_withdrawals
-         (namespace_id, agent_id, revision_id, credential_source_id, state, requested_by, requested_at)
-       VALUES ($1, $2, $3, $4, 'pending', $5, now())`,
-      [namespaceId, agentId, revisionId, repoBinding.sourceRef.id, principal.id],
+    // With the Worker offline, seed the Box target from the saved revision.
+    const sandbox = active.runtime.sandboxDriver;
+    assert.ok(sandbox instanceof StrandsBoxSandboxDriver);
+    const namespace = await state.read((view) => view.namespaces.findNamespace(namespaceId));
+    assert.ok(namespace?.status === "ready");
+    const harness = await attachStagedBoxKubernetesHarness(t, {
+      box: active.runtime,
+      namespaceId,
+      kubernetesNamespace: k8sNamespace,
+      namespaceObject,
+      placedNamespace: { ...namespace, name: k8sNamespace, status: namespace.status },
+      agentId,
+      revision,
+      core,
+    });
+    const { client: kube, labels } = await sandbox.stagedScope(namespaceId);
+    const stockStaged = validateStockRevision(revision, active.boxConfig);
+    await kube.create({
+      apiVersion: "v1",
+      kind: "ConfigMap",
+      metadata: {
+        name: harness.harnessName,
+        namespace: k8sNamespace,
+        labels: {
+          ...labels,
+          "openclaw.dev/agent": agentId,
+          "openclaw.dev/revision": revisionId,
+        },
+      },
+      data: { "workload.json": JSON.stringify({ stockStaged }) },
+    });
+    const sourceId = repoBinding.sourceRef.id;
+    const rotatePath = `${base}/credential-sources/${sourceId}/rotate`;
+    const storage = {
+      installationId: controller.installation.id,
+      id: JSON.stringify(["token_service", instanceId, "credential_source", namespaceId, sourceId]),
+    };
+    const readLatestMint = async () => {
+      const receipt = await store.withValue(storage, async (value) =>
+        decodeGitHubAppSourceCredential(value),
+      );
+      assert.ok(github.authorize(`Bearer ${receipt.credential}`));
+      const latest = github.issuesOfTokens.at(-1);
+      assert.equal(github.authenticationAttempts.at(-1)?.tokenIndex, latest?.index);
+      return receipt;
+    };
+    const refreshName = `${harness.harnessName}-refresh`;
+    const readRefresh = () => {
+      const secret = harness.getObject("Secret", refreshName);
+      assert.ok(secret?.metadata?.resourceVersion && "data" in secret);
+      const payload = asRecord(secret.data)?.["tokens.json"];
+      assert.ok(typeof payload === "string" && payload);
+      return { payload, resourceVersion: secret.metadata.resourceVersion };
+    };
+
+    // A signed-in rotation delivers the newly issued token to this exact target.
+    const rotated = await active.request("POST", rotatePath);
+    assert.equal(rotated.statusCode, 200, rotated.body);
+    const delivered = await readLatestMint();
+    assert.equal(delivered.deliveryPending, undefined);
+    assert.notEqual(delivered.version, repoVersion);
+    const refresh = readRefresh();
+    const projection = asRecord(
+      JSON.parse(Buffer.from(refresh.payload, "base64").toString("utf8")),
+    );
+    const token = asRecord(asRecord(projection?.tokens)?.[sourceId]);
+    assert.ok(token?.value === delivered.credential);
+    assert.equal(token.version, delivered.version);
+
+    // Withdraw while the second rotation is reading the target, after GitHub issues the token.
+    const mints = github.issuesOfTokens.length;
+    let withdrawal: Awaited<ReturnType<typeof active.request>> | undefined;
+    const read = kube.read.bind(kube);
+    const hook = t.mock.method(kube, "read", async (...args: Parameters<typeof read>) => {
+      const result = await read(...args);
+      const { kind, metadata } = args[0];
+      if (
+        kind === "Secret" &&
+        metadata?.name === refreshName &&
+        !withdrawal &&
+        github.issuesOfTokens.length > mints
+      ) {
+        withdrawal = await active.request(
+          "POST",
+          `${base}/agents/${agentId}/credential-sources/${sourceId}/withdraw`,
+        );
+      }
+      return result;
+    });
+    const refused = await active.request("POST", rotatePath);
+    hook.mock.restore();
+    assert.ok(withdrawal);
+    assert.equal(withdrawal.statusCode, 202, withdrawal.body);
+    assert.equal(withdrawal.json().data.state, "pending");
+
+    // A failed delivery does not roll back the provider mint or TokenService custody.
+    assert.equal(refused.statusCode, 503, refused.body);
+    assert.equal(refused.json().error.code, "DEPENDENCY_UNAVAILABLE");
+    assert.equal(github.issuesOfTokens.length, mints + 1);
+    const pending = await readLatestMint();
+    assert.equal(pending.deliveryPending, true);
+    assert.notEqual(pending.version, delivered.version);
+    assert.ok(pending.credential !== delivered.credential);
+    const unchanged = readRefresh();
+    assert.equal(unchanged.resourceVersion, refresh.resourceVersion);
+    assert.ok(unchanged.payload === refresh.payload);
+    assert.equal(
+      (await active.boxed.resolveAgentChat(principal.id, agentId, namespaceId)).revision?.id,
+      revisionId,
     );
     assert.equal(
       await renewalAuthorizer!(repoBinding.sourceRef, agentId, revisionId, t.signal),
       false,
       "Pending Source withdrawal must block renewal while Worker is offline",
+    );
+  },
+);
+
+test(
+  "renews migration-narrowed GitHub App Sources and refuses ConfigMap-withheld pull_requests scopes until replacement",
+  {
+    skip: databaseUrl ? false : "Set OCC_TEST_DATABASE_URL to a migrated PostgreSQL fixture.",
+  },
+  async (t) => {
+    const { controller, createApp, inject, principal, state, pool } = await createPostgresAgentApp(
+      t,
+      {
+        label: "staged-repository-pre-change-source-upgrade",
+        authSecret: "staged-repository-pre-change-source-upgrade-secret",
+        requestAudit: true,
+        controllerOptions: {
+          ...installationControllerOptions(undefined),
+          iamConfiguration: controllerIAMConfiguration(defaultUsersIAM()),
+        },
+      },
+    );
+    await controller.applyIAMConfiguration();
+    const createdNamespace = await inject("POST", "/namespaces", {
+      name: `Pre-change Source ${randomUUID()}`,
+    });
+    assert.equal(createdNamespace.statusCode, 201, createdNamespace.body);
+    const namespaceId: string = createdNamespace.json().data.id;
+    await controller.handleNamespaceLifecycle(principal.id, namespaceId, "ready");
+    const base = `/namespaces/${namespaceId}`;
+    const { core, driver } = useInstallationSecretDriver(controller);
+    const store = driver.privateSecrets;
+    assert.ok(store);
+
+    const broadPermissions = {
+      actions: "read",
+      contents: "write",
+      issues: "write",
+      metadata: "read",
+      pull_requests: "write",
+      workflows: "write",
+    } as const;
+    // Migration 0105 narrows persisted Sources using SQL scope data alone; it retains
+    // pull_requests: write when contents=write and pull_requests=write.
+    const sqlNarrowedPermissions = {
+      contents: "write",
+      metadata: "read",
+      pull_requests: "write",
+      workflows: "write",
+    } as const;
+    // When Namespace ConfigMap apiLimits withholds PR creation, runtime policy omits pull_requests.
+    const withheldPrPermissions = {
+      contents: "write",
+      metadata: "read",
+      workflows: "write",
+    } as const;
+    const prEnabledRepo = { repositoryId: "74", repository: "fixture/pr-enabled" };
+    const registryPath = join(
+      await temporaryDirectory(t, "occ-git-pre-change-source-registry-"),
+      "registry.json",
+    );
+    const backend = {
+      id: "repository-pre-change-source-github",
+      type: "github" as const,
+      configuration: { registryPath },
+      drivers: { repo: "repository-pre-change-source-policy" },
+    };
+    await writeFile(
+      registryPath,
+      JSON.stringify({
+        version: 1,
+        backendId: backend.id,
+        providerInstanceId: "repository-pre-change-source-provider",
+        appId: fixtureAppId,
+        githubInstallationId: fixtureInstallationId,
+        maximumDurationSeconds: 600,
+        repositories: [
+          {
+            repository: fixtureRepository,
+            repositoryRef: "app",
+            namespaces: [
+              {
+                namespaceId,
+                profiles: ["github-repository"],
+                nativeGit: "v1",
+                permissions: broadPermissions,
+                apiLimits: { pull_requests: "read" },
+              },
+            ],
+          },
+          {
+            repository: prEnabledRepo.repository,
+            repositoryRef: "pr-enabled",
+            namespaces: [
+              {
+                namespaceId,
+                profiles: ["github-repository"],
+                nativeGit: "v1",
+                permissions: broadPermissions,
+              },
+            ],
+          },
+        ],
+      }),
+      { mode: 0o644 },
+    );
+
+    const clock = createControlledClock();
+    const tls = await createTlsMaterial(t);
+    const github = createGitHubProtocol({
+      clock,
+      repository: fixtureRepository,
+      repositoryId: fixtureRepositoryId,
+      expectedRepositoryIds: [fixtureRepositoryId, prEnabledRepo.repositoryId],
+      allowRequestedSubset: true,
+      additionalRepositories: [prEnabledRepo],
+      additionalPermissions: [sqlNarrowedPermissions, withheldPrPermissions],
+    });
+    const apiOrigin = await listen(t, createServer(tls, github.handleRequest));
+
+    const installation = {
+      ...buildSandboxInstallation(),
+      iam: defaultUsersIAM(),
+      sandboxNetworkPolicyCeiling: [
+        {
+          id: "model",
+          binary: OPEN_SHELL_CODEX_BINARIES[0]!,
+          host: "chatgpt.com",
+          ports: [{ from: 443, to: 443 }],
+        },
+        {
+          id: "repository-metadata",
+          binary: "/usr/bin/curl",
+          host: "api.github.com",
+          ports: [{ from: 443, to: 443 }],
+        },
+      ],
+      repositoryNetworkPolicyCeiling: [
+        { repository: fixtureRepository, access: "write" as const },
+        { repository: prEnabledRepo.repository, access: "write" as const },
+      ],
+      runtime: { nativeWorkerSupport: "custom-image" },
+    };
+    installation.drivers.compute.configuration.images = {
+      ...installation.drivers.compute.configuration.images,
+      gateway: fixtureRelease.gateway,
+      agent: fixtureRelease.agent,
+    };
+    const sandboxConfiguration = installation.drivers.sandbox.configuration;
+    sandboxConfiguration.integrationMode = "service";
+    sandboxConfiguration.kubernetes.sandboxDataMount.mountPath = "/sandbox/oce/workspace";
+    sandboxConfiguration.policy.networkPolicies[0]!.endpoints[0]!.host = "baseline.example.test";
+    Reflect.deleteProperty(installation.drivers, "credential_gateway");
+    Reflect.deleteProperty(installation.backend[0]!.drivers, "credential_gateway");
+    Object.assign(installation.drivers, {
+      token_service: { id: "occ", configuration: {} },
+    });
+    installation.drivers.compute.id = controller.selectedDriver("compute").id;
+    Reflect.deleteProperty(installation.drivers.compute.configuration.network, "gatewayClients");
+    Object.assign(installation.drivers.compute.configuration.network, {
+      pluginStatusProxySourceCidrs: ["127.0.0.1/32"],
+    });
+    Object.assign(installation.drivers.compute.configuration, {
+      gatewayRouting: {
+        hostname: "agents.example.test",
+        gatewayName: "gateways",
+        gatewayNamespace: "occ-system",
+        envoyNamespace: "envoy",
+      },
+    });
+    const workspace = core.addNamespace(namespaceId);
+    const namespaceObject = core.namespaces.get(workspace);
+    assert.ok(namespaceObject);
+    Object.assign(namespaceObject, { apiVersion: "v1", kind: "Namespace" });
+    const gatewayClient = workspaceGatewayClient([
+      {
+        id: "controlled-pre-change-workspace",
+        name: workspace,
+        labels: {
+          "app.kubernetes.io/managed-by": "openclaw-enterprise",
+          "openclaw.dev/namespace-id": namespaceId,
+        },
+      },
+    ]);
+    const runtime = await loadInstallationFile(
+      t,
+      {
+        ...installation,
+        backend: [...installation.backend, backend],
+        repository: { id: backend.drivers.repo, configuration: { sessionDurationSeconds: 600 } },
+      },
+      {
+        createOpenShellBackend: (definition) =>
+          createOpenShellBackend(definition, { gatewayClient }),
+      },
+    );
+    assert.ok(runtime?.repositoryRegistry && runtime.repositoryAdmission);
+    Reflect.set(
+      runtime.computeDriver,
+      "apiClients",
+      Promise.resolve({
+        core,
+        apps: {
+          async listNamespacedDeployment() {
+            return { items: [] };
+          },
+        },
+      }),
+    );
+    const delivery = credentialSourceDeliveryBinding(runtime);
+    assert.ok(delivery);
+    const nativeController = OpenClawController.forInstallation(
+      controller.installation,
+      {
+        state,
+        ...installationControllerOptions(runtime.installation, runtime.repositoryRegistry),
+        credentialSourceDelivery: delivery,
+        namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
+        backends: runtime.installation.backend,
+      },
+      runtime.repositoryAdmission,
+    );
+    for (const capability of ["iam", "configuration", "secret"] as const) {
+      const selected = controller.selectedDriver(capability);
+      nativeController.registerDriver(selected);
+      nativeController.selectDriver(capability, selected.id);
+    }
+    nativeController.registerDriver(runtime.computeDriver);
+    nativeController.selectDriver("compute", runtime.computeDriver.id);
+    installSelectedSandboxDrivers(nativeController, runtime);
+    const existingStoreIdentity = (
+      await pool.query<{ store_identity: string }>(
+        "SELECT store_identity FROM occ.token_service_instances WHERE driver_id=$1",
+        ["occ"],
+      )
+    ).rows[0]?.store_identity;
+    if (existingStoreIdentity !== undefined) {
+      await store.create(
+        {
+          installationId: controller.installation.id,
+          id: `token-service-store-identity:${driver.id}`,
+        },
+        existingStoreIdentity,
+      );
+    }
+    const owner = await installTokenServiceDriver(
+      nativeController,
+      { ...runtime, secretDriver: driver },
+      state,
+      { githubAppIssuerOptions: { apiOrigin, ca: tls.ca, clock } },
+    );
+    assert.ok(owner);
+    const app = createApp(nativeController);
+    const request = (
+      method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE",
+      url: string,
+      body?: unknown,
+    ) => inject(method, url, body, app);
+
+    const appKey = github.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+    const client = await request("POST", "/credential-clients", {
+      kind: "github-app",
+      displayName: "Pre-change upgrade GitHub App",
+      appId: fixtureAppId,
+      privateKey: appKey,
+    });
+    assert.equal(client.statusCode, 201, client.body);
+    const clientId: string = client.json().data.id;
+    const instanceId = nativeController.currentTokenServiceInstanceId();
+
+    const preChangeIssuer = createGitHubAppSourceIssuer({ apiOrigin, ca: tls.ca, clock });
+
+    // 1. Post-migration continuity: a Source narrowed by migration 0105 for a repository without
+    // Namespace apiLimits blocking PR creation matches runtime policy and renews seamlessly.
+    const migratedSourceId = `cs_${randomUUID()}`;
+    const migratedScope = {
+      appId: fixtureAppId,
+      installationId: fixtureInstallationId,
+      repositories: [prEnabledRepo],
+      permissions: sqlNarrowedPermissions,
+    };
+    const migratedToken = await preChangeIssuer.mintInstallationToken(
+      migratedScope,
+      appKey,
+      t.signal,
+    );
+    await state.transact(({ credentialSources }) =>
+      credentialSources.createCredentialSource({
+        id: migratedSourceId,
+        namespaceId,
+        name: "Migrated narrowed GitHub Source",
+        type: "github-app-installation",
+        clientId,
+        ownerCapability: "token_service",
+        tokenServiceInstanceId: instanceId,
+        state: "ready",
+        scope: migratedScope,
+        createdAt: new Date().toISOString(),
+      }),
+    );
+    const migratedStorage = {
+      installationId: controller.installation.id,
+      id: JSON.stringify([
+        "token_service",
+        instanceId,
+        "credential_source",
+        namespaceId,
+        migratedSourceId,
+      ]),
+    };
+    await store.create(
+      migratedStorage,
+      JSON.stringify({
+        credential: migratedToken.credential,
+        version: `migrated-v1-${randomUUID()}`,
+        expiresAt: new Date(Date.now() + 30_000).toISOString(),
+        providerExpiresAt: migratedToken.providerExpiresAt,
+      }),
+    );
+    const migratedInstance = {
+      sourceRef: { kind: "credential_source" as const, namespaceId, id: migratedSourceId },
+      tokenServiceInstanceId: instanceId,
+    };
+    const migratedResolved = await owner.resolveCredential(migratedInstance, t.signal);
+    assert.equal(migratedResolved.credential, migratedToken.credential);
+    await owner.forceRefresh(migratedInstance, t.signal);
+    assert.equal(github.issuesOfTokens.length, 2);
+    assert.deepEqual(github.issuesOfTokens[1]!.permissions, sqlNarrowedPermissions);
+    const migratedRefreshed = await owner.resolveCredential(migratedInstance, t.signal);
+    assert.notEqual(migratedRefreshed.version, migratedResolved.version);
+
+    // 2. Single Namespace ConfigMap apiLimits caveat: migration 0105 keeps pull_requests: write
+    // when the Source declared contents=write and pull_requests=write, because SQL does not read
+    // the external Namespace ConfigMap apiLimits. Runtime revalidation refuses that Source cleanly.
+    const preChangeSourceId = `cs_${randomUUID()}`;
+    const preChangeScope = {
+      appId: fixtureAppId,
+      installationId: fixtureInstallationId,
+      repositories: [{ repositoryId: fixtureRepositoryId, repository: fixtureRepository }],
+      permissions: sqlNarrowedPermissions,
+    };
+    const preChangeToken = await preChangeIssuer.mintInstallationToken(
+      preChangeScope,
+      appKey,
+      t.signal,
+    );
+    assert.equal(github.issuesOfTokens.length, 3);
+    assert.deepEqual(github.issuesOfTokens[2]!.permissions, sqlNarrowedPermissions);
+    await state.transact(({ credentialSources }) =>
+      credentialSources.createCredentialSource({
+        id: preChangeSourceId,
+        namespaceId,
+        name: "ConfigMap-withheld-PR GitHub Source",
+        type: "github-app-installation",
+        clientId,
+        ownerCapability: "token_service",
+        tokenServiceInstanceId: instanceId,
+        state: "ready",
+        scope: preChangeScope,
+        createdAt: new Date().toISOString(),
+      }),
+    );
+    const preChangeStorage = {
+      installationId: controller.installation.id,
+      id: JSON.stringify([
+        "token_service",
+        instanceId,
+        "credential_source",
+        namespaceId,
+        preChangeSourceId,
+      ]),
+    };
+    const preChangeReceipt = {
+      credential: preChangeToken.credential,
+      version: `prechange-v1-${randomUUID()}`,
+      expiresAt: new Date(Date.now() + 30_000).toISOString(),
+      providerExpiresAt: preChangeToken.providerExpiresAt,
+    };
+    await store.create(preChangeStorage, JSON.stringify(preChangeReceipt));
+
+    // Confirm PostgreSQL refuses in-place mutation of github_app_scope under occ_app.
+    await assert.rejects(
+      pool.query("UPDATE occ.credential_sources SET github_app_scope=$2::jsonb WHERE id=$1", [
+        preChangeSourceId,
+        JSON.stringify({ ...preChangeScope, permissions: withheldPrPermissions }),
+      ]),
+      { code: "42501", message: /permission denied for table credential_sources/ },
+    );
+    const persistedPreChange = await pool.query<{ permissions: Record<string, string> }>(
+      "SELECT github_app_scope->'permissions' AS permissions FROM occ.credential_sources WHERE id=$1",
+      [preChangeSourceId],
+    );
+    assert.deepEqual(persistedPreChange.rows[0]?.permissions, sqlNarrowedPermissions);
+
+    // Resolution, forced renewal, and due maintenance reject the ConfigMap-withheld-PR Source
+    // without minting a token carrying pull_requests: write.
+    const preChangeInstance = {
+      sourceRef: { kind: "credential_source" as const, namespaceId, id: preChangeSourceId },
+      tokenServiceInstanceId: instanceId,
+    };
+    await assert.rejects(
+      () => owner.resolveCredential(preChangeInstance, t.signal),
+      /The GitHub App Source scope is no longer approved\./,
+    );
+    await assert.rejects(
+      () => owner.forceRefresh(preChangeInstance, t.signal),
+      /The GitHub App Source scope is no longer approved\./,
+    );
+    const preUpgradeMaintenance = await owner.maintainGitSources(100);
+    assert.equal(preUpgradeMaintenance.failed, true);
+    assert.equal(github.issuesOfTokens.length, 3);
+
+    // Supported Agent deployment skips the rejected Source, enrolls a replacement Source
+    // omitting pull_requests, and binds the revision to the replacement.
+    const modelSource = await owner.createSource(
+      {
+        type: "oauth2-refresh-token",
+        namespaceId,
+        name: "Codex account",
+        consent: {
+          kind: "builtin_codex",
+          ownerPrincipalId: principal.id,
+          account: {
+            accountId: "fixture-pre-change-upgrade-account",
+            planType: "plus",
+            isFedramp: false,
+          },
+        },
+        grant: {
+          accessToken: randomUUID(),
+          refreshToken: randomUUID(),
+          expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+          requestedScopes: ["openid"],
+          grantedScopes: ["openid"],
+        },
+      },
+      t.signal,
+    );
+    const config = await request("POST", `${base}/configurations`, {
+      kind: "agent",
+      values: createHarnessConfiguration("codex", "gpt-4.1"),
+    });
+    assert.equal(config.statusCode, 201, config.body);
+    const agent = await request("POST", `${base}/agents`, {
+      name: `Pre-change upgrade Agent ${randomUUID()}`,
+      configurationId: config.json().data.id,
+      executionMode: "dedicated",
+      harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+      credentialSources: [{ sourceId: modelSource.id }],
+      repositoryAccess: {
+        githubAppClientId: clientId,
+        defaultProfile: "github-repository",
+        repositories: [{ repositoryRef: "app", access: "write" }],
+      },
+    });
+    assert.equal(agent.statusCode, 201, agent.body);
+    const agentId: string = agent.json().data.id;
+
+    const deployed = await request("POST", `${base}/agents/${agentId}/deploy`, {});
+    assert.equal(deployed.statusCode, 202, deployed.body);
+    assert.equal(github.issuesOfTokens.length, 4);
+    assert.deepEqual(github.issuesOfTokens[3]!.permissions, withheldPrPermissions);
+
+    const revisions = await state.read((view) =>
+      view.revisions.listRevisions(namespaceId, agentId),
+    );
+    assert.equal(revisions.length, 1);
+    const repoBinding = revisions[0]!.credentialDeployment?.bindings.find(
+      ({ consumer }) => consumer.kind === "repository",
+    );
+    assert.ok(repoBinding);
+    const replacementSourceId = repoBinding.sourceRef.id;
+    assert.notEqual(replacementSourceId, preChangeSourceId);
+
+    const persistedReplacement = await pool.query<{ permissions: Record<string, string> }>(
+      "SELECT github_app_scope->'permissions' AS permissions FROM occ.credential_sources WHERE id=$1",
+      [replacementSourceId],
+    );
+    assert.deepEqual(persistedReplacement.rows[0]?.permissions, withheldPrPermissions);
+
+    const replacementInstance = {
+      sourceRef: { kind: "credential_source" as const, namespaceId, id: replacementSourceId },
+      tokenServiceInstanceId: instanceId,
+    };
+    const initialResolved = await owner.resolveCredential(replacementInstance, t.signal);
+    assert.ok(initialResolved.credential);
+    assert.ok(initialResolved.version);
+
+    // Forced renewal rotates the replacement Source with narrowed permissions.
+    await owner.forceRefresh(replacementInstance, t.signal);
+    assert.equal(github.issuesOfTokens.length, 5);
+    assert.deepEqual(github.issuesOfTokens[4]!.permissions, withheldPrPermissions);
+    const forcedResolved = await owner.resolveCredential(replacementInstance, t.signal);
+    assert.notEqual(forcedResolved.version, initialResolved.version);
+    assert.notEqual(forcedResolved.credential, initialResolved.credential);
+
+    // Scheduled due maintenance renews the replacement Source even while the unreferenced
+    // ConfigMap-withheld-PR Source row still exists, without minting for it.
+    const replacementStorage = {
+      installationId: controller.installation.id,
+      id: JSON.stringify([
+        "token_service",
+        instanceId,
+        "credential_source",
+        namespaceId,
+        replacementSourceId,
+      ]),
+    };
+    const beforeDue = await store.withValue(replacementStorage, async (value) => JSON.parse(value));
+    await store.update(
+      replacementStorage,
+      JSON.stringify({ ...beforeDue, expiresAt: new Date(Date.now() + 30_000).toISOString() }),
+    );
+    await owner.maintainGitSources(100);
+    assert.equal(github.issuesOfTokens.length, 6);
+    assert.deepEqual(github.issuesOfTokens[5]!.permissions, withheldPrPermissions);
+    const dueResolved = await owner.resolveCredential(replacementInstance, t.signal);
+    assert.notEqual(dueResolved.version, forcedResolved.version);
+    assert.notEqual(dueResolved.credential, forcedResolved.credential);
+    assert.deepEqual(
+      await store.withValue(preChangeStorage, async (value) => JSON.parse(value)),
+      preChangeReceipt,
+    );
+
+    // The unreferenced ConfigMap-withheld-PR Source retires cleanly through the supported delete API,
+    // revoking its provider token and deleting the row.
+    const revocationsBeforeDelete = github.trace.filter(
+      ({ method, target }) => method === "DELETE" && target === "/installation/token",
+    ).length;
+    const deleted = await request("DELETE", `${base}/credential-sources/${preChangeSourceId}`);
+    assert.equal(deleted.statusCode, 204, deleted.body);
+    assert.equal(
+      (await pool.query("SELECT 1 FROM occ.credential_sources WHERE id=$1", [preChangeSourceId]))
+        .rowCount,
+      0,
+    );
+    const revocationsAfterDelete = github.trace.filter(
+      ({ method, target }) => method === "DELETE" && target === "/installation/token",
+    );
+    assert.equal(revocationsAfterDelete.length, revocationsBeforeDelete + 1);
+    assert.equal(revocationsAfterDelete.at(-1)?.tokenIndex, github.issuesOfTokens[2]!.index);
+
+    // When a running Agent's active revision is bound to a ConfigMap-withheld-PR Source whose
+    // persisted scope retained pull_requests: write, renewal refuses cleanly without minting,
+    // revoking, or rewriting custody, so the Agent keeps its last token until expiry.
+    const boundSourceId = `cs_${randomUUID()}`;
+    const boundToken = await preChangeIssuer.mintInstallationToken(
+      preChangeScope,
+      appKey,
+      t.signal,
+    );
+    await state.transact(({ credentialSources }) =>
+      credentialSources.createCredentialSource({
+        id: boundSourceId,
+        namespaceId,
+        name: "ConfigMap-withheld-PR GitHub Source bound to a running Agent",
+        type: "github-app-installation",
+        clientId,
+        ownerCapability: "token_service",
+        tokenServiceInstanceId: instanceId,
+        state: "ready",
+        scope: preChangeScope,
+        createdAt: new Date().toISOString(),
+      }),
+    );
+    const boundStorage = {
+      installationId: controller.installation.id,
+      id: JSON.stringify([
+        "token_service",
+        instanceId,
+        "credential_source",
+        namespaceId,
+        boundSourceId,
+      ]),
+    };
+    const boundReceipt = {
+      credential: boundToken.credential,
+      version: `prechange-bound-v1-${randomUUID()}`,
+      expiresAt: new Date(Date.now() + 30_000).toISOString(),
+      providerExpiresAt: boundToken.providerExpiresAt,
+    };
+    await store.create(boundStorage, JSON.stringify(boundReceipt));
+    const boundRevisionId = `rev_${randomUUID()}`;
+    const boundRevision = await state.transact((unit) =>
+      unit.revisions.createRevision({
+        ...JSON.parse(
+          JSON.stringify(revisions[0])
+            .replaceAll(revisions[0]!.id, boundRevisionId)
+            .replaceAll(replacementSourceId, boundSourceId),
+        ),
+        revision: revisions[0]!.revision + 1,
+      }),
+    );
+    assert.equal(
+      (
+        await state.transact((unit) =>
+          unit.agents.compareAndSetActiveRevision(
+            namespaceId,
+            agentId,
+            undefined,
+            boundRevision.id,
+          ),
+        )
+      )?.activeRevisionId,
+      boundRevision.id,
+    );
+    const boundInstance = {
+      sourceRef: { kind: "credential_source" as const, namespaceId, id: boundSourceId },
+      tokenServiceInstanceId: instanceId,
+    };
+    const mintsBeforeBound = github.issuesOfTokens.length;
+    const revocationsBeforeBound = github.trace.filter(
+      ({ method, target }) => method === "DELETE" && target === "/installation/token",
+    ).length;
+    // The scheduled maintenance loop logs GIT_SOURCE_RENEWAL_FAILED whenever this reports failed.
+    assert.equal((await owner.maintainGitSources(100)).failed, true);
+    await assert.rejects(
+      () => owner.forceRefresh(boundInstance, t.signal),
+      /The GitHub App Source scope is no longer approved\./,
+    );
+    await assert.rejects(
+      () => owner.resolveCredential(boundInstance, t.signal),
+      /The GitHub App Source scope is no longer approved\./,
+    );
+    assert.equal(github.issuesOfTokens.length, mintsBeforeBound);
+    assert.equal(
+      github.trace.filter(
+        ({ method, target }) => method === "DELETE" && target === "/installation/token",
+      ).length,
+      revocationsBeforeBound,
+    );
+    assert.deepEqual(
+      await store.withValue(boundStorage, async (value) => JSON.parse(value)),
+      boundReceipt,
     );
   },
 );
