@@ -3,11 +3,13 @@ import { AsyncLocalStorage } from "node:async_hooks";
 export interface ChannelDurations {
   channelPrepareMs?: number;
   channelWaitInstalledMs?: number;
+  predecessorHarnessStopMs?: number;
 }
 
 // Like the namespace access hint, these diagnostics stay out of the Compute result.
 interface ChannelPreparation {
   readonly revisionId: string;
+  readonly predecessorRevisionId?: string;
   durations: ChannelDurations | undefined;
 }
 
@@ -21,9 +23,24 @@ export async function captureChannelDurations<Result>(
   if (!durations) {
     return prepare();
   }
-  const pass: ChannelPreparation = { revisionId, durations };
+  return capture({ revisionId, durations }, prepare);
+}
+
+export function capturePredecessorStop(
+  candidateRevisionId: string | undefined,
+  predecessorRevisionId: string,
+  stop: () => Promise<void>,
+): Promise<void> {
+  const pass = channelPreparation.getStore();
+  if (!pass?.durations || pass.revisionId !== candidateRevisionId) {
+    return stop();
+  }
+  return capture({ ...pass, predecessorRevisionId }, stop);
+}
+
+async function capture<Result>(pass: ChannelPreparation, operation: () => Promise<Result>) {
   try {
-    return await channelPreparation.run(pass, prepare);
+    return await channelPreparation.run(pass, operation);
   } finally {
     pass.durations = undefined;
   }
@@ -31,7 +48,9 @@ export async function captureChannelDurations<Result>(
 
 export function startChannelTimer(revisionId: string, field: keyof ChannelDurations) {
   const pass = channelPreparation.getStore();
-  if (!pass?.durations || pass.revisionId !== revisionId) {
+  const target =
+    field === "predecessorHarnessStopMs" ? pass?.predecessorRevisionId : pass?.revisionId;
+  if (!pass?.durations || target !== revisionId) {
     return undefined;
   }
   const start = performance.now();
