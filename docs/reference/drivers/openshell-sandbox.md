@@ -360,6 +360,12 @@ returns `NOT_FOUND` immediately after a successful read raises
 `SANDBOX_DELETION_UNCONFIRMED`. The exposure sweep logs
 `worker.harness-exposure-withdrawal-unconfirmed` and retries.
 
+After a Sandbox Driver or OpenShell Backend configuration change, Stop,
+retirement and credential withdrawal of earlier revisions use the current
+Gateway. Stop all Agents before a configuration change that moves the Gateway
+(`endpoint` or `serviceName`). Otherwise a Sandbox left on the old Gateway can
+read as absent, and its revision is recorded as stopped while it keeps running.
+
 During Namespace setup or cleanup, the lifecycle adapter treats
 `SandboxNamespaceRefusedError` (`PERMISSION_DENIED` or `UNAUTHENTICATED`) as
 permanent. The worker records the setup refusal code. Restore gateway identity

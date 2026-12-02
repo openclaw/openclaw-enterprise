@@ -154,7 +154,7 @@ OCC checks permission on the exact Source and dispatches static credential repla
 
 `apps/controller/src/composition/token-service.ts:installTokenServiceDriver`, `apps/controller/src/drivers/token-service/occ.ts:updateSource`, `apps/controller/src/drivers/credential-proxy/openshell.ts:notifyCredentialUpdated`
 
-With OCC custody, OpenShell Proxy uses trusted Namespace placement. For each Provider, it checks recipients and reads the Provider resource version before resolving the Source. It rechecks recipients before writing against that resource version. Withdrawal can still race with the conditional write after this check. Versioned retries verify receipts for matching copies. Versionless repairs rewrite copies until the Source version changes. Earlier writes stand.
+With OCC custody, OpenShell Proxy uses trusted Namespace placement. For each Provider, it checks recipients and reads the Provider resource version before resolving the Source. It rechecks recipients before writing against that resource version. Withdrawal can still race with the conditional write after this check. Versioned retries verify receipts for matching copies. Versionless repairs rewrite copies until the Source version changes. Earlier writes stand. Revisions deployed before a Sandbox Driver configuration change remain recipients when the Driver identity and implementation match. If a new Sandbox attaches to an existing copy with an older Source version, activation stays pending until the next rotation or repair rewrites that copy.
 
 For rotating OAuth and GitHub tokens, the [Box Proxy](../../apps/controller/src/drivers/credential-proxy/strands-box.ts) reads the refresh Secret before resolving the token. On conflict it rechecks authority and reads both again.
 
