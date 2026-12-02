@@ -192,6 +192,12 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 104 && completedCount > 104) {
     return "preNarrowGitHubTokenScopes";
   }
+  if (count === 105 && completedCount > 105) {
+    return "preCredentialClientReceipts";
+  }
+  if (count === 106 && completedCount > 106) {
+    return "preOAuthClientTokenUrls";
+  }
   if (count === completedCount) {
     return "completed";
   }
