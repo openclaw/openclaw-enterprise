@@ -99,7 +99,21 @@ fixtures.revisionTest(
     const unrelated = await f.revision(unrelatedOwner, 1);
     const first = await f.revision(owner, 1, { platform: (scope) => [snapshot(scope)] });
     const candidate = await f.revision(owner, 2, { platform: (scope) => [snapshot(scope)] });
-    const other = await second.revision(otherOwner, 1, { platform: (scope) => [snapshot(scope)] });
+    // A controller upgrade no longer approves this old Harness for startup. Its
+    // immutable Driver resources still need cleanup while the new revision serves.
+    const other = await second.revision(otherOwner, 1, {
+      harness: { ...second.productionHarness, version: "0.9.0", mode: "dedicated" },
+      platform: (scope) => [snapshot(scope)],
+    });
+    const replacement = await second.revision(otherOwner, 2);
+    await second.state.transact((unit) =>
+      unit.agents.compareAndSetActiveRevision(
+        otherOwner.namespaceId,
+        otherOwner.id,
+        undefined,
+        replacement.id,
+      ),
+    );
     const emptyNamespace = {
       id: `ns_${randomUUID()}`,
       name: `empty-${randomUUID()}`,
@@ -122,7 +136,15 @@ fixtures.revisionTest(
     const seed = auth.auth.principalSeed(auth.account, { roleId: administrator.id, scope: "all" });
     await f.state.appendNativeIAMPrincipal(seed);
     const iam = new NativeIAMDriver(f.state, { id: "native-iam", implementation: "native" });
-    const compute = { ...f.compute, admitPlatform() {} };
+    const prepared: string[] = [];
+    const compute = {
+      ...f.compute,
+      admitPlatform() {},
+      async prepareRevision(...args: Parameters<typeof f.compute.prepareRevision>) {
+        prepared.push(args[0].id);
+        return f.compute.prepareRevision(...args);
+      },
+    };
     function controller() {
       const result = new OpenClawController(f.installation, {
         state: f.state,
@@ -295,6 +317,10 @@ fixtures.revisionTest(
       new Set([owner.namespaceId, otherOwner.namespaceId, emptyNamespace.id]),
     );
     assert.equal((await f.currentAgent(unrelatedOwner))?.activeRevisionId, unrelated.id);
+    const current = await second.currentAgent(otherOwner);
+    assert.equal(current?.activeRevisionId, replacement.id);
+    assert.equal(current?.desiredRuntimeState, "running");
+    assert.equal(prepared.includes(other.id), false, "cleanup cannot restart the retired Harness");
     const deniedAccount = await auth.auth.createAccount({
       email: "denied@example.test",
       password: "denied-test-password-123",

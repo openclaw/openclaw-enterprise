@@ -55,5 +55,10 @@ the operator contract. The PostgreSQL API/worker test passed without skips:
 Namespaces, draft-only selections, racing admission, cleanup failure, retry,
 restart, concurrent empty Namespace deletion, repeat completion, and an unrelated
 Agent. Its passive participants do not establish Kubernetes or ticket cleanup.
-The expanded Kerberos QA scenario remains unrun. Production runtime uninstall
-proof requires its disposable cluster, images, and authorized model prerequisites.
+The Kerberos scenario passed in a disposable Kubernetes cluster with the
+production Codex runtime, a deterministic local model endpoint, and a real
+MIT Kerberos service. The run removed the companion Pods, projected keytabs,
+and ticket leases in both Namespaces. The unrelated Harness kept its Pod UID,
+and both operator-owned source keytabs survived. Uninstall resumed after
+restoring worker permissions and restarting the worker. A new deployment was
+refused after completion. The run did not use external model credentials.

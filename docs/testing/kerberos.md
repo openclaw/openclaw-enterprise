@@ -33,10 +33,12 @@ disposable cluster to remove any default Namespace that bootstrap created.
 The same scenario also uninstalls the Driver across two Namespaces. It races a
 deployment with uninstall, removes the disposable worker's tenant RoleBinding
 to cause a real cleanup failure, restarts the worker, restores access, and retries.
-It checks companion and projected-keytab removal, absence of lease Secrets,
-source-keytab preservation, an unrelated Agent, repeated completion, and restart
-with unchanged static Driver configuration. This requires the runtime prerequisites
-above; PostgreSQL-only tests do not establish these Kubernetes outcomes.
+Before uninstall, the test verifies that both selected Agents have running
+companion Pods. After cleanup, the Pods, projected keytabs, and lease Secrets
+must be absent. The source keytabs must remain. The unrelated Agent must keep
+its original running Pod. After a restart with unchanged configuration, the
+test repeats the uninstall and checks that deployment returns `404 NOT_FOUND`
+while the Agent still exists. These checks require a real Kubernetes cluster.
 
 `tests/integration/postgres-platform-uninstall.test.ts` runs in
 `postgres-application`. It exercises the real API, IAM, database locks, queue, and

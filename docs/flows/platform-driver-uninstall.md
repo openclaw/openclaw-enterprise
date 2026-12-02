@@ -1,7 +1,7 @@
 ---
 created: 2026-12-01
-updated: 2026-12-01
-last_updated_session: 01a2340d-2a2f-7b01-912f-9e5cc95757c8
+updated: 2026-12-02
+last_updated_session: 01a22fd5-0c0b-7d10-88d9-77d7d2be64d3
 ---
 
 # Platform Driver uninstall flow
@@ -27,7 +27,7 @@ operator contract and configuration-removal procedure.
 ```mermaid
 graph TD
   A["Authorize Installation administrator"] --> B["Commit uninstall barrier and dependency inventory"]
-  B --> C["Queue withdrawal for each saved revision"]
+  B --> C["Queue a batch of dependent revisions"]
   C --> D{"Revision cleanup complete?"}
   D -->|no| E["Keep remaining work and report failure"]
   E -->|retry or worker restart| C
@@ -53,14 +53,20 @@ transaction. Repeated completed requests return the saved result.
 ### 2. Withdraw and clean revisions
 
 `apps/controller/src/worker/platform-uninstall.ts:reconcilePlatformUninstalls`
-runs before each ordinary work claim. It marks every saved dependent revision
-withdrawn and queues cleanup under its original Namespace and Agent. Queue
-insertion occurs outside the Driver lock to preserve admission's resource-lock
-order. Claims serialize this cleanup with other work for the Agent.
+runs when the queue is idle and after every five consecutive claims. Each
+sweep checks up to eight saved revisions per Driver. It schedules withdrawal
+once per revision and uninstall attempt. Revisions that still need work move
+to the end of the saved list, so a blocked revision cannot prevent later
+revisions from starting cleanup. Queue insertion occurs outside the Driver
+lock to preserve admission's resource-lock order. A sweep error leaves the
+worker free to claim unrelated work.
 
 `apps/controller/src/worker.ts:withdrawPlatform` stops the workload and releases
-revision effects. It clears only the affected active pointer and preserves newer
-deployment intent. Failed cleanup defers the claim; uninstall reads attempt
+revision effects. A recorded withdrawal may retire a historical Harness
+version when ownership, Harness identity, and Compute checks pass. Starting a
+workload still requires the approved Harness version. The worker clears only
+the affected active pointer and preserves newer deployment intent. If cleanup
+fails, the worker defers the claim. Uninstall reads attempt
 evidence to expose that failure. A completed withdrawal removes that revision
 from remaining work. Immutable revision snapshots are retained.
 
@@ -112,4 +118,5 @@ checks those outcomes with its real-runtime prerequisites.
 
 ## Changelog
 
+- 2026-12-02 00:54: Document batch scheduling and historical Harness cleanup. (01a22fd5-0c0b-7d10-88d9-77d7d2be64d3 - 4e55fd4)
 - 2026-12-01 16:22: Document uninstall admission, cleanup, retry, and retained completion. (01a2340d-2a2f-7b01-912f-9e5cc95757c8 - 2962310)

@@ -81,7 +81,9 @@ Namespace that could have run setup. This hook must be idempotent and remove
 only that Driver's Namespace dependencies. A concurrently deleted Namespace
 keeps its scope in the database tombstone until the uninstall hook runs. It must preserve source Secrets,
 other Drivers, and Compute infrastructure. An unrelated newer deployment remains
-selected. Immutable revision snapshots remain unchanged.
+selected. Cleanup can retire a recorded revision after its Harness version
+changes. This exception cannot authorize a new start. Immutable revision
+snapshots remain unchanged.
 
 While cleanup is incomplete, the API returns HTTP 202 with `uninstalling` or
 `failed` progress. Inspect `dependentAgents` (including draft-only selections),
