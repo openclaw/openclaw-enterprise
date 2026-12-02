@@ -5,6 +5,8 @@ export const PluginsApiKeySource = story("pluginsApiKeySource");
 
 export default { title: "Pages/Agent detail" };
 
+export const SelectImportedRelease = story("pluginImportAgent");
+
 export const Draft = story("draft");
 export const Layout = story("agentDetailLayout");
 export const ChannelsAccessUnconfirmedOnRefocus = story("channelsAccessUnconfirmedOnRefocus", {
@@ -159,6 +161,10 @@ export const DeploymentCompletionFocus = {
 export const DeploymentRefreshFocus = {
   ...story("deploymentRefreshFocus", { openInNewTab: true }),
   name: "Refresh deployment focus when a newer version appears",
+};
+export const DeploymentReplacementFold = {
+  ...story("deploymentReplacementFold", { openInNewTab: true }),
+  name: "Fold deployment details while a newer version loads",
 };
 export const DeploymentCompletesRereadFails = story("deploymentCompletesRereadFails");
 export const DeploymentStatusReadRecovers = {

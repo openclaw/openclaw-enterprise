@@ -627,7 +627,7 @@ test("apply requires approval of the current target before reserving private evi
   assert.match(plan.stdout, /Database migration mode: hook/);
   assert.match(plan.stdout, /interrupts the OCC API and Worker even when no migration is pending/);
   assert.doesNotMatch(plan.stdout, /separate migration pause/);
-  assert.doesNotMatch(plan.stdout, /Qualify a recovery controller before maintenance/);
+  assert.doesNotMatch(plan.stdout, /Restoring an earlier backup can discard later writes/);
   assert.doesNotMatch(plan.stdout, runtimeEditWarning);
   assert.ok(plan.stdout.includes(profile.images.controller));
   assert.ok(plan.stdout.includes(`Kubeconfig: ${join(f.directory, profile.kubeconfig)}`));
@@ -1142,8 +1142,15 @@ test("the same local candidate is explained by plan and apply without printing i
   assert.match(plan.stdout, /compatibility receipt matches the selected controller/);
   assert.match(plan.stdout, /installed controller digest requires live preflight/);
   const historyWarning =
-    /released controller rejected the upgraded migration history in at least one reported check\. Qualify a recovery controller before maintenance/;
+    /released controller rejected the upgraded migration history in at least one reported check/;
+  const restoreWarning = /Restoring an earlier backup can discard later writes/;
   assert.match(plan.stdout, historyWarning);
+  assert.match(plan.stdout, /Helm rollback leaves committed migrations in place/);
+  assert.match(plan.stdout, restoreWarning);
+  assert.match(
+    plan.stdout,
+    /migrator must accept the upgraded history.*controller must be able to read later writes/,
+  );
   assert.ok(plan.stdout.includes(f.input.images.controller));
   const output = plan.stdout + plan.stderr + apply.stdout + apply.stderr;
   assert.doesNotMatch(output, /rejected the candidate migration history/);
@@ -1190,6 +1197,7 @@ test("the same local candidate is explained by plan and apply without printing i
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /installed controller digest requires live preflight/);
     assert.equal(historyWarning.test(result.stdout), warn);
+    assert.equal(restoreWarning.test(result.stdout), warn);
   }
 
   const valid = JSON.stringify(compatibilityReceipt);

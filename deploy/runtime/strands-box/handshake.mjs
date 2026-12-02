@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
-const { WebSocket } = createRequire("/app/package.json")("ws");
 export function nativeReady(socketPath) {
+  const { WebSocket } = createRequire("/app/package.json")("ws");
   return new Promise((resolve) => {
     const id = randomUUID();
     const socket = new WebSocket(`ws+unix://${socketPath}:/`, {

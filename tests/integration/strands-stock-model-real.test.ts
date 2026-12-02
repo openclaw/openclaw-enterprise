@@ -22,6 +22,10 @@ test(
     const agent = process.env.OCC_TEST_PROVIDER_AGENT ?? "";
     assert.match(namespace, /^ns_[a-f0-9-]{36}$/);
     assert.match(agent, /^agt_[a-f0-9-]{36}$/);
+    const sourceId = process.env.OCC_TEST_STRANDS_STOCK_SOURCE_ID;
+    if (sourceId !== undefined) {
+      assert.match(sourceId, /^cs_[a-f0-9-]{36}$/);
+    }
     const keyFile = process.env.OCC_SERVICE_KEY_FILE;
     assert.ok(keyFile);
     let key: string;
@@ -57,24 +61,56 @@ test(
         response.destroy();
         assert.fail(`Unexpected OCC status ${response.statusCode}`);
       }
-      return JSON.parse(await text(response));
+      const bodyText = await text(response);
+      try {
+        return JSON.parse(bodyText);
+      } catch {
+        throw new Error("Expected an OCC JSON response.");
+      }
     }
 
     const path = `/namespaces/${namespace}/agents/${agent}`;
-    async function activeRevision() {
-      const { data }: { data: AgentWire } = await request(path);
-      assert.equal(data.desiredRuntimeState, "running");
-      assert.ok(data.activeRevisionId);
-      return data.activeRevisionId;
-    }
-    const id = await activeRevision();
+    const { data: active }: { data: AgentWire } = await request(path);
+    assert.ok(
+      active.id === agent && active.namespaceId === namespace,
+      "Expected the requested Agent.",
+    );
+    assert.equal(active.desiredRuntimeState, "running");
+    const id = active.activeRevisionId;
+    assert.ok(
+      typeof id === "string" &&
+        /^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id),
+      "Expected an active revision.",
+    );
     const { data: revision }: { data: AgentRevisionWire } = await request(
       `${path}/revisions/${id}`,
     );
-    assert.equal(revision.sandboxDriverId, "strands-box-sandbox-stock-model-credential-preview-v1");
+    assert.ok(
+      revision.id === id && revision.agentId === agent && revision.namespaceId === namespace,
+      "Expected the requested Agent revision.",
+    );
     assert.equal(revision.harness.id, "codex");
     assert.equal(revision.harness.mode, "dedicated");
-    assert.equal(revision.harnessAuth.method, "api_key");
+    if (sourceId === undefined) {
+      assert.equal(
+        revision.sandboxDriverId,
+        "strands-box-sandbox-stock-model-credential-preview-v1",
+      );
+      assert.equal(revision.harnessAuth.method, "api_key");
+    } else {
+      assert.equal(revision.sandboxDriverId, "strands-box-sandbox-stock-model-source-v1");
+      assert.deepEqual(revision.harnessAuth, { method: "credential_source", sourceId });
+    }
+
+    // The active revision can stay selected after its pinned Harness Pod is lost.
+    async function assertRunningHarness() {
+      type Status = { status: unknown; revisionId?: unknown; harness?: { state?: unknown } };
+      const { data }: { data: Status } = await request(`${path}/harness-status`);
+      assert.ok(data.status === "observed", "Expected an observed Harness.");
+      assert.ok(data.revisionId === id, "Expected the same Harness revision.");
+      assert.ok(data.harness?.state === "running", "Expected a running Harness.");
+    }
+    await assertRunningHarness();
 
     // A new conversation excludes previous replies and keeps the prepared Agent's sessions intact.
     const nonce = `BOX_LAB_CHALLENGE_${randomBytes(12).toString("hex")}`;
@@ -86,6 +122,6 @@ test(
     });
     const message = reply.choices[0]?.message;
     assert.ok(message?.role === "assistant" && message.content?.trim() === nonce);
-    assert.equal(await activeRevision(), id);
+    await assertRunningHarness();
   },
 );

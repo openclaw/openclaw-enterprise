@@ -1,7 +1,7 @@
 ---
 created: 2026-09-04
-updated: "2026-11-30 08:42"
-last_updated_session: "authoring-run/580938b0-18ec-4176-a950-2860ae7f66df"
+updated: "2026-12-01 03:07"
+last_updated_session: "authoring-run/20abe145-f1d9-4120-9588-db121db780e1"
 ---
 
 # GitHub Actions testing flow
@@ -102,11 +102,13 @@ Focused jobs verify SHA and ordered PR parents. QA materializes only the
 cadence and receipts under lock. Cooldown skips coverage lookup.
 `readUnmarkedClock` skips explicitly targeted live work.
 Scheduled GETs share one 502/503/504 retry. `Retry-After` or zero quota suppresses it.
-For an incomplete artifact list declaring at most 100 entries, admission and coverage
-share one extra metadata read per preflight, independent of the HTTP retry. The
-replacement must be complete, declare at least the original total, and preserve
-each previously eligible marker’s artifact ID, run ID, SHA, and creation time.
-Preflight stops if any of these checks fail.
+Admission and coverage share one recheck for short artifact lists (limit 100).
+Starting work or claiming coverage requires a complete list preserving or increasing
+the total and retaining eligible artifact IDs, run IDs, SHAs and creation times.
+If short admission lists agree on totals and eligible markers, preflight rechecks
+the newest marker’s scheduled first attempt. Confirmed admission and a running lane step
+allow an active skip. A completed lane step allows a cooldown skip after finish,
+without an eligibility time. Otherwise preflight stops.
 “Scheduled preflight diagnostic” shows stage and allowlisted HTTP codes.
 Reruns require [fresh approved dispatch](../testing/ci/configuration.md#environments)
 (dispatcher, team, environment). Slack Live runs one job at a time across the repository.
@@ -131,7 +133,8 @@ Fixture lanes verify NetworkPolicy enforcement.
 Only the native IAM barrier test receives its migrated PostgreSQL database and application and migrator connection details. The CLI excludes them from `GITHUB_ENV`. The unregistered supplier stays in this disposable database. Production writers still require separate barrier verification.
 
 `runtime-artifact` supplies CI `image-lanes`, Full Integration's `image-lanes-same-sha`
-and Docker Model Runtime, and First Agent Smoke. Aggregates check producer and consumers.
+and Docker Model Runtime, and [First Agent Smoke](../testing/ci/first-agent-smoke.md).
+Aggregates check producer and consumers.
 
 [run-ci-lane](../../.github/actions/run-ci-lane/action.yml) prepares and cleans resources, runs tests, and uploads sanitized results. Callers set source, credentials, environment and timeout; tests stop five minutes early.
 
@@ -211,7 +214,7 @@ HTTP diagnostics retain numeric actual/expected statuses, allowlisted OCC codes 
 `skipper-release.ts:runSkipperOperation` projects captured errors. After failed installed proof, `skipper-failure-receipt.ts` publishes wrapper
 [checkpoints](../testing/ci/full-integration.md#results-and-limits).
 
-`openshell-progress.mjs:emitOpenShellProgress` emits fixed lifecycle categories.
+`openshell-progress.ts:emitOpenShellProgress` emits fixed lifecycle categories.
 `runFile` adds lane/file labels. [File receipts](../testing/ci/openshell-execution.md#interpret-timing-and-proof)
 retain installation ordinals and millisecond offsets outside live logs. Parent
 byte limits precede partial-record bounds. Failure tails omit markers and
@@ -297,6 +300,10 @@ awaits an approved resource ledger.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-01 03:07: Explain completed-run cooldown skips. (authoring-run/20abe145-f1d9-4120-9588-db121db780e1 - 0927203c08f8d4e20395f894099e47c1f418e24b)
+
+- 2026-11-30 14:50: Explain the active-run check on short admission lists. (authoring-run/6830ae68-f134-4ba2-a5da-9e0f03056776 - 476bc692bf95f80e7f82d809b7128cefbd9ee672)
 
 - 2026-11-30 08:42: Document the shared artifact-list recheck. (authoring-run/580938b0-18ec-4176-a950-2860ae7f66df - 1c914695e19ca748087d706eb4b4a4b6cd88098d)
 

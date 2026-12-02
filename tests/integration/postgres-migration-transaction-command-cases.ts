@@ -1,6 +1,7 @@
 import { selectedImageMigrationEntry } from "../../scripts/lib/selected-image-migration.ts";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
@@ -11,13 +12,21 @@ import type { initialSchemaState, migrationCatalog } from "../../scripts/migrati
 import { migrateWithHistory } from "../../scripts/migration-history.mjs";
 
 export type MigrationCommandMode = "development" | "production";
-export type MigrationCommandFlag = "--check" | "--require-current" | "--expect-empty";
+export type MigrationCommandFlag =
+  | "--check"
+  | "--require-current"
+  | "--expect-empty"
+  | "--check-for-installation"
+  | "--apply-for-installation"
+  | "--require-current-for-installation";
 export type MigrationCommandResult =
   | { ok: true; history: string }
   | {
       ok: false;
       code:
+        | "MIGRATION_DATABASE_BUSY"
         | "MIGRATION_HISTORY_PENDING"
+        | "MIGRATION_CREDENTIAL_CUTOVER_BLOCKED"
         | "MIGRATION_DEVICE_LOGIN_PENDING"
         | "MIGRATION_OAUTH_CONNECTIONS_PENDING"
         | "MIGRATION_HISTORY_UNSUPPORTED"
@@ -71,6 +80,7 @@ type TransactionCommandDependencies = {
     mode?: MigrationCommandMode,
     flag?: MigrationCommandFlag,
     refusal?: RegExp,
+    installationId?: string,
   ) => Promise<MigrationCommandResult>;
   historySnapshot: (db: Pick<HistoryDatabase, "migrator">) => Promise<Snapshot>;
   assertCompletedHistory: (db: Pick<HistoryDatabase, "app" | "migrator">) => Promise<void>;
@@ -403,6 +413,86 @@ export function registerPostgresMigrationTransactionCommandCases({
         ok: true,
         history: "completed",
       });
+    },
+  );
+
+  test(
+    "Separate installation apply refuses ROW SHARE row locks while allowing plain SELECT readers",
+    requiresHistoryPostgres,
+    async (context) => {
+      const fixture = await migrationHistoryFixture();
+      const db = await historyDatabase(context, fixture, "row_share_lock", { prefix: 96 });
+      const installationId = `ins_${randomUUID()}`;
+      const namespaceId = `ns_${randomUUID()}`;
+      await db.app.query(
+        "INSERT INTO occ.installation(id,name,created_at) VALUES($1,'Row-lock fixture',now())",
+        [installationId],
+      );
+      await db.app.query(
+        "INSERT INTO occ.namespaces(id,name,status,created_at) VALUES($1,'Row-lock fixture','ready',now())",
+        [namespaceId],
+      );
+      const before = await historySnapshot(db);
+
+      // OCC write transactions start by locking rows with SELECT ... FOR UPDATE / FOR SHARE
+      // (ROW SHARE table lock) before issuing DML. EXCLUSIVE MODE NOWAIT must refuse both.
+      for (const lockClause of ["FOR UPDATE", "FOR SHARE"] as const) {
+        await db.app.query("BEGIN");
+        try {
+          const locked = await db.app.query<{ id: string }>(
+            `SELECT id FROM occ.namespaces WHERE id = $1 ${lockClause}`,
+            [namespaceId],
+          );
+          assert.equal(locked.rowCount, 1);
+          assert.deepEqual(
+            await runHistoryCommand(
+              db,
+              "production",
+              "--check-for-installation",
+              undefined,
+              installationId,
+            ),
+            { ok: true, history: "preOAuthEndpointAuthority" },
+          );
+          assert.deepEqual(
+            await runHistoryCommand(
+              db,
+              "production",
+              "--apply-for-installation",
+              /Keep writers stopped/u,
+              installationId,
+            ),
+            { ok: false, code: "MIGRATION_DATABASE_BUSY" },
+          );
+        } finally {
+          await db.app.query("ROLLBACK");
+        }
+        assert.deepEqual(await historySnapshot(db), before);
+      }
+
+      // Plain SELECT on an unchanged table takes ACCESS SHARE, which is compatible with
+      // the maintenance lock. A table changed by the migration needs ACCESS EXCLUSIVE.
+      await db.app.query("BEGIN READ ONLY");
+      try {
+        const readable = await db.app.query<{ id: string }>(
+          "SELECT id FROM occ.installation WHERE id = $1",
+          [installationId],
+        );
+        assert.equal(readable.rowCount, 1);
+        assert.deepEqual(
+          await runHistoryCommand(
+            db,
+            "production",
+            "--apply-for-installation",
+            undefined,
+            installationId,
+          ),
+          { ok: true, history: "preOAuthEndpointAuthority" },
+        );
+      } finally {
+        await db.app.query("ROLLBACK");
+      }
+      await assertCompletedHistory(db);
     },
   );
 }
