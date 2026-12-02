@@ -2031,7 +2031,12 @@ export type {
   TokenServiceDriver,
 } from "./drivers/token-service/index.ts";
 
-export { intersectCredentialRequests } from "./deployment-request-match.ts";
+export {
+  credentialHeader,
+  injectionRequestMatch,
+  intersectCredentialRequests,
+  validateInjectionRules,
+} from "./deployment-request-match.ts";
 
 export {
   credentialProxyRoutingDetails,
@@ -2049,9 +2054,10 @@ export type {
 export { pathCovered } from "./deployment-request-match.ts";
 export { validRequestPath } from "./request-path.ts";
 
-export { isNativeStagedRepositoryRevision } from "./credential-deployment.ts";
+export { bindingUsesHeader, isNativeStagedRepositoryRevision } from "./credential-deployment.ts";
 export type {
-  BearerCredentialProjection,
+  CredentialInjectionRule,
+  CredentialPresentation,
   CredentialProjection,
   DeploymentWorkloadRequirement,
   DeploymentRequestPolicy,

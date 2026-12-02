@@ -1,5 +1,8 @@
 import { oauthIssuerOperations } from "./connections/oauth-issuer.ts";
-import { isNativeStagedRepositoryRevision } from "@openclaw-enterprise/contracts";
+import {
+  injectionRequestMatch,
+  isNativeStagedRepositoryRevision,
+} from "@openclaw-enterprise/contracts";
 import {
   admitStrandsBoxRepositoryCredentials,
   strandsBoxAgentModelGrant,
@@ -6863,12 +6866,16 @@ export class ControllerWorker {
       const isRepositoryRequest = (request: DeploymentRequestMatch) =>
         isGit(request) || frozen.some((saved) => isDeepStrictEqual(saved, request));
       const approved = matches?.filter(isRepositoryRequest);
-      const network = policy.networkAccessPolicy.allowed.filter(isRepositoryRequest);
+      const requestedNetwork = frozen.map(injectionRequestMatch);
+      const network = policy.networkAccessPolicy.allowed.filter(
+        (request) =>
+          isGit(request) || requestedNetwork.some((saved) => isDeepStrictEqual(saved, request)),
+      );
       if (
         injections.length !== 1 ||
         !matches?.some(isGit) ||
         !isDeepStrictEqual(frozen, approved) ||
-        !isDeepStrictEqual(network, frozen)
+        !isDeepStrictEqual(network, requestedNetwork)
       ) {
         throw new DependencyUnavailableError("The staged Repository policy is no longer approved.");
       }

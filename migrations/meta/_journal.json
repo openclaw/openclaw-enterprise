@@ -750,6 +750,13 @@
       "when": 1787000000107,
       "tag": "0107_oauth_client_token_urls",
       "breakpoints": true
+    },
+    {
+      "idx": 108,
+      "version": "7",
+      "when": 1787000000108,
+      "tag": "0108_credential_request_headers",
+      "breakpoints": true
     }
   ]
 }
