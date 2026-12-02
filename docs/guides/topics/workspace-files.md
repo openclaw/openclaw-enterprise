@@ -57,11 +57,13 @@ for credential values.
 
 ## If files cannot be loaded or saved
 
-- **Immediately after deployment:** the gateway may still be starting. Confirm
-  OCC selected the expected [version](agent-revisions.md) and its gateway is
-  reachable, then reload. If
-  access stays unavailable, have an operator check
-  [workspace routing](../deploy/workspace-routing.md#agent-workspace-files).
+- **After deployment or a gateway restart:** confirm OCC selected the expected
+  [version](agent-revisions.md) and its gateway is reachable. If a separate node
+  serves the workspace, it may still be reconnecting even when the gateway is
+  Ready. Use **Retry** for the files listed in the notice. Before you use
+  **Reload** on an edited file, copy your text. Compare it with the reloaded
+  contents before saving again. If access stays unavailable, ask an operator
+  to check [workspace routing](../deploy/workspace-routing.md#troubleshooting).
 - **A save has an unknown outcome:** it may have succeeded. Keep a copy of your
   edit before you select **Reload** for the affected file. Compare the result
   with your copy before deciding whether to save again. A failure for one file
