@@ -3928,6 +3928,90 @@ test("Paging a saved tool's approvers keeps the focused search and new people in
   assert.deepEqual(pathRequests(requests, "PATCH", path), []);
 });
 
+test("An IME can compose an approver name without selecting a Slack user", async (t) => {
+  const { fixture, namespace, agent, page, requests } = await savedSlackDirectoryAgent(t, {
+    harnessAuth: null,
+  });
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const directoryUrl = `${fixture.origin}/namespaces/${namespace.id}/channel-directory/lookup`;
+  const person = { id: "UTEST105", name: "minseo.kim", displayName: "김민서" };
+  const queries: string[] = [];
+  await page.route(directoryUrl, (route) => {
+    const body = lookupBody(route.request().postDataJSON());
+    if (body.query !== undefined) {
+      queries.push(body.query);
+    }
+    const matches = body.ids
+      ? body.ids.includes(person.id)
+      : person.displayName.includes(body.query ?? "");
+    return route.fulfill({
+      json: {
+        data: {
+          workspaceId: "TTEST123",
+          workspaceName: "Test workspace",
+          candidates: body.kind === "users" && matches ? [person] : [],
+          complete: true,
+        },
+        meta: { requestId: "req_test_slack_directory" },
+      },
+    });
+  });
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
+  await page.getByLabel("Default plugin approvers mode", { exact: true }).selectOption("chosen");
+  const people = page.getByRole("combobox", { name: "Default plugin approvers people" });
+  const match = page.getByRole("option", { name: /김민서.*@minseo\.kim/u });
+  const clean = page.getByText("No plugin changes to save.", { exact: true });
+  await people.focus();
+  await match.waitFor();
+  await clean.waitFor();
+
+  // Let Chromium own the preedit so the picker receives real composing key events.
+  const cdp = await page.context().newCDPSession(page);
+  const keys = await people.evaluateHandle((node) => {
+    const seen: { key: string; composing: boolean; trusted: boolean }[] = [];
+    node.addEventListener("keydown", (event) => {
+      if (event instanceof KeyboardEvent) {
+        seen.push({ key: event.key, composing: event.isComposing, trusted: event.isTrusted });
+      }
+    });
+    return seen;
+  });
+  const response = await discoveryResponse(page, directoryUrl, async () => {
+    await cdp.send("Input.imeSetComposition", { text: "김", selectionStart: 1, selectionEnd: 1 });
+  });
+  assert.equal(lookupBody(response.request().postDataJSON()).query, "김");
+  await match.waitFor();
+  await page.keyboard.press("ArrowDown");
+  const activeDuringComposition = await people.getAttribute("aria-activedescendant");
+  await page.keyboard.press("Enter");
+  assert.deepEqual(await keys.jsonValue(), [
+    { key: "ArrowDown", composing: true, trusted: true },
+    { key: "Enter", composing: true, trusted: true },
+  ]);
+  await settlePageRequests(page);
+  assert.equal(await people.inputValue(), "김");
+  assert.equal(activeDuringComposition, null);
+  assert.deepEqual(queries, ["김"]);
+  assert.equal(await people.evaluate((node) => node === document.activeElement), true);
+  assert.equal(await people.getAttribute("aria-activedescendant"), null);
+  assert.equal(await page.locator(".slack-directory-chip").count(), 0);
+  assert.equal(await match.isVisible(), true);
+  assert.equal(await match.getAttribute("aria-selected"), "false");
+  assert.equal(await clean.isVisible(), true);
+
+  // Finish the composition, then deliberately choose the same person with the keyboard.
+  await page.keyboard.insertText("김");
+  await match.waitFor();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await page
+    .locator('.slack-directory-chip[data-value="team:TTEST123:user:UTEST105"]')
+    .getByText("김민서 (@minseo.kim)")
+    .waitFor();
+  await page.getByText("Unsaved plugin changes.", { exact: true }).waitFor();
+  assert.deepEqual(pathRequests(requests, "PATCH", path), []);
+});
+
 test("A saved plugin keeps an unfinished approver search when its catalog loads", async (t) => {
   const { fixture, namespace, agent, pluginId, toolId, botSource, page, requests } =
     await savedSlackDirectoryAgent(t, { harnessAuth: null });

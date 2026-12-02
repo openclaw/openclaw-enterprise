@@ -55,6 +55,8 @@ const ALLOWED_FIELDS = new Set([
   "clockTolerance",
   "stage",
   "firstFailureStage",
+  "channelPrepareMs",
+  "channelWaitInstalledMs",
   "httpStatus",
   "responseComplete",
   "candidateIdentified",
@@ -484,6 +486,17 @@ function sanitizedEvent(
       continue;
     }
     if (key === "event" || !ALLOWED_FIELDS.has(key)) {
+      continue;
+    }
+    if (key === "channelPrepareMs" || key === "channelWaitInstalledMs") {
+      if (
+        eventName === "worker.completed" &&
+        typeof value === "number" &&
+        Number.isSafeInteger(value) &&
+        value >= 0
+      ) {
+        result[key] = value;
+      }
       continue;
     }
     if (key === "details") {
