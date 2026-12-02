@@ -1855,7 +1855,10 @@ export class ControllerWorker {
           await this.sweepConnectionRevocation();
           if (Date.now() >= this.nextClientCleanup) {
             this.nextClientCleanup = Date.now() + 30_000;
-            await this.provisioningController?.cleanupCredentialClients();
+            const warnings = await this.provisioningController?.cleanupCredentialClients();
+            for (const warning of warnings ?? []) {
+              this.emit({ event: "worker.credential-client-cleanup.warning", ...warning });
+            }
           }
         }
         if (this.stopping) {
@@ -3486,9 +3489,11 @@ export class ControllerWorker {
             // participant holds effects outside the backing namespace.
             await this.recordParticipantsRan(claim, evidence);
           },
-          claim.namespaceTarget === "deleted" && plan.skipParticipantCleanup
-            ? { skipParticipantCleanup: true }
-            : undefined,
+          {
+            skipParticipantCleanup: plan.skipParticipantCleanup,
+            onClientCleanupWarning: (warning) =>
+              this.emit({ event: "worker.credential-client-cleanup.warning", ...warning }),
+          },
         );
       const observed = await captureNamespaceHint(observe);
       const { observation } = observed;
