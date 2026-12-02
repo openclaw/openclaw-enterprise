@@ -129,22 +129,24 @@ should open that policy. Repeat, moving back to **Filter tools** with Shift+Tab.
 Focus should stay there.
 
 At both widths, open **Pages → Agent detail → Saved Tool Policy While
-Loading**. The preview is titled **Tool policy while saved tools load**.
-For each check, choose **Reset story** or reload the standalone preview.
-Click **Calendar** and start on `app_calendar/create_event` during
-**Loading tools…**. Close without saving.
+Loading**. Reset or reload before each check. In **Calendar**, find
+`app_calendar/create_event` while tools load. Close without saving.
 
-- From **Filter tools**, Tab through the summary to the checkbox. Once the
-  name appears, Space should change only this override.
-- From **Filter tools**, Tab to the summary and press Enter. Tab past the checkbox
-  to the Enable dropdown. Its focus and value should survive the rename.
-- Hold the primary mouse button on the summary, away from the switch.
-  Release without moving after the names load. Only **Create event** should open.
-- Repeat, releasing over **Delete event** after the names load. Both stay closed.
-- Hold the checkbox. Follow it if it shifts and release on it after the name
-  loads. Only **Create event** should toggle once.
-- Repeat, releasing outside the checkbox. Neither override should change.
-- Hold **Enable plugin** while tools load. Release on it to disable **Calendar**.
+- Tab from **Filter tools** past the summary to its checkbox. After loading,
+  Space should toggle only this override.
+- Tab from **Filter tools** to the summary. Press Enter and Tab past the checkbox
+  to Enable. The dropdown should keep focus and its value after loading.
+- Tab to **Go to plugin reviewer**. When **Create event** appears, focus should
+  stay visible. Enter should reach Calendar’s default reviewer without changing
+  the draft. Repeat with Shift+Tab back to **Filter tools** before names load.
+  Its full focus ring should stay visible.
+- Press the summary outside the switch. Release in place after loading. Only
+  **Create event** should open.
+- Repeat, releasing over **Delete event**. Both should stay closed.
+- Hold the checkbox, follow it if it shifts, and release on it after loading.
+  Only **Create event** should toggle, once.
+- Repeat, releasing outside. Neither override should change.
+- Hold **Enable plugin** while loading. Release on it to disable **Calendar**.
   Repeat, releasing outside. **Calendar** should stay enabled.
 
 In **Pages → Create Agent → Load plugin tools**, select **Add Calendar**.

@@ -1833,9 +1833,12 @@ test("Agent creation edits Preset plugin policies through the modal and persists
 
   // Codex advertises plugin-wide reviewers only; tool approval still inherits independently.
   const toolReviewer = dialog.getByLabel("app_knowledge/search reviewer", { exact: true });
-  assert.equal(await toolReviewer.isDisabled(), true);
-  await searchTool.getByRole("button", { name: "Set reviewer for all tools" }).click();
+  assert.equal(await toolReviewer.count(), 0);
+  assert.equal(await searchTool.getByText("Automatic review", { exact: true }).isVisible(), true);
+  const beforeJump = await json.inputValue();
+  await searchTool.getByRole("button", { name: "Go to plugin reviewer", exact: true }).click();
   assert.equal(await reviewer.evaluate((node) => node === node.ownerDocument.activeElement), true);
+  assert.equal(await json.inputValue(), beforeJump);
   await toolApproval.selectOption("none");
   await toolEnabled.selectOption("");
   assert.deepEqual(JSON.parse(await json.inputValue())[pluginId].tools["app_knowledge/search"], {

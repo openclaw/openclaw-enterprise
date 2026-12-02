@@ -305,7 +305,7 @@ button[aria-busy="true"] {
   outline: var(--focus-ring);
   outline-offset: var(--focus-offset);
 }
-:where(button:focus-visible) {
+:where(button:focus-visible, .plugin-detail input[type="search"]:focus-visible) {
   scroll-margin-block: var(--space-1);
 }
 /* Keep the focus ring in view when a pending version link is revealed at the viewport edge. */
@@ -4145,6 +4145,8 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 }
 .slack-directory-input input {
   flex: 1 1 15rem;
+  /* Tab scrolls the input into view, but the focus ring surrounds its padded wrapper. */
+  scroll-margin-block: var(--space-4);
   width: auto;
   min-width: 0;
   padding: var(--space-1) 0;
