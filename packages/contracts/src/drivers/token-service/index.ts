@@ -146,6 +146,7 @@ export interface TokenServiceDeviceAuthorizationContext {
   readonly harnessId: string;
 }
 
+/** A ready poll has finished external enrollment. Its Source may still await OCC publication. */
 export type TokenServiceDeviceAuthorizationResult =
   | { readonly status: "pending" }
   | { readonly status: "ready"; readonly source: OAuthCredentialSource };
@@ -201,6 +202,11 @@ export interface TokenServiceDriver extends Omit<Driver, "capability"> {
     beforeCreate: () => Promise<void>,
     signal: AbortSignal,
   ): Promise<TokenServiceDeviceAuthorizationResult>;
+  /**
+   * After external OAuth enrollment succeeds, a Driver may return a persisted
+   * registering Source. OCC publishes it with the audit event and any owner
+   * binding. Keep delivery disabled until the stored Source is ready.
+   */
   createSource(input: SourceRegistrationInput, signal: AbortSignal): Promise<CredentialSource>;
   updateSource(
     source: TokenServiceSourceInstance,
