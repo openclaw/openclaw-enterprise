@@ -135,7 +135,7 @@ use the admitted executable and carry no PAT. Other defaults keep their scope.
 
 ### Gateway readiness and workspace
 
-Optional readiness observes an OCC-namespace Service/Pods; paired Gateways normally use Backend `endpoint`. Require positive `timeoutMs` and `pollIntervalMs` ≤ `2147483647` (default 1000). Development uses Harness readiness without `startupDelayMs`.
+Optional readiness checks an OCC-namespace Service/Pods; paired Gateways use Backend `endpoint`. Require positive `timeoutMs` and `pollIntervalMs` ≤ `2147483647` (default backoff 100–1000 ms). Development omits `startupDelayMs`; it bounds Codex readiness polling except with credential deployments.
 
 Install OpenShell separately. For Harness HTTP and WebSocket traffic, set
 `enable_gateway_service_routing: true` under `gatewayConfig."openshell.gateway"`.

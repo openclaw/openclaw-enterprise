@@ -215,8 +215,13 @@ Tests target 64 KiB serialized.
 `filesystemPolicy` defaults to read/execute access for `/opt/devtools`.
 `verifyExistingSandbox` compares the full spec; differences require
 [revision recovery](../guides/topics/agent-troubleshoot.md#an-openshell-agent-stops-answering).
-`internal/occdev/kubernetes.go:openShellInstallationConfiguration` omits the
-development startup delay. Compute rolls the Gateway before enrollment; `harnessStatus` gates readiness.
+`internal/occdev/kubernetes.go:openShellInstallationConfiguration` omits `startupDelayMs`.
+Compute rolls the Gateway before enrollment; `harnessStatus` gates readiness. When configured,
+`startupDelayMs` bounds both Compute's controller-internal transport-token read and Codex
+`readHarnessStatus` polling (100–500 ms backoff), ending early on `serving`, `failed`, or
+`ActivationFailedError` while caller aborts reject; native OpenClaw, staged provisioning (revisions
+with a credential deployment, `provisionStagedHarness`) and callers without Compute's reader keep
+the plain wait.
 
 Dedicated Codex requires one lowercase `APP_TOKEN_SHA` and two runtime files,
 each at most 65,536 bytes. `APP_SERVER_TOKEN` is forbidden. A second model proxy,

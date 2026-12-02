@@ -4544,6 +4544,8 @@ export class KubernetesComputeDriver implements ComputeDriver {
         },
         transportToken: await this.sandboxTransportTokenText(revision),
       }),
+      readHarnessTransportToken: (revision, signal) =>
+        withComputeAbortSignal(signal, () => this.sandboxTransportTokenText(revision)),
     };
     this.nativeHarness = new KubernetesHarnessRuntime(harnessResources);
     this.selectedHarness = createHarnessRuntime(harnessResources, this.sandboxDriver);

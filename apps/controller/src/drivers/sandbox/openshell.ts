@@ -140,6 +140,7 @@ import {
   SandboxWorkspaceSetupRefusedError,
   TransientDependencyError,
 } from "@openclaw-enterprise/occ";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import type {
@@ -1386,13 +1387,62 @@ function podReady(pod: ConfigurationRecord): boolean {
   });
 }
 
+const POLL_BACKOFF_INITIAL_MS = 100;
+const POLL_BACKOFF_MAX_MS = 1_000;
+const STARTUP_STATUS_POLL_MAX_MS = 500;
+
+function nextPollIntervalMs(currentMs: number, maxMs: number): number {
+  return Math.min(currentMs * 2, maxMs);
+}
+
+/**
+ * Controller-internal transport-token reader scoped to one OpenShell `provisionHarness` call.
+ * Lets a newly created dedicated Codex Sandbox end a configured `startupDelayMs` wait once
+ * its own authenticated `readHarnessStatus` answers, without extending the Sandbox Driver contract.
+ */
+type OpenShellHarnessTransportTokenReader = (signal: AbortSignal) => Promise<string>;
+const harnessStartupTransportTokenReaders =
+  new AsyncLocalStorage<OpenShellHarnessTransportTokenReader>();
+
+export function withOpenShellHarnessTransportToken<Result>(
+  readTransportToken: OpenShellHarnessTransportTokenReader,
+  operation: () => Promise<Result>,
+): Promise<Result> {
+  return harnessStartupTransportTokenReaders.run(readTransportToken, operation);
+}
+
+function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    // Suppress an unhandled rejection if the underlying operation settles later.
+    promise.catch(() => {});
+    return Promise.reject(signal.reason);
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(signal.reason);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
 async function waitForGatewayReadiness(
   context: SandboxNamespaceContext,
   readiness: NonNullable<OpenShellSandboxDriverOptions["gateway"]["readiness"]>,
 ): Promise<void> {
   const namespace = namespaceName(context.namespace);
   const deadline = Date.now() + readiness.timeoutMs;
-  const pollIntervalMs = readiness.pollIntervalMs ?? 1_000;
+  const fixedPollIntervalMs = readiness.pollIntervalMs;
+  let pollIntervalMs = fixedPollIntervalMs ?? POLL_BACKOFF_INITIAL_MS;
   let unavailable = "OpenShell gateway Service is unavailable.";
   for (;;) {
     let service: KubernetesObject | undefined;
@@ -1429,6 +1479,9 @@ async function waitForGatewayReadiness(
     }
     // Check once more at the deadline rather than a whole poll interval past it.
     await delay(Math.min(pollIntervalMs, remaining), undefined, { signal: context.signal });
+    if (fixedPollIntervalMs === undefined) {
+      pollIntervalMs = nextPollIntervalMs(pollIntervalMs, POLL_BACKOFF_MAX_MS);
+    }
   }
 }
 
@@ -1741,6 +1794,7 @@ async function cleanupNativeWorkspace(
       }
     }
   }
+  let pollIntervalMs = POLL_BACKOFF_INITIAL_MS;
   for (;;) {
     const remaining = await readOwned();
     const pods = await api.list(
@@ -1759,10 +1813,12 @@ async function cleanupNativeWorkspace(
     if (remaining === undefined && pods.items.length === 0) {
       return;
     }
-    if (Date.now() >= deadline) {
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
       throw new OpenShellSandboxConfigurationFailure("Workspace preparation did not stop.");
     }
-    await delay(1_000, undefined, { signal: context.signal });
+    await delay(Math.min(pollIntervalMs, remainingMs), undefined, { signal: context.signal });
+    pollIntervalMs = nextPollIntervalMs(pollIntervalMs, POLL_BACKOFF_MAX_MS);
   }
 }
 
@@ -2031,6 +2087,7 @@ async function prepareNativeWorkspace(
   const deadline = Date.now() + 120_000;
   let preparationFailure: unknown;
   try {
+    let pollIntervalMs = POLL_BACKOFF_INITIAL_MS;
     for (;;) {
       if (
         existing.status?.availableReplicas === 1 &&
@@ -2044,12 +2101,14 @@ async function prepareNativeWorkspace(
           `Native workspace preparation ${name} cannot create a Pod: the Namespace Pod quota is full.`,
         );
       }
-      if (Date.now() >= deadline) {
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) {
         throw new OpenShellSandboxConfigurationFailure(
           `Native workspace preparation ${name} did not complete.`,
         );
       }
-      await delay(1_000, undefined, { signal: context.signal });
+      await delay(Math.min(pollIntervalMs, remainingMs), undefined, { signal: context.signal });
+      pollIntervalMs = nextPollIntervalMs(pollIntervalMs, POLL_BACKOFF_MAX_MS);
       existing = await api.read<V1Deployment>(resource);
     }
   } catch (error) {
@@ -4382,9 +4441,7 @@ export class OpenShellSandboxDriver implements SandboxDriver {
           );
         }
         if (this.options.startupDelayMs !== undefined) {
-          // TODO(openshell-service-readiness): Replace this bounded compatibility
-          // delay when OpenShell reports that an exposed Sandbox service is ready.
-          await delay(this.options.startupDelayMs, undefined, { signal: context.signal });
+          await this.awaitCreatedHarnessStartup(context, codex, this.options.startupDelayMs);
         }
         return sandbox;
       }
@@ -4920,6 +4977,115 @@ export class OpenShellSandboxDriver implements SandboxDriver {
       codexPermissionProfile: ":danger-full-access",
       ...(caBundle === undefined ? {} : { tls: Object.freeze({ caBundle }) }),
     });
+  }
+
+  /**
+   * Bounds a newly created Sandbox's optional `startupDelayMs` wait. For a dedicated Codex
+   * Harness when Compute provides the revision's transport-token reader, both token acquisition
+   * and authenticated `readHarnessStatus` polls share the same `startupDelayMs` deadline so the
+   * wait ends early once the Harness serves, holds a startup failure, or reports a permanent
+   * readiness refusal. Caller cancellation always rejects; any non-abort token failure falls back
+   * to the remaining plain delay; native OpenClaw and direct calls without a reader keep the plain
+   * bounded delay.
+   */
+  private async awaitCreatedHarnessStartup(
+    context: SandboxHarnessContext,
+    codex: boolean,
+    startupDelayMs: number,
+  ): Promise<void> {
+    context.signal.throwIfAborted();
+    const readTransportToken = harnessStartupTransportTokenReaders.getStore();
+    if (!codex || readTransportToken === undefined) {
+      await delay(startupDelayMs, undefined, { signal: context.signal });
+      return;
+    }
+    const deadline = Date.now() + startupDelayMs;
+    const deadlineController = new AbortController();
+    const deadlineTimer = setTimeout(() => deadlineController.abort(), startupDelayMs);
+    const boundedSignal = AbortSignal.any([context.signal, deadlineController.signal]);
+    const waitRemaining = async (): Promise<void> => {
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) {
+        return;
+      }
+      try {
+        await delay(remainingMs, undefined, { signal: boundedSignal });
+      } catch (error) {
+        context.signal.throwIfAborted();
+        if (deadlineController.signal.aborted) {
+          return;
+        }
+        throw error;
+      }
+    };
+    try {
+      let transportToken: string;
+      try {
+        transportToken = await raceWithAbort(
+          Promise.resolve().then(() => readTransportToken(boundedSignal)),
+          boundedSignal,
+        );
+      } catch {
+        context.signal.throwIfAborted();
+        if (deadlineController.signal.aborted) {
+          return;
+        }
+        await waitRemaining();
+        return;
+      }
+      context.signal.throwIfAborted();
+      if (deadlineController.signal.aborted) {
+        return;
+      }
+      if (!isNonEmptyString(transportToken)) {
+        await waitRemaining();
+        return;
+      }
+      let pollIntervalMs = POLL_BACKOFF_INITIAL_MS;
+      for (;;) {
+        context.signal.throwIfAborted();
+        if (deadlineController.signal.aborted || Date.now() >= deadline) {
+          return;
+        }
+        try {
+          const status = await raceWithAbort(
+            this.readHarnessStatus({ ...context, signal: boundedSignal, transportToken }),
+            boundedSignal,
+          );
+          context.signal.throwIfAborted();
+          if (status.state === "serving" || status.state === "failed") {
+            return;
+          }
+        } catch (error) {
+          context.signal.throwIfAborted();
+          if (deadlineController.signal.aborted) {
+            return;
+          }
+          if (error instanceof ActivationFailedError) {
+            // The Harness answered with a permanent policy or size refusal; let Compute's
+            // own readiness check report it right away instead of burning startupDelayMs.
+            return;
+          }
+          // Transient transport/exposure failures are no evidence; keep waiting within the bound.
+        }
+        const remainingMs = deadline - Date.now();
+        if (remainingMs <= 0) {
+          return;
+        }
+        try {
+          await delay(Math.min(pollIntervalMs, remainingMs), undefined, { signal: boundedSignal });
+        } catch (error) {
+          context.signal.throwIfAborted();
+          if (deadlineController.signal.aborted) {
+            return;
+          }
+          throw error;
+        }
+        pollIntervalMs = nextPollIntervalMs(pollIntervalMs, STARTUP_STATUS_POLL_MAX_MS);
+      }
+    } finally {
+      clearTimeout(deadlineTimer);
+    }
   }
 
   /**

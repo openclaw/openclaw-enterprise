@@ -171,6 +171,7 @@
     "integration/sandbox-driver-native-exposure-cases.ts",
     "integration/sandbox-driver-native-harness-assertions.ts",
     "integration/sandbox-driver-startup-guard-cases.ts",
+    "integration/sandbox-driver-startup-wait-cases.ts",
     "integration/sandbox-driver-codex-harness-cases.ts",
     "integration/sandbox-driver-codex-workload-fixture.ts",
     "integration/sandbox-driver-workload-fixture.ts",
