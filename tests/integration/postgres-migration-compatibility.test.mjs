@@ -1836,6 +1836,7 @@ test(
       [105, "preCredentialClientReceipts"],
       [106, "preOAuthClientTokenUrls"],
       [107, "preCredentialRequestHeaders"],
+      [108, "preOAuthSourcePublication"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -2277,6 +2278,87 @@ async function assertAgentSubjectUpgrade(spec, insert, upgrade) {
   await insert(spec, 4);
 }
 
+async function assertOAuthSourcePublicationUpgrade(db, namespaceId, upgrade) {
+  const instanceId = randomUUID();
+  const actor = `usr_${randomUUID()}`;
+  await db.app.query(
+    `INSERT INTO occ.token_service_instances(installation_id,id,driver_id,store_identity)
+     SELECT id,$1,'fixture-token-service','fixture-store' FROM occ.installation`,
+    [instanceId],
+  );
+  await db.app.query(
+    "INSERT INTO occ.iam_identities(id,kind,issuer,subject) VALUES($1,'principal','fixture',$1)",
+    [actor],
+  );
+  const insertOAuth = (id, state) =>
+    db.app.query(
+      `INSERT INTO occ.credential_sources
+       (id,namespace_id,name,type,config,owner_capability,state,created_at,token_service_instance_id,
+        oauth_owner_principal_id,oauth_provenance,oauth_account,oauth_requested_scopes,oauth_granted_scopes)
+       VALUES($1,$2,$1,'oauth2-refresh-token','{}','token_service',$3,now(),$4,
+              $5,'builtin_codex','{"accountId":"account","planType":"team","isFedramp":false}','{}','{}')`,
+      [id, namespaceId, state, instanceId, actor],
+    );
+  const refused = { code: "23514", constraint: "credential_sources_owner_capability_valid" };
+  const existing = `cs_${randomUUID()}`;
+  const publishing = `cs_${randomUUID()}`;
+  const interrupted = `cs_${randomUUID()}`;
+  await insertOAuth(existing, "ready");
+  await assert.rejects(insertOAuth(publishing, "registering"), refused);
+  await upgrade();
+
+  // Pending publication can complete or be retired. Neither path may reopen registration.
+  await insertOAuth(publishing, "registering");
+  await insertOAuth(interrupted, "registering");
+  const transition = (id, state) =>
+    db.app.query("UPDATE occ.credential_sources SET state=$2 WHERE id=$1", [id, state]);
+  await transition(publishing, "ready");
+  await transition(interrupted, "deleting");
+  for (const id of [existing, publishing, interrupted]) {
+    await assert.rejects(transition(id, "registering"), { code: "55000" });
+  }
+  await assert.rejects(transition(interrupted, "ready"), { code: "55000" });
+
+  await assert.rejects(
+    db.app.query(
+      `INSERT INTO occ.credential_sources
+       (id,namespace_id,name,type,config,owner_capability,state,created_at,token_service_instance_id)
+       VALUES($1,$2,'Static','static','{}','token_service','registering',now(),$3)`,
+      [`cs_${randomUUID()}`, namespaceId, instanceId],
+    ),
+    refused,
+  );
+  const clientId = `ccr_${randomUUID()}`;
+  await db.app.query(
+    `INSERT INTO occ.oauth_clients
+       (id,kind,namespace_id,display_name,app_id,token_service_instance_id,created_at)
+     VALUES($1,'github-app',$2,'GitHub App','12345',$3,now())`,
+    [clientId, namespaceId, instanceId],
+  );
+  await assert.rejects(
+    db.app.query(
+      `INSERT INTO occ.credential_sources
+       (id,namespace_id,name,type,config,owner_capability,state,created_at,
+        token_service_instance_id,github_app_client_id,github_app_scope)
+       VALUES($1,$2,'GitHub','github-app-installation','{}','token_service','registering',
+              now(),$3,$4,$5::jsonb)`,
+      [
+        `cs_${randomUUID()}`,
+        namespaceId,
+        instanceId,
+        clientId,
+        JSON.stringify({
+          appId: "12345",
+          installationId: "67890",
+          repositories: [{ repositoryId: "30001", repository: "acme/app" }],
+          permissions: { contents: "read", metadata: "read" },
+        }),
+      ],
+    ),
+    refused,
+  );
+}
+
 async function assertStrandsBoxAgentGitHubPrUpgrade(
   db,
   namespaceId,
@@ -2673,6 +2755,7 @@ test(
       [105, "preCredentialClientReceipts"],
       [106, "preOAuthClientTokenUrls"],
       [107, "preCredentialRequestHeaders"],
+      [108, "preOAuthSourcePublication"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -2842,7 +2925,9 @@ test(
           assert.ok(existingBindings.rows.every((row) => row.first_deployment_digest === null));
           await assertUpgradedAuthentication(db);
         };
-        if (!seedStandalone) {
+        if (history === "preOAuthSourcePublication") {
+          await assertOAuthSourcePublicationUpgrade(db, namespaceId, upgrade);
+        } else if (!seedStandalone) {
           await upgrade();
         }
         if (history === "preHumanAuthenticationResults") {
@@ -5080,6 +5165,7 @@ test(
       [105, "preCredentialClientReceipts"],
       [106, "preOAuthClientTokenUrls"],
       [107, "preCredentialRequestHeaders"],
+      [108, "preOAuthSourcePublication"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -5233,6 +5319,7 @@ test(
       [105, "preCredentialClientReceipts"],
       [106, "preOAuthClientTokenUrls"],
       [107, "preCredentialRequestHeaders"],
+      [108, "preOAuthSourcePublication"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -5424,6 +5511,7 @@ test(
       [105, "preCredentialClientReceipts"],
       [106, "preOAuthClientTokenUrls"],
       [107, "preCredentialRequestHeaders"],
+      [108, "preOAuthSourcePublication"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });

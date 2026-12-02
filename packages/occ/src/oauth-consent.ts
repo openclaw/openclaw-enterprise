@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { iamPolicyOperation } from "./iam-policy-operations.ts";
+import { iamPolicyOperation, type IAMPolicyOperations } from "./iam-policy-operations.ts";
 import {
   ConnectionTemplateValidationError,
   isOAuthScopeToken,
@@ -56,6 +56,29 @@ export interface CompleteNamespaceConnectionInput {
   readonly error?: string;
 }
 export const CONNECTION_OPERATION_TIMEOUT_MS = 30_000;
+
+// A Driver can reserve an account before asking an external store to renew it.
+// Publish that reservation only in the transaction that grants access and records consent.
+export async function publishOAuthSource(
+  state: PlatformUnitOfWork,
+  source: Readonly<OAuthCredentialSource>,
+): Promise<Readonly<OAuthCredentialSource>> {
+  if (source.state === "ready") {
+    return source;
+  }
+  const published = await state.credentialSources.markCredentialSourceReady(
+    source.namespaceId,
+    source.id,
+  );
+  if (
+    published?.ownerCapability !== "token_service" ||
+    published.type !== "oauth2-refresh-token" ||
+    !isDeepStrictEqual(published, { ...source, state: "ready" })
+  ) {
+    throw new ResourceStateConflictError("The OAuth registration changed before publication.");
+  }
+  return published;
+}
 const CONNECTION_SESSION_TTL_MS = 10 * 60 * 1000;
 const connectionOwnerPermissions: readonly Permission[] = [
   { resourceKind: "credential_source", action: "read" },
@@ -117,6 +140,7 @@ interface OAuthConsentDependencies
   extends
     Pick<ControllerAuthority, "authorize">,
     Pick<ControllerTransactions, "read" | "transact"> {
+  readonly holdNamespaceAuthority: IAMPolicyOperations["holdNamespaceAuthority"];
   readonly iamPolicyDriver: (
     method: "createNamespaceAccessBinding" | "createNamespaceRole",
   ) => IAMDriver;
@@ -349,7 +373,7 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
       );
       if (
         source.type !== "oauth2-refresh-token" ||
-        source.state !== "ready" ||
+        (source.state !== "ready" && source.state !== "registering") ||
         source.ownerCapability !== "token_service" ||
         source.tokenServiceInstanceId !== tokenServiceInstanceId ||
         source.namespaceId !== session.namespaceId ||
@@ -363,13 +387,30 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
       ) {
         throw new ResourceStateConflictError("TokenService returned an invalid OAuth Source.");
       }
-      await deps.transact(async (state) => {
-        await grantConnectionOwner(state, source.namespaceId, principalId, source.id);
-        if (audit) {
-          await state.audit.append(audit(source));
+      return await deps.transact(async (state) => {
+        // Access may have changed while the issuer and the Driver were enrolling the account.
+        if (source.state === "registering") {
+          if (!audit) {
+            throw new ResourceStateConflictError("Source creation requires audit evidence.");
+          }
+          await holdSession?.(state);
+          const namespace = await deps.holdNamespaceAuthority(
+            state,
+            principalId,
+            session.namespaceId,
+          );
+          if (namespace.status !== "ready") {
+            throw new NamespaceNotReadyError();
+          }
+          await authorizeCreate(principalId, session.namespaceId);
         }
+        const published = await publishOAuthSource(state, source);
+        await grantConnectionOwner(state, published.namespaceId, principalId, published.id);
+        if (audit) {
+          await state.audit.append(audit(published));
+        }
+        return published;
       });
-      return source;
     } finally {
       await deps.transact((state) => state.authenticationStates.releaseOAuth(session.id));
     }

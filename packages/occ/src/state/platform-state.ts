@@ -1491,7 +1491,9 @@ function assertCredentialSource(source: CredentialSource): void {
           ) &&
           validGitHubAppSourceScope(source.scope))) &&
       typeof source.tokenServiceInstanceId === "string" &&
-      (source.state === "ready" || source.state === "deleting");
+      (source.type === "oauth2-refresh-token" ||
+        source.state === "ready" ||
+        source.state === "deleting");
   if (
     !credentialSourceIdentifier.test(source.id) ||
     !namespaceIdentifier.test(source.namespaceId) ||
