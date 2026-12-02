@@ -1,7 +1,7 @@
 ---
 created: "2026-09-21"
-updated: 2026-11-22
-last_updated_session: authoring-run/88a02f98-14c3-4a30-af11-58217411a763
+updated: 2026-12-02
+last_updated_session: authoring-run/6b7430b0-7515-43bc-9a7c-e7e67f5540a8
 ---
 
 # OpenShell Sandbox provisioning flow
@@ -420,6 +420,7 @@ setup, retry and restart under setgid parents. It excludes Kubernetes and model 
 
 ## Changelog
 
+- 2026-12-02 09:37: Enable Harness service routing in the Gateway chart. (authoring-run/6b7430b0-7515-43bc-9a7c-e7e67f5540a8 - a3b9c544caa2d8a74afa0613f62f5bb1e49bfeb8)
 - 2026-11-22 10:40: Link the exposure sweep. (authoring-run/88a02f98-14c3-4a30-af11-58217411a763 - ac82af3d6e61946fc2a6874eeb39363c9ba8c3f5)
 
 - 2026-11-20 19:04: Refresh sources. (authoring-run/8a8bde8b-71de-4de5-80bf-e32f0e335c34 - 220f62d86ceb3dfc6f66dbee7c6f86cda50e5d05)
