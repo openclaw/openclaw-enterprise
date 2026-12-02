@@ -13,6 +13,8 @@ import {
   ConnectionTemplateValidationError,
   type McpAuthorizationMetadata,
   type OAuthRefreshAttempt,
+  validateConnectionTemplateAuthorization,
+  validateOAuthUrl,
 } from "@openclaw-enterprise/contracts";
 import { DependencyUnavailableError } from "@openclaw-enterprise/occ";
 import { isIP, type LookupFunction } from "node:net";
@@ -75,15 +77,6 @@ function mcpCredentialEndpoint(serverUrl: string | URL) {
     );
   }
   return { host: server.hostname, port: Number(server.port || 443), path: server.pathname };
-}
-
-// Match the template's persisted OAuth URL formats before offering issuer-side registration.
-function isTemplateOAuthUrl(value: string, allowQuery = false): boolean {
-  return (
-    value.length <= 2048 &&
-    /^https:\/\/[^/?#@\s]+(?:\/[^#\s]*)?$/u.test(value) &&
-    (allowQuery || !value.includes("?"))
-  );
 }
 
 const oauthUnavailable = (mode: OAuthTransportMode) =>
@@ -250,9 +243,7 @@ export async function withOAuthTransport<T>(
 
 /** Use the same issuer metadata checks when saving a Template and exchanging a code. */
 export async function discoverMcpIssuer(issuer: string, { fetch, pinEndpoint }: OAuthTransport) {
-  if (!isTemplateOAuthUrl(issuer)) {
-    throw new ConnectionTemplateValidationError("issuer", "Use a valid HTTPS issuer.");
-  }
+  validateOAuthUrl("issuer", issuer);
   await pinEndpoint(issuer);
   const metadata = await discoverAuthorizationServerMetadata(issuer, {
     async fetchFn(url, init) {
@@ -274,8 +265,6 @@ export async function discoverMcpIssuer(issuer: string, { fetch, pinEndpoint }: 
     !metadata?.authorization_endpoint ||
     !metadata.token_endpoint ||
     metadata.issuer !== issuer ||
-    !isTemplateOAuthUrl(metadata.authorization_endpoint, true) ||
-    !isTemplateOAuthUrl(metadata.token_endpoint, true) ||
     !metadata.response_types_supported.includes("code") ||
     (metadata.grant_types_supported &&
       !metadata.grant_types_supported.includes("authorization_code")) ||
@@ -288,11 +277,18 @@ export async function discoverMcpIssuer(issuer: string, { fetch, pinEndpoint }: 
     );
   }
   const { authorization_endpoint: authorizationUrl, token_endpoint: tokenUrl } = metadata;
-  await pinEndpoint(authorizationUrl);
-  await pinEndpoint(tokenUrl);
   const registrationUrl = metadata.registration_endpoint;
   const revocationUrl =
     "revocation_endpoint" in metadata ? metadata.revocation_endpoint : undefined;
+  const endpoints = {
+    issuer,
+    authorizationUrl,
+    tokenUrl,
+    ...(revocationUrl !== undefined && { revocationUrl }),
+  };
+  validateConnectionTemplateAuthorization({ ...endpoints, authorizationParameters: {} });
+  await pinEndpoint(authorizationUrl);
+  await pinEndpoint(tokenUrl);
   if (registrationUrl) {
     await pinEndpoint(registrationUrl);
   }
@@ -300,14 +296,11 @@ export async function discoverMcpIssuer(issuer: string, { fetch, pinEndpoint }: 
     await pinEndpoint(revocationUrl);
   }
   return {
+    ...endpoints,
     ...(registrationUrl ? { registrationUrl } : {}),
-    ...(revocationUrl ? { revocationUrl } : {}),
-    issuer: metadata.issuer,
     ...(metadata.authorization_response_iss_parameter_supported === true && {
       authorizationResponseIssParameterSupported: true,
     }),
-    authorizationUrl,
-    tokenUrl,
     ...(metadata.scopes_supported && { supportedScopes: metadata.scopes_supported }),
     ...(metadata.token_endpoint_auth_methods_supported && {
       tokenEndpointAuthMethods: metadata.token_endpoint_auth_methods_supported,
@@ -349,11 +342,14 @@ export async function discoverMcpAuthorization(
       );
     }
     const issuers = [...new Set(resource.authorization_servers ?? [])];
-    if (!issuers.length || issuers.length > 32 || issuers.some((url) => !isTemplateOAuthUrl(url))) {
+    if (!issuers.length || issuers.length > 32) {
       throw new ConnectionTemplateValidationError(
         "issuer",
         "The resource must advertise valid HTTPS authorization servers.",
       );
+    }
+    for (const issuer of issuers) {
+      validateOAuthUrl("issuer", issuer);
     }
     const observed = {
       serverUrl: server.href,

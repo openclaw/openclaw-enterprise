@@ -5,33 +5,7 @@ import type {
   OAuthConnectionClient,
   OAuthConnectionStatus,
 } from "../../packages/contracts/src/index.ts";
-import { controlledOAuthIssuer } from "../helpers/oauth-issuer.ts";
-import { connectionGrant, oauthCustody } from "./oauth-connection-fixtures.ts";
-
-async function rotatingGrant(t: TestContext) {
-  const issuer = await controlledOAuthIssuer(t);
-  issuer.setTokenHandler(() =>
-    Response.json({
-      access_token: randomUUID(),
-      refresh_token: randomUUID(),
-      expires_in: 120,
-      token_type: "Bearer",
-    }),
-  );
-  const grant = { ...connectionGrant(issuer.issuer), tokenUrl: issuer.tokenUrl };
-  const client: OAuthConnectionClient = {
-    registration: grant,
-    fetchToken: (request) =>
-      issuer.operations.fetchToken({ mode: "manual", tokenUrl: grant.tokenUrl }, request),
-  };
-  return {
-    ...(await oauthCustody(grant, t.signal)),
-    client,
-    grant,
-    issuer,
-    received: () => issuer.requests.map(({ parameters }) => parameters.get("refresh_token")),
-  };
-}
+import { rotatingGrant } from "./oauth-connection-fixtures.ts";
 
 async function assertUnsentRetry(
   t: TestContext,
@@ -108,8 +82,8 @@ export function registerOAuthRenewalClaimCases(): void {
 
   test("a custody claim that exceeds its deadline leaves the unsent grant recoverable", async (t) => {
     t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-01-01T00:00:00Z") });
-    const { custody, schedule, driver, service, worker, client, grant, received } =
-      await rotatingGrant(t);
+    const fixture = await rotatingGrant(t);
+    const { custody, schedule, driver, worker, client } = fixture;
     const swap = driver.privateSecrets.compareAndSwap.bind(driver.privateSecrets);
     t.mock.method(
       driver.privateSecrets,
@@ -121,62 +95,42 @@ export function registerOAuthRenewalClaimCases(): void {
       },
       { times: 1 },
     );
-    const resolveClient = async () => client;
-    await worker.renew(custody, t.signal, resolveClient, schedule.version);
-    assert.deepEqual(received(), []);
-    const retry = (await service.observe(custody, t.signal)).status.schedule;
-    assert.ok(retry);
-    assert.equal(
-      (await service.renew(custody, t.signal, resolveClient, retry.version)).state,
-      "ready",
-    );
-    assert.deepEqual(received(), [grant.refreshToken]);
-  });
-
-  test("a lost acknowledgement of a custody claim cannot spend the grant", async (t) => {
-    const fixture = await rotatingGrant(t);
-    const { custody, schedule, driver, worker, client } = fixture;
-    const swap = driver.privateSecrets.compareAndSwap.bind(driver.privateSecrets);
-    t.mock.method(
-      driver.privateSecrets,
-      "compareAndSwap",
-      async (...args: Parameters<typeof swap>) => {
-        assert.equal(await swap(...args), true);
-        throw new Error("The private store committed the claim but lost its reply.");
-      },
-      { times: 1 },
-    );
     const retry = await worker.renew(custody, t.signal, async () => client, schedule.version);
     await assertUnsentRetry(t, fixture, retry);
   });
 
-  test("a custody claim that commits after its caller times out still leaves a retryable grant", async (t) => {
-    const fixture = await rotatingGrant(t);
-    const { custody, schedule, driver, worker, client } = fixture;
-    const swap = driver.privateSecrets.compareAndSwap.bind(driver.privateSecrets);
-    let delayedClaim: { original: string; commit(): Promise<boolean> } | undefined;
-    let committed = false;
-    t.mock.method(
-      driver.privateSecrets,
-      "compareAndSwap",
-      async (...args: Parameters<typeof swap>) => {
-        const [, expected] = args;
-        if (!delayedClaim) {
-          delayedClaim = { original: expected, commit: () => swap(...args) };
-          throw new Error("The private store request timed out before its write committed.");
-        }
-        // The delayed write wins just as recovery tries to replace the original grant.
-        // Any earlier check for the claim would still have seen the original value.
-        if (!committed && expected === delayedClaim.original) {
-          committed = await delayedClaim.commit();
-        }
-        return swap(...args);
-      },
-    );
-    const retry = await worker.renew(custody, t.signal, async () => client, schedule.version);
-    assert.ok(committed);
-    await assertUnsentRetry(t, fixture, retry);
-  });
+  for (const timing of ["before timeout", "during recovery"]) {
+    test(`a lost custody reply leaves the grant retryable when the write commits ${timing}`, async (t) => {
+      const fixture = await rotatingGrant(t);
+      const { custody, schedule, driver, worker, client } = fixture;
+      const swap = driver.privateSecrets.compareAndSwap.bind(driver.privateSecrets);
+      let claim: { original: string; commit(): Promise<boolean> } | undefined;
+      let committed = false;
+      t.mock.method(
+        driver.privateSecrets,
+        "compareAndSwap",
+        async (...args: Parameters<typeof swap>) => {
+          const [, expected] = args;
+          if (!claim) {
+            claim = { original: expected, commit: () => swap(...args) };
+            if (timing === "before timeout") {
+              committed = await claim.commit();
+            }
+            throw new Error("The private store request timed out.");
+          }
+          // Race recovery's write to the original grant. Checking for a committed claim
+          // before this point would miss a delayed write.
+          if (timing === "during recovery" && !committed && expected === claim.original) {
+            committed = await claim.commit();
+          }
+          return swap(...args);
+        },
+      );
+      const retry = await worker.renew(custody, t.signal, async () => client, schedule.version);
+      assert.ok(committed);
+      await assertUnsentRetry(t, fixture, retry);
+    });
+  }
 
   test(
     "an aborted OAuth connection cannot send when its custody claim returns late",
@@ -201,28 +155,28 @@ export function registerOAuthRenewalClaimCases(): void {
         },
         { times: 1 },
       );
-      let sendLate: (() => void) | undefined;
+      let tryLateSend: (() => void) | undefined;
+      const interruptedClient: OAuthConnectionClient = {
+        ...client,
+        fetchToken({ init, attempt }) {
+          tryLateSend = () => attempt.sending();
+          const signal = init.signal
+            ? AbortSignal.any([init.signal, connection.signal])
+            : connection.signal;
+          return client
+            .fetchToken({ init: { ...init, signal }, attempt })
+            .finally(disconnected.resolve);
+        },
+      };
       const retry = await worker.renew(
         custody,
         t.signal,
-        async () => ({
-          ...client,
-          async fetchToken({ init, attempt }) {
-            sendLate = () => attempt.sending();
-            try {
-              const signal = init.signal
-                ? AbortSignal.any([init.signal, connection.signal])
-                : connection.signal;
-              return await client.fetchToken({ init: { ...init, signal }, attempt });
-            } finally {
-              disconnected.resolve();
-            }
-          },
-        }),
+        async () => interruptedClient,
         schedule.version,
       );
-      assert.ok(sendLate);
-      assert.throws(sendLate, /refresh attempt has ended/);
+      // Even a delayed transport callback can no longer spend the grant we just recovered.
+      assert.ok(tryLateSend);
+      assert.throws(tryLateSend, { message: /refresh attempt has ended/ });
       await assertUnsentRetry(t, fixture, retry);
     },
   );

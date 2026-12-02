@@ -10,6 +10,7 @@ import {
 } from "../../packages/occ/src/index.ts";
 import { discoverMcpAuthorization } from "../../apps/controller/src/connections/mcp-discovery.ts";
 import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.ts";
+import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import { waitFor } from "../helpers/wait-for.ts";
 import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
@@ -655,7 +656,14 @@ test(
       [issuer],
       ["http://tokens.test/token"],
       [tokenUrl + "#"],
-      ["https://user:pass@tokens.test/token"],
+      [
+        syntheticCredentialUrl({
+          username: "user",
+          password: "pass",
+          host: "tokens.test",
+          pathname: "/token",
+        }),
+      ],
       ["https://*.test/token"],
       [issuer + "/other/../token"],
     ]) {
@@ -1253,6 +1261,11 @@ test(
     const resource = "https://mcp.example.test";
     const second = "https://second.example.test";
     const metadataUrl = resource + "/metadata";
+    const endpoints = {
+      authorization_endpoint: issuer + "/authorize",
+      token_endpoint: issuer + "/token?tenant=acme",
+    };
+    let advertised = endpoints;
     const fetched: string[] = [];
     const transport = {
       resolveHost: async () => [{ address: "1.1.1.1", family: 4 }],
@@ -1277,8 +1290,7 @@ test(
         assert.equal(url, issuer + "/.well-known/oauth-authorization-server");
         return Response.json({
           issuer,
-          authorization_endpoint: issuer + "/authorize",
-          token_endpoint: issuer + "/token?tenant=acme",
+          ...advertised,
           response_types_supported: ["code"],
           scopes_supported: ["messages.read", "messages.write"],
           token_endpoint_auth_methods_supported: ["none"],
@@ -1302,6 +1314,21 @@ test(
       issuer: "https://wrong.example.test",
     });
     assert.equal(choice.statusCode, 400, choice.body);
+
+    // Reject unusable endpoints during discovery without echoing provider input.
+    for (const [override, path] of [
+      [{ token_endpoint: issuer + ":443/token?tenant=untrusted" }, "/tokenUrl"],
+      [{ authorization_endpoint: issuer + "?prompt=untrusted" }, "/authorizationUrl"],
+      [{ authorization_endpoint: issuer + "/authorize?state=untrusted" }, "/authorizationUrl"],
+    ] as const) {
+      advertised = { ...endpoints, ...override };
+      const invalid = await inject("POST", "/connection-templates/discover", { serverUrl, issuer });
+      assert.equal(invalid.statusCode, 400);
+      assert.deepEqual(invalid.json().error.details, [{ path, code: "INVALID_VALUE" }]);
+      assert.doesNotMatch(invalid.body, /untrusted/);
+    }
+    advertised = endpoints;
+
     const config = { mode: "mcp_discovery", displayName: "Team messaging", serverUrl, issuer };
     assert.equal(
       (await inject("POST", "/connection-templates", { ...config, scopes: ["unadvertised"] }))

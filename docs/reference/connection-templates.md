@@ -80,10 +80,13 @@ Drive both use `www.googleapis.com:443`, with paths `/calendar/**` and
 connections request offline access for refresh after consent.
 
 A new OAuth Template starts with **No template limit** (`scopes: []`).
-Select **Limit to allowed scopes** and enter the **Allowed OAuth scopes** to
-restrict requests. There is no scope-count limit. Required MCP scopes still
-apply. The issuer can grant additional scopes. The Source records the actual
-grant. Refresh cannot add scopes.
+To restrict requests, select **Limit to allowed scopes** and enter the
+**Allowed OAuth scopes**. A manual Template requests every listed scope.
+For MCP, the account owner chooses from the list. Each request must include
+the scopes the MCP server requires, even without a Template limit.
+
+There is no scope-count limit. The issuer can grant additional scopes.
+The Source records the actual grant. Refresh cannot add scopes.
 
 Create a Template with `POST /connection-templates`. Choose a setup method.
 
