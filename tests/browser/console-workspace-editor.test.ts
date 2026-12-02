@@ -1241,9 +1241,83 @@ test("the Workspace notice's Retry leaves a file with unsaved edits for its own 
   assert.equal(await marked.count(), 1);
   assert.equal(await notice.textContent(), "");
 
-  await chooseWorkspaceFile(page, "AGENTS.md");
-  await reload("AGENTS.md");
-  await waitForInputValue(editor, "# AGENTS.md\n");
+  // While Reload discards the draft, the reader switches files and keeps typing. Repeat
+  // with an unanswered Reload, which adds a notice above the editor they are using.
+  await page.setViewportSize({ width: 1440, height: 768 });
+  const soul = page.getByLabel("SOUL.md", { exact: true });
+  const position = () =>
+    soul.evaluate((node) => {
+      if (!(node instanceof HTMLTextAreaElement)) {
+        throw new Error("Expected a Workspace textarea");
+      }
+      return {
+        top: node.getBoundingClientRect().top,
+        focused: node === node.ownerDocument.activeElement,
+        selection: [node.selectionStart, node.selectionEnd],
+        text: node.value,
+      };
+    });
+  for (const { file, status, reads } of [
+    { file: "AGENTS.md", status: 200, reads: 3 },
+    { file: "AGENTS.md", status: 503, reads: 4 },
+    { file: "IDENTITY.md", status: 200, reads: 2 },
+  ]) {
+    gateway.down = status === 503;
+    const held = await holdRequests(t, page, fixture.origin + filePath(file), {
+      once: true,
+      afterServer: true,
+    });
+    await chooseWorkspaceFile(page, file);
+    await reload(file);
+    assert.equal((await held.requested)?.status(), status);
+    if (file === "IDENTITY.md") {
+      // Recover AGENTS.md while another read is still in flight. The shared notice can
+      // now shrink when that last read settles.
+      await chooseWorkspaceFile(page, "AGENTS.md");
+      await reload("AGENTS.md");
+      await waitForWorkspaceEditors(page, ["AGENTS.md"]);
+    }
+    await chooseWorkspaceFile(page, "SOUL.md");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("ControlOrMeta+End");
+    await page.keyboard.type("draft");
+    await page.keyboard.press("Shift+ArrowLeft");
+    // Scroll while the request is pending. Keep this position when its answer arrives.
+    await page.evaluate(() =>
+      window.scrollTo({
+        top: document.documentElement.scrollHeight - window.innerHeight - 32,
+        behavior: "instant",
+      }),
+    );
+    const { top, ...before } = await position();
+    assert.equal(before.focused, true);
+    assert.deepEqual(before.selection, [before.text.length - 1, before.text.length]);
+
+    if (file === "IDENTITY.md") {
+      // The last reply must actually remove the notice to exercise the editor moving up.
+      assert.equal(
+        await notice
+          .getByText("AGENTS.md could not be read. Retry reads it again.", { exact: true })
+          .count(),
+        1,
+      );
+    }
+    held.release();
+    await files.settled({ [file]: reads });
+    if (status === 200) {
+      await waitForInputValue(editor, "# AGENTS.md\n");
+      assert.equal(await notice.textContent(), "");
+    } else {
+      await notice
+        .getByText("AGENTS.md could not be read. Retry reads it again.", { exact: true })
+        .waitFor();
+    }
+    const { top: settled, ...after } = await position();
+    assert.deepEqual(after, before);
+    assert.ok(Math.abs(settled - top) < 1, `SOUL.md moved from ${top} to ${settled} on ${status}`);
+    await page.keyboard.type("!");
+    assert.equal(await soul.inputValue(), before.text.slice(0, -1) + "!");
+  }
 });
 
 test("the Workspace notice's Retry leaves a file with an unknown save for its own Reload", async (t) => {

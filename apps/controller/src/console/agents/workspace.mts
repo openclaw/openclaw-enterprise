@@ -266,8 +266,18 @@ export function renderWorkspaceFiles(
       : "";
     // The same files leave the alert as it is, so it is announced once.
     if (text !== unreachedText.textContent) {
+      // A late answer for another file can resize this notice above the reader's editor.
+      // Correct only the shift left after the browser's own scroll anchoring.
+      const editor = surface.querySelector("textarea:focus");
+      const bounds = editor?.getBoundingClientRect();
       unreachedText.textContent = text;
       unreachedNotice.replaceChildren(...(text ? unreachedParts : []));
+      if (editor && bounds && bounds.bottom > 0 && bounds.top < window.innerHeight) {
+        const moved = editor.getBoundingClientRect().top - bounds.top;
+        if (Math.abs(moved) >= 1) {
+          window.scrollBy({ top: moved, behavior: "instant" });
+        }
+      }
     }
   }
   surface.before(unreachedNotice);
