@@ -3691,7 +3691,7 @@ test(
           subtest,
           stockBoxInstallation({
             arch: "amd64",
-            providerHarness: true,
+            providerHarness: "pod-spec",
             agentGrants: [
               {
                 profile: "openai-responses",
