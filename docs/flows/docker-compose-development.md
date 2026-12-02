@@ -1,7 +1,7 @@
 ---
 created: 2026-08-24
-updated: 2026-11-23
-last_updated_session: authoring-run/6fb5b1fd-3462-4afa-b59a-da8a6412cdfe
+updated: 2026-12-02
+last_updated_session: authoring-run/6b7430b0-7515-43bc-9a7c-e7e67f5540a8
 ---
 
 # Compose development flow
@@ -226,14 +226,12 @@ builds serial and runtime before smaller assets.
 `internal/occdev/openshell.go:prepareOpenShell`,
 `apps/controller/src/drivers/sandbox/openshell.ts:ensureNamespace`
 
-With `OCC_DEVELOPMENT_CONTROL_PLANE=kubernetes`, OpenShell uses the
-Kubernetes-only lifecycle before Compose rendering. It pins K3s and OpenShell
-inputs, installs PostgreSQL, OCE, and one central Gateway in `oce-system`, and
-publishes only an admitted API proxy on host loopback. The source archive and
-three images pin OpenShell 0.1.11. The default profile selects OCC TokenService
-and the OpenShell Sandbox with native Credential Proxy delivery. The separate
+With `OCC_DEVELOPMENT_CONTROL_PLANE=kubernetes`, the launcher skips Compose.
+It pins K3s and OpenShell 0.1.11, installs PostgreSQL, OCE and one Gateway in
+`oce-system`, and exposes only the admitted API proxy on loopback. The default
+pairs OCC TokenService with native OpenShell delivery. The
 [protected Git sender](../reference/repository-credentials/protected-openshell-git.md)
-has its own qualification and installation settings.
+requires separate setup and qualification.
 
 With `OCC_DEVELOPMENT_CONTROL_PLANE=compose`, the Kubernetes lifecycle starts PostgreSQL, migration, bootstrap,
 the API, and the worker in Compose. It installs the central Gateway in
@@ -354,6 +352,7 @@ describes accepted selectors.
 
 ## Changelog
 
+- 2026-12-02 09:37: Pin OpenShell 0.1.11. (authoring-run/6b7430b0-7515-43bc-9a7c-e7e67f5540a8 - a3b9c544caa2d8a74afa0613f62f5bb1e49bfeb8)
 - 2026-11-23 06:11: Correct startup ordering, defaults and OpenShell verification. (authoring-run/6fb5b1fd-3462-4afa-b59a-da8a6412cdfe - 7e51be77638e6784b75a12f2b4b5c6fc3c0222c4)
 
 - 2026-11-16 13:04: Remove RuntimeClass and PSA setup. (01a1e535-91ca-7273-913f-aaacfd69c1c2 - edbe5ec43)
