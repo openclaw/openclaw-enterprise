@@ -322,11 +322,12 @@ test(
             agent: image("agent"),
             openShellGateway: image("openShellGateway"),
           };
-          const pod = (name: string, image: string) => ({
+          const harnessNamespace = `openshell-fixture-${placement}`;
+          const pod = (name: string, image: string, namespace = harnessNamespace) => ({
             metadata: {
               name,
               uid: `private-${name}-uid`,
-              namespace: placement,
+              namespace,
               labels: {
                 "openshell.ai/sandbox-id": sandboxId,
                 "openshell.ai/boundary-role": "supervisor",
@@ -348,7 +349,7 @@ test(
           });
           const supervisor = pod("supervisor", images.supervisor);
           const harness = pod("harness", images.agent);
-          const supplier = pod("supplier", images.openShellGateway);
+          const supplier = pod("supplier", images.openShellGateway, placement);
           const pods = [supervisor, harness, supplier];
           const key = Buffer.alloc(32, 1);
           const policyHash = "a".repeat(64);
@@ -397,8 +398,10 @@ test(
           const line = (session: string, epoch: string, at: string) =>
             `${at} ${at}  INFO openshell_server::supervisor_session: supervisor session: accepted sandbox_id=${sandboxId} session_id=${session} instance_id=${instanceId} connection_epoch=${epoch}`;
           const f = {
-            resource: async (_kind: string, name: string) => {
-              const found = pods.find((value) => value.metadata.name === name);
+            resource: async (_kind: string, name: string, namespace: string) => {
+              const found = pods.find(
+                (value) => value.metadata.name === name && value.metadata.namespace === namespace,
+              );
               assert.ok(found);
               return found;
             },
@@ -440,6 +443,7 @@ test(
               },
             },
             placement,
+            harnessNamespace,
             namespace,
             namespacePath: "/private-namespace",
             installation: { id: "private-installation-id" },

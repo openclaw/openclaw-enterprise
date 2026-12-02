@@ -84,7 +84,7 @@ test("first-Agent command timing pairs runtime and manifest outcomes before CI p
     outcome + "signaled",
     "[occ-dev-timing] stage=controller-build elapsed_ms=5 failed=true",
     outcome + "signaled",
-    "[occ-dev-timing] stage=openshell-workspace-render elapsed_ms=7 failed=true",
+    "[occ-dev-timing] stage=openshell-agent-sandbox-rollout elapsed_ms=7 failed=true",
     "[occ-dev-timing] stage=private-outcome-canary elapsed_ms=9 failed=true",
     ...reasons.flatMap((reason) => [manifestTiming, manifestOutcome + reason]),
     manifestOutcome + "deadline",
@@ -172,7 +172,7 @@ test("a failed local setup reports only paired outcomes", async (t) => {
       {
         kind: "local-first-agent-command",
         phase: "setup",
-        stage: "openshell-workspace-render",
+        stage: "openshell-agent-sandbox-rollout",
         count: 1,
         failed: 1,
         elapsedMs: 7,

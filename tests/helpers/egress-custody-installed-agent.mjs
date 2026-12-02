@@ -63,7 +63,7 @@ export async function activateRepositoryAgent(setup, stack, evidence, owned, adm
     },
     12 * 60_000,
   );
-  const sandbox = await setup.f.waitForSandbox(stack.placement, revision);
+  const sandbox = await setup.f.waitForManagedSandboxInNamespace(stack.harnessNamespace, agent.id);
   const sandboxId = await owned.recordSandbox(sandbox);
   const repository = credentialFreeRepository.full_name;
   const installed = await observeInstalledProtection(

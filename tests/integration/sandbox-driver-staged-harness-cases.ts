@@ -1918,9 +1918,10 @@ ${NATIVE_WORKER_ENTRYPOINT}
     ...idleSandbox,
     spec: { ...idleSandbox.spec!, command: [...retainedCommand, "foreign-argument"] },
   });
-  await assert.rejects(driver.provisionStagedHarness(context), {
-    diagnosticCode: "OPENSHELL_SANDBOX_OWNERSHIP_MISMATCH",
-  });
+  await assert.rejects(
+    driver.provisionStagedHarness(context),
+    /Stop the previous managed workload before updating its Sandbox/,
+  );
   gateway.sandboxes.set(idleSandbox.name, idleSandbox);
   const recovered = await driver.provisionStagedHarness(context);
   assert.deepEqual(recovered, target);

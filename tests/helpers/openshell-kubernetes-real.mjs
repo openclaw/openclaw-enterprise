@@ -155,19 +155,6 @@ export const OPENSHELL_KUBERNETES_WORKLOAD_IDENTITY = Object.freeze({ uid: 10001
 
 // Compute's dedicated Codex Harness categories: the workspace, generated images, and Codex
 // thread rollouts. Skills no longer arrive through the workspace PVC.
-const requiredWorkspaceMounts = Object.freeze([
-  {
-    subPath: "codex-sessions",
-    mountPath: "/sandbox/.openclaw-runtime/home/.codex/sessions",
-    readOnly: false,
-  },
-  {
-    subPath: "generated-images",
-    mountPath: "/sandbox/.openclaw-runtime/home/.codex/generated_images",
-    readOnly: false,
-  },
-  { subPath: "workspace", mountPath: "/sandbox/oce/workspace", readOnly: false },
-]);
 
 // The OpenShell proof's installation cleanups, each its own registration on a bounded teardown
 // context (finding 1711), so a worker stop that never settles cannot keep the later ones from
@@ -422,92 +409,46 @@ export function openShellGatewayName(agentId) {
   return `gateway-${openshellHash(agentId)}`;
 }
 
-/** @param {{agentId: string, id: string}} revision */
-export function openShellRevisionName(revision) {
-  return `${openShellAgentName(revision.agentId)}-rev-${openshellHash(revision.id)}`;
-}
-
 /**
  * @param {string} namespace
- * @param {{namespaceId: string, agentId: string, id: string}} revision
+ * @param {{namespaceId: string, agentId: string}} revision
  * @param {{apiVersion: string, metadata: {namespace: string, name: string, uid: string, labels?: Record<string, string>}}} sandbox
  * @param {Required<Pick<import("../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js").V1Pod, "metadata">> &
  *   {spec: Pick<import("../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js").V1PodSpec,
  *     "serviceAccountName" | "automountServiceAccountToken" | "volumes">}} pod
- * @param {string} [profile] Untrusted profile names are rejected by this oracle.
- * @param {string} [configuredServiceAccountName]
  */
-export function assertOpenShellHarnessBinding(
-  namespace,
-  revision,
-  sandbox,
-  pod,
-  profile = "perAgent",
-  configuredServiceAccountName,
-) {
-  assert.equal(sandbox.metadata.namespace, namespace);
+export function assertManagedHarnessBinding(namespace, revision, sandbox, pod) {
   assert.equal(pod.metadata.namespace, namespace);
-  assert.ok(sandbox.metadata.name, "Sandbox must have a stable resource name.");
-  assert.ok(
-    ["perAgent", "maintainedLauncher", "namespaceShared"].includes(profile),
-    "unknown identity profile",
-  );
-  // internal/occdev/openshell.go selects this literal for the maintained launcher.
-  // Keep the per-Agent oracle as the default for callers qualifying that contract.
-  let expectedServiceAccountName = openShellAgentName(revision.agentId);
-  if (profile === "maintainedLauncher") {
-    expectedServiceAccountName = "openshell-sandbox";
-  } else if (profile === "namespaceShared") {
-    // Read the configured namespace Gateway account independently of this Pod.
-    assert.ok(
-      typeof configuredServiceAccountName === "string" &&
-        configuredServiceAccountName.trim().length > 0,
-      "the namespace-shared profile requires its configured ServiceAccount",
-    );
-    expectedServiceAccountName = configuredServiceAccountName;
-  }
-  assert.equal(pod.spec.serviceAccountName, expectedServiceAccountName);
+  assert.equal(sandbox.metadata.namespace, namespace);
+  assert.equal(sandbox.metadata.name, `oc-${openshellHash(revision.agentId, 16)}`);
   assert.equal(pod.metadata.labels?.["openclaw.dev/namespace"], revision.namespaceId);
   assert.equal(pod.metadata.labels?.["openclaw.dev/agent"], revision.agentId);
-  assert.equal(pod.metadata.labels?.["openclaw.dev/revision"], revision.id);
-  assert.equal(
-    pod.metadata.labels?.["app.kubernetes.io/name"],
-    openShellRevisionName(revision),
-    "the provider-owned Pod must carry Compute's immutable revision selector.",
-  );
-  assert.ok(sandbox.metadata.uid, "Sandbox must have an immutable UID.");
-  assert.equal(
+  const sandboxId = sandbox.metadata.labels?.["openshell.ai/sandbox-id"];
+  assert.ok(sandboxId, "Sandbox must identify its supplier owner");
+  assert.equal(pod.metadata.annotations?.["openshell.ai/sandbox-id"], sandboxId);
+  assert.equal(pod.metadata.labels?.["openshell.ai/boundary-pair"], sandboxId.toLowerCase());
+  assert.equal(pod.metadata.labels?.["openshell.ai/boundary-role"], "workload");
+  assert.equal(pod.spec.serviceAccountName, "openshell-sandbox");
+  assert.equal(pod.spec.automountServiceAccountToken, false);
+  assert.ok(sandbox.metadata.uid);
+  assert.ok(
     pod.metadata.ownerReferences?.some(
-      (owner) =>
-        owner.kind === "Sandbox" &&
-        owner.name === sandbox.metadata.name &&
-        owner.uid === sandbox.metadata.uid &&
-        owner.apiVersion === sandbox.apiVersion &&
-        owner.controller === true,
+      ({ uid, name, kind, controller, apiVersion }) =>
+        uid === sandbox.metadata.uid &&
+        name === sandbox.metadata.name &&
+        kind === "Sandbox" &&
+        controller === true &&
+        apiVersion === sandbox.apiVersion,
     ),
-    true,
-    "the Agent Sandbox controller, not Compute, must own the Harness Pod.",
+    "Agent Sandbox must own the managed Harness Pod",
   );
-  if (profile === "maintainedLauncher" || profile === "namespaceShared") {
-    // Shared accounts must not give workloads a Kubernetes ServiceAccount token.
-    assert.equal(pod.spec.automountServiceAccountToken, false);
-    assert.equal(
-      (pod.spec.volumes ?? []).some(({ projected }) =>
-        projected?.sources?.some(({ serviceAccountToken }) => serviceAccountToken !== undefined),
-      ),
-      false,
-      "the workload Pod must not project a ServiceAccount token, even for init containers.",
-    );
-  }
-  if (profile === "maintainedLauncher") {
-    const sandboxId = sandbox.metadata.labels?.["openshell.ai/sandbox-id"];
-    assert.ok(typeof sandboxId === "string" && sandboxId.length > 0);
-    assert.equal(pod.metadata.annotations?.["openshell.ai/sandbox-id"], sandboxId);
-    assert.equal(pod.metadata.labels?.["openshell.ai/boundary-pair"], sandboxId.toLowerCase());
-    assert.equal(pod.metadata.labels?.["openshell.ai/boundary-role"], "workload");
-    assert.equal(pod.metadata.labels?.["openclaw.dev/workload-role"], "agent");
-    assert.equal(pod.metadata.labels?.["openclaw.dev/network-profile"], "provider-fenced-v1");
-  }
+  assert.equal(
+    (pod.spec.volumes ?? []).some(({ projected }) =>
+      projected?.sources?.some(({ serviceAccountToken }) => serviceAccountToken !== undefined),
+    ),
+    false,
+    "the Harness must not project a Kubernetes token",
+  );
 }
 
 export function createOpenShellServiceLoopbackLookup(serviceHostname) {
@@ -759,23 +700,6 @@ export function createOpenShellInstallationConfiguration(options) {
   return installation;
 }
 
-export const openShellTestGatewayValues = [
-  "--set=pkiInitJob.enabled=false",
-  "--set=server.disableTls=true",
-  "--set=server.auth.allowUnauthenticatedUsers=true",
-  "--set=server.drivers.kubernetes.allowDriverConfig=true",
-  // Route Harness HTTP and WebSocket traffic through the Gateway as in the development profile.
-  "--set=gatewayConfig.openshell\\.gateway.enable_gateway_service_routing=true",
-  // The Gateway rejects unlisted Sandbox labels. Harness
-  // Pods carry the OCE selector labels that NetworkPolicies and Services match.
-  `--set-json=gatewayConfig.openshell\\.drivers\\.kubernetes.allowed_pod_labels=${JSON.stringify(OPENSHELL_HARNESS_POD_LABEL_ALLOWLIST)}`,
-  "--set=server.drivers.kubernetes.resourceAdmission.enabled=false",
-  "--set-string=server.drivers.kubernetes.workspaceMode=operator",
-  "--set-string=server.drivers.kubernetes.operatorNamespaceLabel=openshell.ai/openclaw-workspace=true",
-  "--set=workspaceResources.enabled=false",
-  "--set=podSecurityContext.seccompProfile.type=RuntimeDefault",
-];
-
 export function openShellChartImageValues(prefix, image) {
   assert.ok(image, `${prefix}.repository requires an explicit OpenShell image.`);
   const digest = image.match(/@sha256:[a-f0-9]{64}$/i)?.[0];
@@ -864,12 +788,29 @@ export const openShellSupervisorLabels = Object.freeze({
   "openshell.ai/boundary-role": "supervisor",
 });
 
+function managedHarnessNamespace(workspace) {
+  return `openshell-${openShellGatewayServiceName(workspace)}-${workspace}`;
+}
+
+function managedSupervisorPeer(workspace) {
+  return {
+    namespaceSelector: {
+      matchLabels: {
+        "kubernetes.io/metadata.name": managedHarnessNamespace(workspace),
+        "openshell.ai/managed-by": "openshell",
+        "openshell.ai/gateway-id": openShellGatewayServiceName(workspace),
+        "openshell.ai/sandbox-workspace": workspace,
+      },
+    },
+    podSelector: { matchLabels: openShellSupervisorLabels },
+  };
+}
+
 export function openShellGatewayNetworkPolicies(namespace, apiPeers) {
   const gatewayLabels = {
     "app.kubernetes.io/name": "openshell",
     "app.kubernetes.io/instance": openShellGatewayServiceName(namespace),
   };
-  const supervisorLabels = { ...openShellSupervisorLabels };
   return {
     apiVersion: "v1",
     kind: "List",
@@ -909,11 +850,8 @@ export function openShellGatewayNetworkPolicies(namespace, apiPeers) {
           policyTypes: ["Ingress"],
           ingress: [
             {
-              from: [{ podSelector: { matchLabels: supervisorLabels } }],
-              ports: [
-                { protocol: "TCP", port: gatewayPort },
-                { protocol: "TCP", port: 8081 },
-              ],
+              from: [managedSupervisorPeer(namespace)],
+              ports: [{ protocol: "TCP", port: gatewayPort }],
             },
           ],
         },
@@ -944,21 +882,6 @@ export function openShellGatewayNetworkPolicies(namespace, apiPeers) {
           ],
         },
       },
-      {
-        apiVersion: "networking.k8s.io/v1",
-        kind: "NetworkPolicy",
-        metadata: { name: "allow-openshell-sandbox-callback", namespace },
-        spec: {
-          podSelector: { matchLabels: { ...supervisorLabels } },
-          policyTypes: ["Egress"],
-          egress: [
-            {
-              to: [{ podSelector: { matchLabels: { ...gatewayLabels } } }],
-              ports: [{ protocol: "TCP", port: gatewayPort }],
-            },
-          ],
-        },
-      },
     ],
   };
 }
@@ -970,7 +893,7 @@ export function openShellGatewayNetworkPolicies(namespace, apiPeers) {
  *   openShellGatewayImage?: string | undefined, openShellSandboxImage?: string | undefined,
  *   openShellSupervisorImage?: string | undefined,
  *   openShellHelmPath?: string | undefined, openShellHelmChart?: string | undefined,
- *   openShellWorkspaceHelmChart?: string | undefined, openShellChartVersion?: string | undefined,
+ *   openShellChartVersion?: string | undefined,
  *   commandTimeoutMs?: number | undefined, signal?: AbortSignal | undefined,
  * }} options
  */
@@ -990,7 +913,6 @@ export function createOpenShellKubernetesFixture({
   openShellSupervisorImage,
   openShellHelmPath,
   openShellHelmChart,
-  openShellWorkspaceHelmChart,
   openShellChartVersion = "0.1.11",
   commandTimeoutMs,
   signal,
@@ -1059,10 +981,6 @@ export function createOpenShellKubernetesFixture({
       openShellHelmChart,
       "OCC_TEST_OPENSHELL_HELM_CHART must point at the OpenShell Helm chart or chart archive.",
     );
-    assert.ok(
-      openShellWorkspaceHelmChart,
-      "OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART must point at the OpenShell workspace Helm chart or chart archive.",
-    );
     for (const [name, image] of [
       ["OCC_TEST_OPENSHELL_GATEWAY_IMAGE", openShellGatewayImage],
       ["OCC_TEST_OPENSHELL_SANDBOX_IMAGE", openShellSandboxImage],
@@ -1076,9 +994,6 @@ export function createOpenShellKubernetesFixture({
     }
     await execute("openssl", ["version"], { maxBuffer: 1024 * 1024 });
     await execute(openShellHelmPath, ["show", "chart", openShellHelmChart], {
-      maxBuffer: 1024 * 1024,
-    });
-    await execute(openShellHelmPath, ["show", "chart", openShellWorkspaceHelmChart], {
       maxBuffer: 1024 * 1024,
     });
     const kubeconfig = await base.validatePrerequisites();
@@ -1245,35 +1160,197 @@ export function createOpenShellKubernetesFixture({
     }
   }
 
+  async function allowManagedSupervisorRoute(
+    workspace,
+    { gatewayNamespace, gatewayName, envoyNamespace },
+  ) {
+    const name = `${openShellGatewayServiceName(workspace)}-envoy`;
+    // The chart's tenant peer does not match the OpenShell-owned namespace.
+    await base.applyManifest(
+      JSON.stringify({
+        apiVersion: "networking.k8s.io/v1",
+        kind: "NetworkPolicy",
+        metadata: { name, namespace: envoyNamespace },
+        spec: {
+          podSelector: {
+            matchLabels: {
+              "app.kubernetes.io/component": "proxy",
+              "app.kubernetes.io/managed-by": "envoy-gateway",
+              "app.kubernetes.io/name": "envoy",
+              "gateway.envoyproxy.io/owning-gateway-namespace": gatewayNamespace,
+              "gateway.envoyproxy.io/owning-gateway-name": gatewayName,
+            },
+          },
+          policyTypes: ["Ingress"],
+          ingress: [
+            { from: [managedSupervisorPeer(workspace)], ports: [{ protocol: "TCP", port: 10443 }] },
+          ],
+        },
+      }),
+    );
+    return () =>
+      kubectl("delete", "networkpolicy", name, "-n", envoyNamespace, "--ignore-not-found=true");
+  }
+
+  // Managed bootstrap needs a writable, sticky /sandbox. Use a separate
+  // provisioner rather than changing the mode of every claim on the default class.
+  async function installManagedWorkspaceStorage(name) {
+    const namespace = "kube-system";
+    const provisioner = `openclaw.dev/${name}`;
+    const account = "local-path-provisioner-service-account";
+    const [deployment, config] = await Promise.all([
+      base.resource("deployment", "local-path-provisioner", namespace),
+      base.resource("configmap", "local-path-config", namespace),
+    ]);
+    const image = deployment.spec.template.spec.containers.find(
+      ({ name }) => name === "local-path-provisioner",
+    )?.image;
+    const helperPod = config.data?.["helperPod.yaml"];
+    assert.ok(
+      image && helperPod,
+      "Managed workspace storage requires the pinned k3s local-path provisioner and helper Pod.",
+    );
+    const labels = { app: name };
+    await base.applyManifest(
+      JSON.stringify({
+        apiVersion: "v1",
+        kind: "List",
+        items: [
+          {
+            apiVersion: "v1",
+            kind: "ConfigMap",
+            metadata: { name, namespace },
+            data: {
+              "config.json": JSON.stringify({
+                nodePathMap: [
+                  {
+                    node: "DEFAULT_PATH_FOR_NON_LISTED_NODES",
+                    paths: [`/var/lib/rancher/k3s/storage/${name}`],
+                  },
+                ],
+              }),
+              "helperPod.yaml": helperPod,
+              setup:
+                '#!/bin/sh\nset -eu\nmkdir -p -m 1770 "${VOL_DIR}"\nchmod 700 "${VOL_DIR}/.."\n',
+              teardown: '#!/bin/sh\nset -eu\nrm -rf "${VOL_DIR}"\n',
+            },
+          },
+          {
+            apiVersion: "apps/v1",
+            kind: "Deployment",
+            metadata: { name, namespace },
+            spec: {
+              replicas: 1,
+              strategy: { type: "Recreate" },
+              selector: { matchLabels: labels },
+              template: {
+                metadata: { labels },
+                spec: {
+                  serviceAccountName: account,
+                  containers: [
+                    {
+                      name: "provisioner",
+                      image,
+                      command: [
+                        "local-path-provisioner",
+                        "start",
+                        "--namespace",
+                        namespace,
+                        "--service-account-name",
+                        account,
+                        "--provisioner-name",
+                        provisioner,
+                        "--configmap-name",
+                        name,
+                      ],
+                      readinessProbe: { httpGet: { path: "/ready", port: 8080 } },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+          {
+            apiVersion: "storage.k8s.io/v1",
+            kind: "StorageClass",
+            metadata: { name, annotations: { defaultVolumeType: "local" } },
+            provisioner,
+            reclaimPolicy: "Delete",
+            volumeBindingMode: "WaitForFirstConsumer",
+          },
+        ],
+      }),
+    );
+    await kubectl("-n", namespace, "rollout", "status", `deployment/${name}`, "--timeout=120s");
+  }
+
+  async function removeManagedOpenShellGateway(namespace) {
+    const instance = openShellGatewayServiceName(namespace);
+    const storage = `${instance}-workspace`;
+    const harness = managedHarnessNamespace(namespace);
+    const existing = await maybeResource("namespace", harness, namespace);
+    if (existing) {
+      const labels = existing.metadata.labels;
+      assert.equal(labels["openshell.ai/managed-by"], "openshell");
+      assert.equal(labels["openshell.ai/gateway-id"], instance);
+      assert.equal(labels["openshell.ai/sandbox-workspace"], namespace);
+      const volumes = (await customResources("persistentvolumeclaims", harness))
+        .filter(({ spec }) => spec?.storageClassName === storage && spec.volumeName)
+        .map(({ spec }) => spec.volumeName);
+      await kubectl("delete", "namespace", harness, "--ignore-not-found=true", "--timeout=120s");
+      // Namespace deletion removes the claims, but the provisioner still has to reclaim their volumes.
+      await Promise.all(
+        volumes.map((volume) =>
+          base.waitFor(
+            `reclamation of managed OpenShell volume ${volume}`,
+            async () => !(await maybeResource("persistentvolume", volume, namespace)),
+            120_000,
+          ),
+        ),
+      );
+    }
+    await execute(
+      openShellHelmPath,
+      [
+        "uninstall",
+        instance,
+        "--ignore-not-found",
+        "--namespace",
+        namespace,
+        "--kubeconfig",
+        kubeconfigPath,
+        "--kube-context",
+        kubernetesContext,
+        "--wait",
+        "--timeout",
+        "120s",
+      ],
+      { maxBuffer: 1024 * 1024 },
+    );
+    await kubectl("delete", "storageclass", storage, "--ignore-not-found=true");
+    await kubectl(
+      "-n",
+      "kube-system",
+      "delete",
+      `deployment/${storage}`,
+      `configmap/${storage}`,
+      "--ignore-not-found=true",
+      "--timeout=120s",
+    );
+  }
+
   /**
    * Installs the Namespace's gateway. `extraTrustPem` adds a private CA through the chart's
    * extra volume settings. The gateway image sets SSL_CERT_FILE to its CA bundle, so its TLS
-   * stack reads only that file: the mount replaces it with the public roots plus the CA, and a
-   * the gateway can then verify the HTTPS issuer used for the native policy scope checks.
+   * stack reads only that file. The mount replaces it with the public roots plus the CA so
+   * the gateway can verify the HTTPS issuer used for the native policy scope checks.
+   * @param {string} namespace
+   * @param {{ extraTrustPem?: string, upstreamProxy?: {url: string, noProxy: string, caPem: string} }} [options]
    */
-  async function installOpenShellGateway(
-    namespace,
-    { sandboxServiceAccountName, extraTrustPem, upstreamProxy } = {},
-  ) {
-    await kubectl(
-      "label",
-      "namespace",
-      namespace,
-      "openshell.ai/openclaw-workspace=true",
-      "--overwrite",
-    );
+  async function installOpenShellGateway(namespace, { extraTrustPem, upstreamProxy } = {}) {
     await applyOpenShellGatewayNetworkPolicies(namespace);
     await ensureOpenShellJwtSecret(namespace);
     const instance = openShellGatewayServiceName(namespace);
-    // Workspace preparation uses the chart-owned default account before an Agent's
-    // account is selected. Keep that account across later Gateway reconfiguration.
-    const workspaceValues = [
-      `--set-string=fullnameOverride=${instance}-workspace`,
-      "--set=gateway.allowDriverConfig=true",
-      `--set-string=gateway.serviceAccount.name=${instance}`,
-      `--set-string=gateway.serviceAccount.namespace=${namespace}`,
-      `--set-string=gateway.networkPolicy.podSelector.app\\.kubernetes\\.io/instance=${instance}`,
-    ];
     function installChart(release, chart, values) {
       assert.ok(openShellHelmPath, "the Gateway installation requires Helm");
       return execute(
@@ -1300,15 +1377,26 @@ export function createOpenShellKubernetesFixture({
     async function gatewayValues() {
       const values = [
         `--set-string=fullnameOverride=${instance}`,
-        ...openShellTestGatewayValues,
+        "--set=pkiInitJob.enabled=false",
+        "--set=server.disableTls=true",
+        "--set=server.auth.allowUnauthenticatedUsers=true",
+        "--set=server.drivers.kubernetes.allowDriverConfig=false",
+        "--set=gatewayConfig.openshell\\.gateway.enable_gateway_service_routing=true",
+        // The gateway rejects every Sandbox template label it does not allow; Harness
+        // Pods carry the OCE selector labels that NetworkPolicies and Services match.
+        `--set-json=gatewayConfig.openshell\\.drivers\\.kubernetes.allowed_pod_labels=${JSON.stringify(OPENSHELL_HARNESS_POD_LABEL_ALLOWLIST)}`,
+        "--set=server.drivers.kubernetes.resourceAdmission.enabled=false",
+        "--set-string=server.drivers.kubernetes.workspaceMode=managed",
+        "--set-string=sandboxServiceAccount.name=openshell-sandbox",
+        `--set-string=server.workspaceStorageClass=${instance}-workspace`,
+        `--set-string=server.sandboxJwt.gatewayId=${instance}`,
+        '--set-json=server.extraEnv=[{"name":"OPENSHELL_ENABLE_SANDBOX_UPDATES","value":"true"}]',
+        "--set=workspaceResources.enabled=false",
+        "--set=podSecurityContext.seccompProfile.type=RuntimeDefault",
         ...chartImageValues("gateway.image", openShellGatewayImage),
         ...chartImageValues("sandboxRuntime.image", openShellSandboxImage),
         ...chartImageValues("supervisor.image", openShellSupervisorImage),
       ];
-      if (sandboxServiceAccountName !== undefined) {
-        values.push("--set=sandboxServiceAccount.create=false");
-        values.push(`--set-string=sandboxServiceAccount.name=${sandboxServiceAccountName}`);
-      }
       if (upstreamProxy) {
         // Only this disposable release trusts the controlled MCP provider. The supervisor still
         // verifies the upstream TLS certificate and applies its normal request policy.
@@ -1337,7 +1425,7 @@ export function createOpenShellKubernetesFixture({
       return values;
     }
     const gateway = await runGatewayInstallation(
-      () => installChart(`${instance}-workspace`, openShellWorkspaceHelmChart, workspaceValues),
+      () => installManagedWorkspaceStorage(`${instance}-workspace`),
       gatewayValues,
       (values) => installChart(instance, openShellHelmChart, values),
       () => waitForOpenShellGateway(namespace),
@@ -1385,14 +1473,6 @@ export function createOpenShellKubernetesFixture({
         return ready.length === 1 ? ready[0] : undefined;
       },
       240_000,
-    );
-  }
-
-  async function findSandbox(namespace, revision) {
-    const resources = await customResources(sandboxApiResource, namespace);
-    const sandboxName = `os-${openshellHash(revision.id, 16)}`;
-    return resources.find(
-      (sandbox) => sandbox.metadata?.labels?.["openshell.ai/sandbox-name"] === sandboxName,
     );
   }
 
@@ -1505,203 +1585,52 @@ export function createOpenShellKubernetesFixture({
       .join("\n");
   }
 
-  async function waitForSandbox(namespace, revision) {
+  async function waitForManagedSandbox(workspace, agentId) {
+    return await waitForManagedSandboxInNamespace(managedHarnessNamespace(workspace), agentId);
+  }
+
+  async function waitForManagedSandboxInNamespace(namespace, agentId) {
+    const name = `oc-${openshellHash(agentId, 16)}`;
     return await base.waitFor(
-      `OpenShell Sandbox for revision ${revision.id}`,
-      async () => {
-        return (await findSandbox(namespace, revision)) ?? undefined;
-      },
+      `managed OpenShell Sandbox ${name}`,
+      async () =>
+        (await customResources(sandboxApiResource, namespace)).find(
+          (sandbox) => sandbox.metadata?.labels?.["openshell.ai/sandbox-name"] === name,
+        ),
       240_000,
     );
   }
 
-  async function waitForProviderHarnessPod(namespace, revision) {
+  /** @returns {Promise<Required<Pick<import("../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js").V1Pod, "metadata" | "spec">>>} */
+  async function waitForManagedHarnessPod(namespace, revision) {
+    // Managed sandbox templates keep Agent labels stable across revisions. The caller
+    // waits for OCC activation before looking up the provider-owned workload Pod.
     const pod = await base.waitFor(
-      `OpenShell-owned Harness Pod for revision ${revision.id}`,
+      `managed OpenShell Harness for Agent ${revision.agentId}`,
       async () => {
         const pods = await base.resources("pods", namespace);
         return pods.find(
-          (pod) =>
-            pod.metadata?.labels?.["openclaw.dev/workload-role"] === "agent" &&
-            pod.metadata?.labels?.["openclaw.dev/agent"] === revision.agentId &&
-            pod.metadata?.labels?.["openclaw.dev/revision"] === revision.id &&
-            pod.status?.conditions?.some(
-              ({ type, status }) => type === "Ready" && status === "True",
-            ),
+          ({ metadata, status }) =>
+            metadata.labels?.["openclaw.dev/agent"] === revision.agentId &&
+            metadata.labels?.["openshell.ai/boundary-role"] === "workload" &&
+            status?.conditions?.some(({ type, status }) => type === "Ready" && status === "True"),
         );
       },
-      360_000,
-    );
-    // Compute gives the Sandbox the provider-fenced profile: the Pod keeps Gateway transport
-    // ingress but receives none of Compute's DNS, model or auth egress, so OpenShell's own
-    // egress fence is not unioned away.
-    assert.equal(
-      pod.metadata.labels?.["openclaw.dev/network-profile"],
-      "provider-fenced-v1",
-      "the OpenShell-owned Harness Pod must carry the provider-fenced network profile.",
+      120_000,
     );
     return pod;
   }
 
-  async function assertProviderOwnedHarness(
-    namespace,
-    revision,
-    sandbox,
-    pod,
-    profile = "perAgent",
-    configuredServiceAccountName,
-  ) {
-    assertOpenShellHarnessBinding(
-      namespace,
-      revision,
-      sandbox,
-      pod,
-      profile,
-      configuredServiceAccountName,
-    );
-    assert.equal(
-      await maybeResource("deployment", openShellRevisionName(revision), namespace),
-      undefined,
-      "OpenShell-selected dedicated revisions must not also create a Compute-owned Harness Deployment.",
-    );
-  }
-
-  function harnessContainer(pod) {
+  async function requireManagedWorkspaceClaim(namespace, pod) {
     const container = pod.spec.containers.find(({ name }) => name === "agent");
-    assert.ok(container, "provider-owned Pod must contain the Codex Harness container.");
-    const environment = container.env ?? [];
-    assert.equal(
-      environment.some(({ name }) => name === "APP_SERVER_TOKEN"),
-      false,
-      "the raw app-server token must stay outside the OpenShell Harness Pod spec.",
-    );
-    assert.match(
-      environment.find(({ name }) => name === "APP_TOKEN_SHA")?.value ?? "",
-      /^[a-f0-9]{64}$/,
-      "the OpenShell Harness requires only its app-server token verifier.",
-    );
-    return container;
-  }
-
-  function assertWorkspaceMounts(pod) {
-    const container = harnessContainer(pod);
-    const revisionId = pod.metadata.labels?.["openclaw.dev/revision"];
-    assert.equal(typeof revisionId, "string");
-    const workspaceVolumes = new Set(
-      (pod.spec.volumes ?? [])
-        .filter(({ persistentVolumeClaim }) => persistentVolumeClaim?.claimName)
-        .map(({ name }) => name),
-    );
-    const mounts = (container.volumeMounts ?? [])
-      .filter(({ name }) => workspaceVolumes.has(name))
-      .map(({ mountPath, readOnly = false, subPath }) => ({ mountPath, readOnly, subPath }))
-      .sort((left, right) => left.subPath.localeCompare(right.subPath));
-    // OpenShell replaces the agent container command with its own supervisor entrypoint, so the
-    // bootstrap that links each relocated mount is not visible in the Pod. The caller verifies
-    // these links inside the running Sandbox.
-    const links = [];
-    for (const required of requiredWorkspaceMounts) {
-      const observed = mounts.find(({ subPath }) => subPath === required.subPath);
-      assert.ok(
-        observed,
-        `the Harness must preserve workspace subpath ${required.subPath}; observed ${mounts
-          .map(({ subPath }) => subPath)
-          .join(", ")}.`,
-      );
-      assert.equal(observed.readOnly, required.readOnly);
-      if (required.mountPath === "/sandbox/enterprise") {
-        assert.equal(observed.mountPath, required.mountPath);
-      } else {
-        assert.match(observed.mountPath, /^\/sandbox\/\.openclaw-mounts\/[a-f0-9]{16}$/u);
-        links.push({ path: required.mountPath, target: observed.mountPath });
-      }
-    }
-    assert.equal(
-      mounts.some(({ subPath, mountPath }) => subPath === "" || mountPath === "/"),
-      false,
-      "the Harness must never mount the PVC root.",
-    );
-    assert.equal(
-      mounts.some(
-        ({ mountPath, readOnly, subPath }) =>
-          mountPath === "/sandbox/enterprise" && readOnly === false && subPath === "workspace",
-      ),
-      true,
-      "the integration fixture must add the approved /sandbox descendant alias required by OpenShell.",
-    );
-    assert.equal(
-      mounts.some(
-        ({ mountPath, readOnly, subPath }) =>
-          mountPath === "/sandbox/.openclaw-runtime" &&
-          readOnly === false &&
-          subPath === `openshell-runtime-${openshellHash(revisionId, 16)}`,
-      ),
-      true,
-      "the Harness requires a revision-scoped writable runtime root.",
-    );
-    assert.equal(
-      mounts.some(
-        ({ mountPath }) =>
-          mountPath !== "/sandbox/.openclaw-runtime" &&
-          mountPath.startsWith("/sandbox/.openclaw-runtime/"),
-      ),
-      false,
-      "nested PVC mounts must not let kubelet create non-writable runtime-home parents.",
-    );
-    return links;
-  }
-
-  async function assertServicePrincipalTokenProjection(namespace, pod, expected) {
-    const container = harnessContainer(pod);
-    const volumes = (pod.spec.volumes ?? []).filter(
-      ({ name }) => name === "openclaw-service-principal",
-    );
-    assert.equal(volumes.length, 1, "the Harness requires its own Enterprise token projection.");
-    assert.deepEqual(volumes[0].projected?.sources, [
-      {
-        serviceAccountToken: {
-          audience: expected.audience,
-          expirationSeconds: expected.expirationSeconds,
-          path: "token",
-        },
-      },
-    ]);
-    const mounts = (container.volumeMounts ?? []).filter(
-      ({ name }) => name === "openclaw-service-principal",
-    );
-    assert.deepEqual(mounts, [
-      {
-        name: "openclaw-service-principal",
-        mountPath: "/var/run/secrets/openclaw/service-principal",
-        readOnly: true,
-      },
-    ]);
-
-    // Read the kubelet-projected JWT inside the actual provider-owned container without exposing
-    // its bearer value; claims prove audience and exact per-Agent Kubernetes ServiceAccount.
-    const script = [
-      'const token = require("node:fs").readFileSync(process.argv[1], "utf8").trim();',
-      'const claims = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString());',
-      "process.stdout.write(JSON.stringify({ aud: claims.aud, sub: claims.sub }));",
-    ].join(" ");
-    const claims = JSON.parse(
-      await kubectl(
-        "exec",
-        pod.metadata.name,
-        "--namespace",
-        namespace,
-        "--container",
-        container.name,
-        "--",
-        "node",
-        "-e",
-        script,
-        "/var/run/secrets/openclaw/service-principal/token",
-      ),
-    );
-    const audiences = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
-    assert.deepEqual(audiences, [expected.audience]);
-    assert.equal(claims.sub, `system:serviceaccount:${namespace}:${pod.spec.serviceAccountName}`);
+    const mount = container?.volumeMounts?.find(({ mountPath }) => mountPath === "/sandbox");
+    assert.ok(mount && !mount.readOnly, "managed Harness must mount writable /sandbox");
+    const claimName = pod.spec.volumes.find(({ name }) => name === mount.name)
+      ?.persistentVolumeClaim?.claimName;
+    assert.ok(claimName, "OpenShell must supply the managed workspace claim");
+    const claim = await base.resource("persistentvolumeclaim", claimName, namespace);
+    assert.equal(claim.status.phase, "Bound");
+    return claim;
   }
 
   async function assertRestrictedPodSecurity(namespace) {
@@ -2332,12 +2261,16 @@ export function createOpenShellKubernetesFixture({
     readPermissionHarnessLogs,
     waitForOpenShellGateway,
     installOpenShellGateway,
+    allowManagedSupervisorRoute,
+    managedHarnessNamespace,
+    openShellGatewayServiceName,
+    removeManagedOpenShellGateway,
     startOpenShellGatewayPortForward,
-    waitForSandbox,
-    waitForProviderHarnessPod,
-    assertProviderOwnedHarness,
-    assertWorkspaceMounts,
-    assertServicePrincipalTokenProjection,
+    waitForManagedSandbox,
+    waitForManagedSandboxInNamespace,
+    waitForManagedHarnessPod,
+    assertManagedHarnessBinding,
+    requireManagedWorkspaceClaim,
     assertApprovedOpenShellPrivileges,
     assertRestrictedPodSecurity,
     assertGatewayBootstrapPolicies,

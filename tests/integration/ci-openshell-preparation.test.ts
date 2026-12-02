@@ -173,18 +173,12 @@ function candidateCommands(handlers: CandidateCommandHandlers): PrepareOptions["
 async function candidateCheckout(t: TestContext, { gatewayAppVersion = "0.0.0" } = {}) {
   const root = await openShellTestDirectory(t, "openshell-candidate");
   const gatewayChart = join(root, "deploy", "helm", "openshell");
-  const workspaceChart = join(root, "deploy", "helm", "openshell-workspace");
-  for (const [directory, name] of Object.entries({
-    [gatewayChart]: "openshell",
-    [workspaceChart]: "openshell-workspace",
-  })) {
-    await mkdir(directory, { recursive: true });
-    await writeFile(
-      join(directory, "Chart.yaml"),
-      `apiVersion: v2\nname: ${name}\nversion: 0.1.6\n${directory === gatewayChart && gatewayAppVersion ? `appVersion: "${gatewayAppVersion}"\n` : ""}`,
-    );
-    await writeFile(join(directory, "values.yaml"), "replicaCount: 1\n");
-  }
+  await mkdir(gatewayChart, { recursive: true });
+  await writeFile(
+    join(gatewayChart, "Chart.yaml"),
+    `apiVersion: v2\nname: openshell\nversion: 0.1.6\n${gatewayAppVersion ? `appVersion: "${gatewayAppVersion}"\n` : ""}`,
+  );
+  await writeFile(join(gatewayChart, "values.yaml"), "replicaCount: 1\n");
   await writeFile(join(root, ".gitignore"), "ignored.yaml\n");
   await execFileAsync("git", ["init", "--quiet", "--initial-branch=main", root]);
   await execFileAsync("git", ["-C", root, "add", "."]);
@@ -206,7 +200,6 @@ async function candidateCheckout(t: TestContext, { gatewayAppVersion = "0.0.0" }
     env: {
       OCC_TEST_OPENSHELL_SOURCE_REVISION: stdout.trim(),
       OCC_TEST_OPENSHELL_HELM_CHART: gatewayChart,
-      OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART: workspaceChart,
       OCC_TEST_OPENSHELL_GATEWAY_IMAGE: `localhost/candidate/gateway@sha256:${"a".repeat(64)}`,
       OCC_TEST_OPENSHELL_SANDBOX_IMAGE: `localhost/candidate/sandbox@sha256:${"b".repeat(64)}`,
       OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE: `localhost/candidate/supervisor@sha256:${"c".repeat(64)}`,
@@ -221,7 +214,6 @@ test("OpenShell stock selection accepts empty selectors and mirrors of released 
     {
       OCC_TEST_OPENSHELL_SOURCE_REVISION: "",
       OCC_TEST_OPENSHELL_HELM_CHART: "",
-      OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART: "",
       OCC_TEST_OPENSHELL_GATEWAY_IMAGE: "",
       OCC_TEST_OPENSHELL_SANDBOX_IMAGE: "",
       OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE: "",
@@ -257,7 +249,7 @@ test("prepareOpenShell rejects incomplete candidate tuples before commands or im
         registerImage,
         env: { ...env, [missing]: "" },
       }),
-      /requires a source revision, all three images, and both Helm charts/,
+      /requires a source revision, all three images, and the Gateway Helm chart/,
       missing,
     );
   }
@@ -277,7 +269,7 @@ test("prepareOpenShell rejects incomplete candidate tuples before commands or im
 test("OpenShell candidate preflight uses verified chart bytes and removes its snapshot", async (t) => {
   const { env } = await candidateCheckout(t);
   const inspected: string[] = [];
-  let charts: { gateway: string; directory: string; workspace: string } | undefined;
+  let snapshot: { chart: string; directory: string; values: string } | undefined;
   const selection = await validateOpenShellSelection(
     env,
     candidateCommands({
@@ -289,7 +281,7 @@ test("OpenShell candidate preflight uses verified chart bytes and removes its sn
             "appVersion: 9.9.9\n",
           );
           await writeFile(
-            join(env.OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART, "values.yaml"),
+            join(env.OCC_TEST_OPENSHELL_HELM_CHART, "values.yaml"),
             "replicaCount: 99\n",
           );
         }
@@ -299,11 +291,8 @@ test("OpenShell candidate preflight uses verified chart bytes and removes its sn
       async showChart(chart) {
         const gateway = await readFile(join(chart, "Chart.yaml"), "utf8");
         const directory = dirname(chart);
-        const workspace = await readFile(
-          join(directory, "openshell-workspace", "values.yaml"),
-          "utf8",
-        );
-        charts = { gateway, directory, workspace };
+        const values = await readFile(join(chart, "values.yaml"), "utf8");
+        snapshot = { chart: gateway, directory, values };
         return { stdout: gateway };
       },
     }),
@@ -316,11 +305,11 @@ test("OpenShell candidate preflight uses verified chart bytes and removes its sn
       env.OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE,
     ]),
   );
-  assert.ok(charts);
-  assert.match(charts.gateway, /appVersion: "0\.0\.0"/);
-  assert.equal(charts.workspace, "replicaCount: 1\n");
+  assert.ok(snapshot);
+  assert.match(snapshot.chart, /appVersion: "0\.0\.0"/);
+  assert.equal(snapshot.values, "replicaCount: 1\n");
   assert.equal(selection, null, "preflight must not return paths it has removed");
-  await assert.rejects(readdir(charts.directory), { code: "ENOENT" });
+  await assert.rejects(readdir(snapshot.directory), { code: "ENOENT" });
 });
 
 test("OpenShell candidate CLI reports verified JSON and rejects unselected or invalid candidates", async (t) => {
@@ -391,7 +380,7 @@ cat "$3/Chart.yaml"
   for (const role of ["GATEWAY", "SANDBOX", "SUPERVISOR"] as const) {
     assert.ok(calls.some((call) => call.endsWith(env[`OCC_TEST_OPENSHELL_${role}_IMAGE`])));
   }
-  await writeFile(join(env.OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART, "values.yaml"), "changed\n");
+  await writeFile(join(env.OCC_TEST_OPENSHELL_HELM_CHART, "values.yaml"), "changed\n");
   for (const selection of [
     {},
     { OCC_TEST_OPENSHELL_SOURCE_REVISION: env.OCC_TEST_OPENSHELL_SOURCE_REVISION },
@@ -411,8 +400,8 @@ cat "$3/Chart.yaml"
     assert.equal(
       failure.message,
       Object.keys(selection).length === 0
-        ? "No OpenShell candidate selected. Set all six candidate inputs."
-        : "OpenShell candidate verification failed. Check all six inputs and local artifacts.",
+        ? "No OpenShell candidate selected. Set all five candidate inputs."
+        : "OpenShell candidate verification failed. Check all five inputs and local artifacts.",
     );
   }
   assert.deepEqual(await commandCalls(log), calls, "rejections precede Docker and Helm");
@@ -479,12 +468,12 @@ test("prepareOpenShell rejects source, chart, and image mismatches before cluste
   await chmod(values, 0o755);
   await assert.rejects(prepare(), /chart contents do not match the selected source revision/);
   await rm(values);
-  await symlink(join(env.OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART, "values.yaml"), values);
+  await symlink(join(env.OCC_TEST_OPENSHELL_HELM_CHART, "Chart.yaml"), values);
   await assert.rejects(prepare(), /chart contents do not match the selected source revision/);
   await rm(values);
   await writeFile(values, "replicaCount: 1\n");
   for (const name of ["extra.yaml", "ignored.yaml"]) {
-    const extra = join(env.OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART, name);
+    const extra = join(env.OCC_TEST_OPENSHELL_HELM_CHART, name);
     await writeFile(extra, "replicaCount: 99\n");
     await assert.rejects(prepare(), /chart contents do not match the selected source revision/);
     await rm(extra);

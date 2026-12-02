@@ -336,7 +336,6 @@ test(
     delete environment.OCC_DEVELOPMENT_PROTECTED_EGRESS;
     delete environment.OCC_DEVELOPMENT_OPENSHELL_HOST_GATEWAY_IP;
     delete environment.OCC_DEVELOPMENT_OPENSHELL_HELM_CHART;
-    delete environment.OCC_DEVELOPMENT_OPENSHELL_WORKSPACE_HELM_CHART;
     delete environment.OCC_DEVELOPMENT_OPENSHELL_AGENT_SANDBOX_MANIFEST;
     // Cleanup reuses the state and engine endpoint recorded by this invocation;
     // it must not discover or remove an unrelated cluster.
@@ -1008,7 +1007,6 @@ test(
       OCC_DEVELOPMENT_STARTUP_TIMEOUT_SECONDS: "600",
     };
     delete environment.OCC_DEVELOPMENT_OPENSHELL_HELM_CHART;
-    delete environment.OCC_DEVELOPMENT_OPENSHELL_WORKSPACE_HELM_CHART;
     delete environment.OCC_DEVELOPMENT_OPENSHELL_AGENT_SANDBOX_MANIFEST;
     t.after(async () => {
       if (existsSync(stateDirectory)) {

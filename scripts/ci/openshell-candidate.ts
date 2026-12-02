@@ -23,7 +23,6 @@ type ExecuteFile = (command: string, args: string[]) => Promise<{ stdout: string
 interface OpenShellCandidate {
   sourceRevision: string;
   gatewayChart: string;
-  workspaceChart: string;
   images: OpenShellImages;
 }
 
@@ -53,34 +52,33 @@ export function selectOpenShellCandidate(
 ): OpenShellCandidate | null {
   const sourceRevision = env[`${prefix}SOURCE_REVISION`];
   const gatewayChart = env[`${prefix}HELM_CHART`];
-  const workspaceChart = env[`${prefix}WORKSPACE_HELM_CHART`];
   const images = Object.fromEntries(
     imageRoles.map((role) => [role, env[`${prefix}${role.toUpperCase()}_IMAGE`]]),
   ) as Record<ImageRole, string | undefined>;
   const selected =
-    [sourceRevision, gatewayChart, workspaceChart].some(nonempty) ||
+    [sourceRevision, gatewayChart].some(nonempty) ||
     imageRoles.some(
       (role) => nonempty(images[role]) && digest(images[role]) !== digest(releasedImages[role]),
     );
   if (!selected) {
     return null;
   }
-  if (![sourceRevision, gatewayChart, workspaceChart, ...Object.values(images)].every(nonempty)) {
+  if (![sourceRevision, gatewayChart, ...Object.values(images)].every(nonempty)) {
     throw new Error(
-      "OpenShell candidate selection requires a source revision, all three images, and both Helm charts.",
+      "OpenShell candidate selection requires a source revision, all three images, and the Gateway Helm chart.",
     );
   }
-  // Every field above, including the three fixed image roles, is now a nonempty string.
-  const candidate = { sourceRevision, gatewayChart, workspaceChart, images } as OpenShellCandidate;
+  const candidate = { sourceRevision, gatewayChart, images } as OpenShellCandidate;
   if (!/^[a-f0-9]{40}$/.test(candidate.sourceRevision)) {
     throw new Error("OpenShell candidate source revision must be a full lowercase Git commit.");
   }
-  for (const chart of [candidate.gatewayChart, candidate.workspaceChart]) {
-    if (!isAbsolute(chart) || resolve(chart) !== chart) {
-      throw new Error(
-        "OpenShell candidate Helm charts must use absolute canonical directory paths.",
-      );
-    }
+  if (
+    !isAbsolute(candidate.gatewayChart) ||
+    resolve(candidate.gatewayChart) !== candidate.gatewayChart
+  ) {
+    throw new Error(
+      "OpenShell candidate Helm chart must use an absolute canonical directory path.",
+    );
   }
   return candidate;
 }
@@ -208,24 +206,19 @@ export async function verifyOpenShellCandidate(
   candidate: OpenShellCandidate,
   { execFile, docker, helm, snapshotParent }: CandidateCommands,
 ): Promise<(OpenShellCandidate & { gatewayAppVersion: string }) | null> {
-  const { sourceRevision, gatewayChart, workspaceChart, images } = candidate;
+  const { sourceRevision, gatewayChart, images } = candidate;
   const root = dirname(dirname(dirname(gatewayChart)));
   try {
-    for (const [path, name] of [
-      [gatewayChart, "openshell"],
-      [workspaceChart, "openshell-workspace"],
-    ] as const) {
-      if (
-        path !== join(root, "deploy", "helm", name) ||
-        (await realpath(path)) !== path ||
-        !(await lstat(path)).isDirectory()
-      ) {
-        throw new Error("invalid chart directory");
-      }
+    if (
+      gatewayChart !== join(root, "deploy", "helm", "openshell") ||
+      (await realpath(gatewayChart)) !== gatewayChart ||
+      !(await lstat(gatewayChart)).isDirectory()
+    ) {
+      throw new Error("invalid chart directory");
     }
   } catch {
     throw new Error(
-      "OpenShell candidate charts must be physical deploy/helm directories in the same checkout.",
+      "OpenShell candidate chart must be the physical deploy/helm/openshell directory.",
     );
   }
   const gitRoot = await readCommand(
@@ -247,27 +240,21 @@ export async function verifyOpenShellCandidate(
   }
   const snapshot = await mkdtemp(join(snapshotParent ?? tmpdir(), "openshell-candidate-charts-"));
   const preparedGateway = join(snapshot, "openshell");
-  const preparedWorkspace = join(snapshot, "openshell-workspace");
   let retainSnapshot = false;
   try {
-    for (const [path, name, preparedPath] of [
-      [gatewayChart, "openshell", preparedGateway],
-      [workspaceChart, "openshell-workspace", preparedWorkspace],
-    ] as const) {
-      try {
-        await verifyChart(
-          execFile,
-          root,
-          sourceRevision,
-          path,
-          `deploy/helm/${name}`,
-          preparedPath,
-        );
-      } catch {
-        throw new Error(
-          "OpenShell candidate chart contents do not match the selected source revision.",
-        );
-      }
+    try {
+      await verifyChart(
+        execFile,
+        root,
+        sourceRevision,
+        gatewayChart,
+        "deploy/helm/openshell",
+        preparedGateway,
+      );
+    } catch {
+      throw new Error(
+        "OpenShell candidate chart contents do not match the selected source revision.",
+      );
     }
     // OCI labels establish consistency with the selected source, not independent
     // build provenance. Candidate images must already exist in the local engine.
@@ -312,7 +299,6 @@ export async function verifyOpenShellCandidate(
     return {
       ...candidate,
       gatewayChart: preparedGateway,
-      workspaceChart: preparedWorkspace,
       gatewayAppVersion,
     };
   } finally {

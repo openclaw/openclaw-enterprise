@@ -173,12 +173,28 @@ real loader check, not an installed quickstart run. The Go launcher package suit
 passed. The selected Node suites passed 937 cases; one image-dependent native
 initializer case skipped.
 
+The installed OpenShell fixtures use the Gateway chart and managed workspace
+storage. They observe Harness Pods and PVCs in the provider-owned namespace,
+separate from the Agent Gateway. Scratch coverage now checks refusal of a tenant
+PVC before revision admission, then deployment with managed storage. Connected
+egress observers also use the provider-owned namespace; their prepared supplier
+stack requires separate qualification. The packaged Gateway test renders the
+quickstart values against the released chart and checks managed mode, workspace
+storage, and refusal of per-Sandbox Driver configuration without a cluster.
+
+The live scratch case passed with the OpenAI API-key path on disposable k3d.
+The claim was refused before revision admission, and the same Agent deployed
+with a bound managed workspace. The optional-plugin case passed both MCP
+checks through private Envoy, but the imported skill turn reached the relay
+deadline. Slack withdrawal stayed pending with `DEPENDENCY_UNAVAILABLE`.
+These results do not qualify the withdrawal or imported skill lifecycle.
+
 The draft is not qualified for release. Installed Kubernetes-only and quickstart
-checks, a worker-level deletion proof with incompatible history, real model
-turns and scoped network checks remain open. Some installed OpenShell suites
-still provision operator-mode test fixtures and need conversion. The Codex QA
-replacement and dedicated OpenClaw same-session cases were updated for retained
-Sandbox and PVC identity but were not run with authorized model credentials.
+checks, a worker-level deletion proof with incompatible history, and full
+lifecycle and isolation checks remain open. An OpenAI API key can exercise
+focused model cases, but does not qualify the Codex account-login path. The
+Codex QA replacement and dedicated OpenClaw same-session cases were updated for
+retained Sandbox and PVC identity; managed replacement qualification remains open.
 
 ## Manual Notes
 

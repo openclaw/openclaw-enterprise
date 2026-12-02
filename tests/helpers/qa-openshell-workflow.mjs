@@ -27,11 +27,11 @@ export async function verifyQaOpenShellWorkflow(artifacts, scenario) {
     ? "tests/integration/sandbox-driver-openshell-scratch-k3d-real.test.ts"
     : "tests/integration/namespace-driver-openshell-k3d-real.test.ts";
   const expected = scratch
-    ? /ok 1 - OpenShell mounts the admitted operator scratch PVC through the Agent workflow/
-    : /ok 1 - bootstrap reconciles OpenShell gateways and Workspaces before any Agent/;
+    ? /ok 1 - Managed OpenShell refuses operator scratch PVCs before Agent deployment/
+    : /ok 1 - bootstrap reconciles managed OpenShell Workspaces before any Agent/;
   const outcome = scratch
-    ? "real admitted scratch and durable workspace writes, with missing and replaced PVC refusal"
-    : "real Namespace gateways and Workspaces before Agents, followed by Agent deployment and model turns";
+    ? "operator scratch claim refusal before revision admission and successful deployment with managed storage"
+    : "real managed OpenShell Workspaces before Agents, followed by Agent deployment and model turns";
   const args = [`--env-file=${resolve(envFile)}`, "--test", "--test-reporter=tap", file];
   let output;
   let failed = false;
