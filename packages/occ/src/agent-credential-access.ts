@@ -1,4 +1,3 @@
-import { isIP } from "node:net";
 import type { CredentialSourceDrivers } from "./credential-source-drivers.ts";
 import { validatePluginCredentialSources } from "./agent-plugin-validation.ts";
 import {
@@ -10,8 +9,10 @@ import { isManagedTokenServiceSource } from "./credential-source-metadata.ts";
 import {
   MAX_AGENT_CREDENTIAL_SOURCES,
   isAllowedDirectCredentialEnvironment,
+  isDirectTemplateDnsHost,
   isSecretHarnessAuth,
   isStandardHttpMethod,
+  normalizeOpenClawConfigEnvironmentKey,
   validRequestPath,
   type AccessBinding,
   type Agent,
@@ -51,20 +52,6 @@ import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import type { PlatformReadView } from "./ports/platform-read-view.ts";
 
 type AgentOperateSource = SecretReference | CredentialSourceReference;
-
-const directTemplateDnsHostPattern =
-  /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
-
-function isDirectTemplateDnsHost(host: string): boolean {
-  return (
-    typeof host === "string" &&
-    host.length > 0 &&
-    host.length <= 253 &&
-    !host.startsWith("*.") &&
-    isIP(host) === 0 &&
-    directTemplateDnsHostPattern.test(host)
-  );
-}
 
 interface DirectDestination {
   readonly host: string;
@@ -154,12 +141,12 @@ export function parseAgentCredentialSources(
   const seen = new Set<string>();
   const seenEnvironments = new Set<string>();
   if (!Array.isArray(value) || value.length > MAX_AGENT_CREDENTIAL_SOURCES) {
-    throw new ScopeViolationError("The Agent credential sources are invalid.");
+    throw new AgentCredentialSourceBindingError("The Agent credential sources are invalid.");
   }
   return Object.freeze(
     value.map((entry: unknown) => {
       if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
-        throw new ScopeViolationError("The Agent credential sources are invalid.");
+        throw new AgentCredentialSourceBindingError("The Agent credential sources are invalid.");
       }
       const record = entry as Record<string, unknown>;
       const keys = Object.keys(record);
@@ -168,19 +155,27 @@ export function parseAgentCredentialSources(
         !isNonEmptyString(record.sourceId) ||
         seen.has(record.sourceId)
       ) {
-        throw new ScopeViolationError("The Agent credential sources are invalid.");
+        throw new AgentCredentialSourceBindingError("The Agent credential sources are invalid.");
       }
       const sourceId = record.sourceId;
       seen.add(sourceId);
       if (record.environment !== undefined) {
         if (
           typeof record.environment !== "string" ||
-          !isAllowedDirectCredentialEnvironment(record.environment) ||
-          seenEnvironments.has(record.environment)
+          !isAllowedDirectCredentialEnvironment(record.environment)
         ) {
           throw new AgentCredentialSourceBindingError("The Agent credential sources are invalid.");
         }
-        seenEnvironments.add(record.environment);
+        const expanded = [
+          record.environment,
+          ...normalizeOpenClawConfigEnvironmentKey(record.environment),
+        ];
+        if (expanded.some((name) => seenEnvironments.has(name))) {
+          throw new AgentCredentialSourceBindingError("The Agent credential sources are invalid.");
+        }
+        for (const name of expanded) {
+          seenEnvironments.add(name);
+        }
         return Object.freeze({ sourceId, environment: record.environment });
       }
       return Object.freeze({ sourceId });
@@ -300,11 +295,15 @@ export function createAgentCredentialAccess({
     readonly sources: readonly StoredCredentialSource[];
     readonly directBindings: readonly DirectTemplateCredentialBinding[];
   }> {
+    // Authorize operate on every referenced Source before locking or inspecting any metadata,
+    // so a 403 always takes precedence over 400/404/409 validation errors on other entries.
+    for (const { sourceId } of bindings) {
+      await authorizeSourceOperate(principalId, namespaceId, sourceId);
+    }
     const sources: StoredCredentialSource[] = [];
     const directBindings: DirectTemplateCredentialBinding[] = [];
     for (const binding of bindings) {
       const { sourceId, environment } = binding;
-      await authorizeSourceOperate(principalId, namespaceId, sourceId);
       const source = await state.credentialSources.lockCredentialSource(namespaceId, sourceId);
       if (source === undefined || source.state !== "ready") {
         throw new ScopeViolationError(
@@ -659,29 +658,38 @@ export function createAgentCredentialAccess({
     // and each locked Source keeps its Template alive through the foreign key. A match means
     // all versions were current between the two passes. Locking Templates here would invert
     // the order used by DELETE, which locks the Template before checking its Sources.
-    const checked = new Map<string, number>();
-    for (const { templateId, version } of [
+    const admittedTemplateVersions = [
       ...(modelTemplate ? [modelTemplate.version] : []),
       ...directTemplates.values(),
       ...plugin.templates.values(),
-    ]) {
-      if (!checked.has(templateId)) {
-        const template = await state.connectionTemplates.findConnectionTemplate(templateId);
-        if (template) {
-          checked.set(templateId, template.current.version);
+    ];
+    const assertTemplatesCurrent = async (): Promise<void> => {
+      const checked = new Map<string, number>();
+      for (const { templateId, version } of admittedTemplateVersions) {
+        if (!checked.has(templateId)) {
+          const template = await state.connectionTemplates.findConnectionTemplate(templateId);
+          if (template) {
+            checked.set(templateId, template.current.version);
+          }
+        }
+        if (checked.get(templateId) !== version) {
+          throw new ResourceStateConflictError(
+            "A Connection Template changed during deployment. Review the Agent before deploying.",
+          );
         }
       }
-      if (checked.get(templateId) !== version) {
-        throw new ResourceStateConflictError(
-          "A Connection Template changed during deployment. Review the Agent before deploying.",
-        );
-      }
+    };
+    await assertTemplatesCurrent();
+    const templates = new Map<string, ConnectionTemplateVersion>(plugin.templates);
+    for (const [sourceId, template] of directTemplates) {
+      templates.set(sourceId, template);
     }
     return {
       snapshots: immutableCopy(snapshots),
       descriptions,
-      templates: plugin.templates,
+      templates,
       directBindings: attached.directBindings,
+      assertTemplatesCurrent,
     };
   }
 

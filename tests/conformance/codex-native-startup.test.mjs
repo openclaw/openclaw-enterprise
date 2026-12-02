@@ -1627,6 +1627,44 @@ test("stagedHarnessSupervisor forwards direct template placeholders in toolData 
       ],
       activateEnv: {},
     },
+    {
+      name: "swapped placeholder suffix for aliased projection",
+      projections: [crmProjection],
+      activateEnv: { OCE_SRC_CRM: billingPlaceholder },
+    },
+    {
+      name: "swapped placeholder suffix for unaliased projection",
+      projections: [
+        {
+          bindingRef: "credential_source:cs_billing",
+          environment: "BILLING_API_TOKEN",
+          placeholder: { kind: "runtime" },
+          direct: true,
+        },
+      ],
+      activateEnv: { BILLING_API_TOKEN: crmPlaceholder },
+    },
+    ...[
+      "CREDSD_TOKEN",
+      "PATH",
+      "LD_PRELOAD",
+      "NODE_OPTIONS",
+      "HTTP_PROXY",
+      "HTTPS_PROXY",
+      "APP_TOKEN_SHA",
+    ].map((blocked) => ({
+      name: `denylisted direct environment ${blocked}`,
+      projections: [
+        {
+          bindingRef: `credential_source:cs_${blocked.toLowerCase()}`,
+          environment: blocked,
+          runtimeEnvironment: "OCE_SRC_BLOCKED",
+          placeholder: { kind: "runtime" },
+          direct: true,
+        },
+      ],
+      activateEnv: { OCE_SRC_BLOCKED: "openshell:resolve:env:v1_OCE_SRC_BLOCKED" },
+    })),
   ]) {
     await t.test(`Dedicated OpenClaw refuses a direct projection with ${name}`, async (sub) => {
       const outcome = await runScenario(sub, {

@@ -3756,8 +3756,14 @@ test(
         );
         const defaultOpenShellApp = createApp(defaultOpenShellController);
 
+        let lastAdmittedTemplates:
+          | ReadonlyMap<string, { readonly templateId: string; readonly version: number }>
+          | undefined;
         const admissionController = buildStagedController({
-          supportsCredentialDeployment: () => true,
+          supportsCredentialDeployment: ({ templates }) => {
+            lastAdmittedTemplates = templates;
+            return true;
+          },
         });
         assert.equal(
           await admissionController.activateTokenServiceInstance(owner.id, storeIdentity),
@@ -4158,6 +4164,165 @@ test(
         });
         assert.equal(unauthorizedDraft.statusCode, 403, unauthorizedDraft.body);
 
+        // 403-before-400/409 ordering: grant member operate on crmSource & ipv4Source only,
+        // NOT billingSource. Invalid earlier bindings must never bypass 403 on billingSource.
+        const directOperateRoleId = `role-op-${randomUUID()}`;
+        await pool.query(
+          "INSERT INTO occ.iam_roles (id,name,permissions) VALUES ($1,$2,$3::jsonb)",
+          [
+            directOperateRoleId,
+            "Direct source operator",
+            JSON.stringify([{ action: "operate", resourceKind: "credential_source" }]),
+          ],
+        );
+        for (const allowedSourceId of [crmSource.id, ipv4Source.id]) {
+          await pool.query(
+            `INSERT INTO occ.iam_access_bindings
+               (id,namespace_id,identity_subject_id,role_id,resource_kind,resource_id)
+             VALUES ($1,$2,$3,$4,'credential_source',$5)`,
+            [
+              `binding-${randomUUID()}`,
+              directNamespaceId,
+              memberAccount.principalId,
+              directOperateRoleId,
+              allowedSourceId,
+            ],
+          );
+        }
+        for (const [label, credentialSources] of [
+          [
+            "400-inducing missing env before unauthorized Source",
+            [
+              { sourceId: crmSource.id },
+              { sourceId: billingSource.id, environment: "BILLING_API_TOKEN" },
+            ],
+          ],
+          [
+            "409-inducing invalid Template before unauthorized Source",
+            [
+              { sourceId: ipv4Source.id, environment: "IPV4_TOKEN" },
+              { sourceId: billingSource.id, environment: "BILLING_API_TOKEN" },
+            ],
+          ],
+        ] as const) {
+          const orderedDenial = await admissionApp.inject({
+            method: "POST",
+            url: `${directBase}/agents`,
+            headers: {
+              host: new URL(memberSession.origin).host,
+              ...authenticatedHeaders(memberSession),
+            },
+            payload: {
+              name: `Ordered 403 ${randomUUID()}`,
+              configurationId: openclawConfigurationId,
+              executionMode: "dedicated",
+              credentialSources,
+            },
+          });
+          assert.equal(orderedDenial.statusCode, 403, `${label}: ${orderedDenial.body}`);
+        }
+
+        // Cross-Namespace Source and cross-Namespace Template rejection (404).
+        const foreignDirectNsRes = await inject("POST", "/namespaces", {
+          name: `Foreign Direct ${randomUUID()}`,
+        });
+        assert.equal(foreignDirectNsRes.statusCode, 201, foreignDirectNsRes.body);
+        const foreignDirectNamespaceId: string = foreignDirectNsRes.json().data.id;
+        scannedNamespaces.push(foreignDirectNamespaceId);
+        await controller.handleNamespaceLifecycle(principal.id, foreignDirectNamespaceId, "ready");
+        const foreignDirectTemplate = (
+          await directRequest(
+            "POST",
+            "/connection-templates",
+            {
+              namespaceId: foreignDirectNamespaceId,
+              displayName: "Foreign Direct API",
+              mode: "static_bearer",
+              destinations: [
+                { method: "GET", host: "api.foreign.example", port: 443, path: "/v1/**" },
+              ],
+            },
+            201,
+          )
+        ).data;
+        const foreignSourceMaterial = randomUUID();
+        material.push(foreignSourceMaterial);
+        await directRequest(
+          "POST",
+          `${directBase}/credential-sources`,
+          {
+            name: "Cross-Namespace Template Source",
+            type: "static",
+            connectionTemplateId: foreignDirectTemplate.id,
+            secret: foreignSourceMaterial,
+          },
+          404,
+        );
+        const foreignDirectSource = (
+          await directRequest(
+            "POST",
+            `/namespaces/${foreignDirectNamespaceId}/credential-sources`,
+            {
+              name: "Foreign Direct Source",
+              type: "static",
+              connectionTemplateId: foreignDirectTemplate.id,
+              secret: foreignSourceMaterial,
+            },
+            201,
+          )
+        ).data;
+        await directRequest(
+          "POST",
+          `${directBase}/agents`,
+          {
+            name: `Cross-NS Source ${randomUUID()}`,
+            configurationId: openclawConfigurationId,
+            executionMode: "dedicated",
+            credentialSources: [
+              { sourceId: foreignDirectSource.id, environment: "FOREIGN_API_TOKEN" },
+            ],
+          },
+          404,
+        );
+
+        // Duplicate sourceId with distinct environment names -> 400 INVALID_REQUEST.
+        const duplicateSourceIdRes = await directRequest(
+          "POST",
+          `${directBase}/agents`,
+          {
+            name: `Duplicate sourceId ${randomUUID()}`,
+            configurationId: openclawConfigurationId,
+            executionMode: "dedicated",
+            credentialSources: [
+              { sourceId: crmSource.id, environment: "CRM_PRIMARY_TOKEN" },
+              { sourceId: crmSource.id, environment: "CRM_SECONDARY_TOKEN" },
+            ],
+          },
+          400,
+        );
+        assert.equal(duplicateSourceIdRes.error.code, "INVALID_REQUEST");
+
+        // Bidirectional OpenClaw env alias collisions between two direct bindings -> 400.
+        for (const [firstEnv, secondEnv] of [
+          ["Z_AI_API_KEY", "ZAI_API_KEY"],
+          ["ZAI_API_KEY", "Z_AI_API_KEY"],
+        ] as const) {
+          await directRequest(
+            "POST",
+            `${directBase}/agents`,
+            {
+              name: `Direct alias pair ${firstEnv} ${randomUUID()}`,
+              configurationId: openclawConfigurationId,
+              executionMode: "dedicated",
+              credentialSources: [
+                { sourceId: crmSource.id, environment: firstEnv },
+                { sourceId: billingSource.id, environment: secondEnv },
+              ],
+            },
+            400,
+          );
+        }
+
         // Missing environment on direct template Source -> 400.
         await directRequest(
           "POST",
@@ -4306,6 +4471,48 @@ test(
           },
           409,
         );
+
+        // Bidirectional secretBindings <-> direct env alias collisions (Z_AI_API_KEY <-> ZAI_API_KEY) -> 409.
+        for (const [secretKey, directEnv] of [
+          ["Z_AI_API_KEY", "ZAI_API_KEY"],
+          ["ZAI_API_KEY", "Z_AI_API_KEY"],
+        ] as const) {
+          const aliasSecretConfig = (
+            await directRequest(
+              "POST",
+              `${directBase}/configurations`,
+              {
+                kind: "agent",
+                values: { ...openclawConfigValues, cron: { webhookToken: `\${${secretKey}}` } },
+                secretBindings: {
+                  [secretKey]: {
+                    source: {
+                      kind: "credential_source",
+                      namespaceId: directNamespaceId,
+                      id: modelSource.id,
+                    },
+                  },
+                },
+              },
+              201,
+            )
+          ).data;
+          await directRequest(
+            "POST",
+            `${directBase}/agents`,
+            {
+              name: `Secret alias collision ${secretKey} ${randomUUID()}`,
+              configurationId: aliasSecretConfig.id,
+              executionMode: "dedicated",
+              harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+              credentialSources: [
+                { sourceId: modelSource.id },
+                { sourceId: crmSource.id, environment: directEnv },
+              ],
+            },
+            409,
+          );
+        }
 
         // 6. Save valid Dedicated OpenClaw draft with static + manual OAuth direct Sources.
         const openclawAgent = (
@@ -4537,6 +4744,58 @@ test(
         );
         assert.match(zaiAliasCollision.error.message, /distinct environment variables/);
 
+        // Reverse direction: config.env.ZAI_API_KEY collides with direct Z_AI_API_KEY -> 409.
+        const reverseZaiConfig = (
+          await directRequest(
+            "POST",
+            `${directBase}/configurations`,
+            {
+              kind: "agent",
+              values: {
+                ...openclawConfigValues,
+                env: { ZAI_API_KEY: "configured-value" },
+              },
+            },
+            201,
+          )
+        ).data;
+        const reverseZaiAgent = (
+          await directRequest(
+            "POST",
+            `${directBase}/agents`,
+            {
+              name: `Reverse ZAI alias collision ${randomUUID()}`,
+              configurationId: reverseZaiConfig.id,
+              executionMode: "dedicated",
+              harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+              credentialSources: [
+                { sourceId: modelSource.id },
+                { sourceId: crmSource.id, environment: "Z_AI_API_KEY" },
+              ],
+            },
+            201,
+          )
+        ).data;
+        await directRequest(
+          "PATCH",
+          `${directBase}/agents/${reverseZaiAgent.id}/sandbox-policy/networking/editing`,
+          { enabled: true },
+          200,
+        );
+        await directRequest(
+          "PUT",
+          `${directBase}/agents/${reverseZaiAgent.id}/sandbox-policy/networking`,
+          { expectedVersion: 1, additions: [crmGrant] },
+          200,
+        );
+        const reverseZaiCollision = await directRequest(
+          "POST",
+          `${directBase}/agents/${reverseZaiAgent.id}/deploy`,
+          {},
+          409,
+        );
+        assert.match(reverseZaiCollision.error.message, /distinct environment variables/);
+
         // Plugin env collision at admission -> 409.
         const slackTemplate = (
           await directRequest(
@@ -4700,6 +4959,8 @@ test(
         const admittedOpenClaw = (
           await directRequest("POST", `${directBase}/agents/${openclawAgent.id}/deploy`, {}, 202)
         ).data;
+        assert.equal(lastAdmittedTemplates?.get(crmSource.id)?.version, 2);
+        assert.equal(lastAdmittedTemplates?.get(billingSource.id)?.version, 2);
         const storedOpenClaw = await state.read((view) =>
           view.revisions.findRevision(directNamespaceId, openclawAgent.id, admittedOpenClaw.id),
         );
@@ -4928,7 +5189,137 @@ test(
           true,
         );
 
-        // 11. Embedded OpenClaw & No-Sandbox Kubernetes fail closed (409).
+        // Agent Service Principal missing credential_source:operate is denied at deploy (403)
+        // when the IAM Driver does not auto-grant missing bindings on deploy.
+        const selectedIam = controller.selectedDriver("iam");
+        const manualGrantIam = Object.assign(
+          Object.create(Object.getPrototypeOf(selectedIam)),
+          selectedIam,
+          { createNamespaceAccessBinding: undefined },
+        );
+        const manualGrantController = new OpenClawController(controller.installation, {
+          state,
+          ...installationControllerOptions(directRuntime.installation),
+          oauthIssuer,
+          credentialSourceDelivery: credentialSourceDeliveryBinding(directRuntime),
+          namespaceLifecycleBindings: directRuntime.namespaceLifecycleBindings,
+          backends: directRuntime.installation.backend,
+          recordOperations: true,
+          supportsCredentialDeployment: () => true,
+        });
+        manualGrantController.registerDriver(manualGrantIam);
+        manualGrantController.selectDriver("iam", manualGrantIam.id);
+        for (const capability of ["configuration", "secret"] as const) {
+          const selected = controller.selectedDriver(capability);
+          manualGrantController.registerDriver(selected);
+          manualGrantController.selectDriver(capability, selected.id);
+        }
+        manualGrantController.registerDriver(directRuntime.computeDriver);
+        manualGrantController.selectDriver("compute", directRuntime.computeDriver.id);
+        installSelectedSandboxDrivers(manualGrantController, directRuntime);
+        manualGrantController.registerDriver(owner);
+        manualGrantController.selectDriver("token_service", owner.id);
+        manualGrantController.installPluginDrivers([new OCCPluginDriver()]);
+        assert.equal(
+          await manualGrantController.activateTokenServiceInstance(owner.id, storeIdentity),
+          instanceId,
+        );
+        const manualGrantApp = createApp(manualGrantController);
+
+        const revokedSpAgent = (
+          await directRequest(
+            "POST",
+            `${directBase}/agents`,
+            {
+              name: `Revoked SP direct ${randomUUID()}`,
+              configurationId: openclawConfigurationId,
+              executionMode: "dedicated",
+              harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+              credentialSources: [
+                { sourceId: modelSource.id },
+                { sourceId: crmSource.id, environment: "CRM_API_TOKEN" },
+              ],
+            },
+            201,
+          )
+        ).data;
+        await directRequest(
+          "PATCH",
+          `${directBase}/agents/${revokedSpAgent.id}/sandbox-policy/networking/editing`,
+          { enabled: true },
+          200,
+        );
+        await directRequest(
+          "PUT",
+          `${directBase}/agents/${revokedSpAgent.id}/sandbox-policy/networking`,
+          { expectedVersion: 1, additions: [crmGrant] },
+          200,
+        );
+        // Grant the Agent Service Principal operate on modelSource only (not crmSource).
+        await pool.query(
+          `INSERT INTO occ.iam_access_bindings
+             (id,namespace_id,identity_subject_id,role_id,resource_kind,resource_id)
+           VALUES ($1,$2,$3,$4,'credential_source',$5)`,
+          [
+            `binding-${randomUUID()}`,
+            directNamespaceId,
+            revokedSpAgent.servicePrincipalId,
+            directOperateRoleId,
+            modelSource.id,
+          ],
+        );
+        const spDeniedDeploy = await directRequest(
+          "POST",
+          `${directBase}/agents/${revokedSpAgent.id}/deploy`,
+          {},
+          403,
+          manualGrantApp,
+        );
+        const spDenialAudit = await pool.query(
+          `SELECT details->>'servicePrincipalId' AS "servicePrincipalId",
+                  details->>'action' AS action,
+                  details->'resource' AS resource
+             FROM occ.audit_events
+            WHERE namespace_id = $1
+              AND resource_id = $2
+              AND kind = 'authorization_denial'
+              AND outcome = 'denied'
+              AND details->'__occAuditMetadata'->>'requestId' = $3`,
+          [directNamespaceId, revokedSpAgent.id, spDeniedDeploy.meta.requestId],
+        );
+        assert.deepEqual(spDenialAudit.rows, [
+          {
+            servicePrincipalId: revokedSpAgent.servicePrincipalId,
+            action: "operate",
+            resource: {
+              kind: "credential_source",
+              namespaceId: directNamespaceId,
+              id: crmSource.id,
+            },
+          },
+        ]);
+        // Once the Agent Service Principal holds operate on crmSource too, deploy succeeds.
+        await pool.query(
+          `INSERT INTO occ.iam_access_bindings
+             (id,namespace_id,identity_subject_id,role_id,resource_kind,resource_id)
+           VALUES ($1,$2,$3,$4,'credential_source',$5)`,
+          [
+            `binding-${randomUUID()}`,
+            directNamespaceId,
+            revokedSpAgent.servicePrincipalId,
+            directOperateRoleId,
+            crmSource.id,
+          ],
+        );
+        await directRequest(
+          "POST",
+          `${directBase}/agents/${revokedSpAgent.id}/deploy`,
+          {},
+          202,
+          manualGrantApp,
+        );
+
+        // 11. Embedded OpenClaw on OpenShell (400) & No-Sandbox Kubernetes (409) fail closed.
         const embeddedAgent = (
           await directRequest(
             "POST",

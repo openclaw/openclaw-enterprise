@@ -306,20 +306,39 @@ function stripPortFromRanges(
   return remaining;
 }
 
+function expandEnvironmentNames(rawName: string): readonly string[] {
+  const names = new Set<string>();
+  if (rawName.length > 0) {
+    names.add(rawName);
+  }
+  for (const normalized of normalizeOpenClawConfigEnvironmentKey(rawName)) {
+    names.add(normalized);
+  }
+  return [...names];
+}
+
 function reservedDeploymentEnvironments(
   secretBindings: SecretBindings,
   harnessAuth: HarnessAuthSnapshot,
   configuration: Readonly<OpenClawConfigurationDocument>,
   modelProjectionEnvironment?: string,
 ): ReadonlySet<string> {
-  const reserved = new Set<string>(Object.keys(secretBindings));
+  const reserved = new Set<string>();
+  const reserve = (rawName: string): void => {
+    for (const name of expandEnvironmentNames(rawName)) {
+      reserved.add(name);
+    }
+  };
+  for (const key of Object.keys(secretBindings)) {
+    reserve(key);
+  }
   if (harnessAuth.method === "api_key") {
-    reserved.add("OPENAI_API_KEY");
-    reserved.add("ANTHROPIC_API_KEY");
-    reserved.add("OCE_MODEL_API_KEY");
+    reserve("OPENAI_API_KEY");
+    reserve("ANTHROPIC_API_KEY");
+    reserve("OCE_MODEL_API_KEY");
   } else if (harnessAuth.method === "codex_pat") {
-    reserved.add("CODEX_ACCESS_TOKEN");
-    reserved.add("OPENAI_API_KEY");
+    reserve("CODEX_ACCESS_TOKEN");
+    reserve("OPENAI_API_KEY");
   }
   const providers = asRecord(asRecord(configuration.models)?.providers);
   for (const provider of Object.values(providers ?? {})) {
@@ -327,7 +346,7 @@ function reservedDeploymentEnvironments(
     if (typeof apiKey === "string") {
       const match = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/.exec(apiKey);
       if (match?.[1] !== undefined && match[1] !== modelProjectionEnvironment) {
-        reserved.add(match[1]);
+        reserve(match[1]);
       }
     } else {
       const ref = asRecord(apiKey);
@@ -337,27 +356,19 @@ function reservedDeploymentEnvironments(
         ref.id.length > 0 &&
         ref.id !== modelProjectionEnvironment
       ) {
-        reserved.add(ref.id);
+        reserve(ref.id);
       }
     }
   }
   const envConfig = asRecord(configuration.env);
   if (envConfig !== undefined) {
-    const reserveConfigKey = (rawKey: string): void => {
-      if (rawKey.length > 0) {
-        reserved.add(rawKey);
-      }
-      for (const normalized of normalizeOpenClawConfigEnvironmentKey(rawKey)) {
-        reserved.add(normalized);
-      }
-    };
     const vars = asRecord(envConfig.vars);
     for (const key of Object.keys(vars ?? {})) {
-      reserveConfigKey(key);
+      reserve(key);
     }
     for (const [key, value] of Object.entries(envConfig)) {
       if (key !== "shellEnv" && key !== "vars" && typeof value === "string") {
-        reserveConfigKey(key);
+        reserve(key);
       }
     }
   }
@@ -670,12 +681,15 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     const replacedL4Port443 = new Set<string>();
     const environments = new Set<string>(reservedEnvironments);
     function reserveEnvironment(name: string): void {
-      if (environments.has(name)) {
+      const expanded = expandEnvironmentNames(name);
+      if (expanded.some((candidate) => environments.has(candidate))) {
         throw new ResourceStateConflictError(
           "Credential bindings require distinct environment variables.",
         );
       }
-      environments.add(name);
+      for (const candidate of expanded) {
+        environments.add(candidate);
+      }
     }
     let modelAllowedRequests: readonly DeploymentRequestMatch[] = [];
     if (stagedModel !== undefined) {
@@ -2022,6 +2036,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         }
       }
       assertProvidersCurrent();
+      await admittedSources.assertTemplatesCurrent();
       const revision = await state.revisions.createRevision(
         candidate,
         first?.digest,
