@@ -47,19 +47,20 @@ the host matches.
 The list controls where credentials go for token exchange and renewal. Template
 destinations and Agent policy separately govern which APIs the Agent can call.
 
-## Setup, consent and renewal
+## Setup and consent
 
 An Installation administrator can create the Client and Template in either order.
 Starting with the Template gives them the callback URL before they register the app.
 
 1. **Save the Template.** For `manual`, the administrator sets the issuer, authorization
-   URL, token URL and optional revocation URL. OCC uses these values without fetching
-   metadata. The Google starter stays unavailable for consent until an administrator
-   reviews and saves it.
+   URL, token URL and optional revocation URL. Manual Templates require no issuer
+   metadata at setup, exchange or refresh. The Google starter stays unavailable for
+   consent until an administrator reviews and saves it.
 
    For `mcp_discovery`, OCC verifies the resource, issuer, advertised endpoints and
-   authentication methods. Discovery requires public addresses. If it fails, OCC
-   rejects the configuration without switching to manual mode.
+   authentication methods. If discovery fails, OCC rejects the configuration without
+   switching to manual mode. MCP requires public addresses and fresh issuer metadata
+   confirming the token URL and authentication method before exchange and refresh.
 
 2. **Register the app with the provider.** Copy the [callback URL](#callback-urls)
    from the saved Template into the provider registration. The provider supplies
@@ -76,18 +77,12 @@ Starting with the Template gives them the callback URL before they register the 
 
 4. **Connect an account.** OCC offers only Clients whose issuer matches and whose list
    includes the Template's token URL. Existing scope, visibility, TokenService and
-   authentication rules still apply.
-   OCC enforces these checks at consent and callback, before reading a secret or sending
-   the code and PKCE verifier. For MCP, OCC also rechecks issuer metadata before exchange.
-
-5. **Renew the grant.** Use the Client and Template version selected at consent. If
-   team A's endpoint fails, never retry at B. MCP still requires public addresses and
-   fresh issuer metadata confirming the token URL and authentication method. A manual
-   Template can keep using its URL even if the issuer stops advertising it.
+   authentication rules still apply. OCC enforces these checks at consent and callback,
+   before reading a secret or sending the code and PKCE verifier. Refresh reuses the
+   Client and Template version saved at consent.
 
 For both Client types, OCC checks `state` and exchanges the code using PKCE. All token
-requests must verify HTTPS, pin the resolved address and refuse redirects, even to
-another listed URL.
+requests must verify HTTPS, pin the resolved address and refuse redirects.
 
 ## Callback URLs
 
