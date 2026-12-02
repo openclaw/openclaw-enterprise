@@ -16,7 +16,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
-import { createServer } from "node:http";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { once } from "node:events";
 import { promisify } from "node:util";
 import {
@@ -341,25 +341,76 @@ test("prepared Skipper writes runtime credentials only for explicit false", asyn
   }
 });
 
-test("installed Skipper receiver reports failures without exposing response content", async (t) => {
+type GatewayReply = (res: ServerResponse, req: IncomingMessage, server: Server) => void;
+const responseCanary = "private-response-content";
+
+type ReceiverResult = {
+  status: number;
+  category?: string;
+  content?: string;
+  gatewayTransportCause?: string;
+  gatewayListener?: string;
+  probes?: number;
+  timed?: boolean;
+};
+
+function receiverCases(): [
+  name: string,
+  post: GatewayReply,
+  expected: ReceiverResult,
+  options?: { stallProbe?: boolean; clock?: string },
+][] {
   function shortenGatewayDeadline() {
     const timeout = AbortSignal.timeout;
     AbortSignal.timeout = (ms) => timeout(ms === 170_000 ? 1_000 : ms);
   }
-  for (const [scenario, status, category, gatewayTransportCause, gatewayListener] of [
-    ["transport", 0, "transport", "socket-closed", "responding"],
-    ["stopped", 0, "transport", "socket-closed", "unreachable"],
-    ["stalled", 0, "transport", "socket-closed", "unavailable"],
-    ["client-deadline", 0, "client-deadline"],
-    ["redirect", 0, "transport", "other"],
-    ["http-timeout", 504, "timeout"],
-    ["body", 200, "response-body"],
-    ["json", 200, "response-json"],
-    ["http", 403, "permission"],
-    ["success", 200, undefined],
-  ] as const) {
-    await t.test(scenario, async (t) => {
-      const canary = "private-response-content";
+  const transport = { status: 0, category: "transport" };
+  const closed = { ...transport, gatewayTransportCause: "socket-closed", timed: true };
+  const drop: GatewayReply = (_res, req) => req.socket.destroy();
+  const stop: GatewayReply = (_res, req, server) => {
+    server.close();
+    req.socket.destroy();
+  };
+  const interruptBody: GatewayReply = (res) => {
+    res.writeHead(200, { "content-length": 1000 });
+    res.write(responseCanary);
+    setTimeout(() => res.destroy(), 50);
+  };
+  const redirect: GatewayReply = (res) =>
+    res.writeHead(302, { location: "/redirect-target" }).end();
+  const httpTimeout: GatewayReply = (res) => res.writeHead(504).end("timed out " + responseCanary);
+  const deny: GatewayReply = (res) => res.writeHead(403).end("permission denied " + responseCanary);
+  const success: GatewayReply = (res) =>
+    res.end(JSON.stringify({ choices: [{ message: { content: "reply" } }] }));
+
+  // Leave headers unsent until the shortened client deadline aborts the POST.
+  const waitForAbort = () => {};
+  const deadline = { status: 0, category: "client-deadline", timed: true };
+  const clock = `(${shortenGatewayDeadline.toString()})();`;
+  return [
+    ["transport", drop, { ...closed, gatewayListener: "responding", probes: 1 }],
+    ["stopped", stop, { ...closed, gatewayListener: "unreachable" }],
+    [
+      "stalled",
+      drop,
+      { ...closed, gatewayListener: "unavailable", probes: 1 },
+      { stallProbe: true },
+    ],
+    ["client-deadline", waitForAbort, deadline, { clock }],
+    ["redirect", redirect, { ...transport, gatewayTransportCause: "other" }],
+    ["http-timeout", httpTimeout, { status: 504, category: "timeout" }],
+    ["body", interruptBody, { status: 200, category: "response-body" }],
+    ["json", (res) => res.end(responseCanary), { status: 200, category: "response-json" }],
+    ["http", deny, { status: 403, category: "permission" }],
+    ["success", success, { status: 200, content: "reply" }],
+  ];
+}
+
+test("installed Skipper receiver reports failures without exposing response content", async (t) => {
+  for (const [name, post, expected, options] of receiverCases()) {
+    const { probes: expectedProbes = 0, timed, ...expectedResponse } = expected;
+    const { stallProbe, clock = "" } = options ?? {};
+    await t.test(name, async (t) => {
       // Real sockets exercise fetch rejection, interrupted body reads and JSON parsing.
       let requests = 0;
       let probes = 0;
@@ -370,11 +421,11 @@ test("installed Skipper receiver reports failures without exposing response cont
           assert.equal(req.method, "GET");
           assert.equal(req.headers.authorization, undefined);
           assert.equal(req.headers["x-openclaw-session-key"], undefined);
-          if (scenario === "stalled") {
+          if (stallProbe) {
             return;
           }
           res.writeHead(302, { location: "/redirect-target" });
-          res.end(canary);
+          res.end(responseCanary);
           return;
         }
         if (req.url === "/redirect-target") {
@@ -387,32 +438,7 @@ test("installed Skipper receiver reports failures without exposing response cont
         assert.equal(req.url, "/v1/chat/completions");
         assert.equal(req.headers.authorization, "Bearer synthetic-receiver-key");
         req.resume();
-        if (scenario === "client-deadline") {
-          return; // Leave headers unsent until the client aborts.
-        }
-        if (gatewayListener) {
-          if (scenario === "stopped") {
-            server.close();
-          }
-          req.socket.destroy();
-        } else if (scenario === "redirect") {
-          res.writeHead(302, { location: "/redirect-target" });
-          res.end();
-        } else if (scenario === "body") {
-          res.writeHead(200, { "content-length": 1000 });
-          res.write(canary);
-          setTimeout(() => res.destroy(), 50);
-        } else if (scenario === "json") {
-          res.end(canary);
-        } else if (scenario === "http-timeout") {
-          res.writeHead(504);
-          res.end("timed out " + canary);
-        } else if (scenario === "http") {
-          res.writeHead(403);
-          res.end("permission denied " + canary);
-        } else {
-          res.end(JSON.stringify({ choices: [{ message: { content: "reply" } }] }));
-        }
+        post(res, req, server);
       });
       t.after(() => {
         server.closeAllConnections();
@@ -423,8 +449,6 @@ test("installed Skipper receiver reports failures without exposing response cont
       const address = server.address();
       assert.ok(address && typeof address !== "string");
       // Serialize the same receiver that kubectl executes, without a fake fetch implementation.
-      const clock =
-        scenario === "client-deadline" ? `(${shortenGatewayDeadline.toString()})();` : "";
       const result = await promisify(execFile)(
         process.execPath,
         ["-e", `${clock}\n(${inGateway.toString()})("prompt", "session", undefined, true)`],
@@ -438,30 +462,18 @@ test("installed Skipper receiver reports failures without exposing response cont
         },
       );
       assert.equal(requests, 1);
-      assert.equal(probes, scenario === "transport" || scenario === "stalled" ? 1 : 0);
+      assert.equal(probes, expectedProbes);
       assert.equal(redirectTargets, 0);
       assert.equal(result.stderr, "");
       const { gatewayFetchElapsedMs, ...response } = JSON.parse(result.stdout);
-      if (gatewayListener || scenario === "client-deadline") {
+      if (timed) {
         assert.ok(Number.isInteger(gatewayFetchElapsedMs));
         assert.ok(gatewayFetchElapsedMs >= 0 && gatewayFetchElapsedMs <= 240_000);
       } else {
         assert.equal(gatewayFetchElapsedMs, undefined);
       }
-      assert.deepEqual(
-        response,
-        gatewayTransportCause
-          ? {
-              status,
-              category,
-              gatewayTransportCause,
-              ...(gatewayListener ? { gatewayListener } : {}),
-            }
-          : category
-            ? { status, category }
-            : { status, content: "reply" },
-      );
-      assert.ok(!result.stdout.includes(canary));
+      assert.deepEqual(response, expectedResponse);
+      assert.ok(!result.stdout.includes(responseCanary));
     });
   }
 });
@@ -1735,72 +1747,46 @@ async function checkInvalidWorkflowFields({ failureReceipt, selectedReceipt }: R
   }
 }
 
-test("installed Skipper retains only attributed evidence on rejected gateway requests", async (t) => {
+async function prepareGatewayFailureCheck(t: TestContext) {
   const directory = await mkdtemp(join(tmpdir(), "skipper-rejected-request-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const output = join(directory, "steps");
   const ledger = join(directory, "ledger");
+  const receiptPath = join(directory, "receipt.json");
   const original = process.env;
   process.env = { ...original, GITHUB_ACTIONS: "true", GITHUB_OUTPUT: output };
   t.after(() => {
     process.env = original;
   });
   await writeFile(ledger, '{"phase":"native-command-started"}\n');
-  const marker = "private-canary";
-  const listening = { event: "listening" };
-  const matched = { event: "skipper-native-request", id: marker };
-  const before = [listening];
-  const after = [listening, matched];
-  const verify = async (failure: Error, expected: Record<string, unknown>) => {
-    const event = await reporter([
-      { type: "test:fail", data: { name: "gateway", details: { error: { cause: failure } } } },
-    ]).next();
-    const error = JSON.parse(String(event.value)).data.error;
-    assert.equal(error.diagnostic.gatewayFetchElapsedMs, expected.gatewayFetchElapsedMs);
-    const result = {
-      files: [
-        {
-          path: "tests/integration/skipper-prepared-git-installed.test.mjs",
-          tests: [{ status: "failed", error }],
-        },
-      ],
-    };
+  return async (failure: Error, expected: Record<string, unknown>) => {
+    const error = await reportedError("gateway", failure);
+    const expectedElapsed = expected.gatewayFetchElapsedMs;
+    assert.equal(record(error.diagnostic).gatewayFetchElapsedMs, expectedElapsed);
     await writeFile(output, "");
     await recordSkipperCheckpoint("skipper_stage", "selected-test");
-    await recordSkipperTestFailure(JSON.stringify(result), ledger, true);
+    await recordSkipperTestFailure(runnerResult(error), ledger, true);
     await recordSkipperCheckpoint("skipper_installed_cleanup", "failed");
     const steps = await readFile(output, "utf8");
-    const outputs = Object.fromEntries(
-      steps
-        .trim()
-        .split("\n")
-        .map((line) => {
-          const [key, value] = line.split("=");
-          assert.ok(key, "step output must have a key");
-          return [key, value];
-        }),
-    );
+    const rows = steps.trim().split("\n");
+    const outputs = Object.fromEntries(rows.map((line) => line.split("=")));
+    assert.ok(!Object.hasOwn(outputs, ""), "step output must have a key");
     const env = await skipperWorkflowEnvironment(outputs);
-    const expectedElapsed = expected.gatewayFetchElapsedMs;
     const expectedElapsedText = expectedElapsed === undefined ? undefined : String(expectedElapsed);
     assert.equal(outputs.skipper_gateway_fetch_elapsed_ms, expectedElapsedText);
     assert.equal(env.SKIPPER_GATEWAY_FETCH_ELAPSED_MS, expectedElapsedText);
-    const receiptPath = join(directory, "receipt.json");
     await rm(receiptPath, { force: true });
-    const writer = spawnSync(
-      process.execPath,
-      ["scripts/ci/skipper-failure-receipt.ts", receiptPath],
-      {
-        encoding: "utf8",
-        env: {
-          ...env,
-          GITHUB_RUN_ID: "1",
-          GITHUB_RUN_ATTEMPT: "1",
-          GITHUB_SHA: sourceSha,
-          SKIPPER_PROOF_OUTCOME: "failure",
-        },
+    const args = ["scripts/ci/skipper-failure-receipt.ts", receiptPath];
+    const writer = spawnSync(process.execPath, args, {
+      encoding: "utf8",
+      env: {
+        ...env,
+        GITHUB_RUN_ID: "1",
+        GITHUB_RUN_ATTEMPT: "1",
+        GITHUB_SHA: sourceSha,
+        SKIPPER_PROOF_OUTCOME: "failure",
       },
-    );
+    });
     assert.equal(writer.status, 0, writer.stderr);
     const saved = await readFile(receiptPath, "utf8");
     assert.doesNotMatch(steps + saved, /private-canary/);
@@ -1816,6 +1802,70 @@ test("installed Skipper retains only attributed evidence on rejected gateway req
       ...expected,
     });
   };
+}
+
+type TimingInput = {
+  error: Record<string, unknown> | "signal.reason";
+  setupMs?: number;
+  fetchMs: number;
+  phase?: "native-git" | "before-private-git" | "after-withdrawal";
+};
+
+function rejectedFetchCases(marker: string) {
+  const socket = { code: "UND_ERR_SOCKET" };
+  const reset = { code: "ECONNRESET" };
+  const headers = { cause: { code: "UND_ERR_HEADERS_TIMEOUT" } };
+  const transport = (gatewayTransportCause: string, gatewayFetchElapsedMs?: number) => ({
+    category: "transport",
+    gatewayTransportCause,
+    ...(gatewayFetchElapsedMs === undefined ? {} : { gatewayFetchElapsedMs }),
+  });
+  const socketClosed = (elapsedMs?: number) => transport("socket-closed", elapsedMs);
+  const other = transport("other");
+  const untimed = socketClosed();
+  const deadline = { category: "client-deadline", gatewayFetchElapsedMs: 170_004 };
+  return [
+    ["early socket close", { error: { cause: socket }, fetchMs: 12.75 }, socketClosed(12)],
+    ["near-deadline socket close", { error: socket, fetchMs: 169_995 }, socketClosed(169_995)],
+    ["reset", { error: reset, fetchMs: 0.25 }, transport("connection-reset", 0)],
+    ["headers", { error: headers, fetchMs: 240_000 }, transport("headers-timeout", 240_000)],
+    ["overbound socket timing", { error: socket, fetchMs: 240_001 }, untimed],
+    ["nonfinite socket timing", { error: socket, fetchMs: Infinity }, untimed],
+    ["malformed socket timing", { error: socket, fetchMs: NaN }, untimed],
+    ["negative socket timing", { error: socket, fetchMs: -1 }, untimed],
+    ["unknown", { error: { code: marker }, fetchMs: 24 }, other],
+    ["nested", { error: { cause: { cause: reset } }, fetchMs: 42 }, other],
+    ["deadline", { error: "signal.reason", fetchMs: 170_004 }, deadline],
+    ["includes deadline setup", { error: socket, setupMs: 9, fetchMs: 11 }, socketClosed(20)],
+    ["before private Git", { error: socket, fetchMs: 12, phase: "before-private-git" }, untimed],
+    ["after withdrawal", { error: socket, fetchMs: 12, phase: "after-withdrawal" }, untimed],
+  ] as const;
+}
+
+function rejectedFetchProgram(receiver: string, { error, setupMs = 0, fetchMs }: TimingInput) {
+  // The clock must preserve non-finite test inputs that JSON would turn into null.
+  const reason = error === "signal.reason" ? "options.signal.reason" : JSON.stringify(error);
+  return `
+    let now = 7_600;
+    Object.defineProperty(performance, "now", { value: () => now });
+    const signal = AbortSignal.abort();
+    AbortSignal.timeout = (ms) => {
+      if (ms !== 170_000) throw new Error("changed Fetch deadline");
+      now += ${setupMs};
+      return signal;
+    };
+    globalThis.fetch = async (_, options) => { now += ${fetchMs}; throw ${reason}; };
+    ${receiver}
+  `;
+}
+
+test("installed Skipper retains only attributed evidence on rejected gateway requests", async (t) => {
+  const verify = await prepareGatewayFailureCheck(t);
+  const marker = "private-canary";
+  const listening = { event: "listening" };
+  const matched = { event: "skipper-native-request", id: marker };
+  const before = [listening];
+  const after = [listening, matched];
   const options = {
     marker,
     gatewayChatPhase: "native-git",
@@ -1904,95 +1954,38 @@ test("installed Skipper retains only attributed evidence on rejected gateway req
       assert.equal(snapshots.length, 0);
     });
   }
-  for (const [name, error, cause, elapsed, expectedElapsed, phase = "native-git"] of [
-    ["early socket close", { cause: { code: "UND_ERR_SOCKET" } }, "socket-closed", 12.75, 12],
-    ["near-deadline socket close", { code: "UND_ERR_SOCKET" }, "socket-closed", 169_995, 169_995],
-    ["reset", { code: "ECONNRESET" }, "connection-reset", 0.25, 0],
-    [
-      "headers",
-      { cause: { code: "UND_ERR_HEADERS_TIMEOUT" } },
-      "headers-timeout",
-      240_000,
-      240_000,
-    ],
-    ["overbound socket timing", { code: "UND_ERR_SOCKET" }, "socket-closed", 240_001],
-    ["nonfinite socket timing", { code: "UND_ERR_SOCKET" }, "socket-closed", Infinity],
-    ["malformed socket timing", { code: "UND_ERR_SOCKET" }, "socket-closed", NaN],
-    ["negative socket timing", { code: "UND_ERR_SOCKET" }, "socket-closed", -1],
-    ["unknown", { code: marker }, "other", 24],
-    ["nested", { cause: { cause: { code: "ECONNRESET" } } }, "other", 42],
-    ["deadline", undefined, undefined, 170_004, 170_004],
-    ["includes deadline setup", { code: "UND_ERR_SOCKET" }, "socket-closed", 11, 20],
-    [
-      "before private Git",
-      { code: "UND_ERR_SOCKET" },
-      "socket-closed",
-      12,
-      undefined,
-      "before-private-git",
-    ],
-    [
-      "after withdrawal",
-      { code: "UND_ERR_SOCKET" },
-      "socket-closed",
-      12,
-      undefined,
-      "after-withdrawal",
-    ],
-  ] as const) {
+
+  for (const [name, input, expected] of rejectedFetchCases(marker)) {
+    const { phase = "native-git" }: TimingInput = input;
     await t.test(name, async () => {
       const selectedEvents =
         phase === "native-git"
           ? after
           : [listening, { event: "turn-answered", status: 200, text: marker }];
       const snapshots = [before, selectedEvents];
-      let failure: Error | undefined;
       let stdout: string | undefined;
-      await assert.rejects(
-        sendSkipperChat({
-          ...options,
-          gatewayChatPhase: phase,
-          modelEvents: async () => snapshots.shift(),
-          enter: async (command: string, flag: string, receiver: string, ...args: string[]) => {
-            assert.equal(command, "node");
-            assert.equal(flag, "-e");
-            const stub = error ? "throw " + JSON.stringify(error) : "throw options.signal.reason";
-            const program = [
-              "let now = 7_600;",
-              "Object.defineProperty(performance, 'now', { value: () => now });",
-              "const controller = new AbortController(); controller.abort();",
-              "AbortSignal.timeout = (ms) => {",
-              '  if (ms !== 170_000) throw new Error("changed Fetch deadline");',
-              "  now += " + (name === "includes deadline setup" ? 9 : 0) + ";",
-              "  return controller.signal;",
-              "};",
-              "globalThis.fetch = async (_, options) => { now += " + elapsed + "; " + stub + "};",
-              receiver,
-            ].join("\n");
-            stdout = (
-              await promisify(execFile)(process.execPath, [flag, program, ...args], {
-                env: { OPENCLAW_GATEWAY_PASSWORD: marker },
-              })
-            ).stdout;
-            return stdout;
-          },
-        }),
-        (error: Error) => {
-          failure = error;
-          return true;
+      const failure = await sendSkipperChat({
+        ...options,
+        gatewayChatPhase: phase,
+        modelEvents: async () => snapshots.shift(),
+        enter: async (command: string, flag: string, receiver: string, ...args: string[]) => {
+          assert.equal(command, "node");
+          assert.equal(flag, "-e");
+          const program = rejectedFetchProgram(receiver, input);
+          const result = await promisify(execFile)(process.execPath, [flag, program, ...args], {
+            env: { OPENCLAW_GATEWAY_PASSWORD: marker },
+          });
+          stdout = result.stdout;
+          return stdout;
         },
+      }).then(
+        () => assert.fail("Expected Gateway chat to reject"),
+        (error: unknown) => error,
       );
-      assert.ok(failure);
+      assert.ok(failure instanceof Error);
       assert.ok(stdout);
-      const category = cause ? "transport" : "client-deadline";
-      const expectedTiming =
-        expectedElapsed === undefined ? {} : { gatewayFetchElapsedMs: expectedElapsed };
-      assert.deepEqual(JSON.parse(stdout), {
-        status: 0,
-        category,
-        ...(cause ? { gatewayTransportCause: cause } : {}),
-        ...expectedTiming,
-      });
+      assert.deepEqual(JSON.parse(stdout), { status: 0, ...expected });
+      const { category, ...evidence } = expected;
       await verify(failure, {
         testOperation: "gateway-chat",
         gatewayChatPhase: phase,
@@ -2000,8 +1993,7 @@ test("installed Skipper retains only attributed evidence on rejected gateway req
         httpStatus: 0,
         runtimeSignal: "no-known-signal",
         modelRequestObservation: "observed",
-        ...(cause ? { gatewayTransportCause: cause } : {}),
-        ...expectedTiming,
+        ...evidence,
       });
     });
   }
