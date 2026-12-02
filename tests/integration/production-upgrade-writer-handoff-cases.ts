@@ -970,7 +970,19 @@ exec "$real_python" "$@"
     let databaseId = "ins_test";
     const f = await fixture(t, {
       chart: { installation: (installation) => installation },
-      databaseAnswer: () => ({ rows: [{ id: databaseId }] }),
+      // Keep the fleet empty while the test changes which Installation the application sees.
+      databaseAnswer: (query): { rows: Record<string, string>[] } => {
+        if (query.includes("FROM occ.installation")) {
+          return { rows: [{ id: databaseId }] };
+        }
+        if (query.includes(" AS supported")) {
+          return { rows: [{ supported: "true" }] };
+        }
+        if (query.includes("FROM occ.agents")) {
+          return { rows: [] };
+        }
+        throw new Error("Unexpected upgrade preflight query");
+      },
     });
     await runWithInjectedFault(f, "fail-scale-worker");
     const path = join(f.evidence, "native-command-failures.tsv");
