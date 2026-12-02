@@ -9,31 +9,32 @@ Kubernetes-only profile runs PostgreSQL, the OpenClaw Control Plane (OCC), and A
 kubectl, Helm, yq v4, and Docker or Podman. Kubernetes-only mode uses the engine for
 k3d and images, not OCE services.
 
-On Linux, install Podman and `podman-compose`. No VM is required. Start the
-rootful API socket:
+K3s requires the `cpuset` cgroup controller, which systemd does not delegate to
+a rootless session. Native rootless Podman cannot start this profile even with
+`cpuset` delegated; see [local cgroup troubleshooting](../operate/troubleshooting.md#local-k3s-cannot-find-the-cpuset-controller).
+
+On Linux, install Podman and `podman-compose`, then start the rootful API socket:
 
 ```bash
 sudo systemctl enable --now podman.socket
 ```
 
-Run the launcher through `sudo` with the profile below. Startup selects and
-checks the API socket and k3d mount; no Docker variables are required.
-Rootful and rootless Podman use separate container storage.
+Run the launcher through `sudo` as shown below. Startup checks the socket and
+k3d mount. Rootful and rootless Podman have separate storage.
 
-On macOS, or Linux without host root access, use a rootful Podman machine
-sharing the checkout and state directory. VM creation needs an available
-virtualization provider.
-Run the launcher as your normal host user:
+This profile starts through `./scripts/dev-up`, which selects its own Podman
+endpoint. The separate k3d test and demo lanes use `./scripts/k3d`; on a
+Podman-only Linux host, see the [system Podman socket](local-kubernetes-podman.md)
+for those lanes.
+
+On macOS or Linux without root access, use a rootful Podman machine with a
+virtualization provider, sharing the checkout and state directory. Run as your host user:
 
 ```bash
 podman machine stop
 podman machine set --rootful
 podman machine start
 ```
-
-Rootless Podman is not qualified for the complete OCE/OpenShell profile. K3s
-requires delegated cgroup controllers, including `cpuset`; see
-[local cgroup troubleshooting](../operate/troubleshooting.md#local-k3s-cannot-find-the-cpuset-controller).
 
 Startup resolves the engine's host API socket. Do not export
 `DOCKER_HOST` or `CONTAINER_HOST` from the path `podman info` reports: on a
@@ -131,7 +132,7 @@ export OCC_DEVELOPMENT_SANDBOX_DRIVER=openshell
 ./scripts/dev-up
 ```
 
-The CLI creates one k3d cluster with pinned OpenShell `v0.1.9`, Agent Sandbox,
+The CLI creates one k3d cluster with pinned OpenShell `v0.1.11`, Agent Sandbox,
 cert-manager, and Envoy Gateway assets. PostgreSQL, the central OpenShell Gateway,
 and OCE run in `oce-system`; Agent Sandbox runs in `agent-sandbox-system`.
 Tenant Workspaces, Sandboxes, and Agent Pods use OCC-owned `oce-*` Namespaces.
