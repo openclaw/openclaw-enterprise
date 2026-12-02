@@ -98,6 +98,17 @@ function checkedResponse<T extends TSchema>(
   return fixture.fixtureResponse(result, status, schema, "Console API");
 }
 
+function checkedRefusal(
+  fixture: Fixture,
+  reply: Awaited<ReturnType<Fixture["request"]>>,
+  status: number,
+  code: ErrorResponse["error"]["code"],
+) {
+  const { error } = checkedResponse(fixture, reply, ErrorResponse, status);
+  assert.equal(error.code, code);
+  return error;
+}
+
 function errorBody(text: string) {
   const body: unknown = JSON.parse(text);
   assert.ok(Check(ErrorResponse, body));
@@ -2254,6 +2265,8 @@ async function setDesiredRepositoryPolicy(
   });
 }
 
+const slackBotTokenPath = "/channels/slack/botToken";
+
 async function enrollChannelSource(
   fixture: Fixture,
   state: PlatformStateStore,
@@ -2322,7 +2335,7 @@ test("deployment delivers a Channel Source only through the captured validator",
   ) {
     assert.ok(this === channel, "the selected validator must keep its Driver receiver");
     channel.validateCredentials = validate;
-    await use("CHANNEL_TOKEN", "channel", accepted);
+    await use("CHANNEL_TOKEN", slackBotTokenPath, accepted);
   }
   Object.defineProperty(validate, "call", {
     async value(
@@ -2330,7 +2343,7 @@ test("deployment delivers a Channel Source only through the captured validator",
       _values: Readonly<Record<string, unknown>>,
       use: ChannelCredentialReader,
     ) {
-      await use("CHANNEL_TOKEN", "channel", diverted);
+      await use("CHANNEL_TOKEN", slackBotTokenPath, diverted);
     },
   });
   channel.validateCredentials = validate;
@@ -2377,7 +2390,7 @@ test("deployment delivers a Channel Source only through the captured validator",
         writable: true,
         async value(_values: Readonly<Record<string, unknown>>, use: ChannelCredentialReader) {
           channel.validateCredentials = validate;
-          await use("CHANNEL_TOKEN", "channel", diverted);
+          await use("CHANNEL_TOKEN", slackBotTokenPath, diverted);
         },
       });
       return validate;
@@ -2573,8 +2586,7 @@ test("Console hides foreign Repository delegation and checks saved policy author
       const denied = guarded
         ? await fixture.request("POST", `${path}/deploy-first`, { body: intent })
         : await fixture.request("POST", `${path}/deploy`);
-      assertApiError(denied, 403, "FORBIDDEN");
-      assert.match(JSON.stringify(denied.body), message);
+      assert.match(checkedRefusal(fixture, denied, 403, "FORBIDDEN").message, message);
       assert.deepEqual(await readRevisions(), []);
     } finally {
       liftRestriction(fixture.policy, restriction);
@@ -2595,10 +2607,11 @@ test("Console hides foreign Repository delegation and checks saved policy author
       body: { revisionId: previous.revision.id, expectedVersion: legacyPolicy.version },
     },
   );
-  assertApiError(savedApply, 409, "RESOURCE_CONFLICT");
+  const requiresDeployment =
+    /confirm its workload has stopped\. Applying the saved policy requires a deployment that can enforce it\./;
   assert.match(
-    JSON.stringify(savedApply.body),
-    /confirm its workload has stopped\. Applying the saved policy requires a deployment that can enforce it\./,
+    checkedRefusal(fixture, savedApply, 409, "RESOURCE_CONFLICT").message,
+    requiresDeployment,
   );
 
   const history = await controller.transact((unit) =>
@@ -2668,7 +2681,7 @@ test("Channel deployment guards the bound Source across policy refusal and recei
   const channelRefusals: unknown[] = [];
   channel.validateCredentials = async (_values, use) => {
     try {
-      await use("CHANNEL_TOKEN", "channel", provider);
+      await use("CHANNEL_TOKEN", slackBotTokenPath, provider);
     } catch (error) {
       channelRefusals.push(error);
       throw error;
@@ -2693,12 +2706,12 @@ test("Channel deployment guards the bound Source across policy refusal and recei
     target: typeof bound,
     deploy: () => ReturnType<typeof deployBound>,
     status: number,
-    code: string,
+    code: ErrorResponse["error"]["code"],
   ) => {
     const credentialStatusCalls = credentialStatus.mock.callCount();
     const provisionCalls = provisionCredentials.mock.callCount();
     const reply = await deploy();
-    assertApiError(reply, status, code);
+    const error = checkedRefusal(fixture, reply, status, code);
     assert.equal(provider.mock.callCount(), 0);
     assert.equal(credentialStatus.mock.callCount(), credentialStatusCalls);
     assert.equal(provisionCredentials.mock.callCount(), provisionCalls);
@@ -2707,7 +2720,7 @@ test("Channel deployment guards the bound Source across policy refusal and recei
       [],
     );
     assert.deepEqual(await readIamGrants(), beforeIam);
-    return reply;
+    return { reply, error };
   };
 
   // Prove the error crossed the bound Source reader after TokenService resolved it.
@@ -2728,7 +2741,7 @@ test("Channel deployment guards the bound Source across policy refusal and recei
           validateGatewaySettings.mock.mockImplementationOnce(() => {
             throw new DependencyUnavailableError(privateDiagnostic);
           });
-          const reply = await expectRefusal(
+          const { reply } = await expectRefusal(
             historical,
             () => deployHistorical(guarded),
             503,
@@ -2766,14 +2779,14 @@ test("Channel deployment guards the bound Source across policy refusal and recei
     409,
     "RESOURCE_CONFLICT",
   );
-  assert.match(JSON.stringify(incompatibleTopology.body), /Compute Driver cannot enforce/);
+  assert.match(incompatibleTopology.error.message, /Compute Driver cannot enforce/);
 
   const denied = restrict(fixture.policy, "operate", "credential_source", {
     namespaceId: namespace.id,
     resourceId: token.id,
   });
   const ordinaryDenied = await fixture.request("POST", peerPath + "/deploy");
-  assertApiError(ordinaryDenied, 403, "FORBIDDEN");
+  checkedRefusal(fixture, ordinaryDenied, 403, "FORBIDDEN");
   await expectRefusal(bound, () => deployBound(true), 403, "FORBIDDEN");
   liftRestriction(fixture.policy, denied);
 
@@ -2799,11 +2812,14 @@ test("Channel deployment guards the bound Source across policy refusal and recei
   }
 
   // The Channel provider may see the resolved value. Its error is never an admission error.
+  const providerDiagnostic = "private Channel provider request detail";
   provider.mock.mockImplementationOnce(async () => {
-    throw new DependencyUnavailableError("private Channel provider request detail");
+    throw new DependencyUnavailableError(providerDiagnostic);
   });
   const providerFailure = await fixture.request("POST", peerPath + "/deploy");
-  assertApiError(providerFailure, 503, "CHANNEL_CREDENTIAL_UNAVAILABLE");
+  const failure = checkedRefusal(fixture, providerFailure, 503, "CHANNEL_CREDENTIAL_UNAVAILABLE");
+  assert.deepEqual(failure.details, [{ path: slackBotTokenPath, code: "INVALID_VALUE" }]);
+  assert.ok(!JSON.stringify(providerFailure.body).includes(providerDiagnostic));
   assert.equal(provider.mock.callCount(), 2);
   assert.deepEqual(
     await controller.transact((unit) => unit.revisions.listRevisions(namespace.id, peer.id)),
@@ -2831,8 +2847,7 @@ test("deploy refuses empty and nonempty saved repository policies without native
   for (const requested of savedPolicies) {
     await setDesiredRepositoryPolicy(controller, namespace.id, agent.id, requested);
     const refused = await deploy();
-    assertApiError(refused, 409, "RESOURCE_CONFLICT");
-    const { error } = errorBody(JSON.stringify(refused.body));
+    const error = checkedRefusal(fixture, refused, 409, "RESOURCE_CONFLICT");
     assert.match(error.message, /Compute Driver cannot enforce/);
     assert.deepEqual(error.details, [{ code: "INVALID_VALUE", path: "/repositoryNetworkPolicy" }]);
     assert.deepEqual(

@@ -4145,6 +4145,8 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 }
 .slack-directory-input input {
   flex: 1 1 15rem;
+  /* Tab scrolls the input into view, but the focus ring surrounds its padded wrapper. */
+  scroll-margin-block: var(--space-4);
   width: auto;
   min-width: 0;
   padding: var(--space-1) 0;
@@ -4191,6 +4193,9 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
+}
+:where(.slack-directory-results:focus-visible) {
+  scroll-margin-block: var(--space-1);
 }
 .slack-directory-results {
   display: grid;
@@ -5431,6 +5436,10 @@ html:has(#create-agent-form) {
   border-top: 1px solid var(--line);
   background: var(--bg);
 }
+/* Keep the explanation on its own line so a growing count cannot rewrap it during selection. */
+.log-filter-status > span {
+  display: block;
+}
 .log-retention:empty,
 .log-output-status:empty {
   display: none;
@@ -5449,7 +5458,10 @@ html:has(#create-agent-form) {
   overflow-wrap: anywhere;
 }
 .log-pane {
-  max-height: 60vh;
+  --log-pane-max-height: 60vh;
+  --log-filter-min-height: 0px;
+  min-height: min(var(--log-filter-min-height), var(--log-pane-max-height));
+  max-height: var(--log-pane-max-height);
   overflow: auto;
   border-top: 1px solid var(--line);
   background: var(--surface);

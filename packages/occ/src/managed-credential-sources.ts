@@ -217,10 +217,8 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
             "The Connection Template is unavailable in this Namespace.",
           );
         }
-        if (template.current.mode !== "static_bearer") {
-          throw new ResourceStateConflictError(
-            "Choose an approved static Bearer Connection Template.",
-          );
+        if (template.current.mode !== "static") {
+          throw new ResourceStateConflictError("Choose an approved Static Template.");
         }
       }
       const owner = ownedTokenServiceDriver();

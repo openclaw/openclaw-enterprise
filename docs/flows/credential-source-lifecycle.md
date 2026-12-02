@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: 2026-11-30
-last_updated_session: authoring-run/9d8cdfc0-94ba-4b4e-b545-ae275cba9008
+updated: 2026-12-02
+last_updated_session: authoring-run/ebdb9166-ab24-4ed8-985c-14955ce8f653
 ---
 
 # Credential source lifecycle flow
@@ -25,7 +25,7 @@ graph TD
   Select["<b>OCC</b><br/>Authorize create and validate optional Template"] --> Register["<b>TokenService</b><br/>Store credential and Source"]
   Register --> Associate["<b>OCC</b><br/>Grant creator access and audit"]
   Associate --> Kind{"Template-associated Source?"}
-  Kind -->|Yes| Discover["<b>OCC</b><br/>Resolve current Template for a selected Plugin Source"]
+  Kind -->|Yes| Discover["<b>OCC</b><br/>Resolve current Template for a Plugin or static model Source"]
   Kind -->|No, model preset| Admit["<b>OCC</b><br/>Authorize Sources and save policies"]
   Discover --> Admit
   Admit --> Target["<b>Compute</b><br/>Create idle Sandbox"]
@@ -57,12 +57,12 @@ graph TD
 
 `packages/occ/src/managed-credential-sources.ts:createManagedCredentialSource`
 
-OCC checks `credential_source:create` and validates any static Template. TokenService creates the Source and stores the credential privately. OCC grants the creator access, audits completion, and returns nonsecret metadata. See the [custody flow](token-service-static-custody.md) for failures between commits.
+OCC checks `credential_source:create` and validates the Static Template, if any. TokenService [stores the credential](token-service-static-custody.md). OCC grants access, audits creation and returns nonsecret Source metadata.
 
 Installation startup rejects retired `credential_gateway` and `credential_refresh`
 Backend members (`packages/occ/src/backends.ts:validateOpenShellBackend`).
 
-The OpenShell TokenService checks a static credential against the [native size limit](../reference/credential-sources/managed-static.md#preview-openshell-custody) before importing a Provider profile or changing a Provider.
+OpenShell TokenService enforces the [size limit](../reference/credential-sources/managed-static.md#preview-openshell-custody) before importing profiles or changing Providers.
 
 Ordinary public metadata requests use a separately admitted Sandbox network rule. The [earlier protected metadata Source](../reference/credential-sources/protected-repository-metadata.md) is retired.
 
@@ -86,11 +86,13 @@ GitHub App Sources follow the [issuance and renewal flow](#issue-and-renew-a-git
 
 ### 2. Bind and admit an Agent revision
 
-`packages/occ/src/harness-auth.ts:authorizeHarnessAuthSource`, `packages/occ/src/agent-deployment-admission.ts:createAgentDeploymentAdmission`
+`packages/occ/src/harness-auth.ts:authorizeHarnessAuthSource`, `packages/occ/src/agent-deployment-admission.ts:createAgentDeploymentAdmission`, `apps/controller/src/composition/model-credential-presets.ts:resolveModelCredentialPreset`
 
-The caller selects a ready Source in the same Namespace for Harness authentication. OCC verifies ownership, the provider destination, and both caller and Agent permissions. Admission uses a valid saved network grant or derives [preset model requests](../reference/credential-sources/managed-static.md#native-model-requests) within the Installation ceiling. The revision stores the Source reference, network policy, and per-binding injection policies. OCC checks Plugin Driver requests against the current Source Template. The [native qualifier](../../apps/controller/src/composition/openshell-credential-admission.ts) compiles that policy against Sandbox defaults. OCC rejects ambiguous or unsupported policy before saving or queuing the revision.
+OCC checks the ready Source’s owner, Namespace and caller and Agent permissions. Saved grants or derived [model requests](../reference/credential-sources/managed-static.md#native-model-requests) must fit the Installation ceiling. Models require preset or Template approval. Plugins require current Template approval. [OpenShell](../../apps/controller/src/composition/openshell-credential-admission.ts) rejects ambiguous or unsupported policies.
 
-In the [Strands Box preview](strands-box-companion.md#managed-source-startup), the operator names a saved dedicated Codex Agent and a static OpenAI Source in `agentGrants`. On deployment, OCC saves the [same Responses rule](../../apps/controller/src/drivers/sandbox/strands-box-model.ts) with `subject: "agent"` in both policies. Worker authenticates the idle launcher before delivery and rechecks Source access before Compute releases that launch.
+[PostgreSQL State](../../packages/occ/src/state/postgres-state.ts) locks the model’s Static Template version through commit or returns `409`. The revision freezes the version and exact POST.
+
+[Strands Box](strands-box-companion.md#managed-source-startup) `agentGrants` pairs the dedicated Codex Agent with its preset OpenAI Source. Both policies grant [Responses](../../apps/controller/src/drivers/sandbox/strands-box-model.ts) to `subject: "agent"`. Worker authenticates the launcher before delivery and rechecks access before release.
 
 <a id="4-resolve-the-source-at-dispatch"></a>
 <a id="pending-native-integration"></a>
@@ -200,6 +202,13 @@ For a failed retry result, check `credential.resolution_failed` or `credential.d
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-02 09:27: Rename Static Templates. (authoring-run/ebdb9166-ab24-4ed8-985c-14955ce8f653 - 0817674ef5fb62ca19731f4908a84bf5d394abef)
+- 2026-12-01 19:31: Check model Template versions. (authoring-run/c448e5dd-0e62-4da9-a453-19e3e8bf47b9 - b0c2443501edaa95cab35a2506ba73bd905c6b49)
+
+- 2026-12-01 19:12: Distinguish Template admission from whole-Agent grants. (authoring-run/3bc4e7cf-4800-4f1d-8562-da2aa8c04d2b - 31fc7480fd7f7a6d378938f41959ef417135a58e)
+
+- 2026-11-30 23:35: Admit `static_bearer` Connection Template Sources for Dedicated Codex and Dedicated OpenClaw model authentication, pinning the approved Template version and narrowing to the exact inference request within the Installation ceiling. (authoring-run/2ae7ef4c-6245-41d1-846c-78ff86110d42 - bfe2cc4cac1ba1de94a471a0c24e1f47ef0247db)
 
 - 2026-11-30 16:10: Link selected hosted plugin requests to their deployment flow. (authoring-run/9d8cdfc0-94ba-4b4e-b545-ae275cba9008 - a65a873c4208b6a452b9f58d51b219e920dc4bd7)
 

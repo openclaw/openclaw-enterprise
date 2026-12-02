@@ -191,6 +191,9 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preNamespaceParticipantsRan";
   }
   if (count === 104 && completedCount > 104) {
+    return "preNarrowGitHubTokenScopes";
+  }
+  if (count === 105 && completedCount > 105) {
     return "preLegacyProxySourceRetirement";
   }
   if (count === completedCount) {
@@ -643,13 +646,14 @@ export async function migrateWithHistory(
     if (checkOnly) {
       await checkMigration0095(client, installedCount, migrations.length);
       await checkMigration0097(client, installedCount, migrations.length);
-      const cutover = manifest.entries.findIndex(({ tag }) => tag === "0095_credential_cutover");
+      const retiredEgress = manifest.entries.findIndex(
+        ({ tag }) => tag === "0084_revision_egress_installations",
+      );
       const retirement = manifest.entries.findIndex(({ tag }) =>
         tag.endsWith("_retire_legacy_proxy_sources"),
       );
-      // The credential cutover leaves the legacy tables and Source ownership
-      // predicates used by the retirement guard available in recognized history.
-      if (cutover >= 0 && installedCount > cutover && installedCount <= retirement) {
+      // 0084 adds egress_installations.retired, the last field the verified guard needs.
+      if (retiredEgress >= 0 && installedCount > retiredEgress && installedCount <= retirement) {
         const guard = migrations[retirement]?.sql[0];
         if (!guard) {
           refuse("the pending legacy Proxy retirement has no readiness guard");

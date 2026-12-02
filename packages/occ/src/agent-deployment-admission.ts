@@ -13,6 +13,7 @@ import {
   assertExecutionReleaseAllowed,
   inferenceKeyDestination,
   isSourceProviderPresetId,
+  modelProviderRequestApproved,
   sandboxNetworkGrantsWithinCeiling,
   validRequestPath,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
@@ -84,7 +85,11 @@ import { resolveConfiguredHarnessId, type ModelPolicyAgent } from "./configured-
 import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
 import type { ControllerWorkRecorder } from "./controller-work-recorder.ts";
-import type { AgentCredentialAccess } from "./agent-credential-access.ts";
+import {
+  qualifyStaticModelTemplate,
+  type AgentCredentialAccess,
+  type StaticTemplateVersion,
+} from "./agent-credential-access.ts";
 import {
   runtimeCredentialOperation,
   runtimeCredentialStatus,
@@ -130,6 +135,15 @@ export interface FirstDeploymentGuard {
     { readonly prepared: PreparedDeploymentChannels } | { readonly error: unknown };
 }
 
+/** Input for resolving a model credential profile from a built-in preset or Static Template. */
+export type ModelCredentialPresetInput = (
+  | { readonly presetId: string; readonly template?: undefined }
+  | { readonly template: StaticKeyTemplateValues; readonly presetId?: undefined }
+) & {
+  readonly configuration: Readonly<Record<string, unknown>>;
+  readonly harness: RevisionHarnessDescriptor;
+};
+
 /** A composition-owned, reviewed credential profile for an explicitly selected model. */
 export interface ModelCredentialPreset {
   readonly providerId: string;
@@ -153,9 +167,17 @@ export type AgentModelGrant = (input: {
   readonly harness: RevisionHarnessDescriptor;
 }) => Extract<DeploymentRequestMatch, { subject: "agent" }> | undefined;
 
+type ModelCredentialAuthority =
+  | { readonly kind: "preset"; readonly presetId: SourceProviderPresetId | "builtin_codex" }
+  | {
+      readonly kind: "static_template";
+      readonly template: StaticTemplateVersion;
+    };
+
 interface PreparedModelCredentialDeployment {
   readonly agentGrant: ReturnType<AgentModelGrant>;
   readonly source: Readonly<CredentialSource>;
+  readonly authority: ModelCredentialAuthority;
   readonly preset: ModelCredentialPreset;
   readonly hostedAccountRequests?: ReturnType<NonNullable<PluginDriver["hostedAccountRequests"]>>;
   readonly owner: InstalledDriver;
@@ -235,12 +257,7 @@ export interface DeploymentAdmissionDependencies {
   readonly ownedTokenServiceDriver: (instanceId: string) => TokenServiceDriver;
   readonly sandboxNetworkPolicyCeiling: readonly SandboxNetworkGrant[];
   readonly modelCredentialPreset:
-    | ((input: {
-        readonly presetId: string;
-        readonly configuration: Readonly<Record<string, unknown>>;
-        readonly harness: RevisionHarnessDescriptor;
-      }) => ModelCredentialPreset | undefined)
-    | undefined;
+    ((input: ModelCredentialPresetInput) => ModelCredentialPreset | undefined) | undefined;
   readonly agentModelGrant: AgentModelGrant | undefined;
   readonly supportsCredentialDeployment:
     | ((input: {
@@ -250,6 +267,50 @@ export interface DeploymentAdmissionDependencies {
       }) => boolean)
     | undefined;
   readonly workRecorder: Pick<ControllerWorkRecorder, "record">;
+}
+
+function isFixedCodexModel(authority: ModelCredentialAuthority): boolean {
+  return (
+    authority.kind === "preset" &&
+    (authority.presetId === "builtin_codex" || authority.presetId === "codex-pat")
+  );
+}
+
+function frozenModelRouteMatches(
+  harness: RevisionHarnessDescriptor,
+  authority: ModelCredentialAuthority,
+  preset: ModelCredentialPreset,
+): boolean {
+  if (isFixedCodexModel(authority)) {
+    return !Object.hasOwn(harness.configuration ?? {}, "modelProvider");
+  }
+  const resolved = asRecord(harness.configuration?.modelProvider);
+  try {
+    const { provider } = preset;
+    if (
+      !provider ||
+      !resolved ||
+      resolved.protocol !== provider.protocol ||
+      typeof resolved.baseUrl !== "string"
+    ) {
+      return false;
+    }
+    const approved = inferenceKeyDestination(provider.baseUrl, provider.protocol);
+    const frozen = inferenceKeyDestination(resolved.baseUrl, provider.protocol);
+    if (!isDeepStrictEqual(frozen, approved)) {
+      return false;
+    }
+    if (authority.kind === "preset") {
+      return true;
+    }
+    return (
+      modelProviderRequestApproved(provider, authority.template) &&
+      preset.destinations.length === 1 &&
+      isDeepStrictEqual(preset.destinations[0], approved)
+    );
+  } catch {
+    return false;
+  }
 }
 
 export function createAgentDeploymentAdmission(dependencies: DeploymentAdmissionDependencies) {
@@ -288,7 +349,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     if (
       !isManagedTokenServiceSource(source) ||
       source.state !== "ready" ||
-      source.connectionTemplateId !== undefined ||
+      (source.type !== "static" && source.connectionTemplateId !== undefined) ||
       source.tokenServiceInstanceId !== auth.tokenServiceInstanceId ||
       source.type !== auth.sourceType
     ) {
@@ -297,16 +358,26 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     return source;
   }
 
-  function permittedModelCredentialPresetId(
+  async function resolveModelCredentialAuthority(
+    state: PlatformUnitOfWork,
+    agent: Readonly<Agent>,
     source: CredentialSource,
-  ): SourceProviderPresetId | "builtin_codex" {
+  ): Promise<ModelCredentialAuthority> {
     if (source.type === "static") {
+      if (source.connectionTemplateId !== undefined) {
+        const template = await qualifyStaticModelTemplate(
+          state,
+          agent.namespaceId,
+          source.connectionTemplateId,
+        );
+        return { kind: "static_template", template };
+      }
       const presetId = source.config[SOURCE_PROVIDER_PRESET_CONFIG_KEY];
       if (isSourceProviderPresetId(presetId)) {
-        return presetId;
+        return { kind: "preset", presetId };
       }
     } else if (source.type === "oauth2-refresh-token" && source.consent.kind === "builtin_codex") {
-      return "builtin_codex";
+      return { kind: "preset", presetId: "builtin_codex" };
     }
     throw new ResourceStateConflictError(
       "The Harness credential source has no permitted model provider preset.",
@@ -316,36 +387,52 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
   function prepareModelCredentialDeployment(
     agent: Readonly<Agent>,
     source: CredentialSource | undefined,
-    presetId: SourceProviderPresetId | "builtin_codex" | undefined,
+    authority: ModelCredentialAuthority | undefined,
     harness: RevisionHarnessDescriptor,
     configuration: OpenClawConfigurationDocument,
     sandbox: SandboxDriver | undefined,
   ): PreparedModelCredentialDeployment | undefined {
     const agentGrant = dependencies.agentModelGrant?.({ agent, source, harness, sandbox });
-    if (!source || !presetId) {
+    if (!source || !authority) {
       return undefined;
     }
     const delivery = prepareCredentialDelivery(sandbox);
     let preset: ModelCredentialPreset | undefined;
     try {
-      preset = dependencies.modelCredentialPreset?.({ presetId, configuration, harness });
+      preset = dependencies.modelCredentialPreset?.(
+        authority.kind === "preset"
+          ? { presetId: authority.presetId, configuration, harness }
+          : { template: authority.template, configuration, harness },
+      );
     } catch {
       preset = undefined;
     }
     if (preset === undefined) {
       throw new ResourceStateConflictError(
-        "The selected model has no matching approved source preset and explicit inference route.",
+        authority.kind === "static_template"
+          ? "The selected model route is not approved by the Harness credential source's Connection Template."
+          : "The selected model has no matching approved source preset and explicit inference route.",
       );
     }
-    return { source, preset, agentGrant, ...delivery };
+    if (!frozenModelRouteMatches(harness, authority, preset)) {
+      throw new ResourceStateConflictError(
+        "The frozen Harness model route does not match the admitted source preset.",
+      );
+    }
+    return { source, authority, preset, agentGrant, ...delivery };
   }
 
   function admitModelCredentialBinding(
-    { source, preset, agentGrant, hostedAccountRequests = [] }: PreparedModelCredentialDeployment,
+    {
+      source,
+      authority,
+      preset,
+      agentGrant,
+      hostedAccountRequests = [],
+    }: PreparedModelCredentialDeployment,
     networkGrants: readonly SandboxNetworkGrant[],
   ) {
-    const presetId = permittedModelCredentialPresetId(source);
-    const fixedCodexModel = presetId === "builtin_codex" || presetId === "codex-pat";
+    const fixedCodexModel = isFixedCodexModel(authority);
     const presetBinaries = preset.binaries ?? (preset.defaultBinary ? [preset.defaultBinary] : []);
     const automaticNetwork: DeploymentRequestMatch[] = [];
     const requests: DeploymentRequestMatch[] = preset.destinations.map((destination) => {
@@ -1218,8 +1305,12 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         );
       }
       const modelSource = await lockModelCredentialSource(state, lockedAgent, harnessAuth);
-      const presetId = modelSource && permittedModelCredentialPresetId(modelSource);
-      const modelPreset = presetId === "builtin_codex" ? undefined : presetId;
+      const modelAuthority =
+        modelSource && (await resolveModelCredentialAuthority(state, lockedAgent, modelSource));
+      const modelPreset =
+        modelAuthority?.kind === "preset" && modelAuthority.presetId !== "builtin_codex"
+          ? modelAuthority.presetId
+          : undefined;
       const fixedPat = modelPreset === "codex-pat";
       const revisionHarness = immutableCopy({
         ...requestedHarness,
@@ -1240,48 +1331,16 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       const stagedModel = prepareModelCredentialDeployment(
         lockedAgent,
         modelSource,
-        presetId,
+        modelAuthority,
         revisionHarness,
         configuration.values,
         sandbox,
       );
-      if (stagedModel !== undefined) {
-        let matches: boolean;
-        if (
-          fixedPat ||
-          (stagedModel.source.type === "oauth2-refresh-token" &&
-            stagedModel.source.consent.kind === "builtin_codex")
-        ) {
-          // Built-in account destinations come from the fixed server-owned preset.
-          matches = !Object.hasOwn(revisionHarness.configuration ?? {}, "modelProvider");
-        } else {
-          const resolvedProvider = asRecord(revisionHarness.configuration?.modelProvider);
-          try {
-            matches =
-              stagedModel.preset.provider !== undefined &&
-              resolvedProvider?.protocol === stagedModel.preset.provider.protocol &&
-              typeof resolvedProvider.baseUrl === "string" &&
-              isDeepStrictEqual(
-                inferenceKeyDestination(
-                  resolvedProvider.baseUrl,
-                  stagedModel.preset.provider.protocol,
-                ),
-                inferenceKeyDestination(
-                  stagedModel.preset.provider.baseUrl,
-                  stagedModel.preset.provider.protocol,
-                ),
-              );
-          } catch {
-            matches = false;
-          }
-        }
-        if (!matches) {
-          throw new ResourceStateConflictError(
-            "The frozen Harness model route does not match the admitted source preset.",
-          );
-        }
-      }
       dependencies.harnessAuth.requireCredentialSourceDrivers(harnessAuth, sandbox);
+      const modelTemplate =
+        modelSource && modelAuthority?.kind === "static_template"
+          ? { sourceId: modelSource.id, version: modelAuthority.template }
+          : undefined;
       const admittedSources = await dependencies.credentialAccess.admitCredentialSources(
         state,
         principalId,
@@ -1292,6 +1351,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         compute,
         selectedPlugins,
         releases,
+        modelTemplate,
       );
       const credentialSources = admittedSources.snapshots;
       const { secretBindings, secretDriver, gatewayTokenServiceInstanceId } =

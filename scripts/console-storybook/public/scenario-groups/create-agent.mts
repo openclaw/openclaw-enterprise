@@ -2721,6 +2721,7 @@ export const createAgentProvisioningScenarios = {
       "The request log shows GET /installation refused and GET /namespaces/…/agent-capabilities answered.",
       "Enable browser chat is disabled. Its hint says browser chat is not enabled on this installation and asks an Installation administrator to enable it, without offering a capability retry.",
       'The form starts with the badge "From Preset · default-codex", and no mid-form note asks for Installation access.',
+      "Choose an existing API key Secret and enter a model ID. In Agent name, press Enter to confirm text with an input method. The name keeps focus and the request log shows no validation or save. After composition ends, press Enter again to create the Agent.",
     ],
     gap: "The member creation browser test uses a member account and the real Installation permission check.",
   },

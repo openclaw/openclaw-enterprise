@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
-updated: 2026-11-30
-last_updated_session: authoring-run/0e5daf41-ef87-473c-8d11-9eef3d472460
+updated: 2026-12-03
+last_updated_session: authoring-run/98a1b7bc-9d2f-4e8c-a0af-c90a13b64bd3
 ---
 
 # Production image upgrade flow
@@ -143,35 +143,31 @@ Different immutable Secret data requires a staged successor via
 `--candidate-values`. Prepared attempts keep their recorded Secret. Denied
 mutable Secret update reviews block preparation. Inconclusive reviews warn.
 
-`preflight_startup` dry-runs Certificate admission before Jobs (45-second
-timeout, including 30 seconds for the webhook). Failure retains protected
-diagnostics and blocks shutdown.
+`preflight_startup` dry-runs Certificate admission (45 seconds, including 30
+for the webhook). Failure preserves protected diagnostics and blocks shutdown.
 
 `scripts/upgrade-startup-preflight.ts` builds single-Pod Jobs with candidate
-images, credentials, mounts, deadline and zero retries. UID changes, multiple
+images, credentials, mounts, deadlines and zero retries. UID changes, extra
 children or Job failure override Pod success.
 
 `migrationMode` rejects invalid or new-install Jobs. `migrationJob` preserves
-policy labels. Separate mode (`--require-current`) requires
-`migration.checked-for-installation`. Record rechecked migrator and CA Secret
-identities after cleanup.
+policy labels. Separate mode requires `migration.checked-for-installation`
+with `--require-current`. After cleanup, record verified migrator and CA Secret IDs.
 
-Before Agent or writer Stop, `scripts/migration-history.mjs:migrateWithHistory`
-checks [0095/0097 cutover and OAuth blockers](production-startup.md) and, after
-cutover, unsettled legacy Proxy delivery. Apply rechecks. Settlement advice
-requires a failed Job with one migration refusal event.
+Before shutdown, `scripts/migration-history.mjs:migrateWithHistory` checks
+[cutover and OAuth blockers](production-startup.md). Schemas 0084–0105 also
+support preflight for unsettled legacy Proxy delivery. Migration always checks
+before retirement. Settlement advice requires one refusal in a failed Job.
 
-The API Job tests themes. Both Jobs load startup and Installation configuration
-offline and test token file readability without reading tokens.
+Both Jobs check offline configuration and token file readability. The API tests themes.
 
 `connectionPlan` retains private OIDC CA mounts and database preload. A read-only
 `OCC_DATABASE_URL` query compares Installation IDs with OCC and the Secret
-(five seconds per statement or lock, 15 overall). Logs omit connection errors
-and rows.
+(five seconds per statement or lock, 15 overall). Logs omit connection errors and rows.
 
 `preflight_resume` checks history and writer identities before shutdown or Helm,
-even when stopped. Completed Helm releases skip these Jobs. Preflight verifies
-Job and Pod identities around log retrieval and rejects NUL bytes.
+even when stopped. Completed releases skip these Jobs. Preflight verifies Job
+and Pod identities around log retrieval and rejects NUL bytes.
 `formatStartupConfigurationFailure` reports up to 32 field diagnostics.
 
 Kubernetes Compute uses the Pod service account and refuses single-cluster
@@ -366,6 +362,8 @@ requires no Agents or Secrets.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-03 02:45: Trace the legacy Proxy preflight check. (authoring-run/98a1b7bc-9d2f-4e8c-a0af-c90a13b64bd3 - c88c588767c57447709b835ca51f75927566df81)
 
 - 2026-11-30 09:00: Align OAuth refusals. (authoring-run/0e5daf41-ef87-473c-8d11-9eef3d472460 - 3f70e22c6895cab83c64ee5d3cb0e5f49bfb6e9d)
 

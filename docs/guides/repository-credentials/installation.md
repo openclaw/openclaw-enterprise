@@ -307,12 +307,15 @@ A worker Pod restart, such as a rollout, upgrade or node drain, stops the
 credential service and its in-memory sessions. On a normal shutdown the service
 records that each session is disposed. At its next maintenance pass, within
 about 30 seconds, the worker opens a new session for each running version and
-delivers new session files. This recreates each dedicated Codex Pod; Git works
-again without a new deployment, and the deployment status does not change. The
-Agent's workspace volume keeps `/home/node/workspace`, generated images and
-Codex thread history. Other Pod-local state is lost: files elsewhere in the home
-directory or in `/tmp`, and running processes. Plan restarts for times when
-Agents are idle.
+delivers new session files. This recreates each dedicated Codex Pod. Git access
+resumes without a new deployment or a change in deployment status. The Agent's
+[workspace volume](../../reference/drivers/kubernetes-compute/storage-and-credentials.md#harness-storage)
+keeps `/home/node/workspace`, generated images and the Codex session files in
+`/home/node/.codex/sessions`. Codex can show an empty thread history after Pod
+replacement even when those files remain. Before retrying an interrupted push,
+check whether the remote branch already contains your commit. Pod replacement
+stops running processes and discards files outside persistent mounts, including
+files in `/tmp`. Plan restarts for times when Agents are idle.
 
 If the service stops without recording disposal, for example when its container
 is killed, the worker cannot prove the old session ended and does not replace it.

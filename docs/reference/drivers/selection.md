@@ -53,8 +53,8 @@ in either mode.
 | `iam`              | [IAMDriver](iam.md)                                                         | Required in Installation YAML; bundled native IAM or installed package.                                                                                                                                |
 | `compute`          | [ComputeDriver](compute.md)                                                 | Required in Installation YAML; bundled Kubernetes, bundled SSH, or installed package.                                                                                                                  |
 | `secret`           | [SecretDriver](secret.md)                                                   | Required in trusted Installation YAML, including SSH; bundled Kubernetes only.                                                                                                                         |
-| `sandbox`          | [SandboxDriver](sandbox.md)                                                 | Optional; bundled OpenShell or installed package, and currently requires bundled Kubernetes Compute.                                                                                                   |
-| `credential_proxy` | [CredentialProxyDriver](credential-proxy.md#interface)                      | Selected with TokenService and an advertising Sandbox registration. No separate YAML setting.                                                                                                          |
+| `sandbox`          | [SandboxDriver](sandbox.md)                                                 | Optional. OpenShell, [Strands Box](strands-box.md), and installed Sandbox packages require bundled Kubernetes Compute.                                                                                 |
+| `credential_proxy` | [CredentialProxyDriver](credential-proxy.md#interface)                      | OCC selects the Proxy with its Sandbox for managed delivery. Startup rejects the retired `drivers.credential_proxy` setting.                                                                           |
 | `token_service`    | [TokenServiceDriver][token-service-contract]                                | Optional `occ` with Installation-private Secret storage, or `openshell` for the [development preview](../credential-sources/managed-static.md#preview-openshell-custody). Both use `{}` configuration. |
 | `service_account`  | [ServiceAccountDriver](service-account.md)                                  | Optional bundled ChatGPT Backend member; no installed-package selector.                                                                                                                                |
 | `plugin`           | [PluginDriver](plugin.md)                                                   | Optional: `occ-plugin`, `codex-plugin`, or both, by Harness.                                                                                                                                           |
@@ -66,12 +66,12 @@ Credential Gateway (`credential_gateway`) and Credential Refresh
 (`credential_refresh`) selections are retired and unsupported. Enroll managed
 credentials through TokenService instead.
 
-With OCC TokenService, an installed Sandbox package can return one registration
-for `sandbox` and `credential_proxy`. Select the package under
-`drivers.sandbox` and set `drivers.token_service.id` to `occ`. No separate
-delivery setting is needed. New staged credential deployments still require
-the bundled OpenShell policy check. To retire delivered Source copies, OCC
-needs the OpenShell Credential Proxy and the Sandbox placement.
+With OCC TokenService, select the Sandbox under `drivers.sandbox` and set
+`drivers.token_service.id` to `occ`. An installed Sandbox package can register
+both `sandbox` and `credential_proxy`. For managed deployments, OCC checks
+the policy against the OpenShell pair or the
+[Strands Box preview](strands-box.md#use-a-managed-openai-source).
+To retire delivered Source copies, OCC needs the paired Proxy and the Sandbox placement.
 
 Installed packages run unsandboxed with control-plane authority and
 access to controller credentials, database state, and Kubernetes identity.

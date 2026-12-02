@@ -1,9 +1,9 @@
 # Upgrade retired credential delivery
 
-Before stopping Agents for an upgrade from Credential Gateway or Credential
-Refresh, inventory each affected Namespace, Source type and ID, Agent binding,
-active revision, retained Agent revisions with Repository credentials, and pending
-operation without recording credential values. A retained standalone v8 Agent
+Before stopping Agents for an upgrade from Credential Gateway, Credential
+Refresh, or the legacy Credential Proxy, inventory each affected Namespace,
+Source type and ID, Agent binding, active revision, retained Agent revisions with
+Repository credentials, and pending operation. Omit credential values. A retained standalone v8 Agent
 revision blocks migration if it has Repository credentials without Source-backed
 authorization, even after Stop. Legacy Gateway OAuth client-credentials tool
 Sources are dropped and have no TokenService
@@ -12,12 +12,15 @@ workflow for those tools before starting the cutover. Keep the inventory for
 the OpenShell operator. Existing OAuth grant or confidential Client custody
 also requires an approved transfer or confirmed reset; Stop does not resolve it.
 
-Stop affected Agents and settle work with the old release. Complete, cancel, or
-let pending Codex device logins expire. Revoke
-older ServiceAccount-issued PATs through their original release before migration.
+Stop affected Agents and settle work with the old release. On older databases,
+[upgrade preflight](../../flows/coordinated-production-upgrade.md#1-prepare-the-candidate)
+can pass with pending legacy Proxy work. The migration then refuses to proceed.
+Complete, cancel, or let pending Codex device logins expire. Revoke older
+ServiceAccount-issued PATs through their original release before migration.
 
 Remove `credential_gateway` and `credential_refresh` from the Installation and
-OpenShell Backend configuration. The image upgrade helper rejects these Driver
+OpenShell Backend configuration. Remove the retired `drivers.credential_proxy`
+setting from the Installation. The image upgrade helper rejects these Driver
 changes. Review and rehearse a coordinated upgrade with the target chart,
 controller, and Installation settings. Use the [Installation-change guide](production-installation-changes.md)
 for Secret and checksum handling only; do not apply its old-controller upgrade
@@ -32,11 +35,11 @@ with `409`. For Codex, automatic first-deploy admission requires exactly one
 ceiling-qualified Codex executable for the preset requests; if a mixed-architecture
 ceiling permits both stock Codex binaries, save an exact Agent grant for the
 executable on the selected runtime (see [native model requests](../../reference/credential-sources/managed-static.md#native-model-requests)).
-The migration drops Gateway Source records and clears their draft assignments;
-it does not transfer credentials or clean external Providers. Keep the OpenShell
-gateway service and unrelated credential material. After upgrade, enroll replacement
-Sources, grant Agent access, deploy, and verify a model turn and each required
-allowed and denied Git operation. Issue fresh ServiceAccount PATs as needed.
+The upgrade removes Gateway and settled legacy Proxy Source records and their
+draft assignments. It transfers no credentials and leaves external Providers in place.
+Keep the OpenShell gateway service and unrelated credential material. After
+upgrade, enroll replacement Sources, grant Agent access, deploy, and verify a
+model turn and each required allowed and denied Git operation. Issue fresh ServiceAccount PATs as needed.
 Remove only the old Providers and profiles identified by the inventory and
 verified ownership. A controller rollback does not restore their state or
 authority. Restore a database only with a matching schema and release under an

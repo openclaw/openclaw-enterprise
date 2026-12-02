@@ -8,7 +8,7 @@ last_verified: "2026-11-04"
 
 ## Overview
 
-From the repository root, use official OpenShell `v0.1.9`. See [test setup](#test-setup-and-cleanup).
+From the repository root, use official OpenShell `v0.1.11`. See [test setup](#test-setup-and-cleanup).
 
 ## Start a reusable development environment
 
