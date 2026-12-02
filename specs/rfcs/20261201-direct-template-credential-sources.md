@@ -19,7 +19,7 @@ author: freeqaz
 
 ## Summary and motivation
 
-OpenClaw Enterprise already supports [Connection Templates](../../docs/reference/connection-templates.md) for administrator-approved REST APIs (`static_bearer` API keys and `manual` OAuth refresh tokens) backed by TokenService Credential Sources, but [agent credential admission](../../packages/occ/src/agent-credential-access.ts) rejects attaching Template-associated Sources directly on `agent.credentialSources` (`409`). Today, the only path goes through a Harness-specific Plugin Driver (`agent.plugins`), which supplies the placeholder name and HTTP methods.
+OpenClaw Enterprise already supports [Connection Templates](../../docs/reference/connection-templates.md) for administrator-approved REST APIs (`static` API keys and `manual` OAuth refresh tokens) backed by TokenService Credential Sources, but [agent credential admission](../../packages/occ/src/agent-credential-access.ts) rejects attaching Template-associated Sources directly on `agent.credentialSources` (`409`). Today, the only path goes through a Harness-specific Plugin Driver (`agent.plugins`), which supplies the placeholder name and HTTP methods.
 
 That coupling creates two problems:
 
@@ -28,8 +28,8 @@ That coupling creates two problems:
 
 This RFC enables **direct, harness-agnostic attachment of Template-associated Credential Sources** on `agent.credentialSources` across OpenShell and Strands Box:
 
-1. **Direct binding:** Operators pair a ready `static_bearer` or `manual` OAuth `sourceId` with a placeholder name (`environment`) on the Agent draft.
-2. **Template-owned HTTP policy:** `manual` OAuth Templates gain per-destination `methods` (matching `static_bearer`), keeping the Connection Template—never the Agent draft—as the sole authority for host, port `443`, paths, methods, and Bearer presentation.
+1. **Direct binding:** Operators pair a ready `static` or `manual` OAuth `sourceId` with a placeholder name (`environment`) on the Agent draft.
+2. **Template-owned HTTP policy:** `manual` OAuth Templates gain per-destination `methods` (matching `static`), keeping the Connection Template—never the Agent draft—as the sole authority for host, port, paths, methods, and Bearer presentation.
 3. **Unified contract:** OCC freezes the Template version and admitted HTTP rules onto the revision under `consumer.kind: "credential_source"` with no new IAM permissions; the Sandbox proxy substitutes the real Bearer token only on matching requests.
 
 <a id="goals"></a>
@@ -84,7 +84,7 @@ The dashed arrows show the proposal. Agent code can use the credential without r
 
 OpenClaw Control Plane (OCC) checks the binding at draft save and again at deployment. The Source must be ready. Its Template must be visible in the Namespace and its current version must meet the rules below. The Agent revision captures the Template ID, version, permitted requests and placeholder name. Editing the Template affects future deployments. To take access away from a running Agent, use [withdrawal](../../docs/reference/credential-sources/withdrawal.md).
 
-A `static_bearer` Template specifies a `method` per destination. A `manual` OAuth Template must list `methods` for every destination, have [verified endpoints](20261125-oauth-endpoint-authority.md), and match live consent on mode, issuer and token URL. Both accept `GET`, `POST`, `PUT`, `PATCH`, `DELETE` and `HEAD`. Paths are exact or end in `/**`. Manual Templates without methods and MCP discovery stay on the Plugin path. Embedded OpenClaw and deployments without a Sandbox refuse direct attachment.
+A `static` Template specifies a `method` per destination. A `manual` OAuth Template must list `methods` for every destination, have [verified endpoints](20261125-oauth-endpoint-authority.md), and match live consent on mode, issuer and token URL. Both accept `GET`, `POST`, `PUT`, `PATCH`, `DELETE` and `HEAD`. Paths are exact or end in `/**`. Every destination must name a DNS host (not an IP address) on port `443`; OCC refuses to bind a Source whose Template has any other destination. Manual Templates without methods and MCP discovery stay on the Plugin path. Embedded OpenClaw and deployments without a Sandbox refuse direct attachment.
 
 <a id="openshell-projection-executable-scoped"></a>
 <a id="strands-box-projection-subject-agent"></a>
@@ -97,9 +97,9 @@ A `static_bearer` Template specifies a `method` per destination. A `manual` OAut
 | Who allows it?              | The Agent's [network policy](../../docs/reference/sandbox-policies.md) names the executable, exact host and port within the Installation ceiling. | The Installation administrator approves the Connection Template, grants `credential_source:operate`, and lists each destination host (`port: 443`) in `policy.network.endpoints` for an Agent with a stock Box grant. |
 | How does withdrawal finish? | The Worker removes that binding from the running Sandbox and verifies removal. The Agent and its separate repository grant can keep running.      | **Stop the Agent** and confirm Pod retirement. Until then, withdrawal stays pending.                                        |
 
-On **OpenShell 0.1.9**, HTTP rules replace the broader port grant. The Driver denies `HEAD` when the Template allows `GET` without `HEAD`. OpenShell does not strictly check Bearer format or require TLS. Even a matching plaintext request on port 443 can receive the token. Before it pushes a renewed OAuth token, OCC rechecks the Agent's Source permission, the user's consent and the binding's withdrawal state.
+On **OpenShell** (observed on 0.1.9; OCE now pins 0.1.11), HTTP rules replace the broader port grant, and a `GET` rule also allows `HEAD`. When the Template of a direct binding allows `GET` without `HEAD`, the Driver adds a `HEAD` deny rule; OCC refuses the deployment if that rule would block a `HEAD` the same binding allows on a narrower path. A Plugin binding gets no deny rule: OCC refuses its deployment unless a static Template, or a manual OAuth Template with `methods`, also permits `HEAD` for the same host, port and path. Adding `methods` to a Template can therefore refuse the next deployment of an existing Plugin Agent. OpenShell does not strictly check Bearer format or require TLS. Even a matching plaintext request on port 443 can receive the token. Before it pushes a renewed OAuth token, OCC rechecks the Agent's Source permission, the user's consent and the binding's withdrawal state.
 
-On **Box**, direct access requires Dedicated Codex with a staged model grant. Box permits `/usr/bin/curl` and refuses overlapping path prefixes across bindings and public routes, even for different methods. The trusted credential service in the Pod supplies the token to Box.
+On **Box**, direct access requires Dedicated Codex with a staged model grant. Box lets the Agent start `/usr/bin/curl`; its HTTP rules name no executable. On one host and port, Box refuses a path that is a string prefix of another binding's path or of a public route, even for different methods. The trusted credential service in the Pod supplies the token to Box.
 
 [Withdrawing a Box binding](20261130-box-managed-source.md) blocks new starts and further token delivery to that revision, even with the Worker offline. This can also interrupt renewal for other bindings on that Pod, including Git. Withdrawing an API binding leaves the model eligible for chat.
 
@@ -111,7 +111,7 @@ Withdrawal and Stop cannot cancel a request already sent. Revoke the credential 
 
 ### APIs
 
-- Agent create and edit require `credentialSources[].environment` for direct Template Sources and forbid it on model and repository Sources. Use a unique Source ID and a name matching `^[A-Z][A-Z0-9_]*$` of at most 128 characters. OCC rejects [reserved names](../../packages/contracts/src/secret-bindings.ts) and collisions with Configuration variables (after trimming and resolving aliases), Secret bindings and other credential or Driver variables.
+- Agent create and edit require `credentialSources[].environment` for direct Template Sources and forbid it on model and repository Sources. Use a unique Source ID and a name matching `^[A-Z][A-Z0-9_]*$` of at most 128 characters. OCC rejects [reserved names](../../packages/contracts/src/secret-bindings.ts) and collisions with Configuration variables (after trimming and resolving aliases), Secret bindings and other credential or Driver variables. Saving the Agent checks the name rule, the other direct names and Secret binding names; an update repeats this only when it changes the Sources or the Configuration. Deployment checks every collision, including Configuration and Plugin variables, against the current Configuration.
 - Connection Template create and edit accept `destinations[].methods` for manual OAuth. Changing methods creates a new version.
 
 ### IAM
@@ -136,7 +136,7 @@ Exercise the Agent API through Fastify, PostgreSQL, TokenService and a controlle
 
 1. **AC-1** Deploy both Source types through each supported Harness. Verify the frozen version, each placeholder where Agent code reads it, and the real token at the service. Reject missing, duplicate or reserved names, aliases that collide, a name on a model or repository Source, invalid Templates (including wildcard methods), unsupported targets and missing authority.
 2. **AC-2** On OpenShell, allow the report read and deny another path, `POST` and `HEAD`. Refuse ambiguous executables, wildcard or overlapping grants and duplicate native Source use. Confirm live withdrawal preserves repository access. Remove the Agent principal's permission and verify OAuth renewal cannot push a token.
-3. **AC-3** On Box, use curl and Node with a fixed key, then OAuth across renewal in the same Pod. Verify the immutable static key against its proof. With no expiry, Box must never poll for its replacement. Reject stale Kubernetes resource versions on OAuth updates. Check that children cannot read either credential and the launcher environment holds neither direct token. Refuse Agents without a stock Box grant, unlisted endpoints and overlapping prefixes. Withdraw with the Worker offline. Check that starts and fresh token delivery fail, chat still works and a static update returns `409`. Confirm Stop records `revoked` and unblocks the update.
+3. **AC-3** On Box, use curl with a fixed key, then OAuth across renewal in the same Pod. Verify the immutable static key against its proof. With no expiry, Box must never poll for its replacement. Reject stale Kubernetes resource versions on OAuth updates. Check that children cannot read either credential and the launcher environment holds neither direct token. Refuse Agents without a stock Box grant, unlisted endpoints and overlapping prefixes. Withdraw with the Worker offline. Check that starts and fresh token delivery fail, chat still works and a static update returns `409`. Confirm Stop records `revoked` and unblocks the update.
 4. **AC-4** Upgrade PostgreSQL before writing the new bindings. Verify existing model, Plugin and repository revisions remain readable and valid.
 
 <a id="coordination-with-in-flight-credential-10-prs"></a>
