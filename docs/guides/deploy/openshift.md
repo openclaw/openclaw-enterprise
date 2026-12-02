@@ -1,3 +1,8 @@
+---
+tags: [human_verified]
+last_verified: "2026-12-02"
+---
+
 # Prepare OCE for OpenShift
 
 Use this page for OpenShift-specific steps before the shared
