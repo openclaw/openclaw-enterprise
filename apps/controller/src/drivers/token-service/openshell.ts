@@ -413,6 +413,17 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     });
   }
 
+  private deliveryWorkspace(
+    namespace: Readonly<Namespace>,
+    source: CredentialSource,
+    workspaceId: string,
+    signal: AbortSignal,
+  ) {
+    return source.type === "static"
+      ? this.providers.workspaceFor(namespace, signal, workspaceId)
+      : this.providers.renewableWorkspace(namespace, signal, workspaceId);
+  }
+
   /** Look up the authoritative Provider for same-Backend attachment without reading its value. */
   async resolveNativeProvider(
     source: TokenServiceSourceInstance<CredentialSourceReference>,
@@ -427,7 +438,10 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
       providerId,
       source: saved,
     } = await this.savedSource(ref, purpose);
-    const placed = await this.providers.workspaceFor(namespace, signal, workspaceId);
+    const placed =
+      purpose === "withdrawal"
+        ? await this.providers.workspaceFor(namespace, signal, workspaceId)
+        : await this.deliveryWorkspace(namespace, saved, workspaceId, signal);
     return this.providers.readProvider(placed, ref, providerId, signal, saved, purpose);
   }
 
@@ -438,7 +452,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     signal.throwIfAborted();
     const ref = this.ownedRef(source);
     const { namespace, workspaceId, providerId, source: saved } = await this.savedSource(ref);
-    const placed = await this.providers.workspaceFor(namespace, signal, workspaceId);
+    const placed = await this.deliveryWorkspace(namespace, saved, workspaceId, signal);
     const current = await this.providers.readProvider(placed, ref, providerId, signal, saved);
     const operator = this.options.backend.client.credentialClientForNamespace(current.workspace);
     const resolved = await operator.getProviderCredential(
@@ -447,7 +461,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
       nativeCredentialKey(saved),
       signal,
     );
-    const after = await this.providers.workspaceFor(namespace, signal, workspaceId);
+    const after = await this.deliveryWorkspace(namespace, saved, workspaceId, signal);
     if (
       !isDeepStrictEqual(
         current,

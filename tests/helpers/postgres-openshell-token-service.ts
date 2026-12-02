@@ -19,6 +19,7 @@ import {
   oauthIssuerForTokenService,
 } from "../../apps/controller/src/composition/token-service.ts";
 import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
+import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
 import { OpenShellTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/openshell.ts";
 import type { ControllerOptions } from "../../packages/occ/src/index.ts";
 import { controllerIAMConfiguration, defaultUsersIAM } from "./default-users-iam.ts";
@@ -219,4 +220,60 @@ export async function createPostgresOpenShellTokenService(
     occSecretStorage,
     proxy,
   };
+}
+
+export async function checkWorkspaceMembership(
+  t: TestContext,
+  {
+    owner,
+    client,
+    backend,
+    workspace,
+  }: Awaited<ReturnType<typeof createPostgresOpenShellTokenService>>,
+  instance: Parameters<OpenShellTokenServiceDriver["resolveNativeProvider"]>[0],
+) {
+  assert.ok(client instanceof GrpcOpenShellGatewayClient);
+  await owner.resolveNativeProvider(instance, t.signal);
+  const operator = backend.client.credentialClientForNamespace(workspace);
+  const read = operator.getProviderCredential.bind(operator);
+  let exclusive = false;
+  const membership = t.mock.method(client, "hasNoWorkspaceMembers", async () => exclusive);
+  const credential = t.mock.method(
+    operator,
+    "getProviderCredential",
+    async (...args: Parameters<typeof read>) => {
+      const result = await read(...args);
+      exclusive = false;
+      return result;
+    },
+  );
+  try {
+    // Stop new delivery when a member joins, but keep the original Provider available for withdrawal.
+    const refused = /exclusively managed Workspace/;
+    await assert.rejects(owner.resolveNativeProvider(instance, t.signal), refused);
+    await assert.rejects(owner.resolveCredential(instance, t.signal), refused);
+    assert.equal(credential.mock.callCount(), 0);
+    await owner.resolveNativeProvider(instance, t.signal, "withdrawal");
+
+    // Membership can also change during the operator read. Discard the returned credential.
+    exclusive = true;
+    await assert.rejects(owner.resolveCredential(instance, t.signal), refused);
+    assert.equal(credential.mock.callCount(), 1);
+
+    // An unavailable membership check after the read must also block disclosure.
+    exclusive = true;
+    membership.mock.mockImplementation(async () => {
+      if (!exclusive) {
+        throw new Error("Membership read unavailable");
+      }
+      return true;
+    });
+    await assert.rejects(
+      owner.resolveCredential(instance, t.signal),
+      /Membership read unavailable/,
+    );
+  } finally {
+    credential.mock.restore();
+    membership.mock.restore();
+  }
 }
