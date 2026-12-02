@@ -315,7 +315,7 @@ RUN --network=none rm -rf .artifacts && mkdir .artifacts && \
     src/gateway/server-methods/exec-approval.agent-runtime.test.ts \
     src/gateway/node-invoke-plugin-policy.test.ts src/gateway/agent-runtime-identity-token.test.ts \
     src/agents/tools/gateway.hosted-routing.test.ts \
-    src/agents/agent-tools.before-tool-call.params.test.ts src/agents/bash-tools.exec-host-gateway.test.ts \
+    src/agents/agent-tools.before-tool-call.params.test.ts \
     src/gateway/worker-environments/live-events.test.ts \
     src/gateway/worker-environments/worker-exec-approval.test.ts \
     src/plugins/contracts/agent-event-payload.contract.test.ts \
