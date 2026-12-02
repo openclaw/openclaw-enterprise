@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { readFile, stat, writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import type { TestContext } from "node:test";
 
@@ -46,6 +46,7 @@ import {
   waitForOpenShellRevisionActivation,
 } from "./openshell-kubernetes-real.mjs";
 import { createPostgresAgentApp } from "./postgres-agent-app.mjs";
+import { protectedText } from "./qa-secrets.ts";
 import { databaseUrl } from "./postgres-database.mjs";
 import { temporaryDirectory } from "./temporary-directory.ts";
 import { waitFor } from "./wait-for.ts";
@@ -109,13 +110,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
   assert.ok(modelName.trim(), "The real OpenClaw startup requires an authorized model.");
   let slackToken: string | undefined;
   if (slackTokenFile !== undefined) {
-    assert.equal(
-      (await stat(slackTokenFile)).mode & 0o077,
-      0,
-      "The Slack token file must be private.",
-    );
-    slackToken = (await readFile(slackTokenFile, "utf8")).trim();
-    assert.ok(slackToken, "The Slack token file is empty.");
+    slackToken = await protectedText(slackTokenFile, "Slack MCP token");
   }
   const platformNamespace = `oce-optional-${randomUUID().slice(0, 8)}`;
   const resources: {
