@@ -2190,6 +2190,27 @@ test(
   enforceDedicatedGatewayToolAllowlist,
 );
 
+function decodeNodeSecretValue(value) {
+  return Buffer.from(value, "base64").toString("utf8");
+}
+
+function workspaceNodeSecret({ driver, revision, namespace }, data) {
+  const manifest = driver.manifest(
+    "v1",
+    "Secret",
+    driver.workspaceNodeName(revision),
+    driver.workspaceNodeOwnership(revision),
+    { name: namespace, plane: "execution" },
+  );
+  const encode = (value) => Buffer.from(value).toString("base64");
+  return {
+    ...manifest,
+    type: "Opaque",
+    metadata: { ...manifest.metadata, uid: "node-uid", resourceVersion: "1" },
+    data: Object.fromEntries(Object.entries(data).map(([key, value]) => [key, encode(value)])),
+  };
+}
+
 test("provider-owned Harness preparation waits to renew expired setup until its Gateway is ready", async (t) => {
   const provisions = [];
   const sandboxDriver = {
@@ -2202,36 +2223,22 @@ test("provider-owned Harness preparation waits to renew expired setup until its 
       return nativeHarnessResource(context);
     },
   };
-  const { driver, revision, namespace, state, gatewayName, prepare, markReady, read, save } =
-    dedicatedFirstDeployFixture({
-      sandboxDriver,
-      revision: nativeSandboxRevision(sandboxDriver.id),
-    });
+  const fixture = dedicatedFirstDeployFixture({
+    sandboxDriver,
+    revision: nativeSandboxRevision(sandboxDriver.id),
+  });
+  const { state, gatewayName, prepare, markReady, read, save } = fixture;
   assert.equal((await prepare()).ready, false);
   assert.equal(provisions.length, 0);
 
   // An earlier pass issued setup, but the Gateway has not recovered before it expires.
   // These are transport fixtures; the real Compute driver decides when to call the provider.
-  const nodeName = driver.workspaceNodeName(revision);
-  const manifest = driver.manifest(
-    "v1",
-    "Secret",
-    nodeName,
-    driver.workspaceNodeOwnership(revision),
-    { name: namespace, plane: "execution" },
-  );
-  const expired = {
-    ...manifest,
-    type: "Opaque",
-    metadata: { ...manifest.metadata, uid: "node-uid", resourceVersion: "1" },
-    data: Object.fromEntries(
-      Object.entries({
-        setupId: "setup-0",
-        setupCode: "expired-setup-code",
-        expiresAtMs: String(Date.now() - 60_000),
-      }).map(([key, value]) => [key, Buffer.from(value).toString("base64")]),
-    ),
-  };
+  const expired = workspaceNodeSecret(fixture, {
+    setupId: "setup-0",
+    setupCode: "expired-setup-code",
+    expiresAtMs: String(Date.now() - 60_000),
+  });
+  const nodeName = expired.metadata.name;
   save(expired);
   state.enrollmentAvailable = false;
   const waiting = await prepare();
@@ -2254,8 +2261,8 @@ test("provider-owned Harness preparation waits to renew expired setup until its 
   );
   assert.deepEqual(setupVariable.valueFrom, { secretKeyRef: { name: nodeName, key: "setupCode" } });
   const renewed = read("Secret", nodeName);
-  assert.equal(Buffer.from(renewed.data.setupId, "base64").toString("utf8"), "setup-1");
-  assert.equal(Buffer.from(renewed.data.setupCode, "base64").toString("utf8"), "setup-code");
+  assert.equal(decodeNodeSecretValue(renewed.data.setupId), "setup-1");
+  assert.equal(decodeNodeSecretValue(renewed.data.setupCode), "setup-code");
 
   for (const [label, deviceId] of [
     ["invalid device encoding", "%%%"],
@@ -2279,19 +2286,23 @@ test("provider-owned Harness preparation waits to renew expired setup until its 
   }
 });
 
+function recordHarnessWithdrawals(provider) {
+  return async (context) => {
+    provider.withdrawals.push(context);
+    if (provider.withdrawalFailure !== undefined) {
+      throw provider.withdrawalFailure;
+    }
+  };
+}
+
 test("native OpenClaw preparation and activation use only outbound Sandbox enrollment", async () => {
   const provisions = [];
+  const withdrawals = [];
+  const provider = { withdrawals, withdrawalFailure: undefined };
   const sandboxDriver = {
     ...recordingNativeSandbox(provisions),
-    async withdrawHarnessExposure(context) {
-      withdrawals.push(context);
-      if (withdrawalFailure !== undefined) {
-        throw withdrawalFailure;
-      }
-    },
+    withdrawHarnessExposure: recordHarnessWithdrawals(provider),
   };
-  const withdrawals = [];
-  let withdrawalFailure;
   const nativeConfiguration = createHarnessConfiguration("openclaw", "team/model");
   nativeConfiguration.models.providers.openai.baseUrl = "https://api.openai.com/v1";
   nativeConfiguration.models.providers.openai.models[0].baseUrl = "https://api.openai.com:443/v1/";
@@ -2469,16 +2480,13 @@ test("native OpenClaw preparation and activation use only outbound Sandbox enrol
   assert.equal((await prepare()).pendingReason, "WORKSPACE_NODE_PENDING");
   assert.equal(withdrawals.length, 0, "a disconnected receipt must keep diagnostics available");
   const nodeSecret = read("Secret", driver.workspaceNodeName(revision));
-  assert.equal(
-    Buffer.from(nodeSecret.data.setupReceiptDeviceId, "base64").toString("utf8"),
-    "node-1",
-  );
+  assert.equal(decodeNodeSecretValue(nodeSecret.data.setupReceiptDeviceId), "node-1");
   assert.equal(nodeSecret.data.deviceId, undefined);
   assert.equal(nodeSecret.data.enrolledRevisionId, undefined);
   // A deletion the provider does not confirm keeps its class and the pass fails;
   // the provider completes the withdrawal on its next adoption.
   state.connected = true;
-  withdrawalFailure = new Error("OpenShell DeleteService did not confirm deletion.");
+  provider.withdrawalFailure = new Error("OpenShell DeleteService did not confirm deletion.");
   await assert.rejects(prepare(), /did not confirm deletion/);
   assert.equal(withdrawals.length, 1);
   assert.equal(withdrawals[0].revision, revision);
@@ -2487,15 +2495,12 @@ test("native OpenClaw preparation and activation use only outbound Sandbox enrol
   assert.equal(provisions.at(-1).workspaceNodeEnrolled, false);
   // With the device recorded, later passes provision with the node enrolled and withdraw
   // nothing more; readiness still waits for the Gateway carrying that device.
-  withdrawalFailure = undefined;
+  provider.withdrawalFailure = undefined;
   assert.equal((await prepare()).ready, false);
   const confirmedNodeSecret = read("Secret", driver.workspaceNodeName(revision));
   assert.equal(confirmedNodeSecret.data.setupReceiptDeviceId, undefined);
-  assert.equal(Buffer.from(confirmedNodeSecret.data.deviceId, "base64").toString("utf8"), "node-1");
-  assert.equal(
-    Buffer.from(confirmedNodeSecret.data.enrolledRevisionId, "base64").toString("utf8"),
-    revision.id,
-  );
+  assert.equal(decodeNodeSecretValue(confirmedNodeSecret.data.deviceId), "node-1");
+  assert.equal(decodeNodeSecretValue(confirmedNodeSecret.data.enrolledRevisionId), revision.id);
   assert.equal(provisions.at(-1).workspaceNodeEnrolled, true);
   assert.equal(withdrawals.length, 1);
   assert.deepEqual(read("NetworkPolicy", stale.metadata.name), stale);
@@ -2578,43 +2583,49 @@ test("native Sandbox enrollment waits for the bound Gateway before reporting rea
   assert.equal((await prepare()).ready, true);
 });
 
+function nativePreparationFixture({ namespace, workspaceNodePeerLabels } = {}) {
+  const provider = {
+    provisions: [],
+    observations: [],
+    withdrawals: [],
+    status: { state: "starting" },
+    withdrawalFailure: undefined,
+  };
+  const sandboxDriver = {
+    ...recordingNativeSandbox(provider.provisions),
+    async harnessStatus(context) {
+      provider.observations.push(context);
+      if (provider.status instanceof Error) {
+        throw provider.status;
+      }
+      return provider.status;
+    },
+    withdrawHarnessExposure: recordHarnessWithdrawals(provider),
+  };
+  if (workspaceNodePeerLabels) {
+    sandboxDriver.workspaceNodePeerLabels = workspaceNodePeerLabels;
+  }
+  const fixture = dedicatedFirstDeployFixture({
+    sandboxDriver,
+    revision: nativeSandboxRevision(sandboxDriver.id, "info"),
+    namespace,
+  });
+  return { ...fixture, provider };
+}
+
+function heldModelFailure(checkedAt) {
+  return { component: "agent", check: "model-probe", checkedAt, code: "AUTHENTICATION_FAILED" };
+}
+
 // Finding 1642: a native worker under a Sandbox provider holds a failed model check and never
 // connects its node. Compute hands the provider the bearer-passthrough exposure (APP_SERVER_PORT
 // with the APP_TOKEN_SHA verifier, never the token) and, while the node is pending, reads the
 // held failure through the provider to fail the revision with its code.
 test("Kubernetes native Sandbox provisioning fails a revision on the worker's held model-check failure", async () => {
-  const heldFailure = {
-    component: "agent",
-    check: "model-probe",
-    checkedAt: "2026-10-17T08:30:00.000Z",
-    code: "AUTHENTICATION_FAILED",
-  };
-  const provisions = [];
-  const observations = [];
-  const withdrawals = [];
-  let answer = { state: "starting" };
-  let withdrawalFailure;
-  const sandboxDriver = {
-    ...recordingNativeSandbox(provisions),
-    async harnessStatus(context) {
-      observations.push(context);
-      if (answer instanceof Error) {
-        throw answer;
-      }
-      return answer;
-    },
-    async withdrawHarnessExposure(context) {
-      withdrawals.push(context);
-      if (withdrawalFailure !== undefined) {
-        throw withdrawalFailure;
-      }
-    },
-  };
-  const { revision, state, namespace, gatewayName, markReady, prepare } =
-    dedicatedFirstDeployFixture({
-      sandboxDriver,
-      revision: nativeSandboxRevision(sandboxDriver.id, "info"),
-    });
+  const heldFailure = heldModelFailure("2026-10-17T08:30:00.000Z");
+  const { revision, state, namespace, gatewayName, markReady, prepare, provider } =
+    nativePreparationFixture();
+  const { provisions, observations, withdrawals } = provider;
   assert.equal((await prepare()).ready, false);
   markReady(gatewayName);
   assert.equal((await prepare()).ready, false);
@@ -2644,7 +2655,7 @@ test("Kubernetes native Sandbox provisioning fails a revision on the worker's he
   assert.deepEqual(observations[0].requirements.labels, provisions[0].requirements.labels);
   // The held failure fails the revision with its code; a provider cause is dropped, since
   // only MODEL_PROBE_FAILED keeps one.
-  answer = {
+  provider.status = {
     state: "failed",
     runtimeFailure: { ...heldFailure, cause: { kind: "PROVIDER_TEXT", detail: "key sk-123" } },
   };
@@ -2660,7 +2671,7 @@ test("Kubernetes native Sandbox provisioning fails a revision on the worker's he
     { ...heldFailure, code: "not a code" },
     { ...heldFailure, checkedAt: "yesterday" },
   ]) {
-    answer = { state: "failed", runtimeFailure };
+    provider.status = { state: "failed", runtimeFailure };
     await assert.rejects(prepare(), /Runtime failure status returned invalid data/);
   }
   // Finding 1658: a provider that does not answer is no evidence. The read's failure is a
@@ -2670,7 +2681,7 @@ test("Kubernetes native Sandbox provisioning fails a revision on the worker's he
   const unanswered = new DependencyUnavailableError(
     "OpenShell GetService failed with gRPC status 14.",
   );
-  answer = unanswered;
+  provider.status = unanswered;
   await assert.rejects(prepare(), (error) => {
     assert.ok(error instanceof TransientDependencyError, String(error));
     assert.equal(error.dependency, "sandbox_gateway");
@@ -2680,10 +2691,10 @@ test("Kubernetes native Sandbox provisioning fails a revision on the worker's he
     return true;
   });
   const classified = new TransientDependencyError("sandbox_gateway", "timeout", "timed out");
-  answer = classified;
+  provider.status = classified;
   await assert.rejects(prepare(), (error) => error === classified);
   const refusal = new Error("OpenShell refused the observation: PERMISSION_DENIED");
-  answer = refusal;
+  provider.status = refusal;
   await assert.rejects(prepare(), (error) => error === refusal);
   // Every read so far told the provider the node had not enrolled.
   assert.ok(observations.every(({ workspaceNodeEnrolled }) => workspaceNodeEnrolled === false));
@@ -2692,7 +2703,7 @@ test("Kubernetes native Sandbox provisioning fails a revision on the worker's he
   // Once the node has connected the worker is past its checks: nothing more is read, and the
   // exposure the reads used is withdrawn before the revision is ready (finding 1657). A
   // withdrawal the provider cannot confirm keeps the revision unready.
-  answer = { state: "starting" };
+  provider.status = { state: "starting" };
   state.connected = true;
   observations.length = 0;
   // A provider that does not answer the withdrawal is as transient as one that does not
@@ -2700,7 +2711,7 @@ test("Kubernetes native Sandbox provisioning fails a revision on the worker's he
   const unansweredWithdrawal = new DependencyUnavailableError(
     "OpenShell DeleteService failed with gRPC status 14.",
   );
-  withdrawalFailure = unansweredWithdrawal;
+  provider.withdrawalFailure = unansweredWithdrawal;
   await assert.rejects(prepare(), (error) => {
     assert.ok(error instanceof TransientDependencyError, String(error));
     assert.equal(error.code, "SANDBOX_GATEWAY_UNAVAILABLE");
@@ -2712,7 +2723,7 @@ test("Kubernetes native Sandbox provisioning fails a revision on the worker's he
   assert.deepEqual(observations, []);
   // The device is recorded: the provider now provisions with the node enrolled, which has
   // it complete the withdrawal itself, and Compute asks for no second withdrawal.
-  withdrawalFailure = undefined;
+  provider.withdrawalFailure = undefined;
   assert.equal((await prepare()).ready, false);
   markReady(gatewayName);
   assert.equal((await prepare()).ready, true);
@@ -2799,64 +2810,80 @@ test("Kubernetes Sandbox provisioning keeps a revision pending when preparation 
   assert.equal(provisions.length, 2);
 });
 
-// Finding 1671: the node Secret is the Agent's, so a redeploy found a recorded device from its
-// first pass, counted as enrolled, never read the provider's held failure, and created its
-// exposure only to delete it at once; a redeploy holding a failed model check waited for the
-// deadline. Enrollment is per revision: the Secret names the revision whose node readiness saw
-// paired or connected, and a replacement counts as enrolled only once its own node connects.
+// Finding 1671. The node Secret belongs to the Agent across revisions. Crediting a
+// predecessor's enrollment withdrew the exposure too soon and hid the held failure.
 test("Kubernetes native Sandbox redeploy reads the held failure before its own node enrolls", async () => {
-  const heldFailure = {
-    component: "agent",
-    check: "model-probe",
-    checkedAt: "2026-10-17T12:30:00.000Z",
-    code: "AUTHENTICATION_FAILED",
-  };
-  const provisions = [];
-  const observations = [];
-  const withdrawals = [];
-  let answer = { state: "starting" };
-  const sandboxDriver = {
-    ...recordingNativeSandbox(provisions),
-    async harnessStatus(context) {
-      observations.push(context);
-      return answer;
+  await checkPredecessorEnrollment();
+  await checkRecoveredSetupEnrollment();
+  for (const expired of [true, false]) {
+    for (const delivery of ["confirmed", "uncertain"]) {
+      await checkRetainedNodeReceipt({ expired, delivery });
+    }
+  }
+});
+
+function nativeRedeployFixture(data, options) {
+  const fixture = nativePreparationFixture(options);
+  const secret = workspaceNodeSecret(fixture, data);
+  fixture.save(secret);
+  const nodeName = secret.metadata.name;
+  return {
+    ...fixture,
+    nodeName,
+    readNodeSecret: () => fixture.read("Secret", nodeName),
+    markProviderReady(provision) {
+      fixture.state.providerPod = readyNativeHarnessPod(
+        fixture.namespace,
+        provision.requirements.labels,
+      );
     },
-    async withdrawHarnessExposure(context) {
-      withdrawals.push(context);
-    },
   };
-  const nativeRevision = nativeSandboxRevision(sandboxDriver.id, "info");
-  const encode = (value) => Buffer.from(value, "utf8").toString("base64");
-  const decode = (value) => Buffer.from(value ?? "", "base64").toString("utf8");
+}
+
+// The redeploy's held failure fails it with its code instead of waiting for the deadline.
+async function checkHeldModelFailure({ provider, prepare }) {
+  const heldFailure = heldModelFailure("2026-10-17T12:30:00.000Z");
+  provider.status = { state: "failed", runtimeFailure: heldFailure };
+  const held = await prepare();
+  assert.equal(held.ready, false);
+  assert.deepEqual(held.runtimeFailure, heldFailure);
+}
+
+// Once this revision connects, its Secret records enrollment and the provider
+// withdraws the exposure exactly once. Subsequent preparation skips the status read.
+async function checkCurrentEnrollment(fixture, { ready, statusReads }) {
+  const { provider, state, prepare, readNodeSecret, revision } = fixture;
+  provider.status = { state: "starting" };
+  state.connected = true;
+  assert.equal((await prepare()).ready, ready);
+  const { data } = readNodeSecret();
+  assert.equal(decodeNodeSecretValue(data.enrolledRevisionId), revision.id);
+  assert.equal(decodeNodeSecretValue(data.deviceId), "node-1");
+  assert.equal(provider.withdrawals.length, 1);
+  assert.equal(provider.withdrawals[0].workspaceNodeEnrolled, true);
+  assert.equal(provider.observations.length, statusReads);
+  if (!ready) {
+    fixture.markReady(fixture.gatewayName);
+  }
+  assert.equal((await prepare()).ready, true);
+  assert.equal(provider.provisions.at(-1).workspaceNodeEnrolled, true);
+  assert.equal(provider.withdrawals.length, 1);
+  assert.equal(provider.observations.length, statusReads);
+}
+
+async function checkPredecessorEnrollment() {
   // The predecessor enrolled the Agent's device under its own revision.
-  const seedNodeSecret = (fixture, data) => {
-    const nodeName = fixture.driver.workspaceNodeName(fixture.revision);
-    const manifest = fixture.driver.manifest(
-      "v1",
-      "Secret",
-      nodeName,
-      fixture.driver.workspaceNodeOwnership(fixture.revision),
-      { name: fixture.namespace, plane: "execution" },
-    );
-    fixture.save({
-      ...manifest,
-      type: "Opaque",
-      metadata: { ...manifest.metadata, uid: "node-uid", resourceVersion: "1" },
-      data: Object.fromEntries(Object.entries(data).map(([key, value]) => [key, encode(value)])),
-    });
-    return fixture.key("Secret", nodeName);
-  };
-  const redeploy = dedicatedFirstDeployFixture({ sandboxDriver, revision: nativeRevision });
-  const nodeSecretKey = seedNodeSecret(redeploy, {
+  const redeploy = nativeRedeployFixture({
     deviceId: "node-1",
     enrolledRevisionId: "rev_predecessor",
     setupId: "setup-0",
     expiresAtMs: String(Date.now() + 60_000),
   });
-  const { revision, state, namespace, gatewayName, markReady, prepare, objects } = redeploy;
+  const { state, prepare, readNodeSecret, provider } = redeploy;
+  const { provisions, observations, withdrawals } = provider;
   // The Agent's node setup is in place, so the provider is provisioned from the first pass.
   assert.equal((await prepare()).ready, false);
-  markReady(gatewayName);
+  redeploy.markReady(redeploy.gatewayName);
   assert.equal((await prepare()).ready, false);
   assert.equal(provisions.length, 2);
   // The predecessor's enrollment is not this revision's: the provider is told so, so the
@@ -2864,281 +2891,258 @@ test("Kubernetes native Sandbox redeploy reads the held failure before its own n
   assert.ok(provisions.every(({ workspaceNodeEnrolled }) => workspaceNodeEnrolled === false));
   assert.deepEqual(withdrawals, []);
   assert.equal(state.setupCalls, 0, "the Agent's device needs no new setup");
-  state.providerPod = readyNativeHarnessPod(namespace, provisions[0].requirements.labels);
+  redeploy.markProviderReady(provisions[0]);
   const nodePending = await prepare();
   assert.equal(nodePending.ready, false);
   assert.equal(nodePending.pendingReason, "WORKSPACE_NODE_PENDING");
   assert.equal(observations.length, 1);
   assert.equal(observations[0].workspaceNodeEnrolled, false);
-  // The redeploy's held failure fails it with its code instead of waiting for the deadline.
-  answer = { state: "failed", runtimeFailure: heldFailure };
-  const held = await prepare();
-  assert.equal(held.ready, false);
-  assert.deepEqual(held.runtimeFailure, heldFailure);
+
+  await checkHeldModelFailure(redeploy);
   assert.equal(observations.length, 2);
   assert.deepEqual(withdrawals, []);
-  assert.equal(decode(objects.get(nodeSecretKey).data.enrolledRevisionId), "rev_predecessor");
-  // Its own node connects: the Secret now names this revision, the exposure goes before the
-  // revision is ready, and later passes provision with the node enrolled.
-  answer = { state: "starting" };
-  state.connected = true;
-  assert.equal((await prepare()).ready, true);
-  assert.equal(decode(objects.get(nodeSecretKey).data.enrolledRevisionId), revision.id);
-  assert.equal(decode(objects.get(nodeSecretKey).data.deviceId), "node-1");
-  assert.equal(withdrawals.length, 1);
-  assert.equal(withdrawals[0].workspaceNodeEnrolled, true);
-  assert.equal(observations.length, 2);
-  assert.equal((await prepare()).ready, true);
-  assert.equal(provisions.at(-1).workspaceNodeEnrolled, true);
-  assert.equal(withdrawals.length, 1);
-  assert.equal(observations.length, 2);
+  assert.equal(decodeNodeSecretValue(readNodeSecret().data.enrolledRevisionId), "rev_predecessor");
+  await checkCurrentEnrollment(redeploy, { ready: true, statusReads: 2 });
+}
 
+async function checkRecoveredSetupEnrollment() {
   // Recovering a predecessor's expired setup receipt records the device without crediting
   // this revision. Its held startup failure must remain visible until its node connects.
-  provisions.length = 0;
-  observations.length = 0;
-  withdrawals.length = 0;
-  const recovered = dedicatedFirstDeployFixture({ sandboxDriver, revision: nativeRevision });
-  const recoveredSecretKey = seedNodeSecret(recovered, {
+  const recovered = nativeRedeployFixture({
     setupId: "setup-0",
     setupCode: "expired-setup-code",
     expiresAtMs: String(Date.now() - 60_000),
   });
-  recovered.state.redeemedDeviceId = "node-1";
-  recovered.state.possessionAvailable = true;
-  assert.equal((await recovered.prepare()).ready, false);
+  const { state, prepare, readNodeSecret, provider } = recovered;
+  const { provisions, observations, withdrawals } = provider;
+  state.redeemedDeviceId = "node-1";
+  state.possessionAvailable = true;
+  assert.equal((await prepare()).ready, false);
   assert.equal(provisions.length, 0);
   recovered.markReady(recovered.gatewayName);
-  assert.equal((await recovered.prepare()).ready, false);
-  assert.equal(recovered.state.setupCalls, 0, "the redeemed setup needs no replacement");
-  assert.deepEqual(recovered.state.observeWaits, [0]);
-  assert.equal(decode(recovered.objects.get(recoveredSecretKey).data.deviceId), "node-1");
-  assert.equal(recovered.objects.get(recoveredSecretKey).data.enrolledRevisionId, undefined);
+  assert.equal((await prepare()).ready, false);
+  assert.equal(state.setupCalls, 0, "the redeemed setup needs no replacement");
+  assert.deepEqual(state.observeWaits, [0]);
+  const paired = readNodeSecret();
+  assert.equal(decodeNodeSecretValue(paired.data.deviceId), "node-1");
+  assert.equal(paired.data.enrolledRevisionId, undefined);
   assert.equal(provisions.length, 1);
   assert.equal(provisions[0].workspaceNodeEnrolled, false);
-  recovered.state.possessionAvailable = undefined;
-  recovered.state.providerPod = readyNativeHarnessPod(
-    recovered.namespace,
-    provisions[0].requirements.labels,
-  );
-  answer = { state: "failed", runtimeFailure: heldFailure };
-  const recoveredFailure = await recovered.prepare();
-  assert.equal(recoveredFailure.ready, false);
-  assert.deepEqual(recoveredFailure.runtimeFailure, heldFailure);
+  state.possessionAvailable = undefined;
+  recovered.markProviderReady(provisions[0]);
+  await checkHeldModelFailure(recovered);
   assert.equal(observations.length, 1);
   assert.equal(observations[0].workspaceNodeEnrolled, false);
   assert.deepEqual(withdrawals, []);
-  assert.equal(recovered.objects.get(recoveredSecretKey).data.enrolledRevisionId, undefined);
-  answer = { state: "starting" };
-  recovered.state.connected = true;
-  assert.equal((await recovered.prepare()).ready, false);
-  assert.equal(
-    decode(recovered.objects.get(recoveredSecretKey).data.enrolledRevisionId),
-    recovered.revision.id,
-  );
-  assert.equal(withdrawals.length, 1);
-  assert.equal(withdrawals[0].workspaceNodeEnrolled, true);
-  recovered.markReady(recovered.gatewayName);
-  assert.equal((await recovered.prepare()).ready, true);
-  assert.equal(provisions.at(-1).workspaceNodeEnrolled, true);
-  assert.equal(withdrawals.length, 1);
-  assert.equal(observations.length, 1);
+  assert.equal(readNodeSecret().data.enrolledRevisionId, undefined);
 
-  for (const { expired, delivery } of [
-    { expired: true, delivery: "confirmed" },
-    { expired: true, delivery: "uncertain" },
-    { expired: false, delivery: "confirmed" },
-    { expired: false, delivery: "uncertain" },
-  ]) {
-    // A Gateway can register a connected node before its credential-bearing
-    // hello reaches the client. Neither preparation nor readiness may promote
-    // that uncertain receipt into an enrolled device.
-    const uncertain = dedicatedFirstDeployFixture({
-      sandboxDriver,
-      revision: nativeRevision,
-      namespace: "n".repeat(63),
-    });
-    const uncertainKey = seedNodeSecret(uncertain, {
+  await checkCurrentEnrollment(recovered, { ready: false, statusReads: 1 });
+}
+
+async function checkRetainedNodeReceipt({ expired, delivery }) {
+  // A Gateway can register a connected node before its credential-bearing
+  // hello reaches the client. Neither preparation nor readiness may promote
+  // that uncertain receipt into an enrolled device.
+  const redeploy = nativeRedeployFixture(
+    {
       setupId: "setup-uncertain",
       setupCode: "uncertain-setup-code",
       expiresAtMs: String(expired ? 1 : Date.now() + 60_000),
-    });
-    uncertain.state.redeemedDeviceId = "uncertain-node";
-    uncertain.state.setupDelivery = delivery;
-    uncertain.state.connected = true;
-    uncertain.state.possessionAvailable = false;
-    assert.equal((await uncertain.prepare()).ready, false);
-    uncertain.markReady(uncertain.gatewayName);
-    if (!expired) {
-      uncertain.state.providerPod = readyNativeHarnessPod(
-        uncertain.namespace,
-        provisions.at(-1).requirements.labels,
-      );
-    }
-    if (expired) {
-      await assert.rejects(
-        uncertain.prepare(),
-        /credential.*(?:unconfirmed|could not be confirmed).*Stop/,
-      );
-    } else {
-      assert.equal((await uncertain.prepare()).ready, false);
-    }
-    const retained = structuredClone(uncertain.objects.get(uncertainKey));
-    assert.equal(decode(retained.data.setupReceiptDeviceId), "uncertain-node");
-    assert.equal(retained.data.deviceId, undefined);
-    assert.equal(retained.data.enrolledRevisionId, undefined);
-    assert.equal(decode(retained.data.setupCode), "uncertain-setup-code");
-    assert.equal(uncertain.state.setupCalls, 0);
-
-    // Native status retention can elapse. Its absence must not erase the
-    // persisted handoff or silently issue credentials to another device.
-    uncertain.state.redeemedDeviceId = undefined;
-    uncertain.state.connected = false;
-    if (expired) {
-      await assert.rejects(
-        uncertain.prepare(),
-        /credential.*(?:unconfirmed|could not be confirmed)/,
-      );
-    } else {
-      assert.equal((await uncertain.prepare()).ready, false);
-    }
-    assert.deepEqual(uncertain.objects.get(uncertainKey), retained);
-    assert.equal(uncertain.state.setupCalls, 0);
-    if (expired && delivery === "uncertain") {
-      // Follow the real Driver failure through the worker's bounded diagnostic
-      // filter. Local fixtures supply state, IAM, queue and transport only.
-      const { driver, revision: pendingRevision } = uncertain;
-      pendingRevision.backendId = null;
-      const actorId = "authorized-actor";
-      const claim = {
-        idempotencyKey: `agent_revision:${pendingRevision.id}:reconcile`,
-        namespaceId: pendingRevision.namespaceId,
-        agentId: pendingRevision.agentId,
-        revisionId: pendingRevision.id,
-        actorId,
-        attemptCount: 1,
-      };
-      const iam = {
-        id: "fixture-iam",
-        capability: "iam",
-        async authorize() {
-          return {
-            allowed: true,
-            reason: "authorized deployment",
-            driverId: this.id,
-            evidence: {
-              identityId: actorId,
-              groupIds: [],
-              roleIds: [],
-              bindingIds: [],
-              restrictionIds: [],
-            },
-          };
-        },
-      };
-      // The active pointer is committed before activation verifies readiness;
-      // recovery must still surface an unconfirmed node credential.
-      const agent = {
-        id: pendingRevision.agentId,
-        namespaceId: pendingRevision.namespaceId,
-        servicePrincipalId: pendingRevision.servicePrincipalId,
-        activeRevisionId: pendingRevision.id,
-        desiredRuntimeState: "running",
-      };
-      const view = {
-        namespaces: { findNamespace: () => tenant },
-        agents: {
-          findAgent: () => agent,
-          // This Sandbox topology does not qualify for cross-redeployment recovery.
-        },
-        revisions: {
-          findRevision: () => structuredClone(pendingRevision),
-          listRevisionMetadata: () => [pendingRevision],
-          pageRevisionSummaries: async () => ({ revisions: [pendingRevision] }),
-        },
-        secrets: {
-          findSecret: () => ({
-            id: pendingRevision.harnessAuth.source.id,
-            namespaceId: pendingRevision.namespaceId,
-            driverId: pendingRevision.harnessAuth.secretDriverId,
-            backendRef: authContext(pendingRevision, uncertain.namespace).harnessAuth.backendRef,
-          }),
-        },
-        workspaceSetups: { find: () => undefined },
-        credentialSources: { listCredentialWithdrawals: () => [] },
-      };
-      const events = [];
-      const worker = new ControllerWorker({
-        pool: {},
-        mode: "production",
-        emit: (event) => events.push(event),
-        drivers: {
-          installation: { drivers: { iam, compute: driver } },
-          computeDriver: driver,
-          secretDriver: { id: pendingRevision.harnessAuth.secretDriverId },
-          createIAMDriver: () => iam,
-        },
-      });
-      worker.installation = { id: "node-recovery-test" };
-      worker.state.loadNativeIAMState = () => ({
-        identities: [
-          { id: actorId },
-          {
-            id: agent.servicePrincipalId,
-            kind: "service_principal",
-            namespaceId: agent.namespaceId,
-            agentId: agent.id,
-          },
-        ],
-      });
-      worker.state.read = (read) => read(view);
-      worker.queue.findWorkAttempt = () => undefined;
-      worker.queue.heartbeat = () => ({ ageMs: 100 });
-      const deferred = [];
-      worker.state.transactWithQueue = (update) =>
-        update(view, {
-          heartbeat: () => claim,
-          defer: (_claim, result) => deferred.push(result.code),
-        });
-      worker.workOrigins.set(claim, performance.now() - 100);
-      await worker.process(claim);
-      const diagnostics = events.filter(({ event }) => event === "worker.compute-prepare-failed");
-      assert.equal(diagnostics.length, 1, JSON.stringify(events));
-      const diagnostic = diagnostics[0];
-      const nodeName = driver.workspaceNodeName(pendingRevision);
-      assert.equal(uncertain.namespace.length, 63);
-      assert.equal(nodeName.length, 40);
-      assert.equal(diagnostic.code, "KUBERNETES_DEPENDENCY_UNAVAILABLE");
-      assert.equal(diagnostic.candidatePreparationReached, true);
-      assert.equal(
-        diagnostic.message,
-        "Node credential unconfirmed. Stop Agent; wait for shutdown. " +
-          `Delete only node Secret ${uncertain.namespace}/${nodeName}, then redeploy. ` +
-          "Preserve node identity and workspace storage.",
-      );
-      assert.ok(diagnostic.message.length <= 256);
-      assert.deepEqual(deferred, ["REVISION_FINALIZATION_INCOMPLETE"]);
-      assert.deepEqual(uncertain.objects.get(uncertainKey), retained);
-    }
-    // Later status cannot redirect the stored identity. Token authentication
-    // remains bound to the original device after the short-lived receipt is gone.
-    uncertain.state.setupDelivery = "confirmed";
-    uncertain.state.redeemedDeviceId = "another-node";
-    uncertain.state.possessionAvailable = true;
-    await uncertain.prepare();
-    assert.ok(uncertain.state.possessionDevices.every((id) => id === "uncertain-node"));
-    const confirmed = uncertain.objects.get(uncertainKey);
-    assert.equal(confirmed.metadata.uid, retained.metadata.uid);
-    assert.equal(confirmed.data.setupReceiptDeviceId, undefined);
-    assert.equal(decode(confirmed.data.deviceId), "uncertain-node");
-    if (expired) {
-      assert.equal(confirmed.data.enrolledRevisionId, undefined);
-    } else {
-      assert.equal(decode(confirmed.data.enrolledRevisionId), uncertain.revision.id);
-    }
-    assert.equal(uncertain.state.setupCalls, 0);
+    },
+    {
+      namespace: "n".repeat(63),
+      // This receipt belongs to an existing Sandbox. Its relay already has peer labels
+      // before this pass provisions anything. Each row owns its own provider history.
+      workspaceNodePeerLabels: async ({ revision }) => supervisorPeerLabels(revision.id),
+    },
+  );
+  const { state, prepare, readNodeSecret } = redeploy;
+  state.redeemedDeviceId = "uncertain-node";
+  state.setupDelivery = delivery;
+  state.connected = true;
+  state.possessionAvailable = false;
+  assert.equal((await prepare()).ready, false);
+  redeploy.markReady(redeploy.gatewayName);
+  if (!expired) {
+    redeploy.markProviderReady(redeploy.provider.provisions.at(-1));
   }
-});
+
+  const scenario = `expired=${expired}, delivery=${delivery}`;
+  async function checkUnconfirmed(
+    expectedError = /credential.*(?:unconfirmed|could not be confirmed)/,
+  ) {
+    if (expired) {
+      await assert.rejects(prepare(), expectedError, scenario);
+    } else {
+      assert.equal((await prepare()).ready, false, scenario);
+    }
+  }
+
+  await checkUnconfirmed(/credential.*(?:unconfirmed|could not be confirmed).*Stop/);
+  const retained = readNodeSecret();
+  assert.equal(decodeNodeSecretValue(retained.data.setupReceiptDeviceId), "uncertain-node");
+  assert.equal(retained.data.deviceId, undefined);
+  assert.equal(retained.data.enrolledRevisionId, undefined);
+  assert.ok(
+    decodeNodeSecretValue(retained.data.setupCode) === "uncertain-setup-code",
+    "retained setup code changed",
+  );
+  assert.equal(state.setupCalls, 0);
+
+  function checkRetainedSecret(phase) {
+    // Supplying an Error keeps Secret data out of the assertion report.
+    const failure = new Error(`node Secret changed ${phase} (${scenario})`);
+    assert.deepEqual(readNodeSecret(), retained, failure);
+    assert.equal(state.setupCalls, 0);
+  }
+
+  // Native status retention can elapse. Its absence must not erase the
+  // persisted handoff or silently issue credentials to another device.
+  state.redeemedDeviceId = undefined;
+  state.connected = false;
+  await checkUnconfirmed();
+  checkRetainedSecret("after status expired");
+  if (expired && delivery === "uncertain") {
+    await checkWorkerRecoveryDiagnostic(redeploy);
+    checkRetainedSecret("after worker recovery");
+  }
+
+  // Later status cannot redirect the stored identity. Token authentication
+  // remains bound to the original device after the short-lived receipt is gone.
+  state.setupDelivery = "confirmed";
+  state.redeemedDeviceId = "another-node";
+  await checkUnconfirmed();
+  checkRetainedSecret("after conflicting confirmed delivery");
+
+  // Change only possession. Earlier failed probes cannot prove this recovery.
+  state.possessionAvailable = true;
+  const probesBeforeRecovery = state.possessionDevices.length;
+  await prepare();
+  assert.ok(
+    state.possessionDevices.length > probesBeforeRecovery,
+    `recovery must check possession of the retained device (${scenario})`,
+  );
+  assert.ok(state.possessionDevices.every((id) => id === "uncertain-node"));
+  const confirmed = readNodeSecret();
+  assert.equal(confirmed.metadata.uid, retained.metadata.uid);
+  assert.equal(confirmed.data.setupReceiptDeviceId, undefined);
+  assert.equal(decodeNodeSecretValue(confirmed.data.deviceId), "uncertain-node");
+  if (expired) {
+    assert.equal(confirmed.data.enrolledRevisionId, undefined);
+  } else {
+    assert.equal(decodeNodeSecretValue(confirmed.data.enrolledRevisionId), redeploy.revision.id);
+  }
+  assert.equal(state.setupCalls, 0);
+}
+
+// Follow the real Driver failure through the worker's bounded diagnostic
+// filter. Local fixtures supply state, IAM, queue and transport only.
+async function checkWorkerRecoveryDiagnostic({ driver, revision, namespace, nodeName }) {
+  const actorId = "authorized-actor";
+  const claim = {
+    idempotencyKey: `agent_revision:${revision.id}:reconcile`,
+    namespaceId: revision.namespaceId,
+    agentId: revision.agentId,
+    revisionId: revision.id,
+    actorId,
+    attemptCount: 1,
+  };
+  const iam = {
+    id: "fixture-iam",
+    capability: "iam",
+    async authorize() {
+      return {
+        allowed: true,
+        reason: "authorized deployment",
+        driverId: this.id,
+        evidence: {
+          identityId: actorId,
+          groupIds: [],
+          roleIds: [],
+          bindingIds: [],
+          restrictionIds: [],
+        },
+      };
+    },
+  };
+  // Activation can still need recovery after the active pointer is committed.
+  const agent = {
+    id: revision.agentId,
+    namespaceId: revision.namespaceId,
+    servicePrincipalId: revision.servicePrincipalId,
+    activeRevisionId: revision.id,
+    desiredRuntimeState: "running",
+  };
+  const view = {
+    namespaces: { findNamespace: () => tenant },
+    agents: { findAgent: () => agent },
+    revisions: {
+      findRevision: () => structuredClone(revision),
+      listRevisionMetadata: () => [revision],
+      pageRevisionSummaries: async () => ({ revisions: [revision] }),
+    },
+    secrets: {
+      findSecret: () => ({
+        id: revision.harnessAuth.source.id,
+        namespaceId: revision.namespaceId,
+        driverId: revision.harnessAuth.secretDriverId,
+        backendRef: authContext(revision, namespace).harnessAuth.backendRef,
+      }),
+    },
+    workspaceSetups: { find: () => undefined },
+    credentialSources: { listCredentialWithdrawals: () => [] },
+  };
+  const events = [];
+  const worker = new ControllerWorker({
+    pool: {},
+    mode: "production",
+    emit: (event) => events.push(event),
+    drivers: {
+      installation: { drivers: { iam, compute: driver } },
+      computeDriver: driver,
+      secretDriver: { id: revision.harnessAuth.secretDriverId },
+      createIAMDriver: () => iam,
+    },
+  });
+  worker.installation = { id: "node-recovery-test" };
+  worker.state.loadNativeIAMState = () => ({
+    identities: [
+      { id: actorId },
+      {
+        id: agent.servicePrincipalId,
+        kind: "service_principal",
+        namespaceId: agent.namespaceId,
+        agentId: agent.id,
+      },
+    ],
+  });
+  worker.state.read = (read) => read(view);
+  worker.queue.findWorkAttempt = () => undefined;
+  worker.queue.heartbeat = () => ({ ageMs: 100 });
+  const deferred = [];
+  worker.state.transactWithQueue = (update) =>
+    update(view, {
+      heartbeat: () => claim,
+      defer: (_claim, result) => deferred.push(result.code),
+    });
+  worker.workOrigins.set(claim, performance.now() - 100);
+  await worker.process(claim);
+
+  const diagnostics = events.filter(({ event }) => event === "worker.compute-prepare-failed");
+  assert.equal(diagnostics.length, 1);
+  const diagnostic = diagnostics[0];
+  assert.equal(namespace.length, 63);
+  assert.equal(nodeName.length, 40);
+  assert.equal(diagnostic.code, "KUBERNETES_DEPENDENCY_UNAVAILABLE");
+  assert.equal(diagnostic.candidatePreparationReached, true);
+  const expectedMessage =
+    "Node credential unconfirmed. Stop Agent; wait for shutdown. " +
+    `Delete only node Secret ${namespace}/${nodeName}, then redeploy. ` +
+    "Preserve node identity and workspace storage.";
+  assert.ok(diagnostic.message === expectedMessage, "incorrect node recovery instruction");
+  assert.ok(diagnostic.message.length <= 256);
+  assert.deepEqual(deferred, ["REVISION_FINALIZATION_INCOMPLETE"]);
+}
 
 // Findings 1669 and 1672: a revision that gets no preparation pass (already active at an
 // upgrade from a controller that kept the exposure, or failed for good with its Sandbox kept
@@ -3146,7 +3150,7 @@ test("Kubernetes native Sandbox redeploy reads the held failure before its own n
 // revision and its provider Workspace only; no Harness requirements are rendered for it.
 test("Kubernetes Compute withdraws a native Harness exposure outside a preparation pass", async () => {
   const withdrawals = [];
-  let withdrawalFailure;
+  const provider = { withdrawals, withdrawalFailure: undefined };
   const sandboxDriver = {
     ...nativeSandboxIdentity(),
     async provisionHarness() {
@@ -3155,12 +3159,7 @@ test("Kubernetes Compute withdraws a native Harness exposure outside a preparati
     async harnessEndpoint() {
       assert.fail("native OpenClaw has no inbound Harness endpoint");
     },
-    async withdrawHarnessExposure(context) {
-      withdrawals.push(context);
-      if (withdrawalFailure !== undefined) {
-        throw withdrawalFailure;
-      }
-    },
+    withdrawHarnessExposure: recordHarnessWithdrawals(provider),
   };
   const { driver, revision, namespace, clients } = dedicatedFirstDeployFixture({
     sandboxDriver,
@@ -3183,12 +3182,12 @@ test("Kubernetes Compute withdraws a native Harness exposure outside a preparati
   assert.equal(withdrawals.length, 2);
   assert.equal(withdrawals[1].signal.aborted, true);
   // An unconfirmed withdrawal keeps its class: the worker logs it by code and retries.
-  withdrawalFailure = new Error("OpenShell DeleteService did not confirm deletion.");
+  provider.withdrawalFailure = new Error("OpenShell DeleteService did not confirm deletion.");
   await assert.rejects(
     driver.withdrawHarnessExposure(revision, signal),
-    (error) => error === withdrawalFailure,
+    (error) => error === provider.withdrawalFailure,
   );
-  withdrawalFailure = undefined;
+  provider.withdrawalFailure = undefined;
   assert.equal(withdrawals.length, 3);
   // Nothing is asked of the provider for a Codex Harness (its exposure is the Gateway's
   // transport), for a revision without a Sandbox Driver, or for one pinned to another Compute.
