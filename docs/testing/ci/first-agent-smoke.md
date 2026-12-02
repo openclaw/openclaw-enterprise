@@ -156,14 +156,17 @@ references. Check the longer interval first.
 - `gatewayConfigMapToPodCreationMs` can include remaining preparation, channel
   policy reconciliation, workload creation, or retries.
 
-The script makes one optional ConfigMap lookup after deployment. The name
-can refer to a reused or recreated snapshot. Neither interval measures stop
-or channel duration. `kubectl` can receive the entire object.
-The command selects fields. The script logs only timings.
+When the sampled Pod has a controlling ReplicaSet, a parallel lookup checks its
+UID. If its creation falls between the ConfigMap and Pod,
+`gatewayConfigMapToReplicaSetCreationMs` and `gatewayReplicaSetToPodCreationMs`
+split that gap. Both lookups are optional. The ConfigMap name can refer to a
+reused or recreated snapshot. Timestamps do not measure controller execution,
+Pod scheduling, stop, or channel duration. `kubectl` can receive whole objects,
+outputs selected fields, and logs only timings.
 
 Compare `reader-successor` (after reader access and the old Harness Pod are
 removed) with `codex-after-stop` (both Agents restart). Both deployments sample
-the same timestamps before channel setup. The optional read runs outside
+the same timestamps before channel setup. The optional reads run outside
 the wait, during reader retirement or chat. Different starting states prevent
 a direct measure of channel cost.
 

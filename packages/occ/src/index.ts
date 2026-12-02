@@ -443,7 +443,10 @@ export type {
 } from "./auth-persistence/schema-auth-boundary-v1.ts";
 export type { RuntimeLogReadGrant, RuntimeLogReadAdmission } from "./agent-runtime-observations.ts";
 export type { ControllerOptions, ReconciliationOperation } from "./controller-composition.ts";
-export type { ModelCredentialPreset } from "./agent-deployment-admission.ts";
+export type {
+  ModelCredentialPreset,
+  ModelCredentialPresetInput,
+} from "./agent-deployment-admission.ts";
 export type { LookupChannelDirectoryInput } from "./setup-discovery.ts";
 export type {
   CreateCredentialSourceInput,
