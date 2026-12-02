@@ -5,7 +5,7 @@ import {
   openShellPolicySandbox,
 } from "../helpers/kubernetes-openshell-network-policy.ts";
 import { DEDICATED_OPENCLAW_SUPPORT } from "../helpers/sandbox-driver.ts";
-import { runOpenClawRuntimeHelper } from "../helpers/plugin-runtime.mjs";
+import { runOpenClawRuntimeHelper } from "../helpers/plugin-runtime.ts";
 import { openShellRepositoryAccess } from "../../apps/controller/src/drivers/egress-proxy/openshell-git-runtime.ts";
 import {
   admitRepositoryNetworkPolicy,
@@ -42,12 +42,11 @@ import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/g
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell-codex-artifacts.ts";
 import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
-import { inspectedWorkspaceBuild } from "../../apps/controller/src/drivers/sandbox/inspected-workspace-release.ts";
 import {
   decodeReplacementRuntime,
   encodeReplacementRuntime,
 } from "../../apps/controller/src/drivers/compute/kubernetes/replacement-runtime.ts";
-import { fixtureRelease, selectFixtureRelease } from "../helpers/inspected-workspace-release.ts";
+import { fixtureRelease } from "../helpers/inspected-workspace-release.ts";
 import { backendFor } from "../integration/sandbox-driver-openshell-fixture.ts";
 import { buildSandboxInstallation } from "../integration/sandbox-driver-installation-fixture.ts";
 import { githubPullRequestCreationRequest } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
@@ -55,13 +54,17 @@ import { openShellRepositoryCredentialRequests } from "../../apps/controller/src
 import { resolveModelCredentialPreset } from "../../apps/controller/src/composition/model-credential-presets.ts";
 import { inspectOpenShellCodexCommand } from "../fixtures/openshell-codex-command.ts";
 import { createCodexStartup, login, probe } from "../fixtures/codex-native-startup.mjs";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { harnessTlsFixture } from "../helpers/harness-tls.ts";
 import { conformanceKubeconfig } from "../helpers/kubernetes-compute.ts";
 import {
   DEDICATED_OPENCLAW_SANDBOX_REQUIRED,
   EMBEDDED_API_KEY_REQUIRED,
   unsupportedChannelRefusal,
+  unboundReferenceRefusal,
+  unreadableSlackTokenRefusal,
+  unsubstitutedFallbackRefusal,
+  unsubstitutedReferenceRefusal,
 } from "../helpers/refusal-text.mjs";
 import {
   tenant,
@@ -138,7 +141,6 @@ import {
   checkGatewayCredentialAggregateLimit,
   checkDedicatedModelCredentialPreparation,
   checkExactAccountTokenEgress,
-  checkSlackCredentialBindings,
   checkPodModelCredentialPlacement,
   checkStoppedRevisionCredentialCleanup,
   createStagedCredentialRegistration,
@@ -224,6 +226,7 @@ import {
 import {
   checkSandboxCleanupBeforeNamespaceDeletion,
   checkNamespaceDeletionPermissionHint,
+  checkNeverReadyNamespaceDeletion,
   checkRepositoryWorkloadPermissionHint,
   checkBrokerIngressDenialHasNoTenantHint,
   checkExistingNamespaceAdoption,
@@ -465,7 +468,6 @@ function dedicatedFirstDeployFixture({
   standaloneWebSearch,
   sandboxDriver,
   openShellGit,
-  credentialGatewayDriver,
   credentialDeliveryRegistration,
   images,
   servicePrincipalCredentials,
@@ -509,7 +511,6 @@ function dedicatedFirstDeployFixture({
     {
       sandboxDriver,
       ...(openShellGit === undefined ? {} : { openShellGit }),
-      credentialGatewayDriver,
       credentialDeliveryRegistration,
       nodeEnrollment,
     },
@@ -865,7 +866,7 @@ for (const { name, ...auth } of [
     verifyNativeCodexStartup(t, auth));
 }
 
-test("staged Repository Compute freezes and revalidates only inspected dedicated Harness releases", async (t) => {
+test("staged Repository Compute freezes and revalidates dedicated Harness runtime inputs", async (t) => {
   for (const [harnessId, mode, publicationAllowed] of [
     ["codex", "legacy", false],
     ["codex", "service", true],
@@ -1023,15 +1024,7 @@ test("staged Repository Compute freezes and revalidates only inspected dedicated
             },
           },
         });
-      // This controlled release selection exercises Compute; it does not qualify an actual image.
-      assert.throws(makeFixture, /qualified inspected Workspace route and image/);
-      if (harnessId === "codex") {
-        selectFixtureRelease(t);
-      } else {
-        t.mock.getter(inspectedWorkspaceBuild, "openClawRelease", () => ({
-          gatewayDigest: "sha256:" + "a".repeat(64),
-        }));
-      }
+      // Both dedicated Harnesses can use the configured images without build-time approval.
       const fixture = makeFixture();
       const browserEnabled = harnessId === "codex" && mode === "legacy";
       if (browserEnabled) {
@@ -3547,6 +3540,11 @@ test(
 );
 
 test(
+  "a never-ready OCC-owned Namespace deletes without tenant grants or participant cleanup",
+  checkNeverReadyNamespaceDeletion,
+);
+
+test(
   "a 403 listing repository material workloads reports the tenant access hint",
   checkRepositoryWorkloadPermissionHint,
 );
@@ -4333,8 +4331,8 @@ test("non-model credential sources resolved at dispatch must match the revision'
     facets: ["networking", "filesystem", "process"],
     provisionHarness() {},
   };
-  const credentialGatewayDriver = { id: "credential-gateway", capability: "credential_gateway" };
-  const driver = new KubernetesComputeDriver(options(), { sandboxDriver, credentialGatewayDriver });
+  const credentialGatewayId = "credential-gateway";
+  const driver = new KubernetesComputeDriver(options(), { sandboxDriver });
   const source = (id) => ({
     id,
     namespaceId: tenant.id,
@@ -4343,7 +4341,7 @@ test("non-model credential sources resolved at dispatch must match the revision'
     config: {},
     secrets: {},
     ownerCapability: "credential_gateway",
-    driverId: credentialGatewayDriver.id,
+    driverId: credentialGatewayId,
     state: "ready",
     createdAt: "2026-09-26T00:00:00.000Z",
   });
@@ -4354,7 +4352,7 @@ test("non-model credential sources resolved at dispatch must match the revision'
     namespaceId: tenant.id,
     credentialSources: [first, second].map(({ id }) => ({
       sourceId: id,
-      credentialGatewayId: credentialGatewayDriver.id,
+      credentialGatewayId,
       sourceType: "bearer-token",
     })),
   };
@@ -5019,6 +5017,24 @@ test("native channel settings require readable Credential Source bindings", asyn
   };
   revision.configuration = createHarnessConfiguration("codex", "gpt-5");
   admitRevisionHarness(driver, revision);
+  const secretBindings = Object.freeze({
+    SLACK_APP_TOKEN: {
+      source: {
+        kind: "credential_source",
+        namespaceId: tenant.id,
+        id: "cs_00000000-0000-4000-8000-000000000001",
+      },
+      delivery: { type: "env" },
+    },
+    SLACK_BOT_TOKEN: {
+      source: {
+        kind: "credential_source",
+        namespaceId: tenant.id,
+        id: "cs_00000000-0000-4000-8000-000000000002",
+      },
+      delivery: { type: "env" },
+    },
+  });
 
   // Real Gateway/Harness projection and revocation run in the credentialed
   // Kubernetes workflow. This case checks credential-reference admission only.
@@ -5039,7 +5055,219 @@ test("native channel settings require readable Credential Source bindings", asyn
     { message: unsupportedChannelRefusal("channels.discord") },
   );
 
-  checkSlackCredentialBindings(driver, revision);
+  const slackToken = (botToken) => ({
+    agents: { defaults: { model: "codex/gpt-5" } },
+    channels: {
+      slack: {
+        appToken: { source: "env", provider: "default", id: "SLACK_APP_TOKEN" },
+        botToken,
+      },
+    },
+  });
+  const appBinding = { SLACK_APP_TOKEN: secretBindings.SLACK_APP_TOKEN };
+
+  // A Configuration stored before the cutover cannot start another revision with a
+  // public Namespace Secret in a Slack credential field.
+  assert.throws(
+    () =>
+      driver.validateHarnessAuth(
+        revision.harness,
+        revision.harnessAuth,
+        slackToken({ source: "env", provider: "default", id: "SLACK_BOT_TOKEN" }),
+        {
+          ...appBinding,
+          SLACK_BOT_TOKEN: {
+            source: {
+              kind: "secret",
+              namespaceId: tenant.id,
+              id: "sec_00000000-0000-4000-8000-000000000002",
+            },
+          },
+        },
+      ),
+    {
+      name: "ConfigurationHarnessError",
+      message: unboundReferenceRefusal("channels.slack.botToken", "SLACK_BOT_TOKEN"),
+    },
+  );
+
+  assert.throws(
+    () =>
+      driver.validateHarnessAuth(
+        revision.harness,
+        revision.harnessAuth,
+        slackToken({ source: "env", provider: "default", id: "SLACK_BOT_TOKEN" }),
+        { ...appBinding },
+      ),
+    // A row stored before Configuration save checked it: admission names the setting and the
+    // missing binding, as save does.
+    {
+      name: "ConfigurationHarnessError",
+      message: unboundReferenceRefusal("channels.slack.botToken", "SLACK_BOT_TOKEN"),
+    },
+  );
+  // Agent save passes null bindings: OCC's Configuration save runs the channel binding rule.
+  driver.validateHarnessAuth(
+    revision.harness,
+    revision.harnessAuth,
+    slackToken({ source: "env", provider: "default", id: "SLACK_BOT_TOKEN" }),
+    null,
+  );
+  // A binding name is an own key (an inherited one such as "constructor" binds nothing), and an
+  // env SecretRef id that is not a plain name, or is longer than 32 characters, is quoted and
+  // shortened, so the message keeps its 256-character cap.
+  const unboundId = `constructor ${"x".repeat(300)}`;
+  for (const [id, shown] of [
+    ["constructor", "constructor"],
+    [unboundId, `"constructor ${"x".repeat(19)}…"`],
+    ["slack-bot", '"slack-bot"'],
+    ["SLACK_BOT_TOKEN_FOR_THE_WORKSPACE_ACCOUNT", '"SLACK_BOT_TOKEN_FOR_THE_WORKSPA…"'],
+  ]) {
+    const values = {
+      agents: { defaults: { model: "codex/gpt-5" } },
+      channels: {
+        slack: { accounts: { ops: { botToken: { source: "env", provider: "default", id } } } },
+      },
+    };
+    driver.validateHarnessAuth(revision.harness, revision.harnessAuth, values, null);
+    assert.throws(
+      () => driver.validateHarnessAuth(revision.harness, revision.harnessAuth, values, {}),
+      (error) => {
+        assert.equal(error.name, "ConfigurationHarnessError");
+        // A long name shortens the setting path to fit the cap.
+        assert.match(error.message, /^Configuration setting channels\.slack\.accounts/);
+        assert.ok(
+          error.message.endsWith(
+            ` references ${shown} without a Credential Source binding: bind ${shown} to a Credential Source in secretBindings, or remove the reference.`,
+          ),
+          error.message,
+        );
+        assert.ok(error.message.length <= 256, error.message);
+        return true;
+      },
+    );
+  }
+  // Admission reads a string as the runtime substitutes it (finding 2475): a reference anywhere
+  // in the text, or with a `:-fallback`, still needs a binding, since the fallback would replace
+  // the unset name. The `$${NAME}` escape is literal text.
+  // In a secret-input field such as botToken, a whole `$NAME` is an environment SecretRef too
+  // (finding 2476).
+  for (const botToken of [
+    "xoxb-${SLACK_BOT_TOKEN}",
+    "${SLACK_BOT_TOKEN:-}",
+    "${SLACK_APP_TOKEN}${SLACK_BOT_TOKEN:-xoxb-fallback}",
+    " $SLACK_BOT_TOKEN ",
+  ]) {
+    assert.throws(
+      () =>
+        driver.validateHarnessAuth(
+          revision.harness,
+          revision.harnessAuth,
+          slackToken(botToken),
+          appBinding,
+        ),
+      {
+        name: "ConfigurationHarnessError",
+        message: unboundReferenceRefusal("channels.slack.botToken", "SLACK_BOT_TOKEN"),
+      },
+      botToken,
+    );
+  }
+  for (const botToken of ["xoxb-$${SLACK_BOT_TOKEN}", "$SLACK_APP_TOKEN"]) {
+    driver.validateHarnessAuth(
+      revision.harness,
+      revision.harnessAuth,
+      slackToken(botToken),
+      appBinding,
+    );
+  }
+  // A `${` the runtime does not substitute would reach Slack as written: a secret-input field
+  // refuses it whatever the bindings hold (finding 2477). That text may be the token itself, so
+  // the message shows it only as a plain `${name}`, or only the name of `${NAME-text}`; the
+  // message is also the deployment diagnostic.
+  const token = "xoxb-1234567890-0987654321-AbCdEfGhIjKl";
+  const tokenForm = unsubstitutedReferenceRefusal("channels.slack.botToken");
+  for (const [botToken, message] of [
+    ["${slack_bot}", unsubstitutedReferenceRefusal("channels.slack.botToken", "${slack_bot}")],
+    [
+      "${SLACK_BOT_TOKEN-xoxb-fallback}",
+      unsubstitutedFallbackRefusal("channels.slack.botToken", "SLACK_BOT_TOKEN"),
+    ],
+    [`\${${token}}`, tokenForm],
+    [`\${${token}`, tokenForm],
+    // An identifier-shaped token: only a lowercase name is shown (finding 2485).
+    ["${Zr9kq2LmP4xT7vB1nW3c}", tokenForm],
+    ["${Zr9kq2LmP4xT7vB1n1234567890}", tokenForm],
+  ]) {
+    assert.throws(
+      () =>
+        driver.validateHarnessAuth(revision.harness, revision.harnessAuth, slackToken(botToken), {
+          ...appBinding,
+          slack_bot: secretBindings.SLACK_BOT_TOKEN,
+          SLACK_BOT_TOKEN: secretBindings.SLACK_BOT_TOKEN,
+        }),
+      (error) => {
+        assert.equal(error.name, "ConfigurationHarnessError");
+        assert.equal(error.message, message, botToken);
+        assert.equal(error.message.includes("1234567890"), false, botToken);
+        return true;
+      },
+    );
+  }
+  // Named Slack accounts have the same secret-input fields, nested `relay.authToken` included.
+  const slackAccount = (account) => ({
+    agents: { defaults: { model: "codex/gpt-5" } },
+    channels: { slack: { accounts: { ops: account } } },
+  });
+  assert.throws(
+    () =>
+      driver.validateHarnessAuth(
+        revision.harness,
+        revision.harnessAuth,
+        slackAccount({ botToken: "$OPS_BOT" }),
+        {},
+      ),
+    {
+      name: "ConfigurationHarnessError",
+      message: unboundReferenceRefusal("channels.slack.accounts.ops.botToken", "OPS_BOT"),
+    },
+  );
+  assert.throws(
+    () =>
+      driver.validateHarnessAuth(
+        revision.harness,
+        revision.harnessAuth,
+        slackAccount({ relay: { authToken: "${relay}" } }),
+        {},
+      ),
+    {
+      name: "ConfigurationHarnessError",
+      message: unsubstitutedReferenceRefusal(
+        "channels.slack.accounts.ops.relay.authToken",
+        "${relay}",
+      ),
+    },
+  );
+  // Admission refuses a Slack token SecretRef the Slack Channel Driver cannot read, as save does
+  // (finding 2514).
+  assert.throws(
+    () =>
+      driver.validateHarnessAuth(
+        revision.harness,
+        revision.harnessAuth,
+        slackAccount({ botToken: { source: "file", provider: "default", id: "/run/slack/bot" } }),
+        {},
+      ),
+    {
+      name: "ConfigurationHarnessError",
+      message: unreadableSlackTokenRefusal("channels.slack.accounts.ops.botToken", "secretRef"),
+    },
+  );
+  // Outside a secret-input field the runtime keeps `$NAME` and other `${` text as written, and a
+  // `:-fallback` fills an unset name, so none of them needs a binding.
+  for (const name of ["$OPS", "${x}", "${OPS_NAME:-ops}"]) {
+    driver.validateHarnessAuth(revision.harness, revision.harnessAuth, slackAccount({ name }), {});
+  }
 });
 
 test(
@@ -6654,23 +6882,11 @@ test("stop and retirement end credential-source access through Sandbox cleanup",
       }
     },
   };
-  const unexpected = (method) => async () => {
-    assert.fail(`stop and retirement must not call Credential Gateway ${method}`);
-  };
-  const credentialGatewayDriver = {
-    id: "credential-gateway-stop",
-    implementation: "test/credential-gateway",
-    capability: "credential_gateway",
-    attachForRevision: unexpected("attachForRevision"),
-    attachmentStatus: unexpected("attachmentStatus"),
-    withdraw: unexpected("withdraw"),
-    removeSource: unexpected("removeSource"),
-  };
-  const driver = new KubernetesComputeDriver(options(), { sandboxDriver, credentialGatewayDriver });
+  const driver = new KubernetesComputeDriver(options(), { sandboxDriver });
   const harnessAuth = {
     method: "credential_source",
     sourceId: "cs_00000000-0000-4000-8000-000000000146",
-    credentialGatewayId: credentialGatewayDriver.id,
+    credentialGatewayId: "credential-gateway-stop",
     sourceType: "openai",
     loginMode: "api_key",
   };

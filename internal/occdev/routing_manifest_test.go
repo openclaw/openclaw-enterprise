@@ -130,6 +130,46 @@ func TestDevelopmentRoutingManifestStopsAfterItsAttempts(t *testing.T) {
 	}
 }
 
+func TestDevelopmentRoutingManifestRetriesHTTP618(t *testing.T) {
+	t.Run("succeeds after recovery", func(t *testing.T) {
+		server, hits := routingManifestServer(t,
+			serveRoutingManifestStatus(618),
+			serveRoutingManifestStatus(618),
+			serveRoutingManifest,
+		)
+		var log bytes.Buffer
+		data, err := downloadDevelopmentManifest(t.Context(), &log, "test", server.URL, routingManifestTestDigest(), quickRoutingManifestRetry())
+		if err != nil {
+			t.Fatalf("download failed: %v\n%s", err, log.String())
+		}
+		if !bytes.Equal(data, routingManifestTestBody) {
+			t.Fatalf("data = %q", data)
+		}
+		if got := hits.Load(); got != 3 {
+			t.Fatalf("hits = %d, want 3\n%s", got, log.String())
+		}
+		if got := strings.Count(log.String(), "retrying in"); got != 2 {
+			t.Fatalf("retry lines = %d, want 2:\n%s", got, log.String())
+		}
+		if !strings.Contains(log.String(), "test: download pinned manifest: HTTP 618") {
+			t.Fatalf("log lacks HTTP 618 retry message:\n%s", log.String())
+		}
+	})
+	t.Run("stops after attempts", func(t *testing.T) {
+		server, hits := routingManifestServer(t, serveRoutingManifestStatus(618))
+		policy := quickRoutingManifestRetry()
+		policy.attempts = 3
+		var log bytes.Buffer
+		_, err := downloadDevelopmentManifest(t.Context(), &log, "test", server.URL, routingManifestTestDigest(), policy)
+		if err == nil || !strings.Contains(err.Error(), "HTTP 618 (after 3 attempt(s))") {
+			t.Fatalf("err = %v", err)
+		}
+		if got := hits.Load(); got != 3 {
+			t.Fatalf("hits = %d, want 3", got)
+		}
+	})
+}
+
 func TestDevelopmentRoutingManifestDoesNotRetryPermanentFailures(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

@@ -151,8 +151,12 @@ const channelProxyDeployments = [
   ["channel-proxy-tls-control-deploy-a", "channel-proxy-tls-control-deploy"],
 ] as const;
 const channelProxyDeploymentStages = ["submit", "wait", "verify"] as const;
-type ChannelProxyDeployment = (typeof channelProxyDeployments)[number][0];
+export type ChannelProxyDeployment = (typeof channelProxyDeployments)[number][0];
 type ChannelProxyDeploymentStage = (typeof channelProxyDeploymentStages)[number];
+
+export function isChannelProxyDeployment(value: unknown): value is ChannelProxyDeployment {
+  return channelProxyDeployments.some(([context]) => value === context);
+}
 
 type Phase =
   | "local-setup"
@@ -360,17 +364,20 @@ interface Observation<T> {
   state?: unknown;
 }
 
+type PollResult<T> = Observation<T> | null | undefined;
+
 export async function waitFor<T = undefined>(
   description: string,
-  operation: Operation<Observation<T> | null | undefined>,
+  operation: (hasTime: () => boolean) => PollResult<T> | PromiseLike<PollResult<T>>,
   timeout: number | null,
   { now = Date.now, sleep = delay }: Clock = {},
 ): Promise<T | undefined> {
   validTimeout(timeout);
   const deadline = now() + timeout;
-  let last: Observation<T> | null | undefined;
-  while (now() < deadline) {
-    last = await operation();
+  const hasTime = () => now() < deadline;
+  let last: PollResult<T>;
+  while (hasTime()) {
+    last = await operation(hasTime);
     if (now() > deadline) {
       break;
     }

@@ -15,7 +15,7 @@ covers Channel and Gateway Secret delivery. An authorized caller can also select
 ## How Agent credentials work
 
 1. Select a model Source, a Source in a Plugin connection, or GitHub repositories for the Agent. The selection grants no access by itself.
-2. OCC checks exact Source and repository permissions. It applies the Installation's network ceiling and matches the requested operations against a provider preset or the Source's Connection Template.
+2. OCC checks exact Source and repository permissions. It applies the Installation's network ceiling and matches the requested operations against a provider preset or the Source's Connection Template, scoped to [an executable or every process in the Agent](drivers/credential-proxy.md#interface).
 3. OCC saves the bindings and their policy in the Agent revision. The Sandbox enforces the network policy, and Credential Proxy injects credentials only for permitted requests. The Harness uses placeholders.
 4. TokenService commits credential replacements. With OCC custody, Proxy updates existing delivery copies. With OpenShell custody, it checks the updated authoritative Provider. A failed delivery can be retried.
 
@@ -34,9 +34,13 @@ for implementation details.
 | Custody and delivery   | OCC TokenService stores private material; Proxy owns delivery copies. The [OpenShell custody preview](credential-sources/managed-static.md#preview-openshell-custody) attaches authoritative Providers for static Bearer Sources, including generic keys and PATs, with one binding per Source per Sandbox. It does not support OAuth or GitHub App Sources. Stop and withdrawal detach Providers; Source deletion removes them. Use Stop before replacing an active managed-credential deployment. |
 | Refresh and withdrawal | OCC custody updates delivery copies and checks serving receipts. For OpenShell custody, manual push verifies Provider metadata; verify the running Sandbox separately. Before renewal is due, Git maintenance retries recorded pending delivery with the committed version. See [retry](#retry-credential-delivery) and [withdrawal](credential-sources/withdrawal.md).                                                                                                                             |
 
-OpenShell may inject a credential into a matching plaintext HTTP request on port 443. Executable rules include descendant processes. Substitution is not restricted
+OpenShell 0.1.9 may inject a credential into a matching plaintext HTTP request on
+port 443 or a [custom Codex model port](credential-sources/managed-static.md#custom-openai-compatible-endpoints).
+Executable rules include descendant processes. Substitution is not restricted
 to exact Bearer presentation. Sandbox attach, detach, and activation address the
-Sandbox by name. See [Credential Proxy](drivers/credential-proxy.md) for admission
+Sandbox by name. The [Strands Box preview](drivers/strands-box.md#use-a-managed-openai-source)
+also supports one dedicated Codex Agent with one static OpenAI Source (stop before rotation).
+See [Credential Proxy](drivers/credential-proxy.md) for admission
 and enforcement limits.
 
 Live verification at `a009380c` covered Dedicated Codex OAuth and Git rotation in one
@@ -102,7 +106,7 @@ OCC qualifies the complete policy against the selected OpenShell Sandbox and Cre
 
 Bind a static `codex-pat` Source for model access. First deployment can use the
 [seven fixed PAT requests](credential-sources/managed-static.md#codex-pat) allowed
-by the Installation. That reference also describes the temporary transport exception.
+by the Installation. A dedicated Agent with an enabled hosted plugin also receives its [selected plugin requests](drivers/codex-plugin.md#hosted-requests-with-a-managed-pat). The PAT reference describes the temporary transport exception.
 For hosted Apps, [enroll the PAT](../guides/deploy/credential-lifecycle.md#enroll-a-codex-pat-source)
 and grant the caller Source operate access. The Codex Plugin Driver verifies the account with the issuer. This covers Codex hosted Apps, which use their own catalog.
 

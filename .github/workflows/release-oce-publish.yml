@@ -100,9 +100,23 @@ jobs:
       contents: read
       actions: read
       packages: write
-    uses: ./.github/workflows/release-registry.yml
+    uses: ./.github/workflows/publish-oce-images.yml
     with:
       phase: immutable
+      source_sha: ${{ inputs.source_sha }}
+      image_tag: ${{ inputs.image_tag }}
+      producer_run_id: ${{ inputs.producer_run_id }}
+
+  chart:
+    name: Publish chart
+    needs: immutable
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    uses: ./.github/workflows/release-registry.yml
+    with:
+      phase: chart
       source_sha: ${{ inputs.source_sha }}
       image_tag: ${{ inputs.image_tag }}
       producer_run_id: ${{ inputs.producer_run_id }}
@@ -110,7 +124,7 @@ jobs:
 
   cli:
     name: Publish CLI
-    needs: [evidence, immutable]
+    needs: [evidence, chart]
     permissions:
       actions: read
       contents: write
@@ -128,18 +142,17 @@ jobs:
       contents: read
       actions: read
       packages: write
-    uses: ./.github/workflows/release-registry.yml
+    uses: ./.github/workflows/publish-oce-images.yml
     with:
       phase: aliases
       source_sha: ${{ inputs.source_sha }}
       image_tag: ${{ inputs.image_tag }}
       producer_run_id: ${{ inputs.producer_run_id }}
-      producer_attempt: "1"
 
   summary:
     name: Report publication outcomes
     if: always()
-    needs: [evidence, registry, immutable, cli, aliases]
+    needs: [evidence, registry, immutable, chart, cli, aliases]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     permissions: {}
