@@ -19,8 +19,10 @@ export function oauthIssuerWithTransport(options: OAuthTransportOptions) {
       version: Parameters<typeof revalidateOAuthTokenEndpoint>[0],
       signal: AbortSignal,
     ) => revalidateOAuthTokenEndpoint(version, signal, options),
-    fetchToken: (version: Parameters<typeof fetchOAuthTokenEndpoint>[0], init: RequestInit) =>
-      fetchOAuthTokenEndpoint(version, init, options),
+    fetchToken: (
+      version: Parameters<typeof fetchOAuthTokenEndpoint>[0],
+      request: Parameters<typeof fetchOAuthTokenEndpoint>[1],
+    ) => fetchOAuthTokenEndpoint(version, request, options),
   };
 }
 
@@ -69,11 +71,13 @@ export async function controlledOAuthIssuer(t: TestContext) {
     subjectAltName: "DNS:issuer.oauth.test,DNS:token.oauth.test",
   });
   const previous = getCACertificates("default");
-  setDefaultCACertificates([...previous, await readFile(material.caPath, "utf8")]);
+  const trusted = [...previous, await readFile(material.caPath, "utf8")];
+  setDefaultCACertificates(trusted);
   t.after(() => setDefaultCACertificates(previous));
   const requests: ControlledTokenRequest[] = [];
   const discoveryRequests: string[] = [];
-  let answerToken: (request: ControlledTokenRequest) => Promise<Response> | Response = () =>
+  type Reply = Response | "disconnect";
+  let answerToken: (request: ControlledTokenRequest) => Promise<Reply> | Reply = () =>
     Response.json({ error: "invalid_grant" }, { status: 400 });
   const server = createServer(
     { key: await readFile(material.keyPath), cert: await readFile(material.certPath) },
@@ -99,6 +103,11 @@ export async function controlledOAuthIssuer(t: TestContext) {
         return;
       }
       const result = await answerToken(entry);
+      if (result === "disconnect") {
+        // The issuer received the entire POST but the caller cannot know whether it succeeded.
+        response.destroy();
+        return;
+      }
       response.writeHead(result.status, Object.fromEntries(result.headers));
       response.end(await result.text());
     },
@@ -134,7 +143,7 @@ export async function controlledOAuthIssuer(t: TestContext) {
     operations,
     requests,
     discoveryRequests,
-    distrustCertificate: () => setDefaultCACertificates(previous),
+    trustCertificate: (trust: boolean) => setDefaultCACertificates(trust ? trusted : previous),
     setTokenHandler(handler: typeof answerToken) {
       answerToken = handler;
     },

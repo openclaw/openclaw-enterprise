@@ -11,6 +11,7 @@ import {
   type StaticKeyTemplateValues,
   type McpAuthorizationMetadata,
   type OAuthClient,
+  type OAuthRefreshAttempt,
 } from "@openclaw-enterprise/contracts";
 
 import type { ControllerAuthority } from "./controller-authority.ts";
@@ -64,7 +65,10 @@ export interface OAuthIssuerOperations {
     },
     signal: AbortSignal,
   ): Promise<void>;
-  fetchToken(template: ConnectionTemplateValues, init: RequestInit): Promise<Response>;
+  fetchToken(
+    template: ConnectionTemplateValues,
+    request: { readonly init: RequestInit; readonly attempt: OAuthRefreshAttempt | undefined },
+  ): Promise<Response>;
 }
 
 async function effectiveConnectionTemplate(

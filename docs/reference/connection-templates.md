@@ -211,18 +211,26 @@ administrators can connect with the built-in administrator role. See
 
 A pending request expires after ten minutes. Restart consent if it expires,
 the provider denies it, or the browser session changes. The server handles each
-code once. If the provider rejects the client secret, an administrator can correct it and
-the Token Service retries the same grant. If the provider rejects the user’s
-refresh grant, the user reconnects.
+code once.
+
+When OCC stores the grant, it automatically retries failures that occur before
+it can send the refresh token, such as DNS or TLS connection failures. If the
+provider rejects the Client secret, an administrator can correct it so renewal
+can resume.
+
+Reconnect if the provider rejects the grant or OCC reports `refresh_outcome_unknown`.
+An unknown outcome means the provider may have rotated the token. OCC stops
+renewal because reusing the old token can invalidate the grant.
 
 Disconnect the OAuth Source with the [Source DELETE operation](credential-sources.md#delete-a-source). OCC records the request and retires Proxy delivery copies before TokenService removes the grant.
 
 ## Reconnect an incompatible grant
 
-If the Sources list shows **Reconnect required**, the account needs fresh
-consent. You can still remove the Source. Its refresh status reports
-`consent_upgrade_required` in `status.refresh.failureCode` and `reauthorize` in
-`status.refresh.recoveryAction`. This happens when the grant's original Template
+The Sources list shows **Reconnect required** when `status.refresh.recoveryAction`
+is `reauthorize`. You can still remove the Source. Check `status.refresh.failureCode`
+for the reason.
+
+One reason is `consent_upgrade_required`. This happens when the grant's original Template
 version lacks callback configuration. Saving a new version leaves the original
 grant unchanged.
 

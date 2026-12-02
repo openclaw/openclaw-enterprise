@@ -2,7 +2,13 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { manualCallbacks, manualTokenUrls, mcpTokenUrls } from "./oauth-endpoint-cases.ts";
+import {
+  competingRenewals,
+  manualCallbacks,
+  manualTokenUrls,
+  mcpTokenUrls,
+  renewalRetry,
+} from "./oauth-endpoint-cases.ts";
 import { betterAuthIssuer } from "../../apps/controller/src/auth/index.ts";
 import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import { scheduleTokenServiceMaintenance } from "../../apps/controller/src/composition/token-service.ts";
@@ -415,6 +421,16 @@ test(
   "manual consent and renewal use the configured HTTPS endpoints",
   requiresPostgres,
   manualTokenUrls,
+);
+test(
+  "OAuth renewal retries before dispatch and requires new consent after a lost response",
+  requiresPostgres,
+  renewalRetry,
+);
+test(
+  "competing OAuth renewals send one refresh POST even when the issuer returns HTTP 421",
+  requiresPostgres,
+  competingRenewals,
 );
 test(
   "manual consent pins the callback and checks the issuer on success and provider errors",
