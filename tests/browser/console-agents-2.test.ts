@@ -670,7 +670,7 @@ test("Dedicated Agent creation offers Retry only for a transient provisioning fa
 
   // A cancelled job cannot be retried; a fresh form submits a new request ID.
   await page.goto(`${fixture.origin}/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+
   await page.getByLabel("Agent name").fill("Free again");
   await page.getByLabel("Authentication method").selectOption("codex_pat");
   await createModelCredentialSecret(page, "model-secret-value-2");
@@ -866,7 +866,7 @@ test("Dedicated Agent creation shows the API's named reason when a provisioning 
   // A deleted Secret makes the request unrecoverable: the refusal says to submit a new one,
   // so the form unlocks and the operator replaces the Secret and submits a fresh request.
   await page.goto(`${fixture.origin}/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+
   await page.getByLabel("Agent name").fill("Refused retry again");
   await page.getByLabel("Authentication method").selectOption("codex_pat");
   await createModelCredentialSecret(page, "model-secret-value-2");
@@ -1010,7 +1010,7 @@ test("Create answers a different-plan replay refusal with a fresh request ID", a
   await trackSettledFetches(page);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.getByRole("heading", { name: "Create Agent" }).waitFor();
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+
   await page.getByLabel("Agent name").fill("Different plan");
   await page.getByLabel("Authentication method").selectOption("codex_pat");
   await createModelCredentialSecret(page, "model-secret-different-plan");
@@ -1146,12 +1146,14 @@ test("Create drops a channel Credential Source binding the API reports deleted",
   await trackSettledFetches(page);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.getByRole("heading", { name: "Create Agent" }).waitFor();
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+
   await page.getByLabel("Agent name").fill("Deleted channel binding");
   await page.getByLabel("Authentication method").selectOption("codex_pat");
   await createModelCredentialSecret(page, "model-secret-value");
   await page.getByLabel("Model", { exact: true }).selectOption("gpt-6-sol");
   // Stage the Slack app token Source binding the form will resubmit with its Configuration.
+  // The channel editor moved to the Channels tab (main #6799): open it before Configure Slack.
+  await openCreateTab(page, "channels");
   await page.getByRole("button", { name: "Configure Slack" }).click();
   const channelDialog = page.getByRole("dialog", { name: /^(Configure|Edit) Slack$/ });
   // The default direct-message policy requires allowed senders; disabled keeps the drawer valid.
@@ -1724,7 +1726,12 @@ for (const mode of ["unavailable", "refused"] as const) {
       await page.locator(".provisioning-phase").textContent(),
       "First deployment handed off.",
     );
-    assert.equal(await page.locator("#create-agent-form ~ p[role=status]").textContent(), "");
+    assert.equal(
+      await page
+        .locator("#create-agent-form ~ p[role=status]:not(#create-agent-capability-status)")
+        .textContent(),
+      "",
+    );
     // The remaining polls: the second quota read, then the failure that ends the job. The
     // clock stays under this test's control; runProvisioningPolls would reinstall it.
     await page.clock.runFor(1_000);
@@ -2140,7 +2147,12 @@ test("Dedicated Agent creation keeps one provisioning label while the job retrie
     ],
   );
   // The saved-resource line stayed empty for the whole run: nothing was saved.
-  assert.equal(await page.locator("#create-agent-form ~ p[role=status]").textContent(), "");
+  assert.equal(
+    await page
+      .locator("#create-agent-form ~ p[role=status]:not(#create-agent-capability-status)")
+      .textContent(),
+    "",
+  );
 });
 
 test("Agent creation rejects non-object native Configuration JSON before Configuration or Agent writes", async (t) => {
@@ -3997,10 +4009,14 @@ async function preparePasswordPresetRecovery(t: TestContext, name: string) {
   const openPreset = async () => {
     await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
     await page.getByRole("heading", { name: "Create Agent" }).waitFor();
-    await page.getByLabel("Preset template").selectOption(preset.data.id);
+    // Main #6799 moved the Preset chooser into the form's Basics tab; its select is labeled
+    // "Preset" where the old launch view said "Preset template".
+    await page.getByLabel("Preset").selectOption(preset.data.id);
     await page.getByLabel("Name", { exact: true }).fill(name);
-    await page.getByLabel("Model", { exact: true }).fill("gpt-5.1");
-    await page.getByLabel("Model Secret", { exact: true }).fill("sk-deleted-saved-secret");
+    // The chooser's Model field shares its label with the form's Model select (main #6799):
+    // pick the chooser's variable inputs by their preset-variable IDs.
+    await page.locator("#preset-variable-model").fill("gpt-5.1");
+    await page.locator("#preset-variable-modelSecret").fill("sk-deleted-saved-secret");
     await page.getByRole("button", { name: "Use Preset" }).click();
   };
   const readSavedSecret = async (responsePromise: Promise<Response>) => {
