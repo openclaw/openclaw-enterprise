@@ -23,6 +23,7 @@ export function chartRuntimeAudit(value: string | undefined): ChartRuntimeAudit 
   const validPort = (port: unknown): port is number =>
     typeof port === "number" && Number.isInteger(port) && port >= 1024 && port <= 65535;
   const dnsLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+  const helmReleaseName = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/;
   try {
     const parsed: unknown = JSON.parse(value);
     if (
@@ -34,7 +35,8 @@ export function chartRuntimeAudit(value: string | undefined): ChartRuntimeAudit 
       dnsLabel.test(parsed.namespace) &&
       "release" in parsed &&
       typeof parsed.release === "string" &&
-      dnsLabel.test(parsed.release) &&
+      parsed.release.length <= 53 &&
+      helmReleaseName.test(parsed.release) &&
       "servicePort" in parsed &&
       validPort(parsed.servicePort) &&
       "listenerPort" in parsed &&

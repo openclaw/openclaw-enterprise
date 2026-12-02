@@ -21,6 +21,10 @@ export function subscribeCodexResponses(emit) {
       if (!metadata.trusted || !event.runId || !event.sessionId) {
         return;
       }
+      const occurredAt =
+        Number.isFinite(event.ts) && Number.isFinite(new Date(event.ts).getTime())
+          ? new Date(event.ts).toISOString()
+          : undefined;
       emit({
         action: "openclaw.runtime.model_response.observed",
         turnId: event.runId,
@@ -28,7 +32,7 @@ export function subscribeCodexResponses(emit) {
         provider: event.provider,
         model: event.model,
         responseIdHash: event.upstreamRequestIdHash,
-        occurredAt: new Date(event.ts).toISOString(),
+        ...(occurredAt ? { occurredAt } : {}),
       });
     },
     { include: ["model.response.observed"] },

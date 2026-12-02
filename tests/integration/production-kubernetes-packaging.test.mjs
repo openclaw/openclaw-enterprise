@@ -211,6 +211,62 @@ test("the single audit switch configures private Gateway HTTPS and scopes audit 
       }
     }
   }
+
+  // Dotted Helm release names are valid DNS-1123 subdomains; runtime-audit resources carry standard labels.
+  const dottedRelease = "openclaw.prod.1";
+  const dottedObjects = await resources(
+    (
+      await renderProductionChart(
+        {
+          ...gatewayRoutingValues,
+          "controlPlaneAudit.enabled": "true",
+        },
+        { release: dottedRelease },
+      )
+    ).stdout,
+  );
+  const dottedApi = findResource(dottedObjects, "Deployment", "openclaw-enterprise-api");
+  const dottedConfig = dottedApi.spec.template.spec.containers
+    .find((item) => item.name === "api")
+    .env.find((item) => item.name === "OCC_CHART_RUNTIME_AUDIT");
+  assert.ok(dottedConfig);
+  const parsedDotted = chartRuntimeAudit(dottedConfig.value);
+  assert.equal(parsedDotted.release, dottedRelease);
+  const parsedJson = JSON.parse(dottedConfig.value);
+  for (const invalidRelease of ["openclaw..prod", ".openclaw", "openclaw.", "a".repeat(54)]) {
+    assert.throws(
+      () => chartRuntimeAudit(JSON.stringify({ ...parsedJson, release: invalidRelease })),
+      /OCC_CHART_RUNTIME_AUDIT must identify/,
+    );
+  }
+  for (const [kind, name] of [
+    ["Issuer", "openclaw-enterprise-runtime-audit-bootstrap"],
+    ["Certificate", "openclaw-enterprise-runtime-audit-root"],
+    ["Issuer", "openclaw-enterprise-runtime-audit-ca"],
+    ["Certificate", "openclaw-enterprise-runtime-audit-tls"],
+    ["Service", "openclaw-enterprise-runtime-audit"],
+    ["NetworkPolicy", "openclaw-enterprise-runtime-audit-ingress"],
+  ]) {
+    const resource = findResource(dottedObjects, kind, name);
+    assert.equal(resource.metadata.labels["app.kubernetes.io/name"], "openclaw-enterprise", name);
+    assert.equal(resource.metadata.labels["app.kubernetes.io/instance"], dottedRelease, name);
+    assert.equal(resource.metadata.labels["app.kubernetes.io/component"], "api", name);
+  }
+  for (const reservedMount of [
+    "/etc/openclaw/runtime-audit-tls",
+    "/etc/openclaw/runtime-audit-ca",
+  ]) {
+    await assert.rejects(
+      renderProductionChart({
+        ...gatewayRoutingValues,
+        "controlPlaneAudit.enabled": "true",
+        "database.caSecretName": "occ-rds-ca",
+        "database.caKey": "ca.pem",
+        "database.caMountPath": reservedMount,
+      }),
+      /database\.caMountPath must be distinct/,
+    );
+  }
 });
 
 test("console themes mount only on the API and restart it when the checksum changes", async () => {

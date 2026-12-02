@@ -54,7 +54,10 @@ test(
         transportDatabaseUrl: proxy.url,
         controllerOptions: { recordOperations: true },
         stateOptions: { workQueue: { controlPlaneAuditEnabled: true } },
-        appOptions: { agentAuditCursorSecret: authSecret },
+        appOptions: {
+          agentAuditCursorSecret: authSecret,
+          nativeAdmin: { enabled: false, domain: "agent.oce.localhost" },
+        },
       });
     t.after(() => proxy.close());
     const { agent, namespace, revision, secretRef, createRequestId } =

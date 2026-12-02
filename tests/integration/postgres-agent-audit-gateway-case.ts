@@ -3,7 +3,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
 import type { TestContext } from "node:test";
-import { createSecureContext } from "node:tls";
+import { checkServerIdentity, createSecureContext } from "node:tls";
 import type { AgentAuditPage, AgentRevision } from "@openclaw-enterprise/contracts";
 import type pg from "pg";
 
@@ -49,9 +49,19 @@ async function startListener(t: TestContext, app: App) {
   );
   const address = listener.address();
   assert.ok(address && typeof address !== "string");
-  const agent = new HttpsAgent({ secureContext: createSecureContext({ ca: tls.cert }) });
+  const agent = new HttpsAgent({
+    secureContext: createSecureContext({ ca: tls.cert }),
+    // Verify the listener's real 127.0.0.1 certificate even when a test sends a spoofed Host header.
+    checkServerIdentity: (_host, cert) => checkServerIdentity("127.0.0.1", cert),
+  });
   t.after(() => agent.destroy());
-  const post = (event: unknown, token: string, source = "openclaw", path = route) =>
+  const post = (
+    event: unknown,
+    token: string,
+    source = "openclaw",
+    path = route,
+    extraHeaders: Record<string, string> = {},
+  ) =>
     new Promise<number | undefined>((resolve, reject) => {
       const request = httpsRequest(
         {
@@ -64,6 +74,7 @@ async function startListener(t: TestContext, app: App) {
             "content-type": "application/json",
             "x-openclaw-runtime-audit-source": source,
             authorization: `Bearer ${token}`,
+            ...extraHeaders,
           },
         },
         (response) => {
@@ -160,11 +171,49 @@ export async function checkGatewayAudit(
     (await app.inject({ method: "POST", url: route, headers, payload: started })).statusCode,
     404,
   );
+  // Oversized headers on the public listener must still answer 404, not reveal a private 413 limit.
+  assert.equal(
+    (
+      await app.inject({
+        method: "POST",
+        url: route,
+        headers: { ...headers, "content-length": "5000" },
+      })
+    ).statusCode,
+    404,
+  );
+  // The public app intercepts native-admin hosts, but the private TLS listener must remain isolated.
+  const nativeAdminHost = "agent-0123456789abcdef0123456789abcdef.agent.oce.localhost";
+  assert.equal(
+    (
+      await app.inject({
+        method: "POST",
+        url: route,
+        headers: { host: nativeAdminHost },
+      })
+    ).statusCode,
+    403,
+  );
+  const denialsBeforePrivateHost = await pool.query<{ count: string }>(
+    "SELECT count(*)::text AS count FROM occ.audit_events WHERE kind = 'authorization_denial'",
+  );
+  assert.equal(
+    await post(started, randomBytes(32).toString("base64url"), "openclaw", route, {
+      host: nativeAdminHost,
+    }),
+    401,
+  );
+  const denialsAfterPrivateHost = await pool.query<{ count: string }>(
+    "SELECT count(*)::text AS count FROM occ.audit_events WHERE kind = 'authorization_denial'",
+  );
+  assert.equal(denialsAfterPrivateHost.rows[0]?.count, denialsBeforePrivateHost.rows[0]?.count);
   assert.equal((await app.inject({ method: "GET", url: auditPath, headers })).statusCode, 401);
   assert.equal(await post(started, token, "openclaw", auditPath), 404);
   assert.equal(await post({ ...started, agentRevisionId: replacementId }, token), 400);
   assert.equal(await post({ ...started, prompt: "private input" }, token), 400);
   assert.equal(await post({ ...started, action: "openclaw.agents.create" }, token), 400);
+  // Lone UTF-16 surrogates must fail validation with 400 rather than a 503 PostgreSQL encoding retry loop.
+  assert.equal(await post({ ...started, sessionId: "\ud800" }, token), 400);
   assert.equal(
     await post(
       { ...started, ...attempt, turnId: undefined, action: "openclaw.runtime.model_call.started" },
@@ -422,6 +471,10 @@ export async function checkGatewayAudit(
     403,
   );
   assert.equal(await post(replay, replacement.token, "codex", replayRoute), 403);
+  assert.equal(
+    await post({ ...replay, revisionId: "\ud800" }, replacement.token, "openclaw", replayRoute),
+    400,
+  );
   assert.equal(
     (await app.inject({ method: "POST", url: replayRoute, headers, payload: replay })).statusCode,
     404,

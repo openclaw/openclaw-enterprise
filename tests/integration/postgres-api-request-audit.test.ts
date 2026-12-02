@@ -466,6 +466,106 @@ test(
       false,
     );
 
+    // Recovery read and replacement routes must record request admission and fail closed without it.
+    const recoveryRead = await inject("GET", "/api/auth/recovery");
+    assert.equal(recoveryRead.statusCode, 403, recoveryRead.body);
+    const recoveryReplace = await inject("POST", "/api/auth/recovery", {
+      userId: "user-next",
+      expectedCurrentUserId: "user-current",
+      expectedVersion: 1,
+    });
+    assert.equal(recoveryReplace.statusCode, 403, recoveryReplace.body);
+    const recoveryRecords = await state.transact((unit) => unit.audit.list());
+    for (const [response, operationId, method] of [
+      [recoveryRead, "getAuthRecovery", "GET"],
+      [recoveryReplace, "replaceAuthRecovery", "POST"],
+    ] as const) {
+      const matched = recoveryRecords.filter(
+        (event) =>
+          event.kind === "api_request" && event.requestId === response.headers["x-request-id"],
+      );
+      assert.deepEqual(
+        matched.map(({ action }) => action).sort(),
+        [admittedAction, resultAction],
+        operationId,
+      );
+      const admitted = matched.find(({ action }) => action === admittedAction);
+      assert.equal(admitted?.actorId, principal.id, operationId);
+      assert.deepEqual(admitted?.details, { operationId, method });
+    }
+    const serviceKeyAuditFailure = await withPool(migrationUrl, async (migrator: Pool) => {
+      const blockedRecoveryRead = await withRejectedAuditRows(
+        migrator,
+        "action <> 'openclaw.api.request.admitted'",
+        () => inject("GET", "/api/auth/recovery"),
+      );
+      const blockedRecoveryReplace = await withRejectedAuditRows(
+        migrator,
+        "action <> 'openclaw.api.request.admitted'",
+        () =>
+          inject("POST", "/api/auth/recovery", {
+            userId: "user-next",
+            expectedCurrentUserId: "user-current",
+            expectedVersion: 1,
+          }),
+      );
+      const failedKeyName = randomUUID().slice(0, 32);
+      const failedKeyCreate = await withRejectedAuditRows(
+        migrator,
+        "action <> 'openclaw.auth.service-keys.create'",
+        () => inject("POST", "/api/auth/service-keys", { ...keyInput, name: failedKeyName }),
+      );
+      const revocableKey = await inject("POST", "/api/auth/service-keys", {
+        ...keyInput,
+        name: randomUUID().slice(0, 32),
+      });
+      assert.equal(revocableKey.statusCode, 201, revocableKey.body);
+      const failedKeyRevoke = await withRejectedAuditRows(
+        migrator,
+        "action <> 'openclaw.auth.service-keys.revoke'",
+        () => inject("DELETE", `/api/auth/service-keys/${revocableKey.json().data.id}`),
+      );
+      return {
+        blockedRecoveryRead,
+        blockedRecoveryReplace,
+        failedKeyName,
+        failedKeyCreate,
+        failedKeyRevoke,
+      };
+    });
+    assert.equal(serviceKeyAuditFailure.blockedRecoveryRead.statusCode, 503);
+    assert.equal(serviceKeyAuditFailure.blockedRecoveryReplace.statusCode, 503);
+    assert.equal(serviceKeyAuditFailure.failedKeyCreate.statusCode, 503);
+    assert.equal(serviceKeyAuditFailure.failedKeyRevoke.statusCode, 503);
+    assert.equal(
+      (
+        await pool.query("SELECT id FROM occ.apikey WHERE name = $1", [
+          serviceKeyAuditFailure.failedKeyName,
+        ])
+      ).rowCount,
+      0,
+    );
+    // Service-key mutation audit failures must reach the error handler and emit http.audit_append_failed.
+    const auditFailureLogs = logs
+      .map(requireLogRecord)
+      .filter(({ event }) => event === "http.audit_append_failed");
+    assert.ok(
+      auditFailureLogs.some(
+        (entry) =>
+          entry.requestId === serviceKeyAuditFailure.failedKeyCreate.headers["x-request-id"] &&
+          entry.action === "openclaw.auth.service-keys.create" &&
+          entry.operationId === "createServiceKey",
+      ),
+    );
+    assert.ok(
+      auditFailureLogs.some(
+        (entry) =>
+          entry.requestId === serviceKeyAuditFailure.failedKeyRevoke.headers["x-request-id"] &&
+          entry.action === "openclaw.auth.service-keys.revoke" &&
+          entry.operationId === "revokeServiceKey",
+      ),
+    );
+
     // This session holds the ledger write lock until the API returns. The API has
     // to time out independently and keep the denial for the unauthenticated call.
     await withPool(migrationUrl, async (migrator: Pool) => {

@@ -1545,6 +1545,33 @@ export const auditEvents = occSchema.table(
     index("audit_events_agent_runtime_page_idx")
       .on(table.namespaceId, table.resourceId, table.occurredAt.desc(), table.id.desc())
       .where(sql`${table.resourceKind} = 'agent' AND ${table.kind} = 'runtime_activity'`),
+    index("audit_events_agent_lifecycle_page_idx")
+      .on(
+        table.namespaceId,
+        table.resourceKind,
+        table.resourceId,
+        table.occurredAt.desc(),
+        table.id.desc(),
+      )
+      .where(
+        sql`${table.kind} = 'mutation' AND (
+          (${table.resourceKind} = 'agent' AND (
+            (${table.outcome} = 'success' AND ${table.action} IN (
+              'openclaw.agents.create',
+              'openclaw.agents.update',
+              'openclaw.agents.stop',
+              'openclaw.agents.lifecycle.stop',
+              'openclaw.agents.provision.checkpoint'
+            ))
+            OR (${table.outcome} = 'failure' AND ${table.action} = 'openclaw.agents.provision.failure')
+          ))
+          OR (${table.resourceKind} = 'agent_revision' AND ${table.outcome} = 'success' AND ${table.action} IN (
+            'openclaw.agents.deploy',
+            'openclaw.agents.lifecycle.activate',
+            'openclaw.agents.lifecycle.supersede'
+          ))
+        )`,
+      ),
     index("audit_events_agent_http_chat_page_idx")
       .on(table.namespaceId, table.resourceId, table.occurredAt.desc(), table.id.desc())
       .where(

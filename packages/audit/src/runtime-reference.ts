@@ -12,7 +12,7 @@ export function redactAuditText(value: string): string {
 /** Keep readable Gateway IDs when the audit record can store them exactly. */
 export function runtimeAuditReference(value: string): string {
   if (
-    /^[^\s\p{Cs}]{0,256}$/u.test(value) &&
+    /^[^\s\p{Cs}]{1,256}$/u.test(value) &&
     !/^sha256:[0-9a-f]{64}$/.test(value) &&
     redactAuditText(value) === value
   ) {

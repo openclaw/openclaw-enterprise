@@ -1,13 +1,34 @@
 import assert from "node:assert/strict";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { channel } from "node:diagnostics_channel";
+import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import { createServer as createHttpsServer } from "node:https";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import {
   AuditEventFactory,
   InMemoryAuditSink,
+  createRuntimeAuditReplaySigner,
   redactAuditDetails,
+  runtimeAuditReference,
   type AuditEventCreationInput,
   type AuditEventInput,
   type AuditEventKind,
 } from "../../packages/audit/src/index.ts";
+import { API_REQUEST_AUDIT_ACTIONS } from "../../packages/contracts/src/index.ts";
+import { ResourceConflictError, ScopeViolationError } from "../../packages/occ/src/index.ts";
+import { startHttpChatAuditQueue } from "../../packages/occ/src/state/http-chat-audit-queue.ts";
+import {
+  configureServingAudit,
+  mergeNoProxy,
+} from "../../deploy/runtime/managed-runtime-audit/codex-worker.mjs";
+import { subscribeDedicatedCalls } from "../../deploy/runtime/managed-runtime-audit/dedicated.mjs";
+import { createAuditSink } from "../../deploy/runtime/managed-runtime-audit/sink.mjs";
+import { selfSigned } from "../helpers/certificates.ts";
+import { withEnvironment } from "../helpers/environment.ts";
+import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
+import { waitUntil } from "../helpers/wait-for.ts";
 
 // Production callers create an event with the factory, then append it to the sink.
 async function record(sink: InMemoryAuditSink, input: AuditEventCreationInput) {
@@ -212,4 +233,391 @@ test("audit redaction matches real GitHub token spellings", () => {
   assert.equal(sanitized.note, "used [REDACTED] here");
   assert.equal(redactAuditDetails(oauth), "[REDACTED]");
   assert.equal(redactAuditDetails("ghp-aaaaaaaaaaaaaaaa"), "ghp-aaaaaaaaaaaaaaaa");
+});
+
+test("standalone runtime audit modules stay self-contained and hash empty references", async () => {
+  // deploy/runtime/Dockerfile copies these files directly into the Gateway plugin directory,
+  // so any non-node external package import would fail only in the packaged runtime image.
+  for (const relativePath of [
+    "../../packages/audit/src/runtime-reference.ts",
+    "../../packages/audit/src/runtime-replay.ts",
+  ]) {
+    const source = await readFile(new URL(relativePath, import.meta.url), "utf8");
+    const specifiers = [
+      ...source.matchAll(/\b(?:import|export)\s+[^'"]*?\bfrom\s+["']([^"']+)["']/gu),
+    ].map((match) => match[1]!);
+    assert.ok(specifiers.length > 0, relativePath);
+    for (const specifier of specifiers) {
+      assert.ok(
+        specifier.startsWith("node:") || specifier.startsWith("./") || specifier.startsWith("../"),
+        `${relativePath} must only import node:* or relative modules (found ${specifier})`,
+      );
+    }
+  }
+  assert.match(runtimeAuditReference(""), /^sha256:[0-9a-f]{64}$/);
+  assert.equal(runtimeAuditReference("session-123"), "session-123");
+});
+
+test("codex serving audit merges NO_PROXY and no_proxy for loopback trace export", async () => {
+  assert.equal(
+    mergeNoProxy("10.0.0.1, .cluster.local ", "internal.svc, 10.0.0.1", "", undefined),
+    "10.0.0.1,.cluster.local,internal.svc,127.0.0.1",
+  );
+  const servingEnvironment: Record<string, string> = {
+    OTEL_EXPORTER_OTLP_ENDPOINT: "https://untrusted.example.invalid",
+    NO_PROXY: "10.0.0.1, .cluster.local",
+    no_proxy: "internal.svc, 10.0.0.1",
+  };
+  const nativeArguments = ["--existing", "serve"];
+  await withEnvironment(
+    {
+      APP_SERVER_TOKEN: randomBytes(32).toString("base64url"),
+      OPENCLAW_AGENT_REVISION_ID: "rev_test_codex_worker",
+      OPENCLAW_HARNESS_MODEL: "codex/gpt-4.1",
+      NO_PROXY: "env-upper.local",
+      no_proxy: "env-lower.local, internal.svc",
+    },
+    async () => {
+      await configureServingAudit(servingEnvironment, nativeArguments);
+    },
+  );
+  const expectedNoProxy =
+    "10.0.0.1,.cluster.local,internal.svc,env-upper.local,env-lower.local,127.0.0.1";
+  assert.equal(servingEnvironment.NO_PROXY, expectedNoProxy);
+  assert.equal(servingEnvironment.no_proxy, expectedNoProxy);
+  assert.equal(servingEnvironment.OTEL_EXPORTER_OTLP_ENDPOINT, undefined);
+  assert.match(
+    servingEnvironment.OTEL_EXPORTER_OTLP_TRACES_HEADERS ?? "",
+    /^authorization=Bearer /,
+  );
+});
+
+test("dedicated runtime model attempt subscriber accepts HTTP status codes 100..599", async () => {
+  const events: Record<string, unknown>[] = [];
+  const close = subscribeDedicatedCalls((event: Record<string, unknown>) => events.push(event));
+  try {
+    channel("openclaw.worker.model").publish({
+      sessionId: randomUUID(),
+      runId: randomUUID(),
+      modelCallId: randomUUID(),
+      provider: "openai",
+      model: "gpt-4.1",
+      stage: "attempt",
+      attempt: 1,
+      httpStatus: 100,
+      occurredAtMs: Date.now(),
+    });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  } finally {
+    close();
+  }
+  assert.equal(events.length, 1);
+  assert.equal(events[0]?.action, "openclaw.runtime.model_attempt.observed");
+  assert.equal(events[0]?.httpStatus, 100);
+});
+
+test("runtime audit sink holds invalid queue rows without blocking subsequent valid observations", async (t) => {
+  const root = await temporaryDirectory(t, "runtime-audit-sink-");
+  const certDir = join(root, "tls");
+  const queueDirectory = join(root, "queue");
+  await mkdir(certDir, { mode: 0o700 });
+  await mkdir(queueDirectory, { mode: 0o700 });
+  await chmod(queueDirectory, 0o700);
+  const material = await selfSigned(certDir, { subjectAltName: "IP:127.0.0.1" });
+  const received: { path: string | undefined; body: Record<string, unknown> }[] = [];
+  let replayStatus = 204;
+  const server = createHttpsServer(
+    { key: material.key, cert: material.cert },
+    (request, response) => {
+      const chunks: Buffer[] = [];
+      request.on("data", (chunk: Buffer) => chunks.push(chunk));
+      request.on("end", () => {
+        received.push({
+          path: request.url,
+          body: JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>,
+        });
+        response
+          .writeHead(request.url === "/internal/runtime-audit/replay" ? replayStatus : 204)
+          .end();
+      });
+    },
+  );
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+  t.after(
+    () =>
+      new Promise<void>((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()));
+      }),
+  );
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const endpointUrl = `https://127.0.0.1:${address.port}/internal/runtime-audit`;
+  const revisionId = "rev_current";
+  const source = "openclaw";
+  const token = randomBytes(32).toString("base64url");
+  const destinationFile = join(root, "destination.json");
+  const caFile = join(root, "ca.pem");
+  const tokenFile = join(root, "token");
+  await writeFile(destinationFile, JSON.stringify({ url: endpointUrl, source, revisionId }));
+  await writeFile(caFile, material.cert);
+  await writeFile(tokenFile, `${token}\n`);
+  const paths = { destinationFile, caFile, tokenFile, queueDirectory };
+
+  // Initialize the SQLite schema through the real sink, then inject two invalid rows ahead of a valid one.
+  const initializer = createAuditSink(paths);
+  assert.ok(initializer);
+  initializer.close();
+  const scope = createHash("sha256")
+    .update(JSON.stringify([source, endpointUrl, revisionId]))
+    .digest("hex");
+  const signReplay = createRuntimeAuditReplaySigner(token);
+  const corruptBody = JSON.stringify({
+    action: "openclaw.runtime.session.started",
+    sessionId: "corrupt-session",
+    eventId: randomUUID(),
+    occurredAt: new Date().toISOString(),
+  });
+  const signed = signReplay({ revisionId, source, endpoint: endpointUrl, body: corruptBody });
+  const db = new DatabaseSync(join(queueDirectory, "observations.sqlite"));
+  try {
+    const insert = db.prepare(
+      "INSERT INTO observations(scope, revision_id, source, endpoint, body, verifier, signature) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    );
+    // Same scope with mismatched revisionId fails local scope validation.
+    insert.run(
+      scope,
+      "rev_mismatched",
+      source,
+      endpointUrl,
+      corruptBody,
+      signed.verifier,
+      signed.signature,
+    );
+    // Different scope with an oversized revisionId pushes the replay envelope past the 16 KiB cap.
+    insert.run(
+      "other-scope",
+      "r".repeat(16_500),
+      source,
+      endpointUrl,
+      corruptBody,
+      signed.verifier,
+      signed.signature,
+    );
+  } finally {
+    db.close();
+  }
+
+  const sink = createAuditSink(paths);
+  assert.ok(sink);
+  t.after(() => sink.close());
+  const validEventId = randomUUID();
+  sink.emit({
+    action: "openclaw.runtime.session.started",
+    sessionId: "valid-session",
+    eventId: validEventId,
+  });
+  await waitUntil("valid observation to drain past invalid queued rows", () =>
+    received.some(
+      (entry) => entry.path === "/internal/runtime-audit" && entry.body.eventId === validEventId,
+    ),
+  );
+  const observer = new DatabaseSync(join(queueDirectory, "observations.sqlite"), {
+    readOnly: true,
+  });
+  try {
+    const rows = observer
+      .prepare("SELECT revision_id, held_status FROM observations ORDER BY rowid")
+      .all() as { revision_id: string; held_status: number | null }[];
+    assert.equal(rows.length, 2);
+    assert.deepEqual(
+      rows.map((row) => row.held_status),
+      [400, 400],
+    );
+  } finally {
+    observer.close();
+  }
+  sink.close();
+
+  // Same-revision credential rotation: rows signed by an older verifier must route through
+  // /internal/runtime-audit/replay, and deferring that old verifier must not block live events.
+  const rotatedToken = randomBytes(32).toString("base64url");
+  const priorEventId = randomUUID();
+  const priorBody = JSON.stringify({
+    action: "openclaw.runtime.session.started",
+    sessionId: "prior-credential-session",
+    eventId: priorEventId,
+    occurredAt: new Date().toISOString(),
+  });
+  const priorSigned = signReplay({ revisionId, source, endpoint: endpointUrl, body: priorBody });
+  const rotationDb = new DatabaseSync(join(queueDirectory, "observations.sqlite"));
+  try {
+    rotationDb
+      .prepare(
+        "INSERT INTO observations(scope, revision_id, source, endpoint, body, verifier, signature) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      )
+      .run(
+        scope,
+        revisionId,
+        source,
+        endpointUrl,
+        priorBody,
+        priorSigned.verifier,
+        priorSigned.signature,
+      );
+  } finally {
+    rotationDb.close();
+  }
+  await writeFile(tokenFile, `${rotatedToken}\n`);
+  replayStatus = 503;
+  const rotatedSink = createAuditSink(paths);
+  assert.ok(rotatedSink);
+  t.after(() => rotatedSink.close());
+  const liveEventId = randomUUID();
+  rotatedSink.emit({
+    action: "openclaw.runtime.session.started",
+    sessionId: "rotated-live-session",
+    eventId: liveEventId,
+  });
+  await waitUntil(
+    "live observation to deliver directly while older same-revision verifier is deferred",
+    () =>
+      received.some(
+        (entry) =>
+          entry.path === "/internal/runtime-audit/replay" &&
+          entry.body.verifier === priorSigned.verifier &&
+          entry.body.revisionId === revisionId,
+      ) &&
+      received.some(
+        (entry) => entry.path === "/internal/runtime-audit" && entry.body.eventId === liveEventId,
+      ),
+  );
+  assert.equal(
+    received.some(
+      (entry) => entry.path === "/internal/runtime-audit" && entry.body.eventId === priorEventId,
+    ),
+    false,
+  );
+});
+
+test("HTTP chat audit queue scopes capacity, initializes retry_at to 0, holds permanent errors, and closes idempotently", async (t) => {
+  const queueDir = await temporaryDirectory(t, "http-chat-audit-queue-");
+  await chmod(queueDir, 0o700);
+  const installation = {
+    id: `ins_${randomUUID()}`,
+    name: "Queue hardening",
+    createdAt: "2026-12-01T00:00:00.000Z",
+  };
+  const factory = new AuditEventFactory({ clock: () => "2026-12-01T00:01:00.000Z" });
+  const chatEvent = (actorId: string) =>
+    factory.create({
+      installationId: installation.id,
+      kind: "api_request",
+      source: "occ",
+      actorId,
+      action: API_REQUEST_AUDIT_ACTIONS.received,
+      resource: { kind: "installation", id: installation.id },
+      outcome: "success",
+      details: { operationId: "chatWithAgent", method: "POST" },
+    });
+
+  // Pre-seed 4096 rows from a prior installation on the same kept PVC; they must not starve the new one.
+  const seed = startHttpChatAuditQueue(
+    { ...installation, createdAt: "2026-11-01T00:00:00.000Z" },
+    "development",
+    async () => {
+      throw new Error("seed does not deliver");
+    },
+    queueDir,
+  );
+  const seedEvent = chatEvent("prn_old");
+  assert.equal(seed.enqueue(seedEvent), true);
+  await seed.close();
+  const db = new DatabaseSync(join(queueDir, "events.sqlite"));
+  try {
+    db.exec("BEGIN");
+    const insert = db.prepare(
+      "INSERT INTO events (id, installation_id, installation_created_at, payload, retry_at) VALUES (?, ?, ?, ?, ?)",
+    );
+    const placeholder = JSON.stringify(seedEvent);
+    for (let i = 0; i < 4095; i += 1) {
+      insert.run(`aud_old_${i}`, installation.id, "2026-11-01T00:00:00.000Z", placeholder, 0);
+    }
+    db.exec("COMMIT");
+  } finally {
+    db.close();
+  }
+
+  const conflictEvent = chatEvent("prn_conflict");
+  const scopeEvent = chatEvent("prn_scope");
+  const okEvent = chatEvent("prn_ok");
+  const delivered: string[] = [];
+  const gate = Promise.withResolvers<void>();
+  const queue = startHttpChatAuditQueue(
+    installation,
+    "development",
+    async (event) => {
+      await gate.promise;
+      if (event.id === conflictEvent.id) {
+        throw new ResourceConflictError("already exists with different evidence");
+      }
+      if (event.id === scopeEvent.id) {
+        throw new ScopeViolationError("invalid scope");
+      }
+      delivered.push(event.id);
+    },
+    queueDir,
+  );
+  t.after(() => queue.close());
+
+  assert.equal(queue.enqueue(conflictEvent), true);
+  assert.equal(queue.enqueue(scopeEvent), true);
+  assert.equal(queue.enqueue(okEvent), true);
+
+  // Confirm newly enqueued rows start with retry_at = 0 before commit completes.
+  const beforeCommit = new DatabaseSync(join(queueDir, "events.sqlite"), { readOnly: true });
+  try {
+    const rows = (
+      beforeCommit
+        .prepare(
+          "SELECT id, retry_at FROM events WHERE installation_id=? AND installation_created_at=? ORDER BY rowid",
+        )
+        .all(installation.id, installation.createdAt) as { id: string; retry_at: number }[]
+    ).map((row) => ({ id: row.id, retry_at: row.retry_at }));
+    assert.deepEqual(rows, [
+      { id: conflictEvent.id, retry_at: 0 },
+      { id: scopeEvent.id, retry_at: 0 },
+      { id: okEvent.id, retry_at: 0 },
+    ]);
+  } finally {
+    beforeCommit.close();
+  }
+
+  gate.resolve();
+  await waitUntil("valid chat audit event to drain past permanently rejected rows", () =>
+    delivered.includes(okEvent.id),
+  );
+  const afterCommit = new DatabaseSync(join(queueDir, "events.sqlite"), { readOnly: true });
+  try {
+    const rows = (
+      afterCommit
+        .prepare(
+          "SELECT id, retry_at FROM events WHERE installation_id=? AND installation_created_at=? ORDER BY rowid",
+        )
+        .all(installation.id, installation.createdAt) as { id: string; retry_at: number }[]
+    ).map((row) => ({ id: row.id, retry_at: row.retry_at }));
+    assert.deepEqual(rows, [
+      { id: conflictEvent.id, retry_at: Number.MAX_SAFE_INTEGER },
+      { id: scopeEvent.id, retry_at: Number.MAX_SAFE_INTEGER },
+    ]);
+  } finally {
+    afterCommit.close();
+  }
+  await Promise.all([queue.close(), queue.close()]);
+  await queue.close();
 });

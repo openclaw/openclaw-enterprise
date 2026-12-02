@@ -5,12 +5,16 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { runtimeAuditReference } from "./runtime-reference.ts";
-import { createRuntimeAuditReplaySigner } from "./runtime-replay.ts";
+import { createRuntimeAuditReplaySigner, runtimeAuditReplayVerifier } from "./runtime-replay.ts";
 
 const auditPath = "/internal/runtime-audit";
-const destinationFile = "/etc/openclaw-runtime-audit/destination.json";
-// "state" is on the Agent's private Gateway volume and survives Pod replacement.
-const queueDirectory = "/home/node/.openclaw/state/pending-runtime-audit";
+const defaultPaths = {
+  destinationFile: "/etc/openclaw-runtime-audit/destination.json",
+  caFile: "/etc/openclaw-runtime-audit/ca.pem",
+  tokenFile: "/var/run/openclaw-runtime-audit/token",
+  // "state" is on the Agent's private Gateway volume and survives Pod replacement.
+  queueDirectory: "/home/node/.openclaw/state/pending-runtime-audit",
+};
 const scopeCapacity = 256;
 // Keep room for a new revision when its predecessor has a full backlog.
 const totalCapacity = 2 * scopeCapacity;
@@ -51,15 +55,15 @@ function post(url, headers, ca, body, signal) {
   });
 }
 
-function openQueue(command) {
+function openQueue(command, directory = defaultPaths.queueDirectory) {
   if (!command) {
-    mkdirSync(queueDirectory, { mode: 0o700, recursive: true });
+    mkdirSync(directory, { mode: 0o700, recursive: true });
   }
-  const dir = lstatSync(queueDirectory);
+  const dir = lstatSync(directory);
   if (!dir.isDirectory() || dir.uid !== process.getuid() || (dir.mode & 0o077) !== 0) {
     throw new Error("Invalid runtime audit queue directory.");
   }
-  const path = join(queueDirectory, "observations.sqlite");
+  const path = join(directory, "observations.sqlite");
   const stat = lstatSync(path, { throwIfNoEntry: !!command });
   if (stat && (!stat.isFile() || stat.nlink !== 1 || stat.uid !== dir.uid)) {
     throw new Error("Invalid runtime audit queue file.");
@@ -104,8 +108,8 @@ function openQueue(command) {
   }
 }
 
-function readDestination() {
-  const destination = JSON.parse(readFileSync(destinationFile, "utf8"));
+function readDestination(file = defaultPaths.destinationFile) {
+  const destination = JSON.parse(readFileSync(file, "utf8"));
   const url = new URL(destination.url);
   const source = destination.source;
   if (
@@ -133,23 +137,24 @@ function readDestination() {
   };
 }
 
-export function createAuditSink() {
-  if (!existsSync(destinationFile)) {
+export function createAuditSink(paths = defaultPaths) {
+  if (!existsSync(paths.destinationFile)) {
     return undefined;
   }
-  const { endpoint, source, scope, revisionId } = readDestination();
-  const ca = readFileSync("/etc/openclaw-runtime-audit/ca.pem");
-  const token = readFileSync("/var/run/openclaw-runtime-audit/token", "utf8").trim();
+  const { endpoint, source, scope, revisionId } = readDestination(paths.destinationFile);
+  const ca = readFileSync(paths.caFile);
+  const token = readFileSync(paths.tokenFile, "utf8").trim();
   if (!/^[A-Za-z0-9_-]{43}$/.test(token)) {
     throw new Error("Invalid runtime audit credential.");
   }
   const signReplay = createRuntimeAuditReplaySigner(token);
+  const currentVerifier = runtimeAuditReplayVerifier(token);
   const headers = {
     Authorization: "Bearer " + token,
     "Content-Type": "application/json",
     "X-OpenClaw-Runtime-Audit-Source": source,
   };
-  const db = openQueue();
+  const db = openQueue(undefined, paths.queueDirectory);
   const enqueue = db.prepare(`
     INSERT INTO observations(scope, revision_id, source, endpoint, body, verifier, signature)
     SELECT ?, ?, ?, ?, ?, ?, ? WHERE (SELECT count(*) FROM observations) < ?
@@ -158,7 +163,7 @@ export function createAuditSink() {
   const next = db.prepare(
     `SELECT rowid, scope, revision_id, source, endpoint, body, verifier, signature
      FROM observations WHERE endpoint = ? AND held_status IS NULL
-       AND scope NOT IN (SELECT value FROM json_each(?))
+       AND (scope || ':' || verifier) NOT IN (SELECT value FROM json_each(?))
      ORDER BY rowid LIMIT 1`,
   );
   const remove = db.prepare("DELETE FROM observations WHERE scope = ? AND rowid = ? AND body = ?");
@@ -201,17 +206,16 @@ export function createAuditSink() {
     }
   }
 
-  function send(row) {
-    const signal = AbortSignal.any([shutdown.signal, AbortSignal.timeout(2000)]);
-    if (row.scope === scope) {
+  function prepareDelivery(row) {
+    if (row.scope === scope && row.verifier === currentVerifier) {
       if (
         row.revision_id !== revisionId ||
         row.source !== source ||
         row.endpoint !== endpoint.href
       ) {
-        throw new Error("Invalid runtime audit queue scope.");
+        return { invalid: true };
       }
-      return post(endpoint, headers, ca, row.body, signal);
+      return { url: endpoint, body: row.body };
     }
     const body = JSON.stringify({
       version: 1,
@@ -223,9 +227,9 @@ export function createAuditSink() {
       signature: row.signature,
     });
     if (Buffer.byteLength(body) > 16_384) {
-      throw new Error("Runtime audit replay exceeds the request limit.");
+      return { invalid: true };
     }
-    return post(new URL(endpoint.href + "/replay"), headers, ca, body, signal);
+    return { url: new URL(endpoint.href + "/replay"), body };
   }
 
   async function drain() {
@@ -250,14 +254,21 @@ export function createAuditSink() {
         row;
         row = next.get(endpoint.href, JSON.stringify([...deferredScopes.keys()]))
       ) {
-        const status = await send(row);
+        const delivery = prepareDelivery(row);
+        if (delivery.invalid) {
+          hold.run(400, row.scope, row.rowid, row.body);
+          process.emitWarning("Runtime audit event held for manual retry (HTTP 400).");
+          continue;
+        }
+        const signal = AbortSignal.any([shutdown.signal, AbortSignal.timeout(2000)]);
+        const status = await post(delivery.url, headers, ca, delivery.body, signal);
         if (closed) {
           return;
         }
         if (status !== 204) {
           if (status === 408 || status === 429 || status >= 500) {
-            // A refusal for one old revision must not stop delivery for another.
-            deferredScopes.set(row.scope, Date.now() + retryMs);
+            // A refusal for one old revision or credential must not stop delivery for another.
+            deferredScopes.set(`${row.scope}:${row.verifier}`, Date.now() + retryMs);
             warnDelay();
             continue;
           }
@@ -347,16 +358,16 @@ function manageQueue([command, eventId, ...extra]) {
   ) {
     throw new Error("Use status or retry <eventId>.");
   }
-  const { scope } = readDestination();
+  const { endpoint, scope } = readDestination();
   using db = openQueue(command);
   if (command === "retry") {
     db.exec("BEGIN IMMEDIATE");
     try {
       const rows = db
         .prepare(
-          "SELECT rowid FROM observations WHERE held_status IS NOT NULL AND json_extract(body, '$.eventId') = ?",
+          "SELECT rowid FROM observations WHERE endpoint = ? AND held_status IS NOT NULL AND json_extract(body, '$.eventId') = ?",
         )
-        .all(eventId);
+        .all(endpoint.href, eventId);
       if (rows.length !== 1) {
         throw new Error("No unique held record for this Gateway.");
       }
