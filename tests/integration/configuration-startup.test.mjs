@@ -132,7 +132,7 @@ test("TokenService registration selection does not require a Sandbox or Credenti
   assert.equal(loaded.installation.drivers.credential_proxy, undefined);
 });
 
-test("OCC private-store selection preserves public Kubernetes Secrets and redacts Vault authentication", async (t) => {
+test("Secret Driver private store selection preserves public Kubernetes Secrets and redacts Vault authentication", async (t) => {
   const configuration = installation();
   const vault = {
     id: "vault-kv-v2",
@@ -149,27 +149,25 @@ test("OCC private-store selection preserves public Kubernetes Secrets and redact
       },
     },
   };
-  configuration.drivers.token_service = { id: "occ", configuration: { privateStore: vault } };
+  configuration.drivers.token_service = { id: "occ", configuration: {} };
+  configuration.drivers.secret.configuration.privateSecrets = vault;
   const path = await fixture(t, configuration);
   const load = () =>
     loadInstallationConfiguration({ mode: "development", environment: { OCC_CONFIG_PATH: path } });
   const loaded = await load();
   assert.equal(loaded.secretDriver.implementation, "occ/kubernetes-secret");
-  assert.deepEqual(loaded.installation.drivers.token_service.configuration.privateStore, vault);
-  const inspected = JSON.stringify(loaded.installation.drivers.token_service.startupConfiguration);
+  assert.deepEqual(loaded.installation.drivers.secret.configuration.privateSecrets, vault);
+  const inspected = JSON.stringify(loaded.installation.drivers.secret.startupConfiguration);
   assert.ok(!inspected.includes("/private/") && !inspected.includes('"role"'));
   assert.ok(inspected.includes("vault-kv-v2"));
-  // Invalid paths cannot change the same-origin HTTP endpoint, and OpenShell cannot accept OCC custody.
+  // Invalid paths cannot change the same-origin HTTP endpoint.
   for (const mutate of [
     (input) => {
-      input.drivers.token_service.configuration.privateStore.configuration.mount = "../sys";
+      input.drivers.secret.configuration.privateSecrets.configuration.mount = "../sys";
     },
     (input) => {
-      input.drivers.token_service.configuration.privateStore.configuration.origin =
+      input.drivers.secret.configuration.privateSecrets.configuration.origin =
         "http://vault.example.test";
-    },
-    (input) => {
-      input.drivers.token_service.id = "openshell";
     },
   ]) {
     const invalid = structuredClone(configuration);
@@ -178,7 +176,7 @@ test("OCC private-store selection preserves public Kubernetes Secrets and redact
     await assert.rejects(load(), ConfigurationValidationError);
   }
   const plaintext = structuredClone(configuration);
-  plaintext.drivers.token_service.configuration.privateStore.configuration.authentication.token =
+  plaintext.drivers.secret.configuration.privateSecrets.configuration.authentication.token =
     "sentinel-authentication";
   await writeFile(path, JSON.stringify(plaintext));
   await assert.rejects(load(), /must not contain a plaintext credential/);

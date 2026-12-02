@@ -36,14 +36,16 @@ Create `oce-vault-ca` in the control-plane namespace with the public CA certific
 
 ## 3. Select custody in the Installation
 
-Keep the existing Kubernetes `drivers.secret` selection and add:
+Add `privateSecrets` to the existing Kubernetes Secret Driver configuration:
 
 ```yaml
 drivers:
-  token_service:
-    id: occ
+  secret:
+    id: secret-kubernetes
     configuration:
-      privateStore:
+      authentication:
+        mode: inCluster
+      privateSecrets:
         id: vault-kv-v2
         configuration:
           origin: https://vault.example.com

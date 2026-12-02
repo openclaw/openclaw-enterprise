@@ -174,23 +174,19 @@ export async function prepareQaVault(f) {
     "--wait",
     "--timeout=300s",
   ]);
-  f.configuration.drivers.token_service = {
-    id: "occ",
+  f.configuration.drivers.token_service = { id: "occ", configuration: {} };
+  f.configuration.drivers.secret.configuration.privateSecrets = {
+    id: "vault-kv-v2",
     configuration: {
-      privateStore: {
-        id: "vault-kv-v2",
-        configuration: {
-          origin: `https://${host}:8200`,
-          caFile: "/etc/openclaw/vault/ca.crt",
-          mount: "oce",
-          prefix: "qa",
-          authentication: {
-            mount: "kubernetes",
-            role: "controller",
-            audience: "vault",
-            jwtFile: "/var/run/secrets/vault/token",
-          },
-        },
+      origin: `https://${host}:8200`,
+      caFile: "/etc/openclaw/vault/ca.crt",
+      mount: "oce",
+      prefix: "qa",
+      authentication: {
+        mount: "kubernetes",
+        role: "controller",
+        audience: "vault",
+        jwtFile: "/var/run/secrets/vault/token",
       },
     },
   };

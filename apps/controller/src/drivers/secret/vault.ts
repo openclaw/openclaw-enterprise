@@ -13,7 +13,6 @@ import { asRecord } from "@openclaw-enterprise/utils";
 import type { VaultPrivateStoreConfiguration } from "./vault-configuration.ts";
 import { VaultHTTP, VaultResponseError } from "./vault-http.ts";
 
-const markerId = "token-service-store-identity:vault-kv-v2";
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 function refuse(): never {
@@ -28,15 +27,18 @@ export class VaultPrivateSecretStore implements PrivateSecretStore {
   private readonly configuration: VaultPrivateStoreConfiguration;
   private readonly state: PlatformStateStore;
   private readonly storeId: string;
+  private readonly markerId: string;
 
   private constructor(
     http: VaultHTTP,
     configuration: VaultPrivateStoreConfiguration,
     state: PlatformStateStore,
+    secretDriverId: string,
   ) {
     this.http = http;
     this.configuration = configuration;
     this.state = state;
+    this.markerId = `token-service-store-identity:${secretDriverId}`;
     this.storeId = hash([
       configuration.origin,
       configuration.namespace ?? "",
@@ -48,6 +50,7 @@ export class VaultPrivateSecretStore implements PrivateSecretStore {
   static async create(
     configuration: VaultPrivateStoreConfiguration,
     state: PlatformStateStore,
+    secretDriverId: string,
   ): Promise<VaultPrivateSecretStore> {
     if (!state.withPrivateSecretReceipts) {
       throw new DependencyUnavailableError(
@@ -58,6 +61,7 @@ export class VaultPrivateSecretStore implements PrivateSecretStore {
       await VaultHTTP.create(configuration),
       configuration,
       state,
+      secretDriverId,
     );
     await store.settings();
     return store;
@@ -173,7 +177,7 @@ export class VaultPrivateSecretStore implements PrivateSecretStore {
       await this.settings();
       return this.write(ref, 0, { value });
     };
-    if (ref.id === markerId) {
+    if (ref.id === this.markerId) {
       await create();
       return;
     }
@@ -190,7 +194,7 @@ export class VaultPrivateSecretStore implements PrivateSecretStore {
     const read = async (expected?: PrivateSecretReceipt) => {
       const live = await this.live(ref);
       if (
-        (ref.id !== markerId && !this.matches(live.receipt, expected)) ||
+        (ref.id !== this.markerId && !this.matches(live.receipt, expected)) ||
         live.data.retired !== undefined ||
         typeof live.data.value !== "string"
       ) {
@@ -198,7 +202,7 @@ export class VaultPrivateSecretStore implements PrivateSecretStore {
       }
       return use(live.data.value);
     };
-    return ref.id === markerId
+    return ref.id === this.markerId
       ? read()
       : this.receipts(false, async (receipts) =>
           read(await receipts.find(this.storeId, this.owner(ref))),
@@ -214,7 +218,7 @@ export class VaultPrivateSecretStore implements PrivateSecretStore {
   }
 
   private async replace(ref: PrivateSecretRef, value: string, expected?: string): Promise<boolean> {
-    if (ref.id === markerId) {
+    if (ref.id === this.markerId) {
       refuse();
     }
     return this.receipts(true, async (receipts) => {
@@ -248,7 +252,7 @@ export class VaultPrivateSecretStore implements PrivateSecretStore {
   }
 
   async delete(ref: PrivateSecretRef): Promise<void> {
-    if (ref.id === markerId) {
+    if (ref.id === this.markerId) {
       refuse();
     }
     await this.receipts(true, async (receipts) => {

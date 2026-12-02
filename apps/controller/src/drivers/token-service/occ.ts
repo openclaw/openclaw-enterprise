@@ -42,7 +42,6 @@ import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 
 import type { OAuthAccountTokens } from "../../backends/token-service/oauth-connection.ts";
 
-import { vaultPrivateStoreSchema } from "../secret/vault-configuration.ts";
 import { withoutMutationDeadline } from "../../admission/mutation-deadline.ts";
 import { withComputeAbortSignal } from "../compute/operation-context.ts";
 import {
@@ -165,34 +164,11 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
   static readonly implementation = "occ/token-service";
   static readonly configurationSchema: JSONSchema = Object.freeze({
     type: "object",
-    properties: Object.freeze({ privateStore: vaultPrivateStoreSchema }),
+    properties: Object.freeze({}),
     additionalProperties: false,
   });
 
-  static validateConfiguration(
-    configuration: Readonly<Record<string, unknown>>,
-  ): readonly ErrorDetail[] {
-    const selected = asRecord(configuration.privateStore);
-    if (selected) {
-      try {
-        const origin = asRecord(selected.configuration)?.origin;
-        if (typeof origin !== "string") {
-          throw new Error();
-        }
-        const url = new URL(origin);
-        if (url.protocol !== "https:" || url.origin !== origin || url.username || url.password) {
-          throw new Error();
-        }
-      } catch {
-        return [
-          {
-            path: "/privateStore/configuration/origin",
-            code: "INVALID_FORMAT",
-            message: "Use an HTTPS origin without credentials, a path, query, or fragment.",
-          },
-        ];
-      }
-    }
+  static validateConfiguration(): readonly ErrorDetail[] {
     return [];
   }
 

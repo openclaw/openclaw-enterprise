@@ -25,6 +25,7 @@ import {
   DependencyUnavailableError,
   ResourceConflictError,
   ScopeViolationError,
+  type PlatformStateStore,
 } from "@openclaw-enterprise/occ";
 import {
   type PreprovisionedKubernetesNamespace,
@@ -33,6 +34,11 @@ import {
 import { withComputeOperationDeadline } from "../../compute/operation-context.ts";
 import { createKubernetesClientConfiguration } from "../../kubernetes/client.ts";
 import { kubernetesRequest } from "../../kubernetes/request.ts";
+import { VaultPrivateSecretStore } from "../vault.ts";
+import {
+  vaultPrivateStoreSchema,
+  type VaultPrivateStoreConfiguration,
+} from "../vault-configuration.ts";
 import { withoutMutationDeadline } from "../../../admission/mutation-deadline.ts";
 import {
   createKubernetesAuthenticationOptionsSchema,
@@ -42,6 +48,10 @@ import {
 
 export interface KubernetesSecretDriverOptions {
   readonly authentication: KubernetesAuthentication;
+  readonly privateSecrets?: {
+    readonly id: "vault-kv-v2";
+    readonly configuration: VaultPrivateStoreConfiguration;
+  };
 }
 
 interface KubernetesSecretDriverSelection {
@@ -171,7 +181,13 @@ function timeoutFailure(action: string): Error {
 }
 
 export class KubernetesSecretDriver implements SecretDriver {
-  static readonly configurationSchema: JSONSchema = createKubernetesAuthenticationOptionsSchema();
+  static readonly configurationSchema: JSONSchema = (() => {
+    const schema = createKubernetesAuthenticationOptionsSchema();
+    return Object.freeze({
+      ...schema,
+      properties: { ...asRecord(schema.properties), privateSecrets: vaultPrivateStoreSchema },
+    });
+  })();
 
   static validateConfiguration(
     configuration: Readonly<KubernetesSecretDriverOptions>,
@@ -183,6 +199,23 @@ export class KubernetesSecretDriver implements SecretDriver {
           new ConfigurationValidationError([{ path, code: "INVALID_FORMAT", message }]),
       );
 
+      if (configuration.privateSecrets !== undefined) {
+        const origin = configuration.privateSecrets.configuration.origin;
+        try {
+          const url = new URL(origin);
+          if (url.protocol !== "https:" || url.origin !== origin || url.username || url.password) {
+            throw new Error();
+          }
+        } catch {
+          return [
+            {
+              path: "/privateSecrets/configuration/origin",
+              code: "INVALID_FORMAT",
+              message: "Use an HTTPS origin without credentials, a path, query, or fragment.",
+            },
+          ];
+        }
+      }
       return [];
     } catch (error) {
       return error instanceof ConfigurationValidationError
@@ -199,7 +232,8 @@ export class KubernetesSecretDriver implements SecretDriver {
 
   readonly id: string;
   readonly capability = "secret" as const;
-  readonly privateSecrets: PrivateSecretStore;
+  private privateStore: PrivateSecretStore | undefined;
+  private readonly privateSelection: KubernetesSecretDriverOptions["privateSecrets"];
   readonly implementation: string;
   private readonly preprovisionedNamespace: PreprovisionedKubernetesNamespace | undefined;
   private readonly options: KubernetesSecretDriverOptions;
@@ -216,10 +250,33 @@ export class KubernetesSecretDriver implements SecretDriver {
       throw new SecretValidationError("Unsupported Kubernetes Secret implementation.");
     }
     this.preprovisionedNamespace = selection.preprovisionedNamespace;
-    this.privateSecrets = this.privateSecretStore(
-      selection.installationSecretNamespace ?? "oce-installation-secrets",
-    );
+    this.privateSelection = options.privateSecrets;
+    this.privateStore =
+      options.privateSecrets === undefined
+        ? this.privateSecretStore(
+            selection.installationSecretNamespace ?? "oce-installation-secrets",
+          )
+        : undefined;
     this.options = Object.freeze({ authentication: Object.freeze({ ...options.authentication }) });
+  }
+
+  get privateSecrets(): PrivateSecretStore {
+    if (this.privateStore === undefined) {
+      throw new SecretBackendUnavailableError(
+        "The selected private Secret store is not initialized.",
+      );
+    }
+    return this.privateStore;
+  }
+
+  async initializePrivateSecrets(state: PlatformStateStore): Promise<void> {
+    if (this.privateStore === undefined && this.privateSelection !== undefined) {
+      this.privateStore = await VaultPrivateSecretStore.create(
+        this.privateSelection.configuration,
+        state,
+        this.id,
+      );
+    }
   }
 
   /** TokenService Secrets live outside tenant placement and are never inventoried as Namespace Secrets. */

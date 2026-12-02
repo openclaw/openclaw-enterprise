@@ -150,7 +150,8 @@ model API keys go only to the Harness that executes the model.
 ## Implementations
 
 - [Kubernetes Secret Driver](kubernetes-secret.md): backend configuration,
-  Kubernetes permissions, operator procedures, and diagnostics.
+  Kubernetes permissions, operator procedures, and diagnostics. It can expose
+  [Vault KV v2](vault-private-store.md) as its private store.
 
 ## Related
 

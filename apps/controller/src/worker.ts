@@ -150,6 +150,7 @@ import {
   removedPolicyDetails,
   validateBackendDefinitions,
 } from "@openclaw-enterprise/occ";
+import { initializeSecretDriver } from "./drivers/secret/setup.ts";
 import type { InstallationRuntimeDrivers } from "./composition/installation-config.ts";
 import {
   installTokenServiceDriver,
@@ -1753,6 +1754,9 @@ export class ControllerWorker {
     }
     if (sandboxOwner === undefined) {
       installSelectedSandboxDrivers(provisioning, selectedSandboxDrivers);
+    }
+    if (this.secretDriver !== undefined) {
+      await initializeSecretDriver(this.secretDriver, this.state);
     }
     for (const driver of [
       ...(sandboxOwner ? [] : [this.proxyDriver]),

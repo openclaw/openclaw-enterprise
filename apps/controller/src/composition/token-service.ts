@@ -28,8 +28,6 @@ import {
 import type { FastifyInstance } from "fastify";
 
 import { withIndependentComputeAbortSignal } from "../drivers/compute/operation-context.ts";
-import { VaultPrivateSecretStore } from "../drivers/secret/vault.ts";
-import type { VaultPrivateStoreConfiguration } from "../drivers/secret/vault-configuration.ts";
 import { OAuthAccountTokens } from "../backends/token-service/oauth-connection.ts";
 import { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/openshell.ts";
 import { kubernetesNamespaceName } from "../drivers/compute/kubernetes/index.ts";
@@ -146,11 +144,7 @@ export async function installTokenServiceDriver(
     controller.selectDriver("token_service", owner.id);
     return;
   }
-  const privateStore = selection.configuration?.privateStore as
-    { id: "vault-kv-v2"; configuration: VaultPrivateStoreConfiguration } | undefined;
-  const store = privateStore
-    ? await VaultPrivateSecretStore.create(privateStore.configuration, state)
-    : drivers.secretDriver.privateSecrets;
+  const store = drivers.secretDriver.privateSecrets;
   const role = options.role ?? "api";
   if (!store) {
     throw new Error("The OCC TokenService requires a private credential store.");
@@ -158,7 +152,7 @@ export async function installTokenServiceDriver(
   const storeIdentity = await credentialStoreIdentity(
     store,
     controller.installation.id,
-    privateStore?.id ?? drivers.secretDriver.id,
+    drivers.secretDriver.id,
     role,
   );
   const instanceId = await controller.activateTokenServiceInstance(selection.id, storeIdentity);

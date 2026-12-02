@@ -6,13 +6,13 @@ kind: reference/driver/impl
 
 ## Overview
 
-Select `vault-kv-v2` under OCC TokenService to keep Credential Source and Client material in Vault. Vault custody requires PostgreSQL-backed controller State; in-memory composition is unsupported. Public Namespace Secrets continue through `drivers.secret`, which remains Kubernetes. Vault does not add a public Secret API, import existing paths, issue credentials, or change Agent permissions.
+Select `vault-kv-v2` as the Kubernetes Secret Driver private store to keep Credential Source and Client material in Vault. Vault custody requires PostgreSQL-backed controller State; in-memory composition is unsupported. The same Secret Driver continues to keep public Namespace Secrets in Kubernetes. Vault does not add a public Secret API, import existing paths, issue credentials, or change Agent permissions.
 
 [Configure Vault](../../guides/vault-private-store.md) for setup and recovery. [TokenService custody](../../flows/token-service-static-custody.md) explains execution. Real Agent qualification is a separate [QA scenario](../../testing/vault.md); passing custody tests alone does not establish runtime delivery.
 
 ## Configuration
 
-Set `drivers.token_service.id: occ`. Its optional `configuration.privateStore` contains `id: vault-kv-v2` and the following closed `configuration` object:
+Set `drivers.token_service.id: occ`. The Kubernetes Secret Driver's optional `drivers.secret.configuration.privateSecrets` contains `id: vault-kv-v2` and the following closed `configuration` object:
 
 | Field                     | Meaning                                                                               |
 | ------------------------- | ------------------------------------------------------------------------------------- |
@@ -28,7 +28,7 @@ Set `drivers.token_service.id: occ`. Its optional `configuration.privateStore` c
 
 Mounts, prefixes, and Vault namespaces use slash-separated alphanumeric, underscore, or hyphen segments. Authentication settings are hidden from configuration inspection. API and Worker must select the same origin, Vault namespace, mount, and prefix. The optional CA bundle is loaded at startup. JWT files are read again for each login. Tokens are reused for at most 80% of their lease.
 
-Omitting `privateStore` uses the selected Kubernetes Secret Driver's private store and existing identity marker. Vault uses its own marker address. Existing TokenService instance checks reject adoption by another store. OpenShell TokenService rejects `privateStore`.
+Omitting `privateSecrets` keeps the Kubernetes private store. The Secret Driver exposes the selected store through its existing `privateSecrets` property. TokenService uses the same store identity marker reference with either store, and its existing instance checks reject adoption by another store.
 
 ## Storage and retirement
 

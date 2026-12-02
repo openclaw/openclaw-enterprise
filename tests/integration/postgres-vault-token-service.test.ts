@@ -7,6 +7,8 @@ import { createTlsMaterial, listen } from "../fixtures/repository-credentials/pr
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
+import { KubernetesSecretDriver } from "../../apps/controller/src/drivers/secret/kubernetes/index.ts";
+import { initializeSecretDriver } from "../../apps/controller/src/drivers/secret/setup.ts";
 import { VaultPrivateSecretStore } from "../../apps/controller/src/drivers/secret/vault.ts";
 import type { VaultPrivateStoreConfiguration } from "../../apps/controller/src/drivers/secret/vault-configuration.ts";
 import { withIndependentComputeAbortSignal } from "../../apps/controller/src/drivers/compute/operation-context.ts";
@@ -127,7 +129,12 @@ test(
       origin: await listen(t, proxy),
       caFile: tls.certFile,
     };
-    const store = await VaultPrivateSecretStore.create(custodyConfiguration, state);
+    const secretDriver = new KubernetesSecretDriver({
+      authentication: { mode: "inCluster" },
+      privateSecrets: { id: "vault-kv-v2", configuration: custodyConfiguration },
+    });
+    await initializeSecretDriver(secretDriver, state);
+    const store = secretDriver.privateSecrets;
     const role = await admin(
       "GET",
       `auth/${configuration.authentication.mount}/role/${configuration.authentication.role}`,
@@ -138,7 +145,7 @@ test(
     );
     const marker = {
       installationId: controller.installation.id,
-      id: "token-service-store-identity:vault-kv-v2",
+      id: `token-service-store-identity:${secretDriver.id}`,
     };
     try {
       await store.create(marker, randomUUID());
@@ -361,8 +368,13 @@ test(
       });
     }
     const { caFile: _privateCA, ...untrusted } = custodyConfiguration;
+    // Secret Driver setup must fail closed before any TokenService selection or installation.
+    const untrustedDriver = new KubernetesSecretDriver({
+      authentication: { mode: "inCluster" },
+      privateSecrets: { id: "vault-kv-v2", configuration: untrusted },
+    });
     await assert.rejects(
-      () => VaultPrivateSecretStore.create(untrusted, state),
+      () => initializeSecretDriver(untrustedDriver, state),
       DependencyUnavailableError,
     );
 
@@ -417,6 +429,7 @@ test(
     const deniedStore = await VaultPrivateSecretStore.create(
       { ...custodyConfiguration, prefix: "outside-policy" },
       state,
+      secretDriver.id,
     );
     await assert.rejects(
       () => deniedStore.withValue(ref, async () => undefined),
