@@ -3383,7 +3383,13 @@ test(
   boxGitCase("overlap"),
 );
 
-function boxGitCase(scenario: "renewal" | "valid" | "expired" | "overlap") {
+test(
+  "Strands Box keeps a released revision active when Git rotation starts after maintenance preparation",
+  boxGitOptions,
+  boxGitCase("activation"),
+);
+
+function boxGitCase(scenario: "renewal" | "valid" | "expired" | "overlap" | "activation") {
   return async (t: TestContext) => {
     const { controller, createApp, inject, principal, state, pool } = await createPostgresAgentApp(
       t,
@@ -3815,7 +3821,7 @@ function boxGitCase(scenario: "renewal" | "valid" | "expired" | "overlap") {
         maxAttempts: 5,
         emit() {},
       });
-      if (scenario === "overlap") {
+      if (scenario === "overlap" || scenario === "activation") {
         const proxy = active.boxed.selectedDriver("credential_proxy_delivery");
         assert.ok(proxy instanceof StrandsBoxCredentialProxyDriver);
         const notify = proxy.notifyCredentialUpdated.bind(proxy);
@@ -3851,8 +3857,28 @@ function boxGitCase(scenario: "renewal" | "valid" | "expired" | "overlap") {
           assert.ok(listener && "data" in listener);
           assert.equal(asRecord(listener.data)?.podUid, harness.podUid);
           const mints = github.issuesOfTokens.length;
-          // Custody has committed. Run the already queued maintenance before letting the
-          // real notifier write the first refresh, then check what happened to that revision.
+          // In the late overlap, start maintenance first and pause after preparation is ready.
+          // Let the real activation recheck custody while the first refresh is still blocked.
+          const compute = active.runtime.computeDriver;
+          assert.ok(compute instanceof KubernetesComputeDriver);
+          const activate = compute.activateRevision.bind(compute);
+          const entered =
+            scenario === "activation" ? callbackGate<void>("retained activation") : undefined;
+          const resume = Promise.withResolvers<void>();
+          const activation = entered
+            ? t.mock.method(
+                compute,
+                "activateRevision",
+                async (...args: Parameters<typeof activate>) => {
+                  assert.equal(args[0].id, revisionId);
+                  assert.equal(args[1]?.existingHarnessOnly, true);
+                  entered.resolve(undefined);
+                  await resume.promise;
+                  return activate(...args);
+                },
+              )
+            : undefined;
+          let maintenance: ReturnType<typeof runMaintenance> | undefined;
           const observed = callbackGate<Awaited<ReturnType<typeof runMaintenance>>>("overlap");
           const hook = t.mock.method(
             proxy,
@@ -3867,7 +3893,8 @@ function boxGitCase(scenario: "renewal" | "valid" | "expired" | "overlap") {
                 assert.equal(pending.deliveryPending, true);
                 assert.ok(Date.now() < deadline && Date.now() < Date.parse(pending.expiresAt));
                 assert.equal(harness.hasObject("Secret", refreshName), false);
-                const work = await runMaintenance();
+                resume.resolve();
+                const work = await (maintenance ?? runMaintenance());
                 assert.equal(harness.hasObject("Secret", refreshName), false);
                 assert.equal((await readReceipt()).deliveryPending, true);
                 observed.resolve(work);
@@ -3875,9 +3902,28 @@ function boxGitCase(scenario: "renewal" | "valid" | "expired" | "overlap") {
               return notify(...args);
             },
           );
-          const response = await active
-            .request("POST", `${base}/credential-sources/${sourceId}/rotate`)
-            .finally(() => hook.mock.restore());
+          const rotate = async () => {
+            try {
+              if (entered) {
+                maintenance = runMaintenance();
+                await Promise.race([
+                  entered.reached(),
+                  maintenance.then((work) =>
+                    assert.fail(
+                      `Maintenance ended before activation: ${work.state}/${work.reasonCode}`,
+                    ),
+                  ),
+                ]);
+              }
+              return await active.request("POST", `${base}/credential-sources/${sourceId}/rotate`);
+            } finally {
+              resume.resolve();
+              activation?.mock.restore();
+              hook.mock.restore();
+              await maintenance;
+            }
+          };
+          const response = await rotate();
           assert.equal(hook.mock.callCount(), 1);
           const overlap = await observed.reached();
           assert.equal(
@@ -3886,7 +3932,10 @@ function boxGitCase(scenario: "renewal" | "valid" | "expired" | "overlap") {
             `Rotation after ${overlap.state}/${overlap.reasonCode}`,
           );
           assert.equal(overlap.state, "failed_permanent");
-          assert.equal(overlap.reasonCode, "REVISION_INCOMPLETE");
+          assert.equal(
+            overlap.reasonCode,
+            scenario === "activation" ? "REVISION_FINALIZATION_INCOMPLETE" : "REVISION_INCOMPLETE",
+          );
           const stored = await readReceipt();
           assert.equal(stored.version, hook.mock.calls[0]!.arguments[0].version);
           assert.equal(stored.deliveryPending, undefined);
