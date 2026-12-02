@@ -28,6 +28,12 @@
       "expectedTests": [
         "OpenShell renews confidential OAuth Template grants and reuses the registered Client secret"
       ]
+    },
+    {
+      "path": "tests/integration/postgres-openshell-github-app.test.ts",
+      "expectedTests": [
+        "OpenShell mints and renews a finite GitHub installation token with a shared Workspace signing key"
+      ]
     }
   ]
 }

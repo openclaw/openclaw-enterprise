@@ -24,6 +24,7 @@ import type { ControllerOptions } from "../../packages/occ/src/index.ts";
 import { controllerIAMConfiguration, defaultUsersIAM } from "./default-users-iam.ts";
 import { createCredentialProxyInstallationConfiguration } from "./installation-driver-configuration.ts";
 import { useInstallationSecretDriver } from "./kubernetes-secret-core.ts";
+import type { startOpenShellGitHubIssuer } from "./openshell-github-app-issuer.ts";
 import { createPostgresAgentApp } from "./postgres-agent-app.mjs";
 import { databaseUrl } from "./postgres-database.mjs";
 import { createRuntimeLogComputeDriver } from "./runtime-logs.ts";
@@ -42,6 +43,7 @@ export async function createPostgresOpenShellTokenService(
     publicOrigin?: string;
     now?: ControllerOptions["now"];
     operatorTls?: true;
+    startGitHubIssuer?: typeof startOpenShellGitHubIssuer;
   } = {},
 ) {
   assert.ok(databaseUrl, "Prepare an owned PostgreSQL database before running this test.");
@@ -126,24 +128,25 @@ export async function createPostgresOpenShellTokenService(
   };
 
   const authSecret = "openshell-token-service-test-session-secret";
-  const { app, controller, inject, pool, principal, state } = await createPostgresAgentApp(t, {
-    label: "openshell-token-service",
-    authSecret,
-    requestAudit: true,
-    controllerOptions: {
-      iamConfiguration: controllerIAMConfiguration(defaultUsersIAM()),
-      oauthIssuer: oauthIssuerForTokenService(drivers),
-      credentialSourceDelivery: credentialSourceDeliveryBinding(drivers),
-      authenticationStateEncryptionSecret: authSecret,
-      ...(options.now && { now: options.now }),
-    },
-    appOptions: {
-      ...(options.publicOrigin && { publicOrigin: options.publicOrigin }),
-      provisionAuthAccount: (
-        ...args: Parameters<ReturnType<typeof createPostgresAuthAccountProvisioner>>
-      ) => provision(...args),
-    },
-  });
+  const { app, createApp, controller, inject, pool, principal, state } =
+    await createPostgresAgentApp(t, {
+      label: "openshell-token-service",
+      authSecret,
+      requestAudit: true,
+      controllerOptions: {
+        iamConfiguration: controllerIAMConfiguration(defaultUsersIAM()),
+        oauthIssuer: oauthIssuerForTokenService(drivers),
+        credentialSourceDelivery: credentialSourceDeliveryBinding(drivers),
+        authenticationStateEncryptionSecret: authSecret,
+        ...(options.now && { now: options.now }),
+      },
+      appOptions: {
+        ...(options.publicOrigin && { publicOrigin: options.publicOrigin }),
+        provisionAuthAccount: (
+          ...args: Parameters<ReturnType<typeof createPostgresAuthAccountProvisioner>>
+        ) => provision(...args),
+      },
+    });
   const provision = createPostgresAuthAccountProvisioner({
     state,
     installationId: controller.installation.id,
@@ -161,6 +164,7 @@ export async function createPostgresOpenShellTokenService(
   const namespaceId: string = createdNamespace.json().data.id;
   const workspace = kubernetesNamespaceName(namespaceId);
   await controller.handleNamespaceLifecycle(principal.id, namespaceId, "ready");
+  const github = await options.startGitHubIssuer?.(t, namespaceId);
   const client = backend.client.clientForNamespace(workspace);
   const { id: workspaceId } = await client
     .createWorkspace(
@@ -194,8 +198,19 @@ export async function createPostgresOpenShellTokenService(
   controller.selectDriver("credential_proxy_delivery", proxy.id);
   await installTokenServiceDriver(
     controller,
-    { ...drivers, secretDriver: fixtureSecretDriver },
+    {
+      ...drivers,
+      secretDriver: fixtureSecretDriver,
+      ...(github && {
+        repositoryRegistry: github.registry,
+        installation: {
+          ...drivers.installation,
+          repositoryNetworkPolicyCeiling: github.repositoryNetworkPolicyCeiling,
+        },
+      }),
+    },
     state,
+    github ? { githubAppIssuerOptions: github.issuerOptions } : {},
   );
   const owner = controller.selectedDriver("token_service");
   assert.ok(owner instanceof OpenShellTokenServiceDriver);
@@ -204,6 +219,7 @@ export async function createPostgresOpenShellTokenService(
   return {
     app,
     authSecret,
+    createApp,
     controller,
     inject,
     pool,
@@ -216,6 +232,7 @@ export async function createPostgresOpenShellTokenService(
     client,
     verifier,
     owner,
+    github,
     occSecretStorage,
     proxy,
   };

@@ -1768,7 +1768,7 @@ test(
       level: "info",
       destination: logStream,
     });
-    const startRenewalAPI = async () => {
+    const startRenewalAPI = async (installation = drivers.installation) => {
       // API processes compose their own Driver registrations and share only external custody.
       const apiRuntime = await loadRuntime();
       const apiCompute = apiRuntime.computeDriver;
@@ -1783,7 +1783,7 @@ test(
           nativeAdmin: { enabled: false, domain: "agents.oce.localhost" },
           authSecret: "staged-repository-source-admission-secret",
           logger: renewalLogger,
-          drivers: { ...apiRuntime, installation: drivers.installation, secretDriver: driver },
+          drivers: { ...apiRuntime, installation, secretDriver: driver },
         },
         { githubAppIssuerOptions: { apiOrigin, ca: tls.ca, clock } },
       );
@@ -2102,6 +2102,20 @@ test(
     assert.equal(readRestored.statusCode, 200, readRestored.body);
     assert.equal(await work(repositoryRemovalWorkKey(readPeerRevision.id)), undefined);
 
+    // A restarted API must apply its current ceiling to each frozen recipient.
+    // The same shared token still covers both repositories. The running Read
+    // grant remains eligible after the Installation disallows writes.
+    const readOnly = {
+      ...drivers.installation,
+      repositoryNetworkPolicyCeiling: drivers.installation.repositoryNetworkPolicyCeiling!.map(
+        ({ repository }) => ({ repository, access: "read" as const }),
+      ),
+    };
+    const restrictedRead = await startRenewalAPI(readOnly);
+    const stillAllowed = await inject("POST", renewalPath, undefined, restrictedRead);
+    assert.equal(stillAllowed.statusCode, 200, stillAllowed.body);
+    await restrictedRead.close();
+
     // Activate the Write peer alongside the Read peer so both active Agents share the same
     // exact-set GitHub App Source on the Gateway, then verify v1 fail-closed withdrawal semantics:
     // switching Client on one peer pauses shared-Source renewal (logging the blocked recipient)
@@ -2202,6 +2216,21 @@ test(
       configurationAdmission: writeTarget.admission,
       mainProcessInstanceId: randomUUID(),
     });
+
+    const restrictedBoth = await startRenewalAPI(readOnly);
+    const attemptsBeforeChange = deliveryAttempts;
+    const deniedByCeiling = await inject("POST", renewalPath, undefined, restrictedBoth);
+    assert.equal(deniedByCeiling.statusCode, 503, deniedByCeiling.body);
+    assert.equal(deliveryAttempts, attemptsBeforeChange);
+    assert.ok(
+      observedLogs.some(
+        (entry) =>
+          entry.event === "git-source.delivery-recipient-warning" &&
+          entry.revisionId === writePeerRevision.id &&
+          entry.reason === "repository_policy_changed",
+      ),
+    );
+    await restrictedBoth.close();
 
     const peerRenewalAPI = await startRenewalAPI();
     await waitFor(
@@ -3706,6 +3735,7 @@ test(
     const repoBinding = deployment.bindings.find(({ consumer }) => consumer.kind === "repository")!;
     assert.equal(revision.harnessAuth?.method, "credential_source");
     const instanceId = revision.harnessAuth.tokenServiceInstanceId!;
+    assert.ok(active.owner instanceof OCCTokenServiceDriver);
     const modelVersion = await active.owner.currentSourceVersion(
       { sourceRef: deployment.bindings[0]!.sourceRef, tokenServiceInstanceId: instanceId },
       t.signal,
