@@ -53,8 +53,7 @@ import { cancelledDeviceAuthorization } from "../device-authorization.ts";
 import { repositoryRemovalWorkKey } from "../repository-withdrawal.ts";
 import type { PreparedTokenCurrentProof } from "@openclaw-enterprise/contracts";
 import {
-  DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
-  DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN,
+  isAllowedDirectCredentialEnvironment,
   isCanonicalRepositoryGrantList,
   isDirectTemplateDnsHost,
   isStandardHttpMethod,
@@ -804,8 +803,7 @@ export function validStandaloneCredentialDeployment(
         binding.consumer.sourceId !== snapshot.sourceId ||
         (auth.method === "credential_source" && snapshot.sourceId === auth.sourceId) ||
         binding.projection.presentation !== "bearer" ||
-        binding.projection.environment.length > DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH ||
-        !DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN.test(binding.projection.environment) ||
+        !isAllowedDirectCredentialEnvironment(binding.projection.environment) ||
         credentialSourceConsumers.has(binding.consumer.sourceId) ||
         !injection ||
         injection.allowedRequests.length === 0 ||
