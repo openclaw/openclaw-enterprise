@@ -3540,6 +3540,7 @@ test("Follow leaves filtered rows and status lines untouched on an idle poll", a
   await pane.getByText("waiting while the reader scrolls", { exact: true }).waitFor();
   assert.equal(await pause.isVisible(), false);
   assert.equal((await accessibleDescription(pane)).includes(pauseHint), false);
+  await waitForCondition(() => pane.evaluate(atFullBottom), "the last line has settled");
   await filter.fill("keep");
   assert.equal(await pane.evaluate(overflows), true);
 
