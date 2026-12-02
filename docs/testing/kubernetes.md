@@ -156,7 +156,17 @@ export OCC_K3D_STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/openclaw-enterpr
 ./scripts/k3d info
 ```
 
-Expect `Engine: Podman`. Keep the same socket and state directory for cleanup.
+Expect `Engine: Podman`. The launcher records the resolved socket path and
+checks it before inspecting or removing this environment. Keep the same
+endpoint and state directory for cleanup. A separate state directory lets
+a second VM run alongside the first.
+
+For state that predates endpoint recording, clear the socket overrides and
+run `./scripts/k3d down` on the original Podman Machine. A forwarded socket
+cannot claim that state. If an older journal records a mutable socket alias,
+its current target cannot establish the original VM. Verify the original VM
+and resources before using the previous launcher there for cleanup. If you
+cannot verify them, retain the old directory and use a new one.
 
 ### Run the real-runtime suite directly
 

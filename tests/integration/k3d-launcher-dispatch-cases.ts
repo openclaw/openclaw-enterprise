@@ -40,6 +40,14 @@ export function registerLauncherDispatchCases() {
     await runLauncher(context, "podman", ["test"], { podmanHost: "forwarded" });
   });
 
+  test("macOS pins an alias for both clients and rejects an older journal after it is repointed", async (context) => {
+    await runLauncher(context, "podman", ["test"], { podmanHost: "alias" });
+    await assert.rejects(
+      runLauncher(context, "podman", ["info"], { podmanHost: "alias" }),
+      /prepared state belongs to the .*active\.sock container endpoint/,
+    );
+  });
+
   test("macOS refuses a missing Podman socket even when Podman Machine is available", async (context) => {
     await assert.rejects(
       runLauncher(context, "podman", ["info"], { podmanHost: "missing" }),

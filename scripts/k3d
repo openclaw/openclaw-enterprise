@@ -179,12 +179,14 @@ configure_podman() {
     fi
   fi
   podman_socket="${podman_socket#unix://}"
+  if [ "$(uname -s)" = Darwin ]; then
+    case "${CONTAINER_HOST:-}" in "" | unix://*) ;; *) fail "CONTAINER_HOST must select a local Podman Unix socket" ;; esac
+    case "${DOCKER_HOST:-}" in "" | unix://*) ;; *) fail "DOCKER_HOST must select a local Unix socket for Podman" ;; esac
+  fi
   if [ "$(uname -s)" = Darwin ] && [[ "${CONTAINER_HOST:-}" == unix://* ]]; then
     local native_socket="${CONTAINER_HOST#unix://}"
     [[ "$native_socket" == /* && -S "$native_socket" ]] ||
       fail "CONTAINER_HOST must select an existing local Podman socket"
-    [ -z "${CONTAINER_CONNECTION:-}" ] ||
-      fail "unset CONTAINER_CONNECTION when selecting a Podman socket with CONTAINER_HOST"
     if [ -n "${DOCKER_HOST:-}" ]; then
       [[ "$DOCKER_HOST" == unix:///* && "${DOCKER_HOST#unix://}" -ef "$native_socket" ]] ||
         fail "DOCKER_HOST and CONTAINER_HOST must select the same Podman socket"
@@ -193,8 +195,6 @@ configure_podman() {
       fail "OCC_K3D_PODMAN_SOCKET and CONTAINER_HOST must select the same Podman socket"
     podman_socket="$native_socket"
     explicit_socket="true"
-    "$podman_bin" info >/dev/null 2>&1 ||
-      fail "the Podman API at CONTAINER_HOST is unavailable"
   fi
   if [ "$explicit_socket" != "true" ]; then
     case "$(uname -s)" in
@@ -214,6 +214,12 @@ configure_podman() {
 
   engine="podman"
   if [ "$(uname -s)" = "Darwin" ]; then
+    # A forwarder alias may be repointed. Pin both clients and the journal to
+    # its target path for this invocation, including after the daemon restarts.
+    [[ "$podman_socket" == /* && -S "$podman_socket" ]] ||
+      fail "the selected local Podman socket does not exist"
+    podman_socket="$(node -e 'process.stdout.write(require("node:fs").realpathSync(process.argv[1]))' "$podman_socket")" ||
+      fail "cannot resolve the selected local Podman socket"
     engine_label="Podman"
   else
     case "$podman_socket" in
@@ -223,6 +229,14 @@ configure_podman() {
   fi
   container_bin="$podman_bin"
   export DOCKER_HOST="unix://$podman_socket"
+  if [ "$(uname -s)" = Darwin ]; then
+    [ -z "${CONTAINER_CONNECTION:-}" ] ||
+      fail "unset CONTAINER_CONNECTION when selecting a Podman socket"
+    export CONTAINER_HOST="$DOCKER_HOST"
+    if [ "$explicit_socket" = true ]; then
+      "$podman_bin" info >/dev/null 2>&1 || fail "the selected Podman API socket is unavailable"
+    fi
+  fi
   if [ "$(uname -s)" = "Linux" ]; then
     # k3d bind-mounts the socket named by DOCKER_SOCK into its tools node and
     # otherwise defaults to /var/run/docker.sock, which rootless Podman never
@@ -415,6 +429,10 @@ apply_model_options() {
 for command in node k3d kubectl; do
   require_command "$command"
 done
+# A recursive down must see the caller's selection, not the environment
+# configure_podman exports to engine clients after default Machine discovery.
+invocation_docker_host="${DOCKER_HOST:-}"
+invocation_container_host="${CONTAINER_HOST:-}"
 select_engine
 
 # The system and user Podman sockets both select engine=podman, so the state
@@ -424,6 +442,10 @@ case "$engine" in
   podman) container_endpoint="$DOCKER_HOST" ;;
   docker) container_endpoint="${DOCKER_HOST:-docker-default}" ;;
 esac
+forwarded_podman=false
+if [ "$engine" = podman ] && [ "$(uname -s)" = Darwin ]; then
+  forwarded_podman="$explicit_socket"
+fi
 export OCC_K3D_CONTAINER_ENDPOINT="$container_endpoint"
 
 if [ "$harness" = "openclaw" ] && { [ "$action" = "demo" ] || [ "$action" = "test" ]; }; then
@@ -463,7 +485,8 @@ if [ -z "${OCC_K3D_STATE_DIR:-}" ] && [ "$harness_explicit" = "false" ] && [ "$a
     candidate_state_dir="$state_base/openclaw-enterprise/k3d-$engine-$candidate_harness"
     if [ -f "$candidate_state_dir/state.json" ] || [ -f "$candidate_state_dir/demo.json" ]; then
       found_state="true"
-      "$script_dir/k3d" down --harness "$candidate_harness"
+      DOCKER_HOST="$invocation_docker_host" CONTAINER_HOST="$invocation_container_host" \
+        "$script_dir/k3d" down --harness "$candidate_harness"
     fi
   done
   if [ "$found_state" = "false" ]; then
@@ -549,40 +572,25 @@ checkout_built_state() {
 }
 
 require_state_endpoint() {
-  # Reuse semantics: a journal must record the endpoint that created it and
-  # match the current selection. The embedded JavaScript must not use shell
-  # interpolation.
+  # Recorded endpoints are mandatory for reuse. Cleanup can recover a pre-journal
+  # environment on its original default engine, never through a forwarded socket.
   # shellcheck disable=SC2016
   node -e '
     const { readFileSync } = require("node:fs");
+    const [file, allowLegacy] = process.argv.slice(1);
+    const reject = (message) => { console.error("k3d: " + message); process.exit(1); };
     let state;
-    try {
-      state = JSON.parse(readFileSync(process.argv[1], "utf8"));
-    } catch {
-      state = undefined;
-    }
+    try { state = JSON.parse(readFileSync(file, "utf8")); }
+    catch { reject("prepared state is unreadable; run ./scripts/k3d down on its creating engine after restoring the journal"); }
+    const recorded = state?.containerEndpoint;
     const selected = process.env.OCC_K3D_CONTAINER_ENDPOINT;
-    const reject = (message) => {
-      console.error(`k3d: ${message}`);
-      process.exit(1);
-    };
-    if (state === undefined) {
-      reject("prepared state is unreadable; run ./scripts/k3d down");
+    if (recorded === undefined && allowLegacy === "true") process.exit(0);
+    if (typeof recorded !== "string" || !recorded) {
+      reject("prepared state does not record the container endpoint that created it; use the original engine for cleanup or a separate OCC_K3D_STATE_DIR");
     }
-    if (
-      typeof state.containerEndpoint !== "string" ||
-      state.containerEndpoint.length === 0
-    ) {
-      reject(
-        "prepared state does not record the container endpoint that created it; run ./scripts/k3d down and prepare again",
-      );
-    }
-    if (state.containerEndpoint !== selected) {
-      reject(
-        `prepared state belongs to the ${state.containerEndpoint} container endpoint, but this invocation selected ${selected}. Re-select the creating endpoint with OCC_K3D_CONTAINER_ENGINE, OCC_K3D_PODMAN_SOCKET or DOCKER_HOST, or run ./scripts/k3d down`,
-      );
-    }
-  ' "$state_file"
+    if (recorded === selected) process.exit(0);
+    reject(`prepared state belongs to the ${recorded} container endpoint, but this invocation selected ${selected}. Re-select the creating endpoint or use a separate OCC_K3D_STATE_DIR. A historical socket alias cannot prove which endpoint created the journal.`);
+  ' "$state_file" "${1:-false}"
 }
 
 validate_prepared_environment() {
@@ -640,33 +648,6 @@ validate_prepared_environment() {
       reject("prepared environment does not select the owned k3d cluster");
     }
   ' "$state_file" "$env_file" "$repo_root" "$prepared_lane"
-}
-
-verify_prepared_endpoint() {
-  # Cleanup must stay usable as the recovery action, so a state that predates
-  # endpoint recording remains cleanable; only a recorded mismatch is refused.
-  # The embedded JavaScript must not use shell interpolation.
-  # shellcheck disable=SC2016
-  node -e '
-    const { readFileSync } = require("node:fs");
-    let state;
-    try {
-      state = JSON.parse(readFileSync(process.argv[1], "utf8"));
-    } catch {
-      process.exit(0);
-    }
-    const selected = process.env.OCC_K3D_CONTAINER_ENDPOINT;
-    if (
-      typeof state.containerEndpoint !== "string" ||
-      state.containerEndpoint === selected
-    ) {
-      process.exit(0);
-    }
-    console.error(
-      `k3d: prepared state belongs to the ${state.containerEndpoint} container endpoint, but this invocation selected ${selected}. Re-select the creating endpoint with OCC_K3D_CONTAINER_ENGINE, OCC_K3D_PODMAN_SOCKET or DOCKER_HOST, then run down again.`,
-    );
-    process.exit(1);
-  ' "$state_file"
 }
 
 release_lifecycle_lock() {
@@ -751,6 +732,17 @@ container_status() {
 case "$action" in
   demo | test | reset | down) acquire_lifecycle_lock ;;
 esac
+
+# Check before reading demo details or removing any marker. Mutating callers
+# hold the lifecycle lock for the entire check and subsequent operation.
+if [ -f "$state_file" ]; then
+  allow_legacy_cleanup=false
+  if [ "$action" = down ] && [ "$forwarded_podman" = false ]; then allow_legacy_cleanup=true; fi
+  require_state_endpoint "$allow_legacy_cleanup"
+elif [ "$forwarded_podman" = true ] &&
+     { [ -e "$demo_file" ] || [ -e "$env_file" ] || [ -e "$ready_file" ] || [ -e "$reset_file" ]; }; then
+  fail "local state has no ownership journal; use the creating endpoint or a separate OCC_K3D_STATE_DIR"
+fi
 
 if [ "$action" = "info" ]; then
   if [ -f "$state_file" ] && [ -f "$env_file" ] && [ -f "$ready_file" ]; then
@@ -892,15 +884,15 @@ if [ "$action" = "copy" ]; then
 fi
 
 if [ "$action" = "down" ]; then
-  remove_stale_demo_state cleanup
+  if demo_is_running; then fail "a demo is running; stop it with Ctrl-C before cleanup"; fi
   if [ ! -f "$state_file" ]; then
+    rm -f "$demo_file"
     echo "$engine_label-backed k3d environment is already down."
     exit 0
   fi
-  verify_prepared_endpoint
   info "Removing the owned cluster, images, and PostgreSQL resources."
   node scripts/ci/cleanup.ts --state "$state_file"
-  rm -f "$env_file" "$ready_file" "$reset_file"
+  rm -f "$env_file" "$ready_file" "$reset_file" "$demo_file"
   echo "$engine_label-backed k3d environment removed."
   exit 0
 fi

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { access, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, symlink, unlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { join, resolve } from "node:path";
 import type { TestContext } from "node:test";
@@ -51,7 +51,7 @@ type StdoutAction = "get" | "info" | "reset" | "down";
 
 interface LauncherOptions {
   platform?: "Darwin" | "Linux";
-  podmanHost?: "forwarded" | "missing";
+  podmanHost?: "forwarded" | "missing" | "alias";
   clipboardCommand?: "pbcopy" | "wl-copy";
   apiKey?: string;
   staleDemo?: boolean;
@@ -70,7 +70,7 @@ interface LauncherOptions {
   namespaceListFailure?: boolean;
   afterReset?: boolean;
   realPreparationAdmission?: boolean;
-  stateContainerEndpoint?: string;
+  stateContainerEndpoint?: string | null;
   inheritedConnection?: string;
   stateDirOverride?: string;
   refuseBeforePrepare?: boolean;
@@ -203,7 +203,16 @@ export async function runLauncher(
     });
     expectedDockerHost = `unix://${socket}`;
     const missingSocket = join(root, "absent.sock");
-    if (podmanHost) {
+    if (podmanHost === "alias") {
+      const alias = join(root, "active.sock");
+      if (action === "info") {
+        // The old journal below retains this spelling after the alias moves.
+        await symlink(missingSocket, alias);
+        await unlink(alias);
+      }
+      await symlink(socket, alias);
+      containerHost = `unix://${alias}`;
+    } else if (podmanHost) {
       containerHost = podmanHost === "forwarded" ? expectedDockerHost : `unix://${missingSocket}`;
     }
     expectedDockerSock = socket;
@@ -371,13 +380,14 @@ if [ "$1" = scripts/ci/cleanup.ts ]; then rm -f '${join(state, "state.json")}'; 
         stateVersion,
         resourceOwner,
         stateHarness === "openclaw" ? "openshell" : "gateway-routing",
-        stateContainerEndpoint ?? expectedEndpoint,
+        stateContainerEndpoint ?? (podmanHost === "alias" ? containerHost : expectedEndpoint),
       );
       const checkoutCommit = checkoutBuiltState ? "a".repeat(40) : undefined;
       await writeFile(
         join(state, "state.json"),
         `${JSON.stringify({
           ...savedState,
+          ...(stateContainerEndpoint === null ? { containerEndpoint: undefined } : {}),
           ...(checkoutCommit ? { env: { OCC_K3D_OPENCLAW_COMMIT: checkoutCommit } } : {}),
         })}\n`,
       );
@@ -552,16 +562,12 @@ if [ "$1" = scripts/ci/cleanup.ts ]; then rm -f '${join(state, "state.json")}'; 
     assert.equal(recorded.harness, selectedHarness);
   }
   assert.equal(recorded.dockerHost, expectedDockerHost);
-  // The socket exports exist only for a Linux Podman engine selection; the
-  // Docker engine and macOS podman-machine must stay unchanged.
+  // Only the Linux tools node needs a host socket bind-mount.
   assert.equal(
     recorded.dockerSock,
     engine === "podman" && platform === "Linux" ? expectedDockerSock : "",
   );
-  assert.equal(
-    recorded.containerHost,
-    engine === "podman" && platform === "Linux" ? expectedDockerHost : containerHost,
-  );
+  assert.equal(recorded.containerHost, engine === "podman" ? expectedDockerHost : "");
   // A named Podman connection overrides CONTAINER_HOST, so a Linux Podman
   // selection clears an inherited selector to keep every command on the
   // pinned socket; other selections must not disturb it.

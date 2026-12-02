@@ -1,9 +1,56 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import test from "node:test";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { runLauncher } from "./k3d-launcher-fixture.ts";
 
 export function registerLauncherLifecycleCases() {
+  test("macOS refuses another Podman endpoint before reporting or removing its state", async (context) => {
+    const foreign = "unix:///fixture/other-podman.sock";
+    await assert.rejects(
+      runLauncher(context, "podman", ["info"], {
+        podmanHost: "forwarded",
+        stateContainerEndpoint: foreign,
+      }),
+      /prepared state belongs to the .* container endpoint/,
+    );
+    for (const stateContainerEndpoint of [foreign, null]) {
+      for (const action of ["down", "reset"] as const) {
+        const dir = await temporaryDirectory(context, "oce-k3d-forwarded-state-");
+        await assert.rejects(
+          runLauncher(context, "podman", [action], {
+            podmanHost: "forwarded",
+            stateDirOverride: dir,
+            stateContainerEndpoint,
+            staleDemo: true,
+          }),
+          stateContainerEndpoint === null
+            ? /prepared state does not record the container endpoint/
+            : /prepared state belongs to the .* container endpoint/,
+        );
+        assert.equal(
+          JSON.parse(await readFile(join(dir, "demo.json"), "utf8")).processId,
+          "999999999",
+        );
+        assert.equal(
+          JSON.parse(await readFile(join(dir, "state.json"), "utf8")).containerEndpoint,
+          stateContainerEndpoint ?? undefined,
+        );
+        await readFile(join(dir, "ready"));
+        await readFile(join(dir, "env"));
+      }
+    }
+  });
+
+  test("macOS can clean a legacy Podman Machine journal through discovery", async (context) => {
+    const output = await runLauncher(context, "podman", ["down"], {
+      stateContainerEndpoint: null,
+      staleDemo: true,
+    });
+    assert.match(output, /environment removed/);
+  });
+
   test("k3d reset does not require a model credential", async (context) => {
     const output = await runLauncher(context, "docker", ["reset"], { apiKey: "" });
     assert.match(output, /test state reset; cluster and images preserved/);
