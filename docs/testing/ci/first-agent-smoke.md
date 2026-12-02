@@ -171,9 +171,17 @@ These do not date later Pod template updates or explain delays; failed or
 out-of-order reads omit both. All optional ConfigMap, ReplicaSet, and Deployment
 reads share a two-second deadline.
 
-For `channel-proxy-move-deploy-a`, two log samples share the remaining time:
-`channelPrepareMs` (longest Worker channel preparation, including
-`channelWaitInstalledMs`) and the Harness workspace-node connection timings:
+For `channel-proxy-move-deploy-a`, two log samples share the remaining time.
+The test reports `channelPrepareMs` for the longest channel preparation in the Worker sample.
+That time includes `channelWaitInstalledMs` when the Worker waits for the proxy configuration.
+
+For a dedicated Kubernetes replacement, `predecessorHarnessStopMs` gives the
+longest successful call to stop the active predecessor's Harness in the sample.
+The call runs after Gateway removal and before the Worker removes staged
+credentials or retires the channel. The longest stop and the longest channel
+preparation can come from different passes. The sample can miss the stop.
+
+The Harness log shows when the workspace node reported a connection.
 
 - `revisionToEarliestSampledHelloMs`: revision creation to earliest sampled connection.
 - `lastSampled503ToHelloMs`: last sampled 503 WebSocket upgrade to that connection (omitted without a preceding 503).

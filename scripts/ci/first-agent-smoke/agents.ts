@@ -590,9 +590,15 @@ async function gatewayControllerTiming(
   return { created: kubernetesTimestamp(createdAt), owners };
 }
 
-// Report the slowest channel preparation in the sampled tail, with its own nested
-// wait. A later, cheap reconciliation can be the last pass. Never print log text.
-async function logChannelPreparation(
+function validWorkerDuration(value: unknown): value is number {
+  return (
+    typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= 60 * minute
+  );
+}
+
+// The longest Harness stop and channel preparation can come from different passes.
+// Keep the nested wait with its preparation. Never print log text.
+async function logWorkerTimings(
   sample: GatewayTimingSample,
   context: GatewayTimingContext,
   agentId: string,
@@ -622,6 +628,7 @@ async function logChannelPreparation(
     return;
   }
   let slowest: { prepare: number; wait: number | undefined } | undefined;
+  let longestStop: number | undefined;
   for (const line of output.split("\n").slice(0, -1)) {
     let record: unknown;
     try {
@@ -641,14 +648,13 @@ async function logChannelPreparation(
     ) {
       continue;
     }
+    const stop = wireField(record, "predecessorHarnessStopMs");
+    if (validWorkerDuration(stop)) {
+      longestStop = Math.max(longestStop ?? 0, stop);
+    }
     const prepare = wireField(record, "channelPrepareMs");
     const wait = wireField(record, "channelWaitInstalledMs");
-    if (
-      typeof prepare !== "number" ||
-      !Number.isSafeInteger(prepare) ||
-      prepare < 0 ||
-      prepare > 60 * minute
-    ) {
+    if (!validWorkerDuration(prepare)) {
       continue;
     }
     if (
@@ -665,6 +671,11 @@ async function logChannelPreparation(
     logPodTiming(context, "longest sampled Worker channel preparation", [
       ["channelPrepareMs", slowest.prepare],
       ["channelWaitInstalledMs", slowest.wait],
+    ]);
+  }
+  if (longestStop !== undefined && performance.now() < sample.deadline) {
+    logPodTiming(context, "longest sampled Worker predecessor Harness stop", [
+      ["predecessorHarnessStopMs", longestStop],
     ]);
   }
 }
@@ -819,7 +830,7 @@ async function logGatewayDeploymentOffsets(
       ["gatewayDeploymentToReplicaSetCreationMs", after],
     ]);
     if (context === "channel-proxy-move-deploy-a") {
-      await logChannelPreparation(sample, context, agentId, revisionId);
+      await logWorkerTimings(sample, context, agentId, revisionId);
     }
   }
 }

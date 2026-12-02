@@ -32,6 +32,23 @@ consent attempt or a Source that uses the client blocks its removal. After delet
 
 For GitHub App registration, see the [repository access guide](../guides/repository-credentials.md#select-a-github-source-for-an-openshell-agent).
 
+### Recover an interrupted Client registration
+
+Check the Client list after a lost response. If the Client appears, registration
+succeeded. Otherwise, a hidden reservation can still prevent a second registration.
+The Worker first checks an interrupted registration after five minutes. For a
+Driver that returns a private receipt, OCC keeps the reservation while a write
+could still complete.
+
+For a blocked cleanup, look for `worker.credential-client-cleanup.warning`.
+Use `credentialClientId`, `namespaceId` (if present) and `reasonCode` to identify
+the operation. Restore access to the original store if it is unavailable. If
+ownership conflicts, ask the authorized store operator to stop competing writes
+and verify the original records. Leave unrelated objects untouched. The Worker
+retries cleanup. If the Driver cannot rule out a late write, the reservation
+can remain until an authorized [Namespace teardown](drivers/namespace-lifecycle.md)
+removes the original store. Register again only after the reservation clears.
+
 ## Create a template
 
 In **Credentials → Connection templates → Create connection template**, **Template availability** starts with the current readable Namespace. If there is none, choose availability before registering a client or saving the template. Choose **Installation-wide** to share the template across Namespaces. The authentication method (**Static Template** or **OAuth**) and availability are fixed after creation. Create a new template to change either.

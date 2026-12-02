@@ -884,7 +884,7 @@ esac
     replicaSet?: { stdout: string; stderr?: string; fields?: string; stall?: true };
     ownerRead?: { stdout: string; stderr?: string };
     deployment?: { stdout: string; stderr?: string; fields?: string };
-    worker?: { stdout: string; error?: string; fields?: string };
+    worker?: { stdout: string; error?: string; fields?: string; stopMs?: number };
     node?: { stdout: string; error?: string; current?: string; fields?: string };
     expireAfterReplicaSet?: boolean;
   }[] = [
@@ -1037,26 +1037,43 @@ esac
       worker: {
         stdout: [
           "unstructured log line\n",
-          workerPass({ agentId: "other", channelPrepareMs: 6500 }),
+          workerPass({ agentId: "other", channelPrepareMs: 6500, predecessorHarnessStopMs: 6500 }),
           workerPass({
             revisionId: initialRevision,
             workId: `agent_revision:${initialRevision}:reconcile`,
             channelPrepareMs: 7500,
+            predecessorHarnessStopMs: 7500,
           }),
-          workerPass({ workId: "other", channelPrepareMs: 8500 }),
+          workerPass({ workId: "other", channelPrepareMs: 8500, predecessorHarnessStopMs: 8500 }),
           workerPass({ channelPrepareMs: 9500, channelWaitInstalledMs: 9600 }),
           workerPass({ channelPrepareMs: 9999, channelWaitInstalledMs: "unlogged" }),
           workerPass({ channelPrepareMs: 1800, channelWaitInstalledMs: 1500 }),
-          workerPass({ channelPrepareMs: 150, channelWaitInstalledMs: 50 }),
-          workerPass({ channelPrepareMs: 8000 }).trimEnd(),
+          workerPass({ service: "other", predecessorHarnessStopMs: 2600 }),
+          workerPass({ event: "worker.started", predecessorHarnessStopMs: 2600 }),
+          workerPass({ operation: "other", predecessorHarnessStopMs: 2600 }),
+          workerPass({ predecessorHarnessStopMs: 2100 }),
+          workerPass({
+            channelPrepareMs: 150,
+            channelWaitInstalledMs: 50,
+            predecessorHarnessStopMs: 100,
+          }),
+          ...[2300.5, "2400", 3600001].map((predecessorHarnessStopMs) =>
+            workerPass({ predecessorHarnessStopMs }),
+          ),
+          workerPass({ channelPrepareMs: 8000, predecessorHarnessStopMs: 8000 }).trimEnd(),
         ].join(""),
         fields: "channelPrepareMs=1800 channelWaitInstalledMs=1500",
+        stopMs: 2100,
       },
     },
     {
       ...splitTiming,
       label: "Deployment and ReplicaSet created in the same second",
-      worker: { stdout: workerPass({ channelPrepareMs: 0 }), fields: "channelPrepareMs=0" },
+      worker: {
+        stdout: workerPass({ channelPrepareMs: 0, predecessorHarnessStopMs: 0 }),
+        fields: "channelPrepareMs=0",
+        stopMs: 0,
+      },
       replicaSet: controlledReplicaSet,
       ownerRead: { stdout: ownerOutput },
       deployment: {
@@ -1076,7 +1093,7 @@ esac
         label: "longest worker pass never waited",
         worker: {
           stdout:
-            workerPass({ channelPrepareMs: 80 }) +
+            workerPass({ channelPrepareMs: 80, predecessorHarnessStopMs: -1 }) +
             workerPass({ channelPrepareMs: 60, channelWaitInstalledMs: 50 }),
           fields: "channelPrepareMs=80",
         },
@@ -1429,6 +1446,11 @@ esac
           if (observation.worker?.fields !== undefined) {
             expected.push(
               `${prefix} longest sampled Worker channel preparation ${observation.worker.fields}\n`,
+            );
+          }
+          if (observation.worker?.stopMs !== undefined) {
+            expected.push(
+              `${prefix} longest sampled Worker predecessor Harness stop predecessorHarnessStopMs=${observation.worker.stopMs}\n`,
             );
           }
           if (observation.node?.fields !== undefined) {
