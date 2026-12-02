@@ -700,7 +700,10 @@ test("HTTP chat audit queue keeps SQLite off the caller's thread and commits bef
   const saved = new DatabaseSync(join(queueDir, "events.sqlite"), { readOnly: true });
   try {
     assert.deepEqual(
-      saved.prepare("SELECT id FROM events").all().map(({ id }) => id),
+      saved
+        .prepare("SELECT id FROM events")
+        .all()
+        .map(({ id }) => id),
       [last.id],
     );
   } finally {

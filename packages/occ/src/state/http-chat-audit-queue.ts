@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
 import {
@@ -81,7 +82,7 @@ export function startHttpChatAuditQueue(
         ));
   let worker: Worker | undefined;
   let nextRequest = 0;
-  const waiting = new Map<number, PromiseWithResolvers<QueueReply>>();
+  const waiting = new Map<number, (reply: QueueReply) => void>();
   let delivery: Promise<void> | undefined;
   let closing: Promise<void> | undefined;
   let closed = false;
@@ -104,23 +105,25 @@ export function startHttpChatAuditQueue(
     // An idle worker never keeps the process alive; a pending request does.
     current.unref();
     current.on("message", (reply: QueueReply) => {
-      const request = waiting.get(reply.id);
+      const resolve = waiting.get(reply.id);
       waiting.delete(reply.id);
       if (waiting.size === 0) {
         current.unref();
       }
-      request?.resolve(reply);
+      resolve?.(reply);
     });
     current.on("error", () => {
-      process.emitWarning("The HTTP chat audit queue worker stopped. It restarts on the next write.");
+      process.emitWarning(
+        "The HTTP chat audit queue worker stopped. It restarts on the next write.",
+      );
     });
     current.on("exit", () => {
       // A crashed worker fails every outstanding request instead of leaving it to hang.
       if (worker === current) {
         worker = undefined;
       }
-      for (const [id, request] of waiting) {
-        request.resolve({ id, ok: false });
+      for (const [id, resolve] of waiting) {
+        resolve({ id, ok: false });
       }
       waiting.clear();
     });
@@ -130,18 +133,26 @@ export function startHttpChatAuditQueue(
   async function request(message: DistributiveOmit<QueueRequest, "id">, current = worker) {
     current ??= worker = startWorker();
     const id = ++nextRequest;
-    const reply = Promise.withResolvers<QueueReply>();
-    waiting.set(id, reply);
+    const reply = new Promise<QueueReply>((resolve) => waiting.set(id, resolve));
     current.ref();
     current.postMessage({ ...message, id });
-    const result = await reply.promise;
+    const result = await reply;
     if (!result.ok) {
-      throw new AuditAppendUnavailableError(result.capacity ? "AUDIT_CAPACITY_EXCEEDED" : undefined);
+      throw new AuditAppendUnavailableError(
+        result.capacity ? "AUDIT_CAPACITY_EXCEEDED" : undefined,
+      );
     }
     return result.rows ?? [];
   }
 
   async function drain() {
+    // Start no worker until there is a queue to drain or a first write.
+    if (
+      worker === undefined &&
+      !(await lstat(join(directory, "events.sqlite")).catch(() => null))
+    ) {
+      return;
+    }
     let failures = 0;
     while (!closed) {
       const rows = await request({ op: "due", now: Date.now(), limit: 64 });
