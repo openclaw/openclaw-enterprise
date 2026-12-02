@@ -439,8 +439,7 @@ export function createSlackDirectoryField({
     panel.hidden = true;
     addExact.hidden = true;
     search.setAttribute("aria-expanded", "false");
-    search.removeAttribute("aria-activedescendant");
-    activeOption = -1;
+    clearActiveOption();
     nameStatus.style.visibility = "visible";
   }
   function renderValues() {
@@ -661,8 +660,7 @@ export function createSlackDirectoryField({
     panel.hidden = false;
     nameStatus.style.visibility = "hidden";
     search.setAttribute("aria-expanded", "true");
-    search.removeAttribute("aria-activedescendant");
-    activeOption = -1;
+    clearActiveOption();
     results.replaceChildren();
     pagination.hidden = true;
     errorText.textContent = "";
@@ -682,7 +680,6 @@ export function createSlackDirectoryField({
         addExact.scrollIntoView({ block: "nearest", inline: "nearest" });
       }
       if (!placement) {
-        results.tabIndex = -1;
         placement = new ResizeObserver(placePanel);
         for (const node of [pane, field, panel]) {
           placement.observe(node);
@@ -704,11 +701,20 @@ export function createSlackDirectoryField({
     prepareSearch();
     return load(0, activateFirst);
   }
+  function clearActiveOption() {
+    activeOption = -1;
+    search.removeAttribute("aria-activedescendant");
+    results.removeAttribute("tabindex");
+  }
   function activateOption(index: number) {
     const options = [...results.querySelectorAll("button")];
     activeOption = index;
     options.forEach((option, index) => option.classList.toggle("active", index === activeOption));
     const active = options[activeOption]!;
+    if (approverPane()) {
+      // Once the search is navigating the list, Tab should continue to the pager.
+      results.tabIndex = -1;
+    }
     search.setAttribute("aria-activedescendant", active.id);
     active.scrollIntoView({ block: "nearest" });
   }
@@ -721,8 +727,7 @@ export function createSlackDirectoryField({
     const searchWorkspace = workspaceIdentity;
     const exactTarget = searchAsName ? null : searchTarget(query, kind);
     const active = generation;
-    activeOption = -1;
-    search.removeAttribute("aria-activedescendant");
+    clearActiveOption();
     previous.disabled = true;
     next.disabled = true;
     results.replaceChildren();
