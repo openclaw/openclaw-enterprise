@@ -1143,19 +1143,14 @@ export function validatePluginSecretInputs() {
       "Google",
     ],
     [
-      {
-        ...embeddedBase,
-        plugins: {
-          entries: { GOOGLE: { enabled: false }, ...searchHeaderEntry("${RELAY_TOKEN}") },
-        },
-      },
+      withEntries(embeddedBase, {
+        GOOGLE: { enabled: false },
+        ...searchHeaderEntry("${RELAY_TOKEN}"),
+      }),
       undefined,
     ],
     [
-      {
-        ...embeddedBase,
-        plugins: { entries: { GOOGLE: null, ...searchHeaderEntry("${RELAY_TOKEN}") } },
-      },
+      withEntries(embeddedBase, { GOOGLE: null, ...searchHeaderEntry("${RELAY_TOKEN}") }),
       undefined,
     ],
   ] as const) {
@@ -1258,7 +1253,15 @@ export function validatePluginSecretInputs() {
     ],
   });
   const launchAdmission = admission(launch, embedded);
-  launchAdmission(withSearchHeader("${RELAY_TOKEN}"), {});
+  const header = withSearchHeader("${RELAY_TOKEN}");
+  launchAdmission(header, {});
+  // PATH is reserved. Only a lookup that needs the binding map should reject it.
+  const malformed = { PATH: { source } };
+  embeddedAdmission(withSearchHeader("${RELAY_TOKEN}", { enabled: false }), malformed);
+  launchAdmission(header, malformed);
+  assert.throws(() => embeddedAdmission(header, malformed), {
+    message: "AgentRevision Secret bindings are invalid.",
+  });
   refusedByMode(
     launchAdmission,
     withCodex({ config: { appServer } }),
