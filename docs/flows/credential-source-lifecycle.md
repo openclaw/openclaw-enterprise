@@ -57,9 +57,9 @@ graph TD
 
 `packages/occ/src/managed-credential-sources.ts:createManagedCredentialSource`
 
-OCC checks `credential_source:create` and validates any static Template. TokenService creates the Source and stores the credential privately. OCC grants the creator access, audits completion, and returns nonsecret metadata. See the [custody flow](token-service-static-custody.md) for failures between commits.
+OCC checks `credential_source:create` and validates the Static Template, if any. TokenService [stores the credential](token-service-static-custody.md). OCC grants access, audits creation and returns nonsecret Source metadata.
 
-The OpenShell TokenService checks a static credential against the [native size limit](../reference/credential-sources/managed-static.md#preview-openshell-custody) before importing a Provider profile or changing a Provider.
+OpenShell TokenService enforces the [size limit](../reference/credential-sources/managed-static.md#preview-openshell-custody) before importing profiles or changing Providers.
 
 The deprecated legacy Proxy still exposes a separate [protected metadata Source](../reference/credential-sources/protected-repository-metadata.md). Credential 1.0 retires it; ordinary metadata reads have only a Sandbox network rule.
 
@@ -201,7 +201,7 @@ For a failed retry result, check `credential.resolution_failed` or `credential.d
 
 ## Changelog
 
-- 2026-12-02 09:27: Use Static Template and `mode: static` for credentials that an operator supplies. (authoring-run/ebdb9166-ab24-4ed8-985c-14955ce8f653 - 0817674ef5fb62ca19731f4908a84bf5d394abef)
+- 2026-12-02 09:27: Rename Static Templates. (authoring-run/ebdb9166-ab24-4ed8-985c-14955ce8f653 - 0817674ef5fb62ca19731f4908a84bf5d394abef)
 - 2026-12-01 19:31: Check model Template versions. (authoring-run/c448e5dd-0e62-4da9-a453-19e3e8bf47b9 - b0c2443501edaa95cab35a2506ba73bd905c6b49)
 
 - 2026-12-01 19:12: Distinguish Template admission from whole-Agent grants. (authoring-run/3bc4e7cf-4800-4f1d-8562-da2aa8c04d2b - 31fc7480fd7f7a6d378938f41959ef417135a58e)
