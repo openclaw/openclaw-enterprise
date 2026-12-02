@@ -136,10 +136,10 @@ Loading**. Reset or reload before each check. In **Calendar**, find
   Space should toggle only this override.
 - Tab from **Filter tools** to the summary. Press Enter and Tab past the checkbox
   to Enable. The dropdown should keep focus and its value after loading.
-- Tab to **Go to plugin reviewer**. When **Create event** appears, focus should
-  stay visible. Enter should reach Calendar’s default reviewer without changing
-  the draft. Repeat with Shift+Tab back to **Filter tools** before names load.
-  Its full focus ring should stay visible.
+- Open the policy. Tab to **Go to plugin reviewer**. When **Create event**
+  appears, focus should stay visible. Enter should reach the default reviewer
+  without changing the draft. Repeat with Shift+Tab back to **Filter tools**
+  before names load. Its full focus ring should stay visible.
 - Press the summary outside the switch. Release in place after loading. Only
   **Create event** should open.
 - Repeat, releasing over **Delete event**. Both should stay closed.
