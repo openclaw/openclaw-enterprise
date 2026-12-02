@@ -63,7 +63,7 @@ OpenShell TokenService enforces the [size limit](../reference/credential-sources
 
 Ordinary metadata reads need only a Sandbox network rule. The [protected metadata Source](../reference/credential-sources/protected-repository-metadata.md) is deprecated.
 
-After [consent](connection-templates.md#3-authorize-the-account-in-the-browser), TokenService stores the OAuth grant. [Source metadata](../reference/credential-sources.md#read-and-list-sources) retains the original Template version and client.
+After [consent](connection-templates.md#3-authorize-the-account-in-the-browser), TokenService stores the grant. [Source metadata](../reference/credential-sources.md#read-and-list-sources) keeps the original Template version and Client. [Reconnect](../reference/connection-templates.md#reconnect-an-incompatible-grant) if that version lacks configuration.
 
 #### Device authorization and configuration
 
@@ -85,7 +85,7 @@ GitHub App Sources follow the [issuance and renewal flow](#issue-and-renew-a-git
 
 `packages/occ/src/harness-auth.ts:authorizeHarnessAuthSource`, `packages/occ/src/agent-deployment-admission.ts:createAgentDeploymentAdmission`, `apps/controller/src/composition/model-credential-presets.ts:resolveModelCredentialPreset`
 
-OCC checks Source readiness, ownership, Namespace and both caller and Agent permissions. Saved grants or derived [model requests](../reference/credential-sources/managed-static.md#native-model-requests) must fit the Installation ceiling. Models require preset or Template approval. Plugins require current Template approval. OCC saves the integration’s [credential header](../reference/drivers/credential-proxy.md#properties) on each approved request and keeps the network grants separate. [OpenShell](../../apps/controller/src/composition/openshell-credential-admission.ts) rejects ambiguous or unsupported policies.
+OCC checks Source readiness, ownership, Namespace and both caller and Agent permissions. Saved grants or derived [model requests](../reference/credential-sources/managed-static.md#native-model-requests) must fit the Installation ceiling. Models need a preset or Static Template. Plugin requests must match current Template policy. OCC saves the integration’s [credential header](../reference/drivers/credential-proxy.md#properties) on each approved request and keeps the network grants separate. [OpenShell](../../apps/controller/src/composition/openshell-credential-admission.ts) rejects ambiguous or unsupported policies.
 
 [PostgreSQL State](../../packages/occ/src/state/postgres-state.ts) locks the model’s Static Template version through commit or returns `409`. The revision records the version and exact POST.
 
@@ -202,6 +202,8 @@ For a failed retry result, check `credential.resolution_failed` or `credential.d
 ## Changelog
 
 - 2026-12-02 09:53: Record the credential header on each approved request. (authoring-run/4c353aea-642b-4bb3-bec3-a8cbf0b97de6 - 3b2a2f0955d30ee8745fe484aaa0ae379e05001c)
+
+- 2026-12-02 20:11: Link recovery for incompatible grants. (authoring-run/ecafa18f-a2df-4c9d-aa4b-9563056aed3f - dfa0303238612a9caf9003967edafe0e67b8758c)
 
 - 2026-12-02 09:27: Rename Static Templates. (authoring-run/ebdb9166-ab24-4ed8-985c-14955ce8f653 - 0817674ef5fb62ca19731f4908a84bf5d394abef)
 - 2026-12-01 19:31: Check model Template versions. (authoring-run/c448e5dd-0e62-4da9-a453-19e3e8bf47b9 - b0c2443501edaa95cab35a2506ba73bd905c6b49)

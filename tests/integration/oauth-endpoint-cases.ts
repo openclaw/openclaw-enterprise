@@ -194,6 +194,86 @@ export async function manualTokenUrls(t: TestContext) {
   await f.cleanup();
 }
 
+export async function manualCallbacks(t: TestContext) {
+  const issuer = await controlledOAuthIssuer(t);
+  issuer.setTokenHandler(tokenResponse);
+  const f = await consentFixture(t, issuer.operations);
+  const client = await f.register(issuer.issuer, [issuer.tokenUrl], randomUUID());
+  const settings = {
+    mode: "manual",
+    issuer: issuer.issuer,
+    authorizationUrl: issuer.authorizationUrl,
+    tokenUrl: issuer.tokenUrl,
+    destinations: [{ host: "api.example.org", path: "/api" }],
+  };
+  const shared = await f.save({
+    ...settings,
+    displayName: "Manual callbacks",
+    useSharedCallback: true,
+  });
+  assert.equal(shared.current.useSharedCallback, true);
+  assert.equal(shared.current.redirectUri, publicOrigin + "/oauth/callback");
+  const update = async (useSharedCallback: boolean) => {
+    const result = await f.inject("PATCH", "/connection-templates/" + shared.id, {
+      ...settings,
+      scopes: ["read"],
+      useSharedCallback,
+    });
+    assert.equal(result.statusCode, 200, result.body);
+    return result.json().data;
+  };
+  function denial(callback: URL) {
+    callback.searchParams.delete("code");
+    callback.searchParams.set("error", "access_denied");
+    return callback;
+  }
+
+  // Even a provider denial must identify the right issuer on the shared callback.
+  const read = t.mock.method(f.secrets.privateSecrets, "withValue");
+  const mismatch = issuer.issuer + "/";
+  for (const [iss, reason] of [
+    [undefined, "issuer_required"],
+    [mismatch, "issuer_mismatch"],
+    [issuer.issuer, "consent_denied"],
+  ] as const) {
+    const result = await f.complete(denial(await f.start(shared, client.id)), iss);
+    assert.equal(result.get("reason"), reason);
+  }
+  const wrongIssuer = await f.complete(await f.start(shared, client.id), mismatch);
+  assert.equal(wrongIssuer.get("reason"), "issuer_mismatch");
+
+  // Changing just the callback creates a version. Each pending login keeps its own rule.
+  const missingIssuer = await f.start(shared, client.id);
+  const wrongRoute = await f.start(shared, client.id);
+  const distinct = await update(false);
+  assert.equal(distinct.current.version, shared.current.version + 1);
+  assert.equal(distinct.current.useSharedCallback, false);
+  assert.match(distinct.current.redirectUri, /\/oauth\/callback\/[A-Za-z0-9_-]{22}$/);
+  assert.equal((await f.complete(missingIssuer)).get("reason"), "issuer_required");
+  wrongRoute.pathname = new URL(distinct.current.redirectUri).pathname;
+  assert.equal((await f.complete(wrongRoute)).get("reason"), "callback_mismatch");
+  const wrongDenial = await f.complete(denial(await f.start(distinct, client.id)), mismatch);
+  assert.equal(wrongDenial.get("reason"), "issuer_mismatch");
+  assert.equal(read.mock.calls.length, 0);
+  assert.equal(issuer.requests.length, 0);
+  read.mock.restore();
+
+  const pendingDistinct = await f.start(distinct, client.id);
+  await f.connect(await f.start(distinct, client.id), issuer.issuer);
+  const restored = await update(true);
+  assert.equal(restored.current.version, distinct.current.version + 1);
+  assert.equal(restored.current.useSharedCallback, true);
+  assert.equal(restored.current.redirectUri, shared.current.redirectUri);
+  await f.connect(pendingDistinct);
+  await f.connect(await f.start(restored, client.id), issuer.issuer);
+  assert.deepEqual(
+    issuer.requests.map((request) => request.parameters.get("redirect_uri")),
+    [distinct.current.redirectUri, distinct.current.redirectUri, shared.current.redirectUri],
+  );
+  assert.deepEqual(issuer.discoveryRequests, []);
+  await f.cleanup();
+}
+
 export async function mcpTokenUrls(t: TestContext) {
   const issuer = "https://issuer.example.org";
   const resource = "https://resource.example.org";
@@ -257,6 +337,7 @@ export async function mcpTokenUrls(t: TestContext) {
   await refuseSave();
   offline = false;
   const shared = await f.save(config);
+  assert.equal(shared.current.useSharedCallback, true);
   assert.equal(shared.current.redirectUri, publicOrigin + "/oauth/callback");
   const read = t.mock.method(f.secrets.privateSecrets, "withValue");
   for (const [iss, reason] of [
@@ -295,6 +376,7 @@ export async function mcpTokenUrls(t: TestContext) {
   // The SDK treats a malformed optional boolean as absent. Both checks must agree.
   metadata.authorization_response_iss_parameter_supported = "true";
   const derived = await f.save({ ...config, displayName: "Distinct callback" });
+  assert.equal(derived.current.useSharedCallback, false);
   assert.match(derived.current.redirectUri, /\/oauth\/callback\/[A-Za-z0-9_-]{22}$/);
   // Another usable issuer cannot change the callback contract on an existing version.
   const other = "https://other.example.org";

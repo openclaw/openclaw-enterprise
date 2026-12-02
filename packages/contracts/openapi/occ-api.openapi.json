@@ -315,7 +315,7 @@
       },
       "RegisterTokenServiceSourceBody": {
         "additionalProperties": false,
-        "description": "Register a managed static Source. Optionally supply connectionTemplateId. OCC validates the approved static Template before TokenService takes custody.",
+        "description": "Register a managed static Source. If you supply connectionTemplateId, OCC validates the static Template before TokenService takes custody.",
         "properties": {
           "config": {
             "additionalProperties": { "maxLength": 2048, "minLength": 1, "type": "string" },
@@ -1618,11 +1618,6 @@
       "def-14": {
         "additionalProperties": false,
         "properties": {
-          "approved": {
-            "description": "An administrator saved these settings for consent.",
-            "readOnly": true,
-            "type": "boolean"
-          },
           "authorizationParameters": {
             "additionalProperties": { "maxLength": 1024, "type": "string" },
             "maxProperties": 32,
@@ -1632,6 +1627,11 @@
             "maxLength": 2048,
             "pattern": "^https://[^\\s/]",
             "type": "string"
+          },
+          "configured": {
+            "description": "Whether this version has a callback policy. If false, an administrator must save the Template settings before anyone can start consent.",
+            "readOnly": true,
+            "type": "boolean"
           },
           "createdAt": { "type": "string" },
           "destinations": {
@@ -1724,13 +1724,13 @@
             "type": "object"
           },
           "redirectUri": {
-            "description": "Register this exact callback URI with the authorization server.",
+            "description": "Register this exact callback URI with the authorization server. OCC supplies it for configured Templates when it has a public origin.",
             "readOnly": true,
             "type": "string"
           },
           "revocationUrl": { "maxLength": 2048, "pattern": "^https://[^\\s/]", "type": "string" },
           "scopes": {
-            "description": "Scopes approved by the administrator. An empty list leaves scope selection to the account owner and provider.",
+            "description": "Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource.",
             "items": {
               "maxLength": 512,
               "minLength": 1,
@@ -1745,6 +1745,11 @@
             "type": "string"
           },
           "tokenUrl": { "maxLength": 2048, "pattern": "^https://[^\\s/]", "type": "string" },
+          "useSharedCallback": {
+            "description": "Whether this version uses /oauth/callback and requires a matching iss parameter on every response, including errors. Manual Templates use the saved choice. For configured MCP Templates, discovery determines whether the issuer supports iss.",
+            "readOnly": true,
+            "type": "boolean"
+          },
           "version": { "minimum": 1, "type": "integer" }
         },
         "required": [
@@ -1758,7 +1763,8 @@
           "destinations",
           "scopes",
           "authorizationParameters",
-          "approved"
+          "useSharedCallback",
+          "configured"
         ],
         "title": "OAuth connection template version",
         "type": "object"
@@ -12446,9 +12452,9 @@
                         {
                           "createdAt": "2026-10-01T12:00:00.000Z",
                           "current": {
-                            "approved": true,
                             "authorizationParameters": {},
                             "authorizationUrl": "https://accounts.example.com/authorize",
+                            "configured": true,
                             "createdAt": "2026-10-01T12:00:00.000Z",
                             "destinations": [
                               { "host": "api.example.com", "path": "/profile", "port": 443 }
@@ -12459,6 +12465,7 @@
                             "scopes": ["profile.read"],
                             "templateId": "ctp_123e4567-e89b-42d3-a456-426614174000",
                             "tokenUrl": "https://accounts.example.com/token",
+                            "useSharedCallback": false,
                             "version": 2
                           },
                           "displayName": "Example account",
@@ -12669,7 +12676,7 @@
                         "type": "string"
                       },
                       "scopes": {
-                        "description": "Scopes approved by the administrator. An empty list leaves scope selection to the account owner and provider.",
+                        "description": "Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource.",
                         "items": {
                           "maxLength": 512,
                           "minLength": 1,
@@ -12683,6 +12690,11 @@
                         "maxLength": 2048,
                         "pattern": "^https://[^\\s/]",
                         "type": "string"
+                      },
+                      "useSharedCallback": {
+                        "default": false,
+                        "description": "Use /oauth/callback. Every authorization response, including errors, must then include an iss parameter that exactly matches the issuer. By default OCC derives the callback from the issuer, authorization URL and token URL.",
+                        "type": "boolean"
                       }
                     },
                     "required": [
@@ -12716,7 +12728,7 @@
                         "type": "string"
                       },
                       "scopes": {
-                        "description": "Scopes approved by the administrator. An empty list leaves scope selection to the account owner and provider.",
+                        "description": "Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource.",
                         "items": {
                           "maxLength": 512,
                           "minLength": 1,
@@ -12752,9 +12764,9 @@
                       "data": {
                         "createdAt": "2026-10-01T12:00:00.000Z",
                         "current": {
-                          "approved": true,
                           "authorizationParameters": {},
                           "authorizationUrl": "https://accounts.example.com/authorize",
+                          "configured": true,
                           "createdAt": "2026-10-01T12:00:00.000Z",
                           "destinations": [
                             { "host": "api.example.com", "path": "/profile", "port": 443 }
@@ -12765,6 +12777,7 @@
                           "scopes": ["profile.read"],
                           "templateId": "ctp_123e4567-e89b-42d3-a456-426614174000",
                           "tokenUrl": "https://accounts.example.com/token",
+                          "useSharedCallback": false,
                           "version": 1
                         },
                         "displayName": "Example account",
@@ -13267,9 +13280,9 @@
                       "data": {
                         "createdAt": "2026-10-01T12:00:00.000Z",
                         "current": {
-                          "approved": true,
                           "authorizationParameters": {},
                           "authorizationUrl": "https://accounts.example.com/authorize",
+                          "configured": true,
                           "createdAt": "2026-10-01T12:00:00.000Z",
                           "destinations": [
                             { "host": "api.example.com", "path": "/profile", "port": 443 }
@@ -13280,6 +13293,7 @@
                           "scopes": ["profile.read"],
                           "templateId": "ctp_123e4567-e89b-42d3-a456-426614174000",
                           "tokenUrl": "https://accounts.example.com/token",
+                          "useSharedCallback": false,
                           "version": 2
                         },
                         "displayName": "Example account",
@@ -13495,7 +13509,7 @@
                         "type": "string"
                       },
                       "scopes": {
-                        "description": "Scopes approved by the administrator. An empty list leaves scope selection to the account owner and provider.",
+                        "description": "Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource.",
                         "items": {
                           "maxLength": 512,
                           "minLength": 1,
@@ -13509,6 +13523,11 @@
                         "maxLength": 2048,
                         "pattern": "^https://[^\\s/]",
                         "type": "string"
+                      },
+                      "useSharedCallback": {
+                        "default": false,
+                        "description": "Use /oauth/callback. Every authorization response, including errors, must then include an iss parameter that exactly matches the issuer. By default OCC derives the callback from the issuer, authorization URL and token URL.",
+                        "type": "boolean"
                       }
                     },
                     "required": [
@@ -13537,7 +13556,7 @@
                       },
                       "mode": { "const": "mcp_discovery", "type": "string" },
                       "scopes": {
-                        "description": "Scopes approved by the administrator. An empty list leaves scope selection to the account owner and provider.",
+                        "description": "Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource.",
                         "items": {
                           "maxLength": 512,
                           "minLength": 1,
@@ -13573,9 +13592,9 @@
                       "data": {
                         "createdAt": "2026-10-01T12:00:00.000Z",
                         "current": {
-                          "approved": true,
                           "authorizationParameters": {},
                           "authorizationUrl": "https://accounts.example.com/authorize",
+                          "configured": true,
                           "createdAt": "2026-10-01T12:00:00.000Z",
                           "destinations": [
                             { "host": "api.example.com", "path": "/profile", "port": 443 }
@@ -13586,6 +13605,7 @@
                           "scopes": ["profile.read"],
                           "templateId": "ctp_123e4567-e89b-42d3-a456-426614174000",
                           "tokenUrl": "https://accounts.example.com/token",
+                          "useSharedCallback": false,
                           "version": 2
                         },
                         "displayName": "Engineering account",
@@ -13758,7 +13778,7 @@
                             "additionalProperties": false,
                             "properties": {
                               "allowedTokenUrls": {
-                                "description": "An empty list prevents code exchange and renewal.",
+                                "description": "Exact token URLs for this Client. An empty list prevents code exchange and renewal.",
                                 "items": {
                                   "maxLength": 2048,
                                   "pattern": "^https://[^\\s/]",
@@ -13937,7 +13957,7 @@
                     "additionalProperties": false,
                     "properties": {
                       "allowedTokenUrls": {
-                        "description": "Exact HTTPS token URLs approved for this Client, including path and query. The list stays fixed through secret rotation.",
+                        "description": "Exact HTTPS token URLs this Client can use for code exchange and renewal. OCC matches the path and any query. Rotating the Client secret preserves this list.",
                         "items": {
                           "maxLength": 2048,
                           "pattern": "^https://[^\\s/]",
@@ -14041,7 +14061,7 @@
                           "additionalProperties": false,
                           "properties": {
                             "allowedTokenUrls": {
-                              "description": "An empty list prevents code exchange and renewal.",
+                              "description": "Exact token URLs for this Client. An empty list prevents code exchange and renewal.",
                               "items": {
                                 "maxLength": 2048,
                                 "pattern": "^https://[^\\s/]",
@@ -14415,7 +14435,7 @@
                           "additionalProperties": false,
                           "properties": {
                             "allowedTokenUrls": {
-                              "description": "An empty list prevents code exchange and renewal.",
+                              "description": "Exact token URLs for this Client. An empty list prevents code exchange and renewal.",
                               "items": {
                                 "maxLength": 2048,
                                 "pattern": "^https://[^\\s/]",
@@ -40428,9 +40448,9 @@
                         {
                           "createdAt": "2026-10-01T12:00:00.000Z",
                           "current": {
-                            "approved": true,
                             "authorizationParameters": {},
                             "authorizationUrl": "https://accounts.example.com/authorize",
+                            "configured": true,
                             "createdAt": "2026-10-01T12:00:00.000Z",
                             "destinations": [
                               { "host": "api.example.com", "path": "/profile", "port": 443 }
@@ -40441,6 +40461,7 @@
                             "scopes": ["profile.read"],
                             "templateId": "ctp_123e4567-e89b-42d3-a456-426614174000",
                             "tokenUrl": "https://accounts.example.com/token",
+                            "useSharedCallback": false,
                             "version": 2
                           },
                           "displayName": "Example account",
@@ -40826,7 +40847,7 @@
                         "additionalProperties": false,
                         "properties": {
                           "allowedTokenUrls": {
-                            "description": "An empty list prevents code exchange and renewal.",
+                            "description": "Exact token URLs for this Client. An empty list prevents code exchange and renewal.",
                             "items": {
                               "maxLength": 2048,
                               "pattern": "^https://[^\\s/]",
@@ -49725,7 +49746,7 @@
     },
     "/oauth/callback": {
       "get": {
-        "description": "Requires the signed-in human session that started the connection, permission to create a credential source in the starting Namespace, and a template available there. The provider redirects here with `state` and `code`, or with `error`. Browser success returns a small HTML page that confirms the saved Source to the initiating Console tab; other requests redirect to the console without the provider query.",
+        "description": "Requires the browser session that started consent, access to the Template and permission to create a Source in the Namespace. The provider returns `state` with either `code` or `error`. On success, the page confirms the saved Source to the initiating Console tab. Redirects to the Console omit the provider query. Every response, including an error, must include `iss` matching the saved issuer exactly.",
         "operationId": "completeNamespaceConnection",
         "parameters": [
           {
@@ -49737,7 +49758,7 @@
             },
             "in": "query",
             "name": "state",
-            "required": false,
+            "required": true,
             "schema": { "maxLength": 512, "type": "string" }
           },
           {
@@ -49765,7 +49786,7 @@
             "schema": { "maxLength": 256, "type": "string" }
           },
           {
-            "description": "Authorization server issuer. Must match the connection template when present. Required on the shared callback path.",
+            "description": "The issuer must match the saved Template version exactly, including on error responses.",
             "examples": {
               "example": {
                 "summary": "Example parameter; replace resource IDs with values from your Installation.",
@@ -49774,7 +49795,7 @@
             },
             "in": "query",
             "name": "iss",
-            "required": false,
+            "required": true,
             "schema": { "maxLength": 2048, "type": "string" }
           }
         ],
@@ -49821,7 +49842,7 @@
     },
     "/oauth/callback/{callbackId}": {
       "get": {
-        "description": "Requires the signed-in human session that started the connection, permission to create a credential source in the starting Namespace, and a template available there. The provider redirects here with `state` and `code`, or with `error`. Browser success returns a small HTML page that confirms the saved Source to the initiating Console tab; other requests redirect to the console without the provider query.",
+        "description": "Requires the browser session that started consent, access to the Template and permission to create a Source in the Namespace. The provider returns `state` with either `code` or `error`. On success, the page confirms the saved Source to the initiating Console tab. Redirects to the Console omit the provider query. If a response includes `iss`, it must match the saved issuer exactly.",
         "operationId": "completeNamespaceConnectionAtCallback",
         "parameters": [
           {
@@ -49833,7 +49854,7 @@
             },
             "in": "query",
             "name": "state",
-            "required": false,
+            "required": true,
             "schema": { "maxLength": 512, "type": "string" }
           },
           {
@@ -49861,7 +49882,7 @@
             "schema": { "maxLength": 256, "type": "string" }
           },
           {
-            "description": "Authorization server issuer. Must match the connection template when present. Required on the shared callback path.",
+            "description": "The issuer must match the saved Template version exactly, including on error responses.",
             "examples": {
               "example": {
                 "summary": "Example parameter; replace resource IDs with values from your Installation.",

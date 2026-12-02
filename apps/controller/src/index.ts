@@ -154,6 +154,7 @@ import {
   connectionCallbackOperation,
   connectionCallbackRoutes,
   createConnectionCallback,
+  documentConnectionCallback,
   namespaceConnectionHandlers,
 } from "./http/connections.ts";
 import {
@@ -3442,7 +3443,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         path,
         {
           schema,
-          config: { rateLimit: callbackLimit },
+          config: { rateLimit: callbackLimit, swaggerTransform: documentConnectionCallback },
           onRequest: async (request, reply) => {
             reply.header("referrer-policy", "no-referrer").header("cache-control", "no-store");
             const retryAfter = request.routeOptions.config.rateLimit.consume(request.ip);

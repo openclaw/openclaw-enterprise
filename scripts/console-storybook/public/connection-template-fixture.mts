@@ -15,11 +15,24 @@ export function createConnectionTemplateFixture(
   const populated =
     mode === "ready" ||
     mode === "missing-origin" ||
+    mode === "mcp-without-iss" ||
     pluginConsent ||
     mode === "github-app-verification-failed" ||
     mode === "github-app-namespaces";
   const templateId = "ctp_00000000-0000-4000-8000-000000000004";
-  const callback = "https://console.example.com/oauth/callback";
+  // These IDs illustrate the sample providers. OCC derives the real ID from the saved endpoints.
+  function callbackSettings(useSharedCallback: boolean, provider: unknown) {
+    const base = "https://console.example.com/oauth/callback";
+    const id =
+      provider === "https://accounts.google.com"
+        ? "V5B5jq5QUgRY9DD07OlLKw"
+        : "ErZ5WRN-lySDt8AwBPf1yA";
+    return {
+      configured: true,
+      useSharedCallback,
+      ...(mode !== "missing-origin" && { redirectUri: useSharedCallback ? base : `${base}/${id}` }),
+    };
+  }
   const observed = {
     serverUrl: "https://mcp.example.com/mcp",
     resource: "https://mcp.example.com/mcp",
@@ -30,14 +43,13 @@ export function createConnectionTemplateFixture(
     requestedScopes: ["messages.read"],
     ...(pluginConsent && { supportedScopes: ["messages.read", "messages.write"] }),
     tokenEndpointAuthMethods: ["none", "client_secret_basic"],
-    authorizationResponseIssParameterSupported: true,
+    authorizationResponseIssParameterSupported: mode !== "mcp-without-iss",
   };
   const discoveredSettings = {
     issuer,
     authorizationUrl: observed.authorizationUrl,
     tokenUrl: observed.tokenUrl,
-    approved: true,
-    ...(mode !== "missing-origin" && { redirectUri: callback }),
+    ...callbackSettings(observed.authorizationResponseIssParameterSupported, issuer),
     mcp: { serverUrl: observed.serverUrl, resource: observed.resource },
     destinations: [{ host: "mcp.example.com", port: 443, path: "/mcp" }],
     observed,
@@ -50,11 +62,9 @@ export function createConnectionTemplateFixture(
       const { serverUrl: _, ...settings } = config;
       return { ...settings, ...discoveredSettings };
     }
-    // Simulate the server response with the sample Google callback. Only OCC derives real IDs.
     return {
       ...config,
-      approved: true,
-      ...(mode !== "missing-origin" && { redirectUri: callback + "/V5B5jq5QUgRY9DD07OlLKw" }),
+      ...callbackSettings(config.useSharedCallback === true, config.issuer),
     };
   }
   const templates: Record<string, unknown>[] = populated
@@ -99,7 +109,8 @@ export function createConnectionTemplateFixture(
       templateId: googleTemplateId,
       version: 1,
       mode: "manual",
-      approved: false,
+      configured: false,
+      useSharedCallback: false,
       issuer: "https://accounts.google.com",
       authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth",
       tokenUrl: "https://oauth2.googleapis.com/token",
@@ -114,6 +125,27 @@ export function createConnectionTemplateFixture(
       createdAt,
     },
   });
+  if (mode === "manual-shared") {
+    templates.push({
+      id: templateId,
+      displayName: "Support OAuth",
+      namespaceId,
+      createdAt,
+      current: {
+        templateId,
+        version: 1,
+        mode: "manual",
+        issuer,
+        authorizationUrl: observed.authorizationUrl,
+        tokenUrl: observed.tokenUrl,
+        ...callbackSettings(true, issuer),
+        destinations: [{ host: "api.example.com", port: 443, path: "/reports/**" }],
+        scopes: [],
+        authorizationParameters: {},
+        createdAt,
+      },
+    });
+  }
   const oauthClients: Record<string, unknown>[] = populated
     ? [
         {
@@ -218,7 +250,7 @@ export function createConnectionTemplateFixture(
           (client) =>
             client.kind === "oauth2" &&
             (!client.namespaceId || client.namespaceId === namespaceId) &&
-            version?.approved === true &&
+            version?.configured === true &&
             client.issuer === version.issuer &&
             Array.isArray(client.allowedTokenUrls) &&
             client.allowedTokenUrls.includes(version.tokenUrl) &&

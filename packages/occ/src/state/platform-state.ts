@@ -1,8 +1,4 @@
-import {
-  connectionCallbackPath,
-  matchesOAuthTemplate,
-  requiresCallbackIssuer,
-} from "../oauth-template.ts";
+import { connectionCallbackPath, matchesOAuthTemplate } from "../oauth-template.ts";
 import type { SelectedPluginBinding } from "../plugin-credential-bindings.ts";
 import {
   isCanonicalRepositoryNetworkPolicy,
@@ -1557,7 +1553,9 @@ function updateOAuthConsent(
   };
   if (source.consent.kind === "connection_template") {
     if (source.connectionTemplateId === undefined) {
-      throw new ResourceStateConflictError("The OAuth Source requires its approved Template.");
+      throw new ResourceStateConflictError(
+        "The OAuth Source requires its configured Template version.",
+      );
     }
     return {
       ...common,
@@ -1887,12 +1885,12 @@ function repositories(
     version: ConnectionTemplateVersion,
   ) => {
     validateConnectionTemplateDestinations(version);
-    if (version.mode !== "static" && version.approved && !requiresCallbackIssuer(version)) {
+    if (version.mode !== "static" && version.configured && !version.useSharedCallback) {
       const path = connectionCallbackPath(version);
       for (const existing of snapshot.connectionTemplateVersions.values()) {
         if (
           existing.mode !== "static" &&
-          existing.approved &&
+          existing.configured &&
           connectionCallbackPath(existing) === path &&
           (existing.issuer !== version.issuer ||
             existing.authorizationUrl !== version.authorizationUrl ||
@@ -3087,7 +3085,9 @@ function repositories(
           source.consent.kind !== "connection_template" ||
           source.connectionTemplateId === undefined
         ) {
-          throw new ResourceStateConflictError("The OAuth Source requires its approved Template.");
+          throw new ResourceStateConflictError(
+            "The OAuth Source requires its configured Template version.",
+          );
         }
       }
       if (source.ownerCapability === "token_service" && source.type === "github-app-installation") {

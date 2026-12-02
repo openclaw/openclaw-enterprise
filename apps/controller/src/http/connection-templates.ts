@@ -21,7 +21,7 @@ export function withConnectionCallback(
   publicOrigin: string | undefined,
 ): ConnectionTemplate {
   const version = template.current;
-  if (!publicOrigin || version.mode === "static" || !version.approved) {
+  if (!publicOrigin || version.mode === "static" || !version.configured) {
     return template;
   }
   return {
