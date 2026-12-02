@@ -321,7 +321,8 @@ test("A Namespace publisher can import without Agents, then an Agent owner can s
             current: {
               mode: "mcp_discovery",
               issuer: "https://login.example.com/",
-              approved: true,
+              configured: true,
+              useSharedCallback: true,
               redirectUri: fixture.origin + "/oauth/callback",
               mcp: { serverUrl: `https://${host}.example.com/mcp` },
             },
@@ -3184,7 +3185,8 @@ test("reconnecting a saved MCP account clears the prior account's tool approvals
     current: {
       mode: "mcp_discovery",
       issuer: issuers[0],
-      approved: true,
+      configured: true,
+      useSharedCallback: true,
       redirectUri: fixture.origin + "/oauth/callback",
       observed: {
         authorizationResponseIssParameterSupported: true,

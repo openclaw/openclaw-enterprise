@@ -1400,7 +1400,7 @@ test("Credentials creates an OAuth Template Source only after eligible-client co
   assert.equal(template.status, 201);
   const templateId = resourceId(template.data);
   const redirectUri = object(object(template.data).current).redirectUri;
-  assert.equal(typeof redirectUri, "string");
+  assert.ok(typeof redirectUri === "string");
   const register = async (
     displayName: string,
     clientIssuer: string,
@@ -1483,6 +1483,26 @@ test("Credentials creates an OAuth Template Source only after eligible-client co
   assert.deepEqual((await fixture.request("GET", sourcePath)).data, []);
   assert.equal(issuer.requests.length, 0);
   restoreCreate();
+
+  // Even a provider error must identify the expected issuer when it includes iss.
+  await page.context().route(
+    `${issuer.authorizationUrl}?*`,
+    async (route) => {
+      const state = new URL(route.request().url()).searchParams.get("state");
+      assert.ok(state);
+      const callback = new URL(redirectUri);
+      callback.search = new URLSearchParams({
+        state,
+        error: "access_denied",
+        iss: "https://unexpected.example.test",
+      }).toString();
+      await route.fulfill({ status: 302, headers: { location: callback.href } });
+    },
+    { times: 1 },
+  );
+  await dialog.getByRole("button", { name: "Continue to sign in", exact: true }).click();
+  await dialog.getByText(/Ask an administrator to check the Issuer URL/).waitFor();
+  assert.equal(issuer.requests.length, 0);
 
   const started = page.waitForResponse(
     (response) =>

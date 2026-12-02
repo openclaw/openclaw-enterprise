@@ -3,16 +3,9 @@ import type { ConnectionTemplateValues, OAuthClient } from "@openclaw-enterprise
 
 export const CONNECTION_CALLBACK_PATH = "/oauth/callback";
 
-export function requiresCallbackIssuer(version: ConnectionTemplateValues): boolean {
-  return (
-    version.mode === "mcp_discovery" &&
-    version.observed?.authorizationResponseIssParameterSupported === true
-  );
-}
-
 /** Versions that use the same exact authorization server endpoints can share a callback. */
 export function connectionCallbackPath(version: ConnectionTemplateValues): string {
-  if (requiresCallbackIssuer(version)) {
+  if (version.useSharedCallback) {
     return CONNECTION_CALLBACK_PATH;
   }
   const endpoints = JSON.stringify([version.issuer, version.authorizationUrl, version.tokenUrl]);
@@ -25,7 +18,7 @@ export function matchesOAuthTemplate(
   version: ConnectionTemplateValues,
 ): boolean {
   if (
-    !version.approved ||
+    !version.configured ||
     client.issuer !== version.issuer ||
     !client.allowedTokenUrls.includes(version.tokenUrl)
   ) {

@@ -18,7 +18,7 @@ For your own skills or hosted servers, [import a Namespace release](plugins-conf
 - Have Agent `read`, `update`, and `deploy` permission. To select an account, you also need `credential_source:operate` on its Source. Source `read` controls which accounts appear in the picker.
 - To connect a new OAuth account, have Namespace `credential_source:create`. To create an Agent, have Namespace `agent:create`.
 - Configure the selected Credential Proxy and Sandbox for native HTTP or MCP delivery. The OCE API must also reach the MCP server for tool discovery.
-- Prepare a compatible approved Connection Template and OAuth client, or a ready static Source associated with that Template. See [credential sources](../../reference/credential-sources.md) and [register a static Source](../../reference/credential-sources/managed-static.md#register-a-source).
+- Prepare a configured OAuth Connection Template and compatible Client, or a ready static Source associated with a Static Template. See [credential sources](../../reference/credential-sources.md) and [register a static Source](../../reference/credential-sources/managed-static.md#register-a-source).
 
 <a id="2-add-a-hosted-mcp-plugin-slack"></a>
 <a id="installation-prerequisites"></a>

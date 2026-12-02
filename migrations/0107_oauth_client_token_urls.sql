@@ -1,4 +1,4 @@
--- A pre-cutover grant cannot acquire endpoint approval from its Template.
+-- A pre-cutover grant cannot acquire token URL permission from its Template.
 -- Leave old Clients and versions available for inspection and retirement.
 ALTER TABLE occ.oauth_clients ADD COLUMN allowed_token_urls text[] NOT NULL DEFAULT '{}',
   ADD CONSTRAINT oauth_clients_allowed_token_urls_shape CHECK (
@@ -7,18 +7,32 @@ ALTER TABLE occ.oauth_clients ADD COLUMN allowed_token_urls text[] NOT NULL DEFA
       (array_ndims(allowed_token_urls)=1 AND array_position(allowed_token_urls,NULL) IS NULL))
   );
 --> statement-breakpoint
--- A missing callback marks a version that still needs administrator approval.
+-- The immutable path records the callback choice. Old versions stay unconfigured,
+-- even when their discovery metadata once advertised issuer support.
 ALTER TABLE occ.oauth_connection_template_versions
   DROP COLUMN issuer_verification,
   ADD COLUMN callback_path text COLLATE "C",
   ADD CONSTRAINT oauth_template_callback_shape CHECK (
-    callback_path IS NULL OR CASE
-      WHEN mode='mcp_discovery' AND observed_metadata->'authorizationResponseIssParameterSupported'='true'::jsonb
-        THEN callback_path='/oauth/callback'
-      ELSE callback_path ~ '^/oauth/callback/[a-zA-Z0-9_-]{22}$'
-    END
+    callback_path IS NULL OR (
+      (callback_path='/oauth/callback' OR callback_path ~ '^/oauth/callback/[a-zA-Z0-9_-]{22}$')
+      AND (mode='manual' OR (
+        mode='mcp_discovery'
+        AND jsonb_typeof(observed_metadata->'resource')='string'
+        AND jsonb_typeof(observed_metadata->'serverUrl')='string'
+        AND observed_metadata @> jsonb_build_object('issuer',issuer,'authorizationUrl',authorization_url,'tokenUrl',token_url)
+        AND coalesce(observed_metadata->'authorizationResponseIssParameterSupported','false'::jsonb)
+          = to_jsonb(callback_path='/oauth/callback')
+      ))
+    ) IS TRUE
   );
 CREATE INDEX oauth_template_callback_idx ON occ.oauth_connection_template_versions(callback_path);
+--> statement-breakpoint
+-- Existing grants pin unconfigured versions and cannot renew. Keep custody for
+-- removal. Device grants have no Template and retain their refresh schedules.
+UPDATE occ.connection_token_custody AS c SET next_refresh_at=NULL
+FROM occ.credential_sources AS s
+WHERE (s.namespace_id,s.id)=(c.namespace_id,c.credential_source_id)
+  AND s.oauth_provenance='connection_template' AND c.next_refresh_at IS NOT NULL;
 --> statement-breakpoint
 -- Multiple immutable versions may reuse the same endpoint triple. Serialize saves
 -- for each derived path so concurrent inserts cannot assign it to different servers.

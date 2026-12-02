@@ -32,11 +32,7 @@ import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
 import type { OAuthIssuerOperations } from "./connection-administration.ts";
-import {
-  connectionCallbackPath,
-  matchesOAuthTemplate,
-  requiresCallbackIssuer,
-} from "./oauth-template.ts";
+import { connectionCallbackPath, matchesOAuthTemplate } from "./oauth-template.ts";
 import { exactNamespace, lockNamespace } from "./resource-scope.ts";
 
 export interface StartNamespaceConnectionInput {
@@ -75,14 +71,15 @@ function connectionConsentScopes(
     return version.scopes;
   }
   const selected = selection ?? [];
-  const approved = new Set(version.scopes);
+  const configuredScopes = new Set(version.scopes);
   const requested = new Set(selected);
   const required = version.observed?.requestedScopes ?? [];
   if (
-    (approved.size > 0 && requested.size === 0) ||
+    (configuredScopes.size > 0 && requested.size === 0) ||
     requested.size !== selected.length ||
     selected.some(
-      (scope) => !isOAuthScopeToken(scope) || (approved.size > 0 && !approved.has(scope)),
+      (scope) =>
+        !isOAuthScopeToken(scope) || (configuredScopes.size > 0 && !configuredScopes.has(scope)),
     ) ||
     required.some((scope) => !requested.has(scope))
   ) {
@@ -291,7 +288,7 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
         if (!version || (input.iss !== undefined && input.iss !== version.issuer)) {
           throw new BrowserAuthorizationError("issuer_mismatch", "fix_configuration");
         }
-        if (requiresCallbackIssuer(version) && input.iss === undefined) {
+        if (version.useSharedCallback && input.iss === undefined) {
           throw new BrowserAuthorizationError("issuer_required", "fix_configuration");
         }
         if (input.error !== undefined || !isNonEmptyString(input.code)) {
@@ -411,7 +408,6 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
       return { version, client };
     });
     const issuer = requireIssuer();
-    // Refresh stays on the approved version even if the issuer later changes its metadata.
     return {
       registration: {
         issuer: client.issuer,

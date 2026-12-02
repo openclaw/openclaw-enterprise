@@ -115,6 +115,12 @@ test(
       { method: "POST", host: "api.example.test", port: 443, path: "/v1/**" },
     ];
     const settings = { mode: "static", destinations };
+    const invalid = await inject("POST", "/connection-templates", {
+      displayName: "Static with OAuth settings",
+      ...settings,
+      useSharedCallback: false,
+    });
+    assert.equal(invalid.statusCode, 400, invalid.body);
     // The administrator configures whole request rows. Reordering, casing, and duplicate rows
     // cannot change the canonical policy or erase the distinction between HTTP methods.
     const installed = await inject("POST", "/connection-templates", {
@@ -314,7 +320,8 @@ test(
     assert.ok(seed);
     const version = seed.current;
     assert.equal(version.mode, "manual");
-    assert.equal(version.approved, false);
+    assert.equal(version.configured, false);
+    assert.equal(version.useSharedCallback, false);
     assert.equal(version.redirectUri, undefined);
     assert.equal(version.issuer, "https://accounts.google.com");
     assert.equal("oauthClientId" in version, false);
@@ -360,10 +367,6 @@ test(
       oauthClientId: matching.json().data.id,
     });
     assert.notEqual(denied.statusCode, 201);
-    assert.equal(
-      (await inject("DELETE", "/credential-clients/" + matching.json().data.id)).statusCode,
-      204,
-    );
     const google = {
       displayName: "Google Workspace account",
       mode: version.mode,
@@ -382,6 +385,26 @@ test(
     assert.equal(created.statusCode, 201, created.body);
     const template = created.json().data;
     const url = "/connection-templates/" + template.id;
+    assert.equal(template.current.configured, true);
+    assert.ok(template.current.redirectUri);
+
+    // A second controller reads the same saved version without a public callback origin.
+    const withoutOrigin = await createPostgresAgentApp(t, { ...options, appOptions: {} });
+    const saved = await withoutOrigin.inject("GET", url);
+    assert.equal(saved.statusCode, 200, saved.body);
+    assert.equal(saved.json().data.current.configured, true);
+    assert.equal(saved.json().data.current.redirectUri, undefined);
+    const unavailable = await withoutOrigin.inject("POST", connections, {
+      connectionTemplateId: template.id,
+      oauthClientId: matching.json().data.id,
+    });
+    assert.equal(unavailable.statusCode, 503, unavailable.body);
+    assert.match(unavailable.json().error.message, /public OAuth callback origin/);
+    assert.equal(
+      (await inject("DELETE", "/credential-clients/" + matching.json().data.id)).statusCode,
+      204,
+    );
+
     // The admin can keep two paths on a shared host and approve a separate host/port pair.
     const expected = [
       { host: "api.example.test", port: 443, path: "/**" },
@@ -442,7 +465,8 @@ test(
     const { id, current } = created.json().data;
     const prefix = options.appOptions.publicOrigin + "/oauth/callback/";
     assert.equal(current.redirectUri, prefix + "Xhul5EOFX0P5wrIuAh8-IA");
-    assert.equal(current.approved, true);
+    assert.equal(current.configured, true);
+    assert.equal(current.useSharedCallback, false);
     const update = async (changes: Partial<typeof team>) => {
       const result = await inject("PATCH", "/connection-templates/" + id, { ...team, ...changes });
       assert.equal(result.statusCode, 200, result.body);
@@ -485,11 +509,12 @@ test(
     assert.equal(namespace.statusCode, 201, namespace.body);
     assert.equal(peer.statusCode, 201, peer.body);
     const namespaceId = namespace.json().data.id;
-    // A configured authorization URL cannot override the Template's approved audience or state.
+    // A configured authorization URL cannot override the Template's configured audience or state.
     for (const fields of [
       { authorizationUrl: issuer + "/authorize?resource=unapproved" },
       { issuer: "https://[broken" },
       { authorizationParameters: { state: "custom" } },
+      { useSharedCallback: "true" },
     ]) {
       const refused = await inject("POST", "/connection-templates", { ...manual, ...fields });
       assert.equal(refused.statusCode, 400, refused.body);
@@ -1112,7 +1137,7 @@ test(
 );
 
 test(
-  "MCP discovery selects one advertised issuer and saves only the administrator's approved scopes",
+  "MCP discovery selects one advertised issuer and saves the scopes the administrator chose",
   requiresPostgres,
   async (t) => {
     const serverUrl = "https://mcp.example.test/mcp";
@@ -1174,6 +1199,12 @@ test(
         .statusCode,
       400,
     );
+    const override = await inject("POST", "/connection-templates", {
+      ...config,
+      scopes: ["messages.read"],
+      useSharedCallback: true,
+    });
+    assert.equal(override.statusCode, 400, override.body);
     const beforeSave = fetched.length;
     const result = await inject("POST", "/connection-templates", {
       ...config,
@@ -1195,6 +1226,8 @@ test(
     assert.deepEqual(unrestricted.json().data.current.scopes, []);
     assert.deepEqual(unrestricted.json().data.current.observed.requestedScopes, ["messages.read"]);
     const { current } = result.json().data;
+    assert.equal(current.configured, true);
+    assert.equal(current.useSharedCallback, false);
     assert.deepEqual(current.scopes, ["messages.read"]);
     assert.deepEqual(current.observed.resourceScopes, ["messages.read", "messages.write"]);
     assert.deepEqual(current.destinations, [{ host: "mcp.example.test", port: 443, path: "/mcp" }]);
