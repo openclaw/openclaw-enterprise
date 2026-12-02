@@ -54,8 +54,13 @@ async function recordNativeChatTurn(page, marker, frames, media, clip) {
   let stopping;
   let timer;
   const stop = () => (stopping ??= recording?.dispose());
+  const finishRecording = () => {
+    clearTimeout(timer);
+    return stop();
+  };
+  let result;
   try {
-    return await submitChatTurnWithAssistantProof(page, marker, frames, waitFor, async () => {
+    result = await submitChatTurnWithAssistantProof(page, marker, frames, waitFor, async () => {
       // The helper has navigated away from settings. Start only on the synthetic
       // chat composer, after authentication; never record login or raw config.
       await waitForStockUi(page);
@@ -67,14 +72,20 @@ async function recordNativeChatTurn(page, marker, frames, media, clip) {
       // Bound review footage without shortening the real model-turn deadline.
       timer = setTimeout(() => {
         void stop().catch(() => {
-          // The finally block awaits the same promise and reports any failure.
+          // finishRecording awaits the same promise when the turn settles.
         });
       }, 60_000);
     });
-  } finally {
-    clearTimeout(timer);
-    await stop();
+  } catch (error) {
+    try {
+      await finishRecording();
+    } catch {
+      // Preserve the chat failure if stopping the recording also fails.
+    }
+    throw error;
   }
+  await finishRecording();
+  return result;
 }
 
 function hostSuffixPattern(domain) {

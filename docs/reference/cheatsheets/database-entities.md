@@ -183,7 +183,7 @@ Stores the scope, authentication method, and current version of each Connection 
 
 ### `static_key_template_versions`
 
-Stores each immutable static Bearer template version, including the exact HTTP method, host, and port, plus the exact path or subtree for each allowed destination.
+Stores each immutable Static Template version, including the exact HTTP method, host, and port, plus the exact path or subtree for each allowed destination.
 
 - `template_id`, `version`, `destinations`, `created_at`
 

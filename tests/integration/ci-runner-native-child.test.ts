@@ -51,6 +51,9 @@ class Socket extends EventEmitter {
     const response = { id, result: {} };
     if (method === "thread/read") {
       response.result.thread = params.threadId === "synthetic-parent" ? fixture.parent : fixture.child;
+      if (params.threadId === "synthetic-child" && fixture.pendingTurns?.length) {
+        response.result.thread = { ...fixture.child, turns: fixture.pendingTurns.shift() };
+      }
       if (fault === "child-read" && params.threadId === "synthetic-child") {
         response.error = { code: -1 };
       }
@@ -104,13 +107,19 @@ function nativeHistory(prompt: string, task: string, answer: string) {
 
 function readSyntheticNativeChild(
   readEvidence: ReadEvidence,
-  fault?: Fault,
+  fault?: Fault | "failed" | "interrupted" | "pending",
   onFailure?: (error: unknown) => void | Promise<void>,
 ): Promise<unknown> {
   const marker = `synthetic-correlation-${randomUUID()}`;
   const task = `Run the native shell task for ${marker}`;
   const prompt = `Spawn a native child with task ${JSON.stringify(task)}`;
-  const fixture = nativeHistory(prompt, task, randomUUID());
+  const fixture = {
+    ...nativeHistory(prompt, task, randomUUID()),
+    pendingTurns: fault === "pending" ? [[], [{ status: "inProgress", items: [] }]] : [],
+  };
+  if (fault === "failed" || fault === "interrupted") {
+    fixture.child.turns = [{ status: fault, items: [] }];
+  }
   return readEvidence(
     "unused-namespace",
     "unused-pod",
@@ -158,6 +167,8 @@ test("native child query retains only an observed stage from its own failed exec
   for (const [fault, stage, replacement, frozen] of [
     ["connect", "connect"],
     ["child-read", "child-read"],
+    ["failed", "child-completion"],
+    ["interrupted", "child-completion"],
     ["child-read", undefined, ""],
     ["child-read", undefined, { stage: "synthetic-unsupported-stage" }],
     ["child-read", undefined, { receipt: "synthetic-other-receipt" }],
@@ -185,6 +196,10 @@ test("native child query retains only an observed stage from its own failed exec
         assert.equal(error.code, 1);
         assert.equal(error.signal, null);
         assert.ok(error.stderr.includes("Native child evidence"));
+        if (stage === "child-completion") {
+          // A deadline expiry reports the same stage, but only after repeated reads.
+          assert.match(error.stderr, /"polls":1\b/);
+        }
         assert.deepEqual(
           error.openclawCiDiagnostic,
           stage === undefined ? undefined : { kind: "topology-native-child", stage },
@@ -194,10 +209,12 @@ test("native child query retains only an observed stage from its own failed exec
     );
   }
 
-  const evidence = await readSyntheticNativeChild(readDedicatedNativeChildEvidence);
+  // The same child may have no turn yet, then be in progress, before its answer appears.
+  const evidence = await readSyntheticNativeChild(readDedicatedNativeChildEvidence, "pending");
   assert.ok(isRecord(evidence) && isRecord(evidence.observation));
   assert.equal(evidence.parentThreadId, "synthetic-parent");
   assert.equal(evidence.childThreadId, "synthetic-child");
+  assert.equal(evidence.observation.polls, 3);
   assert.equal(evidence.observation.stage, "complete");
   assert.equal(evidence.observation.commandMatched, true);
 });

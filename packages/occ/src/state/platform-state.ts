@@ -1874,7 +1874,7 @@ function repositories(
     validateConnectionTemplateDestinations(version);
     if (
       version.templateId !== template.id ||
-      (version.mode === "static_bearer") !== (template.current.mode === "static_bearer")
+      (version.mode === "static") !== (template.current.mode === "static")
     ) {
       throw new ResourceStateConflictError(
         "The version must match the template identity and authentication method.",
@@ -2020,7 +2020,7 @@ function repositories(
       );
       const reachableCurrent = [...snapshot.connectionTemplates.values()].some((template) => {
         const version = template.current;
-        if (version.mode === "static_bearer" || version.issuer === issuer) {
+        if (version.mode === "static" || version.issuer === issuer) {
           return false;
         }
         return available.some(
@@ -2044,9 +2044,7 @@ function repositories(
           const version = snapshot.connectionTemplateVersions.get(
             versionKey(state.connectionTemplateId, state.connectionTemplateVersion),
           );
-          return (
-            version !== undefined && version.mode !== "static_bearer" && version.issuer !== issuer
-          );
+          return version !== undefined && version.mode !== "static" && version.issuer !== issuer;
         })
       );
     },
@@ -2058,9 +2056,7 @@ function repositories(
       ),
     findOAuthConnectionTemplateVersion: async (templateId, version) => {
       const found = snapshot.connectionTemplateVersions.get(versionKey(templateId, version));
-      return found === undefined || found.mode === "static_bearer"
-        ? undefined
-        : immutableCopy(found);
+      return found === undefined || found.mode === "static" ? undefined : immutableCopy(found);
     },
     lockConnectionTemplate: findConnectionTemplate,
     createConnectionTemplate: async (template) => {
@@ -2140,7 +2136,7 @@ function repositories(
       !template ||
       (template.namespaceId !== undefined && template.namespaceId !== record.namespaceId) ||
       !version ||
-      version.mode === "static_bearer" ||
+      version.mode === "static" ||
       !client ||
       client.cleanupAfter !== undefined ||
       client.kind !== "oauth2" ||
@@ -3061,7 +3057,7 @@ function repositories(
           (template.namespaceId !== undefined && template.namespaceId !== source.namespaceId) ||
           (source.type === "static" &&
             Object.hasOwn(source.config, SOURCE_PROVIDER_PRESET_CONFIG_KEY)) ||
-          (source.type === "static") !== (template.current.mode === "static_bearer")
+          (source.type === "static") !== (template.current.mode === "static")
         ) {
           throw new ResourceStateConflictError(
             "The Source Template is unavailable or incompatible.",
@@ -3079,7 +3075,7 @@ function repositories(
           const client = snapshot.clientRegistrations.get(source.consent.oauthClientId);
           if (
             !version ||
-            version.mode === "static_bearer" ||
+            version.mode === "static" ||
             !client ||
             client.kind !== "oauth2" ||
             client.cleanupAfter !== undefined ||

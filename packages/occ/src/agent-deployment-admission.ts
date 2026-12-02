@@ -93,9 +93,9 @@ import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
 import type { ControllerWorkRecorder } from "./controller-work-recorder.ts";
 import {
-  qualifyStaticBearerModelTemplate,
+  qualifyStaticModelTemplate,
   type AgentCredentialAccess,
-  type StaticBearerTemplateVersion,
+  type StaticTemplateVersion,
 } from "./agent-credential-access.ts";
 import {
   runtimeCredentialOperation,
@@ -142,7 +142,7 @@ export interface FirstDeploymentGuard {
     { readonly prepared: PreparedDeploymentChannels } | { readonly error: unknown };
 }
 
-/** Input for resolving a model credential profile from a built-in preset or static Bearer template. */
+/** Input for resolving a model credential profile from a built-in preset or Static Template. */
 export type ModelCredentialPresetInput = (
   | { readonly presetId: string; readonly template?: undefined }
   | { readonly template: StaticKeyTemplateValues; readonly presetId?: undefined }
@@ -177,8 +177,8 @@ export type AgentModelGrant = (input: {
 type ModelCredentialAuthority =
   | { readonly kind: "preset"; readonly presetId: SourceProviderPresetId | "builtin_codex" }
   | {
-      readonly kind: "static_bearer_template";
-      readonly template: StaticBearerTemplateVersion;
+      readonly kind: "static_template";
+      readonly template: StaticTemplateVersion;
     };
 
 interface PreparedModelCredentialDeployment {
@@ -378,12 +378,12 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
   ): Promise<ModelCredentialAuthority> {
     if (source.type === "static") {
       if (source.connectionTemplateId !== undefined) {
-        const template = await qualifyStaticBearerModelTemplate(
+        const template = await qualifyStaticModelTemplate(
           state,
           agent.namespaceId,
           source.connectionTemplateId,
         );
-        return { kind: "static_bearer_template", template };
+        return { kind: "static_template", template };
       }
       const presetId = source.config[SOURCE_PROVIDER_PRESET_CONFIG_KEY];
       if (isSourceProviderPresetId(presetId)) {
@@ -422,7 +422,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     }
     if (preset === undefined) {
       throw new ResourceStateConflictError(
-        authority.kind === "static_bearer_template"
+        authority.kind === "static_template"
           ? "The selected model route is not approved by the Harness credential source's Connection Template."
           : "The selected model has no matching approved source preset and explicit inference route.",
       );
@@ -1354,7 +1354,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       );
       dependencies.harnessAuth.requireCredentialSourceDrivers(harnessAuth, sandbox);
       const modelTemplate =
-        modelSource && modelAuthority?.kind === "static_bearer_template"
+        modelSource && modelAuthority?.kind === "static_template"
           ? { sourceId: modelSource.id, version: modelAuthority.template }
           : undefined;
       const admittedSources = await dependencies.credentialAccess.admitCredentialSources(
