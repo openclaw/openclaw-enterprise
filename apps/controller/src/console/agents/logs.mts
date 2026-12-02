@@ -358,7 +358,7 @@ export function renderAgentLogs(
       // stay paused (finding 1536).
       void shown.then(() => {
         if (current()) {
-          scrollPaneToBottom();
+          pane.scrollTop = pane.scrollHeight;
         }
       });
     }
@@ -610,15 +610,6 @@ export function renderAgentLogs(
     },
     { passive: true },
   );
-
-  // Setting scrollTop while Chromium is still finishing a keyboard or wheel smooth scroll
-  // leaves the compositor animation's remaining delta active, so a subsequent Home stops short
-  // of the top. Issuing a smooth scroll before snapping replaces and cancels the compositor
-  // animation on the same frame.
-  function scrollPaneToBottom() {
-    pane.scrollTo?.({ top: pane.scrollHeight, behavior: "smooth" });
-    pane.scrollTop = pane.scrollHeight;
-  }
 
   let description: ViewDescription | null = null;
   let cursor: string | null = null;
@@ -1194,7 +1185,7 @@ export function renderAgentLogs(
     }
     updateFilterStatus();
     if (keepAtBottom) {
-      scrollPaneToBottom();
+      pane.scrollTop = pane.scrollHeight;
     }
   }
 
@@ -1241,7 +1232,7 @@ export function renderAgentLogs(
       // Catch up after release unless the reader scrolls away.
       deferredTailTop = pane.scrollTop;
     } else if (atBottom) {
-      scrollPaneToBottom();
+      pane.scrollTop = pane.scrollHeight;
     }
   }
 
@@ -1354,7 +1345,7 @@ export function renderAgentLogs(
       ) {
         // A reader who scrolled away during the drag keeps their place.
         if (pane.scrollTop === deferredTailTop) {
-          scrollPaneToBottom();
+          pane.scrollTop = pane.scrollHeight;
         }
         deferredTailTop = undefined;
       }
@@ -1658,11 +1649,7 @@ export function renderAgentLogs(
   // The page Back's check read is shown, followed or not: it is an audited view (finding 1564).
   context.onResume?.(() => {
     if (current()) {
-      if (paneAtBottom) {
-        scrollPaneToBottom();
-      } else {
-        pane.scrollTop = paneScrollTop;
-      }
+      pane.scrollTop = paneAtBottom ? pane.scrollHeight : paneScrollTop;
       void loadStatus();
       if ([...checked.keys()].some((path) => path.startsWith(logsPath))) {
         void readLogs({ restart: false });
