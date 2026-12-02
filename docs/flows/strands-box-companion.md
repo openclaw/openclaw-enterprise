@@ -1,7 +1,7 @@
 ---
 created: "2026-11-18"
-updated: "2026-12-01"
-last_updated_session: "authoring-run/f2224b9b-7c67-42d4-9e25-5deb5cf177a9"
+updated: "2026-12-02"
+last_updated_session: "authoring-run/69b6e918-d8b7-4c03-a3c4-d54aed51827d"
 ---
 
 # Run the Strands Box companion
@@ -144,29 +144,31 @@ The key remains a startup snapshot.
 ### Managed Source startup
 
 The [staged mode](../reference/drivers/strands-box.md#use-a-managed-openai-source)
-keeps the workload stopped while the Worker authenticates the idle launcher
-and projects the selected Source. Only the trusted launcher mounts the
-credential. Through the pinned diagnostic listener, it reports the Source
-versions, a fresh challenge and hashes of the input files `policy.dw` and
-`box.toml`. It also computes an HMAC over the challenge and the model key it
-will pass to Box. The HMAC uses a fresh random key delivered in the same Secret.
-The Worker verifies the HMAC through the pinned listener. Neither the proof
-nor its key appears in the release ConfigMap. Verify the procfs masks separately.
+holds the workload while Worker authenticates the idle launcher and projects
+the selected Source. Only the trusted launcher mounts credentials. Through the
+pinned diagnostic listener, it reports Source versions, a fresh challenge, hashes of `policy.dw`
+and `box.toml`, and an HMAC over the challenge and model key destined for Box,
+computed with a fresh random key from the Secret. Worker verifies it. Neither
+proof nor key appears in the release ConfigMap.
+Verify procfs masks.
 
-The Credential Proxy checks a successful create reply and reads the stored
-Secret even if the reply was lost. On adoption it reads the existing Secret
-without replacing it. TokenService checks projected values against its own
-copies at the same Source versions. The Worker rechecks authority. Compute
-checks readiness, and the Sandbox repeats the material check before creating
-or accepting the release.
+Credential Proxy checks CREATE replies and reads the Secret after success or
+lost replies; adoption preserves it. TokenService verifies values and versions. Worker rechecks authority, Compute checks readiness, and Sandbox
+rechecks material.
 
-Immediately before it calls the Kubernetes SDK to create the Secret or the
-release ConfigMap, the Worker checks that the same Sandbox, Credential Proxy
-delivery Driver and TokenService are still selected, and that the projection
-verifier and material observer are unchanged. This check runs synchronously.
-A mismatch stops the call. Selection can change after the call starts. The
-check does not lock the Source during the write or revoke material already
-delivered.
+Before either CREATE, Worker synchronously rechecks the selected Sandbox,
+Credential Proxy, TokenService, projection verifier and material observer. Before
+the first release CREATE, Credential Proxy matches staged Git expiry to TokenService and compares
+the earliest deadline with the Worker clock. At or after expiry, deployment
+stays pending (`CREDENTIAL_ACTIVATION_PENDING`); no CREATE is sent. Repeated
+pending fails at the convergence deadline, normally 15 minutes from work creation.
+Static model keys have no deadline.
+
+Sandbox recovers matching existing releases after initial expiry without another
+CREATE. Running-Agent maintenance skips the check. Refresh cannot
+replace the immutable held seed; an operator can stop the Agent and authorize a
+new revision. The check does not lock the Source, revoke delivered material, or
+guarantee validity at Kubernetes commit or Box consumption.
 
 A replacement launcher may mount the existing Secret but cannot reuse the
 release. Retirement must confirm the Pod and credential copies are gone before
@@ -246,6 +248,8 @@ Run `node --test tests/conformance/strands-box-transport.test.ts` for channel li
 
 ## Changelog
 
+- 2026-12-02 15:01: Clarify first-release expiry, retry deadline and recovery (authoring-run/69b6e918-d8b7-4c03-a3c4-d54aed51827d - 5cb1b70e3e5205e5abcf3ca5a1c453d11e4893c3)
+- 2026-12-02 14:53: Document the accompanying first-release Git expiry check (authoring-run/6bb8a2c5-444d-4c56-aa0d-b738d8ace8b2 - 648c7aee186fbe7774a599994815e8bb10c00e38)
 - 2026-12-01 06:08: Describe the ownership checks before the Secret and release writes (authoring-run/f2224b9b-7c67-42d4-9e25-5deb5cf177a9 - df757447344833435247b8d64dc0dde91cb2ac3c)
 - 2026-12-01 02:35: Trace how the Worker verifies the cached model key before release (authoring-run/a658c926-e1e3-4413-b923-bb31dabaa5ff - a62dad329e7458148b6ccd280f1a8688b5eef0bc)
 - 2026-12-01 00:42: Group standalone Git inspection with operational checks, separate from launcher startup (authoring-run/fd36135a-f7c6-40a9-a006-07814a3e19d6 - 413964d4ea554a104839de4b63ab8ca6e251974c)
