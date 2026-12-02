@@ -1,9 +1,10 @@
 import { redactAuditText } from "./runtime-reference.ts";
 
 // A secret value can have no known prefix. Withhold a run of 20 or more key or
-// base64 characters that mixes upper case, lower case, and digits.
+// base64 characters that mixes upper case, lower case, and digits. A slash ends
+// a run, so an ordinary mixed-case path stays readable.
 function opaqueCredentialRun(text: string) {
-  for (const [run] of text.matchAll(/[A-Za-z0-9+/_-]{20,}/gu)) {
+  for (const [run] of text.matchAll(/[A-Za-z0-9+_-]{20,}/gu)) {
     if (/[A-Z]/u.test(run) && /[a-z]/u.test(run) && /[0-9]/u.test(run)) {
       return true;
     }

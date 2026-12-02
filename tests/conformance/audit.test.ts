@@ -370,6 +370,7 @@ test("tool content withholds secrets that have no known prefix", () => {
     "Denied because the command reads AWS_SECRET_ACCESS_KEY.",
     "The command uses the clientSecret and accessToken variable names.",
     "/workspace/reports/check-in-2026.txt",
+    "/workspace/MyProject1/src/MainActivity2.java",
     "Denied: the command deletes 3 files in the workspace.",
   ]) {
     assert.equal(permittedRuntimeToolText(value), value);
