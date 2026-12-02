@@ -178,7 +178,9 @@ with preparation `--selected-file` and execution `--file`. Both require
 `OCC_TEST_OPENSHELL_HARNESS=codex`,
 `OCC_TEST_OPENSHELL_MODEL_BASE_URL=https://api.openai.com/v1`,
 `OPENAI_API_KEY`, and `OCC_TEST_OPENAI_MODEL`.
-The case checks writes, frozen selection, and claim refusals. NVMe and node loss are separate.
+The case checks that managed OpenShell rejects an operator scratch claim before
+saving a revision. After removal of the binding, the same Agent deploys with its
+OpenShell-owned workspace. This is not scratch access, NVMe, or node-loss proof.
 
 The [prepared TokenService Git Agent lane](manual-tests.md) checks a model turn and scoped Git on the same Agent.
 
