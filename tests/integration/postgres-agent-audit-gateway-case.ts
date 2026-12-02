@@ -121,6 +121,7 @@ export async function checkGatewayAudit(
     replacementId: string;
     actorId: string;
     readPage: (agentId: string) => Promise<AgentAuditPage>;
+    warnings: () => readonly Readonly<Record<string, unknown>>[];
   },
 ) {
   const { app, state, pool, migrationUrl, revision, replacementId } = input;
@@ -818,8 +819,14 @@ export async function checkGatewayAudit(
     retired: { revisionId: revision.id, token },
     codex: { agentId: input.codex.agentId, revisionId: input.codex.id, token: codex.token },
   });
-  await checkSandboxAudit(app, state, { ...revision, id: replacementId }, replacement, post, () =>
-    input.readPage(revision.agentId),
+  await checkSandboxAudit(
+    app,
+    state,
+    { ...revision, id: replacementId },
+    replacement,
+    post,
+    () => input.readPage(revision.agentId),
+    input.warnings,
   );
   return {
     end: historicalEnd,

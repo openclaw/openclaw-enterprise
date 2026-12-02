@@ -29,6 +29,7 @@ message InstrumentationScope {
 message LogRecord {
   AnyValue body = 5;
   repeated KeyValue attributes = 6;
+  string event_name = 12;
 }
 
 message KeyValue {

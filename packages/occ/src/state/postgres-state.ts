@@ -2174,13 +2174,15 @@ export class PostgresPlatformState implements PlatformStateStore {
     return grants.length > 0;
   }
 
+  /** Returns false when no binding exists afterwards: the revision has no Gateway grant. */
   async bindSandboxRuntimeAudit(
     revision: { readonly namespaceId: string; readonly agentId: string; readonly id: string },
     sandboxId: string,
-  ): Promise<void> {
+  ): Promise<boolean> {
+    const binding = [revision.namespaceId, revision.agentId, revision.id, sandboxId];
     // Execution-cluster Gateways have no grant for the control-cluster listener.
-    await this.transactReadCommitted((unit) =>
-      this.queryInTransaction(
+    return this.transactReadCommitted(async (unit) => {
+      await this.queryInTransaction(
         unit,
         `INSERT INTO occ.sandbox_runtime_audit_bindings (namespace_id, agent_id, revision_id, sandbox_id)
          SELECT namespace_id, agent_id, revision_id, $4 FROM occ.gateway_runtime_audit_grants
@@ -2188,9 +2190,17 @@ export class PostgresPlatformState implements PlatformStateStore {
          ON CONFLICT (namespace_id, agent_id, revision_id)
          DO UPDATE SET sandbox_id = EXCLUDED.sandbox_id
            WHERE sandbox_runtime_audit_bindings.sandbox_id <> EXCLUDED.sandbox_id`,
-        [revision.namespaceId, revision.agentId, revision.id, sandboxId],
-      ),
-    );
+        binding,
+      );
+      // An unchanged binding updates no row, so check what exists instead of the row count.
+      const bound = await this.queryInTransaction(
+        unit,
+        `SELECT FROM occ.sandbox_runtime_audit_bindings
+         WHERE (namespace_id, agent_id, revision_id, sandbox_id) = ($1, $2, $3, $4)`,
+        binding,
+      );
+      return bound.rows.length === 1;
+    });
   }
 
   async unbindSandboxRuntimeAudit(revision: {
@@ -2214,8 +2224,9 @@ export class PostgresPlatformState implements PlatformStateStore {
       installationId: string,
       grant: Omit<GatewayRuntimeAuditGrant, "runtimeSource">,
     ) => readonly AuditEvent[],
-  ): Promise<void> {
-    await this.transactReadCommitted(async (unit) => {
+  ): Promise<boolean> {
+    // Returns false, writing nothing, when no active Agent revision owns the Sandbox.
+    return this.transactReadCommitted(async (unit) => {
       await this.boundAgentAuditTransaction(unit);
       // Removing the revision grant cascades to the locked binding. Revocation
       // and Sandbox replacement must serialize with all appends in this batch.
@@ -2230,7 +2241,7 @@ export class PostgresPlatformState implements PlatformStateStore {
       );
       const row = decodeQueryRows(result)[0];
       if (row === undefined) {
-        return;
+        return false;
       }
       const installation = await unit.installations.getInstallation();
       if (installation === undefined) {
@@ -2244,6 +2255,7 @@ export class PostgresPlatformState implements PlatformStateStore {
       for (const event of events) {
         await unit.audit.append(event);
       }
+      return true;
     });
   }
 

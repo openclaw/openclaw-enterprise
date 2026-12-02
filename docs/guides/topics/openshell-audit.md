@@ -95,8 +95,21 @@ decision. One tool call can open multiple connections. Background traffic
 can produce decisions outside a turn.
 
 OpenShell exports after enforcement. A full queue or an extended outage can
-lose decisions. OCC accepts records for the enrolled Sandbox while the
-revision has an active audit grant. If records are missing, check the
-supervisor’s exporter status, workspace egress, CA, and listener port. If
+lose decisions. OpenShell retries a refused batch, then drops it. OCC
+accepts records for the enrolled Sandbox while the revision has an active
+audit grant. The OCC logs show each loss with the Sandbox ID and a count,
+never record contents:
+
+- `openshell_audit.batch_rejected` (API): OCC refused a batch. `status` and
+  `reason` give the cause, for example `invalid_record`.
+- `openshell_audit.records_dropped` (API): OpenShell reported `dropped`
+  records lost since `since`. The audit log has no row for the loss.
+- `openshell_audit.sandbox_unbound` (API): no active revision owns the
+  Sandbox. OCC acknowledged and dropped its decisions.
+- `worker.openshell-audit-unbound-warning` (worker): the revision has no
+  audit grant, so OCC cannot enroll its Sandbox.
+
+If records are missing, check these log events, the supervisor’s exporter
+status, workspace egress, CA, and listener port. If
 cert-manager replaces the root, copy the new public certificate into the
 exporter Secret and restart the OpenShell Gateway and Sandboxes.

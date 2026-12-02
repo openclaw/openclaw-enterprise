@@ -144,6 +144,38 @@ function batch(
   });
 }
 
+// OpenShell's loss report: no OCSF body, only the dropped count and the first loss time.
+function lossReport(sandboxId: string, dropped: number) {
+  const str = (key: string, value: string) => ({ key, value: { string_value: value } });
+  return serialize({
+    resource_logs: [
+      {
+        resource: {
+          attributes: [
+            str("service.name", "openshell-supervisor"),
+            str("openshell.sandbox.id", sandboxId),
+          ],
+        },
+        scope_logs: [
+          {
+            scope: { name: "openshell.ocsf" },
+            log_records: [
+              {
+                event_name: "openshell.ocsf.gap",
+                body: { string_value: `OCSF log records dropped before export: ${dropped}` },
+                attributes: [
+                  { key: "openshell.ocsf.gap.dropped", value: { int_value: dropped } },
+                  { key: "openshell.ocsf.gap.since_unix_ms", value: { int_value: 1_764_633_600_000 } },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+}
+
 function recordEntry(
   sandboxId: string,
   uid: string,
@@ -176,7 +208,17 @@ export async function checkSandboxAudit(
     path?: string,
   ) => Promise<number | undefined>,
   readPage: () => Promise<AgentAuditPage>,
+  warnings: () => readonly Readonly<Record<string, unknown>>[],
 ) {
+  // Lost decisions must leave an API log line: OpenShell retries a refused batch, then drops it.
+  const warned = (fields: Readonly<Record<string, unknown>>) => {
+    const found = warnings().filter((entry) =>
+      Object.entries(fields).every(([key, value]) => entry[key] === value),
+    );
+    assert.equal(found.length, 1, JSON.stringify(fields));
+    // Counts, IDs and reason codes only: no OCSF record contents.
+    assert.ok(!JSON.stringify(found).includes("private"));
+  };
   const sandboxId = randomUUID();
   const next = randomUUID();
   const third = randomUUID();
@@ -232,8 +274,12 @@ export async function checkSandboxAudit(
   // The exporter cannot pick an owner. Accepted, unrelated traffic produces no Agent row.
   assert.equal(await send(deny), 200);
   assert.deepEqual(await read(), []);
-  await state.bindSandboxRuntimeAudit(revision, sandboxId);
+  warned({ event: "openshell_audit.sandbox_unbound", sandboxId, records: 1 });
+  assert.equal(await state.bindSandboxRuntimeAudit(revision, sandboxId), true);
+  // Rebinding the same Sandbox changes no row but still reports the binding.
+  assert.equal(await state.bindSandboxRuntimeAudit(revision, sandboxId), true);
   assert.equal(await send(deny, credential.token), 401);
+  warned({ event: "openshell_audit.batch_rejected", status: 401, reason: "unauthenticated" });
   assert.equal(
     await post(
       { action, eventId: uid, occurredAt: new Date().toISOString(), ...details },
@@ -243,6 +289,9 @@ export async function checkSandboxAudit(
     400,
   );
   assert.equal(await send(batch(sandboxId, uid, 2, next)), 400);
+  warned({ status: 400, reason: "invalid_record", records: 1, sandboxId });
+  assert.equal(await send(Buffer.from([0xff])), 400);
+  warned({ status: 400, reason: "undecodable" });
 
   // Non-object JSON OCSF bodies ("null", "[]", "123") must fail with 400 instead of silent 200.
   const str = (key: string, value: string) => ({ key, value: { string_value: value } });
@@ -291,6 +340,7 @@ export async function checkSandboxAudit(
     ],
   });
   assert.equal(await send(tooManyRecords), 400);
+  warned({ status: 400, reason: "too_many_records", records: 102 });
 
   // Multi-supervisor batches mixing two Sandbox IDs must be rejected with 400.
   const makeResourceLogs = (id: string) => {
@@ -323,10 +373,22 @@ export async function checkSandboxAudit(
     await send(serialize({ resource_logs: [makeResourceLogs(sandboxId), makeResourceLogs(next)] })),
     400,
   );
+  warned({ status: 400, reason: "mixed_supervisors", records: 2, sandboxId });
 
   assert.equal(await send(deny), 200);
   assert.equal(await send(deny), 200);
   assert.equal(await send(batch(sandboxId, uid, 1)), 409);
+  warned({ status: 409, records: 1, sandboxId });
+
+  // OpenShell reports records it dropped (full queue, failed retries) in its next batch.
+  // OCC logs the count and stores no Agent row for it.
+  assert.equal(await send(lossReport(sandboxId, 7)), 200);
+  warned({
+    event: "openshell_audit.records_dropped",
+    sandboxId,
+    dropped: 7,
+    since: "2025-12-02T00:00:00.000Z",
+  });
   const [entry] = await read();
   assert.ok(entry?.event === "runtime_activity");
   assert.deepEqual(
@@ -371,6 +433,9 @@ export async function checkSandboxAudit(
   await state.bindSandboxRuntimeAudit(revision, next);
   await state.removeGatewayRuntimeGrant(credential.grant);
   assert.equal(await send(batch(next, randomUUID(), 2)), 200);
+  warned({ event: "openshell_audit.sandbox_unbound", sandboxId: next, records: 1 });
+  // Without a Gateway grant nothing can be bound; the worker logs this result.
+  assert.equal(await state.bindSandboxRuntimeAudit(revision, next), false);
   const events = await read();
   assert.equal(events.length, 5);
   const allowedNext = events.find(
