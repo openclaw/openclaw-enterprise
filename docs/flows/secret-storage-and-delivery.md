@@ -1,17 +1,16 @@
 ---
 created: 2026-08-28
-updated: 2026-11-30
-last_updated_session: authoring-run/eecdf67e-f323-49aa-970b-30933b04d342
+updated: 2026-12-02
+last_updated_session: authoring-run/2223a603-f90c-4a96-b565-5433a4d4fb6a
 ---
 
 # Secret Storage and Gateway Delivery Flow
 
 ## Overview
 
-An authorized owner stores a Namespace-owned Secret before any Agent exists,
-binds its stable reference in Configuration for gateway delivery, then grants, assigns
-and deploys a consuming Agent. For these Configuration bindings, OCC admits
-references and Kubernetes supplies values only to each selected gateway.
+An authorized owner binds a Credential Source or Namespace Secret in
+Configuration and deploys the consuming Agent. OCC admits references.
+Kubernetes supplies values only to each selected Gateway.
 Harness model authentication uses the
 [shared Agent binding flow](native-service-account-credential-delivery.md).
 The local installer also grants a new Agent access and verifies a model response.
@@ -21,6 +20,7 @@ Credential issuance and provider internals are outside this flow.
 
 `apps/controller/src/index.ts:createFastifyApp`
 
+- [Gateway Source bindings](../reference/configuration/secrets.md#secret-bindings) select ready static Sources in the same Namespace.
 - `POST /namespaces/:namespaceId/secrets`: a ready Namespace and caller
   authorization to create the Secret in that Namespace.
 - Configuration create/update, Agent create/update assignment, and the existing
@@ -35,6 +35,8 @@ Credential issuance and provider internals are outside this flow.
   use these HTTP operations for OCC-authorized writes.
 
 ## Flow
+
+This diagram follows Namespace Secrets. See [Source delivery](#5-render-only-the-exact-gateways-projection) below.
 
 ```mermaid
 graph TD
@@ -225,21 +227,23 @@ The tool retains installation resources on exit.
 
 `apps/controller/src/worker/revision-inputs.ts:createRevisionCredentialResolver`
 
-[ControllerWorker](../../apps/controller/src/worker.ts) rechecks
-consumption authority and resolves Agent revision refs from OCC metadata before each
-preparation and activation. It passes an ephemeral `ComputeRevisionContext`; it
-does not add backend metadata to the Agent revision. Its Compute Driver performs
-the physical Secret reads and scoped runtime delivery.
+[ControllerWorker](../../apps/controller/src/worker.ts) checks consumption
+authority before preparation and activation. It passes backend metadata in
+`ComputeRevisionContext` and keeps it out of the Agent revision.
 
-[KubernetesComputeDriver.prepareRevision](../../apps/controller/src/drivers/compute/kubernetes/index.ts)
-checks the Agent revision, source UIDs, projection identities and verified storage Namespace.
-Dedicated Gateways directly reference admitted canonical Secrets. It renders `env[].valueFrom.secretKeyRef` with `optional: false` only in each
-selected consuming gateway. Model-auth projections are prepared separately from
-Agent `harnessAuth`. ConfigMaps retain native references only. A missing
-Secret/key prevents startup; normal readiness and cutover rules still control
-activation. Dispatch checks OCC metadata; Compute also rejects a replaced source UID before
-delivery. Kubernetes environment references themselves bind a name and key, so
-Kubernetes administrators remain trusted.
+- **Gateway Sources, including Slack.** `withGatewayStartupCredentials` gives
+  Compute a resolver. Worker checks the claim, grants, and owner before and
+  after each TokenService read. The [OpenShell owner](../../apps/controller/src/drivers/token-service/openshell.ts)
+  uses the [operator connection](../reference/drivers/kubernetes-compute/gateway-credentials.md#openshell-development-preview).
+  Worker passes the value and version in memory. Compute stages a Secret for
+  that revision and projects it only into the dedicated Gateway.
+- **Namespace Secrets.** [Kubernetes Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts)
+  checks the revision, projection, storage Namespace, and source UID. It
+  references the admitted Secret directly and rejects a replacement UID.
+
+Both use required `env[].valueFrom.secretKeyRef` entries. A missing key or
+Secret prevents startup. ConfigMaps keep native references. Compute handles
+Agent `harnessAuth` separately. Embedded channels remain unsupported.
 
 For an embedded replacement, preparation stages its immutable ConfigMap without
 requiring the old gateway to be healthy. The worker commits the selected Agent revision
@@ -247,11 +251,8 @@ before activation replaces the gateway Deployment and checks readiness. This let
 an explicit corrected deployment recover from a native SecretRef startup failure;
 preparation alone is not proof that the replacement runtime is ready.
 
-Kubelet obtains the bytes and creates the process environment. OpenClaw resolves
-its existing `{ source: "env", provider, id }` reference. This is the handoff to
-the native consumer, not a new OpenClaw provider or OCC text-substitution engine.
-Slack uses [Gateway Source bindings](../reference/drivers/kubernetes-compute/gateway-credentials.md).
-Compute stages each revision's copy only for the dedicated Gateway. Embedded channels are unsupported.
+Kubelet sets each environment variable. OpenClaw resolves its native
+`{ source: "env", provider, id }` reference.
 
 The trusted worker reads canonical sources and manages Harness runtime projections; workload
 ServiceAccounts have no Secret API verbs. A trusted workload writer can still
@@ -271,9 +272,10 @@ response retains the same ref. No Agent revision, binding, or running environmen
 updated, and no controller automatically restarts the gateway. A successful update
 means stored, not delivered.
 
-For coordinated channel replacement, stop the Agent and wait for shutdown before
-updating each Secret. A partial update leaves it stopped until repaired; there is
-no multi-Secret transaction or rollback of stored bytes.
+For coordinated channel replacement, stop the Agent before updating credentials
+individually. If an update fails, repair it before deploying. For Gateway Source
+bindings, update the Source through its TokenService owner and redeploy. A Pod
+restart within a running revision reuses the staged copy.
 
 To replace a model key, update the OCC Secret and deploy each consuming Agent.
 `KubernetesComputeDriver.deliverHarnessAuth` stages the current value for the new
@@ -331,6 +333,7 @@ stop the workloads or revoke the credential at its issuer.
 
 ## Changelog
 
+- 2026-12-02 19:57: Trace OpenShell Source resolution and the revision copy. (authoring-run/2223a603-f90c-4a96-b565-5433a4d4fb6a - 7d7b1952e62c86c89c06827361c3d8fbf1bd0699)
 - 2026-11-30 11:04: Clarify first-Agent authentication failure. (authoring-run/eecdf67e-f323-49aa-970b-30933b04d342 - 66bd721e1c291dc60b1a38e21c2cec70773a28d9)
 - 2026-11-26 17:37: Confirm Kubernetes Secret absence before removing its OCC record. (authoring-run/f45ede94-8b6c-4c71-86c4-3cf15cd0540c - 972a23356848ff30bc40eaa375536eb1424eddca)
 - 2026-11-26 10:21: Describe Slack Source delivery separately from remaining Namespace Secret bindings. (authoring-run/289d45aa-7fc1-43db-bc12-472d3ac827c5 - 3733308f3a1a47555563c351f97f5113c8993091)

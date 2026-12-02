@@ -74,6 +74,10 @@ export class OpenShellGateway {
     return created;
   }
 
+  get operatorConfigured(): boolean {
+    return this.configuration.operatorTls !== undefined;
+  }
+
   /** Export uses a distinct operator identity without broadening ordinary RPC authority. */
   credentialClientForNamespace(
     namespace: string,

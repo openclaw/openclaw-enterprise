@@ -1,7 +1,7 @@
 ---
 created: "2026-09-23"
-updated: 2026-11-26
-last_updated_session: authoring-run/df278eec-7f07-446e-a801-052ffa4e5fda
+updated: 2026-12-02
+last_updated_session: authoring-run/2223a603-f90c-4a96-b565-5433a4d4fb6a
 ---
 
 # Agent provisioning flow
@@ -82,7 +82,7 @@ when configuring Proxy delivery.
 
 After a Secret Driver change, authorized request, status, and retry return `503` for Secrets owned by the previous Driver and ask for replacement Secrets and a new request. The worker fails with `PROVISIONING_REJECTED`; an unavailable Driver still retries.
 
-OCC applies Configuration rules before Channel credential validation. Slack credential references require Source bindings; old Namespace Secret bindings are refused before provider use. A Slack app or bot token binds a ready static OCC-owned Source for a qualified dedicated Kubernetes Gateway. OCC requires exact caller `operate`; after TokenService resolution, it rechecks provisioning authority, Source ownership and the qualified Compute/TokenService pair before handing the value to Slack. Slack checks token roles and authenticates bot tokens. This does not pin credential versions or revalidate Slack credentials in queued work.
+OCC applies Configuration rules before Channel credential validation. Slack credential references require Source bindings; old Namespace Secret bindings are refused before provider use. Each Slack app or bot token binds a ready static [Gateway Source](../reference/drivers/kubernetes-compute/gateway-credentials.md). OCC checks the caller's exact `operate` permission. After TokenService resolves the token, OCC rechecks provisioning authority, Source ownership, and delivery support. The Slack Driver checks token roles and authenticates bot tokens. This does not pin credential versions or revalidate Slack credentials in queued work.
 
 OCC validates Namespace repository selections before queueing. Undeliverable bindings, including Sandbox repositories, retain Agent create's `409` on admission and retry ([Compute admission](../reference/drivers/compute-admission.md)). Initial workspace files require the selected Sandbox's `validateWorkspaceSetup`; Compute delegates validation or refuses unsupported placement before staging. Deployment checks the Harness topology.
 
@@ -230,6 +230,7 @@ remain; for migration `0049` blockers, see [legacy bindings](../reference/settin
 
 ## Changelog
 
+- 2026-12-02 19:57: Include both Gateway Source owners in Slack validation. (authoring-run/2223a603-f90c-4a96-b565-5433a4d4fb6a - 7d7b1952e62c86c89c06827361c3d8fbf1bd0699)
 - 2026-11-26 17:31: Trace guided dedicated model Source admission and the Worker handoff. (authoring-run/df278eec-7f07-446e-a801-052ffa4e5fda - 972a23356848ff30bc40eaa375536eb1424eddca)
 - 2026-11-26 23:36: Trace Slack enrollment failures. (authoring-run/3897c8a4-2327-47c6-a552-30b5e7ed61c2 - 0978257f991a04b699ce411820326119c09be20a)
 - 2026-11-26 15:03: Trace inline Slack Source enrollment. (authoring-run/b01217a9-df42-4b2b-9110-e266330732d6 - 95d045c383baa1eb4bac2677ff4f5067e361ee45)

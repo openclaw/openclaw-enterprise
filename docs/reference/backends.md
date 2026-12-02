@@ -182,9 +182,9 @@ Its closed `configuration` accepts:
   `endpoint` at an IP address sends no TLS server name, so the gateway
   certificate must carry that IP address.
 - `operatorTls`: optional `{ certificatePath, privateKeyPath }`, both absolute
-  paths. This requires HTTPS. Authorized OpenShell TokenService callers can use
-  this separate certificate-only connection to read Provider credentials. Other
-  RPCs use the configured `auth` identity.
+  paths. OpenShell TokenService uses this separate HTTPS connection to read
+  Provider credentials. Review [operator access across Workspaces](drivers/kubernetes-compute/gateway-credentials.md#openshell-development-preview)
+  before mounting the key. Other RPCs use the configured `auth` identity.
 - `insecureTransport: network-policy`: required when the connection lacks TLS or
   bearer/mTLS authentication, and rejected otherwise. It cannot enable plaintext
   mTLS. It declares that

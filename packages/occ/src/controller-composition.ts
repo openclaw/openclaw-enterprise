@@ -186,6 +186,7 @@ export interface ControllerOptions {
   readonly gatewayStartupSourceDelivery?: (
     compute: ComputeDriver,
     owner: TokenServiceDriver,
+    destination?: "gateway" | "network_proxy",
   ) => boolean;
   readonly modelCredentialSourcePresets?: InstallationCapabilities["modelCredentialSourcePresets"];
   readonly agentModelGrant?: AgentModelGrant;
@@ -1068,7 +1069,8 @@ export function createControllerComposition(
     authority,
     selectedCompute,
     ownedTokenServiceDriver: managedCredentialSources.ownedTokenServiceDriver,
-    qualifiesDelivery: options.gatewayStartupSourceDelivery,
+    qualifiesDelivery: (compute, owner) =>
+      options.gatewayStartupSourceDelivery?.(compute, owner, "network_proxy") === true,
   });
   const agentDrafts = createAgentDraftOperations({
     authority,

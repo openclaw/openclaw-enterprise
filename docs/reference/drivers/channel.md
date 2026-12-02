@@ -61,8 +61,9 @@ channel credentials before API provisioning or deployment. OCC runs it for every
 installed Driver, so each Driver reads only its own provider section and returns
 when that section is absent or disabled. Its credential reader,
 `withSecret(binding, path, validate)`, authorizes the exact same-Namespace binding and supplies its value
-to the validation callback. Slack credentials select a ready static OCC-owned
-Credential Source for a qualified dedicated Kubernetes Gateway.
+to the validation callback. Slack credentials select a ready static Source for a dedicated
+Kubernetes Gateway. Use OCC TokenService or configure [OpenShell operator access
+in the development preview](kubernetes-compute/gateway-credentials.md#openshell-development-preview).
 OCC resolves the Source through TokenService and repeats exact caller
 authorization, Source ownership and delivery qualification after resolution.
 For deployment, OCC also checks that the Agent is Dedicated and still selects
@@ -108,7 +109,7 @@ TokenService returns.
 
 The directory API accepts `sourceId` for a ready static Source.
 OCC checks Agent create or exact Agent/Configuration update and Source `operate`,
-qualifies the selected OCC TokenService and Kubernetes Compute pair, repeats exact
+checks the same Gateway delivery requirements, repeats exact
 authority before resolution, and rechecks authority, readiness, and owner after
 resolution. The ChannelDriver
 receives the value in process and authenticates to its provider. No credential value

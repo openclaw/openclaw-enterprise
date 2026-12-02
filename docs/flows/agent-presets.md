@@ -243,9 +243,8 @@ rendered settings into editable fields and checks their form representation.
 A method-only Preset default selects API key or Service Accounts without binding a
 credential. A Secret must be in the same Namespace. **Create new Secret...** saves
 and stages its reference without reading existing bytes. Admission requires a complete binding.
-A Preset can also supply a model Credential Source ID. The Console keeps the
-Preset's Harness, sends the Source ID to ordinary Agent validation, and saves
-the same ID in the draft's Harness auth and Credential Source bindings.
+For a model Credential Source, OCC validates the Agent. The Console submits
+the Preset's Source ID in both Harness auth and the draft bindings.
 Rendered `agent.pluginApprovers` remains ordinary Agent draft data. Omission
 inherits the form default, an empty array keeps the explicit no-approver default,
 and selected channel identities are submitted through the normal Agent create

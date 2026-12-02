@@ -1413,6 +1413,7 @@ export class ControllerWorker {
   private readonly secretDriver: SecretDriver | undefined;
   private provisioningController: OpenClawController | undefined;
   private gatewayStartupOwner: TokenServiceDriver | undefined;
+  private readonly qualifiesStartupDelivery: ReturnType<typeof gatewayStartupSourceDelivery>;
   private readonly sandbox: SandboxDriver | undefined;
   private connectionRevocationCursor: string | undefined;
   private connectionRevocationScanAfter = 0;
@@ -1578,6 +1579,7 @@ export class ControllerWorker {
     this.credentialDeliveryRegistration = drivers?.credentialDeliveryRegistration;
     this.preparedTokens = drivers?.tokenService;
     this.tokenServiceDrivers = drivers;
+    this.qualifiesStartupDelivery = gatewayStartupSourceDelivery(drivers);
     this.sandbox =
       this.protectedDriver?.require("sandbox") ??
       this.credentialDeliveryRegistration?.require("sandbox") ??
@@ -1722,7 +1724,6 @@ export class ControllerWorker {
     this.startedAt = this.healthClock();
     validatePersistedNativeIAMState(await this.loadIAMState());
     this.attachLifecycleDrivers(this.iam);
-    const qualifyGatewayDelivery = gatewayStartupSourceDelivery(this.tokenServiceDrivers);
     const { modelCredentialPreset, supportsCredentialDeployment } = installationControllerOptions(
       this.tokenServiceDrivers?.installation,
     );
@@ -1730,7 +1731,7 @@ export class ControllerWorker {
       oauthIssuer: oauthIssuerOperations,
       namespaceLifecycleBindings: this.namespaceLifecycleBindings,
       credentialSourceDelivery: credentialSourceDeliveryBinding(this.tokenServiceDrivers),
-      gatewayStartupSourceDelivery: qualifyGatewayDelivery,
+      gatewayStartupSourceDelivery: this.qualifiesStartupDelivery,
       ...(modelCredentialPreset === undefined ? {} : { modelCredentialPreset }),
       ...(supportsCredentialDeployment === undefined ? {} : { supportsCredentialDeployment }),
       preparedTokens: this.preparedTokens,
@@ -1783,18 +1784,12 @@ export class ControllerWorker {
       }
     }
     provisioning.installPluginDrivers(this.pluginDrivers);
-    const installedExportOwner = await installTokenServiceDriver(
-      provisioning,
-      this.tokenServiceDrivers,
-      this.state,
-      {
-        role: "worker",
-      },
-    );
-    this.gatewayStartupOwner =
-      installedExportOwner && qualifyGatewayDelivery(this.compute, installedExportOwner)
-        ? installedExportOwner
-        : undefined;
+    await installTokenServiceDriver(provisioning, this.tokenServiceDrivers, this.state, {
+      role: "worker",
+    });
+    this.gatewayStartupOwner = this.tokenServiceDrivers?.installation.drivers.token_service
+      ? provisioning.selectedDriver("token_service")
+      : undefined;
     this.provisioningController = provisioning;
     const compute = this.compute;
     if (typeof compute.preflight === "function") {
@@ -6582,6 +6577,7 @@ export class ControllerWorker {
       claim.revisionId !== revision.id ||
       !instanceId ||
       !this.gatewayStartupOwner ||
+      !this.qualifiesStartupDelivery(this.compute, this.gatewayStartupOwner, target.kind) ||
       this.provisioningController?.selectedDriver("token_service") !== this.gatewayStartupOwner ||
       this.provisioningController.currentTokenServiceInstanceId() !== instanceId
     ) {
