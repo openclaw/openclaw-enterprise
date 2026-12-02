@@ -299,7 +299,9 @@ remain unavailable. Executable-specific rules cannot authorize a whole Agent.
   and rotating API Sources over `credsd://api_<N>` (zero direct keys in
   launcher env), verifies static values in `materialProof`, omits `expires_at`
   for static entries (`BoundSecret::Fixed`, no `-refresh` Secret), and
-  hot-reloads rotating OAuth via `-refresh`.
+  hot-reloads rotating OAuth via `-refresh`. A new endpoint changes the
+  Driver configuration: running revisions keep their startup credentials but
+  get no further refresh, so redeploy the Agent right after the change.
 - **Node seccomp profile.** Follow the [stock node profile instructions](../../../deploy/runtime/strands-box/profiles/README.md)
   to regenerate the profile from the node's RuntimeDefault with `seccomp.py`.
   The stock launcher needs the private PID namespace as well as the `0x1026`
@@ -340,6 +342,6 @@ remain unavailable. Executable-specific rules cannot authorize a whole Agent.
   credential at the provider. This affects everyone who shares it. See
   [Source withdrawal](../credential-sources/withdrawal.md) for recovery.
   Keep the original API, Worker and grant until cleanup finishes.
-  Removing the pair disables its checks for retained copies. When changing
-  registrations, plan to use a new Agent because deployment and Stop revisit
-  earlier revisions.
+  Removing the pair disables its checks for retained copies. Deployment,
+  refresh and observation require the unchanged registration; Stop and cleanup
+  also work after a configuration change of the same Driver id.
