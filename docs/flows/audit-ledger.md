@@ -349,7 +349,6 @@ It matches OpenClaw HTTP inputs by the `openai-http` channel and `<turn ID>:user
 ## Changelog
 
 - 2026-12-02 09:18: Add Gateway audit headroom; replace stale grants. (authoring-run/18f9354c-9e6b-40d7-9a7d-435d9ca1fca0 - 087027baf58e1757c33be7c7711c00f11baa0183)
-
 - 2026-11-30 13:32: Trace dedicated worker model observations. (authoring-run/9b482bb7-9cf2-48e0-99d5-a644354a3cfe - c5adc3e51e8436fd4f8f2ab8afd51169b2941668)
 
 - 2026-11-30 11:23: Preserve request shutdown, HTTP chat, account, and Namespace audit behavior after merging main. (authoring-run/6cb20677-15be-4267-a3d6-ed37259b12c4 - 8f8933d44aa21e0d55f5e1dc0492cf2dd15dd789)
