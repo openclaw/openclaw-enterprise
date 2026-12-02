@@ -373,7 +373,6 @@ export interface PreparedRepositoryGitSource {
 type Policy = (
   session: PreparedRepositorySession,
   repositoryNetworkGrants?: readonly RepositoryNetworkGrant[],
-  options?: { readonly compatibility?: "pre-narrowing" },
 ) => PreparedRepositoryGitSource | undefined;
 
 /** A native revision's token state; `quarantined` is terminal for that revision. */
@@ -443,32 +442,6 @@ export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
     this.policy = policy;
   }
 
-  /** Resolve the source for a live session, preserving any already-persisted pre-narrowing family. */
-  private async resolveSource(
-    c: PostgresClient,
-    session: PreparedRepositorySession,
-    repositoryNetworkGrants?: readonly RepositoryNetworkGrant[],
-  ): Promise<PreparedRepositoryGitSource | undefined> {
-    const current = this.policy(session, repositoryNetworkGrants);
-    if (!current || repositoryNetworkGrants === undefined) {
-      return current;
-    }
-    const legacy = this.policy(session, repositoryNetworkGrants, {
-      compatibility: "pre-narrowing",
-    });
-    if (!legacy || isDeepStrictEqual(legacy, current)) {
-      return current;
-    }
-    // `occ.prepared_github_families.source` is immutable under `occ_app`. Keep reconciling an
-    // existing pre-upgrade family whose session matches identically and whose grant matches the
-    // pre-narrowing registry scope, while every newly created family uses narrowed permissions.
-    const { rows } = await c.query(
-      `SELECT 1 FROM ${families} f WHERE f.source_id=$1 AND f.source=$2::jsonb`,
-      [legacy.key.source.id, legacy],
-    );
-    return rows.length === 1 ? legacy : current;
-  }
-
   /** Background discovery only. Admission and key lookup are not reachable from use().
    * `onForeignRetired` is told, after commit, of each family of an earlier issuer authority
    * (another GitHub API origin or CA) retired in this pass: its token cannot be revoked here. */
@@ -498,18 +471,16 @@ export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
         [this.adoption, this.authority],
       );
       const { rows } = await c.query(sessions);
-      const discovered: PreparedRepositoryGitSource[] = [];
-      for (const { session, repository_network_grants } of rows as {
-        session: PreparedRepositorySession;
-        repository_network_grants?: readonly RepositoryNetworkGrant[] | null;
-      }[]) {
-        const source = await this.resolveSource(c, session, repository_network_grants ?? undefined);
-        if (source) {
-          discovered.push(source);
-        }
-      }
       return {
-        sources: discovered,
+        sources: (
+          rows as {
+            session: PreparedRepositorySession;
+            repository_network_grants?: readonly RepositoryNetworkGrant[] | null;
+          }[]
+        ).flatMap(({ session, repository_network_grants }) => {
+          const source = this.policy(session, repository_network_grants ?? undefined);
+          return source ? [source] : [];
+        }),
         foreign: retired as { session: PreparedRepositorySession; provider_expires_at: Date }[],
       };
     });
@@ -865,12 +836,7 @@ export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
         const { revisionId, observed } = route;
         const current = await lockLiveSession(c, "live_revision_id", revisionId, this.proxy);
         const source =
-          current &&
-          (await this.resolveSource(
-            c,
-            current.session,
-            current.repository_network_grants ?? undefined,
-          ));
+          current && this.policy(current.session, current.repository_network_grants ?? undefined);
         const version = { preparationAttemptId, materialVersion };
         if (!source || !(await this.tokens.current(c, source, version))) {
           return;
@@ -980,11 +946,7 @@ export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
             return unprepared;
           }
         }
-        const source = await this.resolveSource(
-          c,
-          current.session,
-          current.repository_network_grants ?? undefined,
-        );
+        const source = this.policy(current.session, current.repository_network_grants ?? undefined);
         if (!source) {
           // The registry no longer admits this binding.
           return withdrawn;
@@ -1167,12 +1129,7 @@ export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
     }
     const current = await lockLiveSession(c, "session_id", q.sessionId, this.proxy);
     const source =
-      current &&
-      (await this.resolveSource(
-        c,
-        current.session,
-        current.repository_network_grants ?? undefined,
-      ));
+      current && this.policy(current.session, current.repository_network_grants ?? undefined);
     if (installed && current !== undefined && (!current || !source)) {
       // The session ended or the registry no longer admits it. Missing recipient evidence just denies.
       throw new SessionClosed();

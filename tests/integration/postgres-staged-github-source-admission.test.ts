@@ -3911,7 +3911,7 @@ test(
 );
 
 test(
-  "rejects a persisted pre-change broad GitHub App Source, replaces it through deployment, and renews the replacement",
+  "renews migration-narrowed GitHub App Sources and refuses ConfigMap-withheld pull_requests scopes until replacement",
   {
     skip: databaseUrl ? false : "Set OCC_TEST_DATABASE_URL to a migrated PostgreSQL fixture.",
   },
@@ -3948,12 +3948,21 @@ test(
       pull_requests: "write",
       workflows: "write",
     } as const;
-    const narrowedPermissions = {
+    // Migration 0105 narrows persisted Sources using SQL scope data alone; it retains
+    // pull_requests: write when contents=write and pull_requests=write.
+    const sqlNarrowedPermissions = {
       contents: "write",
       metadata: "read",
       pull_requests: "write",
       workflows: "write",
     } as const;
+    // When Namespace ConfigMap apiLimits withholds PR creation, runtime policy omits pull_requests.
+    const withheldPrPermissions = {
+      contents: "write",
+      metadata: "read",
+      workflows: "write",
+    } as const;
+    const prEnabledRepo = { repositoryId: "74", repository: "fixture/pr-enabled" };
     const registryPath = join(
       await temporaryDirectory(t, "occ-git-pre-change-source-registry-"),
       "registry.json",
@@ -3983,6 +3992,19 @@ test(
                 profiles: ["github-repository"],
                 nativeGit: "v1",
                 permissions: broadPermissions,
+                apiLimits: { pull_requests: "read" },
+              },
+            ],
+          },
+          {
+            repository: prEnabledRepo.repository,
+            repositoryRef: "pr-enabled",
+            namespaces: [
+              {
+                namespaceId,
+                profiles: ["github-repository"],
+                nativeGit: "v1",
+                permissions: broadPermissions,
               },
             ],
           },
@@ -3997,8 +4019,10 @@ test(
       clock,
       repository: fixtureRepository,
       repositoryId: fixtureRepositoryId,
-      expectedRepositoryIds: [fixtureRepositoryId],
-      additionalPermissions: [broadPermissions, narrowedPermissions],
+      expectedRepositoryIds: [fixtureRepositoryId, prEnabledRepo.repositoryId],
+      allowRequestedSubset: true,
+      additionalRepositories: [prEnabledRepo],
+      additionalPermissions: [sqlNarrowedPermissions, withheldPrPermissions],
     });
     const apiOrigin = await listen(t, createServer(tls, github.handleRequest));
 
@@ -4019,7 +4043,10 @@ test(
           ports: [{ from: 443, to: 443 }],
         },
       ],
-      repositoryNetworkPolicyCeiling: [{ repository: fixtureRepository, access: "write" as const }],
+      repositoryNetworkPolicyCeiling: [
+        { repository: fixtureRepository, access: "write" as const },
+        { repository: prEnabledRepo.repository, access: "write" as const },
+      ],
       runtime: { nativeWorkerSupport: "custom-image" },
     };
     installation.drivers.compute.configuration.images = {
@@ -4149,28 +4176,89 @@ test(
     const clientId: string = client.json().data.id;
     const instanceId = nativeController.currentTokenServiceInstanceId();
 
-    // Persist a pre-change GitHub App Source with broad registry permissions directly into
-    // PostgreSQL (matching rows created prior to permission narrowing) plus a real issued receipt.
+    const preChangeIssuer = createGitHubAppSourceIssuer({ apiOrigin, ca: tls.ca, clock });
+
+    // 1. Post-migration continuity: a Source narrowed by migration 0105 for a repository without
+    // Namespace apiLimits blocking PR creation matches runtime policy and renews seamlessly.
+    const migratedSourceId = `cs_${randomUUID()}`;
+    const migratedScope = {
+      appId: fixtureAppId,
+      installationId: fixtureInstallationId,
+      repositories: [prEnabledRepo],
+      permissions: sqlNarrowedPermissions,
+    };
+    const migratedToken = await preChangeIssuer.mintInstallationToken(
+      migratedScope,
+      appKey,
+      t.signal,
+    );
+    await state.transact(({ credentialSources }) =>
+      credentialSources.createCredentialSource({
+        id: migratedSourceId,
+        namespaceId,
+        name: "Migrated narrowed GitHub Source",
+        type: "github-app-installation",
+        clientId,
+        ownerCapability: "token_service",
+        tokenServiceInstanceId: instanceId,
+        state: "ready",
+        scope: migratedScope,
+        createdAt: new Date().toISOString(),
+      }),
+    );
+    const migratedStorage = {
+      installationId: controller.installation.id,
+      id: JSON.stringify([
+        "token_service",
+        instanceId,
+        "credential_source",
+        namespaceId,
+        migratedSourceId,
+      ]),
+    };
+    await store.create(
+      migratedStorage,
+      JSON.stringify({
+        credential: migratedToken.credential,
+        version: `migrated-v1-${randomUUID()}`,
+        expiresAt: new Date(Date.now() + 30_000).toISOString(),
+        providerExpiresAt: migratedToken.providerExpiresAt,
+      }),
+    );
+    const migratedInstance = {
+      sourceRef: { kind: "credential_source" as const, namespaceId, id: migratedSourceId },
+      tokenServiceInstanceId: instanceId,
+    };
+    const migratedResolved = await owner.resolveCredential(migratedInstance, t.signal);
+    assert.equal(migratedResolved.credential, migratedToken.credential);
+    await owner.forceRefresh(migratedInstance, t.signal);
+    assert.equal(github.issuesOfTokens.length, 2);
+    assert.deepEqual(github.issuesOfTokens[1]!.permissions, sqlNarrowedPermissions);
+    const migratedRefreshed = await owner.resolveCredential(migratedInstance, t.signal);
+    assert.notEqual(migratedRefreshed.version, migratedResolved.version);
+
+    // 2. Single Namespace ConfigMap apiLimits caveat: migration 0105 keeps pull_requests: write
+    // when the Source declared contents=write and pull_requests=write, because SQL does not read
+    // the external Namespace ConfigMap apiLimits. Runtime revalidation refuses that Source cleanly.
     const preChangeSourceId = `cs_${randomUUID()}`;
     const preChangeScope = {
       appId: fixtureAppId,
       installationId: fixtureInstallationId,
       repositories: [{ repositoryId: fixtureRepositoryId, repository: fixtureRepository }],
-      permissions: broadPermissions,
+      permissions: sqlNarrowedPermissions,
     };
-    const preChangeIssuer = createGitHubAppSourceIssuer({ apiOrigin, ca: tls.ca, clock });
     const preChangeToken = await preChangeIssuer.mintInstallationToken(
       preChangeScope,
       appKey,
       t.signal,
     );
-    assert.equal(github.issuesOfTokens.length, 1);
-    assert.deepEqual(github.issuesOfTokens[0]!.permissions, broadPermissions);
+    assert.equal(github.issuesOfTokens.length, 3);
+    assert.deepEqual(github.issuesOfTokens[2]!.permissions, sqlNarrowedPermissions);
     await state.transact(({ credentialSources }) =>
       credentialSources.createCredentialSource({
         id: preChangeSourceId,
         namespaceId,
-        name: "Pre-change broad GitHub Source",
+        name: "ConfigMap-withheld-PR GitHub Source",
         type: "github-app-installation",
         clientId,
         ownerCapability: "token_service",
@@ -4202,7 +4290,7 @@ test(
     await assert.rejects(
       pool.query("UPDATE occ.credential_sources SET github_app_scope=$2::jsonb WHERE id=$1", [
         preChangeSourceId,
-        JSON.stringify({ ...preChangeScope, permissions: narrowedPermissions }),
+        JSON.stringify({ ...preChangeScope, permissions: withheldPrPermissions }),
       ]),
       { code: "42501", message: /permission denied for table credential_sources/ },
     );
@@ -4210,28 +4298,28 @@ test(
       "SELECT github_app_scope->'permissions' AS permissions FROM occ.credential_sources WHERE id=$1",
       [preChangeSourceId],
     );
-    assert.deepEqual(persistedPreChange.rows[0]?.permissions, broadPermissions);
+    assert.deepEqual(persistedPreChange.rows[0]?.permissions, sqlNarrowedPermissions);
 
-    // After upgrade, resolution, forced renewal, and due maintenance reject the broad Source
-    // without minting a broad token.
+    // Resolution, forced renewal, and due maintenance reject the ConfigMap-withheld-PR Source
+    // without minting a token carrying pull_requests: write.
     const preChangeInstance = {
       sourceRef: { kind: "credential_source" as const, namespaceId, id: preChangeSourceId },
       tokenServiceInstanceId: instanceId,
     };
     await assert.rejects(
       () => owner.resolveCredential(preChangeInstance, t.signal),
-      /scope is no longer approved/,
+      /The GitHub App Source scope is no longer approved\./,
     );
     await assert.rejects(
       () => owner.forceRefresh(preChangeInstance, t.signal),
-      /scope is no longer approved/,
+      /The GitHub App Source scope is no longer approved\./,
     );
     const preUpgradeMaintenance = await owner.maintainGitSources(100);
     assert.equal(preUpgradeMaintenance.failed, true);
-    assert.equal(github.issuesOfTokens.length, 1);
+    assert.equal(github.issuesOfTokens.length, 3);
 
-    // Supported Agent deployment skips the rejected pre-change Source, enrolls a replacement
-    // Source with narrowed permissions, and binds the revision to the replacement.
+    // Supported Agent deployment skips the rejected Source, enrolls a replacement Source
+    // omitting pull_requests, and binds the revision to the replacement.
     const modelSource = await owner.createSource(
       {
         type: "oauth2-refresh-token",
@@ -4278,8 +4366,8 @@ test(
 
     const deployed = await request("POST", `${base}/agents/${agentId}/deploy`, {});
     assert.equal(deployed.statusCode, 202, deployed.body);
-    assert.equal(github.issuesOfTokens.length, 2);
-    assert.deepEqual(github.issuesOfTokens[1]!.permissions, narrowedPermissions);
+    assert.equal(github.issuesOfTokens.length, 4);
+    assert.deepEqual(github.issuesOfTokens[3]!.permissions, withheldPrPermissions);
 
     const revisions = await state.read((view) =>
       view.revisions.listRevisions(namespaceId, agentId),
@@ -4296,7 +4384,7 @@ test(
       "SELECT github_app_scope->'permissions' AS permissions FROM occ.credential_sources WHERE id=$1",
       [replacementSourceId],
     );
-    assert.deepEqual(persistedReplacement.rows[0]?.permissions, narrowedPermissions);
+    assert.deepEqual(persistedReplacement.rows[0]?.permissions, withheldPrPermissions);
 
     const replacementInstance = {
       sourceRef: { kind: "credential_source" as const, namespaceId, id: replacementSourceId },
@@ -4308,14 +4396,14 @@ test(
 
     // Forced renewal rotates the replacement Source with narrowed permissions.
     await owner.forceRefresh(replacementInstance, t.signal);
-    assert.equal(github.issuesOfTokens.length, 3);
-    assert.deepEqual(github.issuesOfTokens[2]!.permissions, narrowedPermissions);
+    assert.equal(github.issuesOfTokens.length, 5);
+    assert.deepEqual(github.issuesOfTokens[4]!.permissions, withheldPrPermissions);
     const forcedResolved = await owner.resolveCredential(replacementInstance, t.signal);
     assert.notEqual(forcedResolved.version, initialResolved.version);
     assert.notEqual(forcedResolved.credential, initialResolved.credential);
 
     // Scheduled due maintenance renews the replacement Source even while the unreferenced
-    // pre-change Source row still exists, without minting for the pre-change Source.
+    // ConfigMap-withheld-PR Source row still exists, without minting for it.
     const replacementStorage = {
       installationId: controller.installation.id,
       id: JSON.stringify([
@@ -4332,8 +4420,8 @@ test(
       JSON.stringify({ ...beforeDue, expiresAt: new Date(Date.now() + 30_000).toISOString() }),
     );
     await owner.maintainGitSources(100);
-    assert.equal(github.issuesOfTokens.length, 4);
-    assert.deepEqual(github.issuesOfTokens[3]!.permissions, narrowedPermissions);
+    assert.equal(github.issuesOfTokens.length, 6);
+    assert.deepEqual(github.issuesOfTokens[5]!.permissions, withheldPrPermissions);
     const dueResolved = await owner.resolveCredential(replacementInstance, t.signal);
     assert.notEqual(dueResolved.version, forcedResolved.version);
     assert.notEqual(dueResolved.credential, forcedResolved.credential);
@@ -4342,8 +4430,8 @@ test(
       preChangeReceipt,
     );
 
-    // The unreferenced pre-change Source retires cleanly through the supported delete API,
-    // revoking the pre-change provider token and deleting the row.
+    // The unreferenced ConfigMap-withheld-PR Source retires cleanly through the supported delete API,
+    // revoking its provider token and deleting the row.
     const revocationsBeforeDelete = github.trace.filter(
       ({ method, target }) => method === "DELETE" && target === "/installation/token",
     ).length;
@@ -4358,11 +4446,11 @@ test(
       ({ method, target }) => method === "DELETE" && target === "/installation/token",
     );
     assert.equal(revocationsAfterDelete.length, revocationsBeforeDelete + 1);
-    assert.equal(revocationsAfterDelete.at(-1)?.tokenIndex, github.issuesOfTokens[0]!.index);
+    assert.equal(revocationsAfterDelete.at(-1)?.tokenIndex, github.issuesOfTokens[2]!.index);
 
-    // Today's designed upgrade break for a running Agent whose active revision is bound to a
-    // pre-change broad Source: renewal is refused and nothing is minted, revoked or rewritten,
-    // so the Agent keeps its last token until that token expires.
+    // When a running Agent's active revision is bound to a ConfigMap-withheld-PR Source whose
+    // persisted scope retained pull_requests: write, renewal refuses cleanly without minting,
+    // revoking, or rewriting custody, so the Agent keeps its last token until expiry.
     const boundSourceId = `cs_${randomUUID()}`;
     const boundToken = await preChangeIssuer.mintInstallationToken(
       preChangeScope,
@@ -4373,7 +4461,7 @@ test(
       credentialSources.createCredentialSource({
         id: boundSourceId,
         namespaceId,
-        name: "Pre-change broad GitHub Source bound to a running Agent",
+        name: "ConfigMap-withheld-PR GitHub Source bound to a running Agent",
         type: "github-app-installation",
         clientId,
         ownerCapability: "token_service",
@@ -4400,7 +4488,6 @@ test(
       providerExpiresAt: boundToken.providerExpiresAt,
     };
     await store.create(boundStorage, JSON.stringify(boundReceipt));
-    // A revision admitted before the upgrade: the deployed revision, rebound to that Source.
     const boundRevisionId = `rev_${randomUUID()}`;
     const boundRevision = await state.transact((unit) =>
       unit.revisions.createRevision({

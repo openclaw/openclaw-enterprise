@@ -917,7 +917,6 @@ export function resolveSelectedRepositoryGrant(
   revisionId: string,
   bindings: readonly AdmittedRepositoryBinding[],
   repositoryNetworkGrants?: readonly RepositoryNetworkGrant[],
-  options?: { readonly narrowPermissions?: boolean },
 ): GitHubRepositoryGrant {
   const scope = resolveSelectedRepositoryScope(registry, namespaceId, bindings);
   const repositories = requireRepositoryIds(scope.repositories);
@@ -940,10 +939,9 @@ export function resolveSelectedRepositoryGrant(
           repositoryNetworkGrants,
         )
       : undefined;
-  const permissions =
-    nativeGit && options?.narrowPermissions !== false
-      ? narrowNativeGitPermissions(scope.permissions, repositoryNetworkGrants, scopedRest)
-      : scope.permissions;
+  const permissions = nativeGit
+    ? narrowNativeGitPermissions(scope.permissions, repositoryNetworkGrants, scopedRest)
+    : scope.permissions;
   return Object.freeze({
     id: bindings[0]!.grant.grantId,
     isolationId: revisionId,

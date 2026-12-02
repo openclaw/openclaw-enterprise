@@ -657,19 +657,6 @@ test("native Git token issuance narrows permissions to effective Agent grants", 
     workflows: "write",
   });
 
-  // Pre-narrowing compatibility retains the registry permission map while still enforcing native Git validation.
-  assert.deepEqual(
-    resolveSelectedRepositoryGrant(
-      registry,
-      "team",
-      "revision-pre-upgrade",
-      singleBinding,
-      [{ repository: "team/a", access: "read" }],
-      { narrowPermissions: false },
-    ).permissions,
-    broadPermissions,
-  );
-
   // Omitting grants preserves the online-request contract; empty grants fail closed on native Git.
   assert.deepEqual(
     resolveSelectedRepositoryGrant(registry, "team", "revision-online", singleBinding).permissions,
