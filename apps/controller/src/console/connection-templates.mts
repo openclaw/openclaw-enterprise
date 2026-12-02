@@ -11,7 +11,7 @@ import {
   openCredentialClientRegistration,
   availabilityLabel,
   availableInNamespace,
-  oauthClients,
+  oauthCallback,
   oauthFailure as failure,
 } from "./oauth-client-registration.mjs";
 import { button, element, field, validateFields } from "./dom.mjs";
@@ -214,21 +214,16 @@ export function renderConnectionTemplates(
   );
   section.classList.add("connection-template-catalog");
   let savedTemplates: ConnectionTemplate[] = [];
-  let redirectUri: string | undefined;
   async function refresh(saved?: string) {
     create.disabled = true;
     list.replaceChildren();
     notice.textContent = "Loading connection templates…";
     try {
-      const [templates, available] = await Promise.all([
-        connectionTemplates(context),
-        oauthClients(context),
-      ]);
+      const templates = await connectionTemplates(context);
       if (!context.isCurrent()) {
         return;
       }
       savedTemplates = templates.filter((item) => availableInNamespace(item, currentNamespace));
-      redirectUri = available.meta?.redirectUri;
       showRows(
         savedTemplates.map((template) => {
           const scope = availabilityLabel(template, namespaces);
@@ -239,7 +234,7 @@ export function renderConnectionTemplates(
               scope,
               oauth ? "OAuth" : "Static Template",
               oauth
-                ? `${template.current.issuer} · ${template.current.issuerVerification ? "Verified" : "Unverified"}`
+                ? `${template.current.issuer} · ${oauthSetupLabel(template.current)}`
                 : `${template.current.destinations.length} ${template.current.destinations.length === 1 ? "destination" : "destinations"}`,
               String(template.current.version),
             ],
@@ -289,7 +284,6 @@ export function renderConnectionTemplates(
           currentNamespace,
           kind: "oauth2",
           selected: saved,
-          redirectUri,
           async onClose(created) {
             if (!(await refresh(created ? `Registered ${created.displayName}.` : undefined))) {
               return;
@@ -338,6 +332,13 @@ export function renderConnectionTemplates(
     edit(undefined, prefill);
   });
   return section;
+}
+
+function oauthSetupLabel(version: OAuthTemplate["current"]) {
+  if (!version.approved) {
+    return "Review required";
+  }
+  return version.mode === "manual" ? "Manual" : "MCP discovery";
 }
 
 export function openConnectionTemplateEditor(
@@ -472,14 +473,38 @@ export function openConnectionTemplateEditor(
   }
   parameters.value = formatParameters(oauthVersion?.authorizationParameters ?? {});
   const status = element("p", { className: "hint", role: "status" });
+  const callback = element("div");
+  const saveHint = element(
+    "p",
+    { className: "hint" },
+    "Save the template to get its callback URL.",
+  );
+  const savedOAuth =
+    template && isOAuthTemplate(template) && template.current.approved ? template : undefined;
+  if (savedOAuth) {
+    callback.append(oauthCallback(savedOAuth.current.redirectUri));
+  } else if (oauthVersion) {
+    callback.append(
+      element(
+        "p",
+        { className: "hint" },
+        "Review the provider settings and destinations. Save this template to get its callback URL and enable sign-in.",
+      ),
+    );
+  } else {
+    callback.append(saveHint);
+  }
   let edited = false;
+  const saveAndRegister = template
+    ? "Save and register OAuth client"
+    : "Create template and register OAuth client";
   const register = options.onRegister
     ? button(
-        template ? "Register a new OAuth client" : "Create template and register OAuth client",
+        savedOAuth ? "Register a new OAuth client" : saveAndRegister,
         () => {
-          if (template && isOAuthTemplate(template) && !edited) {
+          if (savedOAuth && !edited) {
             dialog.close();
-            options.onRegister?.(template);
+            options.onRegister?.(savedOAuth);
           } else {
             void submit(true);
           }
@@ -500,13 +525,8 @@ export function openConnectionTemplateEditor(
   const oauthFields = element(
     "fieldset",
     { className: "connection-template-fields" },
-    oauthVersion && !oauthVersion.issuerVerification
-      ? element(
-          "p",
-          { className: "hint" },
-          "This OAuth Template is unverified and cannot be used for consent. Save a new version to verify its endpoints against the issuer’s metadata.",
-        )
-      : null,
+    callback,
+    savedOAuth ? register : null,
     field({ label: "OAuth configuration", control: mode }),
     manual,
     remote,
@@ -521,7 +541,7 @@ export function openConnectionTemplateEditor(
       control: parameters,
       help: "Enter one name=value per line for additional provider consent parameters.",
     }),
-    register ?? null,
+    savedOAuth ? null : register,
   );
   const staticFields = element(
     "fieldset",
@@ -556,7 +576,12 @@ export function openConnectionTemplateEditor(
   inputs.addEventListener("input", markEdited);
   inputs.addEventListener("change", markEdited);
   function markEdited() {
+    if (edited) {
+      return;
+    }
     edited = true;
+    // The provider settings may change the callback. Only show it for saved settings.
+    callback.replaceChildren(saveHint);
     if (template && register) {
       register.textContent = "Save changes and register OAuth client";
     }
@@ -617,6 +642,7 @@ export function openConnectionTemplateEditor(
     if (!validateFields([server])) {
       return;
     }
+    markEdited();
     const epoch = ++discoveryEpoch;
     const serverUrl = server.value.trim();
     discover.disabled = true;
@@ -698,6 +724,12 @@ export function openConnectionTemplateEditor(
       path: row.path,
       method: row.method!,
     }));
+    const manualProvider = {
+      issuer: issuer.value.trim(),
+      authorizationUrl: authorizationUrl.value.trim(),
+      tokenUrl: tokenUrl.value.trim(),
+    };
+    const provider = mode.value === "manual" ? manualProvider : observed;
     const body = isStatic
       ? {
           displayName: name.value.trim(),
@@ -713,9 +745,7 @@ export function openConnectionTemplateEditor(
           ...(mode.value === "manual"
             ? {
                 mode: "manual",
-                issuer: issuer.value.trim(),
-                authorizationUrl: authorizationUrl.value.trim(),
-                tokenUrl: tokenUrl.value.trim(),
+                ...manualProvider,
                 ...(revocationUrl.value.trim() && { revocationUrl: revocationUrl.value.trim() }),
                 destinations: destinations.values(),
               }
@@ -733,6 +763,16 @@ export function openConnectionTemplateEditor(
       if (!context.isCurrent() || !dialog.open) {
         return;
       }
+      // Never offer a callback or prefill a Client for different provider settings.
+      const settingsMatch = isStatic
+        ? saved.current.mode === "static" &&
+          destinationKeys(saved.current.destinations) === destinationKeys(staticValues)
+        : isOAuthTemplate(saved) &&
+          saved.current.approved &&
+          saved.current.mode === body.mode &&
+          saved.current.issuer === provider?.issuer &&
+          saved.current.authorizationUrl === provider?.authorizationUrl &&
+          saved.current.tokenUrl === provider?.tokenUrl;
       if (
         !saved.id ||
         !Number.isSafeInteger(saved.current.version) ||
@@ -740,12 +780,8 @@ export function openConnectionTemplateEditor(
         (template &&
           (saved.id !== template.id || saved.current.version < template.current.version)) ||
         saved.displayName !== body.displayName ||
-        (isStatic
-          ? saved.current.mode !== "static" ||
-            destinationKeys(saved.current.destinations) !== destinationKeys(staticValues)
-          : !isOAuthTemplate(saved) ||
-            saved.current.issuer !== ("issuer" in body ? body.issuer : undefined) ||
-            !saved.current.issuerVerification)
+        saved.namespaceId !== availabilityNamespace(scope) ||
+        !settingsMatch
       ) {
         throw Error("Unconfirmed connection template");
       }

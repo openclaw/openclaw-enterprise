@@ -9,11 +9,19 @@ note under it says so.
 
 ## Register a Google OAuth client
 
-As an Installation administrator, open **Credentials → OAuth clients → Register OAuth client** and select the Installation-wide **Google OAuth** template. Register the displayed redirect URI with Google, then enter the client ID and secret that Google issued.
+1. As an Installation administrator, open **Credentials → Connection templates**
+   and edit **Google OAuth**.
+2. Review the provider settings and expand **API destinations**. Include only
+   hosts you trust to receive existing accounts’ access tokens. Save the template.
+3. Open the saved template and copy its **Callback URL**. Register that exact URL
+   as an authorized redirect URI for your application in Google Cloud.
+4. Choose **Register a new OAuth client**. Check the fixed issuer and
+   **Template token URL** before entering the client ID and secret from Google.
+   Add another URL only if you trust it to receive this Client’s credentials.
+   You cannot edit the URL list after registration.
 
-To change where the account can send requests, open **Connection templates → Edit Google OAuth** and expand **API destinations**. The Namespace selector on either tab shows Installation-wide entries alongside those available in the selected Namespace. [Connection templates](../../reference/connection-templates.md)
-
-When you edit a saved manual template, add only hosts you trust to receive existing accounts’ access tokens.
+See [Connection templates](../../reference/connection-templates.md) for setup
+and account sign-in.
 
 ## Create and use a Secret
 

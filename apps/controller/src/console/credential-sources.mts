@@ -17,6 +17,7 @@ import { createDeviceLogin, type DeviceLogin } from "./agents/device-login.mjs";
 import {
   authorizeInNewTab,
   consentFailureMessage,
+  consentSetupProblem,
   scopeChoices,
   type ConsentStart,
   type OAuthTemplate,
@@ -671,14 +672,9 @@ export function renderCredentialSources(context: Context) {
     async function renderOAuthTemplate(template: OAuthTemplate, number: number) {
       submit.textContent = "Continue to sign in";
       submit.disabled = true;
-      if (!template.current.issuerVerification) {
-        details.append(
-          element(
-            "p",
-            { role: "status" },
-            "This Template is not verified. Ask an administrator to verify it before signing in.",
-          ),
-        );
+      const problem = consentSetupProblem(template);
+      if (problem) {
+        details.append(element("p", { role: "status" }, problem));
         return;
       }
       const clientArea = element("div");
@@ -711,7 +707,7 @@ export function renderCredentialSources(context: Context) {
             element(
               "p",
               { role: "status" },
-              "No compatible Credential Client is available. Ask an administrator to register one for this Template’s issuer.",
+              "No compatible Credential Client is available. Ask an administrator to register one for this template’s issuer and token URL.",
             ),
           );
           return;

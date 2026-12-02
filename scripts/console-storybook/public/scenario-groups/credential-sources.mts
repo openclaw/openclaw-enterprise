@@ -209,7 +209,7 @@ export const credentialSourceScenarios = {
       },
     ],
     description:
-      "An approved OAuth Template offers only issuer-compatible available Credential Clients and Continue to sign in. No Source exists until the verified callback succeeds.",
+      "Choose a Credential Client that matches the issuer and allows the exact token URL. The Source appears only after a successful callback.",
   },
   credentialsSourceOAuthNoClient: {
     group: "Pages/Credentials",

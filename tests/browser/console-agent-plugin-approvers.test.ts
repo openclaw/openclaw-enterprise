@@ -321,6 +321,8 @@ test("A Namespace publisher can import without Agents, then an Agent owner can s
             current: {
               mode: "mcp_discovery",
               issuer: "https://login.example.com/",
+              approved: true,
+              redirectUri: fixture.origin + "/oauth/callback",
               mcp: { serverUrl: `https://${host}.example.com/mcp` },
             },
           })),
@@ -3182,7 +3184,13 @@ test("reconnecting a saved MCP account clears the prior account's tool approvals
     current: {
       mode: "mcp_discovery",
       issuer: issuers[0],
-      issuerVerification: { tokenEndpointAuthMethods: ["none"] },
+      approved: true,
+      redirectUri: fixture.origin + "/oauth/callback",
+      observed: {
+        authorizationResponseIssParameterSupported: true,
+        tokenEndpointAuthMethods: ["none"],
+      },
+      tokenUrl: "https://login.example.com/token",
       mcp: { serverUrl: recipient.serverUrl, resource: recipient.resource },
       scopes: [],
     },
@@ -3198,6 +3206,7 @@ test("reconnecting a saved MCP account clears the prior account's tool approvals
             kind: "oauth2",
             id: fakeClientId,
             displayName: "Controlled client",
+            allowedTokenUrls: [fakeTemplate.current.tokenUrl],
             tokenEndpointAuthMethod: "none",
           },
         ],

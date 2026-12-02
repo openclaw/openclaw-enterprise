@@ -9,6 +9,16 @@ export function isOAuthTemplate(template: ConnectionTemplate): template is OAuth
   return template.current.mode === "manual" || template.current.mode === "mcp_discovery";
 }
 
+export function consentSetupProblem(template: OAuthTemplate) {
+  if (!template.current.approved) {
+    return "Ask an Installation administrator to review and save this template before signing in.";
+  }
+  if (!template.current.redirectUri) {
+    return "Ask an Installation administrator to configure the public origin for OAuth callbacks.";
+  }
+  return undefined;
+}
+
 export type ConsentStart = { authorizationUrl: string; expiresAt: string };
 export type ConsentResult =
   { outcome: "saved"; sourceId: string } | { outcome: "failed"; reason?: string };
