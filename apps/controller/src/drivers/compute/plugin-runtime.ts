@@ -72,6 +72,10 @@ export type PluginRuntimeSpec =
       readonly pluginApprovers?: AgentRevision["pluginApprovers"];
       readonly repositoryBrokerNetworkPolicy?: CodexRepositoryBrokerNetworkPolicy;
       readonly publicGithubRead?: CodexPublicGithubRead;
+      readonly platformTools?: {
+        readonly paths: readonly string[];
+        readonly hosts: readonly string[];
+      };
       readonly modelEndpoint?: CodexModelEndpoint;
       readonly providerTools?: "none";
       readonly egressEnrollment?: HarnessEgressEnrollment;
@@ -340,6 +344,9 @@ function runtimeManifest(runtime: PluginRuntimeSpec): Readonly<Record<string, un
       : {}),
     ...(runtime.kind === "codex" && runtime.providerTools !== undefined
       ? { providerTools: runtime.providerTools }
+      : {}),
+    ...(runtime.kind === "codex" && runtime.platformTools !== undefined
+      ? { platformTools: runtime.platformTools }
       : {}),
     ...(runtime.kind === "codex" && runtime.modelEndpoint !== undefined
       ? { modelEndpoint: runtime.modelEndpoint }

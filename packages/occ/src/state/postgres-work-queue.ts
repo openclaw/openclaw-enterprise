@@ -811,6 +811,29 @@ export class PostgresWorkQueue {
   private readonly workKind: "all" | "namespace";
   private readonly controlPlaneAuditEnabled: boolean;
 
+  async platformWithdrawn(owner: {
+    namespaceId: string;
+    agentId: string;
+    id: string;
+  }): Promise<boolean> {
+    const result = await this.client.query(
+      "SELECT 1 FROM occ.platform_withdrawals WHERE namespace_id = $1 AND agent_id = $2 AND revision_id = $3",
+      [owner.namespaceId, owner.agentId, owner.id],
+    );
+    return result.rows.length > 0;
+  }
+
+  async markPlatformWithdrawn(owner: {
+    namespaceId: string;
+    agentId: string;
+    id: string;
+  }): Promise<void> {
+    await this.client.query(
+      "INSERT INTO occ.platform_withdrawals (namespace_id, agent_id, revision_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+      [owner.namespaceId, owner.agentId, owner.id],
+    );
+  }
+
   constructor(client: PostgresQueryClient, options: PostgresWorkQueueOptions = {}) {
     this.client = client;
     this.maxAttempts = positiveInteger(

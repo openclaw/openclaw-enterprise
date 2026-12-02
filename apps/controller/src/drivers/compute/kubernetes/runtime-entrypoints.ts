@@ -3609,6 +3609,27 @@ function configureGateway(peerStatus) {
         : ""
     }
     configureManagedMcpPolicy(config, installs);
+    // Only the Gateway assembles Codex tool permissions. Do not change the
+    // supervisor command of a provider-owned Harness when adding a Platform.
+    const platformTools = pluginRuntime?.manifest.platformTools;
+    if (platformTools !== undefined) {
+      const appServer = config.plugins?.entries?.codex?.config?.appServer;
+      if (!appServer || !Array.isArray(platformTools.paths) || !Array.isArray(platformTools.hosts)) {
+        throw new Error("Invalid Platform tool permissions.");
+      }
+      const proxy = appServer.networkProxy ??= {};
+      if (proxy.enabled === false) throw new Error("Platform tool proxy is disabled.");
+      proxy.enabled = true;
+      proxy.domains ??= {};
+      for (const host of platformTools.hosts) {
+        if (proxy.domains[host] === "deny" || proxy.domains["*"] === "deny") {
+          throw new Error("Platform tool service is denied.");
+        }
+        proxy.domains[host] = "allow";
+      }
+      proxy.readOnlyPaths = [...new Set([...(proxy.readOnlyPaths ?? []),
+        "/home/node/.codex/skills/.system", ...platformTools.paths])];
+    }
     // The first pairing records its command grant before a node ID is available.
     // gateway.* changes restart OpenClaw, so this is written only before a spawn.
     const commands = ((config.gateway ??= {}).nodes ??= {}).commands ??= {};

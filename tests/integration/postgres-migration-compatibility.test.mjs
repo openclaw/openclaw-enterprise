@@ -1692,6 +1692,7 @@ async function canonicalData(db) {
       "plugin_approvers",
       "plugin_driver",
       "credential_sources",
+      "platform_drivers",
       "sandbox_policy_editing",
       "gateway_managed_mode",
     ],
@@ -1826,6 +1827,7 @@ test(
       [103, "preNamespaceParticipantsRan"],
       [104, "preNarrowGitHubTokenScopes"],
       [105, "preCredentialClientReceipts"],
+      [106, "prePlatformDrivers"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -2630,6 +2632,7 @@ test(
       [103, "preNamespaceParticipantsRan"],
       [104, "preNarrowGitHubTokenScopes"],
       [105, "preCredentialClientReceipts"],
+      [106, "prePlatformDrivers"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -2766,6 +2769,19 @@ test(
           });
           assert.deepEqual(await runHistoryMigration(db), { ok: true, history });
           await assertSourceOwners?.();
+          if (history === "prePlatformDrivers") {
+            // An existing Agent must retain its draft and cannot opt in by upgrade alone.
+            const { rows } = await db.app.query(
+              "SELECT platform_drivers FROM occ.agents WHERE namespace_id = $1",
+              [namespaceId],
+            );
+            assert.ok(rows.length > 0 && rows.every((row) => row.platform_drivers === null));
+            const revisions = await db.app.query(
+              "SELECT count(*)::integer AS count FROM occ.agent_revisions WHERE namespace_id = $1 AND admitted_spec ? 'platform'",
+              [namespaceId],
+            );
+            assert.equal(revisions.rows[0].count, 0);
+          }
           if (history === "preNamespaceParticipantsRan") {
             // A populated predecessor has unknown participant history and must keep cleanup.
             const { rows } = await db.app.query(
@@ -4905,6 +4921,7 @@ test(
       [103, "preNamespaceParticipantsRan"],
       [104, "preNarrowGitHubTokenScopes"],
       [105, "preCredentialClientReceipts"],
+      [106, "prePlatformDrivers"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -5056,6 +5073,7 @@ test(
       [103, "preNamespaceParticipantsRan"],
       [104, "preNarrowGitHubTokenScopes"],
       [105, "preCredentialClientReceipts"],
+      [106, "prePlatformDrivers"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -5245,6 +5263,7 @@ test(
       [103, "preNamespaceParticipantsRan"],
       [104, "preNarrowGitHubTokenScopes"],
       [105, "preCredentialClientReceipts"],
+      [106, "prePlatformDrivers"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -5273,6 +5292,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [106, "ALTER TABLE"],
                 [104, "ALTER TABLE"],
                 [103, "GRANT"],
                 [102, "CREATE FUNCTION"],
@@ -5324,6 +5344,11 @@ test(
               AND tgname = 'credential_source_github_app_scope_is_immutable'
               AND tgenabled = 'O'
           ) THEN RETURN; END IF;`;
+        } else if (prefix === 106) {
+          // Reject the final revision constraint after installing the withdrawal table
+          // and its wake-up triggers. An aborted upgrade must remove all those effects.
+          failAt =
+            "IF to_regprocedure('occ.platform_snapshot_valid(jsonb,text,text,text)') IS NULL THEN RETURN; END IF;";
         } else if (prefix === 103) {
           // Abort the final grant after 0104 backfills the existing Namespace.
           failAt =

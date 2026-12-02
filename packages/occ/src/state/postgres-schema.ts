@@ -358,6 +358,7 @@ export const agents = occSchema.table(
     harnessAuthCredentialSourceId: text("harness_auth_credential_source_id").generatedAlwaysAs(
       sql`CASE WHEN harness_auth->>'method' = 'credential_source' THEN harness_auth->>'sourceId' END`,
     ),
+    platformDrivers: jsonb("platform_drivers").$type<readonly string[]>(),
     credentialSources: jsonb("credential_sources").$type<readonly AgentCredentialSourceBinding[]>(),
     activeRevisionId: text("active_revision_id"),
     predecessorReplacement: jsonb("predecessor_replacement").$type<PredecessorReplacement>(),
@@ -382,6 +383,10 @@ export const agents = occSchema.table(
     ),
     check("agents_id_format", sql`${table.id} ~ ${identifierPatterns.agent}`),
     check("agents_name_length", sql`char_length(${table.name}) BETWEEN 1 AND 200`),
+    check(
+      "agents_platform_drivers_valid",
+      sql`${table.platformDrivers} IS NULL OR (${table.executionMode} = 'dedicated' AND jsonb_typeof(${table.platformDrivers}) = 'array' AND jsonb_array_length(${table.platformDrivers}) BETWEEN 1 AND 8)`,
+    ),
     check("agents_execution_mode_valid", sql`${table.executionMode} IN ('embedded', 'dedicated')`),
     check(
       "agents_predecessor_replacement_valid",
@@ -876,6 +881,10 @@ export const agentRevisions = occSchema.table(
       "agent_revisions_backend_id_valid",
       sql`${table.backendId} IS NULL OR (char_length(${table.backendId}) BETWEEN 1 AND 200 AND ${table.backendId} = btrim(${table.backendId}) AND ${table.backendId} !~ '[[:cntrl:]]')`,
     ),
+    check(
+      "agent_revisions_platform_scope",
+      sql`NOT (${table.admittedSpec} ? 'platform') OR (${table.admittedSpec} #>> '{harness,mode}' = 'dedicated' AND occ.platform_snapshot_valid(${table.admittedSpec}->'platform', ${table.namespaceId}, ${table.agentId}, ${table.id}))`,
+    ),
     check("agent_revisions_spec_object", sql`jsonb_typeof(${table.admittedSpec}) = 'object'`),
     check(
       "agent_revisions_egress_scope",
@@ -971,7 +980,7 @@ export const agentRevisions = occSchema.table(
         AND (${table.admittedSpec}
           - 'configuration_id' - 'configuration_kind' - 'configuration_generation'
           - 'draft_spec' - 'harness' - 'compute' - 'sandbox_driver_id' - 'sandbox_policy'
-          - 'secret_driver_id' - 'secret_bindings' - 'gateway_token_service_instance_id' - 'harness_auth' - 'credential_sources' - 'plugins'
+          - 'secret_driver_id' - 'secret_bindings' - 'gateway_token_service_instance_id' - 'harness_auth' - 'credential_sources' - 'platform' - 'plugins'
           - 'plugin_approvers' - 'repository_credentials' - 'egress_plan' - 'execution_admission' - 'credential_deployment') = '{}'::jsonb
     AND jsonb_typeof(${table.admittedSpec}->'configuration_id') = 'string'
         AND (${table.admittedSpec}->>'configuration_id') ~ ${identifierPatterns.configuration}
@@ -1060,6 +1069,25 @@ export const agentRevisions = occSchema.table(
           ~ '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
       ELSE NOT (${table.admittedSpec} ? 'gateway_token_service_instance_id') END IS TRUE`,
     ),
+  ],
+);
+
+export const platformWithdrawals = occSchema.table(
+  "platform_withdrawals",
+  {
+    namespaceId: text("namespace_id").notNull(),
+    agentId: text("agent_id").notNull(),
+    revisionId: text("revision_id").notNull(),
+    withdrawnAt: timestamp("withdrawn_at", { withTimezone: true })
+      .notNull()
+      .default(sql`clock_timestamp()`),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    primaryKey({ columns: [table.namespaceId, table.agentId, table.revisionId] }),
+    foreignKey({
+      columns: [table.namespaceId, table.agentId, table.revisionId],
+      foreignColumns: [agentRevisions.namespaceId, agentRevisions.agentId, agentRevisions.id],
+    }).onDelete("cascade"),
   ],
 );
 

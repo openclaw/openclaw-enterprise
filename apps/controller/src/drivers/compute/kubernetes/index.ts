@@ -1,4 +1,13 @@
-import { isNativeStagedRepositoryRevision } from "@openclaw-enterprise/contracts";
+import {
+  gatedArguments,
+  platformName,
+  platformPod,
+  validatePlatformRuntime,
+} from "./platform-runtime.ts";
+import {
+  isNativeStagedRepositoryRevision,
+  PlatformCheckpointError,
+} from "@openclaw-enterprise/contracts";
 import { admitsRepositoryWorkspace } from "../../sandbox/repository-workspace.ts";
 import { enabledChannelEntries } from "@openclaw-enterprise/occ";
 import { resolveChannelRouting } from "../../channel/routing.ts";
@@ -724,6 +733,7 @@ interface GatewaySecretEnvironmentProjection {
 }
 
 interface DeploymentInput {
+  readonly platform?: AgentRevision["platform"];
   readonly name: string;
   readonly ownership: Ownership;
   readonly namespace: KubernetesNamespaceAddress;
@@ -7157,6 +7167,12 @@ export class KubernetesComputeDriver implements ComputeDriver {
     context?: ComputeRevisionContext,
     credentialActivationRequested = false,
   ): Promise<ComputeReadiness> {
+    if (revision.platform?.length) {
+      this.admitPlatform(revision);
+      if (!context?.verifyPlatformAuthority) {
+        throw new PlatformCheckpointError("unavailable");
+      }
+    }
     this.validateHarnessStorage(revision);
     const execution = this.validateExecutionOrWithdrawPublicGithubRead(revision, context);
     this.lifecycleStarted = true;
@@ -8506,7 +8522,9 @@ export class KubernetesComputeDriver implements ComputeDriver {
         }
         return ready();
       }
+      await this.preparePlatformResources(revision, namespace, context);
       const agentDeployment = this.deployment({
+        platform: revision.platform,
         name: revisionName,
         ownership: revisionOwnership,
         namespace,
@@ -8533,6 +8551,9 @@ export class KubernetesComputeDriver implements ComputeDriver {
         } else {
           this.addNativeWorker(agentDeployment, node.name, node.ca, workspaceSetup);
         }
+      }
+      if (revision.platform?.length) {
+        await context!.verifyPlatformAuthority!(this.operationSignal());
       }
       const workloadState = await harnessRuntime.prepare({ revision, namespace }, agentDeployment);
       if (workloadState === "missing") {
@@ -8993,6 +9014,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       withNode = false,
     ) =>
       this.deployment({
+        platform: revision.platform,
         name: revisionName,
         ownership: { ...ownership, revisionId: revision.id },
         namespace,
@@ -10175,6 +10197,31 @@ export class KubernetesComputeDriver implements ComputeDriver {
     unknownPredecessor = false,
   ): Promise<void> {
     const gatewayNamespace = this.gatewayNamespace(revision, namespace);
+    if (revision.platform?.length) {
+      const owner = this.pluginRuntimeOwnership(revision);
+      await this.deleteOwnedNamespacedResource(
+        "Secret",
+        platformName(revision.id, "all", "lease"),
+        owner,
+        namespace,
+      );
+      await this.deleteOwnedNamespacedResource(
+        "NetworkPolicy",
+        platformName(revision.id, "all", "egress"),
+        owner,
+        namespace,
+      );
+      for (const { id, runtime } of [...revision.platform].reverse()) {
+        for (const { volume } of runtime.secrets) {
+          await this.deleteOwnedNamespacedResource(
+            "Secret",
+            platformName(revision.id, id, volume),
+            owner,
+            namespace,
+          );
+        }
+      }
+    }
     const chatName = `chat-${sha256Hex(revision.agentId, 12)}-rev-${sha256Hex(revision.id, 12)}`;
     const chatOwnership = {
       namespaceId: revision.namespaceId,
@@ -16034,7 +16081,49 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     return this.channelEgress.admitProxy(selection, context);
   }
 
+  admitPlatform(revision: Readonly<AgentRevision>): void {
+    if (
+      revision.harness.mode !== "dedicated" ||
+      revision.harness.id !== "codex" ||
+      !this.options.runtime?.codexSeccompProfile ||
+      this.options.executionCluster !== undefined ||
+      this.sandboxDriver !== undefined ||
+      revision.sandboxDriverId !== undefined ||
+      this.harnessForRevision(revision).kind !== "kubernetes" ||
+      this.selectedHarness instanceof ManagedOpenShellHarnessRuntime
+    ) {
+      throw new ConfigurationFailure(
+        "Platform Drivers require the dedicated Kubernetes Codex Harness with an enforced seccomp profile.",
+      );
+    }
+    validatePlatformRuntime(revision);
+    const plugin = asRecord(asRecord(asRecord(revision.configuration.plugins)?.entries)?.codex);
+    const appServer = asRecord(asRecord(plugin?.config)?.appServer);
+    const proxy = asRecord(appServer?.networkProxy);
+    if (appServer?.sandbox === "danger-full-access" || proxy?.enabled === false) {
+      throw new ConfigurationFailure(
+        "Platform tool access requires the Codex workspace sandbox and network proxy.",
+      );
+    }
+    const domains = asRecord(proxy?.domains) ?? {};
+    for (const entry of revision.platform ?? []) {
+      for (const destination of entry.runtime.egress.filter((rule) => rule.toolDestination)) {
+        if (
+          Object.entries(domains).some(
+            ([host, decision]) =>
+              decision === "deny" && (host.trim() === destination.address || host.trim() === "*"),
+          )
+        ) {
+          throw new ConfigurationFailure("The Agent network proxy denies the Platform service.");
+        }
+      }
+    }
+  }
+
   admitRevision(revision: Readonly<AgentRevision>): string | undefined {
+    if (revision.platform?.length) {
+      this.admitPlatform(revision);
+    }
     this.validateGatewayManagedMode(revision);
     let runtime: string | undefined;
     if (this.protectedCodexInference(revision)) {
@@ -16393,6 +16482,21 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         openaiBaseUrl,
         this.publicGithubReadForRevision(revision),
       );
+      if (revision.platform?.length && runtime?.kind === "codex") {
+        // Expose only the explicitly approved service addresses and read-only cache
+        // paths to the Codex tool profile. KDC credentials remain companion-only.
+        runtime = {
+          ...runtime,
+          platformTools: {
+            paths: revision.platform.flatMap(({ runtime }) =>
+              runtime.mounts.filter((mount) => mount.toolReadable).map((mount) => mount.path),
+            ),
+            hosts: revision.platform.flatMap(({ runtime }) =>
+              runtime.egress.filter((rule) => rule.toolDestination).map((rule) => rule.address),
+            ),
+          },
+        };
+      }
       if (
         standaloneWebSearch &&
         runtime?.kind === "codex" &&
@@ -18091,6 +18195,131 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     );
   }
 
+  private async preparePlatformResources(
+    revision: AgentRevision,
+    namespace: KubernetesNamespaceAddress,
+    context: ComputeRevisionContext | undefined,
+  ): Promise<void> {
+    if (!revision.platform?.length) {
+      return;
+    }
+    this.admitPlatform(revision);
+    const verify = context?.verifyPlatformAuthority;
+    if (!verify) {
+      throw new PlatformCheckpointError("unavailable");
+    }
+    await verify(this.operationSignal());
+    const owner = this.pluginRuntimeOwnership(revision);
+    const sources = await this.controlNamespace(revision.namespaceId);
+    const clients = await this.clients(namespace.plane);
+    const writeSecret = async (name: string, data: Record<string, string>, immutable: boolean) => {
+      const existing = await this.getOwned("Secret", name, namespace, owner);
+      if (existing && immutable) {
+        if (existing.immutable !== true || !isDeepStrictEqual(existing.data, data)) {
+          throw new PlatformCheckpointError("withdrawn");
+        }
+        return;
+      }
+      const manifest = this.manifest("v1", "Secret", name, owner, namespace);
+      const body = {
+        ...manifest,
+        type: "Opaque",
+        immutable,
+        data,
+        metadata: {
+          ...manifest.metadata,
+          ...(existing
+            ? {
+                uid: required(existing.metadata.uid, "Secret UID"),
+                resourceVersion: required(existing.metadata.resourceVersion, "Secret version"),
+              }
+            : {}),
+        },
+      };
+      // Check after the Kubernetes read, immediately before minting or renewing the lease.
+      if (!immutable) {
+        await verify(this.operationSignal());
+      }
+      await this.request(
+        () =>
+          existing
+            ? clients.core.replaceNamespacedSecret({ namespace: namespace.name, name, body })
+            : clients.core.createNamespacedSecret({ namespace: namespace.name, body }),
+        { mutating: true },
+      );
+    };
+    try {
+      for (const { id, runtime } of revision.platform) {
+        for (const { source, volume, file } of runtime.secrets) {
+          const ref = source.backend;
+          if (ref.namespaceName !== sources.name || source.namespaceId !== revision.namespaceId) {
+            throw new PlatformCheckpointError("withdrawn");
+          }
+          const raw = await this.get("Secret", ref.name, sources);
+          if (
+            !raw ||
+            raw.metadata.uid !== ref.uid ||
+            raw.metadata.resourceVersion !== source.version ||
+            raw.metadata.namespace !== sources.name ||
+            raw.metadata.deletionTimestamp
+          ) {
+            throw new PlatformCheckpointError("withdrawn");
+          }
+          const encoded = Buffer.from(
+            required(raw.data?.[ref.key], "Secret data"),
+            "base64",
+          ).toString("utf8");
+          const bytes = Buffer.from(encoded, "base64");
+          try {
+            if (
+              !bytes.length ||
+              bytes.toString("base64") !== encoded ||
+              createHash("sha256").update(bytes).digest("hex") !== source.digest
+            ) {
+              throw new PlatformCheckpointError("withdrawn");
+            }
+          } finally {
+            bytes.fill(0);
+          }
+          await writeSecret(platformName(revision.id, id, volume), { [file]: encoded }, true);
+        }
+      }
+      const policyName = platformName(revision.id, "all", "egress");
+      await this.reconcile(
+        {
+          ...this.manifest("networking.k8s.io/v1", "NetworkPolicy", policyName, owner, namespace),
+          spec: {
+            podSelector: { matchLabels: this.agentServiceSelector(revision) },
+            policyTypes: ["Egress"],
+            egress: revision.platform.flatMap(({ runtime }) =>
+              runtime.egress.map(({ address, port, protocol }) => ({
+                to: [{ ipBlock: { cidr: `${address}/32` } }],
+                ports: [{ port, protocol }],
+              })),
+            ),
+          },
+        },
+        owner,
+        namespace,
+      );
+      // Kubelet can take a full projection cycle to refresh a mounted Secret. Maintenance
+      // rechecks authority every 20 s and deletes the workload immediately on refusal.
+      await writeSecret(
+        platformName(revision.id, "all", "lease"),
+        {
+          until: Buffer.from(String(Date.now() + 150000)).toString("base64"),
+        },
+        false,
+      );
+    } catch (error) {
+      this.operationSignal()?.throwIfAborted();
+      if (error instanceof PlatformCheckpointError) {
+        throw error;
+      }
+      throw privateWriteFailure("Platform runtime preparation failed.", error);
+    }
+  }
+
   private async projectRuntimeSecrets(
     revision: AgentRevision,
     namespace: KubernetesNamespaceAddress,
@@ -18248,6 +18477,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     providerEndpoint,
     codexLaunch,
     scratch,
+    platform,
   }: DeploymentInput): ManagedKubernetesObject {
     const image = images.runtime;
     const providerOwnsHarness = codexLaunch?.providerOwned === true;
@@ -18909,6 +19139,17 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     if (harness !== undefined) {
       variables.push(...harness.environment);
     }
+    const contributions = platform?.length ? platformPod(platform) : undefined;
+    if (contributions) {
+      if (role !== "agent" || !runtime || embedded || providerOwnsHarness) {
+        throw new ConfigurationFailure(
+          "Platform contributions require a dedicated Kubernetes Harness.",
+        );
+      }
+      variables.push(...contributions.harnessEnv);
+      volumeMounts.push(...contributions.harnessMounts);
+      volumes.push(...contributions.volumes);
+    }
     this.requireDistinctEnvironment(variables);
     const port =
       role === "agent" && runtime !== undefined
@@ -18963,7 +19204,9 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       }
       processCommand = {
         command: [...RUNTIME_WRAPPER_COMMAND],
-        args: command.slice(RUNTIME_WRAPPER_COMMAND.length),
+        args: platform?.length
+          ? gatedArguments(command.slice(RUNTIME_WRAPPER_COMMAND.length), platform)
+          : command.slice(RUNTIME_WRAPPER_COMMAND.length),
       };
     }
     return {
@@ -19032,7 +19275,9 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
               runAsGroup: 1000,
               // OnRootMismatch skips the recursive ownership walk of 10-40Gi claims on
               // every start once the volume root already carries fsGroup ownership.
-              ...(privateHome ? { fsGroup: 1000, fsGroupChangePolicy: "OnRootMismatch" } : {}),
+              ...(privateHome || contributions
+                ? { fsGroup: 1000, fsGroupChangePolicy: "OnRootMismatch" }
+                : {}),
               seccompProfile: { type: "RuntimeDefault" },
             },
             containers: [
@@ -19072,6 +19317,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
                 ...(volumeMounts.length === 0 ? {} : { volumeMounts }),
                 ...processCommand,
               },
+              ...(contributions?.companions ?? []),
             ],
           },
         },

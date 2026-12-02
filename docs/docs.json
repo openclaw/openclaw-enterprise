@@ -406,6 +406,14 @@
                     "label": "Quickstart"
                   },
                   {
+                    "page": "reference/drivers/platform",
+                    "label": "Platform Drivers"
+                  },
+                  {
+                    "page": "guides/integrations/kerberos",
+                    "label": "Kerberos Setup"
+                  },
+                  {
                     "page": "reference/drivers/namespace-lifecycle",
                     "label": "Namespace Lifecycle"
                   },
@@ -1029,6 +1037,7 @@
               "testing/docker",
               "testing/ssh",
               "testing/kubernetes",
+              "testing/kerberos",
               "testing/harness-restart-recovery",
               "testing/native-agent-browser",
               "testing/populated-controller-return",

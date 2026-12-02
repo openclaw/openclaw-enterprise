@@ -195,6 +195,9 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 105 && completedCount > 105) {
     return "preCredentialClientReceipts";
   }
+  if (count === 106 && completedCount > 106) {
+    return "prePlatformDrivers";
+  }
   if (count === completedCount) {
     return "completed";
   }

@@ -556,6 +556,9 @@ function agentFromRow(row: PostgresRow, metadata = agentMetadataFromRow(row)): R
   }
   return immutableCopy({
     ...metadata,
+    ...(row.platform_drivers == null
+      ? {}
+      : { platformDrivers: row.platform_drivers as readonly string[] }),
     ...(row.plugin_driver == null
       ? {}
       : { pluginDriver: row.plugin_driver as PluginDriverIdentity }),
@@ -936,6 +939,7 @@ function revisionFromRow(
     sandbox_driver_id?: AgentRevision["sandboxDriverId"];
     sandbox_policy?: AgentRevision["sandboxPolicy"];
     harness_auth: AgentRevision["harnessAuth"] & { readonly protectedExecutionVersion?: number };
+    platform?: AgentRevision["platform"];
     credential_sources?: AgentRevision["credentialSources"];
     credential_deployment?: AgentRevision["credentialDeployment"];
     egress_plan?: AgentRevision["egressPlan"];
@@ -1057,6 +1061,7 @@ function revisionFromRow(
   const networkProxyAdmission = optionalText(row, "network_proxy_admission");
   return immutableCopy({
     ...metadata,
+    ...(admitted.platform === undefined ? {} : { platform: admitted.platform }),
     configurationId: admitted.configuration_id,
     configurationKind: admitted.configuration_kind,
     configurationGeneration: admitted.configuration_generation,
@@ -2206,6 +2211,8 @@ export class PostgresPlatformState implements PlatformStateStore {
       "findWorkAttempt",
       "hasRepositoryExecutionRedeployRequired",
       "repositoryExpiryState",
+      "platformWithdrawn",
+      "markPlatformWithdrawn",
       "latestRevisionMaintenanceKey",
       "countRefusedStopWaits",
     ]);
@@ -3134,6 +3141,16 @@ export class PostgresPlatformState implements PlatformStateStore {
                    AND binding.value #>> '{source,namespaceId}' = $1
                    AND binding.value #>> '{source,id}' = $2
                  UNION
+                 SELECT 'agent', r.agent_id FROM occ.agent_revisions r
+                 JOIN occ.agents a ON (a.namespace_id, a.id) = (r.namespace_id, r.agent_id)
+                 WHERE r.namespace_id = $1 AND (r.id = a.active_revision_id OR EXISTS (
+                   SELECT 1 FROM occ.controller_work w WHERE w.revision_id = r.id AND w.state IN ('queued', 'claimed')
+                 )) AND EXISTS (
+                   SELECT 1 FROM jsonb_array_elements(r.admitted_spec->'platform') p,
+                     jsonb_array_elements(p->'runtime'->'secrets') s
+                   WHERE s->'source'->>'namespaceId' = $1 AND s->'source'->>'id' = $2
+                 )
+                 UNION
                  SELECT 'agent', id FROM occ.agents
                  WHERE namespace_id = $1 AND (harness_auth_secret_id = $2 OR network_proxy_secret_id = $2)
                  UNION
@@ -3974,7 +3991,7 @@ export class PostgresPlatformState implements PlatformStateStore {
       const found = decodeQueryRows(
         await client.query(
           `SELECT a.id, a.namespace_id, a.name, a.configuration_id, a.execution_mode,
-                    a.backend_id, a.plugins, a.plugin_driver, a.plugin_approvers, a.repository_access, a.service_principal_id, a.harness_auth, a.credential_sources,
+                    a.backend_id, a.plugins, a.plugin_driver, a.plugin_approvers, a.repository_access, a.service_principal_id, a.harness_auth, a.credential_sources, a.platform_drivers,
                     a.active_revision_id, a.desired_runtime_state, a.status, a.created_at, a.sandbox_policy_editing, a.gateway_managed_mode, a.network_proxy_url, a.network_proxy_secret_id
              FROM occ.agents AS a
              JOIN occ.namespaces AS n ON n.id = a.namespace_id AND n.deleted_at IS NULL
@@ -4044,7 +4061,7 @@ export class PostgresPlatformState implements PlatformStateStore {
       const found = decodeQueryRows(
         await client.query(
           `SELECT a.id, a.namespace_id, a.name, a.configuration_id, a.execution_mode,
-                      a.backend_id, a.plugins, a.plugin_driver, a.plugin_approvers, a.repository_access, a.service_principal_id, a.harness_auth, a.credential_sources,
+                      a.backend_id, a.plugins, a.plugin_driver, a.plugin_approvers, a.repository_access, a.service_principal_id, a.harness_auth, a.credential_sources, a.platform_drivers,
                       a.active_revision_id, a.desired_runtime_state, a.status, a.created_at, a.sandbox_policy_editing, a.gateway_managed_mode, a.network_proxy_url, a.network_proxy_secret_id
                FROM occ.agents AS a
                JOIN occ.namespaces AS n ON n.id = a.namespace_id AND n.deleted_at IS NULL
@@ -4227,9 +4244,9 @@ export class PostgresPlatformState implements PlatformStateStore {
            (id, namespace_id, name, configuration_id, backend_id, execution_mode,
              service_principal_id, harness_auth, active_revision_id, created_at, plugins,
              plugin_approvers, repository_access, credential_sources, gateway_managed_mode, plugin_driver,
-             network_proxy_url, network_proxy_secret_id)
+             network_proxy_url, network_proxy_secret_id, platform_drivers)
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11::jsonb, $12::jsonb,
-                    $13::jsonb, $14::jsonb, $15, $16::jsonb, $17, $18)`,
+                    $13::jsonb, $14::jsonb, $15, $16::jsonb, $17, $18, $19::jsonb)`,
           [
             saved.id,
             saved.namespaceId,
@@ -4249,6 +4266,7 @@ export class PostgresPlatformState implements PlatformStateStore {
             saved.pluginDriver === undefined ? null : JSON.stringify(saved.pluginDriver),
             saved.networkProxy?.url ?? null,
             saved.networkProxy?.credentialSecretId ?? null,
+            saved.platformDrivers?.length ? JSON.stringify(saved.platformDrivers) : null,
           ],
         );
         await client.query(
@@ -4272,6 +4290,7 @@ export class PostgresPlatformState implements PlatformStateStore {
         gatewayManagedMode,
         pluginDriver,
         networkProxy,
+        platformDrivers,
       ) => {
         if (harnessAuth !== undefined) {
           await assertHarnessAuthAvailable(
@@ -4301,12 +4320,13 @@ export class PostgresPlatformState implements PlatformStateStore {
                    gateway_managed_mode = COALESCE($17::boolean, a.gateway_managed_mode),
                    plugin_driver = CASE WHEN $18::boolean THEN $19::jsonb ELSE a.plugin_driver END,
                    network_proxy_url = CASE WHEN $20::boolean THEN $21::text ELSE a.network_proxy_url END,
-                   network_proxy_secret_id = CASE WHEN $20::boolean THEN $22::text ELSE a.network_proxy_secret_id END
+                   network_proxy_secret_id = CASE WHEN $20::boolean THEN $22::text ELSE a.network_proxy_secret_id END,
+                   platform_drivers = CASE WHEN $23::boolean THEN $24::jsonb ELSE a.platform_drivers END
                FROM occ.namespaces AS n
                WHERE a.namespace_id = $1 AND a.id = $2
                  AND n.id = a.namespace_id AND n.deleted_at IS NULL
                  RETURNING a.id, a.namespace_id, a.name, a.configuration_id, a.execution_mode,
-                          a.backend_id, a.plugins, a.plugin_driver, a.plugin_approvers, a.repository_access, a.service_principal_id, a.harness_auth, a.credential_sources,
+                          a.backend_id, a.plugins, a.plugin_driver, a.plugin_approvers, a.repository_access, a.service_principal_id, a.harness_auth, a.credential_sources, a.platform_drivers,
                           a.active_revision_id, a.desired_runtime_state, a.status, a.created_at, a.sandbox_policy_editing, a.gateway_managed_mode, a.network_proxy_url, a.network_proxy_secret_id`,
             [
               namespaceId,
@@ -4335,6 +4355,8 @@ export class PostgresPlatformState implements PlatformStateStore {
               networkProxy !== undefined,
               networkProxy?.url ?? null,
               networkProxy?.credentialSecretId ?? null,
+              platformDrivers !== undefined,
+              platformDrivers?.length ? JSON.stringify(platformDrivers) : null,
             ],
           ),
         )[0];
@@ -4354,7 +4376,7 @@ export class PostgresPlatformState implements PlatformStateStore {
                 AND a.active_revision_id IS NOT DISTINCT FROM $3::text
                   AND n.id = a.namespace_id AND n.deleted_at IS NULL
                   RETURNING a.id, a.namespace_id, a.name, a.configuration_id, a.execution_mode,
-                          a.backend_id, a.plugins, a.plugin_driver, a.plugin_approvers, a.repository_access, a.service_principal_id, a.harness_auth, a.credential_sources,
+                          a.backend_id, a.plugins, a.plugin_driver, a.plugin_approvers, a.repository_access, a.service_principal_id, a.harness_auth, a.credential_sources, a.platform_drivers,
                           a.active_revision_id, a.desired_runtime_state, a.status, a.created_at, a.sandbox_policy_editing, a.gateway_managed_mode, a.network_proxy_url, a.network_proxy_secret_id`,
             [namespaceId, agentId, expectedRevisionId ?? null, candidateRevisionId],
           ),
@@ -4369,7 +4391,7 @@ export class PostgresPlatformState implements PlatformStateStore {
                WHERE a.namespace_id = $1 AND a.id = $2 AND a.active_revision_id = $3
                  AND n.id = a.namespace_id AND n.deleted_at IS NULL
                 RETURNING a.id, a.namespace_id, a.name, a.configuration_id, a.execution_mode,
-                         a.backend_id, a.plugins, a.plugin_driver, a.plugin_approvers, a.repository_access, a.service_principal_id, a.harness_auth, a.credential_sources,
+                         a.backend_id, a.plugins, a.plugin_driver, a.plugin_approvers, a.repository_access, a.service_principal_id, a.harness_auth, a.credential_sources, a.platform_drivers,
                          a.active_revision_id, a.desired_runtime_state, a.status, a.created_at, a.sandbox_policy_editing, a.gateway_managed_mode, a.network_proxy_url, a.network_proxy_secret_id`,
             [namespaceId, agentId, expectedRevisionId],
           ),
@@ -4386,7 +4408,7 @@ export class PostgresPlatformState implements PlatformStateStore {
                  AND a.desired_runtime_state = ANY($3::text[])
                  AND n.id = a.namespace_id AND n.deleted_at IS NULL
                 RETURNING a.id, a.namespace_id, a.name, a.configuration_id, a.execution_mode,
-                         a.backend_id, a.plugins, a.plugin_driver, a.plugin_approvers, a.repository_access, a.service_principal_id, a.harness_auth, a.credential_sources,
+                         a.backend_id, a.plugins, a.plugin_driver, a.plugin_approvers, a.repository_access, a.service_principal_id, a.harness_auth, a.credential_sources, a.platform_drivers,
                          a.active_revision_id, a.desired_runtime_state, a.status, a.created_at, a.sandbox_policy_editing, a.gateway_managed_mode, a.network_proxy_url, a.network_proxy_secret_id`,
             [namespaceId, agentId, expectedStates, next],
           ),
@@ -4406,7 +4428,7 @@ export class PostgresPlatformState implements PlatformStateStore {
                  AND a.status = ANY($3::text[])
                  AND n.id = a.namespace_id AND n.deleted_at IS NULL
                RETURNING a.id, a.namespace_id, a.name, a.configuration_id, a.execution_mode,
-                         a.backend_id, a.plugins, a.plugin_driver, a.plugin_approvers, a.repository_access, a.service_principal_id, a.harness_auth, a.credential_sources,
+                         a.backend_id, a.plugins, a.plugin_driver, a.plugin_approvers, a.repository_access, a.service_principal_id, a.harness_auth, a.credential_sources, a.platform_drivers,
                          a.active_revision_id, a.desired_runtime_state, a.status, a.created_at, a.sandbox_policy_editing, a.gateway_managed_mode, a.network_proxy_url, a.network_proxy_secret_id`,
             [namespaceId, agentId, expectedStatuses, next],
           ),
@@ -4663,6 +4685,7 @@ export class PostgresPlatformState implements PlatformStateStore {
             revision.revision,
             revision.backendId,
             JSON.stringify({
+              ...(revision.platform === undefined ? {} : { platform: revision.platform }),
               configuration_id: revision.configurationId,
               configuration_kind: revision.configurationKind,
               configuration_generation: revision.configurationGeneration,
@@ -6170,6 +6193,9 @@ export class PostgresPlatformState implements PlatformStateStore {
             [namespaceId, revisionId, CREDENTIAL_WITHDRAWAL_TARGET],
           );
           return found.rowCount === 1;
+        },
+        expeditePlatformChecks: async (namespaceId, secretId) => {
+          await client.query(`SELECT occ.wake_platform_checks($1, $2)`, [namespaceId, secretId]);
         },
         expediteCredentialWithdrawalWork: async (namespaceId, revisionId) => {
           await this.requireInitialized(context);

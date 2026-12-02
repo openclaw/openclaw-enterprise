@@ -396,6 +396,8 @@ import { selectQaMatrix } from ${JSON.stringify(qaSelectionHelper)};
 test("QA inputs", async () => {
   assert.equal(process.env.OCC_TEST_QA_OPENAI_MODEL, "selected-openai-model");
   assert.equal(process.env.OCC_TEST_QA_CODEX_MODEL, "selected-codex-model");
+  assert.equal(process.env.OCC_TEST_KUBERNETES_CODEX_SECCOMP_PROFILE, "test-codex.json");
+  assert.equal(process.env.OCC_TEST_KUBERNETES_PLUGIN_STATUS_PROXY_CIDRS, "10.42.0.1/32,10.42.1.1/32");
   assert.equal(process.env.OCC_TEST_QA_GITHUB_OBSERVER_TOKEN_FILE, undefined);
   assert.equal(process.env.QA_REPOSITORY_FIXTURE, "isolated");
   assert.equal(process.env.OCC_TEST_QA_GITHUB_OBSERVER_APP_INPUT_DIRECTORY, "selected-app-input");
@@ -417,6 +419,8 @@ test("QA inputs", async () => {
     ...Object.fromEntries(lane.requiredEnv.map((name) => [name, "fixture-input"])),
     OCC_TEST_QA_OPENAI_MODEL: "selected-openai-model",
     OCC_TEST_QA_CODEX_MODEL: "selected-codex-model",
+    OCC_TEST_KUBERNETES_CODEX_SECCOMP_PROFILE: "test-codex.json",
+    OCC_TEST_KUBERNETES_PLUGIN_STATUS_PROXY_CIDRS: "10.42.0.1/32,10.42.1.1/32",
     OCC_TEST_QA_GITHUB_OBSERVER_APP_INPUT_DIRECTORY: "selected-app-input",
     QA_REPOSITORY_FIXTURE: "isolated",
     OCC_TEST_QA_ARTIFACTS: artifacts,

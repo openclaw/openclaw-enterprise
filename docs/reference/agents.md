@@ -19,6 +19,8 @@ returns the saved `AgentRevision`. Stop sets
 `desiredRuntimeState` to `stopped`. Lists require each Agent's exact `read`.
 See [API schemas, envelopes, and permissions](api.md).
 
+Use `platformDrivers` to select [Platform Drivers](drivers/platform.md) for the next deployment. An empty list removes all selections from the draft.
+
 An Agent can select a [Gateway channel Network proxy](agents/network-proxy.md) for its next deployment.
 
 Responses include immutable `servicePrincipalId` for

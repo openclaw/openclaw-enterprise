@@ -65,6 +65,8 @@ export type AgentChatCompletionsResolution =
   | { readonly status: "unsupported" };
 
 export interface ComputeRevisionContext {
+  /** Required for Platform workloads. Verify before issuing a lease or starting a Harness. */
+  readonly verifyPlatformAuthority?: (signal: AbortSignal) => Promise<void>;
   readonly loadImportedPluginReleases?: () => Promise<
     Readonly<Record<string, InspectedPluginPackage>> | undefined
   >;
@@ -277,6 +279,8 @@ export interface ProtectedRepositoryNetworkPolicySaveContext {
 }
 
 export interface ComputeDriver extends Driver {
+  /** Refuse contributions unless Compute can enforce isolation and the execution condition. */
+  admitPlatform?(revision: Readonly<AgentRevision>): void;
   /** Read existing owner evidence without adopting, refreshing, or verifying a live execution. */
   repositoryWorkerRestartDisposition?(
     revision: Readonly<AgentRevision>,

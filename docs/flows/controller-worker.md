@@ -1,15 +1,14 @@
 ---
 created: 2026-08-28
 updated: 2026-12-01
-last_updated_session: authoring-run/b537699b-7b53-4ee5-8730-d322298004fc
+last_updated_session: authoring-run/dac5a822-f728-4ed2-adc8-37f5093230e6
 ---
 
 # Controller Worker Flow
 
 ## Overview
 
-The worker claims PostgreSQL work, rechecks authorization, calls Compute, and
-saves Namespace, Agent stop/deletion, and revision results under its claim.
+The worker claims PostgreSQL work, checks authorization, calls Compute, and saves the outcome.
 See the [controller reference](../reference/controller.md) and
 [deployment guide](../guides/deploy.md).
 
@@ -42,6 +41,8 @@ graph TD
         S -->|no| H["Persist refusal and audit"]
         F -->|other work| G
         F -->|no| H
+        F -->|Platform authority withdrawn| W["Record withdrawal and stop the exact revision"]
+        W -->|cleanup incomplete| K
         G --> I{"Observed result"}
         G -->|rejected| R["Emit validated Driver diagnostic"]
     end
@@ -146,6 +147,11 @@ snapshot, `read` on that exact ServiceAccount. Before Compute effects, the worke
 rechecks each managed credential's frozen Backend binding; the
 [Backend-managed credential delivery flow](service-account-driver-credential-delivery.md#bind-the-source-and-deploy)
 owns these checks.
+
+For [Platform Drivers](../reference/drivers/platform.md), `checkPlatform` verifies
+operator approval, pinned Secrets, and ordinary IAM. Unavailable checks block
+starts and renewals until retry. `withdrawPlatform` records refusal, retires
+only that revision, and preserves newer deployments.
 
 For a deployment with an explicit [repository network policy](../reference/sandbox-policies.md#repository-network-policy),
 including `[]`, the worker also rechecks the original actor’s `read` and `update`
@@ -307,10 +313,9 @@ The worker clears that state before a potential effect. An explicit permanent
 admission refusal then records `candidateNotStarted` with the matching terminal
 code; a deferred, recovered or already-dispatched claim cannot supply it.
 
-Otherwise, before publishing a permanent refusal (except a held runtime failure,
-deadline or exhausted retries), `ControllerWorker.stopRefusedCandidate` stops an
-inactive exclusive candidate or one prepared without a selected version. Pod
-waits yield to due work.
+`ControllerWorker.stopRefusedCandidate` stops refused exclusive candidates and
+candidates prepared without a selected version. Platform candidates also stop
+after held runtime failure, deadline, or exhausted retries. Pod waits yield to due work.
 
 An unfinished stop defers as `REFUSED_CANDIDATE_STOP_PENDING`, preserving the
 refusal across retries, deadlines and recovered claims. Rechecks back off to five
@@ -428,12 +433,6 @@ a failed retry keeps the active runtime) or whose predecessor stop yielded
 
 ## Changelog
 
-- 2026-12-01 08:55: Record claim ordering for Namespace setup and deletion. (authoring-run/b537699b-7b53-4ee5-8730-d322298004fc - b883c37c810f3ba5451e937add04da7a6864d441)
-- 2026-11-22 23:55: Remove unrelated retry edge. (authoring-run/1addf51b-6904-4124-bfe7-9e103a974c29 - 003f7f0740756b4d685b5d737f6203a626dcd16a)
-- 2026-11-22 10:47: Trace repository cleanup settlement and metrics. (authoring-run/18e09cc2-273a-4950-b512-3648f405ac27 - f31e3395fff2f025a36a31e8b7bcca31d5d45938)
-- 2026-11-22 10:32: Trace revision finalization through the committed result. (authoring-run/07ab0ce1-dc1f-41fa-99cb-21af375ac8cb - ac82af3d6e61946fc2a6874eeb39363c9ba8c3f5)
-- 2026-11-22 10:30: Trace shared Agent Stop and Delete settlement. (authoring-run/e04921d4-0e64-4748-963f-ea2bdbee1215 - ac82af3d6e61946fc2a6874eeb39363c9ba8c3f5)
-- 2026-11-22 09:29: Trace Read Committed for scoped deployment. (authoring-run/a23751cb-afdb-4ffa-88ca-2294ad51d576 - db0227da135c6bf5e437038ec1fdbbfcc46ba548)
-- 2026-11-14 10:00: Hint tenant access on delete. (fix-4929)
+- 2026-12-01 23:19: Describe privileged Platform reads, retry, and withdrawal of a single revision. (authoring-run/dac5a822-f728-4ed2-adc8-37f5093230e6 - 1b0efbc266bdc102e50824d3b0953e1e0430f486)
 
 [Controller worker documentation history](controller-worker/history.md) preserves the older dated entries.

@@ -458,3 +458,5 @@ export {
   repositoryNetworkLimitForSelection,
   supportsScopedRepositoryHistory,
 } from "./repository-network-policy.ts";
+
+export { revisionPlatformDrivers, resolvePlatformSecret } from "./platform-drivers.ts";

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import tokenServiceAgentLane from "../../scripts/ci/test-suites/openshell-token-service-agent.json" with { type: "json" };
 
 const scenarioPresets = {
+  "platform-kerberos": ["Codex"],
   "native-restart": ["Codex"],
   "channel-egress-upgrade": ["Codex"],
   "http-chat": ["OpenClaw", "Codex"],
@@ -42,6 +43,7 @@ export function selectQaMatrix(env = process.env) {
       ![
         "native-restart",
         "channel-egress-upgrade",
+        "platform-kerberos",
         "namespace-lifecycle",
         "oidc-agent-chat",
         "scratch-volume",
@@ -62,6 +64,12 @@ export function selectQaMatrix(env = process.env) {
     "invalid QA scenario selection",
   );
   assert.equal(new Set(scenarios).size, scenarios.length, "duplicate QA scenario selection");
+  const platformKerberos = scenarios.includes("platform-kerberos");
+  if (platformKerberos) {
+    assert.equal(scenarios.length, 1, "platform-kerberos requires an exclusive QA selection");
+    assert.equal(installation, "kubernetes", "platform-kerberos requires Kubernetes");
+    assert.equal(preset, "Codex", "platform-kerberos requires Codex");
+  }
   const channelUpgrade = scenarios.includes("channel-egress-upgrade");
   if (channelUpgrade) {
     assert.equal(scenarios.length, 1, "channel-egress-upgrade requires an exclusive QA selection");
@@ -119,6 +127,7 @@ export function selectQaMatrix(env = process.env) {
           ![
             "native-restart",
             "channel-egress-upgrade",
+            "platform-kerberos",
             "openshell-template-resources",
             "namespace-lifecycle",
             "scratch-volume",
@@ -136,6 +145,7 @@ export function selectQaMatrix(env = process.env) {
           ![
             "native-restart",
             "channel-egress-upgrade",
+            "platform-kerberos",
             "openshell-template-resources",
             "namespace-lifecycle",
             "scratch-volume",
@@ -155,6 +165,7 @@ export function selectQaMatrix(env = process.env) {
           ![
             "native-restart",
             "channel-egress-upgrade",
+            "platform-kerberos",
             "openshell-template-resources",
             "namespace-lifecycle",
             "scratch-volume",
@@ -190,6 +201,21 @@ export function selectQaMatrix(env = process.env) {
   const activeScenarios = [...new Set(cells.flatMap((cell) => cell.scenarios))];
   const repository = activeScenarios.some((name) => name.startsWith("git-"));
   const requiredEnv = [];
+  if (platformKerberos) {
+    requiredEnv.push(
+      "OCC_TEST_KUBERNETES_KUBECONFIG",
+      "OCC_TEST_KUBERNETES_CONTEXT",
+      "OCC_TEST_PRODUCTION_CONTROLLER_IMAGE",
+      "OCC_TEST_KUBERNETES_GATEWAY_IMAGE",
+      "OCC_TEST_KUBERNETES_AGENT_IMAGE",
+      "OCC_TEST_KUBERNETES_CODEX_SECCOMP_PROFILE",
+      "OCC_TEST_KUBERNETES_PLUGIN_STATUS_PROXY_CIDRS",
+      "OCC_TEST_PLATFORM_COMPANION_IMAGE",
+      "OCC_TEST_PLATFORM_REALM_IMAGE",
+      "OCC_TEST_OPENAI_MODEL",
+      "OPENAI_API_KEY",
+    );
+  }
   if (tokenServiceAgent) {
     requiredEnv.push(...tokenServiceAgentLane.requiredEnv);
   }
@@ -355,6 +381,7 @@ export function selectQaMatrix(env = process.env) {
       activeScenarios.length > 0 ||
       nativeRestart ||
       channelUpgrade ||
+      platformKerberos ||
       namespaceLifecycle ||
       scratchVolume ||
       linearRead ||
@@ -429,6 +456,7 @@ export function selectQaMatrix(env = process.env) {
     harnessOverrides,
     nativeRestart,
     channelUpgrade,
+    platformKerberos,
     presets,
     providerReplacement,
     gitReplacement,

@@ -1,3 +1,4 @@
+import type { PlatformSnapshot } from "./drivers/platform/index.ts";
 import type { Static } from "typebox";
 
 import type { AgentNetworkProxy } from "./agent-network-proxy.ts";
@@ -1307,6 +1308,7 @@ export type AgentDesiredRuntimeState = "running" | "stopped";
  */
 export type AgentStatus = "active" | "deleting";
 export interface Agent extends Scope {
+  readonly platformDrivers?: readonly string[];
   /** Upstream proxy for Gateway channel traffic on future deployments. */
   readonly networkProxy?: AgentNetworkProxy;
   /** Installation provider selected for future deployments. */
@@ -1351,6 +1353,7 @@ export interface ConfigurationReadError {
 
 export type AgentMetadata = Omit<
   Agent,
+  | "platformDrivers"
   | "pluginDriver"
   | "plugins"
   | "pluginApprovers"
@@ -1400,6 +1403,7 @@ export interface RevisionHarnessDescriptor extends HarnessDescriptor {
 }
 
 export interface AgentRevision extends Scope {
+  readonly platform?: readonly PlatformSnapshot[];
   /** Gateway channel proxy selection saved for this deployment. */
   readonly networkProxy?: AgentNetworkProxy;
   readonly executionAdmission: ExecutionAdmission;
@@ -1487,6 +1491,7 @@ export function freezeAgentRevision(revision: AgentRevision): Readonly<AgentRevi
   return Object.freeze({
     ...revision,
     executionAdmission: immutableCopy(revision.executionAdmission),
+    ...(revision.platform === undefined ? {} : { platform: immutableCopy(revision.platform) }),
     ...(revision.egressPlan === undefined
       ? {}
       : { egressPlan: immutableCopy(revision.egressPlan) }),
@@ -2074,3 +2079,13 @@ export type {
 
 export { admitRepositoryNetworkPolicy } from "./repository-network-policy.ts";
 export { admitSandboxRepositoryNetworkPolicy } from "./sandbox-policy.ts";
+
+export { PlatformCheckpointError } from "./drivers/platform/index.ts";
+export type {
+  PlatformCheckpoint,
+  PlatformScope,
+  PlatformDriver,
+  PlatformRuntime,
+  PlatformSecret,
+  PlatformSnapshot,
+} from "./drivers/platform/index.ts";

@@ -1,3 +1,4 @@
+import { loadPlatformDrivers } from "../drivers/platform/kerberos.ts";
 import type { ChannelProviderDriver } from "@openclaw-enterprise/contracts";
 import {
   BUNDLED_CHANNEL_DRIVERS,
@@ -330,6 +331,7 @@ export type ServiceAccountDriverFactory = (
 ) => void;
 
 export interface InstallationRuntimeDrivers {
+  readonly platformDrivers?: readonly import("@openclaw-enterprise/contracts").PlatformDriver[];
   readonly channelDrivers?: readonly ChannelProviderDriver[];
   readonly defaultPresets?: readonly PresetDraftDefinition[];
   /** Bundled defaults replaced by a same-named `presets.files` entry; startup warns once each. */
@@ -1084,12 +1086,14 @@ async function composeInstallationConfiguration(
       "token_service",
       "plugin",
       "channel",
+      "platform",
       "service_account",
       "repo",
     ],
     "drivers",
   );
 
+  const platformDrivers = await loadPlatformDrivers(drivers.platform);
   let serviceAccount: InstallationStartupConfiguration["drivers"]["service_account"];
   if (drivers.service_account !== undefined) {
     const selection = object(drivers.service_account, "drivers.service_account");
@@ -1976,6 +1980,7 @@ async function composeInstallationConfiguration(
   }
   const { repositoryPolicy: _repositoryPolicy, ...repositoryServices } = repositoryRuntime ?? {};
   return Object.freeze({
+    platformDrivers,
     channelDrivers,
     defaultPresets: Object.freeze(defaultPresets),
     shadowedDefaultPresets: Object.freeze(shadowedDefaultPresets),

@@ -38,6 +38,7 @@ import { freezeAgentRevision } from "../../packages/contracts/src/index.ts";
  *   repositoryCredentials?: RepositoryRevisionState,
  *   actorId?: string,
  *   plugins?: AgentRevision["plugins"],
+ *   platform?: (scope: { namespaceId: string, agentId: string, revisionId: string }) => NonNullable<AgentRevision["platform"]>,
  *   workAge?: string,
  *   controllerSkewMs?: number,
  *   compute?: Pick<ComputeDriver, "id" | "implementation">
@@ -608,6 +609,7 @@ export function createWorkerRevisionFixtures(
         repositoryCredentials,
         actorId = actor.id,
         plugins,
+        platform,
         workAge,
         // How far the controller clock that stamps the admission runs ahead of PostgreSQL's
         // (negative: behind). The store restamps admission on its own clock (finding 1195).
@@ -682,6 +684,15 @@ export function createWorkerRevisionFixtures(
         ...(repositoryCredentials === undefined ? {} : { repositoryCredentials }),
         createdAt: new Date(Date.now() + controllerSkewMs).toISOString(),
       };
+      if (platform) {
+        Object.assign(candidate, {
+          platform: platform({
+            namespaceId: namespace.id,
+            agentId: owner.id,
+            revisionId: candidate.id,
+          }),
+        });
+      }
       let proxyAdmission;
       if (protectedRepositoryDriver) {
         const sandbox = protectedRepositoryDriver.require("sandbox");

@@ -280,6 +280,18 @@ test(
     for (const exclusion of selection.exclusions) {
       context.diagnostic(`Excluded: ${exclusion}`);
     }
+    if (selection.platformKerberos) {
+      const { runPlatformKerberos } = await import("../helpers/platform-kerberos.ts");
+      await stage(
+        context,
+        "kubernetes/Codex",
+        "Kerberos service access, renewal and withdrawal",
+        () => runPlatformKerberos(context),
+        "platform-kerberos",
+      );
+      await save();
+      return;
+    }
     if (selection.channelUpgrade) {
       await stage(
         context,

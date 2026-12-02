@@ -74,6 +74,7 @@ type GatewayRoutingValues = {
 };
 
 type HelmOverrides = {
+  platformSecretName?: string;
   repositoryCredentials?: RepositoryCredentialsValues | undefined;
   gatewayRouting?: GatewayRoutingValues | undefined;
   controlPlane?: { nodeSelector?: Labels; installationChecksum?: string } | undefined;
@@ -232,6 +233,7 @@ async function preparePostgresAndValues({
   directory,
   suffix,
   configuration,
+  platformSecretName,
   authBaseURL,
   agentNativeAdminDomain,
   installationName,
@@ -491,7 +493,7 @@ async function preparePostgresAndValues({
   const values = {
     images: { controller: images.controller },
     ...(slackProxy ? { slackProxy } : { channelEgress: channelSettings }),
-    installation: { name: installationName },
+    installation: { name: installationName, ...(platformSecretName ? { platformSecretName } : {}) },
     auth: { baseUrl: authBaseURL },
     agentNativeAdmin: { domain: agentNativeAdminDomain },
     bootstrap: { adminEmail, credentials: { secretName: "occ-bootstrap-credentials" } },

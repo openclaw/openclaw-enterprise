@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { verifyPlatformWithdrawal } from "../helpers/platform-withdrawal.ts";
 import { randomUUID } from "node:crypto";
 import { Socket } from "node:net";
 import type { TestContext } from "node:test";
@@ -44,6 +45,7 @@ export async function verifyPostgresStateConformance(context: TestContext) {
   const installation = await state.loadInstallation();
   assert.ok(installation, "the prior API integration must bootstrap the sole Installation");
 
+  await verifyPlatformWithdrawal(state, installation, pool);
   const fixture = await verifyPlatformStateStoreContract(state, { installation });
   const durable = await pool.query(
     `SELECT

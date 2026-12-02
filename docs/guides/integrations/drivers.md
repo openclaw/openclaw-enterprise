@@ -2,7 +2,7 @@
 
 Drivers connect OpenClaw Enterprise to infrastructure. An Installation operator
 selects one implementation for each required capability. Individual Agents
-cannot choose their own Drivers.
+can opt in to [Platform Drivers](../../reference/drivers/platform.md) that the operator selects. They cannot install implementations.
 
 Start with [Kubernetes Compute](../../reference/drivers/kubernetes-compute.md)
 and the [Kubernetes Secret Driver](../../reference/drivers/kubernetes-secret.md)

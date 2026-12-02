@@ -59,6 +59,7 @@ Stores Agent drafts, their desired runtime state, and the selected version refer
 - `harness_auth_service_account_id`
 - `harness_auth_credential_source_id`
 - `credential_sources` (every bound credential source)
+- `platform_drivers` (ordered Platform Driver IDs for the next deployment)
 - `active_revision_id`
 - `predecessor_replacement` (nullable JSONB with the predecessor and candidate
   revision IDs and the `pre-stop` or `stopping` phase). See the
@@ -102,8 +103,14 @@ Stores numbered, immutable snapshots of Agent settings accepted for deployment.
   binds the Installation, actor, Namespace, Agent, key, reviewed Configuration tuple, and normalized Harness overrides.
   Private [receipt recovery](../../guides/topics/agent-revisions.md#guarded-first-deployment-and-receipt-recovery)
   metadata, separate from `admitted_spec` and public revision responses.
-- `admitted_spec` (includes requested `harness.overrides` and resolved `harness.configuration`)
+- `admitted_spec` (includes requested `harness.overrides`, resolved `harness.configuration`, and optional Platform Driver snapshots)
 - `admitted_at`
+
+### `platform_withdrawals`
+
+Records the irreversible withdrawal of one Agent revision. The row contains
+`namespace_id`, `agent_id`, `revision_id`, and `withdrawn_at`. The worker checks it
+before it prepares or activates a workload.
 
 ### `workspace_setups`
 

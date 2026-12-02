@@ -213,6 +213,14 @@ export function driverHasCapabilityContract(driver: Driver): boolean {
       typeof candidate.listCatalog === "function"
     );
   }
+  if (driver.capability === "platform") {
+    return (
+      validNamespaceLifecycleHooks(driver.namespaceLifecycleHooks) &&
+      ["admit", "authorize", "prepare", "cleanup"].every(
+        (key) => typeof candidate[key] === "function",
+      )
+    );
+  }
   if (driver.capability === "channel") {
     return (
       typeof candidate.enableRouting === "function" &&

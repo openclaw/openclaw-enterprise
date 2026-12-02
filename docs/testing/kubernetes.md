@@ -115,6 +115,8 @@ A fixture pass is not a model turn. See
 [Codex seccomp setup](../guides/deploy/codex-sandbox.md) and
 [restart qualification](harness-restart-recovery.md).
 
+See [Kerberos service access](kerberos.md) for the dedicated Codex integration.
+
 ### Develop with local containers and k3d
 
 Install k3d, `kubectl`, Helm, OpenSSL, and Docker Compose or `podman-compose`.

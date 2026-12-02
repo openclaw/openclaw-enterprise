@@ -239,6 +239,7 @@ test("the Driver contract exposes the supported platform capabilities", () => {
     "sandbox",
     "plugin",
     "channel",
+    "platform",
     "repo",
     "credential_gateway",
     "credential_refresh",

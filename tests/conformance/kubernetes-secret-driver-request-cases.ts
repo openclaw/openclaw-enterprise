@@ -1,4 +1,10 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import {
+  DependencyUnavailableError,
+  resolvePlatformSecret,
+  ScopeViolationError,
+} from "../../packages/occ/src/index.ts";
 import test, { mock } from "node:test";
 
 import { withMutationDeadline } from "../../apps/controller/src/admission/mutation-deadline.ts";
@@ -40,6 +46,57 @@ export function registerSecretRequestCases({
   isStoredSecret,
   secretId,
 }: SecretRequestFixtures) {
+  test("pinned Platform inputs distinguish disappearance and rotation from verifier outages", async () => {
+    const bytes = Buffer.from("synthetic-platform-input");
+    const { client, driver, secret, namespace, backendRef } = await storedSecret({
+      value: bytes.toString("base64"),
+    });
+    const digest = createHash("sha256").update(bytes).digest("hex");
+    const signal = AbortSignal.timeout(5000);
+    const original = await resolvePlatformSecret(secret, driver, digest, signal);
+    const check = () => resolvePlatformSecret(secret, driver, digest, signal, original.version);
+    queueFailures(client, "listNamespace", 404);
+    await assert.rejects(check, DependencyUnavailableError);
+    client.readSecretFailureCodes.push(403);
+    await assert.rejects(check, DependencyUnavailableError);
+    const key = `${namespace}/${backendRef.name}`;
+    const record = requireStoredSecret(client, key);
+    // Even when the rotated bytes cannot be decoded, the observed version proves replacement.
+    record.metadata.resourceVersion = "rotated";
+    record.data.value = "%%%";
+    await assert.rejects(check, ScopeViolationError);
+    client.secrets.delete(key);
+    await assert.rejects(check, ScopeViolationError);
+    await assert.rejects(driver.resolve(secret), SecretBackendUnavailableError);
+    await assert.rejects(
+      driver.readCredentialInput({
+        secret,
+        retention: "none",
+        lifetime: { signal, deadlineAt: new Date(Date.now() + 5000).toISOString() },
+      }),
+      SecretBackendUnavailableError,
+    );
+  });
+
+  test("a successful credential GET crossing its deadline stays retryable", async (t) => {
+    const { client, driver, secret } = await storedSecret();
+    const clock = frozenClock(t);
+    const read = client.readNamespacedSecret.bind(client);
+    client.readNamespacedSecret = async (input) => {
+      const result = await read(input);
+      clock.now += 2000;
+      return result;
+    };
+    await assert.rejects(
+      driver.readCredentialInput({
+        secret,
+        retention: "none",
+        lifetime: { signal: t.signal, deadlineAt: new Date(clock.now + 1000).toISOString() },
+      }),
+      SecretBackendUnavailableError,
+    );
+  });
+
   // Dropped reads are retried: see the pause-schedule test below.
   test("kubernetes-secret-driver ends a refused read at once", async () => {
     const { client, driver, secret } = await storedSecret();

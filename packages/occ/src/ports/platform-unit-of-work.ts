@@ -266,6 +266,7 @@ export function bindPlatformUnitOfWork(
       "retryFailedAgentDeletion",
       "retryFailedNamespaceDeletion",
       "expediteCredentialWithdrawalWork",
+      "expeditePlatformChecks",
     ]),
   });
 }
