@@ -3437,6 +3437,41 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       },
       nativeAdmin.resolveReturn,
     );
+    const callback = createConnectionCallback({
+      publicOrigin: connectionOrigin,
+      withCurrentSession: (request, work) => {
+        const admitted = admissions.get(request);
+        if (admitted?.method !== "session") {
+          throw failure(403, "FORBIDDEN", "A current browser session is required.");
+        }
+        return options.auth.withSessionAuthority(admitted.session, () =>
+          work((unit) => options.auth.holdSession(unit, admitted.session, request)),
+        );
+      },
+      getController: () => controller,
+      getContext: (request) => contexts.get(request),
+      auditEvent: (request, context, target) =>
+        event(
+          connectionCallbackOperation,
+          request,
+          target,
+          "mutation",
+          context,
+          undefined,
+          undefined,
+          {
+            action: "create",
+            // OCC supplies the saved connection after consuming and authorizing its attempt.
+            resource: {
+              kind: "credential_source",
+              id: target.namespaceId!,
+              namespaceId: target.namespaceId!,
+            },
+          },
+        ),
+      auditFailure: (request, context, reasonCode) =>
+        rejectedMutation(connectionCallbackOperation, request, context, reasonCode),
+    });
     const callbackLimit = new RequestRateLimiter(60, 5);
     for (const [path, schema] of connectionCallbackRoutes) {
       routes.get<RouteGenericInterface, { rateLimit: RequestRateLimiter }>(
@@ -3459,41 +3494,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           },
           preHandler: async (request) => resolveIdentity(request, connectionCallbackOperation),
         },
-        createConnectionCallback({
-          publicOrigin: connectionOrigin,
-          withCurrentSession: (request, work) => {
-            const admitted = admissions.get(request);
-            if (admitted?.method !== "session") {
-              throw failure(403, "FORBIDDEN", "A current browser session is required.");
-            }
-            return options.auth.withSessionAuthority(admitted.session, () =>
-              work((unit) => options.auth.holdSession(unit, admitted.session, request)),
-            );
-          },
-          getController: () => controller,
-          getContext: (request) => contexts.get(request),
-          auditEvent: (request, context, target) =>
-            event(
-              connectionCallbackOperation,
-              request,
-              target,
-              "mutation",
-              context,
-              undefined,
-              undefined,
-              {
-                action: "create",
-                // OCC supplies the saved connection after consuming and authorizing its attempt.
-                resource: {
-                  kind: "credential_source",
-                  id: target.namespaceId!,
-                  namespaceId: target.namespaceId!,
-                },
-              },
-            ),
-          auditFailure: (request, context, reasonCode) =>
-            rejectedMutation(connectionCallbackOperation, request, context, reasonCode),
-        }),
+        callback,
       );
     }
     routes.route({
