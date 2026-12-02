@@ -465,6 +465,22 @@ test("status keeps Helm uncertainty with absent or empty dispatch evidence and g
   assert.equal(prepared.status, 0, prepared.stderr);
   assert.match(prepared.stdout, /can stop the OCC API and Worker before Helm starts/u);
   assert.match(prepared.stdout, /check the API and Worker replica counts and readiness/u);
+  assert.match(prepared.stdout, /upgrade-preflight-resume\.\*/u);
+  assert.match(prepared.stdout, /preflight-api\.log/u);
+
+  // Earlier attempts must not supply a diagnosis or expose their private logs.
+  for (const [suffix, log] of [
+    ["zzzzzzzz", "private failure detail"],
+    ["aaaaaaaa", "installation-startup-ready"],
+  ] as const) {
+    const attempt = join(f.evidence, "upgrade-preflight-resume." + suffix);
+    await mkdir(attempt, { mode: 0o700 });
+    await writeFile(join(attempt, "preflight-api.log"), log, { mode: 0o600 });
+  }
+  const withHistory = run("status", f);
+  assert.equal(withHistory.status, 0, withHistory.stderr);
+  assert.equal(withHistory.stdout, prepared.stdout);
+  assert.equal(withHistory.stderr, prepared.stderr);
 
   await writeFile(join(f.evidence, "helm-started"), "", { mode: 0o600 });
 
@@ -479,7 +495,7 @@ test("status keeps Helm uncertainty with absent or empty dispatch evidence and g
       result.stdout,
       /verify that the original upgrade and Helm processes have stopped/u,
     );
-    assert.doesNotMatch(result.stdout, /before Helm starts/u);
+    assert.doesNotMatch(result.stdout, /before Helm starts|upgrade-preflight-resume/u);
     assert.doesNotMatch(result.stdout, /Agent deployments may|No deployment|safe to retry/iu);
   }
 
@@ -488,7 +504,10 @@ test("status keeps Helm uncertainty with absent or empty dispatch evidence and g
   const completed = run("status", f);
   assert.equal(completed.status, 0, completed.stderr);
   assert.match(completed.stdout, /Completion was recorded/u);
-  assert.doesNotMatch(completed.stdout, /Helm intent|Agent deployments may|Keep writes paused/u);
+  assert.doesNotMatch(
+    completed.stdout,
+    /Helm intent|Agent deployments may|Keep writes paused|upgrade-preflight-resume/u,
+  );
 });
 
 test("status keeps Helm uncertainty with linked, nonprivate, or unreadable dispatch evidence", async (t) => {
@@ -843,6 +862,7 @@ test("resume warns about Installation writes before approval even if the local f
   assert.match(beforeApproval, /write the recorded local Installation/);
   assert.match(beforeApproval, /replace the live mutable Installation Secret/);
   assert.match(beforeApproval, /switch to the recorded immutable Secret/);
+  assert.doesNotMatch(beforeApproval, /upgrade-preflight-resume/u);
   assertRuntimeEditWarning(beforeApproval);
   assert.match(beforeApproval, missingPodWarning);
   assert.match(declined.stdout, /Resume cancelled; no command dispatched/);
