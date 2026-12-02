@@ -51,6 +51,11 @@ running revision, or mismatched Compute owner returns `503` before endpoint
 resolution. Compute maps `unsupported` to `501`, and `disabled` or `unavailable`
 to `503`. Only `available` permits forwarding.
 
+OCC also returns `503` before forwarding if it has recorded a
+[withdrawal of the running version's model Source](credential-sources/withdrawal.md#chat-after-model-source-withdrawal),
+even while revocation is pending. Withdrawing a separate Source used only for
+Git or another API does not trigger this check.
+
 Kubernetes Compute supports the private route for single-cluster runtime
 configurations. It rejects unsupported authority or topology before checking
 opt-out, then checks route availability. Resolution is not a readiness probe:
