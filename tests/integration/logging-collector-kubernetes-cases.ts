@@ -491,6 +491,8 @@ export function registerKubernetesProcessorCases() {
       const requestId = `req_${randomUUID()}`;
       const namespaceId = `ns_${randomUUID()}`;
       const credentialSourceId = `cs_${randomUUID()}`;
+      const credentialClientId = `ccr_${randomUUID()}`;
+      const cleanupWarning = "worker.credential-client-cleanup.warning";
       const agentId = `agt_${randomUUID()}`;
       const revisionId = `rev_${randomUUID()}`;
       await postLogs(receiverAddress, [
@@ -640,6 +642,13 @@ export function registerKubernetesProcessorCases() {
                   credentialSourceId: canary,
                 }),
                 line({ severity: "WARN", event: "credential.delivery_failed-unreviewed" }),
+                // Only the Worker reports Client cleanup, regardless of the JSON service field.
+                line({
+                  service: "worker",
+                  severity: "WARN",
+                  event: cleanupWarning,
+                  credentialClientId,
+                }),
                 // A failed audit write keeps the Agent's IDs; the error stays local.
                 line({
                   severity: "WARN",
@@ -751,6 +760,34 @@ export function registerKubernetesProcessorCases() {
           scopeLogs: [
             {
               logRecords: [
+                // Private store and object references must stay out of the exported warning.
+                line({
+                  service: "worker",
+                  severity: "WARN",
+                  event: cleanupWarning,
+                  credentialClientId,
+                  namespaceId,
+                  reasonCode: "ownership_conflict",
+                  registrationRef: { storeId: canary },
+                  backendRef: { objectId: canary },
+                  requestId,
+                }),
+                // Installation Clients have no Namespace.
+                line({
+                  service: "worker",
+                  severity: "WARN",
+                  event: cleanupWarning,
+                  credentialClientId,
+                  reasonCode: "store_unavailable",
+                }),
+                line({
+                  severity: "WARN",
+                  event: cleanupWarning,
+                  credentialClientId: namespaceId,
+                  namespaceId: credentialClientId,
+                  reasonCode: canary,
+                }),
+                line({ severity: "WARN", event: `${cleanupWarning}.detail`, credentialClientId }),
                 line({
                   severity: "INFO",
                   event: "http.audit_drain_started",
@@ -930,6 +967,18 @@ export function registerKubernetesProcessorCases() {
             "occ.code": "TRUSTED_PROXY_NOT_CONFIGURED",
           }),
           api("WARN", { "event.name": "authentication.recovery-seed-warning" }),
+          summary("occ-worker", "WARN", "stdout", {
+            "event.name": cleanupWarning,
+            "occ.credential_client.id": credentialClientId,
+            "occ.namespace.id": namespaceId,
+            "occ.reason_code": "ownership_conflict",
+          }),
+          summary("occ-worker", "WARN", "stdout", {
+            "event.name": cleanupWarning,
+            "occ.credential_client.id": credentialClientId,
+            "occ.reason_code": "store_unavailable",
+          }),
+          summary("occ-worker", "WARN", "stdout", { "event.name": cleanupWarning }),
           summary("occ-worker", "WARN", "stderr", {
             "event.name": "database.idle-client-error",
             "occ.code": "57P01",

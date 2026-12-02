@@ -1,4 +1,5 @@
 import {
+  ClientRegistrationRefusedError,
   DependencyUnavailableError,
   CredentialDeliveryFailedError,
   ResourceConflictError,
@@ -16,6 +17,9 @@ export async function driverOperation<T>(
   } catch (error) {
     if (capability === "TokenService") {
       // Driver errors can contain the material supplied to it. Retain only the error category.
+      if (error instanceof ClientRegistrationRefusedError) {
+        throw new ClientRegistrationRefusedError();
+      }
       if (error instanceof CredentialDeliveryFailedError) {
         throw new CredentialDeliveryFailedError();
       }
