@@ -3,7 +3,9 @@ import { AsyncLocalStorage } from "node:async_hooks";
 export interface ChannelDurations {
   channelPrepareMs?: number;
   channelWaitInstalledMs?: number;
+  predecessorGatewayRemovalMs?: number;
   predecessorHarnessStopMs?: number;
+  predecessorChannelRetireMs?: number;
 }
 
 // Like the namespace access hint, these diagnostics stay out of the Compute result.
@@ -48,8 +50,7 @@ async function capture<Result>(pass: ChannelPreparation, operation: () => Promis
 
 export function startChannelTimer(revisionId: string, field: keyof ChannelDurations) {
   const pass = channelPreparation.getStore();
-  const target =
-    field === "predecessorHarnessStopMs" ? pass?.predecessorRevisionId : pass?.revisionId;
+  const target = field.startsWith("predecessor") ? pass?.predecessorRevisionId : pass?.revisionId;
   if (!pass?.durations || target !== revisionId) {
     return undefined;
   }

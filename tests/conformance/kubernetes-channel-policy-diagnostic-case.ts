@@ -34,6 +34,7 @@ export async function checkChannelPolicyDiagnostic() {
   const historical = { ...structuredClone(revision), id: "rev_historical", revision: 1 };
   const serving = { ...structuredClone(revision), id: "rev_serving", revision: 2 };
   admitRevisionHarness(driver, historical);
+  Object.assign(serving.configuration, { channels: { slack: { enabled: true } } });
   admitRevisionHarness(driver, serving);
   Object.assign(revision, { revision: 3 });
   Object.assign(revision.configuration, { channels: { slack: { enabled: true } } });
@@ -168,8 +169,12 @@ export async function checkChannelPolicyDiagnostic() {
   // Advance a monotonic clock inside the real Gateway and Harness waits, so including
   // the Gateway, a historical sweep or a failed shutdown changes the observed duration.
   let elapsed = performance.now();
+  let failGateway = true;
   let failStop = true;
+  let failRetire = true;
+  let gatewayMs = 100;
   let harnessMs = 17;
+  let retireMs = 31;
   const clock = mock.method(performance, "now", () => elapsed);
   // Simulate latency at the Credential Proxy cleanup boundary. This revision has no
   // staged credentials, so the real cleanup returns immediately.
@@ -183,11 +188,26 @@ export async function checkChannelPolicyDiagnostic() {
     }
     return remove(...args);
   };
+  // Run the real retirement even when the fixture simulates a lost acknowledgement.
+  // Only time spent inside retire belongs to this phase, excluding staged cleanup above.
+  const channelEgress = compute["channelEgress"]!;
+  const retire = channelEgress.retire.bind(channelEgress);
+  channelEgress.retire = async (...args: Parameters<typeof retire>) => {
+    const result = await retire(...args);
+    elapsed += retireMs;
+    if (failRetire) {
+      throw new Error("Channel retirement acknowledgement lost");
+    }
+    return result;
+  };
   const listPods = clients.core.listNamespacedPod;
   clients.core.listNamespacedPod = async (request) => {
     const selector = request.labelSelector ?? "";
     if (selector.includes("openclaw.dev/workload-role=gateway")) {
-      elapsed += 100;
+      elapsed += gatewayMs;
+      if (failGateway && selector.includes(`openclaw.dev/revision=${serving.id}`)) {
+        throw Object.assign(new Error("Gateway removal refused"), { statusCode: 403 });
+      }
     } else if (selector.includes("openclaw.dev/workload-role=agent")) {
       elapsed += harnessMs;
       if (failStop && selector.includes(`openclaw.dev/revision=${serving.id}`)) {
@@ -245,19 +265,33 @@ export async function checkChannelPolicyDiagnostic() {
       const completed = JSON.parse(output.at(-1)!);
       assert.equal(completed.event, "worker.completed");
       assert.equal(completed.deployPasses, pass);
-      if (message !== "Harness stop refused") {
+      if (message === generic || message === unavailable) {
         assert.ok(
           Number.isSafeInteger(completed.channelPrepareMs) && completed.channelPrepareMs >= 0,
         );
       }
       return completed;
     };
-    const failed = await prepare(1, "Harness stop refused");
+    const gatewayFailed = await prepare(1, "Gateway removal refused");
+    assert.equal(gatewayFailed.predecessorGatewayRemovalMs, 100);
+    assert.equal(Object.hasOwn(gatewayFailed, "predecessorHarnessStopMs"), false);
+    assert.equal(Object.hasOwn(gatewayFailed, "predecessorChannelRetireMs"), false);
+    failGateway = false;
+    const failed = await prepare(2, "Harness stop refused");
+    assert.equal(failed.predecessorGatewayRemovalMs, 100);
     assert.equal(Object.hasOwn(failed, "predecessorHarnessStopMs"), false);
+    assert.equal(Object.hasOwn(failed, "predecessorChannelRetireMs"), false);
     failStop = false;
-    const first = await prepare(2, generic);
+    const retireFailed = await prepare(3, "Channel retirement acknowledgement lost");
+    assert.equal(retireFailed.predecessorGatewayRemovalMs, 100);
+    assert.equal(retireFailed.predecessorHarnessStopMs, 17);
+    assert.equal(retireFailed.predecessorChannelRetireMs, 31);
+    failRetire = false;
+    const first = await prepare(4, generic);
     assert.ok(delayedRemoval);
+    assert.equal(first.predecessorGatewayRemovalMs, 100);
     assert.equal(first.predecessorHarnessStopMs, 17);
+    assert.equal(first.predecessorChannelRetireMs, 31);
     assert.equal(Object.hasOwn(first, "channelWaitInstalledMs"), false);
     assert.equal(
       records.some(({ kind }) => kind === "Deployment"),
@@ -276,28 +310,57 @@ export async function checkChannelPolicyDiagnostic() {
     assert.ok(!output.join("").includes(publicCidr));
 
     // Failed preparation repeats the sweep. A same-tick successful shutdown has a real zero.
+    gatewayMs = 0;
     harnessMs = 0;
+    retireMs = 0;
     objects.delete(conflictKey);
-    const waiting = await prepare(3, unavailable);
+    const waiting = await prepare(5, unavailable);
+    assert.equal(waiting.predecessorGatewayRemovalMs, 0);
     assert.equal(waiting.predecessorHarnessStopMs, 0);
+    assert.equal(waiting.predecessorChannelRetireMs, 0);
     assert.ok(Number.isSafeInteger(waiting.channelWaitInstalledMs));
     assert.ok(waiting.channelWaitInstalledMs >= 0);
     assert.ok(waiting.channelWaitInstalledMs <= waiting.channelPrepareMs);
     objects.set(gatewayKey, gateway);
     objects.set(conflictKey, conflicting);
-    // With no serving revision the sweep is historical. Neither prior timing carries over.
+    // With no serving revision the sweep is historical. No predecessor timing carries over.
     activeRevisionId = undefined;
-    const later = await prepare(4, generic);
+    const later = await prepare(6, generic);
+    assert.equal(Object.hasOwn(later, "predecessorGatewayRemovalMs"), false);
     assert.equal(Object.hasOwn(later, "predecessorHarnessStopMs"), false);
+    assert.equal(Object.hasOwn(later, "predecessorChannelRetireMs"), false);
     assert.equal(Object.hasOwn(later, "channelWaitInstalledMs"), false);
 
+    // The Harness Namespace can disappear after discovery. Gateway removal and channel
+    // retirement still run, but there is no Harness stop to time.
+    activeRevisionId = serving.id;
+    gatewayMs = 13;
+    retireMs = 23;
+    failRetire = true;
+    Object.assign(clients.core, {
+      async readNamespace({ name }: { name: string }) {
+        assert.equal(name, namespace);
+        throw Object.assign(new Error("Namespace not found"), { statusCode: 404 });
+      },
+    });
+    const missing = await prepare(7, "Channel retirement acknowledgement lost");
+    assert.equal(missing.predecessorGatewayRemovalMs, 13);
+    assert.equal(Object.hasOwn(missing, "predecessorHarnessStopMs"), false);
+    assert.equal(missing.predecessorChannelRetireMs, 23);
+
     const emit = createWorkerLogEmitter(logger);
-    for (const value of [-1, 1.5, "17", Number.MAX_SAFE_INTEGER + 1]) {
-      emit({ event: "worker.completed", predecessorHarnessStopMs: value });
-      assert.equal(Object.hasOwn(JSON.parse(output.at(-1)!), "predecessorHarnessStopMs"), false);
+    for (const field of [
+      "predecessorGatewayRemovalMs",
+      "predecessorHarnessStopMs",
+      "predecessorChannelRetireMs",
+    ]) {
+      for (const value of [-1, 1.5, "17", Number.MAX_SAFE_INTEGER + 1]) {
+        emit({ event: "worker.completed", [field]: value });
+        assert.equal(Object.hasOwn(JSON.parse(output.at(-1)!), field), false);
+      }
+      emit({ event: "worker.compute-prepare-failed", [field]: 17 });
+      assert.equal(Object.hasOwn(JSON.parse(output.at(-1)!), field), false);
     }
-    emit({ event: "worker.compute-prepare-failed", predecessorHarnessStopMs: 17 });
-    assert.equal(Object.hasOwn(JSON.parse(output.at(-1)!), "predecessorHarnessStopMs"), false);
   } finally {
     clock.mock.restore();
     await pool.end();

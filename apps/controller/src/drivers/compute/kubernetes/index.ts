@@ -9688,6 +9688,8 @@ export class KubernetesComputeDriver implements ComputeDriver {
       }
     }
     const existingNamespace = await this.getNamespace(namespace);
+    const yieldingStop = isYieldingComputeStop();
+    const timePredecessor = !yieldingStop && revision.harness.mode === "dedicated";
     if (existingNamespace === undefined) {
       if (revision.credentialDeployment?.driver.implementation === "strands-box") {
         throw new DependencyUnavailableError(
@@ -9695,7 +9697,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
         );
       }
       await this.lifecycle.beforeWorkloadStop(revision);
-      await this.removeStoppedGateway(revision, namespace);
+      await this.removeStoppedGateway(revision, namespace, { timePredecessor });
       if (this.hasMixedGatewayExecutionSource(revision)) {
         await this.shutdownRevisionRuntime(revision, namespace);
       }
@@ -9708,7 +9710,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
         );
       }
       if (enabledChannelEntries(revision.configuration).length > 0) {
-        await this.channelEgress?.retire(revision);
+        await this.retireStoppedChannels(revision, timePredecessor);
       }
       return;
     }
@@ -9726,7 +9728,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     await this.lifecycle.beforeWorkloadStop(revision);
     // Stop removes the serving path first so no new traffic reaches a runtime while
     // its exact Harness is being shut down.
-    if (isYieldingComputeStop()) {
+    if (yieldingStop) {
       // OCC refused this candidate, so it must stop serving now: requests it may already serve
       // are cut rather than drained into the Harness. The Harness is deleted before the Gateway's
       // Pods are awaited, so a stop that yields during that wait no longer leaves it running,
@@ -9738,19 +9740,29 @@ export class KubernetesComputeDriver implements ComputeDriver {
       // The Gateway drains into the running Harness. An Agent stop's drain wait may yield
       // (withYieldingGatewayDrain): the Harness then keeps running until a retry sees the
       // Gateway's Pods gone (finding 1088).
-      await this.removeStoppedGateway(revision, namespace);
-      await this.shutdownRevisionRuntime(revision, namespace, {
-        timeHarnessStop: revision.harness.mode === "dedicated",
-      });
+      await this.removeStoppedGateway(revision, namespace, { timePredecessor });
+      await this.shutdownRevisionRuntime(revision, namespace, { timeHarnessStop: timePredecessor });
     }
     if (enabledChannelEntries(revision.configuration).length > 0) {
-      await this.channelEgress?.retire(revision);
+      await this.retireStoppedChannels(revision, timePredecessor);
     }
     // Its Pods are gone, so drop the revision's credential copies and snapshots.
     // Preparing the revision again re-projects them from the canonical sources.
     await this.deleteRetiredRevisionArtifacts(revision, namespace);
     if (this.projectsRepositoryMaterial(revision)) {
       await this.removeRepositoryMaterial(revision, namespace);
+    }
+  }
+
+  private async retireStoppedChannels(revision: AgentRevision, timePredecessor: boolean) {
+    const finish =
+      timePredecessor && this.channelEgress
+        ? startChannelTimer(revision.id, "predecessorChannelRetireMs")
+        : undefined;
+    try {
+      await this.channelEgress?.retire(revision);
+    } finally {
+      finish?.();
     }
   }
 
@@ -9939,16 +9951,26 @@ export class KubernetesComputeDriver implements ComputeDriver {
   private async removeStoppedGateway(
     revision: AgentRevision,
     namespace: KubernetesNamespaceAddress,
-    { waitForPods = true }: { readonly waitForPods?: boolean } = {},
+    {
+      waitForPods = true,
+      timePredecessor = false,
+    }: { readonly waitForPods?: boolean; readonly timePredecessor?: boolean } = {},
   ): Promise<void> {
-    namespace = this.gatewayNamespace(revision, namespace);
-    const name = `gateway-${sha256Hex(revision.agentId, 12)}`;
-    const ownership = { namespaceId: revision.namespaceId, agentId: revision.agentId };
-    await this.deleteGatewayUnauthenticatedRoutes(name, ownership, namespace, revision.id);
-    await this.deleteGatewayRoute(name, ownership, namespace, revision.id);
-    await this.deleteNamedRuntimeResources(name, ownership, namespace, revision.id);
-    if (waitForPods) {
-      await this.waitForRevisionPodsToTerminate(revision, namespace, "gateway");
+    const finish = timePredecessor
+      ? startChannelTimer(revision.id, "predecessorGatewayRemovalMs")
+      : undefined;
+    try {
+      namespace = this.gatewayNamespace(revision, namespace);
+      const name = `gateway-${sha256Hex(revision.agentId, 12)}`;
+      const ownership = { namespaceId: revision.namespaceId, agentId: revision.agentId };
+      await this.deleteGatewayUnauthenticatedRoutes(name, ownership, namespace, revision.id);
+      await this.deleteGatewayRoute(name, ownership, namespace, revision.id);
+      await this.deleteNamedRuntimeResources(name, ownership, namespace, revision.id);
+      if (waitForPods) {
+        await this.waitForRevisionPodsToTerminate(revision, namespace, "gateway");
+      }
+    } finally {
+      finish?.();
     }
   }
 

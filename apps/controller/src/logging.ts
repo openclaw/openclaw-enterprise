@@ -88,7 +88,9 @@ const ALLOWED_FIELDS = new Set([
   "pending",
   "port",
   "predecessorStoppingAtMs",
+  "predecessorGatewayRemovalMs",
   "predecessorHarnessStopMs",
+  "predecessorChannelRetireMs",
   "prepareMs",
   "presetFile",
   "presetId",
@@ -492,7 +494,9 @@ function sanitizedEvent(
     if (
       key === "channelPrepareMs" ||
       key === "channelWaitInstalledMs" ||
-      key === "predecessorHarnessStopMs"
+      key === "predecessorGatewayRemovalMs" ||
+      key === "predecessorHarnessStopMs" ||
+      key === "predecessorChannelRetireMs"
     ) {
       if (
         eventName === "worker.completed" &&
