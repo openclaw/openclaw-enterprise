@@ -58,10 +58,10 @@ OCE omits restart scopes and keeps upstream policy unchanged.
 Previously scoped work may be refused; see
 [interrupted turns](../../docs/reference/agents/interrupted-turns.md).
 
-`openclaw-worker-model-observations.patch` ([#210419](https://github.com/openclaw/openclaw/pull/210419)),
-`openclaw-approval-reviewer-attribution.patch` ([#210400](https://github.com/openclaw/openclaw/pull/210400))
-and `openclaw-tool-attempt-observations.patch` ([#210409](https://github.com/openclaw/openclaw/pull/210409))
-carry merged upstream changes; remove each once the pin includes it.
+The last three patches backport
+[#210419](https://github.com/openclaw/openclaw/pull/210419),
+[#210400](https://github.com/openclaw/openclaw/pull/210400) and
+[#210409](https://github.com/openclaw/openclaw/pull/210409); remove each once pinned.
 
 Provenance `patches` records each patch's SHA-256 in order; tests compare
 `scripts/build-runtime-assets.ts` with the Dockerfile.
