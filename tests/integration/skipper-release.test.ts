@@ -15,8 +15,8 @@ import {
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import test from "node:test";
-import { createServer } from "node:http";
+import test, { type TestContext } from "node:test";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { once } from "node:events";
 import { promisify } from "node:util";
 import {
@@ -24,6 +24,7 @@ import {
   recordSkipperCheckpoint,
   recordSkipperTestFailure,
 } from "../../scripts/ci/skipper-failure-receipt.ts";
+import { record } from "../../scripts/ci/records.ts";
 import reporter from "../../scripts/ci/reporter.ts";
 import { createSkipperPreparedComputeEvents } from "../fixtures/skipper-prepared-compute-model.mjs";
 import { assertConnectedResponse } from "../helpers/egress-connected-inputs.mjs";
@@ -340,25 +341,76 @@ test("prepared Skipper writes runtime credentials only for explicit false", asyn
   }
 });
 
-test("installed Skipper receiver reports failures without exposing response content", async (t) => {
+type GatewayReply = (res: ServerResponse, req: IncomingMessage, server: Server) => void;
+const responseCanary = "private-response-content";
+
+type ReceiverResult = {
+  status: number;
+  category?: string;
+  content?: string;
+  gatewayTransportCause?: string;
+  gatewayListener?: string;
+  probes?: number;
+  timed?: boolean;
+};
+
+function receiverCases(): [
+  name: string,
+  post: GatewayReply,
+  expected: ReceiverResult,
+  options?: { stallProbe?: boolean; clock?: string },
+][] {
   function shortenGatewayDeadline() {
     const timeout = AbortSignal.timeout;
     AbortSignal.timeout = (ms) => timeout(ms === 170_000 ? 1_000 : ms);
   }
-  for (const [scenario, status, category, gatewayTransportCause, gatewayListener] of [
-    ["transport", 0, "transport", "socket-closed", "responding"],
-    ["stopped", 0, "transport", "socket-closed", "unreachable"],
-    ["stalled", 0, "transport", "socket-closed", "unavailable"],
-    ["client-deadline", 0, "client-deadline"],
-    ["redirect", 0, "transport", "other"],
-    ["http-timeout", 504, "timeout"],
-    ["body", 200, "response-body"],
-    ["json", 200, "response-json"],
-    ["http", 403, "permission"],
-    ["success", 200, undefined],
-  ] as const) {
-    await t.test(scenario, async (t) => {
-      const canary = "private-response-content";
+  const transport = { status: 0, category: "transport" };
+  const closed = { ...transport, gatewayTransportCause: "socket-closed", timed: true };
+  const drop: GatewayReply = (_res, req) => req.socket.destroy();
+  const stop: GatewayReply = (_res, req, server) => {
+    server.close();
+    req.socket.destroy();
+  };
+  const interruptBody: GatewayReply = (res) => {
+    res.writeHead(200, { "content-length": 1000 });
+    res.write(responseCanary);
+    setTimeout(() => res.destroy(), 50);
+  };
+  const redirect: GatewayReply = (res) =>
+    res.writeHead(302, { location: "/redirect-target" }).end();
+  const httpTimeout: GatewayReply = (res) => res.writeHead(504).end("timed out " + responseCanary);
+  const deny: GatewayReply = (res) => res.writeHead(403).end("permission denied " + responseCanary);
+  const success: GatewayReply = (res) =>
+    res.end(JSON.stringify({ choices: [{ message: { content: "reply" } }] }));
+
+  // Leave headers unsent until the shortened client deadline aborts the POST.
+  const waitForAbort = () => {};
+  const deadline = { status: 0, category: "client-deadline", timed: true };
+  const clock = `(${shortenGatewayDeadline.toString()})();`;
+  return [
+    ["transport", drop, { ...closed, gatewayListener: "responding", probes: 1 }],
+    ["stopped", stop, { ...closed, gatewayListener: "unreachable" }],
+    [
+      "stalled",
+      drop,
+      { ...closed, gatewayListener: "unavailable", probes: 1 },
+      { stallProbe: true },
+    ],
+    ["client-deadline", waitForAbort, deadline, { clock }],
+    ["redirect", redirect, { ...transport, gatewayTransportCause: "other" }],
+    ["http-timeout", httpTimeout, { status: 504, category: "timeout" }],
+    ["body", interruptBody, { status: 200, category: "response-body" }],
+    ["json", (res) => res.end(responseCanary), { status: 200, category: "response-json" }],
+    ["http", deny, { status: 403, category: "permission" }],
+    ["success", success, { status: 200, content: "reply" }],
+  ];
+}
+
+test("installed Skipper receiver reports failures without exposing response content", async (t) => {
+  for (const [name, post, expected, options] of receiverCases()) {
+    const { probes: expectedProbes = 0, timed, ...expectedResponse } = expected;
+    const { stallProbe, clock = "" } = options ?? {};
+    await t.test(name, async (t) => {
       // Real sockets exercise fetch rejection, interrupted body reads and JSON parsing.
       let requests = 0;
       let probes = 0;
@@ -369,11 +421,11 @@ test("installed Skipper receiver reports failures without exposing response cont
           assert.equal(req.method, "GET");
           assert.equal(req.headers.authorization, undefined);
           assert.equal(req.headers["x-openclaw-session-key"], undefined);
-          if (scenario === "stalled") {
+          if (stallProbe) {
             return;
           }
           res.writeHead(302, { location: "/redirect-target" });
-          res.end(canary);
+          res.end(responseCanary);
           return;
         }
         if (req.url === "/redirect-target") {
@@ -386,32 +438,7 @@ test("installed Skipper receiver reports failures without exposing response cont
         assert.equal(req.url, "/v1/chat/completions");
         assert.equal(req.headers.authorization, "Bearer synthetic-receiver-key");
         req.resume();
-        if (scenario === "client-deadline") {
-          return; // Leave headers unsent until the client aborts.
-        }
-        if (gatewayListener) {
-          if (scenario === "stopped") {
-            server.close();
-          }
-          req.socket.destroy();
-        } else if (scenario === "redirect") {
-          res.writeHead(302, { location: "/redirect-target" });
-          res.end();
-        } else if (scenario === "body") {
-          res.writeHead(200, { "content-length": 1000 });
-          res.write(canary);
-          setTimeout(() => res.destroy(), 50);
-        } else if (scenario === "json") {
-          res.end(canary);
-        } else if (scenario === "http-timeout") {
-          res.writeHead(504);
-          res.end("timed out " + canary);
-        } else if (scenario === "http") {
-          res.writeHead(403);
-          res.end("permission denied " + canary);
-        } else {
-          res.end(JSON.stringify({ choices: [{ message: { content: "reply" } }] }));
-        }
+        post(res, req, server);
       });
       t.after(() => {
         server.closeAllConnections();
@@ -422,8 +449,6 @@ test("installed Skipper receiver reports failures without exposing response cont
       const address = server.address();
       assert.ok(address && typeof address !== "string");
       // Serialize the same receiver that kubectl executes, without a fake fetch implementation.
-      const clock =
-        scenario === "client-deadline" ? `(${shortenGatewayDeadline.toString()})();` : "";
       const result = await promisify(execFile)(
         process.execPath,
         ["-e", `${clock}\n(${inGateway.toString()})("prompt", "session", undefined, true)`],
@@ -437,30 +462,18 @@ test("installed Skipper receiver reports failures without exposing response cont
         },
       );
       assert.equal(requests, 1);
-      assert.equal(probes, scenario === "transport" || scenario === "stalled" ? 1 : 0);
+      assert.equal(probes, expectedProbes);
       assert.equal(redirectTargets, 0);
       assert.equal(result.stderr, "");
       const { gatewayFetchElapsedMs, ...response } = JSON.parse(result.stdout);
-      if (gatewayListener || scenario === "client-deadline") {
+      if (timed) {
         assert.ok(Number.isInteger(gatewayFetchElapsedMs));
         assert.ok(gatewayFetchElapsedMs >= 0 && gatewayFetchElapsedMs <= 240_000);
       } else {
         assert.equal(gatewayFetchElapsedMs, undefined);
       }
-      assert.deepEqual(
-        response,
-        gatewayTransportCause
-          ? {
-              status,
-              category,
-              gatewayTransportCause,
-              ...(gatewayListener ? { gatewayListener } : {}),
-            }
-          : category
-            ? { status, category }
-            : { status, content: "reply" },
-      );
-      assert.ok(!result.stdout.includes(canary));
+      assert.deepEqual(response, expectedResponse);
+      assert.ok(!result.stdout.includes(responseCanary));
     });
   }
 });
@@ -609,6 +622,49 @@ echo "$1" >> "$TEST_DOCKER_CALLS"
 test("installed Skipper failure retention preserves known checkpoints and withholds unknown data", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "skipper-failure-receipt-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
+  const files = retentionFiles(directory);
+  await checkProcessCheckpoints(files);
+
+  const saved = process.env;
+  t.after(() => {
+    process.env = saved;
+  });
+  process.env = { ...saved, GITHUB_ACTIONS: "true", GITHUB_OUTPUT: files.stageOutput };
+
+  await checkChatObservations(t, files);
+  const runSelectedFailure = await selectedFailureRunner(files);
+  await checkExecFailures(t, files, runSelectedFailure);
+  await checkJourneyFailures(t, files, runSelectedFailure);
+  await checkMissingResults(files);
+  await checkInvalidWorkflowFields(files);
+});
+
+const refused = "gateway-chat-refused";
+const released = "repository-binding-withdrawn-discovery-released";
+const journeyRow = (phase: string, chatPhase?: string) =>
+  JSON.stringify({ phase, chatPhase, private: "private-canary" }) + "\n";
+
+const selectedFailure = {
+  version: 1,
+  runId: "42942462012",
+  attempt: "1",
+  sourceSha,
+  outcome: "failed",
+  lastStage: "selected-test",
+};
+
+function checkPublicText(text: string) {
+  const privateText =
+    /private-canary|synthetic-canary|skipper-earlier|thread\/start|skipper-gateway-entry:|chat\/completions/;
+  assert.ok(!privateText.test(text), "Private fixture text reached public output");
+}
+
+const checkpoint = [
+  'import { recordSkipperCheckpoint } from "./scripts/ci/skipper-failure-receipt.ts";',
+  'await recordSkipperCheckpoint("skipper_stage", "selected-test");',
+].join("\n");
+
+function retentionFiles(directory: string) {
   const stageOutput = join(directory, "step-output");
   const scope = {
     PATH: process.env.PATH,
@@ -618,10 +674,6 @@ test("installed Skipper failure retention preserves known checkpoints and withho
     GITHUB_SHA: sourceSha,
     GITHUB_OUTPUT: stageOutput,
   };
-  const checkpoint = [
-    'import { recordSkipperCheckpoint } from "./scripts/ci/skipper-failure-receipt.ts";',
-    'await recordSkipperCheckpoint("skipper_stage", "selected-test");',
-  ].join("\n");
   const child = (body: string, timeout = 10_000, output = stageOutput) =>
     spawnSync(process.execPath, ["--input-type=module", "--eval", checkpoint + "\n" + body], {
       encoding: "utf8",
@@ -645,6 +697,19 @@ test("installed Skipper failure retention preserves known checkpoints and withho
         ...extra,
       },
     });
+  // The CLI creates each receipt exclusively. Keep destinations independent of display names.
+  let nextReceipt = 0;
+  const failureReceipt = async (stage?: string, cleanup?: string, env?: NodeJS.ProcessEnv) => {
+    const path = join(directory, `receipt-${++nextReceipt}.json`);
+    assert.equal(outcome(path, "failure", stage, cleanup, env).status, 0);
+    const text = await readFile(path, "utf8");
+    checkPublicText(text);
+    const receipt = record(JSON.parse(text));
+    checkPublicText(JSON.stringify(receipt));
+    return receipt;
+  };
+  const selectedReceipt = (env: NodeJS.ProcessEnv) =>
+    failureReceipt("selected-test", "passed", env);
   const readOutputs = async () =>
     Object.fromEntries(
       (await readFile(stageOutput, "utf8"))
@@ -652,7 +717,28 @@ test("installed Skipper failure retention preserves known checkpoints and withho
         .split("\n")
         .map((row) => row.split("=")),
     );
+  const ledgerPath = join(directory, "compute-journey.jsonl");
+  const transport = async () => skipperWorkflowEnvironment(await readOutputs());
+  return {
+    directory,
+    stageOutput,
+    ledgerPath,
+    scope,
+    child,
+    outcome,
+    failureReceipt,
+    selectedReceipt,
+    readOutputs,
+    transport,
+  };
+}
 
+type RetentionFiles = ReturnType<typeof retentionFiles>;
+
+async function checkProcessCheckpoints(files: RetentionFiles) {
+  const { directory, stageOutput, scope, child, outcome, failureReceipt, readOutputs } = files;
+  const checkpointReceipt = (outputs: NodeJS.ProcessEnv) =>
+    failureReceipt(outputs.skipper_stage, outputs.skipper_installed_cleanup);
   // The real owner rejects this source before creating its work directory or invoking Docker.
   const ownerWork = join(directory, "owner-work");
   const owner = spawnSync(process.execPath, ["scripts/ci/skipper-prepared-git-installed.mjs"], {
@@ -665,18 +751,8 @@ test("installed Skipper failure retention preserves known checkpoints and withho
   assert.match(owner.stderr, /AssertionError/);
   const ownerOutputs = await readOutputs();
   await assert.rejects(readFile(ownerWork), { code: "ENOENT" });
-  const ownerFailure = join(directory, "owner-failure.json");
-  assert.equal(
-    outcome(
-      ownerFailure,
-      "failure",
-      ownerOutputs.skipper_stage,
-      ownerOutputs.skipper_installed_cleanup,
-    ).status,
-    0,
-  );
+  const ownerReceipt = await checkpointReceipt(ownerOutputs);
   assert.deepEqual(ownerOutputs, { skipper_stage: "preflight" });
-  const ownerReceipt = JSON.parse(await readFile(ownerFailure, "utf8"));
   assert.equal(ownerReceipt.lastStage, "preflight");
   assert.equal(ownerReceipt.installedCleanup, "unknown");
   await rm(stageOutput);
@@ -692,12 +768,7 @@ test("installed Skipper failure retention preserves known checkpoints and withho
     0,
   );
   assert.deepEqual(JSON.parse(await readFile(failure, "utf8")), {
-    version: 1,
-    runId: "42942462012",
-    attempt: "1",
-    sourceSha,
-    outcome: "failed",
-    lastStage: "selected-test",
+    ...selectedFailure,
     installedCleanup: "failed",
     testOperation: "unknown",
     lastTestCheckpoint: "unknown",
@@ -730,37 +801,24 @@ test("installed Skipper failure retention preserves known checkpoints and withho
     }
   }
   const partial = await readOutputs();
-  const timed = join(directory, "timeout.json");
-  assert.equal(
-    outcome(timed, "failure", partial.skipper_stage, partial.skipper_installed_cleanup).status,
-    0,
-  );
-  assert.equal(JSON.parse(await readFile(timed, "utf8")).lastStage, "selected-test");
-  assert.equal(JSON.parse(await readFile(timed, "utf8")).installedCleanup, "unknown");
+  const timed = await checkpointReceipt(partial);
+  assert.equal(timed.lastStage, "selected-test");
+  assert.equal(timed.installedCleanup, "unknown");
 
   const missing = child("process.exitCode = 31;", 10_000, join(directory, "absent", "output"));
   assert.equal(missing.status, 31);
-  const unknown = join(directory, "unknown.json");
-  assert.equal(
-    outcome(unknown, "failure", "stage\nsynthetic-canary", "synthetic-canary").status,
-    0,
-  );
-  const published = await readFile(unknown, "utf8");
-  assert.doesNotMatch(published, /synthetic-canary/);
-  assert.equal(JSON.parse(published).lastStage, "unknown");
-  assert.equal(JSON.parse(published).installedCleanup, "unknown");
+  const published = await failureReceipt("stage\nsynthetic-canary", "synthetic-canary");
+  assert.equal(published.lastStage, "unknown");
+  assert.equal(published.installedCleanup, "unknown");
 
   // The receipt accepts only genuine status values in the install checkpoint.
-  for (const [index, status] of ["SIGTERM", "0", "256", "SIGTERM\nsynthetic-canary"].entries()) {
-    const path = join(directory, "installer-" + index + ".json");
-    assert.equal(outcome(path, "failure", "install/occ-dev-up/" + status, "failed").status, 0);
-    const saved = JSON.parse(await readFile(path, "utf8"));
+  for (const status of ["SIGTERM", "0", "256", "SIGTERM\nsynthetic-canary"]) {
+    const saved = await failureReceipt("install/occ-dev-up/" + status, "failed");
     assert.deepEqual(
       saved.installer,
       status === "SIGTERM" ? { component: "occ-dev-up", signal: "SIGTERM" } : undefined,
     );
     assert.equal(saved.installedCleanup, "failed");
-    assert.ok(!JSON.stringify(saved).includes("synthetic-canary"));
   }
 
   const success = child('await recordSkipperCheckpoint("skipper_installed_cleanup", "passed");');
@@ -768,50 +826,42 @@ test("installed Skipper failure retention preserves known checkpoints and withho
   const withheld = join(directory, "success.json");
   assert.equal(outcome(withheld, "success", "finish-fixture", "passed").status, 0);
   await assert.rejects(readFile(withheld), { code: "ENOENT" });
+}
+function runnerResult(error: unknown) {
+  const path = "tests/integration/skipper-prepared-git-installed.test.mjs";
+  return JSON.stringify({ files: [{ path, tests: [{ status: "failed", error }] }] });
+}
 
-  const runner = (
-    operation: string,
-    gatewayChatPhase?: string,
-    error: unknown = {
-      message: "private-canary",
-      diagnostic: { kind: "skipper-operation", operation, gatewayChatPhase },
-    },
-  ) =>
-    JSON.stringify({
-      files: [
-        {
-          path: "tests/integration/skipper-prepared-git-installed.test.mjs",
-          tests: [{ status: "failed", error }],
-        },
-      ],
-    });
-  const row = (phase: string, chatPhase?: string) =>
-    JSON.stringify({ phase, chatPhase, private: "private-canary" }) + "\n";
-  const refused = "gateway-chat-refused";
-  const released = "repository-binding-withdrawn-discovery-released";
-  const gateway = row(refused);
-  const native = row(released);
-  const earlierRefusal = row(refused, "before-private-git");
-  const team = row("review-feedback-advanced-same-draft");
-  const retired = row("owned-agent-retired-cluster-cleanup-still-required");
-  const chatCases = (
-    [
-      ["before-private-git", gateway, refused],
-      ["native-git", earlierRefusal + row(refused, "native-git") + native, released],
-      ["after-withdrawal", gateway, refused],
-    ] as const
-  ).map(
-    ([phase, ledger, last]) => [phase, ledger, true, last, "gateway-chat", phase, phase] as const,
-  );
-  const ledgerPath = join(directory, "compute-journey.jsonl");
-  const saved = process.env;
-  t.after(() => {
-    process.env = saved;
+function failedOperation(operation: string, gatewayChatPhase?: string) {
+  return runnerResult({
+    message: "private-canary",
+    diagnostic: { kind: "skipper-operation", operation, gatewayChatPhase },
   });
-  process.env = { ...saved, GITHUB_ACTIONS: "true", GITHUB_OUTPUT: stageOutput };
+}
 
-  const transport = async () => skipperWorkflowEnvironment(await readOutputs());
+async function reportedError(name: string, cause: Error) {
+  const { value } = await reporter([
+    { type: "test:fail", data: { name, details: { error: { cause } } } },
+  ]).next();
+  assert.ok(typeof value === "string");
+  const data = record(record(JSON.parse(value)).data);
+  return record(data.error);
+}
 
+async function listenForGateway(t: TestContext, server: ReturnType<typeof createServer>) {
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise<void>((done) => server.close(() => done())));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  return {
+    OPENCLAW_GATEWAY_PORT: String(address.port),
+    OPENCLAW_GATEWAY_PASSWORD: "private-canary",
+  };
+}
+
+async function checkChatObservations(t: TestContext, files: RetentionFiles) {
+  const { directory, stageOutput, ledgerPath, failureReceipt, transport } = files;
   await t.test(
     "failed chat carries only its own receiver observations through the workflow",
     async (t) => {
@@ -877,25 +927,14 @@ test("installed Skipper failure retention preserves known checkpoints and withho
           req.socket.destroy(); // The same transport failure occurs in every receiver case.
         }
       });
-      server.listen(0, "127.0.0.1");
-      await once(server, "listening");
+      const env = await listenForGateway(t, server);
       emit({ event: "listening" });
-      t.after(() => new Promise<void>((done) => server.close(() => done())));
-      const address = server.address();
-      assert.ok(address && typeof address !== "string");
       const exec = promisify(execFile);
       const options = {
         gatewayChatPhase: "native-git",
         sessionKey: "session-" + canary,
         enter: async (_node: string, ...args: string[]) =>
-          (
-            await exec(process.execPath, args, {
-              env: {
-                OPENCLAW_GATEWAY_PORT: String(address.port),
-                OPENCLAW_GATEWAY_PASSWORD: canary,
-              },
-            })
-          ).stdout,
+          (await exec(process.execPath, args, { env })).stdout,
         modelEvents: async () => {
           if (mode === "missing" || (mode === "missing-end" && completedBeforeFailure < requests)) {
             throw new Error(canary);
@@ -919,21 +958,30 @@ test("installed Skipper failure retention preserves known checkpoints and withho
       assert.equal(await sendSkipperChat({ ...options, marker: prior }), "ok");
       assert.deepEqual(events.at(-1), { event: "skipper-native-request", id: prior });
 
-      for (const [scenario, expected] of [
-        ["none", "none-in-window"],
-        ["prewarm-only", "none-in-window"],
-        ["other-request", "unavailable"],
-        ["missing", "unavailable"],
-        ["missing-end", "unavailable"],
-        ["truncated", "unavailable"],
-        ["observed", "observed"],
-        ["stale-marker", "unavailable"],
-        ["terminal", "observed"],
-      ] as const) {
-        await t.test(scenario, async () => {
-          mode = scenario;
-          marker = scenario === "terminal" ? requestMarker + "-terminal" : requestMarker;
-          await prepare(scenario === "other-request" ? prior : marker);
+      const unavailable = { modelRequestObservation: "unavailable" };
+      const none = { modelRequestObservation: "none-in-window" };
+      for (const { name, setup, expected } of [
+        { name: "none", setup: "none", expected: none },
+        { name: "prewarm-only", setup: "prewarm-only", expected: none },
+        { name: "other-request", setup: "other-request", expected: unavailable },
+        { name: "missing", setup: "missing", expected: unavailable },
+        { name: "missing-end", setup: "missing-end", expected: unavailable },
+        { name: "truncated", setup: "truncated", expected: unavailable },
+        { name: "observed", setup: "observed", expected: { modelRequestObservation: "observed" } },
+        { name: "stale-marker", setup: "stale-marker", expected: unavailable },
+        {
+          name: "terminal",
+          setup: "terminal",
+          expected: {
+            modelRequestObservation: "observed",
+            modelFixtureSelectedTerminalSuccess: true,
+          },
+        },
+      ]) {
+        await t.test(name, async () => {
+          mode = setup;
+          marker = mode === "terminal" ? requestMarker + "-terminal" : requestMarker;
+          await prepare(mode === "other-request" ? prior : marker);
           completedBeforeFailure = requests;
           await writeFile(stageOutput, "");
           // A stale refusal can match the phase, category, and status. Only the
@@ -953,40 +1001,22 @@ test("installed Skipper failure retention preserves known checkpoints and withho
           });
           assert.equal(requests, completedBeforeFailure + 1);
           assert.ok(failure);
-          const { value } = await reporter([
-            {
-              type: "test:fail",
-              data: {
-                name: scenario,
-                details: { error: { cause: failure } },
-              },
-            },
-          ]).next();
-          assert.equal(typeof value, "string");
-          const resultText = runner(
-            "gateway-chat",
-            undefined,
-            JSON.parse(String(value)).data.error,
-          );
+          const resultText = runnerResult(await reportedError(name, failure));
           assert.doesNotMatch(resultText, /private-canary/);
           await appendFile(ledgerPath, JSON.stringify(stale) + "\n");
           await recordSkipperCheckpoint("skipper_stage", "selected-test");
           await recordSkipperTestFailure(resultText, ledgerPath, false);
           await recordSkipperCheckpoint("skipper_installed_cleanup", "passed");
-          const destination = join(directory, scenario + "-receiver.json");
-          const writer = outcome(destination, "failure", undefined, undefined, await transport());
-          assert.equal(writer.status, 0, writer.stderr);
-          const published = await readFile(destination, "utf8");
-          const { gatewayFetchElapsedMs, ...receipt } = JSON.parse(published);
+          const { gatewayFetchElapsedMs, ...receipt } = await failureReceipt(
+            undefined,
+            undefined,
+            await transport(),
+          );
+          assert.ok(typeof gatewayFetchElapsedMs === "number");
           assert.ok(Number.isInteger(gatewayFetchElapsedMs));
           assert.ok(gatewayFetchElapsedMs >= 0 && gatewayFetchElapsedMs <= 240_000);
           assert.deepEqual(receipt, {
-            version: 1,
-            runId: scope.GITHUB_RUN_ID,
-            attempt: scope.GITHUB_RUN_ATTEMPT,
-            sourceSha,
-            outcome: "failed",
-            lastStage: "selected-test",
+            ...selectedFailure,
             testOperation: "gateway-chat",
             gatewayChatPhase: "native-git",
             httpStatus: 0,
@@ -994,19 +1024,21 @@ test("installed Skipper failure retention preserves known checkpoints and withho
             gatewayTransportCause: "socket-closed",
             gatewayListener: "unavailable",
             runtimeSignal: "thread-start",
-            modelRequestObservation: expected,
-            ...(scenario === "terminal" ? { modelFixtureSelectedTerminalSuccess: true } : {}),
+            ...expected,
             lastTestCheckpoint: refused,
             installedCleanup: "passed",
           });
-          assert.doesNotMatch(
-            published + (await readFile(stageOutput, "utf8")),
-            /private-canary|skipper-earlier|thread\/start/,
-          );
+          checkPublicText(await readFile(stageOutput, "utf8"));
         });
       }
     },
   );
+}
+type RunSelectedFailure = (resultText: string) => string;
+async function selectedFailureRunner({
+  directory,
+  child,
+}: RetentionFiles): Promise<RunSelectedFailure> {
   // Execute the owner's actual selected-result block, without installing a cluster or simulating cleanup.
   const ownerSource = await readFile("scripts/ci/skipper-prepared-git-installed.mjs", "utf8");
   const selectedBlock = ownerSource.slice(
@@ -1014,6 +1046,83 @@ test("installed Skipper failure retention preserves known checkpoints and withho
     ownerSource.indexOf("  const summary = await read(privateResult);"),
   );
   assert.ok(selectedBlock.includes('assert.fail("selected test runner failed")'));
+  return (resultText: string) => {
+    const selected = child(`
+          import assert from "node:assert/strict";
+          import { join, resolve } from "node:path";
+          import { readSkipperJourney, recordSkipperTestFailure } from "./scripts/ci/skipper-failure-receipt.ts";
+          const directory = ${JSON.stringify(directory)};
+          const env = {};
+          const proof = [];
+          const progress = () => {};
+          const testFailed = true;
+          const resultText = ${JSON.stringify(resultText)};
+          ${selectedBlock}
+        `);
+    assert.equal(selected.status, 1);
+    assert.match(selected.stderr, /AssertionError.*selected test runner failed/);
+    return selected.stderr;
+  };
+}
+function gatewayExecCases(priorStderr: string) {
+  const echoAndFail = (text: string) => [
+    `process.exitCode = 1;process.stderr.write(${JSON.stringify(text)});`,
+  ];
+  return [
+    {
+      name: "entered",
+      // Run the generated receiver and keep its reply, but make the child exit 1.
+      command: (program: string, args: string[]) => [
+        'process.stderr.write("private-canary\\n"); process.exitCode = 1;\n' + program,
+        ...args,
+      ],
+      expectReply: true,
+      expected: { exitCode: 1, helperEntered: true },
+    },
+    {
+      name: "before-entry",
+      // Echoing the invocation argument cannot supply the helper's frame.
+      command: (_program: string, args: string[]) => echoAndFail("\n" + args.at(-1) + "\n"),
+      expected: { exitCode: 1 },
+    },
+    {
+      name: "foreign-entry",
+      checkSetup: () =>
+        assert.ok(
+          /^\nskipper-gateway-entry:[\da-f-]{36}\n$/.test(priorStderr),
+          "Expected a single gateway entry frame from the warm-up",
+        ),
+      command: () => echoAndFail(priorStderr),
+      expected: { exitCode: 1 },
+    },
+    {
+      name: "exit",
+      command: () => ['process.stderr.write("private-canary"); process.exit(23)'],
+      expectPrivateText: true,
+      expected: { exitCode: 23 },
+    },
+    {
+      name: "signal",
+      command: () => ['process.kill(process.pid, "SIGTERM")'],
+      expected: { signal: "SIGTERM" },
+    },
+    {
+      name: "code",
+      command: () => ['process.stdout.write("private-canary")'],
+      maxBuffer: 1,
+      expected: { code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" },
+    },
+  ];
+}
+
+async function checkExecFailures(
+  t: TestContext,
+  files: RetentionFiles,
+  runSelectedFailure: RunSelectedFailure,
+) {
+  const { directory, stageOutput, ledgerPath, outcome, selectedReceipt, readOutputs, transport } =
+    files;
+  const native = journeyRow(released);
   await t.test("gateway exec diagnostics survive the selected failure receipt", async (t) => {
     const exec = promisify(execFile);
     let requests = 0;
@@ -1024,15 +1133,7 @@ test("installed Skipper failure retention preserves known checkpoints and withho
       requests++;
       res.end(JSON.stringify({ choices: [{ message: { content: "reply" } }] }));
     });
-    gateway.listen(0, "127.0.0.1");
-    await once(gateway, "listening");
-    t.after(() => new Promise<void>((done) => gateway.close(() => done())));
-    const address = gateway.address();
-    assert.ok(address && typeof address !== "string");
-    const env = {
-      OPENCLAW_GATEWAY_PORT: String(address.port),
-      OPENCLAW_GATEWAY_PASSWORD: "private-canary",
-    };
+    const env = await listenForGateway(t, gateway);
     const options = {
       gatewayChatPhase: "native-git",
       marker: "private-canary",
@@ -1056,29 +1157,10 @@ test("installed Skipper failure retention preserves known checkpoints and withho
       "reply",
     );
     assert.equal(requests, 1);
-    for (const [name, script, expected] of [
-      [
-        "entered",
-        'process.stderr.write("private-canary\\n"); process.exitCode = 1;',
-        {
-          exitCode: 1,
-          helperEntered: true,
-        },
-      ],
-      ["before-entry", "process.exitCode = 1;", { exitCode: 1 }],
-      ["foreign-entry", "process.exitCode = 1;", { exitCode: 1 }],
-      ["exit", 'process.stderr.write("private-canary"); process.exit(23)', { exitCode: 23 }],
-      ["signal", 'process.kill(process.pid, "SIGTERM")', { signal: "SIGTERM" }],
-      [
-        "code",
-        'process.stdout.write("private-canary")',
-        { code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" },
-      ],
-    ] as const) {
+    for (const scenario of gatewayExecCases(priorStderr)) {
+      const { name, expected, expectReply = false } = scenario;
       await t.test(name, async (t) => {
-        if (name === "foreign-entry") {
-          assert.match(priorStderr, /^\nskipper-gateway-entry:[\da-f-]{36}\n$/);
-        }
+        scenario.checkSetup?.();
         const before = requests;
         let original: unknown;
         let failure: Error | undefined;
@@ -1086,25 +1168,14 @@ test("installed Skipper failure retention preserves known checkpoints and withho
           sendSkipperChat({
             ...options,
             enter: async (_node: string, flag: string, program: string, ...args: string[]) => {
-              // The local execFile replaces kubectl. For the positive case the
-              // generated receiver still runs, and the child reports exit 1.
-              let source = script;
-              if (name === "entered") {
-                source += "\n" + program;
-              }
-              if (name === "before-entry") {
-                // Echoing the invocation argument cannot supply the helper's frame.
-                source += `process.stderr.write(${JSON.stringify("\n" + args.at(-1) + "\n")});`;
-              } else if (name === "foreign-entry") {
-                source += `process.stderr.write(${JSON.stringify(priorStderr)});`;
-              }
-              const localArgs = name === "entered" ? [flag, source, ...args] : [flag, source];
+              // The local execFile replaces kubectl.
+              const localArgs = [flag, ...scenario.command(program, args)];
               try {
                 return (
                   await exec(process.execPath, localArgs, {
                     env,
                     timeout: 10_000,
-                    maxBuffer: name === "code" ? 1 : 1024,
+                    maxBuffer: scenario.maxBuffer ?? 1024,
                   })
                 ).stdout;
               } catch (error) {
@@ -1118,90 +1189,52 @@ test("installed Skipper failure retention preserves known checkpoints and withho
             return error === original;
           },
         );
-        assert.equal(requests, before + Number(name === "entered"));
+        assert.equal(requests, before + Number(expectReply));
         assert.ok(failure);
-        if (name === "entered") {
+        if (expectReply) {
           assert.ok("stdout" in failure && typeof failure.stdout === "string");
           assert.deepEqual(JSON.parse(failure.stdout), { status: 200, content: "reply" });
         }
-        const { value } = await reporter([
-          { type: "test:fail", data: { name, details: { error: { cause: failure } } } },
-        ]).next();
-        assert.equal(typeof value, "string");
-        const reported = JSON.parse(String(value)).data.error;
+        const reported = await reportedError(name, failure);
         assert.deepEqual(reported.diagnostic, {
           kind: "skipper-operation",
           operation: "gateway-exec",
           ...expected,
         });
         t.diagnostic("Reporter already captured " + JSON.stringify(reported.diagnostic));
-        const resultText = runner("gateway-exec", undefined, reported);
-        if (name === "exit") {
+        const resultText = runnerResult(reported);
+        if (scenario.expectPrivateText) {
           // Prove the private runner result has text the public receipt must omit.
           assert.match(resultText, /private-canary/);
         }
         await writeFile(stageOutput, "");
         await writeFile(ledgerPath, native);
-        // Run the owner's selected-result block, preserving its primary failure.
-        const selected = child(`
-          import assert from "node:assert/strict";
-          import { join, resolve } from "node:path";
-          import { readSkipperJourney, recordSkipperTestFailure } from "./scripts/ci/skipper-failure-receipt.ts";
-          const directory = ${JSON.stringify(directory)};
-          const env = {};
-          const proof = [];
-          const progress = () => {};
-          const testFailed = true;
-          const resultText = ${JSON.stringify(resultText)};
-          ${selectedBlock}
-        `);
-        assert.equal(selected.status, 1);
-        assert.match(selected.stderr, /AssertionError.*selected test runner failed/);
-        const destination = join(directory, name + "-exec.json");
-        const writer = outcome(
-          destination,
-          "failure",
-          "selected-test",
-          "passed",
-          await transport(),
-        );
-        assert.equal(writer.status, 0, writer.stderr);
-        const published = await readFile(destination, "utf8");
+        runSelectedFailure(resultText);
+        const published = await selectedReceipt(await transport());
         assert.deepEqual(
-          JSON.parse(published).gatewayExec,
+          published.gatewayExec,
           expected,
           "sanitized failure artifact must retain the already-captured exec diagnostic",
         );
-        assert.equal(JSON.parse(published).lastTestCheckpoint, released);
-        assert.equal(JSON.parse(published).gatewayChatPhase, undefined);
-        assert.doesNotMatch(
-          published + (await readFile(stageOutput, "utf8")),
-          /private-canary|skipper-gateway-entry:|chat\/completions/,
-        );
+        assert.equal(published.lastTestCheckpoint, released);
+        assert.equal(published.gatewayChatPhase, undefined);
+        checkPublicText(await readFile(stageOutput, "utf8"));
       });
     }
 
     // Invalid recorder input must emit no exec fields, even on a known foreign operation.
+    const malformed = {
+      exitCode: "23",
+      signal: "SIGTERM\nprivate-canary",
+      code: "private-canary",
+      helperEntered: "true",
+    };
+    const foreign = { exitCode: 23, signal: "SIGTERM", code: "ENOENT", helperEntered: true };
     for (const operation of ["gateway-exec", "gateway-chat", "native-observation"]) {
       await writeFile(stageOutput, "");
-      await recordSkipperTestFailure(
-        runner(operation, undefined, {
-          diagnostic: {
-            kind: "skipper-operation",
-            operation,
-            ...(operation === "gateway-exec"
-              ? {
-                  exitCode: "23",
-                  signal: "SIGTERM\nprivate-canary",
-                  code: "private-canary",
-                  helperEntered: "true",
-                }
-              : { exitCode: 23, signal: "SIGTERM", code: "ENOENT", helperEntered: true }),
-          },
-        }),
-        ledgerPath,
-        false,
-      );
+      const fields = operation === "gateway-exec" ? malformed : foreign;
+      const diagnostic = { kind: "skipper-operation", operation, ...fields };
+      await recordSkipperTestFailure(runnerResult({ diagnostic }), ledgerPath, false);
       assert.deepEqual(await readOutputs(), {
         skipper_test_operation: operation,
         skipper_last_test_checkpoint: released,
@@ -1227,21 +1260,15 @@ test("installed Skipper failure retention preserves known checkpoints and withho
       },
       { exitCode: undefined, signal: undefined, code: "EACCES", expected: { code: "EACCES" } },
     ];
-    for (const [index, entry] of cases.entries()) {
-      const destination = join(directory, `exec-readback-${index}.json`);
-      assert.equal(
-        outcome(destination, "failure", "selected-test", "passed", {
-          SKIPPER_TEST_OPERATION: "gateway-exec",
-          SKIPPER_GATEWAY_EXEC_EXIT_CODE: entry.exitCode,
-          SKIPPER_GATEWAY_EXEC_SIGNAL: entry.signal,
-          SKIPPER_GATEWAY_EXEC_CODE: entry.code,
-          SKIPPER_GATEWAY_EXEC_HELPER_ENTERED: "true\nprivate-canary",
-        }).status,
-        0,
-      );
-      const published = await readFile(destination, "utf8");
-      assert.deepEqual(JSON.parse(published).gatewayExec, entry.expected);
-      assert.doesNotMatch(published, /private-canary/);
+    for (const entry of cases) {
+      const published = await selectedReceipt({
+        SKIPPER_TEST_OPERATION: "gateway-exec",
+        SKIPPER_GATEWAY_EXEC_EXIT_CODE: entry.exitCode,
+        SKIPPER_GATEWAY_EXEC_SIGNAL: entry.signal,
+        SKIPPER_GATEWAY_EXEC_CODE: entry.code,
+        SKIPPER_GATEWAY_EXEC_HELPER_ENTERED: "true\nprivate-canary",
+      });
+      assert.deepEqual(published.gatewayExec, entry.expected);
     }
     for (const [index, [stage, operation, proofOutcome]] of (
       [
@@ -1271,278 +1298,290 @@ test("installed Skipper failure retention preserves known checkpoints and withho
       }
     }
   });
-  const phaseKey = "SKIPPER_GATEWAY_CHAT_PHASE";
-  const diagnosticCases: {
-    name: string;
-    input: {
-      httpStatus?: unknown;
-      gatewayCategory?: unknown;
-      gatewayTransportCause?: unknown;
-      gatewayFetchElapsedMs?: unknown;
-    };
-    expected: { httpStatus?: number; gatewayCategory?: string; gatewayTransportCause?: string };
-  }[] = [
+}
+type GatewayFields = {
+  httpStatus?: number;
+  gatewayCategory?: string;
+  gatewayTransportCause?: string;
+};
+type DiagnosticInput = Partial<Record<keyof GatewayFields | "gatewayFetchElapsedMs", unknown>>;
+
+type RetentionCase = {
+  name: string;
+  ledger?: string;
+  readDirectory?: boolean;
+  teamReview?: boolean;
+  operation?: "native-observation" | "gateway-chat" | "gateway-exec";
+  phase?: string;
+  diagnostic?: { input: DiagnosticInput; expected: GatewayFields };
+  expectedLast: string;
+  expectedPhase?: string;
+  strictError?: typeof SyntaxError | typeof TypeError;
+  // Omit to stop after the recorder. Otherwise overlay these values on the real workflow output.
+  writerOverrides?: NodeJS.ProcessEnv;
+  partial?: { ledger: string; stderr?: RegExp };
+};
+
+function retentionCases(): RetentionCase[] {
+  const gateway = journeyRow(refused);
+  const native = journeyRow(released);
+  const earlierRefusal = journeyRow(refused, "before-private-git");
+  const team = journeyRow("review-feedback-advanced-same-draft");
+  const retired = journeyRow("owned-agent-retired-cluster-cleanup-still-required");
+  const truncated = (
+    phase: string,
+    { httpStatus = 403, category = "private-canary", tail = "" } = {},
+  ) =>
+    JSON.stringify({
+      phase,
+      httpStatus,
+      category,
+      runtimeSignal: "no-known-signal",
+      modelTurns: null,
+      modelAnswers: null,
+      expectedNonceAnswered: null,
+      tlsErrors: null,
+    }) +
+    "\n" +
+    tail +
+    "{\n";
+  const chat = {
+    operation: "gateway-chat",
+    teamReview: true,
+    ledger: gateway,
+    expectedLast: refused,
+    writerOverrides: {},
+  } as const;
+  const afterRefusal = { ...chat, ledger: earlierRefusal + native, expectedLast: released };
+  const nativeChat = { ...afterRefusal, phase: "native-git", expectedPhase: "native-git" };
+  const permission = { httpStatus: 403, gatewayCategory: "permission" };
+  const timing = {
+    gatewayCategory: "transport",
+    gatewayTransportCause: "socket-closed",
+    gatewayFetchElapsedMs: 12,
+  };
+  const socketFailure = { httpStatus: 0, ...timing };
+  const invalidPhase = "native-git\nprivate-canary";
+  const exec = {
+    ...chat,
+    operation: "gateway-exec",
+    phase: "native-git",
+    writerOverrides: { SKIPPER_GATEWAY_CHAT_PHASE: "native-git" },
+  } as const;
+  const diagnostic = (
+    name: string,
+    input: DiagnosticInput,
+    expected: GatewayFields,
+  ): RetentionCase => ({ ...nativeChat, name, diagnostic: { input, expected } });
+  const rejectedLedger = (
+    name: string,
+    ledger: string,
+    expectedLast: string,
+    strictError: typeof SyntaxError | typeof TypeError,
+  ): RetentionCase => ({ name, ledger, expectedLast, strictError });
+  const transport = { httpStatus: 0, gatewayCategory: "transport" };
+  const deadline = { httpStatus: 0, gatewayCategory: "client-deadline" };
+  const response = { httpStatus: 200, gatewayCategory: "response-json" };
+  return [
     {
+      ...chat,
+      name: "gateway",
+      teamReview: false,
+      ledger: gateway + retired,
+      partial: { ledger: truncated(refused) },
+    },
+    {
+      name: "native",
+      ledger: native + retired,
+      expectedLast: released,
+      writerOverrides: {},
+      partial: { ledger: truncated(released) },
+    },
+    {
+      ...chat,
+      name: "before-private-git",
+      phase: "before-private-git",
+      expectedPhase: "before-private-git",
+    },
+    {
+      ...nativeChat,
       name: "native-git",
-      input: { httpStatus: 403, gatewayCategory: "permission" },
-      expected: { httpStatus: 403, gatewayCategory: "permission" },
+      ledger: earlierRefusal + journeyRow(refused, "native-git") + native,
+      diagnostic: { input: permission, expected: permission },
+      partial: { ledger: truncated(released) },
     },
     {
-      name: "response-json",
-      input: { httpStatus: 200, gatewayCategory: "response-json", gatewayFetchElapsedMs: 12 },
-      expected: { httpStatus: 200, gatewayCategory: "response-json" },
+      ...chat,
+      name: "after-withdrawal",
+      phase: "after-withdrawal",
+      expectedPhase: "after-withdrawal",
     },
+    diagnostic("response-json", { ...response, gatewayFetchElapsedMs: 12 }, response),
+    diagnostic("transport", transport, transport),
     {
-      name: "transport",
-      input: { httpStatus: 0, gatewayCategory: "transport" },
-      expected: { httpStatus: 0, gatewayCategory: "transport" },
-    },
-    {
-      name: "client-deadline",
-      input: { httpStatus: 0, gatewayCategory: "client-deadline" },
-      expected: { httpStatus: 0, gatewayCategory: "client-deadline" },
-    },
-    { name: "status only", input: { httpStatus: 503 }, expected: { httpStatus: 503 } },
-    {
-      name: "category only",
-      input: { gatewayCategory: "timeout" },
-      expected: { gatewayCategory: "timeout" },
-    },
-    {
-      name: "invalid status",
-      input: { httpStatus: "403", gatewayCategory: "permission" },
-      expected: { gatewayCategory: "permission" },
-    },
-    {
-      name: "invalid category",
-      input: { httpStatus: 403, gatewayCategory: "private-canary" },
-      expected: { httpStatus: 403 },
-    },
-    {
-      name: "invalid diagnostics",
-      input: { httpStatus: 99, gatewayCategory: { private: "private-canary" } },
-      expected: {},
-    },
-    {
-      name: "phase on another operation",
-      input: { httpStatus: 403, gatewayCategory: "permission" },
-      expected: {},
-    },
-    {
-      name: "elapsed on another operation",
-      input: {
-        httpStatus: 0,
-        gatewayCategory: "transport",
-        gatewayTransportCause: "socket-closed",
-        gatewayFetchElapsedMs: 12,
+      ...diagnostic("client-deadline", deadline, deadline),
+      partial: {
+        ledger: truncated(refused, { httpStatus: 0, category: "client-deadline", tail: native }),
+        stderr: /Gateway HTTP 0, client-deadline, unknown/,
       },
-      expected: {},
     },
+    diagnostic("status only", { httpStatus: 503 }, { httpStatus: 503 }),
+    diagnostic("category only", { gatewayCategory: "timeout" }, { gatewayCategory: "timeout" }),
+    diagnostic(
+      "invalid status",
+      { ...permission, httpStatus: "403" },
+      { gatewayCategory: "permission" },
+    ),
+    diagnostic(
+      "invalid category",
+      { httpStatus: 403, gatewayCategory: "private-canary" },
+      { httpStatus: 403 },
+    ),
+    diagnostic(
+      "invalid diagnostics",
+      { httpStatus: 99, gatewayCategory: { private: "private-canary" } },
+      {},
+    ),
     {
-      name: "invalid phase",
-      input: {
-        httpStatus: 0,
-        gatewayCategory: "transport",
-        gatewayTransportCause: "socket-closed",
-        gatewayFetchElapsedMs: 12,
-      },
-      expected: { httpStatus: 0, gatewayCategory: "transport" },
-    },
-    {
-      name: "unclassified transport timing",
-      input: {
-        httpStatus: 0,
-        gatewayCategory: "transport",
-        gatewayTransportCause: "other",
-        gatewayFetchElapsedMs: 12,
-      },
-      expected: { httpStatus: 0, gatewayCategory: "transport", gatewayTransportCause: "other" },
-    },
-    {
-      name: "elapsed with missing status",
-      input: {
-        gatewayCategory: "transport",
-        gatewayTransportCause: "socket-closed",
-        gatewayFetchElapsedMs: 12,
-      },
-      expected: { gatewayCategory: "transport" },
-    },
-    ...[undefined, "12", NaN, Infinity, 12.5, -1, 240_001].map((gatewayFetchElapsedMs, index) => ({
-      name: "invalid elapsed " + index,
-      input: {
-        httpStatus: 0,
-        gatewayCategory: "transport",
-        gatewayTransportCause: "socket-closed",
-        gatewayFetchElapsedMs,
-      },
-      expected: {
-        httpStatus: 0,
-        gatewayCategory: "transport",
-        gatewayTransportCause: "socket-closed",
-      },
-    })),
-  ];
-  for (const [
-    name,
-    ledger,
-    teamReview,
-    expected,
-    operation = "native-observation",
-    phase,
-    expectedPhase,
-  ] of [
-    ["gateway", gateway + retired, false, refused, "gateway-chat"],
-    ["native", native + retired, false, released],
-    ...chatCases,
-    ...diagnosticCases
-      .filter(
-        ({ name }) =>
-          name !== "native-git" && name !== "invalid phase" && !name.endsWith("another operation"),
-      )
-      .map(
-        ({ name }) =>
-          [
-            name,
-            earlierRefusal + native,
-            true,
-            released,
-            "gateway-chat",
-            "native-git",
-            "native-git",
-          ] as const,
+      ...diagnostic(
+        "unclassified transport timing",
+        { ...socketFailure, gatewayTransportCause: "other" },
+        { ...transport, gatewayTransportCause: "other" },
       ),
-    ["legacy error after earlier refusal", earlierRefusal + native, true, released, "gateway-chat"],
-    ["invalid phase", gateway, true, refused, "gateway-chat", "native-git\nprivate-canary"],
-    ["phase on another operation", gateway, true, refused, "gateway-exec", "native-git"],
-    ["elapsed on another operation", gateway, true, refused, "gateway-exec", "native-git"],
-    ["truncated", gateway + "  \n" + '{"phase":' + "\n" + native, false, "gateway-chat-refused"],
-    ["array", gateway + "[]\n" + native, false, "gateway-chat-refused"],
-    ["first malformed", "{\n" + gateway, false, "unknown"],
-    ["opposite mode", team + row("private-canary") + retired, false, "unknown"],
-    [
-      "team",
-      team + row("native-commit-confirmed-by-independent-fetch") + retired,
-      true,
-      "review-feedback-advanced-same-draft",
-    ],
-    ["missing", undefined, false, "unknown"],
-    ["unreadable", undefined, false, "unknown"],
-  ] as const) {
-    await t.test(name, async () => {
+      writerOverrides: {
+        SKIPPER_GATEWAY_FETCH_ELAPSED_MS: "12",
+        SKIPPER_GATEWAY_TRANSPORT_CAUSE: "other",
+      },
+    },
+    diagnostic("elapsed with missing status", timing, { gatewayCategory: "transport" }),
+    ...[undefined, "12", NaN, Infinity, 12.5, -1, 240_001].map((gatewayFetchElapsedMs, index) =>
+      diagnostic(
+        "invalid elapsed " + index,
+        { ...socketFailure, gatewayFetchElapsedMs },
+        { ...transport, gatewayTransportCause: "socket-closed" },
+      ),
+    ),
+
+    { ...afterRefusal, name: "legacy error after earlier refusal" },
+    {
+      ...chat,
+      name: "invalid phase",
+      phase: invalidPhase,
+      diagnostic: { input: socketFailure, expected: transport },
+      // Exercise the receipt writer's independent boundary even when the recorder rejected a field.
+      writerOverrides: {
+        SKIPPER_GATEWAY_CHAT_PHASE: invalidPhase,
+        SKIPPER_GATEWAY_FETCH_ELAPSED_MS: "12",
+        SKIPPER_GATEWAY_TRANSPORT_CAUSE: "socket-closed",
+      },
+    },
+    {
+      ...exec,
+      name: "phase on another operation",
+      diagnostic: { input: permission, expected: {} },
+    },
+    {
+      ...exec,
+      name: "elapsed on another operation",
+      diagnostic: { input: socketFailure, expected: {} },
+    },
+    rejectedLedger("truncated", gateway + '  \n{"phase":\n' + native, refused, SyntaxError),
+    rejectedLedger("array", gateway + "[]\n" + native, refused, TypeError),
+    rejectedLedger("first malformed", "{\n" + gateway, "unknown", SyntaxError),
+    {
+      name: "opposite mode",
+      ledger: team + journeyRow("private-canary") + retired,
+      expectedLast: "unknown",
+    },
+    {
+      name: "team",
+      ledger: team + journeyRow("native-commit-confirmed-by-independent-fetch") + retired,
+      teamReview: true,
+      expectedLast: "review-feedback-advanced-same-draft",
+    },
+    { name: "missing", expectedLast: "unknown" },
+    { name: "unreadable", readDirectory: true, expectedLast: "unknown" },
+  ];
+}
+
+async function checkJourneyFailures(
+  t: TestContext,
+  files: RetentionFiles,
+  runSelectedFailure: RunSelectedFailure,
+) {
+  const { directory, stageOutput, ledgerPath, readOutputs, transport, selectedReceipt } = files;
+  for (const scenario of retentionCases()) {
+    await t.test(scenario.name, async () => {
+      const { name, ledger, operation = "native-observation", phase, diagnostic } = scenario;
+      const { expectedLast, expectedPhase, partial } = scenario;
+      const expected = diagnostic?.expected ?? {};
       await rm(ledgerPath, { force: true });
       if (ledger !== undefined) {
         await writeFile(ledgerPath, ledger);
       }
       await writeFile(stageOutput, "");
-      const path = name === "unreadable" ? directory : ledgerPath;
-      let resultText = runner(operation, phase);
-      const diagnosticCase = diagnosticCases.find((entry) => entry.name === name);
-      const expectedDiagnostic = diagnosticCase?.expected ?? {};
-      if (diagnosticCase) {
-        // Typed diagnostics traverse the real reporter, workflow bindings, and receipt writer.
+      const path = scenario.readDirectory ? directory : ledgerPath;
+      // Exercise typed diagnostics through the reporter, real workflow bindings and CLI.
+      let resultText: string;
+      if (diagnostic) {
         const cause = Object.assign(new Error("private-canary"), {
           openclawCiDiagnostic: {
             kind: "skipper-operation",
             operation,
             gatewayChatPhase: phase,
-            ...diagnosticCase.input,
+            ...diagnostic.input,
           },
         });
-        const events = [{ type: "test:fail", data: { name, details: { error: { cause } } } }];
-        const { value } = await reporter(events).next();
-        assert.ok(typeof value === "string");
-        resultText = runner(operation, undefined, JSON.parse(value).data.error);
+        resultText = runnerResult(await reportedError(name, cause));
+      } else {
+        resultText = failedOperation(operation, phase);
       }
-      const result = await recordSkipperTestFailure(resultText, path, teamReview);
-      assert.equal(result.last, expected);
-      if (["truncated", "array", "first malformed"].includes(name)) {
-        await assert.rejects(
-          readSkipperJourney(path, false),
-          name === "array" ? TypeError : SyntaxError,
-        );
+      const result = await recordSkipperTestFailure(resultText, path, scenario.teamReview ?? false);
+      assert.equal(result.last, expectedLast);
+      if (scenario.strictError) {
+        await assert.rejects(readSkipperJourney(path, false), scenario.strictError);
       }
       const outputs = await readOutputs();
       const expectedOutputs: NodeJS.ProcessEnv = {
         skipper_test_operation: operation,
-        skipper_last_test_checkpoint: expected,
-        ...(expectedPhase ? { skipper_gateway_chat_phase: expectedPhase } : {}),
-        ...(expectedDiagnostic.httpStatus !== undefined
-          ? { skipper_http_status: String(expectedDiagnostic.httpStatus) }
-          : {}),
-        ...(expectedDiagnostic.gatewayCategory !== undefined
-          ? { skipper_gateway_category: expectedDiagnostic.gatewayCategory }
-          : {}),
-        ...(expectedDiagnostic.gatewayTransportCause !== undefined
-          ? { skipper_gateway_transport_cause: expectedDiagnostic.gatewayTransportCause }
-          : {}),
+        skipper_last_test_checkpoint: expectedLast,
       };
+      if (expectedPhase) {
+        expectedOutputs.skipper_gateway_chat_phase = expectedPhase;
+      }
+      if (expected.httpStatus !== undefined) {
+        expectedOutputs.skipper_http_status = String(expected.httpStatus);
+      }
+      if (expected.gatewayCategory !== undefined) {
+        expectedOutputs.skipper_gateway_category = expected.gatewayCategory;
+      }
+      if (expected.gatewayTransportCause !== undefined) {
+        expectedOutputs.skipper_gateway_transport_cause = expected.gatewayTransportCause;
+      }
       assert.deepEqual(outputs, expectedOutputs);
-      if (name === "native" || operation !== "native-observation") {
-        const transported = await transport();
-        if (phase && !expectedPhase) {
-          transported[phaseKey] = phase; // Exercise the receipt writer's independent boundary.
-        }
-        if (name === "invalid phase" || name === "unclassified transport timing") {
-          transported.SKIPPER_GATEWAY_FETCH_ELAPSED_MS = "12";
-          transported.SKIPPER_GATEWAY_TRANSPORT_CAUSE = String(
-            diagnosticCase?.input.gatewayTransportCause,
-          );
-        }
-        const destination = join(directory, name + ".json");
-        assert.equal(
-          outcome(destination, "failure", "selected-test", "passed", transported).status,
-          0,
-        );
-        const published = await readFile(destination, "utf8");
-        assert.deepEqual(JSON.parse(published), {
-          version: 1,
-          runId: scope.GITHUB_RUN_ID,
-          attempt: scope.GITHUB_RUN_ATTEMPT,
-          sourceSha,
-          outcome: "failed",
-          lastStage: "selected-test",
+      if (scenario.writerOverrides) {
+        const published = await selectedReceipt({
+          ...(await transport()),
+          ...scenario.writerOverrides,
+        });
+        assert.deepEqual(published, {
+          ...selectedFailure,
           installedCleanup: "passed",
           testOperation: operation,
-          lastTestCheckpoint: expected,
+          lastTestCheckpoint: expectedLast,
           ...(expectedPhase ? { gatewayChatPhase: expectedPhase } : {}),
-          ...expectedDiagnostic,
+          ...expected,
         });
-        assert.doesNotMatch(published, /private-canary|synthetic-canary/);
       }
-      if (["gateway", "native", "native-git", "client-deadline"].includes(name)) {
+      if (partial) {
         // A truncated ledger must preserve both valid diagnostics and the primary failure.
-        const deadline = name === "client-deadline";
-        const diagnostic = JSON.stringify({
-          ...(deadline
-            ? { phase: refused, httpStatus: 0, category: name }
-            : { phase: expected, httpStatus: 403, category: "private-canary" }),
-          runtimeSignal: "no-known-signal",
-          modelTurns: null,
-          modelAnswers: null,
-          expectedNonceAnswered: null,
-          tlsErrors: null,
-        });
-        const tail = deadline ? native : "";
-        await writeFile(ledgerPath, diagnostic + "\n" + tail + "{\n");
+        await writeFile(ledgerPath, partial.ledger);
         await writeFile(stageOutput, "");
-        const failed = child(`
-          import assert from "node:assert/strict";
-          import { join, resolve } from "node:path";
-          import { readSkipperJourney, recordSkipperTestFailure } from "./scripts/ci/skipper-failure-receipt.ts";
-          const directory = ${JSON.stringify(directory)};
-          const env = {};
-          const proof = [];
-          const progress = () => {};
-          const testFailed = true;
-          const resultText = ${JSON.stringify(resultText)};
-          ${selectedBlock}
-        `);
-        assert.equal(failed.status, 1);
-        assert.match(failed.stderr, /AssertionError.*selected test runner failed/);
-        if (deadline) {
-          assert.match(failed.stderr, /Gateway HTTP 0, client-deadline, unknown/);
+        const stderr = runSelectedFailure(resultText);
+        if (partial.stderr) {
+          assert.match(stderr, partial.stderr);
         }
-        assert.doesNotMatch(failed.stderr, /private-canary/);
+        checkPublicText(stderr);
         assert.deepEqual(await readOutputs(), {
           ...expectedOutputs,
           skipper_stage: "selected-test",
@@ -1550,10 +1589,17 @@ test("installed Skipper failure retention preserves known checkpoints and withho
       }
     });
   }
+}
+async function checkMissingResults({
+  ledgerPath,
+  stageOutput,
+  readOutputs,
+  selectedReceipt,
+}: RetentionFiles) {
   // Stale valid ledger diagnostics cannot establish attribution for a missing selected result.
   await writeFile(
     ledgerPath,
-    row("native-command-started") +
+    journeyRow("native-command-started") +
       JSON.stringify({
         phase: refused,
         httpStatus: 403,
@@ -1562,51 +1608,43 @@ test("installed Skipper failure retention preserves known checkpoints and withho
       }) +
       "\n",
   );
-  for (const [index, resultText] of [
+  for (const resultText of [
     "",
     "{}",
     "{malformed",
-    runner("gateway-chat\nprivate-canary"),
-  ].entries()) {
+    failedOperation("gateway-chat\nprivate-canary"),
+  ]) {
     await writeFile(stageOutput, "");
     await recordSkipperTestFailure(resultText, ledgerPath, false);
-    assert.deepEqual(await readOutputs(), {
+    const outputs = await readOutputs();
+    assert.deepEqual(outputs, {
       skipper_test_operation: "unknown",
       skipper_last_test_checkpoint: "gateway-chat-refused",
     });
-    const destination = join(directory, "missing-result-" + index + ".json");
-    const outputs = await readOutputs();
-    assert.equal(
-      outcome(destination, "failure", "selected-test", "passed", {
-        SKIPPER_TEST_OPERATION: outputs.skipper_test_operation,
-        SKIPPER_LAST_TEST_CHECKPOINT: outputs.skipper_last_test_checkpoint,
-      }).status,
-      0,
-    );
-    const published = JSON.parse(await readFile(destination, "utf8"));
+    const published = await selectedReceipt({
+      SKIPPER_TEST_OPERATION: outputs.skipper_test_operation,
+      SKIPPER_LAST_TEST_CHECKPOINT: outputs.skipper_last_test_checkpoint,
+    });
     assert.equal(published.testOperation, "unknown");
     assert.equal(published.httpStatus, undefined);
     assert.equal(published.gatewayCategory, undefined);
     assert.equal(published.lastTestCheckpoint, refused);
-    assert.doesNotMatch(JSON.stringify(published), /synthetic-canary|label/);
+    assert.doesNotMatch(JSON.stringify(published), /label/);
   }
+}
+async function checkInvalidWorkflowFields({ failureReceipt, selectedReceipt }: RetentionFiles) {
   for (const stage of ["selected-test", "install", "verify-proof"]) {
-    const destination = join(directory, stage + "-injected.json");
-    assert.equal(
-      outcome(destination, "failure", stage, undefined, {
-        SKIPPER_TEST_OPERATION:
-          stage !== "selected-test" ? "gateway-chat" : "gateway-chat\nprivate-canary",
-        SKIPPER_LAST_TEST_CHECKPOINT: "gateway-chat-refused\nprivate-canary",
-        SKIPPER_RUNTIME_SIGNAL: "thread-start",
-        SKIPPER_MODEL_REQUEST_OBSERVATION: "observed",
-        SKIPPER_GATEWAY_CHAT_PHASE: "native-git",
-        SKIPPER_HTTP_STATUS: "0",
-        SKIPPER_GATEWAY_CATEGORY: "transport",
-        SKIPPER_GATEWAY_FETCH_ELAPSED_MS: "12",
-      }).status,
-      0,
-    );
-    const published = JSON.parse(await readFile(destination, "utf8"));
+    const published = await failureReceipt(stage, undefined, {
+      SKIPPER_TEST_OPERATION:
+        stage !== "selected-test" ? "gateway-chat" : "gateway-chat\nprivate-canary",
+      SKIPPER_LAST_TEST_CHECKPOINT: "gateway-chat-refused\nprivate-canary",
+      SKIPPER_RUNTIME_SIGNAL: "thread-start",
+      SKIPPER_MODEL_REQUEST_OBSERVATION: "observed",
+      SKIPPER_GATEWAY_CHAT_PHASE: "native-git",
+      SKIPPER_HTTP_STATUS: "0",
+      SKIPPER_GATEWAY_CATEGORY: "transport",
+      SKIPPER_GATEWAY_FETCH_ELAPSED_MS: "12",
+    });
     assert.equal(published.gatewayFetchElapsedMs, undefined);
     assert.equal(published.testOperation, stage === "selected-test" ? "unknown" : undefined);
     assert.equal(published.lastTestCheckpoint, stage === "selected-test" ? "unknown" : undefined);
@@ -1615,22 +1653,19 @@ test("installed Skipper failure retention preserves known checkpoints and withho
     assert.equal(published.gatewayChatPhase, undefined);
     assert.equal(published.httpStatus, undefined);
     assert.equal(published.gatewayCategory, undefined);
-    assert.doesNotMatch(JSON.stringify(published), /private-canary/);
   }
-  const poisoned = join(directory, "invalid-observations.json");
-  assert.equal(
-    outcome(poisoned, "failure", "selected-test", "failed", {
-      SKIPPER_TEST_OPERATION: "gateway-chat",
-      SKIPPER_GATEWAY_CHAT_PHASE: "native-git",
-      SKIPPER_HTTP_STATUS: "0",
-      SKIPPER_GATEWAY_CATEGORY: "transport",
-      SKIPPER_RUNTIME_SIGNAL: "thread-start\nprivate-canary",
-      SKIPPER_MODEL_REQUEST_OBSERVATION: "32",
-      SKIPPER_GATEWAY_TRANSPORT_CAUSE: "unknown-private-canary",
-    }).status,
-    0,
-  );
-  const filtered = JSON.parse(await readFile(poisoned, "utf8"));
+  const chatTransport = {
+    SKIPPER_TEST_OPERATION: "gateway-chat",
+    SKIPPER_GATEWAY_CHAT_PHASE: "native-git",
+    SKIPPER_HTTP_STATUS: "0",
+    SKIPPER_GATEWAY_CATEGORY: "transport",
+  };
+  const filtered = await failureReceipt("selected-test", "failed", {
+    ...chatTransport,
+    SKIPPER_RUNTIME_SIGNAL: "thread-start\nprivate-canary",
+    SKIPPER_MODEL_REQUEST_OBSERVATION: "32",
+    SKIPPER_GATEWAY_TRANSPORT_CAUSE: "unknown-private-canary",
+  });
   assert.equal(filtered.runtimeSignal, undefined);
   assert.equal(filtered.modelRequestObservation, undefined);
   assert.equal(filtered.gatewayCategory, "transport");
@@ -1647,23 +1682,13 @@ test("installed Skipper failure retention preserves known checkpoints and withho
     ["SKIPPER_MODEL_REQUEST_OBSERVATION", "unavailable"],
     ["SKIPPER_MODEL_FIXTURE_SELECTED_TERMINAL_SUCCESS", "1"],
   ] as const) {
-    const path = join(directory, key + ".json");
-    assert.equal(
-      outcome(path, "failure", "selected-test", "passed", {
-        SKIPPER_TEST_OPERATION: "gateway-chat",
-        SKIPPER_GATEWAY_CHAT_PHASE: "native-git",
-        SKIPPER_GATEWAY_CATEGORY: "transport",
-        SKIPPER_HTTP_STATUS: "0",
-        SKIPPER_MODEL_REQUEST_OBSERVATION: "observed",
-        SKIPPER_MODEL_FIXTURE_SELECTED_TERMINAL_SUCCESS: "true",
-        [key]: value,
-      }).status,
-      0,
-    );
-    assert.equal(
-      JSON.parse(await readFile(path, "utf8")).modelFixtureSelectedTerminalSuccess,
-      undefined,
-    );
+    const published = await selectedReceipt({
+      ...chatTransport,
+      SKIPPER_MODEL_REQUEST_OBSERVATION: "observed",
+      SKIPPER_MODEL_FIXTURE_SELECTED_TERMINAL_SUCCESS: "true",
+      [key]: value,
+    });
+    assert.equal(published.modelFixtureSelectedTerminalSuccess, undefined);
   }
 
   // The writer independently validates the values received through the workflow environment.
@@ -1684,60 +1709,33 @@ test("installed Skipper failure retention preserves known checkpoints and withho
     })),
     { operation: "gateway-exec", status: "403", category: "permission", expected: {} },
   ];
+  const timedTransport = {
+    ...chatTransport,
+    SKIPPER_GATEWAY_TRANSPORT_CAUSE: "socket-closed",
+    SKIPPER_GATEWAY_FETCH_ELAPSED_MS: "12",
+  };
   for (const phase of ["before-private-git", "after-withdrawal"]) {
-    const destination = join(directory, phase + "-unexpected-timing.json");
-    const result = outcome(destination, "failure", "selected-test", "passed", {
-      SKIPPER_TEST_OPERATION: "gateway-chat",
+    const published = await selectedReceipt({
+      ...timedTransport,
       SKIPPER_GATEWAY_CHAT_PHASE: phase,
-      SKIPPER_HTTP_STATUS: "0",
-      SKIPPER_GATEWAY_CATEGORY: "transport",
-      SKIPPER_GATEWAY_TRANSPORT_CAUSE: "socket-closed",
-      SKIPPER_GATEWAY_FETCH_ELAPSED_MS: "12",
     });
-    assert.equal(result.status, 0);
-    const published = JSON.parse(await readFile(destination, "utf8"));
     assert.equal(published.gatewayChatPhase, phase);
     assert.equal(published.gatewayTransportCause, "socket-closed");
     assert.equal(published.gatewayFetchElapsedMs, undefined);
   }
-  for (const [index, elapsed] of [
-    undefined,
-    "",
-    "012",
-    "1.2e1",
-    "12 ",
-    "-0",
-    "-1",
-    "12.5",
-    "240001",
-  ].entries()) {
-    const destination = join(directory, "elapsed-injected-" + index + ".json");
-    assert.equal(
-      outcome(destination, "failure", "selected-test", "passed", {
-        SKIPPER_TEST_OPERATION: "gateway-chat",
-        SKIPPER_GATEWAY_CHAT_PHASE: "native-git",
-        SKIPPER_HTTP_STATUS: "0",
-        SKIPPER_GATEWAY_CATEGORY: "transport",
-        SKIPPER_GATEWAY_TRANSPORT_CAUSE: "socket-closed",
-        SKIPPER_GATEWAY_FETCH_ELAPSED_MS: elapsed,
-      }).status,
-      0,
-    );
-    const published = JSON.parse(await readFile(destination, "utf8"));
+  for (const elapsed of [undefined, "", "012", "1.2e1", "12 ", "-0", "-1", "12.5", "240001"]) {
+    const published = await selectedReceipt({
+      ...timedTransport,
+      SKIPPER_GATEWAY_FETCH_ELAPSED_MS: elapsed,
+    });
     assert.equal(published.gatewayFetchElapsedMs, undefined);
   }
-  for (const [index, { operation, status, category, expected }] of injected.entries()) {
-    const destination = join(directory, "injected-" + index + ".json");
-    assert.equal(
-      outcome(destination, "failure", "selected-test", "passed", {
-        SKIPPER_TEST_OPERATION: operation,
-        SKIPPER_HTTP_STATUS: status,
-        SKIPPER_GATEWAY_CATEGORY: category,
-      }).status,
-      0,
-    );
-    const text = await readFile(destination, "utf8");
-    const { testOperation, httpStatus, gatewayCategory } = JSON.parse(text);
+  for (const { operation, status, category, expected } of injected) {
+    const { testOperation, httpStatus, gatewayCategory } = await selectedReceipt({
+      SKIPPER_TEST_OPERATION: operation,
+      SKIPPER_HTTP_STATUS: status,
+      SKIPPER_GATEWAY_CATEGORY: category,
+    });
     assert.equal(testOperation, operation);
     assert.deepEqual(
       { httpStatus, gatewayCategory },
@@ -1747,76 +1745,49 @@ test("installed Skipper failure retention preserves known checkpoints and withho
         ...expected,
       },
     );
-    assert.doesNotMatch(text, /synthetic-canary/);
   }
-});
+}
 
-test("installed Skipper retains only attributed evidence on rejected gateway requests", async (t) => {
+async function prepareGatewayFailureCheck(t: TestContext) {
   const directory = await mkdtemp(join(tmpdir(), "skipper-rejected-request-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const output = join(directory, "steps");
   const ledger = join(directory, "ledger");
+  const receiptPath = join(directory, "receipt.json");
   const original = process.env;
   process.env = { ...original, GITHUB_ACTIONS: "true", GITHUB_OUTPUT: output };
   t.after(() => {
     process.env = original;
   });
   await writeFile(ledger, '{"phase":"native-command-started"}\n');
-  const marker = "private-canary";
-  const listening = { event: "listening" };
-  const matched = { event: "skipper-native-request", id: marker };
-  const before = [listening];
-  const after = [listening, matched];
-  const verify = async (failure: Error, expected: Record<string, unknown>) => {
-    const event = await reporter([
-      { type: "test:fail", data: { name: "gateway", details: { error: { cause: failure } } } },
-    ]).next();
-    const error = JSON.parse(String(event.value)).data.error;
-    assert.equal(error.diagnostic.gatewayFetchElapsedMs, expected.gatewayFetchElapsedMs);
-    const result = {
-      files: [
-        {
-          path: "tests/integration/skipper-prepared-git-installed.test.mjs",
-          tests: [{ status: "failed", error }],
-        },
-      ],
-    };
+  return async (failure: Error, expected: Record<string, unknown>) => {
+    const error = await reportedError("gateway", failure);
+    const expectedElapsed = expected.gatewayFetchElapsedMs;
+    assert.equal(record(error.diagnostic).gatewayFetchElapsedMs, expectedElapsed);
     await writeFile(output, "");
     await recordSkipperCheckpoint("skipper_stage", "selected-test");
-    await recordSkipperTestFailure(JSON.stringify(result), ledger, true);
+    await recordSkipperTestFailure(runnerResult(error), ledger, true);
     await recordSkipperCheckpoint("skipper_installed_cleanup", "failed");
     const steps = await readFile(output, "utf8");
-    const outputs = Object.fromEntries(
-      steps
-        .trim()
-        .split("\n")
-        .map((line) => {
-          const [key, value] = line.split("=");
-          assert.ok(key, "step output must have a key");
-          return [key, value];
-        }),
-    );
+    const rows = steps.trim().split("\n");
+    const outputs = Object.fromEntries(rows.map((line) => line.split("=")));
+    assert.ok(!Object.hasOwn(outputs, ""), "step output must have a key");
     const env = await skipperWorkflowEnvironment(outputs);
-    const expectedElapsed = expected.gatewayFetchElapsedMs;
     const expectedElapsedText = expectedElapsed === undefined ? undefined : String(expectedElapsed);
     assert.equal(outputs.skipper_gateway_fetch_elapsed_ms, expectedElapsedText);
     assert.equal(env.SKIPPER_GATEWAY_FETCH_ELAPSED_MS, expectedElapsedText);
-    const receiptPath = join(directory, "receipt.json");
     await rm(receiptPath, { force: true });
-    const writer = spawnSync(
-      process.execPath,
-      ["scripts/ci/skipper-failure-receipt.ts", receiptPath],
-      {
-        encoding: "utf8",
-        env: {
-          ...env,
-          GITHUB_RUN_ID: "1",
-          GITHUB_RUN_ATTEMPT: "1",
-          GITHUB_SHA: sourceSha,
-          SKIPPER_PROOF_OUTCOME: "failure",
-        },
+    const args = ["scripts/ci/skipper-failure-receipt.ts", receiptPath];
+    const writer = spawnSync(process.execPath, args, {
+      encoding: "utf8",
+      env: {
+        ...env,
+        GITHUB_RUN_ID: "1",
+        GITHUB_RUN_ATTEMPT: "1",
+        GITHUB_SHA: sourceSha,
+        SKIPPER_PROOF_OUTCOME: "failure",
       },
-    );
+    });
     assert.equal(writer.status, 0, writer.stderr);
     const saved = await readFile(receiptPath, "utf8");
     assert.doesNotMatch(steps + saved, /private-canary/);
@@ -1832,6 +1803,70 @@ test("installed Skipper retains only attributed evidence on rejected gateway req
       ...expected,
     });
   };
+}
+
+type TimingInput = {
+  error: Record<string, unknown> | "signal.reason";
+  setupMs?: number;
+  fetchMs: number;
+  phase?: "native-git" | "before-private-git" | "after-withdrawal";
+};
+
+function rejectedFetchCases(marker: string) {
+  const socket = { code: "UND_ERR_SOCKET" };
+  const reset = { code: "ECONNRESET" };
+  const headers = { cause: { code: "UND_ERR_HEADERS_TIMEOUT" } };
+  const transport = (gatewayTransportCause: string, gatewayFetchElapsedMs?: number) => ({
+    category: "transport",
+    gatewayTransportCause,
+    ...(gatewayFetchElapsedMs === undefined ? {} : { gatewayFetchElapsedMs }),
+  });
+  const socketClosed = (elapsedMs?: number) => transport("socket-closed", elapsedMs);
+  const other = transport("other");
+  const untimed = socketClosed();
+  const deadline = { category: "client-deadline", gatewayFetchElapsedMs: 170_004 };
+  return [
+    ["early socket close", { error: { cause: socket }, fetchMs: 12.75 }, socketClosed(12)],
+    ["near-deadline socket close", { error: socket, fetchMs: 169_995 }, socketClosed(169_995)],
+    ["reset", { error: reset, fetchMs: 0.25 }, transport("connection-reset", 0)],
+    ["headers", { error: headers, fetchMs: 240_000 }, transport("headers-timeout", 240_000)],
+    ["overbound socket timing", { error: socket, fetchMs: 240_001 }, untimed],
+    ["nonfinite socket timing", { error: socket, fetchMs: Infinity }, untimed],
+    ["malformed socket timing", { error: socket, fetchMs: NaN }, untimed],
+    ["negative socket timing", { error: socket, fetchMs: -1 }, untimed],
+    ["unknown", { error: { code: marker }, fetchMs: 24 }, other],
+    ["nested", { error: { cause: { cause: reset } }, fetchMs: 42 }, other],
+    ["deadline", { error: "signal.reason", fetchMs: 170_004 }, deadline],
+    ["includes deadline setup", { error: socket, setupMs: 9, fetchMs: 11 }, socketClosed(20)],
+    ["before private Git", { error: socket, fetchMs: 12, phase: "before-private-git" }, untimed],
+    ["after withdrawal", { error: socket, fetchMs: 12, phase: "after-withdrawal" }, untimed],
+  ] as const;
+}
+
+function rejectedFetchProgram(receiver: string, { error, setupMs = 0, fetchMs }: TimingInput) {
+  // The clock must preserve non-finite test inputs that JSON would turn into null.
+  const reason = error === "signal.reason" ? "options.signal.reason" : JSON.stringify(error);
+  return `
+    let now = 7_600;
+    Object.defineProperty(performance, "now", { value: () => now });
+    const signal = AbortSignal.abort();
+    AbortSignal.timeout = (ms) => {
+      if (ms !== 170_000) throw new Error("changed Fetch deadline");
+      now += ${setupMs};
+      return signal;
+    };
+    globalThis.fetch = async (_, options) => { now += ${fetchMs}; throw ${reason}; };
+    ${receiver}
+  `;
+}
+
+test("installed Skipper retains only attributed evidence on rejected gateway requests", async (t) => {
+  const verify = await prepareGatewayFailureCheck(t);
+  const marker = "private-canary";
+  const listening = { event: "listening" };
+  const matched = { event: "skipper-native-request", id: marker };
+  const before = [listening];
+  const after = [listening, matched];
   const options = {
     marker,
     gatewayChatPhase: "native-git",
@@ -1920,95 +1955,38 @@ test("installed Skipper retains only attributed evidence on rejected gateway req
       assert.equal(snapshots.length, 0);
     });
   }
-  for (const [name, error, cause, elapsed, expectedElapsed, phase = "native-git"] of [
-    ["early socket close", { cause: { code: "UND_ERR_SOCKET" } }, "socket-closed", 12.75, 12],
-    ["near-deadline socket close", { code: "UND_ERR_SOCKET" }, "socket-closed", 169_995, 169_995],
-    ["reset", { code: "ECONNRESET" }, "connection-reset", 0.25, 0],
-    [
-      "headers",
-      { cause: { code: "UND_ERR_HEADERS_TIMEOUT" } },
-      "headers-timeout",
-      240_000,
-      240_000,
-    ],
-    ["overbound socket timing", { code: "UND_ERR_SOCKET" }, "socket-closed", 240_001],
-    ["nonfinite socket timing", { code: "UND_ERR_SOCKET" }, "socket-closed", Infinity],
-    ["malformed socket timing", { code: "UND_ERR_SOCKET" }, "socket-closed", NaN],
-    ["negative socket timing", { code: "UND_ERR_SOCKET" }, "socket-closed", -1],
-    ["unknown", { code: marker }, "other", 24],
-    ["nested", { cause: { cause: { code: "ECONNRESET" } } }, "other", 42],
-    ["deadline", undefined, undefined, 170_004, 170_004],
-    ["includes deadline setup", { code: "UND_ERR_SOCKET" }, "socket-closed", 11, 20],
-    [
-      "before private Git",
-      { code: "UND_ERR_SOCKET" },
-      "socket-closed",
-      12,
-      undefined,
-      "before-private-git",
-    ],
-    [
-      "after withdrawal",
-      { code: "UND_ERR_SOCKET" },
-      "socket-closed",
-      12,
-      undefined,
-      "after-withdrawal",
-    ],
-  ] as const) {
+
+  for (const [name, input, expected] of rejectedFetchCases(marker)) {
+    const { phase = "native-git" }: TimingInput = input;
     await t.test(name, async () => {
       const selectedEvents =
         phase === "native-git"
           ? after
           : [listening, { event: "turn-answered", status: 200, text: marker }];
       const snapshots = [before, selectedEvents];
-      let failure: Error | undefined;
       let stdout: string | undefined;
-      await assert.rejects(
-        sendSkipperChat({
-          ...options,
-          gatewayChatPhase: phase,
-          modelEvents: async () => snapshots.shift(),
-          enter: async (command: string, flag: string, receiver: string, ...args: string[]) => {
-            assert.equal(command, "node");
-            assert.equal(flag, "-e");
-            const stub = error ? "throw " + JSON.stringify(error) : "throw options.signal.reason";
-            const program = [
-              "let now = 7_600;",
-              "Object.defineProperty(performance, 'now', { value: () => now });",
-              "const controller = new AbortController(); controller.abort();",
-              "AbortSignal.timeout = (ms) => {",
-              '  if (ms !== 170_000) throw new Error("changed Fetch deadline");',
-              "  now += " + (name === "includes deadline setup" ? 9 : 0) + ";",
-              "  return controller.signal;",
-              "};",
-              "globalThis.fetch = async (_, options) => { now += " + elapsed + "; " + stub + "};",
-              receiver,
-            ].join("\n");
-            stdout = (
-              await promisify(execFile)(process.execPath, [flag, program, ...args], {
-                env: { OPENCLAW_GATEWAY_PASSWORD: marker },
-              })
-            ).stdout;
-            return stdout;
-          },
-        }),
-        (error: Error) => {
-          failure = error;
-          return true;
+      const failure = await sendSkipperChat({
+        ...options,
+        gatewayChatPhase: phase,
+        modelEvents: async () => snapshots.shift(),
+        enter: async (command: string, flag: string, receiver: string, ...args: string[]) => {
+          assert.equal(command, "node");
+          assert.equal(flag, "-e");
+          const program = rejectedFetchProgram(receiver, input);
+          const result = await promisify(execFile)(process.execPath, [flag, program, ...args], {
+            env: { OPENCLAW_GATEWAY_PASSWORD: marker },
+          });
+          stdout = result.stdout;
+          return stdout;
         },
+      }).then(
+        () => assert.fail("Expected Gateway chat to reject"),
+        (error: unknown) => error,
       );
-      assert.ok(failure);
+      assert.ok(failure instanceof Error);
       assert.ok(stdout);
-      const category = cause ? "transport" : "client-deadline";
-      const expectedTiming =
-        expectedElapsed === undefined ? {} : { gatewayFetchElapsedMs: expectedElapsed };
-      assert.deepEqual(JSON.parse(stdout), {
-        status: 0,
-        category,
-        ...(cause ? { gatewayTransportCause: cause } : {}),
-        ...expectedTiming,
-      });
+      assert.deepEqual(JSON.parse(stdout), { status: 0, ...expected });
+      const { category, ...evidence } = expected;
       await verify(failure, {
         testOperation: "gateway-chat",
         gatewayChatPhase: phase,
@@ -2016,8 +1994,7 @@ test("installed Skipper retains only attributed evidence on rejected gateway req
         httpStatus: 0,
         runtimeSignal: "no-known-signal",
         modelRequestObservation: "observed",
-        ...(cause ? { gatewayTransportCause: cause } : {}),
-        ...expectedTiming,
+        ...evidence,
       });
     });
   }
