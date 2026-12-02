@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
 updated: 2026-12-02
-last_updated_session: authoring-run/656b85a1-93f9-4834-8158-138e57990122
+last_updated_session: authoring-run/57132bda-0968-4fb8-b0b5-33c1813ac2d8
 ---
 
 # Production image upgrade flow
@@ -133,11 +133,10 @@ blob, 32 MiB total). `scripts/upgrade-repository-image-probe.ts:main` probes
 before preparation and resume. Its negative control requires an absent socket
 and Docker-confirmed broker exit without OOM or daemon error.
 
-For immutable switches, `prepare_upgrade` validates both Secret identities,
-unrelated data and candidate YAML. `upgrade-evidence.py` binds the snapshots.
-Different immutable Secret data requires a staged successor via
-`--candidate-values`. Prepared attempts keep their recorded Secret. Denied
-mutable Secret update reviews block preparation. Inconclusive reviews warn.
+For immutable switches, `prepare_upgrade` checks both Secret identities,
+unrelated data and candidate YAML. `upgrade-evidence.py` binds snapshots.
+Stage immutable successors with `--candidate-values`. Resume keeps the recorded
+Secret. Denied mutable Secret update reviews block preparation. Inconclusive reviews warn.
 
 `preflight_startup` dry-runs Certificate admission before Jobs (45 seconds,
 including 30 for the webhook). Failure preserves diagnostics and blocks shutdown.
@@ -157,16 +156,16 @@ and CA Secret identities.
 before shutdown. Cleanup advice requires a failed Job whose sole migration event
 confirms refusal. Apply rechecks.
 
-Both Jobs check token files and load settings offline. The API checks themes.
+Both application Jobs load settings offline and check token readability. The API checks themes.
 
 `connectionPlan` keeps private OIDC CA mounts and database preload.
 Read-only `OCC_DATABASE_URL` queries match Installation IDs
 (5 seconds per statement or lock, 15 overall). Logs omit rows and connection errors.
 
-Runtime preflight compares the entire running set, revisions and Configuration
-generations. Missing prerequisites, version 8 admissions or TokenService Harness
-drafts block replacement. Older schemas defer comparison. After handoff,
-confirmed resume requires it before Helm intent.
+Runtime preflight compares running Agents, revisions and Configuration generations.
+Missing prerequisites, version 8 admissions or TokenService Harness drafts block
+replacement. Older schemas skip comparison with a warning. Helm hooks never
+repeat it. After separate migration, resume requires comparison before Helm intent.
 
 `preflight_resume` rechecks history and writer identities until Helm completes.
 Log reads verify Job/Pod identities and reject NUL.
@@ -204,7 +203,7 @@ finishing Installation writes. `new_attempt` synchronizes evidence before
 publishing pointers. Failed identity or history checks keep writers stopped.
 A verified candidate or recovery successor skips Helm submission.
 
-Before retry preparation or preflight, verify the submitted migration mode.
+Verify the submitted migration mode before retry or preflight.
 At the original separate revision, check both handoff identities, ownership
 labels, zero replicas, no deletion, Pod absence and the Worker receipt.
 Recheck Helm status and terminal initializers before submission.
@@ -365,6 +364,8 @@ requires no Agents or Secrets.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-02 10:43: Distinguish hook migration from separate resume. (authoring-run/57132bda-0968-4fb8-b0b5-33c1813ac2d8 - 55ca034a81c5fc8ec452e0d5a1185c06589fe69d)
 
 - 2026-12-02 10:15: Recheck all runtime replacements after migration. (authoring-run/656b85a1-93f9-4834-8158-138e57990122 - ce875e99c1b116e5257e224a57d7021172bcf911)
 

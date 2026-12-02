@@ -312,19 +312,22 @@ With repository credentials, also pass `--controller-image` (current
 digest) and `--broker-image` (selected digest). The worker and broker still restart.
 
 Preparation requires complete authorized inventory without pending deployments.
-Each running Agent needs a ready Namespace, readable active revision and
-Configuration. Preflight compares the full set, even when empty. An active revision with staged
-credentials or a draft selecting a TokenService Harness source blocks replacement.
+Each running Agent needs a ready Namespace, readable active revision and Configuration.
+Staged credentials on the active revision or a TokenService Harness source on
+the draft block replacement.
+
+Preflight compares the full running set, even when empty. On older schemas it
+warns and skips comparison. If the Helm hook migrates that schema, the helper
+never repeats the comparison. Keep the maintenance freeze.
 
 - **Before shutdown**, review draft warnings. For blocked credentials, schedule
   downtime, complete Agent Stop, upgrade with fresh evidence and deploy affected
   Agents separately. For missing revisions, preflight lists up to ten Agents by
-  ID, name and Namespace. Stop, delete or successfully deploy them before retrying.
-- **On resume**, keep stopped writers offline. Preserve the original evidence and
-  [reconcile the upgrade](#recover-from-a-partial-failure). After separate migration,
-  check both database targets. Older schemas can defer comparison before migration.
-  With `--migration-history-checked`, the API must verify replacements before
-  the first Helm request.
+  ID, name and Namespace. Stop, delete or deploy them successfully before retrying.
+- **On refusal during resume**, keep stopped writers offline.
+  [Reconcile the original attempt](#recover-from-a-partial-failure) and preserve
+  its evidence. After separate migration, verify both database targets.
+  `--migration-history-checked` requires comparison before the first Helm request.
 
 Deployment checks Drivers, credentials, plugins and repositories. Older images
 or oversized drafts can defer Configuration checks until deployment.
@@ -333,8 +336,8 @@ The helper sets both Compute images, stops OCC, updates the mutable Installation
 Secret or selects its staged immutable successor, then runs Helm. The checksum
 restarts the API and Worker on the selected controller image.
 
-After recovery, each recorded running Agent needs a successful deployment, new
-selected revision and `Running`, `Ready` Pods on the requested digest.
+Each recorded Agent needs a successful deployment, new selected revision
+and `Running`, `Ready` Pods on the requested digest.
 For refusals, use the reported Agent and reason to
 [correct the problem and resume](production-upgrade-recovery.md#correct-a-refused-agent-deployment).
 Stopped and deleting Agents remain untouched. An empty fleet saves the selection
@@ -346,7 +349,8 @@ The helper runs read-only `openclaw doctor --lint --json --severity-min error`
 sequentially in replacement gateways, allowing `--timeout-seconds` each.
 Doctor shares the gateway memory limit. Waiting for free memory cannot prevent
 OOM kills. A reported error fails the upgrade. After the last check, eviction,
-replacement, restart or a gateway that is not Ready also fails the upgrade. Inspect `status/*.doctor.*` and follow
+replacement, restart or a gateway that is not Ready also fails the upgrade.
+Inspect `status/*.doctor.*` and follow
 [Doctor recovery](production-upgrade-recovery.md#correct-a-doctor-failure).
 Gateways run `doctor --fix` themselves only
 for [older state](../../reference/drivers/kubernetes-compute/storage-and-credentials.md#gateway-storage).
@@ -355,8 +359,7 @@ for [older state](../../reference/drivers/kubernetes-compute/storage-and-credent
 Upgraded runtime image; controller image remained unchanged and <count> running Agents selected new revisions.
 ```
 
-To release both images together, pass both options; one Helm release applies
-both before deploying the recorded fleet.
+Pass both image options for one Helm release before fleet deployment.
 
 ## Verify the release
 
