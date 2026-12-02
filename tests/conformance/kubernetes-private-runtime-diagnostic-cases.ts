@@ -1099,32 +1099,36 @@ function apiExceptionConstructor(): KubernetesSdk["ApiException"] {
 }
 
 type WorkspaceFixture = ReturnType<typeof workspaceSetupFixture>;
-type SecretWriteRequest = Parameters<
-  WorkspaceFixture["clients"]["batch"]["createNamespacedJob"]
->[0];
+type SecretWrite = WorkspaceFixture["clients"]["batch"]["createNamespacedJob"];
+type SecretWriteRequest = Parameters<SecretWrite>[0];
 type SecretWriteMethod = "createNamespacedSecret" | "replaceNamespacedSecret";
 
 function replaceSecretWrite(
   core: WorkspaceFixture["clients"]["core"],
   method: SecretWriteMethod,
-  replace: (
-    request: SecretWriteRequest,
-    send: WorkspaceFixture["clients"]["batch"]["createNamespacedJob"],
-  ) => ReturnType<WorkspaceFixture["clients"]["batch"]["createNamespacedJob"]>,
+  target: RegExp,
+  reject: (request: SecretWriteRequest) => never,
 ) {
   // The workspace fixture adds these methods to core dynamically with the same writer it
   // uses for Jobs. Keep the original method for every Secret outside the target pattern.
   const send: unknown = Reflect.get(core, method);
   assert.equal(typeof send, "function");
   Object.assign(core, {
-    [method]: (request: SecretWriteRequest) =>
-      replace(request, send as WorkspaceFixture["clients"]["batch"]["createNamespacedJob"]),
+    [method]: async (request: SecretWriteRequest) =>
+      target.test(request.body.metadata.name) ? reject(request) : (send as SecretWrite)(request),
   });
 }
 
 function prepareWorkspace({ driver, revision, context }: WorkspaceFixture) {
   const input: ComputeRevisionContext = { ...context, secretEnvironment: [] };
   return driver.prepareRevision(revision, input);
+}
+
+function rejection(operation: Promise<unknown>, message: string) {
+  return operation.then<never, unknown>(
+    () => assert.fail(message),
+    (failure) => failure,
+  );
 }
 
 export async function checkPrivateSecretWriteApiAnswers(embedded: boolean) {
@@ -1196,22 +1200,16 @@ export async function checkPrivateSecretWriteApiAnswers(embedded: boolean) {
     const method = `${write}NamespacedSecret` as const;
     let rejected = 0;
     const written: string[] = [];
-    replaceSecretWrite(clients.core, method, async (request, send) => {
-      if (target.name.test(request.body.metadata.name)) {
-        rejected += 1;
-        assert.ok(request.body.data);
-        written.push(...Object.values(request.body.data));
-        // The client's own error keeps the answer as JSON text and echoes it in its
-        // message; this answer also echoes the submitted Secret.
-        const answer = { kind: "Status", code: status, reason, message: request.body };
-        throw new ApiException(status, "Unknown API Status Code!", JSON.stringify(answer), {});
-      }
-      return send(request);
+    replaceSecretWrite(clients.core, method, target.name, (request) => {
+      rejected += 1;
+      assert.ok(request.body.data);
+      written.push(...Object.values(request.body.data));
+      // The client's own error keeps the answer as JSON text and echoes it in its
+      // message; this answer also echoes the submitted Secret.
+      const answer = { kind: "Status", code: status, reason, message: request.body };
+      throw new ApiException(status, "Unknown API Status Code!", JSON.stringify(answer), {});
     });
-    const error = await target.run(fixture).then<never, unknown>(
-      () => assert.fail("the private Secret write must fail"),
-      (failure) => failure,
-    );
+    const error = await rejection(target.run(fixture), "the private Secret write must fail");
     assert.equal(rejected, 1, "a mutating write is never retried inside the pass");
     assert.ok(error instanceof Error);
     if (transient) {
@@ -1277,18 +1275,15 @@ export async function checkPrivateSecretWriteTransportFailures(
     for (const code of ["EPIPE", "ECONNABORTED"]) {
       const fixture = workspaceSetupFixture(embedded);
       const clients = await fixture.driver.apiClients;
-      replaceSecretWrite(clients.core, "createNamespacedSecret", async (request, create) => {
-        if (target.name.test(request.body.metadata.name)) {
-          // The client's fetch rejects with the socket error as its cause.
-          throw new TypeError("fetch failed", {
-            cause: Object.assign(new Error(`write ${code}`), { code, syscall: "write" }),
-          });
-        }
-        return create(request);
+      replaceSecretWrite(clients.core, "createNamespacedSecret", target.name, () => {
+        // The client's fetch rejects with the socket error as its cause.
+        throw new TypeError("fetch failed", {
+          cause: Object.assign(new Error(`write ${code}`), { code, syscall: "write" }),
+        });
       });
-      const error = await prepareWorkspace(fixture).then<never, unknown>(
-        () => assert.fail("the private Secret write must fail"),
-        (failure) => failure,
+      const error = await rejection(
+        prepareWorkspace(fixture),
+        "the private Secret write must fail",
       );
       assert.ok(error instanceof TransientDependencyError);
       assert.equal(error.name, "TransientDependencyError");
@@ -1316,17 +1311,14 @@ export async function checkPrivateSecretWriteTransportFailures(
         deadline = new AbortController();
         return deadline.signal;
       });
-      replaceSecretWrite(clients.core, "createNamespacedSecret", async (request, create) => {
-        if (!target.name.test(request.body.metadata.name)) {
-          return create(request);
-        }
+      replaceSecretWrite(clients.core, "createNamespacedSecret", target.name, () => {
         assert.ok(deadline);
         deadline.abort(new DOMException("The operation timed out.", "TimeoutError"));
         throw deadline.signal.reason;
       });
-      const error = await prepareWorkspace(fixture).then<never, unknown>(
-        () => assert.fail("the private Secret write must fail"),
-        (failure) => failure,
+      const error = await rejection(
+        prepareWorkspace(fixture),
+        "the private Secret write must fail",
       );
       timeout.mock.restore();
       assert.ok(error instanceof TransientDependencyError);
@@ -1347,10 +1339,7 @@ export async function checkPrivateSecretWriteTransportFailures(
     const clients = await fixture.driver.apiClients;
     const owner = new AbortController();
     const cancellation = new Error("revision pass cancelled");
-    replaceSecretWrite(clients.core, "createNamespacedSecret", async (request, create) => {
-      if (!target.name.test(request.body.metadata.name)) {
-        return create(request);
-      }
+    replaceSecretWrite(clients.core, "createNamespacedSecret", target.name, () => {
       // The owner cancels while the write is in flight, and the client rejects with the
       // reason of the request's signal, which follows the owner's.
       const signal = currentComputeAbortSignal();
@@ -1385,10 +1374,7 @@ export async function checkPreparationTimeoutAndApiStatuses(context: TestContext
       deadline.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
       throw deadline.signal.reason;
     };
-    const error = await prepareWorkspace(fixture).then<never, unknown>(
-      () => assert.fail("the Namespace read must time out"),
-      (failure) => failure,
-    );
+    const error = await rejection(prepareWorkspace(fixture), "the Namespace read must time out");
     timeout.mock.restore();
     assert.ok(error instanceof TransientDependencyError);
     assert.equal(error.name, "TransientDependencyError");
@@ -1418,10 +1404,7 @@ export async function checkPreparationTimeoutAndApiStatuses(context: TestContext
         {},
       );
     };
-    const error = await prepareWorkspace(fixture).then<never, unknown>(
-      () => assert.fail("the Namespace read must be refused"),
-      (failure) => failure,
-    );
+    const error = await rejection(prepareWorkspace(fixture), "the Namespace read must be refused");
     assert.equal(error instanceof TransientDependencyError, status === 500);
     assert.deepEqual(fixture.driver.describePrepareRevisionFailure(error), {
       code,
@@ -1437,7 +1420,13 @@ export async function checkPreparationTimeoutAndApiStatuses(context: TestContext
     const diagnostic = fixture.driver.describePrepareRevisionFailure(
       new DOMException("The operation was aborted.", name),
     );
-    assert.equal(diagnostic.code, "KUBERNETES_PREPARATION_FAILED", name);
+    const expected = {
+      code: "KUBERNETES_PREPARATION_FAILED",
+      stage: "prepare_revision",
+      errorClass: "KubernetesPreparationFailure",
+      message: "Kubernetes revision preparation failed.",
+    };
+    assert.deepEqual(diagnostic, expected, name);
     assert.equal(Object.hasOwn(diagnostic, "status"), false, name);
   }
 }
@@ -1478,10 +1467,7 @@ export async function checkPreparationGatewayFailure() {
     fixture.driver.nodeEnrollment.createSetup = async () => {
       throw failure;
     };
-    const error = await prepareWorkspace(fixture).then<never, unknown>(
-      () => assert.fail("workspace node enrollment must fail"),
-      (rejected) => rejected,
-    );
+    const error = await rejection(prepareWorkspace(fixture), "workspace node enrollment must fail");
     assert.equal(error, failure);
     assert.deepEqual(fixture.driver.describePrepareRevisionFailure(error), {
       code: "AGENT_GATEWAY_UNAVAILABLE",
@@ -1514,7 +1500,9 @@ export async function checkPreparationGatewayFailure() {
     const diagnostic = workspaceSetupFixture(false).driver.describePrepareRevisionFailure(
       new TransientDependencyError("agent_gateway", "unreachable", message),
     );
+    const label = JSON.stringify(message);
     assert.equal(diagnostic.code, "AGENT_GATEWAY_UNAVAILABLE");
-    assert.equal(diagnostic.message, kept ? message : undefined, JSON.stringify(message));
+    assert.equal(diagnostic.message, kept ? message : undefined, label);
+    assert.equal(Object.hasOwn(diagnostic, "message"), kept, label);
   }
 }
