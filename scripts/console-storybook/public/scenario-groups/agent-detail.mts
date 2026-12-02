@@ -2496,10 +2496,10 @@ export function createAgentDetailScenarios({
         description:
           "While viewing current v6, deployment activity reports failed v7 with bounded startup failure evidence. Open v7 Logs selects that failed version and brings its output into view.",
         steps: [
-          "Above the facts, the failure is one danger status block: a red stripe on a light red wash, the label DEPLOYMENT FAILED · V7, the title This Agent may be offline, and CONVERGENCE_DEADLINE_EXCEEDED in code at the end of the first sentence. Open v7 Logs is the page's one filled button; at 390 wide it spans the block.",
-          "In Deployment details, the three step tiles are white cards with a light edge; only the failed Deployment work tile has a red wash, and each marker carries its step's colour.",
+          "Above the facts, check for one red-striped danger block on a light red background. It is labeled Deployment failed · v7, with the heading This Agent may be offline and CONVERGENCE_DEADLINE_EXCEEDED in monospace in the diagnosis. Open v7 Logs is the only filled button. It sits beside the diagnosis at 1440 px and below it at 920 and 390 px. At 390 px it spans the block.",
+          "Open the Deployment tab and expand Deployment details. All three step tiles have a light edge. The failed Deployment work tile has a red wash and the other two are white. Each marker carries its step's colour.",
           'In Viewing version, v7 includes "Failed" and v6 includes "Selected for service". The status summary also shows the latest failure.',
-          "Select Open v7 Logs in Deployment activity. The version selector changes from v6 to v7 and the Logs tab receives focus and its panel scrolls into view.",
+          "Select Open v7 Logs in the warning above the facts. The version selector changes from v6 to v7 and the Logs tab receives focus and its panel scrolls into view.",
           "Check the simulated Pod status and operational output, then use Back to return to v6. Browsing leaves v6 selected for service.",
         ],
         gap: "Runtime status and output are simulated UI evidence; this story does not verify a live deployment or log read.",
@@ -2522,8 +2522,8 @@ export function createAgentDetailScenarios({
         description:
           "The viewer can inspect failed v7’s runtime status but cannot read log text or deploy. Recovery offers View v7 runtime status in Logs and says whom to ask about logs.",
         steps: [
-          "Check that the startup failure says who can deploy a new version after the fix.",
-          "At 1440 and 390 wide, check that View v7 runtime status in Logs and the advice about checking logs are both visible.",
+          "At 1440 and 390 px, read the service warning first. Check that the startup diagnosis appears once, ends with RUNTIME_MODEL_PROBE_FAILED and explains who can deploy after the fix.",
+          "Check that the advice about log access appears with View v7 runtime status in Logs. Enlarge the text and check that the code, advice and action still fit.",
           "Press Tab to reach the action and Enter to open it. Viewing version changes from v6 to v7 and the Logs tab receives focus.",
           "Inspect the simulated runtime status. Log text, Follow and Download remain unavailable.",
           "Use Back to return to v6. Reach the same action with Tab and press Enter again. Check that v7’s runtime status appears again.",
