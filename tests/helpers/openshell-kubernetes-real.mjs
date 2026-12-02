@@ -149,8 +149,8 @@ function safeKubectlFailure(error, child, signal, nativeTag) {
 
 // The pinned Kubernetes driver, not policy.process, owns workload identity.
 // This k3d fixture leaves sandbox_uid/gid and OpenShift namespace ranges unset:
-// NVIDIA/OpenShell ce58cf8e9b953281352d98a637e41616295b1318
-// crates/openshell-driver-kubernetes/src/config.rs:487,789-824.
+// ai-openshell/openshell 2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2
+// crates/openshell-driver-kubernetes/src/config.rs:493,803-844.
 export const OPENSHELL_KUBERNETES_WORKLOAD_IDENTITY = Object.freeze({ uid: 10001, gid: 10001 });
 
 // Compute's dedicated Codex Harness categories: the workspace, generated images, and Codex
@@ -976,7 +976,7 @@ export function createOpenShellKubernetesFixture({
   openShellHelmPath,
   openShellHelmChart,
   openShellWorkspaceHelmChart,
-  openShellChartVersion = "0.1.9",
+  openShellChartVersion = "0.1.11",
   commandTimeoutMs,
   signal,
 }) {
@@ -1289,6 +1289,8 @@ export function createOpenShellKubernetesFixture({
         "--set=server.disableTls=true",
         "--set=server.auth.allowUnauthenticatedUsers=true",
         "--set=server.drivers.kubernetes.allowDriverConfig=true",
+        // Route Harness HTTP and WebSocket traffic through the Gateway as in the development profile.
+        "--set=gatewayConfig.openshell\\.gateway.enable_gateway_service_routing=true",
         // The gateway rejects every Sandbox template label it does not allow; Harness
         // Pods carry the OCE selector labels that NetworkPolicies and Services match.
         `--set-json=gatewayConfig.openshell\\.drivers\\.kubernetes.allowed_pod_labels=${JSON.stringify(OPENSHELL_HARNESS_POD_LABEL_ALLOWLIST)}`,

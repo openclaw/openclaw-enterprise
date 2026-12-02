@@ -33,9 +33,9 @@ Installation-wide or belong to the Agent's Namespace.
 The endpoint host must be a DNS hostname. A Template can list a private IPv4
 address, but OpenShell cannot compile a credential rule for an IP literal, so
 deployment returns `409`. The [native transport limits](../credential-sources.md#implementation-status)
-apply to Template-backed Sources. On OpenShell 0.1.9 the selected executable or
-one of its descendants can send a matching plaintext request and the proxy can
-inject the key, including on a custom port. [OpenShell #6138](https://github.com/ai-openshell/openshell/pull/6138)
+apply to Template-backed Sources. If the selected executable or one of its
+descendants sends a matching plaintext request, the Proxy may inject the key
+even on a custom port. [OpenShell #6138](https://github.com/ai-openshell/openshell/pull/6138)
 proposes requiring TLS by default. The exception remains until OCE ships and
 verifies that enforcement on credentialed routes.
 
