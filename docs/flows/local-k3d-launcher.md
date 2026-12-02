@@ -1,6 +1,6 @@
 ---
 created: 2026-11-27
-updated: "2026-12-03 02:36"
+updated: "2026-12-03 02:37"
 last_updated_session: "authoring-run/40fda307-64b7-4f40-9402-00799ffa1b03"
 ---
 
@@ -58,8 +58,15 @@ journal. `scripts/k3d:require_state_endpoint` checks that identity before
 displaying, reusing, resetting, or removing existing state. Mutations hold
 the lifecycle lock. A mismatched selection leaves the journal and demo
 markers in place. The same check protects a shared default state directory
-and an explicit directory. See the [launcher guide](../testing/kubernetes.md#develop-with-local-containers-and-k3d)
-for legacy cleanup and socket aliases.
+and an explicit directory. Use a separate state directory for each VM. The
+[launcher guide](../testing/kubernetes.md#develop-with-local-containers-and-k3d)
+shows a rootful Lima example. Expect `Engine: Podman` from `./scripts/k3d info`.
+
+For a journal that predates endpoint recording, clear socket overrides and run
+`./scripts/k3d down` on the original Podman Machine. If an older journal records
+a mutable socket alias, its current target cannot establish the original VM.
+Verify the original VM and resources before using the previous launcher there
+for cleanup. If you cannot verify them, retain the old directory and use a new one.
 
 ### 2. Run the Linux Podman preflight
 
@@ -97,6 +104,8 @@ and teardown for both routes are documented in
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-03 02:37: Locate legacy Machine and socket-alias recovery beside the endpoint check. (authoring-run/40fda307-64b7-4f40-9402-00799ffa1b03 - d95502f415d21f5ec08c615e0ea65e9349253fa1)
 
 - 2026-12-03 02:36: Trace native macOS socket selection and journal ownership checks. (authoring-run/40fda307-64b7-4f40-9402-00799ffa1b03 - 3a5c0c849fcb0ee2b6e4dcebe76fe13434275d3f)
 

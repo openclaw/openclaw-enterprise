@@ -145,8 +145,7 @@ Default kubeconfig, context and unrelated resources stay intact.
 `OCC_K3D_CONTAINER_ENGINE` selects `docker`/`podman`; `OCC_K3D_STATE_DIR` selects its directory.
 See [local k3d image upgrades](../guides/deploy/local-k3d-image-upgrade.md).
 
-On macOS, select a running rootful Lima instance named `podman-rootful` and a
-state directory for the default Codex Harness.
+To use a running rootful Lima VM on macOS:
 
 ```sh
 unset CONTAINER_CONNECTION DOCKER_HOST
@@ -156,17 +155,7 @@ export OCC_K3D_STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/openclaw-enterpr
 ./scripts/k3d info
 ```
 
-Expect `Engine: Podman`. The launcher records the resolved socket path and
-checks it before inspecting or removing this environment. Keep the same
-endpoint and state directory for cleanup. A separate state directory lets
-a second VM run alongside the first.
-
-For state that predates endpoint recording, clear the socket overrides and
-run `./scripts/k3d down` on the original Podman Machine. A forwarded socket
-cannot claim that state. If an older journal records a mutable socket alias,
-its current target cannot establish the original VM. Verify the original VM
-and resources before using the previous launcher there for cleanup. If you
-cannot verify them, retain the old directory and use a new one.
+See [socket selection and legacy cleanup](../flows/local-k3d-launcher.md#1-select-the-engine).
 
 ### Run the real-runtime suite directly
 
