@@ -83,6 +83,8 @@ export function renderNativeAdminAccess(
     recovery(availability: Availability): HTMLElement | null;
     // False when the caller may not save the Agent's Configuration; undefined when unknown.
     configurationEditable?(): boolean | undefined;
+    // Called when a read ends, with whether the access section is shown.
+    settled?(visible: boolean): void;
   },
 ) {
   const statusPath = `${path}/native-admin`;
@@ -338,6 +340,7 @@ export function renderNativeAdminAccess(
       failed = false;
       status.textContent = "";
       updateControls();
+      options?.settled?.(!section.hidden);
       return;
     }
     pending = true;
@@ -395,6 +398,8 @@ export function renderNativeAdminAccess(
         if (rereadAfterPending) {
           rereadAfterPending = false;
           void load();
+        } else {
+          options?.settled?.(!section.hidden);
         }
       }
     }

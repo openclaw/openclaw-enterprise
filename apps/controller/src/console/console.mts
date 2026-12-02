@@ -200,8 +200,9 @@ const loginIntentStorageKey = "occ.console.loginIntent";
 const loginIntentLifetimeMs = 10 * 60 * 1000;
 let pendingIntent: Intent | null = null;
 // The Agent a native link resolved for this account, so its page can offer the launch even when
-// the account cannot read the Namespace.
-let nativeReturn: { owner: string; agentId: string; namespaceId: string } | null = null;
+// the account cannot read the Namespace. It outlives a session that expires, not a sign-out or
+// another account.
+let nativeReturn: { userId: string; agentId: string; namespaceId: string } | null = null;
 // A retained view revalidates each read it made. A paged read keeps its cursor, so it compares
 // data and meta, without the request ID that differs on every call.
 function readSignature(result: unknown, includeMeta = false) {
@@ -2493,6 +2494,9 @@ async function loadPage({
     sessionResolved = true;
     rememberSignedIn(true);
     const owner = sessionOwnerKey(session);
+    if (nativeReturn?.userId !== session.user.id) {
+      nativeReturn = null;
+    }
     // Drafts belong to the session that wrote them: a read retried after an unavailable check
     // keeps them (finding 1935); any other session clears them.
     if (!owner || draftUserId !== owner) {
@@ -2531,7 +2535,11 @@ async function loadPage({
         pendingIntent = null;
         nativeReturn =
           owner && typeof resolved?.agentId === "string" && typeof resolved.namespaceId === "string"
-            ? { owner, agentId: resolved.agentId, namespaceId: resolved.namespaceId }
+            ? {
+                userId: session.user.id,
+                agentId: resolved.agentId,
+                namespaceId: resolved.namespaceId,
+              }
             : null;
         // The return check just allowed this Agent, so a cached status denial is stale.
         if (nativeReturn) {
@@ -3110,7 +3118,8 @@ async function loadPage({
       if (
         owner &&
         namespaceId !== null &&
-        nativeReturn?.owner === owner &&
+        nativeReturn !== null &&
+        nativeReturn.userId === session?.user.id &&
         nativeReturn.agentId === current.agentId &&
         nativeReturn.namespaceId === namespaceId
       ) {
@@ -4665,6 +4674,7 @@ function showAdmissionUnavailable(
 async function logout() {
   loggingOut = true;
   pendingIntent = null;
+  nativeReturn = null;
   forgetLoginIntent();
   takeExternalAttempt();
   clearDrafts();

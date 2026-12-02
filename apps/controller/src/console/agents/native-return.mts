@@ -14,30 +14,29 @@ export function renderNativeReturnAccess(
   view: HTMLElement,
   showUnavailable: () => void,
 ) {
+  // The panel is mounted first: a cached refusal settles before this returns.
+  const panel = element(
+    "section",
+    { className: "state-panel" },
+    element("h2", {}, "Open this Agent"),
+    element(
+      "p",
+      {},
+      "Your access lets you open this Agent’s browser UI. It does not include its Console page.",
+    ),
+  );
+  view.replaceChildren(panel);
   const access = renderNativeAdminAccess(context, agentPath, undefined, {
     versionLabel: () => "current version",
     recovery: () => null,
     configurationEditable: () => false,
+    // A caller the API refuses, on any read including Refresh access, or an Agent without
+    // browser access, gets the Namespace refusal.
+    settled: (visible) => {
+      if (!visible && context.isCurrent()) {
+        showUnavailable();
+      }
+    },
   });
-  view.replaceChildren(
-    element(
-      "section",
-      { className: "state-panel" },
-      element("h2", {}, "Open this Agent"),
-      element(
-        "p",
-        {},
-        "Your access lets you open this Agent’s browser UI. It does not include its Console page.",
-      ),
-      access.launch,
-      access.unavailable,
-      access.section,
-    ),
-  );
-  // A caller the API refuses, or an Agent without browser access, gets the Namespace refusal.
-  void access.ready.then(() => {
-    if (context.isCurrent() && access.section.hidden) {
-      showUnavailable();
-    }
-  });
+  panel.append(access.launch, access.unavailable, access.section);
 }

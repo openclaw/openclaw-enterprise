@@ -3544,7 +3544,7 @@ test("login ignores untrusted returns and resolves an opaque Agent key only afte
 // A caller who may open only this Agent's browser UI signs in from its native link. Their
 // Namespace is unreadable, so the ordinary Agent page cannot render; the link must still lead to
 // the launch, without opening anything or widening what they can read.
-test("a native Agent link offers the launch when the Namespace is unreadable", async (t) => {
+async function nativeOnlyAgent(t: TestContext) {
   const fixture = await createConsoleAppFixture(t);
   await fixture.bootstrap();
   const namespace = namedResource(await fixture.createNamespace("Native only", { ready: true }));
@@ -3562,7 +3562,7 @@ test("a native Agent link offers the launch when the Namespace is unreadable", a
   );
   const host = `${agent.id}.agents.example.test`;
   const statusPath = `**/namespaces/${namespace.id}/agents/${agent.id}/native-admin`;
-  await page.route(statusPath, (route) =>
+  const allow = (route: Route) =>
     route.fulfill(
       envelope({
         status: "available",
@@ -3571,12 +3571,31 @@ test("a native Agent link offers the launch when the Namespace is unreadable", a
         origin: `https://${host}`,
         url: `https://${host}/`,
       }),
-    ),
-  );
+    );
+  const refuse = (route: Route) =>
+    route.fulfill({
+      status: 403,
+      contentType: "application/json",
+      body: JSON.stringify({ error: { code: "FORBIDDEN" } }),
+    });
+  // Answers the Agent's browser access check from now on.
+  const answer = async (handler: typeof allow) => {
+    await page.unroute(statusPath);
+    await page.route(statusPath, handler);
+  };
+  const signIn = async () => {
+    await page.getByLabel("Email", { exact: true }).fill(fixture.credentials.email);
+    await page.getByLabel("Password").fill(fixture.credentials.password);
+    await page.getByRole("button", { name: "Sign in" }).click();
+  };
+  return { fixture, page, key, host, allow, refuse, answer, signIn };
+}
+
+test("a native Agent link offers the launch when the Namespace is unreadable", async (t) => {
+  const { fixture, page, key, host, allow, refuse, answer, signIn } = await nativeOnlyAgent(t);
+  await answer(allow);
   await page.goto(`${fixture.origin}/console/#native-agent=${key}`);
-  await page.getByLabel("Email", { exact: true }).fill(fixture.credentials.email);
-  await page.getByLabel("Password").fill(fixture.credentials.password);
-  await page.getByRole("button", { name: "Sign in" }).click();
+  await signIn();
   await page.getByRole("heading", { name: "Open this Agent" }).waitFor();
   const launch = page.getByRole("link", { name: "Open Agent UI", exact: true });
   await launch.waitFor();
@@ -3586,33 +3605,40 @@ test("a native Agent link offers the launch when the Namespace is unreadable", a
   assert.equal(page.context().pages().length, 1);
 
   // An Agent whose browser access the API refuses keeps the ordinary Namespace refusal.
-  await page.unroute(statusPath);
-  await page.route(statusPath, (route) =>
-    route.fulfill({
-      status: 403,
-      contentType: "application/json",
-      body: JSON.stringify({ error: { code: "FORBIDDEN" } }),
-    }),
-  );
+  await answer(refuse);
   await page.goto(`${fixture.origin}/console/#native-agent=${key}`);
   await page.getByRole("heading", { name: "Namespace unavailable" }).waitFor();
   assert.equal(await page.getByRole("link", { name: "Open Agent UI" }).count(), 0);
 
   // The refusal is cached for the session. After access is restored, the fresh native link
   // must ask again instead of reusing it.
-  await page.unroute(statusPath);
-  await page.route(statusPath, (route) =>
-    route.fulfill(
-      envelope({
-        status: "available",
-        mode: "admin",
-        host,
-        origin: `https://${host}`,
-        url: `https://${host}/`,
-      }),
-    ),
-  );
+  await answer(allow);
   await page.goto(`${fixture.origin}/console/#native-agent=${key}`);
+  await page.getByRole("heading", { name: "Open this Agent" }).waitFor();
+  await page.getByRole("link", { name: "Open Agent UI", exact: true }).waitFor();
+});
+
+test("native Agent recovery reports lost access on Refresh and survives signing in again", async (t) => {
+  const { fixture, page, key, allow, refuse, answer, signIn } = await nativeOnlyAgent(t);
+  await answer(allow);
+  await page.goto(`${fixture.origin}/console/#native-agent=${key}`);
+  await signIn();
+  await page.getByRole("link", { name: "Open Agent UI", exact: true }).waitFor();
+
+  // Access withdrawn after the panel opened: Refresh access ends on the Namespace refusal.
+  await answer(refuse);
+  await page.getByRole("button", { name: "Refresh access" }).click();
+  await page.getByRole("heading", { name: "Namespace unavailable" }).waitFor();
+  assert.equal(await page.getByRole("heading", { name: "Open this Agent" }).count(), 0);
+
+  // An expired session signs in again as the same account and keeps the launch.
+  await answer(allow);
+  await page.goto(`${fixture.origin}/console/#native-agent=${key}`);
+  await page.getByRole("button", { name: "Refresh access" }).waitFor();
+  expireSessions(fixture);
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await page.getByText("Your session has expired").waitFor();
+  await signIn();
   await page.getByRole("heading", { name: "Open this Agent" }).waitFor();
   await page.getByRole("link", { name: "Open Agent UI", exact: true }).waitFor();
 });

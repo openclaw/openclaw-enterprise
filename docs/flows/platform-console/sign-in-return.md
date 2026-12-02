@@ -115,8 +115,9 @@ in the console root fragment. `loadPage` removes the fragment before sign-in and
 retains it across a failed session check, and resolves it only after session
 confirmation with `GET /native-admin/return/:key`.
 A valid authorized response routes to Agent detail. If the account cannot read that Namespace,
-`renderNativeReturnAccess` shows the Agent's browser UI launch instead of a Namespace refusal; a
-refused or disabled launch keeps the refusal. A valid response also forgets the session's cached
+`renderNativeReturnAccess` shows the Agent's browser UI launch instead of a Namespace refusal, also
+after the same account signs in again; a refused or disabled launch, including on Refresh access,
+shows the refusal. A valid response also forgets the session's cached
 denial for that Agent's native status, so the launch checks access again. Failed or malformed
 responses open Agents, and a failed lookup says so once. The [native Agent host](../agent-native-admin.md) redirects
 a qualifying root or chat navigation here. Opening native chat still requires a separate user action.
