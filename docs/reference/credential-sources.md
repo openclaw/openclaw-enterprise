@@ -34,7 +34,9 @@ for implementation details.
 | Custody and delivery   | OCC TokenService stores private material; Proxy owns delivery copies. The [OpenShell custody preview](credential-sources/managed-static.md#preview-openshell-custody) attaches authoritative Providers for static Bearer Sources, including generic keys and PATs, with one binding per Source per Sandbox. It does not support OAuth or GitHub App Sources. Stop and withdrawal detach Providers; Source deletion removes them. Use Stop before replacing an active managed-credential deployment. |
 | Refresh and withdrawal | OCC custody updates delivery copies and checks serving receipts. For OpenShell custody, manual push verifies Provider metadata; verify the running Sandbox separately. Before renewal is due, Git maintenance retries recorded pending delivery with the committed version. See [retry](#retry-credential-delivery) and [withdrawal](credential-sources/withdrawal.md).                                                                                                                             |
 
-OpenShell may inject a credential into a matching plaintext HTTP request on port 443. Executable rules include descendant processes. Substitution is not restricted
+OpenShell 0.1.9 may inject a credential into a matching plaintext HTTP request on
+port 443 or a [custom Codex model port](credential-sources/managed-static.md#custom-openai-compatible-endpoints).
+Executable rules include descendant processes. Substitution is not restricted
 to exact Bearer presentation. Sandbox attach, detach, and activation address the
 Sandbox by name. The [Strands Box preview](drivers/strands-box.md#use-a-managed-openai-source)
 also supports one dedicated Codex Agent with one static OpenAI Source (stop before rotation).
