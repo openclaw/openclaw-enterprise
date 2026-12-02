@@ -2,7 +2,11 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
 import { sanitizeError } from "./failure-redaction.ts";
-import { exercisedLaneStatus, runsFullIntegration } from "./full-integration-coverage.ts";
+import {
+  exercisedLaneStatus,
+  runsFullIntegration,
+  subtestDeclaration,
+} from "./full-integration-coverage.ts";
 import {
   exists,
   issue,
@@ -146,9 +150,20 @@ function validateLaneEvidence(
             file: expectedFile.path,
           }),
         );
+      } else if (observed.subtestDeclaration !== subtestDeclaration(expectedFile)) {
+        issues.push(
+          issue(
+            "subtest-declaration-mismatch",
+            "file evidence came from a different subtest declaration",
+            {
+              lane: laneName,
+              file: expectedFile.path,
+            },
+          ),
+        );
       } else {
         const cases: readonly unknown[] = tests;
-        validateExpectedTests(expectedFile.path, expectedFile.expectedTests, cases, issues);
+        validateExpectedTests(expectedFile, cases, issues);
       }
       if (
         observed.cleanup != null &&

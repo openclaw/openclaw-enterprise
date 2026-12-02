@@ -53,6 +53,14 @@
       "expectedTests": [
         "OpenShell optional Slack withdrawal preserves model, Google, independent policy, and Source custody"
       ],
+      "expectedSubtests": {
+        "file": "tests/helpers/openshell-optional-plugin-withdrawal.ts",
+        "names": [
+          "Native MCP call reaches the imported server with its selected credential",
+          "MCP policy forwards the selected tool and blocks the excluded tool",
+          "The mixed package mounts and runs the imported skill"
+        ]
+      },
       "requiredEnv": [
         "OCC_TEST_KUBERNETES_KUBECONFIG",
         "OCC_TEST_KUBERNETES_CONTEXT",

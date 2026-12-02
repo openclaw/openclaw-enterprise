@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFile, symlink, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { exercisedLaneStatus } from "../../scripts/ci/full-integration-coverage.ts";
 import { finiteConversationScenarios } from "../fixtures/ci-runner-finite-conversation.ts";
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
 import {
@@ -42,6 +46,455 @@ function readDiagnosticFailure(text: string) {
 }
 
 export function registerReporterCases() {
+  test("run and aggregate require each declared subtest once under its own parent", async (t) => {
+    const root = await fixture(t);
+    // Avoid a typeless-package warning injecting a task-queue frame into Node’s test location.
+    await writeFile(join(root, "package.json"), JSON.stringify({ type: "module" }));
+    const path = "tests/integration/parent.test.ts";
+    const source = "scripts/ci/children.ts";
+    const { statePath, resultsPath } = runnerArtifactPaths(root, "nested");
+    const declaration = {
+      path,
+      expectedTests: ["parent"],
+      expectedSubtests: { file: source, names: ["a", "b"] },
+    };
+    await writeRunnerManifest(root, { lanes: { nested: { files: [declaration] } } });
+    await writeFile(
+      join(root, source),
+      "export const child = (t, name) => t.test(name, () => {});",
+    );
+    const run = laneArgs(root, "nested", statePath, resultsPath);
+    const aggregate = [
+      "aggregate",
+      "nested",
+      "--root",
+      root,
+      "--manifest",
+      "manifest.json",
+      "--results-dir",
+      join(root, "results"),
+    ];
+    const writeCases = (parent: string[], other: string[], duplicate = false) =>
+      writeFile(
+        join(root, path),
+        [
+          'import test from "node:test";',
+          'import { writeFileSync } from "node:fs";',
+          'import { child } from "../../scripts/ci/children.ts";',
+          'writeFileSync("entered", "yes");',
+          `test("parent", async t => { for (const name of ${JSON.stringify(parent)}) await child(t, name);`,
+          duplicate
+            ? 'await Promise.resolve().then(t.test.bind(t, "b", { skip: "duplicate" }, () => {}));'
+            : "",
+          "});",
+          `test("other", async t => { for (const name of ${JSON.stringify(other)}) await child(t, name); });`,
+        ].join("\n"),
+      );
+
+    // A required child is never a standalone selection. Reject it before loading the file.
+    await writeCases(["a", "b"], []);
+    const focused = runRunnerSync([...run, "--file", path, "--test-name", "a"]);
+    assert.equal(focused.status, 1, focused.stderr);
+    assert.match(focused.stderr, /invalid-test-selection/);
+    await assert.rejects(readFile(join(root, "entered")), { code: "ENOENT" });
+
+    const valid = runRunnerSync(run);
+    assert.equal(valid.status, 0, valid.stderr);
+    const accepted = runRunnerSync(aggregate);
+    assert.equal(accepted.status, 0, accepted.stderr);
+
+    // Re-read the actual receipt with only the child's parent changed. Names, depths,
+    // statuses and counts still match, so a flat name check would accept the wrong parent.
+    const summary = parseRunnerRecord(await readFile(resultsPath, "utf8"), "lane result");
+    const file = firstRunnerRecord(summary.files, "file");
+    const rows = runnerNamedRows(file.tests, "tests");
+    const child = requireTestResult(rows, "b");
+    file.tests = rows;
+    const original = { ...child };
+    for (const change of [
+      { parentId: requireTestResult(rows, "other").testId },
+      { testId: undefined },
+      { testId: requireTestResult(rows, "a").testId },
+      { file: path },
+      { nesting: 2 },
+    ]) {
+      Object.assign(child, original, change);
+      await writeFile(resultsPath, JSON.stringify(summary));
+      const rejected = runRunnerSync(aggregate);
+      assert.equal(rejected.status, 1, rejected.stderr);
+      assert.match(rejected.stdout, /invalid-subtest-evidence/);
+    }
+
+    // Node omits the source location when a bound test is called from a Promise callback.
+    // Its skipped duplicate must survive accounting in both the run and its saved receipt.
+    await writeCases(["a", "b"], [], true);
+    const duplicate = runRunnerSync(run);
+    assert.equal(duplicate.status, 1, duplicate.stderr);
+    assert.match(duplicate.stderr, /unexpected-skip/);
+    const duplicateSummary = parseRunnerRecord(await readFile(resultsPath, "utf8"), "lane result");
+    assert.equal(runnerRecord(duplicateSummary.counts, "counts").skipped, 1);
+    const duplicateAggregate = runRunnerSync(aggregate);
+    assert.equal(duplicateAggregate.status, 1, duplicateAggregate.stdout);
+
+    for (const [parent, other] of [
+      [["a"], []],
+      [["a", "a", "b"], []],
+      [["a", "replacement"], []],
+      [["a"], ["b"]],
+    ] as const) {
+      await writeCases([...parent], [...other]);
+      const result = runRunnerSync(run);
+      assert.equal(result.status, 1, result.stderr);
+      assert.match(result.stderr, /invalid-subtest-evidence/);
+    }
+
+    // A real child assertion exercises coverage, but the same receipt cannot prove
+    // coverage if the failed child came from another parent.
+    await writeCases(["a", "b"], []);
+    await writeFile(
+      join(root, source),
+      'import assert from "node:assert/strict"; export const child = (t, name) => t.test(name, () => assert.notEqual(name, "b"));',
+    );
+    const failed = runRunnerSync(run, { GITHUB_WORKFLOW: "CI" });
+    assert.equal(failed.status, 1, failed.stderr);
+    const cleanup = fileURLToPath(new URL("../../scripts/ci/cleanup.ts", import.meta.url));
+    const cleaned = spawnSync(
+      process.execPath,
+      [cleanup, "--state", statePath, "--results", resultsPath],
+      { encoding: "utf8" },
+    );
+    assert.equal(cleaned.status, 0, cleaned.stderr);
+    const exercised = parseRunnerRecord(await readFile(resultsPath, "utf8"), "failed lane");
+    assert.equal(exercisedLaneStatus(exercised, [declaration]), "failed");
+    const failedFile = firstRunnerRecord(exercised.files, "file");
+    const failedRows = runnerNamedRows(failedFile.tests, "tests");
+    requireTestResult(failedRows, "b").parentId = requireTestResult(failedRows, "other").testId;
+    failedFile.tests = failedRows;
+    assert.equal(exercisedLaneStatus(exercised, [declaration]), undefined);
+  });
+
+  test("nested receipts keep private labels out of output without matching a displayed alias", async (t) => {
+    const root = await fixture(t);
+    await writeFile(join(root, "package.json"), JSON.stringify({ type: "module" }));
+    const path = "tests/integration/private.test.ts";
+    const absolute = join(root, path);
+    const source = "scripts/ci/children.ts";
+    const marker = "private-child-value-98432109";
+    const { resultsPath } = runnerArtifactPaths(root, "nested");
+    // The runner logs its diagnostics locator. Keep it outside the private source root.
+    const { statePath } = runnerArtifactPaths(await fixture(t), "nested");
+    await writeFile(
+      join(root, source),
+      "export const child = (t, name) => t.test(name, () => {});",
+    );
+    // The checkout path the caller supplies can differ from the physical path Node reports.
+    const alias = join(await fixture(t), "alias");
+    await symlink(root, alias, "dir");
+    const privateName = join(alias, "client-case");
+    for (const { expected, actual, extra = "", exit, checkout = root } of [
+      { expected: privateName, actual: privateName, checkout: alias, exit: 0 },
+      {
+        expected: privateName,
+        actual: "child",
+        checkout: alias,
+        exit: 1,
+        extra: `await Promise.resolve().then(t.test.bind(t, ${JSON.stringify(privateName)}, { skip: true }, () => {}));`,
+      },
+      {
+        expected: privateName,
+        actual: "child",
+        checkout: alias,
+        exit: 1,
+        extra: `await Promise.resolve().then(t.test.bind(t, ${JSON.stringify(privateName)}, () => { throw new Error(${JSON.stringify("failure " + privateName)}); }));`,
+      },
+      { expected: path, actual: absolute, exit: 1 },
+      { expected: absolute, actual: path, exit: 1 },
+      { expected: absolute, actual: absolute, exit: 0 },
+      { expected: "(redacted test)", actual: absolute, exit: 1 },
+      { expected: path, actual: path, extra: "await child(t, import.meta.filename);", exit: 0 },
+      {
+        expected: "child",
+        actual: "child",
+        exit: 1,
+        extra:
+          'await Promise.resolve().then(t.test.bind(t, "prefix " + import.meta.filename, () => { throw new Error("failed"); }));',
+      },
+      {
+        expected: "child",
+        actual: "child",
+        exit: 1,
+        extra:
+          'await Promise.resolve().then(t.test.bind(t, process.env.PRIVATE_CASE, () => { throw new Error("failed"); }));',
+      },
+      ...["skip", "todo"].map((status) => ({
+        expected: "child",
+        actual: "child",
+        exit: 1,
+        extra: `await Promise.resolve().then(t.test.bind(t, process.env.PRIVATE_CASE, { ${status}: process.env.PRIVATE_CASE }, () => {}));`,
+      })),
+    ]) {
+      const manifest = (required: string) => ({
+        lanes: {
+          nested: {
+            files: [
+              {
+                path,
+                expectedTests: ["parent"],
+                expectedSubtests: { file: source, names: [required] },
+                env: { PRIVATE_CASE: marker },
+              },
+            ],
+          },
+        },
+      });
+      // Both manifests predate the run. A different literal at the same position
+      // cannot consume the original receipt, even at the same source commit.
+      await writeRunnerManifest(root, manifest(expected));
+      await writeRunnerManifest(root, manifest("never executed"), "other.json");
+      await writeFile(
+        absolute,
+        [
+          'import test from "node:test";',
+          'import { child } from "../../scripts/ci/children.ts";',
+          `test("parent", async t => { await child(t, ${JSON.stringify(actual)}); ${extra} });`,
+        ].join("\n"),
+      );
+      const run = runRunnerSync(laneArgs(checkout, "nested", statePath, resultsPath));
+      const aggregateWith = (file: string) =>
+        runRunnerSync([
+          "aggregate",
+          "nested",
+          "--root",
+          checkout,
+          "--manifest",
+          file,
+          "--results-dir",
+          join(root, "results"),
+        ]);
+      const aggregate = aggregateWith("manifest.json");
+      assert.equal(run.status, exit, run.stderr);
+      assert.equal(aggregate.status, exit, aggregate.stdout);
+      const receipt = await readFile(resultsPath, "utf8");
+      if (exit === 0) {
+        const replay = aggregateWith("other.json");
+        assert.equal(replay.status, 1, replay.stdout);
+        assert.match(replay.stdout, /subtest-declaration-mismatch/);
+        assert.equal(await readFile(resultsPath, "utf8"), receipt);
+      }
+      for (const output of [
+        receipt,
+        existsSync(`${statePath}.diagnostics.json`)
+          ? await readFile(`${statePath}.diagnostics.json`, "utf8")
+          : "",
+        run.stdout,
+        run.stderr,
+        aggregate.stdout,
+        aggregate.stderr,
+      ]) {
+        assert.ok(!output.includes(root), "physical checkout path leaked");
+        assert.ok(!output.includes(alias), "supplied checkout path leaked");
+        assert.ok(!output.includes(marker), "private child value leaked");
+      }
+    }
+  });
+
+  test("a newly retained failure omits raw error fields and protects encoded checkout URLs", async (t) => {
+    const outer = await fixture(t);
+    const root = join(outer, "physical #checkout");
+    const alias = join(outer, "checkout #alias");
+    const path = "tests/integration/private-url.test.ts";
+    await mkdir(join(root, "tests/integration"), { recursive: true });
+    await mkdir(join(root, "scripts/ci"), { recursive: true });
+    await symlink(root, alias, "dir");
+    await writeFile(join(root, "package.json"), JSON.stringify({ type: "module" }));
+    await writeRunnerManifest(root, {
+      lanes: {
+        nested: {
+          files: [
+            {
+              path,
+              expectedTests: ["parent"],
+              expectedSubtests: { file: path, names: ["located", "hidden"] },
+            },
+          ],
+        },
+      },
+    });
+    // Node itself inserts the physical file URL into the thrown error's ESM frame.
+    // The located control also repeats the supplied symlink's URL in its error message.
+    await writeFile(
+      join(root, path),
+      [
+        'import test from "node:test";',
+        'test("parent", async t => {',
+        `  await t.test("located", () => { throw new Error(${JSON.stringify("located failure " + pathToFileURL(alias).href)}); });`,
+        '  await Promise.resolve().then(t.test.bind(t, "hidden", () => { throw Object.assign(new Error("deliberate failure"), { code: "private-extra-error-code" }); }));',
+        "});",
+      ].join("\n"),
+    );
+    const { statePath, resultsPath } = runnerArtifactPaths(outer, "nested");
+    const run = runRunnerSync(laneArgs(alias, "nested", statePath, resultsPath));
+    assert.equal(run.status, 1, run.stderr);
+    const receipt = await readFile(resultsPath, "utf8");
+    const diagnostics = await readFile(`${statePath}.diagnostics.json`, "utf8");
+    for (const output of [receipt, diagnostics, run.stdout, run.stderr]) {
+      for (const value of [
+        root,
+        alias,
+        pathToFileURL(root).href,
+        pathToFileURL(alias).href,
+        "private-extra-error-code",
+      ]) {
+        assert.ok(!output.includes(value), "private failure data leaked");
+      }
+    }
+    const rows = readReportedTests(receipt);
+    assert.match(
+      runnerText(
+        runnerRecord(requireTestResult(rows, "located").error, "error").message,
+        "message",
+      ),
+      /located failure/,
+    );
+    const hidden = rows.find((row) => row.declarationIndex === 2);
+    assert.ok(hidden);
+    assert.equal(hidden.status, "failed");
+    assert.deepEqual(Object.keys(hidden).sort(), [
+      "declarationIndex",
+      "durationMs",
+      "file",
+      "name",
+      "nesting",
+      "parentId",
+      "status",
+      "testId",
+    ]);
+    assert.match(diagnostics, /deliberate failure/);
+  });
+
+  test("a saved nested run only completes the same case declaration", async (t) => {
+    const root = await fixture(t);
+    const path = "tests/integration/replay.test.ts";
+    await writeFile(join(root, "package.json"), JSON.stringify({ type: "module" }));
+    await writeFile(
+      join(root, path),
+      [
+        'import test from "node:test";',
+        'test("parent", async t => {',
+        '  await t.test("a", () => {});',
+        '  await t.test("b", () => {});',
+        '  await Promise.resolve().then(t.test.bind(t, "b", () => {}));',
+        "});",
+      ].join("\n"),
+    );
+    const nested = (names: string[]) => ({
+      path,
+      expectedTests: ["parent"],
+      expectedSubtests: { file: path, names },
+    });
+    const manifests = {
+      short: nested(["a"]),
+      strict: nested(["a", "b"]),
+      flat: { path, expectedTests: ["parent"] },
+      display: { path, expectedTests: ["(redacted test)"] },
+    };
+    for (const [name, file] of Object.entries(manifests)) {
+      await writeRunnerManifest(root, { lanes: { nested: { files: [file] } } }, `${name}.json`);
+    }
+    const { statePath, resultsPath } = runnerArtifactPaths(root, "nested");
+    const run = (name: string) => {
+      const result = runRunnerSync(
+        laneArgs(root, "nested", statePath, resultsPath, `${name}.json`),
+        { GITHUB_WORKFLOW: "CI" },
+      );
+      const cleanup = fileURLToPath(new URL("../../scripts/ci/cleanup.ts", import.meta.url));
+      const cleaned = spawnSync(
+        process.execPath,
+        [cleanup, "--state", statePath, "--results", resultsPath],
+        { encoding: "utf8" },
+      );
+      assert.equal(cleaned.status, 0, cleaned.stderr);
+      return result;
+    };
+    const aggregate = (name: string) =>
+      runRunnerSync([
+        "aggregate",
+        "nested",
+        "--root",
+        root,
+        "--manifest",
+        `${name}.json`,
+        "--results-dir",
+        join(root, "results"),
+      ]);
+    // Under the short declaration the hidden second b is an unrelated extra.
+    // A stricter reader cannot recover its name to establish that b ran only once.
+    assert.equal(run("short").status, 0);
+    const saved = await readFile(resultsPath, "utf8");
+    assert.equal(aggregate("short").status, 0);
+    const receipt = parseRunnerRecord(saved, "short declaration receipt");
+    assert.equal(exercisedLaneStatus(receipt, [manifests.short]), "passed");
+    for (const name of ["strict", "flat", "display"] as const) {
+      assert.equal(exercisedLaneStatus(receipt, [manifests[name]]), undefined);
+      const result = aggregate(name);
+      assert.equal(result.status, 1, result.stdout);
+      assert.match(result.stdout, /subtest-declaration-mismatch/);
+      assert.equal(await readFile(resultsPath, "utf8"), saved);
+    }
+    assert.equal(run("strict").status, 1);
+    assert.equal(run("flat").status, 0);
+    assert.equal(aggregate("flat").status, 0);
+    const flat = parseRunnerRecord(await readFile(resultsPath, "utf8"), "flat receipt");
+    assert.equal(exercisedLaneStatus(flat, [manifests.short]), undefined);
+    const promoted = aggregate("short");
+    assert.equal(promoted.status, 1, promoted.stdout);
+    assert.match(promoted.stdout, /subtest-declaration-mismatch/);
+  });
+
+  test("a nested timeout reports the real path-named child but not the file wrapper", async (t) => {
+    const root = await fixture(t);
+    const path = "tests/integration/timeout.test.ts";
+    const absolute = join(root, path);
+    await writeRunnerManifest(root, {
+      lanes: {
+        nested: {
+          files: [
+            {
+              path,
+              expectedTests: ["parent"],
+              expectedSubtests: { file: path, names: [absolute] },
+            },
+          ],
+        },
+      },
+    });
+    await writeFile(
+      absolute,
+      [
+        'import test from "node:test";',
+        'test("parent", async t => {',
+        "  await t.test(import.meta.filename, () => new Promise(resolve => setTimeout(resolve, 60000)));",
+        "});",
+      ].join("\n"),
+    );
+    const { statePath, resultsPath } = runnerArtifactPaths(root, "nested");
+    const timed = runRunnerSync(laneArgs(root, "nested", statePath, resultsPath), {
+      CI_RUNNER_TEST_TIMEOUT_MS: "2500",
+    });
+    assert.equal(timed.status, 1, timed.stderr);
+    assert.match(timed.stderr, /test-timeout/);
+    assert.ok(!timed.stderr.includes(absolute));
+    const diagnostics = parseRunnerRecord(
+      await readFile(`${statePath}.diagnostics.json`, "utf8"),
+      "diagnostics",
+    );
+    const failure = firstRunnerRecord(diagnostics.failures, "timeout");
+    assert.deepEqual(failure.interruptedTests, [
+      { name: "parent", line: 2 },
+      { name: "(redacted test)", line: 3 },
+    ]);
+  });
+
   test("failure text is bounded and redacts env values and credential shapes", async () => {
     const { default: reporter } = await import("../../scripts/ci/reporter.ts");
     const { failureSecrets, redactFailure } = await import("../../scripts/ci/failure-redaction.ts");

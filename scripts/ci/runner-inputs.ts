@@ -19,6 +19,7 @@ export type RunnerIssue = IssueDetails & { code: string; message: string };
 export type RunnerFile = {
   path: string;
   expectedTests: string[];
+  expectedSubtests?: { file: string; names: string[] };
   env: Record<string, string>;
   requiredEnv: string[];
   optionalEnv: string[];
@@ -185,9 +186,37 @@ function normalizeFile(
     }
   }
 
+  const expectedTests = stringArray(file.expectedTests, `${path}.expectedTests`, issues);
+  // Subtests belong to the single required parent. They are evidence, never --test-name targets.
+  let expectedSubtests: RunnerFile["expectedSubtests"];
+  if (file.expectedSubtests !== undefined) {
+    const nested = file.expectedSubtests;
+    const names = isRecord(nested)
+      ? stringArray(nested.names, `${path}.expectedSubtests.names`, issues)
+      : [];
+    if (
+      !isRecord(nested) ||
+      typeof nested.file !== "string" ||
+      !nested.file ||
+      expectedTests.length !== 1 ||
+      names.length === 0 ||
+      names.some((name) => !name || name === expectedTests[0]) ||
+      new Set(names).size !== names.length
+    ) {
+      issues.push(
+        issue(
+          "invalid-manifest",
+          `${path}.expectedSubtests requires one parent, a source file and distinct subtest names`,
+        ),
+      );
+    } else {
+      expectedSubtests = { file: nested.file, names };
+    }
+  }
   return {
     path: file.path,
-    expectedTests: stringArray(file.expectedTests, `${path}.expectedTests`, issues),
+    expectedTests,
+    ...(expectedSubtests ? { expectedSubtests } : {}),
     env: envObject(file.env, `${path}.env`, issues),
     requiredEnv: stringArray(file.requiredEnv, `${path}.requiredEnv`, issues),
     optionalEnv: stringArray(file.optionalEnv, `${path}.optionalEnv`, issues),

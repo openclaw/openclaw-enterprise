@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import type { RequireJournal } from "./cleanup.ts";
 import { sanitizeError } from "./failure-redaction.ts";
+import { subtestDeclaration } from "./full-integration-coverage.ts";
 import { startAgentNamespaceCapture } from "./k3d-diagnostics.ts";
 import { isOpenShellLane } from "./openshell-full-integration.ts";
 import { collectInstallationPhases } from "./openshell-installation-phase.ts";
@@ -361,12 +362,14 @@ async function runFile(
         nodeResult,
         {
           root: reporterRoot,
+          checkoutRoot: root,
           absolutePath,
           relativePath,
           laneName: lane.name,
           expectedTests: file.expectedTests,
           env,
           focused: testName !== undefined,
+          expectedSubtests: file.expectedSubtests,
         },
         evidence,
         issues,
@@ -479,7 +482,7 @@ async function runFile(
   }
 
   if (nodeResult) {
-    validateExpectedTests(relativePath, file.expectedTests, tests, issues);
+    validateExpectedTests({ ...file, path: relativePath }, tests, issues);
 
     for (const skipped of tests.filter((testCase) =>
       ["skipped", "todo"].includes(testCase.status),
@@ -538,6 +541,7 @@ async function runFile(
     issues.every(({ code, status }) => code === "expected-test-not-passed" && status === "failed");
   return {
     path: relativePath,
+    ...(file.expectedSubtests ? { subtestDeclaration: subtestDeclaration(file) } : {}),
     status,
     nodeExitCode,
     signal: nodeResult?.signal ?? null,
