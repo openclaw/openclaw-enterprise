@@ -996,6 +996,20 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
     return failure(409, "RESOURCE_CONFLICT", "The requested platform resource already exists.");
   }
   if (error instanceof TokenServiceSourceInputError) {
+    if (error.reason === "client_secret_invalid") {
+      return failure(
+        400,
+        "INVALID_REQUEST",
+        "Supply a nonempty Client secret or signing key of at most 8,192 UTF-8 bytes.",
+      );
+    }
+    if (error.reason === "client_endpoints_invalid") {
+      return failure(
+        400,
+        "INVALID_REQUEST",
+        "Supply up to 16 distinct canonical HTTPS token URLs without queries, each at most 2,048 UTF-8 bytes.",
+      );
+    }
     return failure(
       400,
       "INVALID_REQUEST",

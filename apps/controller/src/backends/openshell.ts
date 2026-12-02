@@ -74,10 +74,14 @@ export class OpenShellGateway {
     return created;
   }
 
+  get hasOperatorCredentials(): boolean {
+    return !!(this.configuration.operatorTls || this.injectedClient?.revealSecret);
+  }
+
   /** Export uses a distinct operator identity without broadening ordinary RPC authority. */
   credentialClientForNamespace(
     namespace: string,
-  ): Pick<OpenShellGatewayClient, "getProviderCredential"> {
+  ): Pick<OpenShellGatewayClient, "getProviderCredential" | "revealSecret"> {
     if (this.injectedClient !== undefined) {
       return this.injectedClient;
     }

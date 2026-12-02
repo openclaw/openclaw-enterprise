@@ -452,7 +452,12 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
       (client.namespaceId === undefined || client.namespaceId === namespaceId) &&
       owner.clientScopes.oauth2?.includes(scope) === true &&
       (client.tokenEndpointAuthMethod === "none" || client.tokenServiceInstanceId === instanceId) &&
-      matchesOAuthTemplate(client, version)
+      matchesOAuthTemplate(client, version) &&
+      deps.oauthIssuer?.supportsRenewal?.({
+        tokenUrl: version.tokenUrl,
+        method: client.tokenEndpointAuthMethod,
+        requirePublicAddresses: version.mode === "mcp_discovery",
+      }) !== false
     );
   }
 

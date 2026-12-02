@@ -6,6 +6,7 @@ import {
   type AccessBinding,
   type Backend,
   type CredentialClientSecretInstance,
+  type CredentialClientSecretRegistration,
   type CredentialProxyDriver,
   type CredentialSource,
   type CredentialSourceReference,
@@ -50,6 +51,8 @@ import type {
   OpenShellProviderResponse,
   OpenShellStoredProviderProfile,
 } from "../sandbox/openshell-gateway-client.ts";
+
+import { OpenShellClientSecrets } from "./openshell-clients.ts";
 
 const namespaceLabel = "openclaw.dev/namespace-id";
 const tokenServiceLabel = "openclaw.dev/token-service";
@@ -163,13 +166,24 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
 
   readonly capability = "token_service";
   readonly implementation = OpenShellTokenServiceDriver.implementation;
-  readonly clientScopes: TokenServiceDriver["clientScopes"] = Object.freeze({});
+  readonly clientScopes: TokenServiceDriver["clientScopes"];
+  private readonly clients: OpenShellClientSecrets;
   readonly id: string;
   private readonly options: OpenShellTokenServiceOptions;
 
   constructor(options: OpenShellTokenServiceOptions) {
     this.id = options.id;
     this.options = options;
+    this.clientScopes = options.backend.client.hasOperatorCredentials
+      ? { oauth2: ["namespace"] }
+      : {};
+    this.clients = new OpenShellClientSecrets({
+      id: this.id,
+      tokenServiceInstanceId: options.tokenServiceInstanceId,
+      gateway: options.backend.client,
+      workspaceFor: this.workspaceFor.bind(this),
+      checkStore: this.checkStore.bind(this),
+    });
     if (
       !isNonEmptyString(options.tokenServiceInstanceId) ||
       options.backend.drivers.token_service !== this.id
@@ -180,41 +194,41 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     }
   }
 
-  private unsupportedClient(signal: AbortSignal): never {
-    signal.throwIfAborted();
-    throw new ResourceStateConflictError(
-      "The OpenShell TokenService does not support credential Clients.",
-    );
+  prepareClientSecret(
+    client: CredentialClientSecretRegistration,
+    secret: string,
+    signal: AbortSignal,
+    namespace?: Readonly<Namespace>,
+  ) {
+    return this.clients.prepare(client, secret, signal, namespace);
   }
 
-  async registerClientSecret(
-    _client: CredentialClientSecretInstance,
-    _secret: string,
+  registerClientSecret(
+    client: CredentialClientSecretRegistration,
+    secret: string,
     signal: AbortSignal,
-  ): Promise<never> {
-    return this.unsupportedClient(signal);
+  ) {
+    return this.clients.register(client, secret, signal);
   }
 
-  async updateClientSecret(
-    _client: CredentialClientSecretInstance,
-    _secret: string,
-    signal: AbortSignal,
-  ): Promise<never> {
-    return this.unsupportedClient(signal);
+  updateClientSecret(client: CredentialClientSecretInstance, secret: string, signal: AbortSignal) {
+    return this.clients.rotate(client, secret, signal);
   }
 
-  async resolveClientSecret(
-    _client: OAuthClientSecretInstance,
-    signal: AbortSignal,
-  ): Promise<never> {
-    return this.unsupportedClient(signal);
+  resolveClientSecret(client: OAuthClientSecretInstance, signal: AbortSignal) {
+    return this.clients.resolve(client, signal);
   }
 
-  async removeClientSecret(
-    _client: CredentialClientSecretInstance,
+  removeClientSecret(client: CredentialClientSecretInstance, signal: AbortSignal) {
+    return this.clients.remove(client, signal);
+  }
+
+  recoverClientSecret(
+    client: CredentialClientSecretInstance,
+    mode: "cleanup" | "teardown" | "confirm",
     signal: AbortSignal,
-  ): Promise<never> {
-    return this.unsupportedClient(signal);
+  ) {
+    return this.clients.recover(client, mode, signal);
   }
 
   private ownedRef(source: TokenServiceSourceInstance): CredentialSourceReference {
@@ -297,12 +311,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     return profile.resourceVersion;
   }
 
-  private async workspaceFor(
-    namespace: Readonly<Namespace>,
-    signal: AbortSignal,
-    expectedId?: string,
-  ): Promise<SourceWorkspace> {
-    signal.throwIfAborted();
+  private async checkStore(signal: AbortSignal) {
     const storeIdentity = await OpenShellTokenServiceDriver.readStoreIdentity(
       this.options.backend,
       signal,
@@ -310,6 +319,15 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     if (storeIdentity !== this.options.storeIdentity) {
       throw new DependencyUnavailableError("The OpenShell TokenService store changed.");
     }
+  }
+
+  private async workspaceFor(
+    namespace: Readonly<Namespace>,
+    signal: AbortSignal,
+    expectedId?: string,
+  ): Promise<SourceWorkspace> {
+    signal.throwIfAborted();
+    await this.checkStore(signal);
     const placed = await this.options.resolveNamespace(namespace);
     if (placed.id !== namespace.id || placed.status !== namespace.status) {
       ownershipConflict();
