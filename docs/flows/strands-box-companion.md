@@ -1,7 +1,7 @@
 ---
 created: "2026-11-18"
 updated: "2026-12-01"
-last_updated_session: "authoring-run/fd36135a-f7c6-40a9-a006-07814a3e19d6"
+last_updated_session: "authoring-run/f2224b9b-7c67-42d4-9e25-5deb5cf177a9"
 ---
 
 # Run the Strands Box companion
@@ -58,22 +58,30 @@ On both listeners, the supervisor closes a connection if its TLS handshake has n
 ## Stock launcher
 
 The [opt-in preview](../reference/drivers/strands-box.md#stock-launcher-preview)
-uses the unmodified Box v0.3.3 release for Linux ARM64. Kubernetes supplies the
-provider key to the trusted launcher, which passes it to Box. The Agent and its
-children run inside Box in the same container. They must be unable to read the
-key from either process. The workspace node connects to the Gateway. The Agent
-has no Gateway tunnel. Its model traffic goes through Box to OpenAI.
+uses the unmodified Box v0.3.3 release for Linux ARM64 (`arm64`) or Linux x86-64
+(`amd64`). Box v0.3.3 on Linux requires `EXPERIMENTAL_LINUX_SUPPORT=TRUE`, which
+both OCE launchers (`stock-launch.mjs` and `outer.mjs`) set when starting Box.
+Kubernetes supplies the provider key to the trusted launcher, which passes it to
+Box. The Agent and its children run inside Box in the same container. They must
+be unable to read the key from either process. The workspace node connects to
+the Gateway. The Agent has no Gateway tunnel. Its model traffic goes through Box
+to OpenAI.
 
-Use the release distribution `box-v0.3.3-linux-arm64.tar.gz` from the
+Download the matching release distribution (`box-v0.3.3-linux-arm64.tar.gz` or
+`box-v0.3.3-linux-x86_64.tar.gz`) from the
 [Box v0.3.3 release](https://github.com/strands-agents/box/releases/tag/v0.3.3).
 Verify the archive and each extracted file against these SHA-256 digests before building.
 
-| Artifact                         | SHA-256                                                            |
-| -------------------------------- | ------------------------------------------------------------------ |
-| `box-v0.3.3-linux-arm64.tar.gz`  | `a36fd2509929d4732ca0f8f91676b8b342517e9fe8c54e018dd6af0d2c437bd0` |
-| `box` (supply as `strands-box`)  | `1f8093dc66e89c1c5dbb972429ae57c2b2a219d5a62c3cb721fe136d23a8d6c6` |
-| `strands-box-contain-trampoline` | `f9fdcb0f0388ce19d2fccba2fa142004c684afc5e2bdae998baf84eaa3f7a7be` |
-| `strands-box-sock-alias`         | `a5c41441fb5d79e7c84e0b1e71bb6c7fe4b70ead6e4ec1574c20d37e14904fe6` |
+| Architecture | Artifact                         | SHA-256                                                            |
+| ------------ | -------------------------------- | ------------------------------------------------------------------ |
+| `arm64`      | `box-v0.3.3-linux-arm64.tar.gz`  | `a36fd2509929d4732ca0f8f91676b8b342517e9fe8c54e018dd6af0d2c437bd0` |
+| `arm64`      | `box` (supply as `strands-box`)  | `1f8093dc66e89c1c5dbb972429ae57c2b2a219d5a62c3cb721fe136d23a8d6c6` |
+| `arm64`      | `strands-box-contain-trampoline` | `f9fdcb0f0388ce19d2fccba2fa142004c684afc5e2bdae998baf84eaa3f7a7be` |
+| `arm64`      | `strands-box-sock-alias`         | `a5c41441fb5d79e7c84e0b1e71bb6c7fe4b70ead6e4ec1574c20d37e14904fe6` |
+| `amd64`      | `box-v0.3.3-linux-x86_64.tar.gz` | `ad8ded47cfd1239f622ec4e9d66ecef64ec9a9317bd85c6a89c1b012e9c6c4b0` |
+| `amd64`      | `box` (supply as `strands-box`)  | `aa42701f30225f856cdec172e2977315adab5b84f3548f6e590381d70c5bcdf3` |
+| `amd64`      | `strands-box-contain-trampoline` | `1360d73dd4de035765cbc719867a20a474d4d328d9300425e627bd5abbc7c159` |
+| `amd64`      | `strands-box-sock-alias`         | `768298a2d285413dec6181efe965c28c84f79ad887cfe59e721a81c17e5c0465` |
 
 The existing `oce-strands-box-v0.3.1` AppArmor and seccomp profile names identify
 the unchanged policy. Keep those profiles and the RuntimeClass guard intact.
@@ -88,7 +96,9 @@ class across the cluster. Keep tenant labels Restricted. A separate validating
 policy must remain in force for the full lifetime of the exemption.
 
 1. Pin the provider image by digest and verify the Box release binaries.
-   Restrict scheduling to reviewed nodes. Install the
+   Select `kubernetes.io/arch: arm64` or `kubernetes.io/arch: amd64` to match
+   the companion image architecture and node-qualified seccomp profile. Restrict
+   scheduling to reviewed nodes. Install the
    [node profiles](../../deploy/runtime/strands-box/profiles/README.md) in enforce mode.
    The seccomp generator requires the OCI Linux specification from an ordinary
    Restricted container using the reviewed containerd defaults.
@@ -137,15 +147,30 @@ The [staged mode](../reference/drivers/strands-box.md#use-a-managed-openai-sourc
 keeps the workload stopped while the Worker authenticates the idle launcher
 and projects the selected Source. Only the trusted launcher mounts the
 credential. Through the pinned diagnostic listener, it reports the Source
-version, a fresh challenge and hashes of the input files `policy.dw` and
-`box.toml`. Verify the effective procfs masks separately.
+versions, a fresh challenge and hashes of the input files `policy.dw` and
+`box.toml`. It also computes an HMAC over the challenge and the model key it
+will pass to Box. The HMAC uses a fresh random key delivered in the same Secret.
+The Worker verifies the HMAC through the pinned listener. Neither the proof
+nor its key appears in the release ConfigMap. Verify the procfs masks separately.
 
-The Worker rechecks authority. Compute asks the Credential Proxy to check
-the retained target and compare the staged version with TokenService. The
-Sandbox then checks the live launcher and material before writing the release.
-These are separate checks. A replacement launcher may mount the existing
-Secret but cannot reuse the release. Retirement must confirm the Pod and
-credential copy are gone before settling withdrawal.
+The Credential Proxy checks a successful create reply and reads the stored
+Secret even if the reply was lost. On adoption it reads the existing Secret
+without replacing it. TokenService checks projected values against its own
+copies at the same Source versions. The Worker rechecks authority. Compute
+checks readiness, and the Sandbox repeats the material check before creating
+or accepting the release.
+
+Immediately before it calls the Kubernetes SDK to create the Secret or the
+release ConfigMap, the Worker checks that the same Sandbox, Credential Proxy
+delivery Driver and TokenService are still selected, and that the projection
+verifier and material observer are unchanged. This check runs synchronously.
+A mismatch stops the call. Selection can change after the call starts. The
+check does not lock the Source during the write or revoke material already
+delivered.
+
+A replacement launcher may mount the existing Secret but cannot reuse the
+release. Retirement must confirm the Pod and credential copies are gone before
+settling withdrawal.
 
 ## Kubernetes startup convergence
 
@@ -175,8 +200,9 @@ If a Deployment already exists, the Driver checks its metadata, refreshes the po
 
 ## Inspect standalone Git routes
 
-The installed stock launcher still refuses Git grants. To inspect the Box files
-for a standalone workload, run
+Installed stock Agents require `allowRepositoryAccess: true` in `agentGrants`
+(dedicated-key mode continues to refuse Git grants). To inspect the Box files
+for a standalone workload without deploying an Agent, run
 [`render-strands-box-git.ts`](../../scripts/render-strands-box-git.ts) from the repository root.
 
 ```sh
@@ -220,6 +246,8 @@ Run `node --test tests/conformance/strands-box-transport.test.ts` for channel li
 
 ## Changelog
 
+- 2026-12-01 06:08: Describe the ownership checks before the Secret and release writes (authoring-run/f2224b9b-7c67-42d4-9e25-5deb5cf177a9 - df757447344833435247b8d64dc0dde91cb2ac3c)
+- 2026-12-01 02:35: Trace how the Worker verifies the cached model key before release (authoring-run/a658c926-e1e3-4413-b923-bb31dabaa5ff - a62dad329e7458148b6ccd280f1a8688b5eef0bc)
 - 2026-12-01 00:42: Group standalone Git inspection with operational checks, separate from launcher startup (authoring-run/fd36135a-f7c6-40a9-a006-07814a3e19d6 - 413964d4ea554a104839de4b63ab8ca6e251974c)
 - 2026-12-01 00:28: Document standalone Git rendering, discovery and provider ref rules (authoring-run/1ae7df3d-6aeb-43c1-811b-31004738748f - 9d2501a79232db02708dca0ba50a6d4631f5aa67)
 - 2026-11-30 21:29: Organized the companion startup trace, diagrammed listener discovery and linked the configuration and Harness flows (authoring-run/48531768-fa15-4722-a9a0-d22e9da72392 - 599515e2e0b9da76c6aea17a04a8922dec267e5b)

@@ -1,7 +1,7 @@
 ---
 created: "2026-09-18"
-updated: "2026-11-30"
-last_updated_session: "authoring-run/01a22edc-be90-7bd2-a305-6e44abb9ef13"
+updated: "2026-12-01"
+last_updated_session: "authoring-run/2a01d657-6779-4c8c-a207-2b9d411282b3"
 ---
 
 # Agent repository credential flow
@@ -143,11 +143,15 @@ can also register programmatically.
 identity and grants. Legacy sessions include the configured deadline.
 `validateRepositoryBrokerNetworkProxy` rejects Codex settings that block the broker.
 
-`apps/controller/src/composition/openshell-credential-admission.ts:admitOpenShellRepositoryCredentials`
-adds `gh` PR access for [eligible Write targets](../reference/repository-credentials/access-levels.md#pull-request-creation)
-when the Agent reads every Source repo. Source issuance drops unreachable permissions.
-OCC freezes Source, network, and injection rules; Worker rechecks authority; Proxy
-binds the Git Provider. Renewal keeps access until withdrawal.
+`apps/controller/src/composition/openshell-credential-admission.ts:prepareOpenShellRepositorySource`
+reuses a ready GitHub App Source only for an exact repository set; issuance drops
+unreachable permissions. `admitOpenShellRepositoryCredentials` adds `gh` PR access for
+[eligible Write targets](../reference/repository-credentials/access-levels.md#pull-request-creation)
+when the Agent reads every Source repo. OCC freezes Source and rules; Worker and Proxy
+enforce them. Renewal rechecks attached recipients' saved access (`resolveGitHubAdmittedRepository`)
+and withdrawals fail-closed: on downgrade or Client switch, renewal pauses
+(`git-source.delivery-recipient-warning`), queues `withdrawFinite` if missing, and
+resumes after detachment (independent per-peer refresh is tracked as a follow-up).
 
 Ownership changes after approval lookup return 503. Unbound deploys recheck
 their Driver. Denial or changed bindings or scope block admission.
@@ -331,7 +335,7 @@ or unsupported Git withdrawal. Model withdrawal precedes Gateway readiness.
 Failed reads stay pending unless independent facts prove authority loss. Optional withdrawals cannot justify retirement. `recoverPendingCredentialWithdrawals` recovers exhausted original/companion work, preserving manual-replay holds.
 See [tests](../../tests/integration/postgres-standing-expiry-authority.test.ts).
 
-`updateAgent` commits finite removal under Namespace/Agent locks through `withdrawFinite`: irreversible session closure and cleanup with original deployment authority. The [guard](../../migrations/0074_finite_repository_session_withdrawal.sql) rejects sessions. Re-add, Stop supersession and stale-lease transfer cannot restore Git. Pending or denied Stop permits Git detachment, not retirement or running maintenance. Cleanup waits for running intent; authority loss, replacement and terminal retirement win.
+`updateAgent` commits finite removal under Namespace/Agent locks through `withdrawFinite` (including staged GitHub App downgrades and Client changes): irreversible closure and cleanup with original deployment authority. The [guard](../../migrations/0074_finite_repository_session_withdrawal.sql) rejects sessions. Re-add, Stop supersession and stale-lease transfer cannot restore Git. Pending or denied Stop permits Git detachment, not retirement or running maintenance. Cleanup waits for running intent; authority loss, replacement and terminal retirement win.
 
 `PostgresWorkQueue.repositoryExpiryState` prioritizes retirement. `completeActivatedRevision` preserves active removal supervision; `REPOSITORY_ACCESS_WITHDRAWN` is not activation proof. `PostgresOpenShellGitRouteStore.adopt` blocks removed Git. Its `expire` and V2 `reduceCredentialPolicy` require committed finite removal while stopped. Stopped maintenance defers its claim. Git cleanup may observe pending source effects without replay or completing source withdrawal, then awaits detachment. Other withdrawals remain running-only.
 
@@ -373,6 +377,8 @@ See [repository credential tests](../testing/repository-credentials.md).
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-01 02:27: Withdraw staged GitHub App access on downgrade or Client change, reuse only exact-set Sources, and recheck saved access at renewal. (authoring-run/2a01d657-6779-4c8c-a207-2b9d411282b3 - cbb614f1f3426efb9f59836c25d2d91fece877f5)
 
 - 2026-11-30 16:55: Remove compiled Git image approval. (authoring-run/01a22edc-be90-7bd2-a305-6e44abb9ef13 - c9c04bee05fa664b44f3da1f5128bfda8624cde1)
 
@@ -422,19 +428,5 @@ See [repository credential tests](../testing/repository-credentials.md).
 - 2026-11-05 11:20: Trace the selected repository policy in Worker validation. (authoring-run/69db70f5-508f-488f-9329-f7df994260ec - 66bc76b266fe0ba0e35498bbe6d7abe2e74ac0e5)
 
 - 2026-11-05 01:05: Trace Git-only branch-pattern authorization. (authoring-run/f65a98dd-79e1-45e2-a740-b7e73c1d9dd3 - dde29ac47a)
-
-- 2026-11-04 07:04: Trace symlink-safe native Git hook launchers. (authoring-run/e75a374f-d42f-4f95-bbfc-4e708fcaa195 - e122eaced28cdaff6cbf9d78e0fab4d038f9c380)
-
-- 2026-11-03 16:24: Document bound repository admission. (authoring-run/91f06442-80cf-47b7-9473-cc87a5256fc7 - 47a126079e6037a1ad1d27db1b514fde1cde345c)
-
-- 2026-10-30 15:01: Reuse validated policy owner identity. (authoring-run/58b286d1-0e1a-4666-b77e-e8da815c7d88 - 5b20ec5b1501bf1c6c2254ec36d9dc1e0e0bd730)
-
-- 2026-10-30 03:58: Load the native repository transport only for explicit native delivery. (authoring-run/43b61103-4082-4fc2-b9a0-511a18ebc761 - 87ed6c37e543e5501eae6285450d01d03d8abe7d)
-
-- 2026-10-30 02:21: Admit CLI metadata. (authoring-run/086003c3-b067-490a-b33b-8083e88519bd - 35f44276ed5cdcb69b5fd707b085fd59b06009dd)
-
-- 2026-10-29 23:23: Share selected-repository grant projection. (authoring-run/033567f0-1b76-4fba-83a3-d83d36dae4bd - a198a93e81cc88f7ba83edc4de7a949a43b19e17)
-
-- 2026-10-29 21:00: Keep an existing Agent's new version running when its first GitHub token is still pending at the convergence deadline (`REPOSITORY_GIT_TOKEN_PENDING`). (finding 2894)
 
 [Earlier changes](agent-repository-credentials/history.md)

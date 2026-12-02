@@ -199,7 +199,10 @@ export interface DeploymentAdmissionDependencies {
     ReturnType<typeof createSandboxPolicyOperations>,
     "admitDeploymentSnapshot"
   >;
-  readonly plugins: Pick<ReturnType<typeof createAgentPluginValidation>, "validatePluginPlacement">;
+  readonly plugins: Pick<
+    ReturnType<typeof createAgentPluginValidation>,
+    "validatePluginPlacement" | "selectedNamespacePluginReleases"
+  >;
   readonly enabledPluginDrivers: () => readonly PluginDriver[];
   readonly pluginDriver: (harnessId: string, byConfiguration: boolean) => PluginDriver;
   readonly selection: (
@@ -475,6 +478,18 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       readonly publicNetworkRequests: readonly DeploymentRequestMatch[];
     },
   ): NonNullable<AgentRevision["credentialDeployment"]> {
+    const wholeAgent = stagedModel?.agentGrant !== undefined;
+    const dedupeMatches = (
+      matches: readonly DeploymentRequestMatch[],
+    ): DeploymentRequestMatch[] => {
+      const unique: DeploymentRequestMatch[] = [];
+      for (const item of matches) {
+        if (!unique.some((existing) => isDeepStrictEqual(existing, item))) {
+          unique.push(item);
+        }
+      }
+      return unique;
+    };
     const network: DeploymentRequestMatch[] = additions.map(({ binary, host, ports }) => ({
       binary,
       host,
@@ -482,12 +497,16 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     }));
     const bindings: DeploymentCredentialBinding[] = [];
     const injections: CredentialInjectionPolicy[] = [];
+    const agentCeiling: DeploymentRequestMatch[] = [];
     if (stagedModel !== undefined) {
       const { binding, injectionPolicy, automaticNetwork } = admitModelCredentialBinding(
         stagedModel,
         additions,
       );
       network.push(...automaticNetwork);
+      if (stagedModel.agentGrant) {
+        agentCeiling.push(stagedModel.agentGrant);
+      }
       bindings.push(binding);
       injections.push(injectionPolicy);
     }
@@ -547,16 +566,24 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         projection: { environment: "GITHUB_TOKEN", presentation: "github_repository" },
       });
       injections.push({ bindingRef: "repository", allowedRequests: repository.credentialRequests });
-      network.push(
-        ...repository.publicNetworkRequests.filter((request) =>
-          sandboxNetworkGrantsWithinCeiling([request], dependencies.sandboxNetworkPolicyCeiling),
-        ),
-      );
+      if (wholeAgent) {
+        network.push(...repository.publicNetworkRequests);
+        agentCeiling.push(...repository.credentialRequests, ...repository.publicNetworkRequests);
+      } else {
+        network.push(
+          ...repository.publicNetworkRequests.filter((request) =>
+            sandboxNetworkGrantsWithinCeiling([request], dependencies.sandboxNetworkPolicyCeiling),
+          ),
+        );
+      }
     }
+    const allowedNetwork = wholeAgent
+      ? dedupeMatches(repository ? [...network, ...repository.credentialRequests] : network)
+      : repository
+        ? [...network, ...repository.credentialRequests]
+        : network;
     const policy: DeploymentPolicy = {
-      networkAccessPolicy: {
-        allowed: repository ? [...network, ...repository.credentialRequests] : network,
-      },
+      networkAccessPolicy: { allowed: allowedNetwork },
       bindings,
       injectionPolicies: injections,
     };
@@ -564,10 +591,12 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     try {
       supported =
         sandboxNetworkGrantsWithinCeiling(
-          network,
-          stagedModel?.agentGrant
-            ? [stagedModel.agentGrant]
-            : dependencies.sandboxNetworkPolicyCeiling,
+          wholeAgent ? allowedNetwork : network,
+          wholeAgent
+            ? agentCeiling
+            : stagedModel?.agentGrant
+              ? [stagedModel.agentGrant]
+              : dependencies.sandboxNetworkPolicyCeiling,
         ) &&
         dependencies.supportsCredentialDeployment?.({
           sandbox: delivery.sandbox,
@@ -1144,11 +1173,29 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         lockedAgent.plugins && Object.keys(lockedAgent.plugins).length
           ? dependencies.pluginDriver(requestedHarness.id, true)
           : undefined;
+      const releases =
+        driver && lockedAgent.plugins
+          ? await dependencies.plugins.selectedNamespacePluginReleases(
+              state,
+              namespace.id,
+              principalId,
+              driver,
+              lockedAgent.plugins,
+            )
+          : undefined;
+      // Store only the endpoint metadata required by credential delivery. The worker
+      // reads skill files by Namespace and release digest when preparing a revision.
+      const importedReleases = Object.fromEntries(
+        Object.entries(releases ?? {})
+          .filter(([id]) => lockedAgent.plugins?.[id]?.enabled)
+          .map(([id, { name, digest, mcpServers }]) => [id, { name, digest, mcpServers }]),
+      );
       const pluginState =
         driver && lockedAgent.plugins
           ? immutableCopy({
               driver: pluginOwner(driver, lockedAgent),
               plugins: lockedAgent.plugins,
+              ...(Object.keys(importedReleases).length && { importedReleases }),
             } satisfies PluginRevisionState)
           : undefined;
       const selectedPlugins = selectedPluginBindings(driver, lockedAgent.plugins);
@@ -1258,6 +1305,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         revisionHarness,
         compute,
         selectedPlugins,
+        releases,
       );
       const credentialSources = admittedSources.snapshots;
       const { secretBindings, secretDriver, gatewayTokenServiceInstanceId } =
@@ -1338,6 +1386,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           lockedAgent.pluginApprovers,
           admittedConfiguration,
           "stored",
+          releases,
         );
       }
       // Decode every earlier revision: one that is unreadable refuses the deploy here (503,

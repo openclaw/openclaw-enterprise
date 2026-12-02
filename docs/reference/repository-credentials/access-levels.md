@@ -34,7 +34,7 @@ For a legacy session with one `github-repository` binding, the Installation and 
 The approved scope includes the exact repository identity and permission map.
 Legacy sessions for multiple selected repositories remain finite.
 
-A TokenService Git Source can cover several repositories in one Namespace. Deploy can reuse it when the caller can operate the Source and it covers every selected repository. The revision records only the Agent's approved repositories and access levels. Token renewal preserves those grants.
+A TokenService Git Source can cover several repositories in one Namespace. Deploy can reuse it when the caller can operate the Source and it matches the exact selected repositories. The revision records only the Agent's approved repositories and access levels. Token renewal preserves those grants until withdrawal.
 
 The other profiles do not accept a custom registry `permissions` map. Their
 effective permissions and supported operations depend on the selected delivery,
@@ -109,10 +109,11 @@ TokenService holds the installation token. Credential Proxy injects it only
 on the Agent's admitted Git and pull request creation requests. Read-only permits
 Git discovery, clone, and fetch. Read/write also permits push.
 
-Stop a running Agent before deploying changed grants. Removing repositories
-can [withdraw running Git access](../../guides/credential-proxy.md#withdraw-repository-access) without
+Stop a running Agent before deploying changed grants. Removing repositories,
+downgrading Read/write to Read-only, or changing the GitHub App Client
+[withdraws running Git access](../../guides/credential-proxy.md#withdraw-repository-access) without
 replacing its model credential. [Git token renewal](../../guides/repository-credentials/openshell-git-renewal.md)
-does not change the Agent's grants.
+stops for withdrawn revisions and does not change the Agent's grants.
 
 ### Public repository metadata
 

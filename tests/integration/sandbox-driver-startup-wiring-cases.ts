@@ -148,10 +148,7 @@ export function registerSandboxDriverStartupWiringCases() {
 
   test("startup selects native credential delivery without a legacy Credential Gateway", async (t) => {
     const configuration = sandboxInstallation();
-    // A Gateway service remains configured, but neither the backend nor startup selects the
-    // legacy CredentialGatewayDriver as a credential Source owner.
-    Reflect.deleteProperty(configuration.drivers, "credential_gateway");
-    Reflect.deleteProperty(configuration.backend[0]!.drivers, "credential_gateway");
+    // A Gateway service remains configured, without any legacy CredentialGatewayDriver selection.
     Object.assign(configuration.drivers, { token_service: { id: "occ", configuration: {} } });
     const runtime = await loadInstallationFile(t, configuration);
     const owner = runtime!.credentialDeliveryRegistration!;

@@ -28,7 +28,10 @@ import {
 } from "../../apps/controller/src/drivers/credential-proxy/openshell-repository-policy.ts";
 import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
 import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
-import { managedMcpInstalls } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
+import {
+  importedMcpInstall,
+  managedMcpInstalls,
+} from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import {
   compileOpenShellCredentialPolicy,
   openShellCredentialProviderName,
@@ -770,7 +773,7 @@ async function verifyWorkerGitActivation(
   }
 }
 
-export async function stagedManagedMcpPolicy(): Promise<Record<string, unknown>> {
+export async function stagedManagedMcpPolicy(imported = false): Promise<Record<string, unknown>> {
   const gateway = workspaceGatewayClient();
   const configuration = openShellWorkspaceHarnessConfiguration();
   const occBackend = backendFor(gateway);
@@ -804,22 +807,30 @@ export async function stagedManagedMcpPolicy(): Promise<Record<string, unknown>>
     consumer: { kind: "model", providerId: "openai" },
     projection: { environment: "OPENAI_API_KEY", presentation: "bearer" },
   };
-  const install = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.0");
+  const server = { name: "inventory", url: "https://inventory.example.test:8443/api/mcp" };
+  const release = { name: "Inventory", digest: "a".repeat(64), mcpServers: [server] };
+  const install = imported
+    ? importedMcpInstall(release, server)
+    : managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.0");
   assert.ok(install);
+  const pluginId = imported ? `occ-import:${release.digest}` : install.id;
   const slot = install.slotId;
-  const slackSource = { ...model.sourceRef, id: "cs_slack" };
+  const pluginSource = { ...model.sourceRef, id: "cs_plugin" };
+  const tool = imported ? "inventory_read" : "slack_search_messages";
   const selection = {
     enabled: true,
     driverPolicy: {
       releaseSha256: install.releaseSha256,
-      credentials: { [slot]: slackSource.id },
-      toolNames: ["slack_search_messages"],
+      ...(imported
+        ? { servers: { [slot]: { sourceId: pluginSource.id, toolNames: [tool] } } }
+        : { credentials: { [slot]: pluginSource.id }, toolNames: [tool] }),
     },
   };
   const description = await new OCCPluginDriver().describeDeployment({
-    plugin: { catalog: "driver", pluginId: install.id },
+    plugin: { catalog: "driver", pluginId },
+    ...(imported && { release }),
     selection,
-    connections: { [slot]: { default: slackSource } },
+    connections: { [slot]: { default: pluginSource } },
   });
   const account = description.credentials[slot]?.default;
   assert.ok(account);
@@ -827,12 +838,12 @@ export async function stagedManagedMcpPolicy(): Promise<Record<string, unknown>>
   const requests = description.networkRequirements
     .filter(({ id }) => account.networkRequirementIds.includes(id))
     .map(({ match }) => match);
-  const slack: DeploymentCredentialBinding = {
-    bindingRef: JSON.stringify(["plugin", install.id, slot, "default"]),
+  const pluginBinding: DeploymentCredentialBinding = {
+    bindingRef: JSON.stringify(["plugin", pluginId, slot, "default"]),
     sourceRef: account.sourceRef,
     consumer: {
       kind: "plugin",
-      pluginId: install.id,
+      pluginId,
       requirement: slot,
       connection: "default",
     },
@@ -846,10 +857,10 @@ export async function stagedManagedMcpPolicy(): Promise<Record<string, unknown>>
     },
     proxyDriverId: driver.id,
     networkAccessPolicy: { allowed: [{ binary, host, ports }, ...requests] },
-    bindings: [model, slack],
+    bindings: [model, pluginBinding],
     injectionPolicies: [
       { bindingRef: model.bindingRef, allowedRequests: [modelRequest] },
-      { bindingRef: slack.bindingRef, allowedRequests: requests },
+      { bindingRef: pluginBinding.bindingRef, allowedRequests: requests },
     ],
   };
   const revision: AgentRevision = {
@@ -859,14 +870,15 @@ export async function stagedManagedMcpPolicy(): Promise<Record<string, unknown>>
       sourceType: "static",
       tokenServiceInstanceId: "tokens",
     }),
-    credentialSources: [model, slack].map(({ sourceRef }) => ({
+    credentialSources: [model, pluginBinding].map(({ sourceRef }) => ({
       sourceId: sourceRef.id,
       sourceType: "static",
       tokenServiceInstanceId: "tokens",
     })),
     plugins: {
       driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
-      plugins: { [install.id]: selection },
+      plugins: { [pluginId]: selection },
+      ...(imported && { importedReleases: { [pluginId]: release } }),
     },
     sandboxPolicy: driver.admitNetworkPolicy([modelGrant], 1),
     executionAdmission: { version: 8, mode: "standalone" },
@@ -910,7 +922,7 @@ export async function stagedManagedMcpPolicy(): Promise<Record<string, unknown>>
   // Structural Driver-contract backstop: a Plugin Driver can describe two static-bearer
   // consumers whose Template permits both routes. The bundled catalog cannot currently
   // produce this pairing, so this does not claim a reachable bundled Plugin scenario.
-  const sharedPluginSource = { ...slack.sourceRef, id: "cs_shared_plugin" };
+  const sharedPluginSource = { ...pluginBinding.sourceRef, id: "cs_shared_plugin" };
   const pluginRequests = ["one", "two"].map((name) => ({
     binary: "/usr/local/bin/node",
     host: `${name}.example.test`,
@@ -959,7 +971,7 @@ export async function stagedManagedMcpPolicy(): Promise<Record<string, unknown>>
     networkAccessPolicy: { allowed: [{ binary, host, ports }, ...movedRequests] },
     injectionPolicies: [
       credentialDeployment.injectionPolicies[0]!,
-      { bindingRef: slack.bindingRef, allowedRequests: movedRequests },
+      { bindingRef: pluginBinding.bindingRef, allowedRequests: movedRequests },
     ],
   };
   assert.equal(
@@ -983,10 +995,10 @@ export async function stagedManagedMcpPolicy(): Promise<Record<string, unknown>>
   assert.ok(sandbox);
   // The controlled Gateway represents attachments made by the Proxy before policy apply.
   const modelProvider = openShellCredentialProviderName(model);
-  const slackProvider = openShellCredentialProviderName(slack);
+  const pluginProvider = openShellCredentialProviderName(pluginBinding);
   gateway.sandboxes.set(sandbox.name, {
     ...sandbox,
-    spec: { ...sandbox.spec!, providers: [modelProvider, slackProvider] },
+    spec: { ...sandbox.spec!, providers: [modelProvider, pluginProvider] },
     resourceVersion: "2",
   });
   gateway.updatePolicy = async ({ policy, expectedResourceVersion }) => {
@@ -1009,9 +1021,9 @@ export async function stagedManagedMcpPolicy(): Promise<Record<string, unknown>>
     .find(({ host }) => host === install.endpoint.host);
   // The native policy permits the session methods and exactly the selected tool.
   assert.deepEqual(endpoint, {
-    host: "mcp.slack.com",
-    ports: [443],
-    path: "/mcp",
+    host: imported ? "inventory.example.test" : "mcp.slack.com",
+    ports: [imported ? 8443 : 443],
+    path: imported ? "/api/mcp" : "/mcp",
     protocol: "mcp",
     mcp: { strict_tool_names: true, versions: ["2025-03-26", "2025-06-18", "2025-11-25"] },
     enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
@@ -1020,9 +1032,9 @@ export async function stagedManagedMcpPolicy(): Promise<Record<string, unknown>>
       { allow: { method: "initialize" } },
       { allow: { method: "notifications/initialized" } },
       { allow: { method: "tools/list" } },
-      { allow: { method: "tools/call", params: { name: { glob: "slack_search_messages" } } } },
+      { allow: { method: "tools/call", params: { name: { glob: tool } } } },
     ],
-    credential_binding: { provider: slackProvider },
+    credential_binding: { provider: pluginProvider },
   });
   return loaded;
 }

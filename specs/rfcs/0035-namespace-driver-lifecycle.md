@@ -8,7 +8,7 @@ author: kevinlin-openai
 
 - **ID:** RFC-0035
 - **Created:** 2026-11-06
-- **Last updated:** 2026-11-10
+- **Last updated:** 2026-11-30
 - **Implementation plan:** [Namespace Driver lifecycle](../plans/0035-namespace-driver-lifecycle.md)
 - **Related:** [Namespace lifecycle](../../docs/reference/namespaces.md),
   [Sandbox contract](../../docs/reference/drivers/sandbox.md),
@@ -76,8 +76,8 @@ Add optional `namespaceLifecycleHooks` to
 `ensureNamespace(context)` and optional `deleteNamespace(context)`. The common
 context contains the immutable logical Namespace and operation `AbortSignal`.
 Hooks return the existing `NamespaceEnsureResult` and `NamespaceDeleteResult`
-shapes, including the exact Namespace ID, completion, and failure classification.
-Move shared result types from Compute into a common lifecycle contract and export
+shapes, including the exact Namespace ID, completion, failure classification, and
+an optional sanitized operator reason. Move shared result types from Compute into a common lifecycle contract and export
 public types through the package's top-level index.
 
 Composition collects selected registrations once per registration, even for
@@ -184,8 +184,16 @@ Compute exposes a side-effect-free deletion eligibility check. OCC runs it befor
 participant cleanup so a prohibited deletion cannot remove provider resources
 first. For a never-claimed external backing namespace, eligibility can return
 `skipParticipantCleanup: true`; OCC skips provider hooks and lets Compute retain
-external resources while removing only its own gateway. Preserve ownership checks
-again at each consequential mutation.
+external resources while removing only its own gateway. OCC also skips
+participant cleanup for a Namespace it owns whose participants never ran because
+the Compute ensure never completed, since nothing was provisioned there and
+Compute deletes that backing namespace wholesale; a Namespace whose participants
+ran keeps participant cleanup before Compute teardown even if it never reached
+`ready`. Preserve ownership checks again at each consequential mutation.
+
+Both result shapes may carry the same sanitized, bounded reason. A failed ensure or
+delete pass reports it in the worker log; a failed deletion also records it in the
+lifecycle audit.
 
 Record participant registration ID, phase, and sanitized outcome in operation
 evidence, attributed to the originating actor and Namespace. Exclude credentials,
