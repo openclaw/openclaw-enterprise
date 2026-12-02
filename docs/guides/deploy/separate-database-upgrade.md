@@ -47,8 +47,18 @@ the recorded Installation before running SQL. A separate verification Job
 checks the same Installation and requires completed history. Use a candidate
 image that supports both guarded commands.
 
-Wait for **Database migration verified and its Jobs and Pods are gone**. Then
-resume the original upgrade with the same options and `--migration-history-checked`.
+Keep writers stopped. Wait for the command to succeed and confirm cleanup.
+If it reports **No new verification Job was submitted**, the result comes
+from an earlier Job.
+
+If resume reports pending migrations, check which database the migrator and
+writers use. Repeating a completed apply reuses the recorded result. Use the
+[selected image](#run-a-selected-image-migration) with
+`--require-current-for-installation` and the original Installation ID to
+check for completed history without applying SQL.
+
+Then resume the original upgrade with the same options and
+`--migration-history-checked`.
 
 ```sh
 occ installation upgrade resume /secure/occ/upgrade-1 \

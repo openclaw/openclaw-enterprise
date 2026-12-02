@@ -345,7 +345,16 @@ def report_status(parser, directory, *, standalone=False):
     elif observed["database-migration-handoff.json"]:
         print("A migration pause was recorded; confirm migration history before an authorized resume.")
         if observed["migration-deploy-apply"] or observed["migration-deploy-verify"]:
-            print("Migration Job evidence exists. Use migration apply with the original inputs to reconcile it.")
+            print(
+                "If a migration Job or cleanup was interrupted, reconcile the original attempt. "
+                "After successful verification, repeating migration apply reuses that result."
+            )
+        if standalone:
+            print(
+                "If resume reported pending migrations, keep writers stopped. Match the attempt "
+                "to its private upgrade-preflight-resume.*/preflight-migration.log and check "
+                "which database the migrator and writers use."
+            )
     elif observed["migration-check-passed"]:
         print("The migration compatibility check and Job cleanup were recorded. This evidence cannot resume an upgrade.")
     elif observed["prepared"]:
