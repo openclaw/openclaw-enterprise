@@ -3960,23 +3960,20 @@ def deployment_timeout(deployments, statuses, current):
         inventory = os.open("inventory", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=8)
     except OSError:
         inventory = None
-    incomplete = [(namespace, agent, statuses[i]) for i, (namespace, agent, _) in enumerate(deployments)
-                  if statuses[i] != "succeeded" or i == current]
-    print(f"upgrade-production-images: {len(incomplete)} Agent deployments remained incomplete at the upgrade timeout:",
-          file=sys.stderr)
-    for namespace, agent, status in incomplete:
+    print("upgrade-production-images: Timed out checking Agent deployments:", file=sys.stderr)
+    for i, (namespace, agent, deployment) in enumerate(deployments):
+        status = statuses[i]
+        if status == "succeeded" and i != current:
+            continue
         name = saved_name(inventory, namespace, agent)
         label = "saved name " + json.dumps(name) if name else "name unavailable"
-        observed = f"last status {status}" if status else "no status read"
-        if status == "succeeded":
-            waiting = "latest read did not finish"
-        elif status == "failed":
-            waiting = "deployment failed"
-        else:
-            waiting = "waiting for succeeded"
-        print(f"  - Agent {json.dumps(agent)} in Namespace {json.dumps(namespace)} ({label}): "
-              f"{observed}, {waiting}", file=sys.stderr)
-    print(f"Their last statuses are in {status_dir}.", file=sys.stderr)
+        observed = f"last confirmed status this run: {status}" if status else "no status confirmed this run"
+        if i == current:
+            observed += ", latest check timed out"
+        print(f"  - Agent {json.dumps(agent)} in Namespace {json.dumps(namespace)} ({label}), "
+              f"deployment {json.dumps(deployment)}: {observed}", file=sys.stderr)
+    print("Deployments may continue. Check their status in OCC before running the original helper "
+          "with --resume and the same evidence directory.", file=sys.stderr)
     sys.exit(1)
 
 
