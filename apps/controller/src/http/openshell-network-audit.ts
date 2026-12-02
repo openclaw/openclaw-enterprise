@@ -58,7 +58,14 @@ function networkDecision(record: OtlpLogRecord, sandboxId: string): NetworkDecis
   if (body === undefined) {
     throw new Error("The OpenShell network audit record is invalid.");
   }
-  if ((body.action_id !== 1 && body.action_id !== 2) || body.disposition_id !== body.action_id) {
+  // Every denied action is a deny, whatever the disposition: OpenShell reports a refused
+  // unsupported scheme as Denied with disposition Rejected (25). An allow needs disposition Allowed.
+  let decision: NetworkDecision["decision"];
+  if (body.action_id === 2) {
+    decision = "deny";
+  } else if (body.action_id === 1 && body.disposition_id === 1) {
+    decision = "allow";
+  } else {
     return undefined;
   }
   const metadata = object(body.metadata);
@@ -86,7 +93,7 @@ function networkDecision(record: OtlpLogRecord, sandboxId: string): NetworkDecis
     policy: "network_policy",
     eventId,
     occurredAt: new Date(time).toISOString(),
-    decision: body.action_id === 1 ? "allow" : "deny",
+    decision,
     sandboxId,
   };
 }

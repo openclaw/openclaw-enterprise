@@ -58,7 +58,13 @@ function fieldFixed64(fieldNumber: number, value: bigint): Buffer {
 
 // Hand-encoded OTLP v1 wire payload independent of otlp-audit-logs.proto, including unknown
 // OTLP fields (time_unix_nano=1, event_name=12, bool_value=2, schema_url=3) to prove skipping.
-function rawOtlpBatch(sandboxId: string, uid: string, actionId: number, classUid: 4001 | 4002) {
+function rawOtlpBatch(
+  sandboxId: string,
+  uid: string,
+  actionId: number,
+  classUid: 4001 | 4002,
+  dispositionId = actionId,
+) {
   const anyString = (value: string) => fieldString(1, value);
   const anyBool = (value: boolean) => fieldVarint(2, value ? 1 : 0);
   const anyInt = (value: number) => fieldVarint(3, value);
@@ -68,7 +74,7 @@ function rawOtlpBatch(sandboxId: string, uid: string, actionId: number, classUid
     metadata: { uid, version: "1.8.0", product: { name: "OpenShell Sandbox Supervisor" } },
     class_uid: classUid,
     action_id: actionId,
-    disposition_id: actionId,
+    disposition_id: dispositionId,
     device: { container: { uid: sandboxId } },
     time: Date.now(),
     http_request: { url: { hostname: "private.example.invalid" } },
@@ -343,6 +349,14 @@ export async function checkSandboxAudit(
     runtimeSource: "openshell",
   });
 
+  // The forward proxy refuses an unsupported scheme as Denied with disposition Rejected (25).
+  // That is still a deny and must be recorded; only Denied/Blocked used to be kept.
+  assert.equal(await send(rawOtlpBatch(sandboxId, randomUUID(), 2, 4002, 25)), 200);
+  const rejected = (await read()).filter(
+    (event) => event.outcome === "denied" && event.details.sandboxId === sandboxId,
+  );
+  assert.equal(rejected.length, 2);
+
   // A replaced Sandbox loses authority before the new supervisor reports.
   await state.bindSandboxRuntimeAudit(revision, next);
   assert.equal(await send(batch(sandboxId, randomUUID(), 2)), 200);
@@ -358,7 +372,7 @@ export async function checkSandboxAudit(
   await state.removeGatewayRuntimeGrant(credential.grant);
   assert.equal(await send(batch(next, randomUUID(), 2)), 200);
   const events = await read();
-  assert.equal(events.length, 4);
+  assert.equal(events.length, 5);
   const allowedNext = events.find(
     (event) => event.outcome === "success" && event.details.sandboxId === next,
   );
