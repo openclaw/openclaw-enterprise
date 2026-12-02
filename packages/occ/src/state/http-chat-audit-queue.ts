@@ -7,7 +7,11 @@ import {
   type AuditEvent,
   type Installation,
 } from "@openclaw-enterprise/contracts";
-import { AuditAppendUnavailableError } from "../errors.ts";
+import {
+  AuditAppendUnavailableError,
+  ResourceConflictError,
+  ScopeViolationError,
+} from "../errors.ts";
 
 const productionDirectory = "/var/lib/occ/http-chat-audit/pending";
 const retryMs = 15_000;
@@ -35,17 +39,21 @@ function isChatEvidence(event: AuditEvent) {
   );
 }
 
-function checkScope(event: AuditEvent, installationId: string) {
+function isValidScope(event: AuditEvent, installationId: string) {
   const validResource =
     event.kind === "api_request"
       ? event.resource.kind === "installation" && event.resource.id === installationId
       : event.resource.kind === "agent" && !!event.namespaceId;
-  if (
-    !validResource ||
-    event.namespaceId !== event.resource.namespaceId ||
-    event.installationId !== installationId ||
-    !isChatEvidence(event)
-  ) {
+  return (
+    validResource &&
+    event.namespaceId === event.resource.namespaceId &&
+    event.installationId === installationId &&
+    isChatEvidence(event)
+  );
+}
+
+function checkScope(event: AuditEvent, installationId: string) {
+  if (!isValidScope(event, installationId)) {
     throw new AuditAppendUnavailableError();
   }
 }
@@ -69,7 +77,7 @@ function openQueue(directory: string, command?: "status" | "retry") {
   }
   const db = new DatabaseSync(path, {
     readOnly: command === "status",
-    timeout: command ? 1000 : 25,
+    timeout: command ? 1000 : 250,
   });
   if (command) {
     return db;
@@ -100,19 +108,23 @@ export function startHttpChatAuditQueue(
   installation: Installation,
   mode: "production" | "development",
   commit: (event: AuditEvent) => Promise<void>,
+  queueDirectory?: string,
 ) {
   const scope = [installation.id, installation.createdAt] as const;
   const directory =
-    mode === "production"
+    queueDirectory ??
+    (mode === "production"
       ? productionDirectory
       : join(
           ".development/http-chat-audit",
           createHash("sha256").update(JSON.stringify(scope)).digest("hex"),
-        );
+        ));
   let db: DatabaseSync | undefined;
   let delivery: Promise<void> | undefined;
+  let closing: Promise<void> | undefined;
   let closed = false;
   let warned = false;
+  let wakeRequested = false;
   let resumeAt = 0;
 
   function warn() {
@@ -143,9 +155,8 @@ export function startHttpChatAuditQueue(
       const payload = String(row.payload);
       try {
         const event: AuditEvent = JSON.parse(payload);
-        checkScope(event, installation.id);
-        if (event.id !== id) {
-          throw new AuditAppendUnavailableError();
+        if (!isValidScope(event, installation.id) || event.id !== id) {
+          throw new ScopeViolationError("The queued audit event does not match its scope.");
         }
         // Never hold a local write lock during a PostgreSQL outage. If we crash after
         // commit, the ledger checks the original ID and fields when we retry.
@@ -153,10 +164,17 @@ export function startHttpChatAuditQueue(
         queue.prepare("DELETE FROM events WHERE id=? AND payload=?").run(id, payload);
         failures = 0;
         warned = false;
-      } catch {
+      } catch (error) {
         warn();
-        queue.prepare("UPDATE events SET retry_at=? WHERE id=?").run(Date.now() + retryMs, id);
-        if (++failures >= 3) {
+        // Hold permanently rejected rows for operator inspection without blocking retries.
+        const permanent =
+          error instanceof ResourceConflictError ||
+          error instanceof ScopeViolationError ||
+          error instanceof SyntaxError;
+        queue
+          .prepare("UPDATE events SET retry_at=? WHERE id=?")
+          .run(permanent ? Number.MAX_SAFE_INTEGER : Date.now() + retryMs, id);
+        if (!permanent && ++failures >= 3) {
           resumeAt = Date.now() + retryMs;
           return;
         }
@@ -165,13 +183,21 @@ export function startHttpChatAuditQueue(
   }
 
   function wake() {
-    if (closed || delivery || Date.now() < resumeAt) {
+    if (closed || Date.now() < resumeAt) {
       return;
     }
+    if (delivery !== undefined) {
+      wakeRequested = true;
+      return;
+    }
+    wakeRequested = false;
     delivery = drain()
       .catch(warn)
       .finally(() => {
         delivery = undefined;
+        if (wakeRequested) {
+          wake();
+        }
       });
   }
 
@@ -192,13 +218,15 @@ export function startHttpChatAuditQueue(
         const result = db
           .prepare(
             `INSERT INTO events (id, installation_id, installation_created_at, payload, retry_at)
-             SELECT ?, ?, ?, ?, ? WHERE (SELECT count(*) FROM events) < ?`,
+             SELECT ?, ?, ?, ?, ?
+             WHERE (SELECT count(*) FROM events WHERE installation_id=? AND installation_created_at=?) < ?`,
           )
           .run(
             event.id,
             ...scope,
             JSON.stringify(event),
-            Date.now(),
+            0,
+            ...scope,
             event.actorId === "unresolved" ? unresolvedLimit : capacity,
           );
         if (result.changes !== 1) {
@@ -213,10 +241,18 @@ export function startHttpChatAuditQueue(
       return true;
     },
     async close() {
+      if (closing !== undefined) {
+        return closing;
+      }
       closed = true;
       clearInterval(poll);
-      await delivery;
-      db?.close();
+      closing = (async () => {
+        await delivery;
+        const current = db;
+        db = undefined;
+        current?.close();
+      })();
+      return closing;
     },
   };
 }

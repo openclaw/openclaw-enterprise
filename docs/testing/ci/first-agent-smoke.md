@@ -156,14 +156,30 @@ references. Check the longer interval first.
 - `gatewayConfigMapToPodCreationMs` can include remaining preparation, channel
   policy reconciliation, workload creation, or retries.
 
-The script makes one optional ConfigMap lookup after deployment. The name
-can refer to a reused or recreated snapshot. Neither interval measures stop
-or channel duration. `kubectl` can receive the entire object.
-The command selects fields. The script logs only timings.
+When the sampled Pod has a controlling ReplicaSet, a parallel lookup checks its
+UID. If its creation falls between the ConfigMap and Pod,
+`gatewayConfigMapToReplicaSetCreationMs` and `gatewayReplicaSetToPodCreationMs`
+split that gap. Both lookups are optional. The ConfigMap name can refer to a
+reused or recreated snapshot. Timestamps do not measure controller execution,
+Pod scheduling, stop, or channel duration. `kubectl` can receive whole objects,
+outputs selected fields, and logs only timings.
+
+After logging that split, the test reads the same ReplicaSet again to check its
+owner. If it has one controlling Deployment, the test reads that Deployment by
+name. When both UIDs match their owner references and Deployment creation falls
+between ConfigMap and ReplicaSet creation, the test reports two more intervals.
+
+- `gatewayConfigMapToDeploymentCreationMs` measures from ConfigMap creation to Deployment creation.
+- `gatewayDeploymentToReplicaSetCreationMs` measures from Deployment creation to ReplicaSet creation.
+
+These timestamps do not date a later Pod template update or explain the delay.
+If either follow-up read fails or the timestamps are out of order, the test omits
+both values. Timings already logged remain available. All optional ConfigMap,
+ReplicaSet and Deployment reads share a two-second deadline.
 
 Compare `reader-successor` (after reader access and the old Harness Pod are
 removed) with `codex-after-stop` (both Agents restart). Both deployments sample
-the same timestamps before channel setup. The optional read runs outside
+the same timestamps before channel setup. The optional reads run outside
 the wait, during reader retirement or chat. Different starting states prevent
 a direct measure of channel cost.
 

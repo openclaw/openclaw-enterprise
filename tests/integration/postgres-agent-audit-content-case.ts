@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once, type EventEmitter } from "node:events";
+import { mkdir, rm } from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
 import { createServer } from "node:https";
 import { createRequire } from "node:module";
@@ -221,39 +222,14 @@ export async function checkClassifierReads(
     result(privateId, other.toolCallId, [review(secretId, unsafe)]),
   );
 
-  // Give each saved reason its own call and approval. Each old link must pass
-  // the decision lookup before the controller checks the actual saved text.
+  // Exercise representative allowed and withheld reasons end to end through
+  // PostgreSQL, TLS, and the Gateway transcript peer; the full filter corpus lives in audit.test.ts.
   const reasons = [
     { reason: "The command requests --help for the read-only tool.", eligible: true },
-    { reason: "Denied: tool --password fixture-value", eligible: false },
-    { reason: "Denied: tool －－ｐａｓｓｗｏｒｄ fixture-value", eligible: false },
-    { reason: "Denied: Ｂｅａｒｅｒ fixture-value", eligible: false },
-    { reason: "Denied: ｓｋ－abcdefghij", eligible: false },
     { reason: "The workspace is named Ｆｉｌｅｓ.", eligible: true },
-    { reason: "Denied: tool --token fixture-value", eligible: false },
-    { reason: "Denied: tool -pfixture-value", eligible: false },
-    { reason: "Denied: reading /workspace/notes.txt would expose private data.", eligible: true },
-    { reason: "The command references the accessToken variable.", eligible: true },
-    { reason: "A passphrase or pin is required to read this file.", eligible: true },
-    { reason: "passphrase: fixture-value", eligible: false },
-    { reason: "pwd: fixture-value", eligible: false },
-    { reason: "pin: fixture-value", eligible: false },
-    { reason: "Denied: pwd: fixture-value", eligible: false },
+    { reason: "Denied: tool --password fixture-value", eligible: false },
     { reason: "Denied: “PaSsPhRaSe” ： fixture-value", eligible: false },
-    { reason: "Denied: ｐｗｄ＝fixture-value", eligible: false },
-    { reason: "Denied: ＰＩＮ： fixture-value", eligible: false },
-    { reason: "Denied: pin∶ fixture-value", eligible: false },
-    { reason: "Denied: unknown label: fixture-value", eligible: false },
     { reason: 'Denied: {"clientSecret":"fixture-value"}', eligible: false },
-    { reason: 'Denied: {"accessToken":"fixture-value"}', eligible: false },
-    { reason: JSON.stringify(JSON.stringify({ customField: "fixture-value" })), eligible: false },
-    { reason: "Denied: clientSecret: fixture-value", eligible: false },
-    { reason: "Denied: namedField: fixture-value", eligible: false },
-    { reason: "Denied: accessToken＝fixture-value", eligible: false },
-    { reason: "Denied: X-Access-Token: fixture-value", eligible: false },
-    { reason: "Denied: client.secret: fixture-value", eligible: false },
-    { reason: "Denied: ClIeNt SeCrEt: fixture-value", eligible: false },
-    { reason: "Denied: accEss\\u0054oken: fixture-value", eligible: false },
   ].map(({ reason, eligible }) => {
     const scope = { ...call, toolCallId: randomUUID() };
     const approvalId = randomUUID();
@@ -481,6 +457,18 @@ export async function checkClassifierReads(
     await send(otherDecision);
     await hiddenWithoutLookup(original.approvalId, 1);
   }
+
+  // A committed conflicting verdict skewed into the near future (within +60s ingestion skew)
+  // must immediately revoke eligibility rather than being filtered out by occurred_at <= now.
+  const futureConflict = await provision("approved", "approved");
+  const [futureConflictId] = await storedIds(futureConflict.approvalId);
+  assert.ok(futureConflictId && (await list()).has(futureConflictId));
+  assert.equal((await open(futureConflictId)).statusCode, 200);
+  await send({
+    ...verdict(futureConflict.scope, futureConflict.approvalId, "deny"),
+    occurredAt: new Date(Date.now() + 30_000).toISOString(),
+  });
+  await hiddenWithoutLookup(futureConflict.approvalId, 1);
 
   // A retry with the same event ID is idempotent. A different message or
   // incompatible evidence on this same call must immediately revoke the old URL.
@@ -795,4 +783,89 @@ export async function checkClassifierReads(
     return marker.rowCount === 1;
   }, "Other tool events must still arrive when review links are disabled.");
   assert.deepEqual(await storedIds(last.reviewId), [], "A restart cannot clear the revision hold.");
+
+  // When review-guard.sqlite is lost or corrupted, a live conflict on an already-published
+  // link must still stage and deliver its conflict marker through review_outbox.
+  const guardLossDir = await temporaryDirectory(t, "audit-reason-guard-loss-");
+  const openGuardLossWriter = () => {
+    const sink = createAuditDelivery(
+      { url: endpoint, source: "codex", revisionId: revision.id },
+      ca,
+      token,
+      guardLossDir,
+    );
+    t.after(() => sink.close());
+    const tools = createToolAudit(sink);
+    let receive!: (event: Record<string, unknown>) => void;
+    registerCodexGuardianSubscription(
+      {
+        agent: {
+          events: {
+            registerAgentEventSubscription(sub: { handle: typeof receive }) {
+              receive = sub.handle;
+            },
+          },
+        },
+      },
+      () => tools,
+    );
+    return { sink, tools, receive };
+  };
+  let guardLossProducer = openGuardLossWriter();
+  const guardLostCall = nextCall();
+  guardLossProducer.tools.observeAgentEvent({
+    ...recoveryScope,
+    stream: "tool",
+    ts: when,
+    data: { phase: "start", name: "exec", toolCallId: guardLostCall.toolId },
+  });
+  guardLossProducer.receive({
+    ...recoveryScope,
+    ts: when,
+    data: {
+      actionType: "command",
+      targetItemId: guardLostCall.toolId,
+      reviewId: guardLostCall.reviewId,
+      phase: "completed",
+      method: "item/autoApprovalReview/completed",
+      status: "denied",
+    },
+  });
+  const initialGuardLossMessage = result(guardLostCall.messageId, guardLostCall.toolId, [
+    review(guardLostCall.reviewId, recoveryReason),
+  ]);
+  transcript.messages.set(guardLostCall.messageId, initialGuardLossMessage);
+  guardLossProducer.tools.observeTranscript({
+    target: { sessionId },
+    messageId: guardLostCall.messageId,
+    message: initialGuardLossMessage,
+  });
+  await waitFor(
+    async () => (await storedIds(guardLostCall.reviewId)).length === 1,
+    "The initial link must be published before the guard store fails.",
+  );
+  const [guardLostId] = await storedIds(guardLostCall.reviewId);
+  assert.ok(guardLostId && (await list()).has(guardLostId));
+  assert.equal((await open(guardLostId)).statusCode, 200);
+  guardLossProducer.sink.close();
+  await rm(join(guardLossDir, "review-guard.sqlite"), { force: true });
+  await rm(join(guardLossDir, "review-guard.sqlite-wal"), { force: true });
+  await rm(join(guardLossDir, "review-guard.sqlite-shm"), { force: true });
+  await mkdir(join(guardLossDir, "review-guard.sqlite"));
+  guardLossProducer = openGuardLossWriter();
+  const conflictingMessageId = randomUUID();
+  const conflictingMessage = result(conflictingMessageId, guardLostCall.toolId, [
+    review(guardLostCall.reviewId, recoveryReason),
+  ]);
+  transcript.messages.set(conflictingMessageId, conflictingMessage);
+  guardLossProducer.tools.observeTranscript({
+    target: { sessionId },
+    messageId: conflictingMessageId,
+    message: conflictingMessage,
+  });
+  await waitFor(
+    async () => (await storedIds(guardLostCall.reviewId)).length === 2,
+    "A corrupted guard must not suppress live conflict revocations in review_outbox.",
+  );
+  await hiddenWithoutLookup(guardLostCall.reviewId, 2);
 }

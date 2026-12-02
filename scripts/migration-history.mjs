@@ -190,9 +190,12 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preNamespaceParticipantsRan";
   }
   if (count === 104 && completedCount > 104) {
-    return "preRuntimeAudit";
+    return "preNarrowGitHubTokenScopes";
   }
   if (count === 105 && completedCount > 105) {
+    return "preRuntimeAudit";
+  }
+  if (count === 106 && completedCount > 106) {
     return "preSandboxAudit";
   }
   if (count === completedCount) {

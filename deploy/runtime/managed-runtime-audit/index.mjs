@@ -106,7 +106,7 @@ function recordInput({ inputs, sink, attempts }, { target, messageId, message })
   remember(inputs, key, { messageId, status });
   if (attempts && metadata?.runId && metadata.mirrorOrigin === "codex-app-server") {
     const nativeTurnId = metadata.mirrorIdentity.slice(0, -":prompt".length);
-    attempts.link(nativeTurnId, status === "linked" ? key : null);
+    attempts.link(nativeTurnId, status === "multiple_inputs" || status === "unknown" ? null : key);
   }
 }
 
@@ -128,19 +128,24 @@ function recordLifecycle({ sessionId, runId, ts, data }) {
   remember(turns, key, started);
   active.attempts?.wake();
   const input = inputs.get(key);
+  const occurredAt =
+    Number.isFinite(ts) && Number.isFinite(new Date(ts).getTime())
+      ? new Date(ts).toISOString()
+      : undefined;
   const identity = {
     sessionId,
     turnId: runId,
     messageLink: input?.status ?? "unknown",
     ...(input?.status === "linked" ? { messageId: input.messageId } : {}),
-    occurredAt: new Date(ts).toISOString(),
+    ...(occurredAt ? { occurredAt } : {}),
   };
   if (started) {
-    return sink.emit({ action: "openclaw.runtime.turn.started", ...identity });
+    sink.emit({ action: "openclaw.runtime.turn.started", ...identity });
+    return;
   }
   inputs.delete(key);
   const { reason } = resolveAgentRunLifecycleTerminalFacts({ phase: data.phase, data });
-  return sink.emit({
+  sink.emit({
     action: "openclaw.runtime.turn.completed",
     ...identity,
     outcome: terminalOutcomes[reason] ?? "unknown",
@@ -159,24 +164,42 @@ function recordModel(
     active.embedded?.model(fields, context?.trace, outcome === undefined, api);
   }
   if (outcome === undefined) {
-    return active.sink.emit({ action: "openclaw.runtime.model_call.started", ...fields });
+    active.sink.emit({ action: "openclaw.runtime.model_call.started", ...fields });
+    return;
   }
   const status = outcome === "completed" ? "succeeded" : "failed";
-  return active.sink.emit({
+  active.sink.emit({
     action: "openclaw.runtime.model_call.completed",
     ...fields,
     outcome: failureKind === "aborted" ? "cancelled" : status,
   });
 }
 
+function requiresAudit(config) {
+  const plugins = config?.plugins;
+  return (
+    plugins?.entries?.[id]?.enabled === true &&
+    plugins.enabled !== false &&
+    !plugins.deny?.some((name) => typeof name === "string" && name.trim().toLowerCase() === id)
+  );
+}
+
 function managedMcpToolNames(config) {
-  const policy = config.plugins?.entries?.["oce-managed-mcp-policy"];
-  if (policy?.enabled !== true) {
+  const plugins = config?.plugins;
+  const policyId = "oce-managed-mcp-policy";
+  const policy = plugins?.entries?.[policyId];
+  if (
+    plugins?.enabled === false ||
+    policy?.enabled !== true ||
+    plugins.deny?.some((name) => typeof name === "string" && name.trim().toLowerCase() === policyId)
+  ) {
     return new Set();
   }
   return new Set(
     Object.entries(policy.config?.servers ?? {}).flatMap(([server, tools]) =>
-      Object.keys(tools).map((tool) => `${server}_${tool}`),
+      tools && typeof tools === "object"
+        ? Object.keys(tools).map((tool) => `${server}_${tool}`)
+        : [],
     ),
   );
 }
@@ -302,7 +325,7 @@ export default {
     }
     api.registerService(createService(api.runtime, api.config));
     api.on("session_start", ({ sessionId, resumedFrom }) => {
-      if (sessionId !== resumedFrom) {
+      if (typeof sessionId === "string" && sessionId.length > 0 && sessionId !== resumedFrom) {
         active?.sink.emit({ action: "openclaw.runtime.session.started", sessionId });
       }
     });
@@ -330,7 +353,7 @@ export default {
     registerCodexGuardianSubscription(api, () =>
       active?.sink.source === "codex" ? active.tools : undefined,
     );
-    if (hasAuditDestination()) {
+    if (hasAuditDestination() || requiresAudit(api.config)) {
       api.on(
         "before_tool_call",
         (event, context) => {
@@ -345,8 +368,8 @@ export default {
       );
     }
     api.on("session_end", ({ sessionId, reason }) => {
-      if (reason === "deleted") {
-        return active?.sink.emit({ action: "openclaw.runtime.session.ended", sessionId });
+      if (typeof sessionId === "string" && sessionId.length > 0 && reason === "deleted") {
+        active?.sink.emit({ action: "openclaw.runtime.session.ended", sessionId });
       }
     });
     api.on("model_call_started", recordModel);

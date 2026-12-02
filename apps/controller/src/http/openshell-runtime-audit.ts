@@ -5,7 +5,7 @@ import type { FastifyInstance } from "fastify";
 
 import { createOpenShellAuditDecoder, OPENSHELL_AUDIT_BYTES } from "./openshell-network-audit.ts";
 import { failure } from "./errors.ts";
-import { auditEvidence, requirePrivateAuditListener } from "./runtime-audit.ts";
+import { auditEvidence, ensurePrivateRuntimeAuditApp } from "./runtime-audit.ts";
 
 export interface OpenShellRuntimeAuditOptions {
   readonly headers: string;
@@ -23,7 +23,8 @@ export function registerOpenShellRuntimeAudit(
   const expected = Buffer.from(authorization);
   const decode = createOpenShellAuditDecoder();
   const protobuf = "application/x-protobuf";
-  app.register(async (receiver) => {
+  const privateApp = ensurePrivateRuntimeAuditApp(app);
+  privateApp.register(async (receiver) => {
     receiver.removeAllContentTypeParsers();
     receiver.addContentTypeParser(
       protobuf,
@@ -34,9 +35,7 @@ export function registerOpenShellRuntimeAudit(
       "/internal/openshell-audit/v1/logs",
       {
         bodyLimit: OPENSHELL_AUDIT_BYTES,
-        schema: { hide: true },
         onRequest: async (request) => {
-          await requirePrivateAuditListener(request);
           const supplied = Buffer.from(request.headers.authorization ?? "");
           if (supplied.length !== expected.length || !timingSafeEqual(expected, supplied)) {
             throw failure(401, "UNAUTHENTICATED", "An OpenShell exporter credential is required.");

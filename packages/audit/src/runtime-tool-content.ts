@@ -10,8 +10,10 @@ function sensitiveToolText(text: string) {
     ) ||
     // A tool can give a credential flag any name, or attach a value to a
     // short option (-pVALUE). Only retain the common help and version flags.
-    /(?:^|[^\w./-])-(?!-(?:help|version)(?=$|[\s"',!?)]|\.(?:$|\s)))-?[a-z]/iu.test(text) ||
-    /(?:[a-z][a-z0-9+.-]*:\/\/|\bbearer(?:\s+|\s*[:=])|-----BEGIN [A-Z ]*PRIVATE KEY-----)/iu.test(
+    /(?:^|[^\w./\u2010-\u2015\u2212-])[\u2010-\u2015\u2212-](?!-(?:help|version)(?=$|[\s"',!?)]|\.(?:$|\s)))[\u2010-\u2015\u2212-]*[a-z]/iu.test(
+      text,
+    ) ||
+    /(?:[a-z][a-z0-9+.-]*:\/\/|\bbearer(?:\s+|\s*[:=])|\bbasic\s+[a-z0-9+/=_-]{8,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)/iu.test(
       text,
     )
   );

@@ -46,7 +46,8 @@ const eligibleReasonLink = `(
     OR candidate.details->>'contentKind' = 'arguments'
     OR (candidate.details->>'contentKind' = 'classifierReason' AND (
       SELECT count(*) = 1 AND bool_and(
-        candidate.details->>'reviewStatus' = CASE verdict.details->>'decision'
+        verdict.occurred_at <= statement_timestamp()
+        AND candidate.details->>'reviewStatus' = CASE verdict.details->>'decision'
           WHEN 'allow-once' THEN 'approved'
           WHEN 'deny' THEN 'denied'
           WHEN 'expired' THEN 'timed_out'
@@ -67,7 +68,6 @@ const eligibleReasonLink = `(
         AND verdict.details->>'turnId' = candidate.details->>'turnId'
         AND verdict.details->>'toolCallId' = candidate.details->>'toolCallId'
         AND verdict.details->>'toolName' = candidate.details->>'toolName'
-        AND verdict.occurred_at <= statement_timestamp()
     ) AND NOT EXISTS (
       SELECT 1 FROM occ.audit_events AS other
       WHERE other.namespace_id = candidate.namespace_id

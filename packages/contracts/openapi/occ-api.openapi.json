@@ -24761,13 +24761,7 @@
                                           },
                                           "observedBy": { "const": "runtime", "type": "string" },
                                           "reviewStatus": {
-                                            "enum": [
-                                              "approved",
-                                              "denied",
-                                              "timed_out",
-                                              "aborted",
-                                              "conflict"
-                                            ]
+                                            "enum": ["approved", "denied", "timed_out", "aborted"]
                                           },
                                           "runtimeSource": { "enum": ["openclaw", "codex"] },
                                           "sessionId": {
@@ -28439,13 +28433,7 @@
                                     },
                                     "observedBy": { "const": "runtime", "type": "string" },
                                     "reviewStatus": {
-                                      "enum": [
-                                        "approved",
-                                        "denied",
-                                        "timed_out",
-                                        "aborted",
-                                        "conflict"
-                                      ]
+                                      "enum": ["approved", "denied", "timed_out", "aborted"]
                                     },
                                     "runtimeSource": { "enum": ["openclaw", "codex"] },
                                     "sessionId": {

@@ -120,6 +120,18 @@ test("the single audit switch configures private Gateway HTTPS and scopes audit 
     assert.ok(claim, "the API must retain pending HTTP records when settings change");
     assert.equal(claim.metadata.annotations["helm.sh/resource-policy"], "keep");
     assert.deepEqual(claim.spec.accessModes, ["ReadWriteOnce"]);
+    const initJob = objects.find((resource) => resource.kind === "Job");
+    assert.ok(initJob);
+    const installCheck = initJob.spec.template.spec.initContainers.find(
+      (item) => item.name === "installation-check",
+    );
+    assert.ok(installCheck);
+    assert.equal(
+      installCheck.env.some(
+        (item) => item.name === "OCC_CHART_OPENSHELL_AUDIT" && item.value === "true",
+      ),
+      openShellAudit,
+    );
     for (const component of ["api", "worker"]) {
       const { spec } = findResource(objects, "Deployment", `openclaw-enterprise-${component}`);
       const pod = spec.template.spec;
@@ -232,6 +244,87 @@ test("the single audit switch configures private Gateway HTTPS and scopes audit 
       }
     }
   }
+
+  // Dotted Helm release names are valid DNS-1123 subdomains; runtime-audit resources carry standard labels.
+  const dottedRelease = "openclaw.prod.1";
+  const dottedObjects = await resources(
+    (
+      await renderProductionChart(
+        {
+          ...gatewayRoutingValues,
+          "controlPlaneAudit.enabled": "true",
+        },
+        { release: dottedRelease },
+      )
+    ).stdout,
+  );
+  const dottedApi = findResource(dottedObjects, "Deployment", "openclaw-enterprise-api");
+  const dottedConfig = dottedApi.spec.template.spec.containers
+    .find((item) => item.name === "api")
+    .env.find((item) => item.name === "OCC_CHART_RUNTIME_AUDIT");
+  assert.ok(dottedConfig);
+  const parsedDotted = chartRuntimeAudit(dottedConfig.value);
+  assert.equal(parsedDotted.release, dottedRelease);
+  const parsedJson = JSON.parse(dottedConfig.value);
+  for (const invalidRelease of ["openclaw..prod", ".openclaw", "openclaw.", "a".repeat(54)]) {
+    assert.throws(
+      () => chartRuntimeAudit(JSON.stringify({ ...parsedJson, release: invalidRelease })),
+      /OCC_CHART_RUNTIME_AUDIT must identify/,
+    );
+  }
+  for (const [kind, name] of [
+    ["Issuer", "openclaw-enterprise-runtime-audit-bootstrap"],
+    ["Certificate", "openclaw-enterprise-runtime-audit-root"],
+    ["Issuer", "openclaw-enterprise-runtime-audit-ca"],
+    ["Certificate", "openclaw-enterprise-runtime-audit-tls"],
+    ["Service", "openclaw-enterprise-runtime-audit"],
+    ["NetworkPolicy", "openclaw-enterprise-runtime-audit-ingress"],
+  ]) {
+    const resource = findResource(dottedObjects, kind, name);
+    assert.equal(resource.metadata.labels["app.kubernetes.io/name"], "openclaw-enterprise", name);
+    assert.equal(resource.metadata.labels["app.kubernetes.io/instance"], dottedRelease, name);
+    assert.equal(resource.metadata.labels["app.kubernetes.io/component"], "api", name);
+  }
+  for (const reservedMount of [
+    "/etc/openclaw/runtime-audit-tls",
+    "/etc/openclaw/runtime-audit-ca",
+  ]) {
+    await assert.rejects(
+      renderProductionChart({
+        ...gatewayRoutingValues,
+        "controlPlaneAudit.enabled": "true",
+        "database.caSecretName": "occ-rds-ca",
+        "database.caKey": "ca.pem",
+        "database.caMountPath": reservedMount,
+      }),
+      /database\.caMountPath must be distinct/,
+    );
+  }
+  // OpenShell exporter Secret must be a valid Kubernetes resource name and distinct from other Secrets.
+  await assert.rejects(
+    renderProductionChart({
+      ...gatewayRoutingValues,
+      "controlPlaneAudit.enabled": "true",
+      "controlPlaneAudit.openShellExporterSecret": "openclaw-enterprise-runtime-audit-tls",
+    }),
+    /controlPlaneAudit\.openShellExporterSecret must name a dedicated Secret/,
+  );
+  await assert.rejects(
+    renderProductionChart({
+      ...gatewayRoutingValues,
+      "controlPlaneAudit.enabled": "true",
+      "controlPlaneAudit.openShellExporterSecret": "occ-auth",
+    }),
+    /must name a dedicated Secret/,
+  );
+  await assert.rejects(
+    renderProductionChart({
+      ...gatewayRoutingValues,
+      "controlPlaneAudit.enabled": "true",
+      "controlPlaneAudit.openShellExporterSecret": "Invalid_Secret",
+    }),
+    /controlPlaneAudit\.openShellExporterSecret must be a Kubernetes resource name/,
+  );
 });
 
 test("console themes mount only on the API and restart it when the checksum changes", async () => {

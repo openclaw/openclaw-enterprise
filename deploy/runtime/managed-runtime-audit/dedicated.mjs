@@ -66,7 +66,7 @@ export function subscribeDedicatedCalls(emit) {
     let identity = modelCallId;
     if (stage === "attempt") {
       const { attempt, httpStatus, transportError } = event;
-      const status = Number.isInteger(httpStatus) && httpStatus >= 200 && httpStatus <= 599;
+      const status = Number.isInteger(httpStatus) && httpStatus >= 100 && httpStatus <= 599;
       if (
         !Number.isInteger(attempt) ||
         attempt < 1 ||

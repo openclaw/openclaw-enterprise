@@ -457,6 +457,9 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- $reservedCaMounts = append $reservedCaMounts "/etc/openclaw/gateway-ca" -}}
 {{- end -}}
 {{- end -}}
+{{- if and .Values.controlPlaneAudit.enabled .Values.gatewayRouting.enabled -}}
+{{- $reservedCaMounts = concat $reservedCaMounts (list "/etc/openclaw/runtime-audit-tls" "/etc/openclaw/runtime-audit-ca") -}}
+{{- end -}}
 {{- if .Values.backend.chatgpt.enabled -}}
 {{- $reservedCaMounts = append $reservedCaMounts "/etc/openclaw/chatgpt" -}}
 {{- end -}}
@@ -708,6 +711,9 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- if .Values.gatewayRouting.enabled -}}
 {{- $roles = append $roles (list "the generated runtime audit root" "openclaw-enterprise-runtime-audit-root") -}}
 {{- $roles = append $roles (list "the generated runtime audit TLS Secret" "openclaw-enterprise-runtime-audit-tls") -}}
+{{- if .Values.controlPlaneAudit.openShellExporterSecret -}}
+{{- $roles = append $roles (list "controlPlaneAudit.openShellExporterSecret" .Values.controlPlaneAudit.openShellExporterSecret) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- if .Values.egressAuthority.enabled -}}

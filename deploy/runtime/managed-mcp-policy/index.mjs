@@ -26,7 +26,7 @@ function requiresAudit(config) {
   return (
     plugins?.entries?.[id]?.enabled === true &&
     plugins.enabled !== false &&
-    !plugins.deny?.some((name) => name.trim().toLowerCase() === id)
+    !plugins.deny?.some((name) => typeof name === "string" && name.trim().toLowerCase() === id)
   );
 }
 
@@ -36,8 +36,12 @@ export default {
   register(api) {
     api.registerNodeInvokePolicy({
       commands: [command],
-      allowLocalMcpTool({ nodeId, server, tool, pluginConfig }) {
-        return mode(pluginConfig, nodeId, server, tool) === "allow";
+      allowLocalMcpTool({ nodeId, server, tool, pluginConfig, config }) {
+        return (
+          !requiresAudit(api.config) &&
+          !requiresAudit(config) &&
+          mode(pluginConfig, nodeId, server, tool) === "allow"
+        );
       },
       async handle(ctx) {
         const { server, tool } = ctx.params ?? {};

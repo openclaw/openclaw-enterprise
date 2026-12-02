@@ -7,6 +7,23 @@ import { createAttemptBuffer } from "./codex-transport.mjs";
 
 const limit = 8 * 1024 * 1024;
 
+export function mergeNoProxy(...values) {
+  const entries = new Set();
+  for (const value of values) {
+    if (typeof value !== "string") {
+      continue;
+    }
+    for (const entry of value.split(",")) {
+      const trimmed = entry.trim();
+      if (trimmed) {
+        entries.add(trimmed);
+      }
+    }
+  }
+  entries.add("127.0.0.1");
+  return [...entries].join(",");
+}
+
 export async function configureServingAudit(servingEnvironment, nativeArguments) {
   const audit = await startAttemptAudit({
     token: process.env.APP_SERVER_TOKEN,
@@ -17,7 +34,13 @@ export async function configureServingAudit(servingEnvironment, nativeArguments)
       delete servingEnvironment[name];
     }
   }
-  Object.assign(servingEnvironment, audit.env);
+  const noProxy = mergeNoProxy(
+    servingEnvironment.NO_PROXY,
+    servingEnvironment.no_proxy,
+    process.env.NO_PROXY,
+    process.env.no_proxy,
+  );
+  Object.assign(servingEnvironment, audit.env, { NO_PROXY: noProxy, no_proxy: noProxy });
   nativeArguments.splice(-1, 0, ...audit.args);
   return audit;
 }
@@ -81,9 +104,6 @@ async function startAttemptAudit({ token, revisionId }) {
     ],
     env: {
       OTEL_EXPORTER_OTLP_TRACES_HEADERS: `authorization=${authorization}`,
-      NO_PROXY: [process.env.NO_PROXY ?? process.env.no_proxy, "127.0.0.1"]
-        .filter(Boolean)
-        .join(","),
     },
     // Keep response error handling in the worker module. The launch command
     // must fit in the serialized command budget for a protected Codex child.

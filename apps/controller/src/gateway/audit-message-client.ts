@@ -93,7 +93,7 @@ function projectToolContent(message: Record<string, unknown>, link: ToolLink) {
   }
   const matches = reviews.map(asRecord).filter((review) => review?.id === link.approvalId);
   const match = matches.length === 1 ? matches[0] : undefined;
-  if (!match || link.reviewStatus === "conflict" || match.status !== link.reviewStatus) {
+  if (!match || match.status !== link.reviewStatus) {
     return undefined;
   }
   const reason = permittedRuntimeToolText(match.rationale);
@@ -165,9 +165,13 @@ export async function readAgentAuditMessage(input: AuditMessageRead) {
     const deadline = AbortSignal.timeout(MESSAGE_READ_TIMEOUT_MS);
     const signal = input.signal ? AbortSignal.any([input.signal, deadline]) : deadline;
     const apiKey = await gatewayApiKey();
+    if (!isNonEmptyString(apiKey)) {
+      throw unavailable();
+    }
     return await withPrivateGatewayClient(url.href, apiKey, signal, async (client, { auth }) => {
       if (
         auth?.role !== "operator" ||
+        !Array.isArray(auth.scopes) ||
         auth.scopes.length !== 1 ||
         auth.scopes[0] !== AUDIT_MESSAGE_SCOPE
       ) {

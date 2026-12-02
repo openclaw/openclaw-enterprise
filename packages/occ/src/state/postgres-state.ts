@@ -1427,6 +1427,12 @@ export async function appendReceiptAuthorization(
   if (!projection) {
     throw new ScopeViolationError("Invalid audit receipt reference.");
   }
+  const installation = await client.query("SELECT id FROM occ.installation WHERE id = $1", [
+    scope.installationId,
+  ]);
+  if (installation.rowCount !== 1) {
+    throw new ScopeViolationError("The audit event Installation does not match.");
+  }
   const event = new AuditEventFactory().create({
     installationId: scope.installationId,
     namespaceId: scope.namespaceId,
@@ -2192,7 +2198,7 @@ export class PostgresPlatformState implements PlatformStateStore {
     readonly agentId: string;
     readonly id: string;
   }): Promise<void> {
-    await this.transact((unit) =>
+    await this.transactReadCommitted((unit) =>
       this.queryInTransaction(
         unit,
         `DELETE FROM occ.sandbox_runtime_audit_bindings
@@ -5034,7 +5040,7 @@ export class PostgresPlatformState implements PlatformStateStore {
             [revision.namespaceId, revision.agentId],
           );
         }
-        await assertRevisionAuthAvailable(
+        const modelTemplate = await assertRevisionAuthAvailable(
           { secrets, serviceAccounts, credentialSources },
           revision,
           async (ids) =>
@@ -5063,6 +5069,20 @@ export class PostgresPlatformState implements PlatformStateStore {
                 : { tokenServiceInstanceId: text(row, "token_service_instance_id") }),
             })),
         );
+        if (modelTemplate) {
+          // Hold the approved version through COMMIT. Never wait here: a Template editor
+          // can hold this row while waiting for our session, or DELETE for our Source.
+          const pinned = await client.query(
+            `SELECT id FROM occ.connection_templates
+             WHERE id = $1 AND current_version = $2 FOR SHARE SKIP LOCKED`,
+            [modelTemplate.id, modelTemplate.version],
+          );
+          if (pinned.rowCount !== 1) {
+            throw new ResourceStateConflictError(
+              "The model Connection Template changed or is being edited. Review the current Template before deploying.",
+            );
+          }
+        }
         const owner = await agents.findAgent(revision.namespaceId, revision.agentId);
         if (
           owner === undefined ||

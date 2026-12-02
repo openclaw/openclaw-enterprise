@@ -13,6 +13,9 @@ export function registerCodexGuardianSubscription(api, getToolAudit) {
     phases: ["started", "completed"],
     payload: "metadata",
     handle({ sessionId, runId, ts, data }) {
+      if (!data) {
+        return;
+      }
       const { phase, method, status, actionType, reviewId, targetItemId } = data;
       // A stdin or execve review can target its parent command. A network
       // review has no target item. Only link reviews for the tool itself.
@@ -33,6 +36,10 @@ export function registerCodexGuardianSubscription(api, getToolAudit) {
       if (!started && !decision) {
         return;
       }
+      const occurredAt =
+        Number.isFinite(ts) && ts > 0 && ts < 253402300800000
+          ? new Date(ts).toISOString()
+          : new Date().toISOString();
       // A command type identifies the action, not the rule that required review.
       return getToolAudit()?.recordApproval({
         sessionId,
@@ -43,7 +50,7 @@ export function registerCodexGuardianSubscription(api, getToolAudit) {
         policy: "codex_guardian",
         reviewerType: "auto",
         reviewTrigger: "unavailable",
-        occurredAt: new Date(ts).toISOString(),
+        occurredAt,
       });
     },
   });
