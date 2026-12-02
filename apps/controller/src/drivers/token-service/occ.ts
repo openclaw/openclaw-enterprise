@@ -268,6 +268,8 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     const { id, kind, namespaceId, tokenServiceInstanceId } = client;
     const scope = namespaceId === undefined ? "installation" : "namespace";
     if (
+      client.registrationRef !== undefined ||
+      client.backendRef !== undefined ||
       tokenServiceInstanceId !== this.tokenServiceInstanceId ||
       !isNonEmptyString(id) ||
       (namespaceId !== undefined && !isNonEmptyString(namespaceId)) ||
@@ -726,7 +728,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     source: TokenServiceSourceInstance,
     projected: { version: string; credential: string },
     signal: AbortSignal,
-  ): Promise<{ version: "current" | "changed" } | { conflict: string }> {
+  ): Promise<{ version: "current" | "changed"; expiresAt?: string } | { conflict: string }> {
     signal.throwIfAborted();
     const ref = this.ownedRef(source);
     const found = this.ownedSource(
@@ -748,7 +750,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
       }
       return withComputeAbortSignal(signal, () =>
         this.store.withValue(this.storageRef(ref), async (value) => {
-          const { credential, version } = decodeGitHubAppSourceCredential(value);
+          const { credential, version, expiresAt } = decodeGitHubAppSourceCredential(value);
           if (projected.version !== version) {
             return { version: "changed" as const };
           }
@@ -757,7 +759,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
           if (actual.length !== candidate.length || !timingSafeEqual(actual, candidate)) {
             return { conflict: "The projected GitHub credential does not match its Source." };
           }
-          return { version: "current" as const };
+          return { version: "current" as const, expiresAt };
         }),
       );
     }

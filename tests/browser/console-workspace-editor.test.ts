@@ -1,5 +1,6 @@
 /// <reference lib="es2025.regexp" />
 
+import { responseTo } from "./console-action-helpers.ts";
 import { waitForLiveControls } from "./console-agents-ui-test-support.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -49,7 +50,7 @@ import {
   callerDenied,
   RESOURCE_NOT_FOUND,
   WORKSPACE_API_UNREACHABLE,
-  WORKSPACE_UNREACHABLE,
+  WORKSPACE_READ_FAILED,
   tooManyRequestsIn,
 } from "../helpers/refusal-text.mjs";
 import { importConsoleModule } from "../helpers/console-browser-module.ts";
@@ -1049,13 +1050,12 @@ async function unreachableWorkspace(t: TestContext, marker: string) {
     retry: notice.getByRole("button", { name: "Retry", exact: true }),
     reload: (name: string) =>
       page.getByRole("button", { name: `Reload ${name}`, exact: true }).click(),
-    // The request ID that a file shows under its editor, after the reason that the gateway did
-    // not answer.
+    // The request ID shown after the failed read message under this editor.
     async requestId(name: string) {
       const text = await form(name)
-        .getByText(WORKSPACE_UNREACHABLE, { exact: false })
+        .getByText(WORKSPACE_READ_FAILED, { exact: false })
         .textContent();
-      const id = text?.slice(WORKSPACE_UNREACHABLE.length) ?? "";
+      const id = text?.slice(WORKSPACE_READ_FAILED.length) ?? "";
       assert.match(id, /^ Request ID: req_[0-9a-f-]{36}$/, `${name} request ID`);
       return id;
     },
@@ -1073,9 +1073,8 @@ async function unreachableWorkspace(t: TestContext, marker: string) {
   };
 }
 
-// A read that nothing answered keeps its reason and request ID under its file. One notice above
-// the files names those files, with one Retry that repeats their reads, and none of them is
-// marked Needs attention. A refusal about one file stays with that file.
+// Each failed read keeps its message and request ID under its editor. One notice names the
+// files that Retry will read again. Only the file with its own refusal shows Needs attention.
 test("an unreachable Workspace gateway shows one notice whose Retry rereads the files", async (t) => {
   const { fixture, gateway, page, filePath, section, notice, form, retry, reload, url, ...files } =
     await unreachableWorkspace(t, "gateway");
@@ -1120,17 +1119,24 @@ test("an unreachable Workspace gateway shows one notice whose Retry rereads the 
   await files.settled({ "AGENTS.md": 3, "SOUL.md": 3, "IDENTITY.md": 3, "USER.md": 1 });
   await waitForWorkspaceEditors(page, ["AGENTS.md", "SOUL.md", "IDENTITY.md"]);
   assert.equal(await notice.textContent(), "");
-  assert.equal(await section.getByText(WORKSPACE_UNREACHABLE, { exact: false }).count(), 0);
+  assert.equal(await section.getByText(WORKSPACE_READ_FAILED, { exact: false }).count(), 0);
   assert.equal(await hasFocus(page.getByRole("tab", { name: /AGENTS\.md/ })), true);
   assert.equal(await attention.count(), 1);
   assert.equal(await limited.count(), 1);
 
-  // A later Reload that nothing answers brings the notice back for that file alone. At phone
-  // width the tabs are not shown, so focus moves to the Workspace file picker instead.
+  // A failed Reload names this file and its own request without guessing why the read failed.
   gateway.down = true;
+  const reply = responseTo(page, "GET", fixture.origin + filePath("AGENTS.md"));
   await reload("AGENTS.md");
+  const response = await reply;
+  assert.equal(response.status(), 503);
   await files.settled({ "AGENTS.md": 4 });
   await oneNotice("AGENTS.md could not be read. Retry reads it again.", ["AGENTS.md"]);
+  assert.equal(
+    await files.requestId("AGENTS.md"),
+    ` Request ID: ${await response.headerValue("x-request-id")}`,
+  );
+  // At phone width, focus moves to the Workspace file picker instead of a tab.
   await page.setViewportSize({ width: 390, height: 844 });
   gateway.down = false;
   await retry.focus();
@@ -1211,7 +1217,7 @@ test("the Workspace notice's Retry leaves a file with an unknown save for its ow
   await files.settled({ "USER.md": 2 });
   // The selected file shows the reason with the ID of its own request. The notice names only
   // the file that Retry reads again.
-  const reason = (name: string) => form(name).getByText(WORKSPACE_UNREACHABLE, { exact: false });
+  const reason = (name: string) => form(name).getByText(WORKSPACE_READ_FAILED, { exact: false });
   await reason("USER.md").waitFor();
   const userId = await files.requestId("USER.md");
   await chooseWorkspaceFile(page, "SOUL.md");
@@ -1356,7 +1362,7 @@ test("explicit missing-file readback settles an uncertain workspace create witho
   administrator.permissions = permissions;
   unavailable = true;
   await reload.click();
-  await form.getByText(WORKSPACE_UNREACHABLE, { exact: false }).waitFor();
+  await form.getByText(WORKSPACE_READ_FAILED, { exact: false }).waitFor();
   assert.equal(await editor.isDisabled(), true);
   assert.equal(await save.isDisabled(), true);
   assert.equal(writeRequests().length, 1);
@@ -1425,7 +1431,7 @@ test("explicit missing-file readback settles an uncertain workspace create witho
   assert.equal(await save.isDisabled(), true);
   assert.equal(await readFile(join(root, "USER.md"), "utf8"), "# Deliberate replacement create\n");
   await reload.click();
-  await form.getByText(WORKSPACE_UNREACHABLE, { exact: false }).waitFor();
+  await form.getByText(WORKSPACE_READ_FAILED, { exact: false }).waitFor();
   assert.equal(await save.isDisabled(), true);
   await reload.click();
   await form.getByText("USER.md loaded.", { exact: true }).waitFor({ state: "attached" });

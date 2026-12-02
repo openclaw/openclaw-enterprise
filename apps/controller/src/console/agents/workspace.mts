@@ -90,22 +90,19 @@ export function workspaceFileProblem(name: string, content: string) {
   return "";
 }
 
-const WORKSPACE_GATEWAY_UNAVAILABLE =
-  "Workspace files could not be reached: the Agent's gateway did not answer. Check that the Agent is running, then reload this file. If it continues, ask an operator to check the gateway.";
+const WORKSPACE_READ_FAILED = "This file could not be read.";
 const WORKSPACE_API_UNREACHABLE =
   "The request did not reach the API. Check your connection, then reload this file.";
 
 function fileError(error: FileFailure, writing: boolean, failure: unknown) {
-  // A failure without its own text below says why by status (finding 2538): a rate limit how
-  // long to wait, a conflict the API's reason, a request that never reached the API that, and
-  // anything else that the gateway did not answer.
+  // A file read can return 503 even when the Gateway answers.
   const { name } = responseFields(failure);
   let text =
     error.status === 409 || error.status === 429
       ? describeFailure(error)
       : error.status === undefined && (name === "TypeError" || name === "TimeoutError")
         ? WORKSPACE_API_UNREACHABLE
-        : WORKSPACE_GATEWAY_UNAVAILABLE;
+        : WORKSPACE_READ_FAILED;
   if (error.status === 403) {
     // Saving a file is an Agent operate action (finding 1540); reading one is Agent read, unless
     // the API names another grant.
