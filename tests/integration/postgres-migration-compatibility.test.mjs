@@ -1826,7 +1826,8 @@ test(
       [102, "preStrandsBoxAgentGitHubPr"],
       [103, "preNamespaceParticipantsRan"],
       [104, "preNarrowGitHubTokenScopes"],
-      [105, "prePlatformDrivers"],
+      [105, "preCredentialClientReceipts"],
+      [106, "prePlatformDrivers"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -2630,7 +2631,8 @@ test(
       [102, "preStrandsBoxAgentGitHubPr"],
       [103, "preNamespaceParticipantsRan"],
       [104, "preNarrowGitHubTokenScopes"],
-      [105, "prePlatformDrivers"],
+      [105, "preCredentialClientReceipts"],
+      [106, "prePlatformDrivers"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -4918,7 +4920,8 @@ test(
       [102, "preStrandsBoxAgentGitHubPr"],
       [103, "preNamespaceParticipantsRan"],
       [104, "preNarrowGitHubTokenScopes"],
-      [105, "prePlatformDrivers"],
+      [105, "preCredentialClientReceipts"],
+      [106, "prePlatformDrivers"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -5069,7 +5072,8 @@ test(
       [102, "preStrandsBoxAgentGitHubPr"],
       [103, "preNamespaceParticipantsRan"],
       [104, "preNarrowGitHubTokenScopes"],
-      [105, "prePlatformDrivers"],
+      [105, "preCredentialClientReceipts"],
+      [106, "prePlatformDrivers"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -5258,7 +5262,8 @@ test(
       [102, "preStrandsBoxAgentGitHubPr"],
       [103, "preNamespaceParticipantsRan"],
       [104, "preNarrowGitHubTokenScopes"],
-      [105, "prePlatformDrivers"],
+      [105, "preCredentialClientReceipts"],
+      [106, "prePlatformDrivers"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -5287,7 +5292,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
-                [105, "ALTER TABLE"],
+                [106, "ALTER TABLE"],
                 [104, "ALTER TABLE"],
                 [103, "GRANT"],
                 [102, "CREATE FUNCTION"],
@@ -5339,7 +5344,7 @@ test(
               AND tgname = 'credential_source_github_app_scope_is_immutable'
               AND tgenabled = 'O'
           ) THEN RETURN; END IF;`;
-        } else if (prefix === 105) {
+        } else if (prefix === 106) {
           // Reject the final revision constraint after installing the withdrawal table
           // and its wake-up triggers. An aborted upgrade must remove all those effects.
           failAt =

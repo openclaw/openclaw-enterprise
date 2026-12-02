@@ -30,6 +30,37 @@ A deletion failure may carry a sanitized reason like a setup failure. Hooks cann
 change resource state. The worker retains original-actor authorization and
 records sanitized participant outcomes and the skip source with its lifecycle evidence.
 
+## Interrupted Credential Client registration
+
+A TokenService with external object identities supplies `prepareClientSecret`
+and `recoverClientSecret` together. The former identifies the store before OCC
+reserves the Client. Registration writes to that store and returns a private
+receipt. A Driver with a stable address derived from the Client can omit both
+methods and the receipt. The bundled OCC Driver uses the stable address. The
+OpenShell preview still excludes Client registration.
+
+Throw `ClientRegistrationRefusedError` from `registerClientSecret` only when
+the store conclusively refused the request before any write could start. OCC
+can then release the reservation. Treat timeouts, transport failures and
+ambiguous responses as ordinary errors so recovery retains the reservation.
+
+For an unreferenced, unpublished reservation with a saved store, Namespace
+deletion can take over recovery. In `teardown` mode, remove only a verified
+orphan. Report a conflict if ownership differs. Return `pending` only if
+participant cleanup can safely proceed despite an outstanding write. In
+`confirm` mode, verify that the original store is gone and no write can
+recreate the secret. Even if OCC skips participant cleanup, this confirmation
+must succeed before Compute teardown. See
+[registration recovery](../connection-templates.md#recover-an-interrupted-client-registration).
+
+If the Driver finds an orphan in ordinary cleanup or teardown, return
+`{ observedRef }` before deleting it. OCC commits this identity on the hidden
+Client and calls recovery again with `backendRef`. Delete only the matching
+object. After a lost delete response, confirmed absence of that object can
+settle ordinary cleanup. Teardown still requires confirmation for the store.
+
+## Sandbox context
+
 Composition adapts Sandbox setup and cleanup using
 `ComputeDriver.resolveSandboxNamespaceContext`. This read-only resolver supplies
 the selected runtime client and backing namespace; logical `default` does not
