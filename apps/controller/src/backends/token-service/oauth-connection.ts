@@ -16,6 +16,7 @@ import {
   BrowserAuthorizationError,
   CredentialDeliveryFailedError,
   ResourceStateConflictError,
+  oauthConsentUpgradeRequired,
   refreshPinnedOAuthGrant,
   type PlatformStateStore,
   type OAuthTokenCustody,
@@ -475,8 +476,6 @@ export class OAuthAccountTokens {
         refreshGrant: this.codexRefresh,
       };
     }
-    // Only a Source being registered can reuse the callback's pre-exchange validation.
-    // Saved Sources must revalidate their issuer before each renewal.
     return this.client(ref, registrationSource);
   }
 
@@ -533,7 +532,10 @@ export class OAuthAccountTokens {
   }
 
   async status(ref: OAuthCustodyRef, signal: AbortSignal): Promise<OAuthConnectionStatus> {
-    const custody = await this.custody(ref);
+    const custody = await this.activeCustody(ref);
+    if (custody === "reauthorize") {
+      return oauthConsentUpgradeRequired;
+    }
     return custody ? (await this.grants.observe(custody, signal)).status : { state: "pending" };
   }
 
@@ -558,6 +560,19 @@ export class OAuthAccountTokens {
         source.consent.revocationRequestedBy !== undefined
       ) {
         return undefined;
+      }
+      if (source.consent.kind === "connection_template") {
+        // An upgrade preserves the original grant for retirement. Saving a newer
+        // Template cannot authorize credentials issued under its unconfigured version.
+        const version = source.connectionTemplateId
+          ? await view.connectionTemplates.findOAuthConnectionTemplateVersion(
+              source.connectionTemplateId,
+              source.consent.version,
+            )
+          : undefined;
+        if (!version?.configured) {
+          return "reauthorize" as const;
+        }
       }
       return this.checkCustody(
         ref,
@@ -656,6 +671,15 @@ export class OAuthAccountTokens {
     }
     const custody = await this.activeCustody(ref);
     signal.throwIfAborted();
+    if (custody === "reauthorize") {
+      // The migration clears the schedule. Stop any stale wake left by an older writer.
+      if (mode === "due") {
+        await this.state.transact(({ oauthCredentials }) =>
+          oauthCredentials.recordTokenSchedule(ref.namespaceId, ref.sourceId, "stopped"),
+        );
+      }
+      return oauthConsentUpgradeRequired;
+    }
     if (!custody || (mode === "due" && !custody.due)) {
       return undefined;
     }
@@ -667,7 +691,7 @@ export class OAuthAccountTokens {
     let firstVersion: string | undefined;
     while (!signal.aborted && Date.now() < Date.parse(options.deadlineAt)) {
       const custody = await this.activeCustody(ref);
-      if (!custody || signal.aborted) {
+      if (!custody || custody === "reauthorize" || signal.aborted) {
         return undefined;
       }
       const current = await this.grants.observe(custody, signal, options.minimumValidityMs);
@@ -677,7 +701,12 @@ export class OAuthAccountTokens {
       if (current.token) {
         // Disconnect can commit while the Secret Driver reads an otherwise usable token.
         const active = await this.activeCustody(ref);
-        if (!active || signal.aborted || Date.now() >= Date.parse(options.deadlineAt)) {
+        if (
+          !active ||
+          active === "reauthorize" ||
+          signal.aborted ||
+          Date.now() >= Date.parse(options.deadlineAt)
+        ) {
           return undefined;
         }
         if (Date.parse(current.token.expiresAt) <= Date.now() + options.minimumValidityMs) {

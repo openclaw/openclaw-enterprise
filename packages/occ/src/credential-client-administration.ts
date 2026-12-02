@@ -375,7 +375,7 @@ export function createCredentialClientAdministration({
         current.kind !== "oauth2" ||
         !isDeepStrictEqual(clientMetadata(current), client)
       ) {
-        throw new ResourceStateConflictError("The approved OAuth client is unavailable.");
+        throw new ResourceStateConflictError("The selected OAuth Client is unavailable.");
       }
       if (current.tokenEndpointAuthMethod === "none") {
         return undefined;

@@ -365,7 +365,13 @@ export function renderCredentialSources(context: Context) {
                   element(
                     "td",
                     {},
-                    element("span", { className: "badge" }, sourceStateLabel[source.state]),
+                    element(
+                      "span",
+                      { className: "badge" },
+                      "reconnectRequired" in source && source.reconnectRequired
+                        ? "Reconnect required"
+                        : sourceStateLabel[source.state],
+                    ),
                   ),
                   ...(actions.size
                     ? [

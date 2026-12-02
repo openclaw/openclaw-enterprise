@@ -15,6 +15,7 @@ export type CredentialSourceSummary = {
   connectionTemplateId?: string;
   modelPreset?: "openai" | "codex-pat";
   oauthConsentKind?: "builtin_codex" | "connection_template";
+  reconnectRequired?: true;
 };
 
 /** Keep only the public fields the Console needs, and require the exact Namespace identity. */
@@ -51,12 +52,18 @@ export function readCredentialSourceMetadata(
   const preset = data.type === "static" ? responseFields(data.config).provider_preset : undefined;
   const consentKind =
     data.type === "oauth2-refresh-token" ? responseFields(data.consent).kind : undefined;
+  const refresh = responseFields(responseFields(data.status).refresh);
+  const reconnectRequired =
+    data.type === "oauth2-refresh-token" &&
+    data.state === "ready" &&
+    refresh.recoveryAction === "reauthorize";
   return {
     id: data.id,
     namespaceId,
     name: data.name,
     type: data.type,
     state: data.state,
+    ...(reconnectRequired ? { reconnectRequired: true as const } : {}),
     createdAt: data.createdAt,
     ref: { kind: "credential_source", namespaceId, id: data.id },
     ...(typeof data.connectionTemplateId === "string"
