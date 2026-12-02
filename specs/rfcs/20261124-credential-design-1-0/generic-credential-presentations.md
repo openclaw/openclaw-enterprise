@@ -2,39 +2,53 @@
 rfc: index.md
 ---
 
-# Limit credential substitution to one header per binding
+# Choose the credential header for each approved request
 
-The client knows how to authenticate a request. For example, a model client
-can send `Authorization: Bearer <placeholder>`. The Credential Proxy needs to
-know where it may replace that placeholder with the real key. An Agent could
-also put the placeholder in a request ID that the destination logs or returns.
+A binding connects one Credential Source to a consumer. The consumer may use
+the same credential in several requests. For example, a Plugin might send a
+key in `Authorization` for one operation and in `x-api-key` for another.
 
-For 1.0, we propose that **the integration declare one allowed header on each
-binding**. A binding connects a Credential Source to a consumer. The Proxy
-checks the caller, destination, operation and header name. The client chooses
-the authentication scheme and formats the value.
+For 1.0, we propose **one header per request rule**. A binding can have many
+rules. The integration declares the header for each operation. The client
+formats its value. The Credential Proxy checks where it may replace a
+placeholder with the real credential.
 
-```ts
-type CredentialPresentation = {
-  readonly header: string;
-};
+OpenShell 0.1.11 has a narrower limit. All rules that use the same stored
+Provider credential must agree on one header. Other Drivers can support
+different headers when their runtimes can enforce the individual rules.
+
+## One binding with two headers
+
+Suppose a reporting Plugin uses one key to read reports and start exports.
+The following example shows the proposed injection policy for its binding.
+
+```yaml
+bindingRef: reports
+allowedRequests:
+  - binary: /usr/local/bin/reports
+    host: api.example.test
+    ports: [{ from: 443, to: 443 }]
+    requestPolicy: { type: http, method: GET, path: /reports }
+    presentation: { header: authorization }
+  - binary: /usr/local/bin/reports
+    host: api.example.test
+    ports: [{ from: 443, to: 443 }]
+    requestPolicy: { type: http, method: POST, path: /exports }
+    presentation: { header: x-api-key }
 ```
+
+On a runtime that supports both rules, the Proxy can replace the placeholder
+in `Authorization` on a report read and in `x-api-key` on an export. It must
+refuse the reverse combinations, even though the host and credential match.
+OpenShell must refuse this binding before launch.
 
 ## Who chooses the header?
 
-The model preset, Plugin Driver or Repository integration supplies the header.
-An operator selects the integration, Source and grants. There is no header
-setting for the operator to fill in.
-
-| Example                          | Header on the binding | What the client sends                                          |
-| -------------------------------- | --------------------- | -------------------------------------------------------------- |
-| OpenAI Responses                 | `authorization`       | `Bearer <placeholder>`                                         |
-| An API that takes a key directly | `x-api-key`           | `<placeholder>`                                                |
-| Git and the GitHub CLI (`gh`)    | `authorization`       | Git sends Basic credentials. `gh` sends `token <placeholder>`. |
-
-The OpenAI binding permits substitution only in `Authorization`. Even if
-another integration uses `x-api-key`, the Agent cannot move the OpenAI key
-there. The binding gives the Proxy an independent check on what the client sends.
+The model preset, Plugin Driver or Repository integration declares the header
+alongside each operation that needs a credential. An operator selects the
+integration, Source and grants. There is no header setting for the operator
+to fill in. The Agent cannot change the declaration by moving its placeholder
+to another header.
 
 ## Static Templates
 
@@ -45,42 +59,32 @@ Bearer authentication and a key sent directly in a named header fit this
 lifecycle.
 
 The Template limits where the credential can go. The integration specifies
-the header on its binding. A Template alone cannot add support for a new
+which header each request uses. A Template alone cannot add support for a new
 client or authorize substitution in another header.
 
-## How the Proxy applies the binding
+## How the Proxy applies the rules
 
-1. **Save the binding.** OpenClaw Control Plane (OCC) checks the Source, grants,
-   applicable Template and Installation limits. It saves the integration's
-   header in the Agent revision alongside the placeholder environment
-   variable. Reject missing or invalid HTTP header names. Store names in
-   lowercase and compare them case-insensitively.
+1. **Save the rules.** OpenClaw Control Plane (OCC) checks the Source, grants,
+   applicable Template and Installation limits. It saves the binding and its
+   approved rules in the Agent revision. Reject missing or invalid HTTP header
+   names. Store names in lowercase and compare them case-insensitively.
 2. **Configure the runtime.** The Worker sends the bindings and their request
    policies to `CredentialProxyDriver.configureDeployment()`. The Proxy Driver
-   joins them by `bindingRef`. The Proxy and Sandbox Drivers must refuse a
-   binding if they cannot enforce the policy or if overlapping rules would
-   broaden it.
+   joins them by `bindingRef`. Within a binding, reject overlapping rules
+   that assign different headers to the same request. Across bindings, the
+   Proxy and Sandbox must keep each placeholder within its own rules or
+   refuse the deployment.
 3. **Substitute the credential.** The client builds its normal request with
-   the placeholder. The Proxy checks the approved caller, HTTPS destination,
-   operation and header for that binding before substituting the credential.
-   Keep all existing method, path and protocol restrictions. Network access
-   alone never authorizes substitution.
+   the placeholder. The caller, HTTPS destination, operation and header must
+   match the **same rule** before the Proxy substitutes the credential.
+   Keep all method, path and protocol restrictions. Network access alone
+   never authorizes substitution.
 
-For example, the [model preset](../../../apps/controller/src/composition/model-credential-presets.ts)
-for OpenAI Responses would supply this part of the saved binding.
-
-```yaml
-bindingRef: model
-projection:
-  environment: OPENAI_API_KEY
-  presentation: { header: authorization }
-```
-
-The request policy can restrict that binding to one executable and
-`POST https://api.openai.com/v1/responses`. The client reads the placeholder
-from `OPENAI_API_KEY`. The Proxy replaces it in the Authorization header and
-preserves the client's Bearer prefix. It must never substitute this credential
-in a different header, the URL, the body or a WebSocket message.
+For example, the [OpenAI Responses preset](../../../apps/controller/src/composition/model-credential-presets.ts)
+would declare `authorization` for `POST /v1/responses`. The client reads the
+placeholder from `OPENAI_API_KEY` and supplies the Bearer prefix. The Proxy
+preserves that prefix. No rule permits substitution in a URL, request body
+or WebSocket message.
 
 ### What the destination must protect
 
@@ -98,11 +102,11 @@ This proposal revises the [earlier requirement to enforce the exact Bearer schem
 It preserves the separate caller, routing and transport requirements. Existing
 preview exceptions keep their original scope.
 
-## Example with two clients on one binding
+## Two clients can still share a header
 
-Git and `gh` both use `Authorization`. Where the destinations protect the
-whole value, the Repository integration can declare that header once and
-share one installation token. OCC still authorizes each operation separately.
+Git and the GitHub CLI (`gh`) both use `Authorization`. Where the destinations
+protect the whole value, the Repository integration can share one installation
+token and one binding. Each approved operation declares `authorization`.
 
 - For a fetch, Git encodes `x-access-token:<placeholder>` as HTTP Basic
   credentials. The Proxy decodes the value, substitutes the token and
@@ -125,17 +129,26 @@ allows one placement per stored Provider credential. Its
 cover both Basic and `token` in Authorization. Keep body and WebSocket rewriting
 disabled because those options can bypass header placement.
 
+During deployment, the OpenShell Driver must check all rules that use the
+same stored credential, including rules in other bindings. Compare header
+names case-insensitively.
+
+- If every rule names the same header, verify that the Provider profile
+  enforces it. Keep each operation's caller and destination restrictions.
+  Git and `gh` meet the header requirement even though their schemes differ.
+- If the rules require different headers or conflict with the profile,
+  reject the proposed binding before launch. Leave existing bindings intact.
+  Never broaden the profile, drop a rule or copy a native credential to make
+  the binding work.
+
 The [native OpenShell Driver](../../../apps/controller/src/drivers/token-service/openshell.ts)
 currently creates an Authorization profile when it enrolls a static Source.
-For example, an `x-api-key` binding needs a Provider credential configured
-for that header. At deployment, verify the profile against the binding.
-Reject a mismatch, including a second binding that requires a different header.
-Never change a shared profile or copy a native credential to satisfy another
-binding. Keep the preview's restriction on binding the same native Source twice
-in one Sandbox until the runtime can isolate those bindings.
+An `x-api-key` rule needs a compatible Provider profile. Keep the preview's
+separate restriction on binding the same native Source twice in one Sandbox
+until the runtime can isolate those bindings.
 
 [Independent placements](https://github.com/ai-openshell/openshell/issues/5963)
-would let one stored credential serve bindings with different headers.
+would let one stored credential serve requests with different headers.
 [Exact value checks](https://github.com/ai-openshell/openshell/issues/5964)
 would restrict schemes and formats. Neither is a prerequisite for the 1.0
 header check.
@@ -147,7 +160,8 @@ header check.
 Call the current Static Bearer Template a Static Template in the Console and
 documentation. Keep `static_bearer` as the existing API spelling for compatibility.
 For new bindings, it identifies static enrollment and the permitted destinations.
-The integration supplies the header. No new public field, operation or caller override.
+The integration supplies the request headers. No new public field, operation
+or caller override.
 
 ### IAM
 
@@ -155,41 +169,66 @@ No changes.
 
 ### Database entities
 
-No new entity. Save the header once on the binding in each new Agent revision.
+No new entity. Save the header on each injection rule in new Agent revisions.
 Preserve the meaning of existing revisions, including any stricter format
 checks. If a Driver cannot honor an older revision, require fresh admission
 before deployment. Keep the existing Source and credential update lifecycle.
 
 ### Driver contracts
 
-Use `CredentialPresentation` for
-[`DeploymentCredentialBinding.projection.presentation`](../../../packages/contracts/src/credential-deployment.ts).
-Model presets and Plugin slots supply the same type. Repository policy still
-determines the allowed operations. Keep `CredentialInjectionPolicy.allowedRequests`
-unchanged. TokenService needs no client formatting rules.
+Use the existing [injection policy](../../../packages/contracts/src/credential-deployment.ts)
+to hold the list of request and header pairs.
+
+```ts
+type CredentialPresentation = {
+  readonly header: string;
+};
+
+type CredentialInjectionRule = DeploymentRequestMatch & {
+  readonly presentation: CredentialPresentation;
+};
+
+interface CredentialInjectionPolicy {
+  readonly bindingRef: string;
+  readonly allowedRequests: readonly CredentialInjectionRule[];
+}
+```
+
+Remove `DeploymentCredentialBinding.projection.presentation`. The binding
+keeps its Source, consumer and placeholder environment variable. Network
+policy continues to use `DeploymentRequestMatch` without a presentation.
+TokenService custody and renewal stay unchanged.
+
+Model presets and Repository policy supply a presentation for each operation
+that needs a credential. In [`PluginDriver.describeDeployment()`](../../../packages/contracts/src/drivers/plugin/deployment.ts),
+pair each connected credential's network requirement ID with its presentation.
+Network-only requirements have none. For hosted Plugin requests that share
+a model account, OCC applies the approved account header to each such request.
 
 ## Simplifications
 
-A shared list of interchangeable headers would let the Agent choose which
-header receives the secret. One header per binding makes that choice explicit
-and lets every approved operation on the binding reuse it. No per-request
-format declaration, scheme registry or separate credential per format is needed.
+A separate list of headers on the binding would lose the association with
+each operation. Keeping the header on the rule also lets OCC withdraw one
+operation and its header together. One Source still handles rotation and cleanup.
 
 ## Acceptance criteria
 
 - Trace a reviewed model or Plugin header through the saved revision and
   installed runtime. Accept a case variant. Reject a missing or invalid name,
   a caller override and a binding the runtime cannot enforce.
-- Exercise an Authorization binding and a compatible `x-api-key` binding.
-  Verify the outgoing values. Confirm that neither placeholder releases its
-  credential through the other header, an unapproved request or another
-  request location. Check logs and responses for disclosure.
+- Save the two reporting rules under one binding and verify both survive
+  loading the revision. Before claiming runtime support, verify that both
+  operations send the same credential in their own header. Swap the headers and
+  confirm neither request releases it. Reject conflicting overlaps. Remove
+  export access and verify reads still work after rotation. Check logs and
+  responses for disclosure.
 - Fetch with stock Git and publish an approved pull request with `gh` using
   one binding. Verify Basic substitution and the REST prefix. Withdraw
   publication and repeat the fetch. Reject an unapproved Git service.
-- With native OpenShell custody, try to bind the same stored credential to
-  an incompatible header. Verify refusal before launch and confirm the first
-  binding still works after credential replacement. Check cleanup.
+- With OpenShell, accept rules that differ only in header capitalization.
+  Reject the two reporting rules together. Also reject a conflicting header
+  in a second binding for the same stored credential. Verify refusal before
+  launch, preserve the original profile and verify rotation and cleanup.
 - Record the OCC commit, runtime and SDK versions, Gateway and supervisor image
   digests, real API and PostgreSQL flow, saved bindings, positive and negative
   request results and a real Agent workflow. Limit claims to the layers tested.
