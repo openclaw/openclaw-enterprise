@@ -20,9 +20,10 @@ Let administrators set `allowedTokenUrls` when registering an OAuth Client. Each
 Template version specifies one `tokenUrl`. OpenClaw Control Plane (OCC) can use a
 Client with a Template only if their issuers match exactly and the list contains that URL.
 
-Manual Templates can then work without discovery. Templates that use Model Context
-Protocol (MCP) discovery keep their verification requirements. In both cases, OCC
-shows the exact callback URL to register with the provider.
+Manual Templates can then work without discovery. For Model Context Protocol (MCP)
+Templates, OCC verifies metadata at setup and before code exchange. In both cases,
+OCC shows the exact callback URL to register with the provider. Refresh uses the
+saved token URL without fetching metadata again.
 
 ## Why keep the allowlist on the Client?
 
@@ -58,9 +59,8 @@ Starting with the Template gives them the callback URL before they register the 
    consent until an administrator reviews and saves it.
 
    For `mcp_discovery`, OCC verifies the resource, issuer, advertised endpoints and
-   authentication methods. If discovery fails, OCC rejects the configuration without
-   switching to manual mode. MCP requires public addresses and fresh issuer metadata
-   confirming the token URL and authentication method before exchange and refresh.
+   authentication methods. Discovery requires public addresses. If discovery fails,
+   OCC rejects the configuration without switching to manual mode.
 
 2. **Register the app with the provider.** Copy the [callback URL](#callback-urls)
    from the saved Template into the provider registration. The provider supplies
@@ -77,12 +77,18 @@ Starting with the Template gives them the callback URL before they register the 
 
 4. **Connect an account.** OCC offers only Clients whose issuer matches and whose list
    includes the Template's token URL. Existing scope, visibility, TokenService and
-   authentication rules still apply. OCC enforces these checks at consent and callback,
-   before reading a secret or sending the code and PKCE verifier. Refresh reuses the
-   Client and Template version saved at consent.
+   authentication rules still apply at consent and callback. For MCP, OCC also
+   fetches fresh issuer metadata at callback to confirm the issuer, token URL and
+   authentication method. Complete these checks before reading a secret or sending
+   the code and PKCE verifier.
 
-For both Client types, OCC checks `state` and exchanges the code using PKCE. All token
-requests must verify HTTPS, pin the resolved address and refuse redirects.
+For both Client types, OCC checks `state` and exchanges the code using PKCE.
+Refresh reuses the Client, authentication method and Template version saved at
+consent. It sends the refresh token to that version's allowed URL without discovery.
+
+Every token request, including refresh, must verify HTTPS, pin the resolved address
+and refuse redirects. For MCP, the sender must also check that all resolved addresses
+are public. These requirements apply when a Driver delegates renewal to a Gateway.
 
 ## Callback URLs
 
@@ -191,6 +197,11 @@ renewal for public Clients, verify redirect refusal with a real Gateway.
 A single URL per Client would prevent the teams above from sharing a registration.
 An immutable list supports both teams without an update API.
 
+Using the saved token URL lets refresh continue during a discovery outage. OCC can
+also keep sending credentials to that URL after the issuer stops advertising it.
+If the URL is no longer trusted, retire the affected grants. To use a different
+URL, reconnect the accounts.
+
 Choosing the callback per Template version replaces the
 [single shared callback](0027-agent-oauth-connections/index.md) and
 [second-issuer check](20261124-credential-design-1-0/oauth-client-associations.md).
@@ -213,9 +224,15 @@ URLs and configure the displayed callbacks at the provider. Users then restart c
 - **Client selection.** Reject an unlisted path for the same issuer and a listed URL
   for a different issuer. Check both selection and direct requests. Verify that OCC
   reads no secret and sends no grant to the refused endpoint.
-- **Template validation.** Block consent with the untouched starter. For MCP, reject
-  missing or changed metadata, an advertised but unlisted token URL and a private
-  address. Verify that none triggers a fallback to manual mode.
+- **Template validation.** Block consent with the untouched starter. At MCP setup
+  and exchange, reject missing or inconsistent metadata and private addresses.
+  Reject an advertised but unlisted token URL at Client selection. Never fall back
+  to manual mode.
+- **MCP refresh.** Test public and confidential Clients, including delegated renewal
+  where supported. After consent, change the advertised token URL, then take metadata
+  offline. In both cases, verify that refresh contacts only the original allowed
+  endpoint and makes no discovery request. Reject a private DNS answer, invalid TLS
+  certificate or redirect. Verify that no credentials reach a redirect target.
 - **Callback validation.** With one issuer, require a matching `iss` on the shared path.
   With multiple issuers, complete consent without `iss` on the saved derived path for
   both manual and MCP Templates without advertised support. Reject a mismatched `iss`,
