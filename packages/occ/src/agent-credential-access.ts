@@ -83,7 +83,7 @@ function directTemplateDestinations(
   }
   const invalidDestination =
     template.mode === "static"
-      ? "Direct static bearer Connection Templates require DNS hostnames on port 443 with canonical HTTP paths and standard HTTP methods."
+      ? "Direct Static Templates require DNS hostnames on port 443 with canonical HTTP paths and standard HTTP methods."
       : "Direct manual OAuth Connection Templates require DNS hostnames on port 443 with canonical HTTP paths and explicit standard HTTP methods.";
   const destinations = new Map<string, DirectDestination>();
   function add({ host, port, path }: ConnectionEndpoint, methods: readonly string[] | undefined) {

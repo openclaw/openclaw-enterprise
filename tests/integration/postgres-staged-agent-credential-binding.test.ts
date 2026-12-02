@@ -3921,7 +3921,7 @@ test(
             {
               namespaceId: directNamespaceId,
               displayName: "CRM API",
-              mode: "static_bearer",
+              mode: "static",
               destinations: [{ method: "GET", host: "api.crm.example", port: 443, path: "/v1/**" }],
             },
             201,
@@ -4003,7 +4003,7 @@ test(
             {
               namespaceId: directNamespaceId,
               displayName: "Wildcard Method Static",
-              mode: "static_bearer",
+              mode: "static",
               destinations: [{ method: "*", host: "api.crm.example", port: 443, path: "/v1/**" }],
             },
             201,
@@ -4020,7 +4020,7 @@ test(
             {
               namespaceId: directNamespaceId,
               displayName: "Non-443 Static",
-              mode: "static_bearer",
+              mode: "static",
               destinations: [
                 { method: "GET", host: "api.crm.example", port: 8443, path: "/v1/**" },
               ],
@@ -4039,7 +4039,7 @@ test(
             {
               namespaceId: directNamespaceId,
               displayName: "IPv4 Static",
-              mode: "static_bearer",
+              mode: "static",
               destinations: [{ method: "GET", host: "10.0.0.10", port: 443, path: "/v1/**" }],
             },
             201,
@@ -4336,7 +4336,7 @@ test(
             {
               namespaceId: foreignDirectNamespaceId,
               displayName: "Foreign Direct API",
-              mode: "static_bearer",
+              mode: "static",
               destinations: [
                 { method: "GET", host: "api.foreign.example", port: 443, path: "/v1/**" },
               ],
@@ -4963,7 +4963,7 @@ test(
             {
               namespaceId: directNamespaceId,
               displayName: "Slack Static MCP",
-              mode: "static_bearer",
+              mode: "static",
               destinations: [
                 {
                   method: "POST",
@@ -5135,7 +5135,7 @@ test(
               "PATCH",
               `/connection-templates/${crmTemplateV1.id}`,
               {
-                mode: "static_bearer",
+                mode: "static",
                 destinations: [
                   { method: "GET", host: "api.crm.example", port: 443, path: "/v1/contacts/**" },
                   { method: "POST", host: "api.crm.example", port: 443, path: "/v1/contacts" },
@@ -5593,7 +5593,7 @@ test(
             {
               namespaceId: directNamespaceId,
               displayName: "Files API on the model host",
-              mode: "static_bearer",
+              mode: "static",
               destinations: [
                 { method: "GET", host: "api.openai.com", port: 443, path: "/v1/files/**" },
               ],
@@ -5795,7 +5795,7 @@ test(
                 {
                   namespaceId: directNamespaceId,
                   displayName: "Mixed Codex model",
-                  mode: "static_bearer",
+                  mode: "static",
                   destinations: [{ ...modelDestination, path: "/v1/**" }],
                 },
                 201,
@@ -5846,7 +5846,7 @@ test(
                 const updated = await directRequest(
                   "PATCH",
                   `/connection-templates/${template.id}`,
-                  { mode: "static_bearer", destinations: [destination] },
+                  { mode: "static", destinations: [destination] },
                   200,
                 );
                 assert.equal(updated.data.current.version, version);
