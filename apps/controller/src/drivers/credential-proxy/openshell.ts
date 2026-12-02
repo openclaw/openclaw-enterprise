@@ -341,7 +341,9 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       }
       return recipients;
     };
-    const recipients = repositoryProvider ? await listAuthorizedRecipients() : undefined;
+    if (repositoryProvider) {
+      await listAuthorizedRecipients();
+    }
     const result = await updateOccTokenServiceProviderCopy(
       input,
       repositoryProvider
@@ -384,7 +386,11 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
         });
       }
     } else {
-      for (const { sandbox, sandboxId } of recipients ?? (await listRecipients())) {
+      // An unchanged Provider version does not fence Sandbox membership during resolution.
+      const recipients = repositoryProvider
+        ? await listAuthorizedRecipients()
+        : await listRecipients();
+      for (const { sandbox, sandboxId } of recipients) {
         targets.push({ sandboxId, sandboxName: sandbox.name });
       }
     }

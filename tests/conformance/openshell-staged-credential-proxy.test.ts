@@ -213,7 +213,7 @@ async function fixture(
     profileDeletes: [] as Wire[],
     sandboxReads: 0,
     sandboxPresent: true,
-    sandboxInventoryMode: "normal" as "normal" | "second-page" | "repeated-token",
+    sandboxInventoryMode: "normal" as "normal" | "second-page" | "split-page" | "repeated-token",
     workspaceDenied: false,
     sandboxReadMode: "normal" as "normal" | "unavailable-after-detach",
     detachMode: "normal" as "normal" | "permission-denied",
@@ -271,6 +271,14 @@ async function fixture(
       const pageToken = String(input.page_token ?? "");
       if (state.sandboxInventoryMode === "repeated-token") {
         return { sandboxes: [], next_page_token: "again" };
+      }
+      if (state.sandboxInventoryMode === "split-page") {
+        const live = sandboxes.filter((candidate) => candidate !== sandbox || state.sandboxPresent);
+        if (pageToken === "") {
+          return { sandboxes: live.slice(0, 1), next_page_token: "page-two" };
+        }
+        assert.equal(pageToken, "page-two");
+        return { sandboxes: live.slice(1) };
       }
       if (state.sandboxInventoryMode === "second-page" && pageToken === "") {
         return { sandboxes: [], next_page_token: "page-two" };
@@ -3447,14 +3455,25 @@ test("canonical OpenShell Proxy preserves exact Repository authority through del
   // OpenShell retains the creation policy in Sandbox.spec after UpdateConfig. Source refresh
   // must acknowledge the combined loaded policy against the trusted admitted revision instead.
   f.sandbox.spec.policy = structuredClone(baseline);
-  const resolvedRevisions: string[] = [];
+  let authorizePeer = false;
+  const deniedPeer = new DependencyUnavailableError("The new recipient has no Source authority.");
   let denyRecipient = false;
   f.proxy.bindSourceRevisionResolver(async (sourceRef, agentId, revisionId) => {
     assert.deepEqual(sourceRef, repository.sourceRef);
-    resolvedRevisions.push(revisionId);
     if (agentId === secondConfiguration.targetRef.agentId) {
       assert.equal(revisionId, secondConfiguration.targetRef.revisionId);
-      throw new DependencyUnavailableError("The new recipient has no Source authority.");
+      if (!authorizePeer) {
+        throw deniedPeer;
+      }
+      return {
+        revision: {
+          ...context.revision,
+          agentId,
+          id: revisionId,
+          configurationId: secondConfiguration.configurationId,
+        },
+        activeBindingRefs: new Set([repository.bindingRef]),
+      };
     }
     assert.equal(agentId, context.revision.agentId);
     assert.equal(revisionId, context.revision.id);
@@ -3510,21 +3529,53 @@ test("canonical OpenShell Proxy preserves exact Repository authority through del
   );
   assert.equal(f.state.provider!.config.oce_source_version, "github-v2");
   denyRecipient = false;
-  assert.deepEqual(resolvedRevisions, Array(8).fill(context.revision.id));
   assert.deepEqual(f.sandbox.spec.policy, baseline);
 
-  // Checking only the original recipients would miss a Sandbox that attaches during resolution.
-  const newRecipient = addSecondSandboxTarget(f);
+  // A peer on page two can attach during resolution, even on a persisted-version retry.
+  // Its own authority must be checked before observing or mutating the shared Provider.
+  f.state.sandboxInventoryMode = "split-page";
+  const attachPeer = (sandbox: typeof f.sandbox) => {
+    sandbox.spec.providers.push(f.state.provider!.metadata.name);
+    sandbox.spec.provider_attachment_epoch = randomUUID();
+  };
+  for (const version of ["github-new-peer", "github-v2"]) {
+    const newRecipient = addSecondSandboxTarget(f);
+    const readsBefore = f.state.statusReads.length;
+    await assert.rejects(
+      refresh(version, () => attachPeer(newRecipient.sandbox)),
+      (error: unknown) => error === deniedPeer,
+    );
+    assert.equal(f.state.statusReads.length, readsBefore);
+    assert.equal(f.state.updates.length, updates);
+    assert.equal(f.state.provider!.config.oce_source_version, "github-v2");
+    assert.equal(f.sandboxes.pop(), newRecipient.sandbox);
+  }
+
+  // The authorized peer needs its own serving evidence. The fixture returns the first
+  // Sandbox's healthy receipt for both lookups, which must not confirm delivery to the peer.
+  authorizePeer = true;
+  const arriving = addSecondSandboxTarget(f);
+  const readsBefore = f.state.statusReads.length;
   await assert.rejects(
-    refresh("github-new-peer", () => {
-      newRecipient.sandbox.spec.providers.push(f.state.provider!.metadata.name);
-    }),
-    DependencyUnavailableError,
+    refresh("github-v2", () => attachPeer(arriving.sandbox)),
+    OpenShellCredentialDeliveryRefusedError,
   );
-  assert.equal(resolvedRevisions.at(-1), newRecipient.context.revision.id);
+  assert.ok(
+    f.state.statusReads
+      .slice(readsBefore)
+      .some(
+        (read) =>
+          read.sandbox === arriving.sandbox.metadata.name &&
+          read.provider === f.state.provider!.metadata.name,
+      ),
+  );
   assert.equal(f.state.updates.length, updates);
-  assert.equal(f.state.provider!.config.oce_source_version, "github-v2");
-  assert.equal(f.sandboxes.pop(), newRecipient.sandbox);
+  assert.equal(f.sandboxes.pop(), arriving.sandbox);
+
+  f.state.sandboxInventoryMode = "normal";
+  // A healthy retry can still confirm the remaining recipient without rewriting the Provider.
+  await refresh("github-v2");
+  assert.equal(f.state.updates.length, updates);
 
   // A withdrawal retry must not report the optional Plugin revoked while the retained Git
   // policy is loaded but its native credential delivery is no longer ready.

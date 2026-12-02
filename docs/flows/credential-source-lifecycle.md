@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: 2026-12-01
-last_updated_session: authoring-run/bbd52bc2-e9a6-42d1-a313-7aff087631bb
+updated: 2026-12-02
+last_updated_session: authoring-run/cf4673f5-dba1-4778-958f-b213c7ce1f5b
 ---
 
 # Credential source lifecycle flow
@@ -141,9 +141,11 @@ OCC checks permission on the exact Source and dispatches static credential repla
 
 `apps/controller/src/composition/token-service.ts:installTokenServiceDriver`, `apps/controller/src/drivers/token-service/occ.ts:updateSource`, `apps/controller/src/drivers/credential-proxy/openshell.ts:notifyCredentialUpdated`
 
-With OCC custody and trusted Namespace placement, OpenShell Proxy reads each Provider’s resource version before resolving. It checks repository recipients before resolution and before the conditional write, which can race with withdrawal.
+With OCC custody and trusted Namespace placement, OpenShell Proxy reads each Provider’s resource version before it resolves that Provider’s credential. For repository credentials it checks active recipients before resolution and again before a conditional write.
 
-Versioned retries verify receipts for matching copies. Versionless repairs rewrite each copy until they see a different Source version. Earlier writes stand.
+If a retry finds the requested Source version already stored, Proxy checks the current recipients and their serving receipts without rewriting the Provider. For repository credentials it lists and authorizes recipients again after resolution. Membership and permissions can still change after the check.
+
+A versionless repair rewrites each copy until the resolved Source version changes. Earlier writes stand.
 
 With OpenShell custody, TokenService updates the authoritative Workspace Provider. Proxy checks the resulting resource version. OpenShell updates attached Sandboxes.
 
@@ -198,6 +200,8 @@ For a failed retry result, check `credential.resolution_failed` or `credential.d
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-02 07:55: Recheck repository recipients before confirming a matching Provider version. (authoring-run/cf4673f5-dba1-4778-958f-b213c7ce1f5b - 4b5083e2e4d136b5684ac039ef3d05aecf9344de)
 
 - 2026-12-01 19:44: Describe recipient checks and rotation during repair. (authoring-run/bbd52bc2-e9a6-42d1-a313-7aff087631bb - 31fc7480fd7f7a6d378938f41959ef417135a58e)
 
@@ -268,13 +272,5 @@ For a failed retry result, check `credential.resolution_failed` or `credential.d
 - 2026-11-22 12:21: Combine committed Source notification with native Provider receipt readiness. (authoring-run/52979f29-7db2-44bf-a8e4-3a7d8a6b9134 - 4df883ed81bb92632f909d76346d7874ec2761c5)
 
 - 2026-11-22 12:28: Describe native Provider cleanup after failed attachment and Agent teardown. (authoring-run/81ce6a62-aa40-44d2-8f4f-48c6b97428fc - 802c9adb9)
-
-- 2026-11-22 12:08: Explain first-use Provider creation and the accepted stale-copy limitation. (authoring-run/193bbeb9-3f9b-4d51-a11f-6f763c5a299f - a6b923bad)
-
-- 2026-11-22 11:54: Restore first-use-only Provider delivery and update the Worker resolver source pointer. (01a1ec21-b384-7472-887f-945ae0ab16fc - 2c2c13373)
-
-- 2026-11-22 10:07: Explain Source authorization, policy, delivery, activation, and cleanup in runtime order. (authoring-run/3ab053df-6573-4709-94ef-7e3feb6a77f2 - 591f2311a)
-
-- 2026-11-22 08:39: Bind native delivery to the selected OCC TokenService implementation before Gateway access. (01a1eae9-8497-74d2-a9c7-9bc93809e94a - f3a2121af)
 
 Earlier entries are preserved in [credential source lifecycle documentation history](credential-source-lifecycle/history.md).
