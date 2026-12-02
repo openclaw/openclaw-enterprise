@@ -129,17 +129,18 @@ should open that policy. Repeat, moving back to **Filter tools** with Shift+Tab.
 Focus should stay there.
 
 At both widths, open **Pages → Agent detail → Saved Tool Policy While
-Loading**. Reset or reload before each check. In **Calendar**, find
-`app_calendar/create_event` while tools load. Close without saving.
+Loading**. Reset between checks. In **Calendar**, find `app_calendar/create_event`
+while loading. Close without saving.
 
 - Tab from **Filter tools** past the summary to its checkbox. After loading,
   Space should toggle only this override.
 - Tab from **Filter tools** to the summary. Press Enter and Tab past the checkbox
   to Enable. The dropdown should keep focus and its value after loading.
-- Open the policy. Tab to **Go to plugin reviewer**. When **Create event**
-  appears, focus should stay visible. Enter should reach the default reviewer
-  without changing the draft. Repeat with Shift+Tab back to **Filter tools**
-  before names load. Its full focus ring should stay visible.
+- Open the policy. Tab to **Go to plugin reviewer**. Its focus ring should stay
+  visible as names load. Enter should focus the default reviewer without
+  changing the draft.
+- Repeat, pressing Shift+Tab back to **Filter tools** before loading finishes.
+  Its whole focus ring should stay visible.
 - Press the summary outside the switch. Release in place after loading. Only
   **Create event** should open.
 - Repeat, releasing over **Delete event**. Both should stay closed.
