@@ -56,6 +56,23 @@ For every selection, OCC checks the caller's exact `credential_source:operate` a
 3. Kubernetes Compute stages one Secret per Agent revision. Before every managed start or retry, Compute calls Worker's authorization callback, including when reusing a staged copy. Only the Gateway container references the Secret and receives its values. The dedicated Harness receives no Gateway credential or Kubernetes Secret-read permission.
 4. A replacement Pod for the same revision reuses the Secret. On Stop, retirement, or candidate abandonment, Compute waits for that revision's Gateway Pods to stop, then deletes the copy.
 
+### OpenShell-owned Gateway credentials
+
+In the OpenShell development preview, allow the same explicit Gateway
+bindings for ready static Sources as with OCC custody.
+The API can read a bound value for Slack validation or a selected bot token for
+directory lookup. Worker can read it for Compute. The OpenShell Provider stays
+authoritative. Native Sandbox attachment still works without exporting a value.
+
+Use the selected Backend's configured `operatorTls` identity after the OCC
+checks above. Without it, refuse export and keep native attachment available.
+
+The operator certificate grants administrative access across OpenShell Workspaces. Keep
+its key in the API and Worker. Only the bound value reaches the Gateway, where
+namespace workload managers can access the revision copy. If the operator
+read fails or the Provider identity changes, refuse the read without fallback.
+See the [qualification plan](../plans/20261126-credential-source-consolidation.md#qualify-openshell-owned-gateway-credentials).
+
 ### Other consumers
 
 - **Slack validation:** Channel Driver uses authorized values transiently. Bot validation calls Slack `auth.test`; directory requests use the bot token. App-token validation checks its role locally without opening a socket. Preserve named accounts and HTTP mode.
@@ -148,10 +165,6 @@ See the [implementation plan](../plans/20261126-credential-source-consolidation.
 1. Complete Gateway Source delivery while preserving the current Slack Namespace Secret path.
 2. Switch Slack validation, bindings, directory APIs, Console callers, and generated contracts together. Qualify actual Gateway Slack startup before claiming support.
 3. Complete the supported model and upstream proxy replacements and enforce the dedicated Codex requirement. Remove public Secrets after every remaining supported caller has switched.
-
-## Open decisions
-
-- **OpenShell:** Can Gateway export an OpenShell-owned Source? Decide operator certificate custody, authority, and Provider identity handling, then qualify the path. Do not enable export or silently fall back before that decision.
 
 ## Simplifications
 
