@@ -686,6 +686,11 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
         seenSources.add(sourceId);
         const resolved = await supplied.resolveCredential();
         const rotating = isRotatingSourceType(bindingSourceType(context, sourceId));
+        if (typeof resolved.credential === "string" && !isValidSecretValue(resolved.credential)) {
+          throw new Error(
+            `Strands Box cannot deliver the value of Source ${sourceId}: it must be 16 to 4096 printable ASCII characters without spaces and must not start with strands_box_.`,
+          );
+        }
         if (
           !isValidVersion(resolved.version) ||
           !isValidSecretValue(resolved.credential) ||

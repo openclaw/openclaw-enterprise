@@ -838,7 +838,7 @@ test(
     const slackBearerTemplate = await inject("POST", "/connection-templates", {
       namespaceId,
       displayName: "Slack static bearer",
-      mode: "static_bearer",
+      mode: "static",
       destinations: [{ ...slack.endpoint, method: "POST" }],
     });
     assert.equal(slackBearerTemplate.statusCode, 201, slackBearerTemplate.body);
@@ -1134,7 +1134,10 @@ test(
     assert.equal(getOnly.statusCode, 200, getOnly.body);
     const refused = await inject("POST", `${url}/deploy`, {}, app);
     assert.equal(refused.statusCode, 409, refused.body);
-    assert.match(refused.json().error.message, /cannot enforce the Plugin credential policy/);
+    assert.match(
+      refused.json().error.message,
+      /cannot enforce the Plugin credential policy\. On OpenShell, a Template that permits GET must also permit HEAD for the same host, port and path\./,
+    );
     const withHead = await inject("PATCH", starterPath, {
       ...googleSettings,
       destinations: [{ ...gmail, methods: ["GET", "HEAD"] }],
@@ -1241,7 +1244,7 @@ test(
       "POST",
       "/connection-templates",
       {
-        mode: "static_bearer",
+        mode: "static",
         namespaceId,
         displayName: "Custom hosted server",
         destinations: [{ method: "POST", host: importedHost, port: 443, path: "/mcp" }],
@@ -1535,7 +1538,7 @@ test(
       {
         namespaceId,
         displayName: "Direct Google API",
-        mode: "static_bearer",
+        mode: "static",
         destinations: [{ ...discovery, method: "GET" }],
       },
       app,
@@ -1610,7 +1613,7 @@ test(
       "PATCH",
       `/connection-templates/${directTemplateId}`,
       {
-        mode: "static_bearer",
+        mode: "static",
         destinations: [{ ...discovery, method: "GET", path: directPath }],
       },
       app,

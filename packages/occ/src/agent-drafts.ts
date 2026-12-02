@@ -943,10 +943,14 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
       // Configuration write (or naming another Configuration) can replace them, so loosening this
       // would not unblock the Agent. SecretBindingDriverError names that fix.
       const secretBindings = storedSecretBindings(configuration.secretBindings);
-      assertDistinctBindingEnvironments(
-        requestedSources ?? agent.credentialSources ?? [],
-        secretBindings,
-      );
+      // Deployment checks every variable again, so an update that changes neither the Sources
+      // nor the Configuration is not refused for a Secret binding added to it since.
+      if (requestedSources !== undefined || configurationId !== agent.configurationId) {
+        assertDistinctBindingEnvironments(
+          requestedSources ?? agent.credentialSources ?? [],
+          secretBindings,
+        );
+      }
       requireDedicatedGatewaySources(secretBindings, input.executionMode ?? agent.executionMode);
       await dependencies.authorizeBindings(state, principalId, namespace.id, secretBindings);
       const savedConfiguration = dependencies.savedConfigurationReader(configuration);

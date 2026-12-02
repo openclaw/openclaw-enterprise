@@ -182,6 +182,13 @@ test("validStandaloneCredentialDeployment accepts valid credential_source bindin
     candidate.credentialDeployment.injectionPolicies[1]!.allowedRequests[0]!.host = rejectedHost;
     assert.equal(validStandaloneCredentialDeployment(candidate), false, rejectedHost);
   }
+
+  // Reject names the direct name rule reserves, not only malformed names
+  for (const reserved of ["PATH", "LD_PRELOAD", "GITHUB_TOKEN", "OPENCLAW_STATE_DIR", "lower"]) {
+    const candidate = structuredClone(validRevision);
+    candidate.credentialDeployment.bindings[1]!.projection.environment = reserved;
+    assert.equal(validStandaloneCredentialDeployment(candidate), false, reserved);
+  }
 });
 
 test("credentialSourcesMatch requires exact bidirectional direct sourceId and environment parity", () => {

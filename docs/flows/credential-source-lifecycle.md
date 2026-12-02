@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: 2026-12-02
-last_updated_session: authoring-run/2c5d93ea-2764-4922-9c0b-5624bbb5138b
+last_updated_session: authoring-run/ebdb9166-ab24-4ed8-985c-14955ce8f653
 ---
 
 # Credential source lifecycle flow
@@ -59,9 +59,9 @@ graph TD
 
 `packages/occ/src/managed-credential-sources.ts:createManagedCredentialSource`
 
-OCC checks `credential_source:create` and validates any static Template. TokenService creates the Source and stores the credential privately. OCC grants the creator access, audits completion, and returns nonsecret metadata. See the [custody flow](token-service-static-custody.md) for failures between commits.
+OCC checks `credential_source:create` and validates the Static Template, if any. TokenService [stores the credential](token-service-static-custody.md). OCC grants access, audits creation and returns nonsecret Source metadata.
 
-The OpenShell TokenService checks a static credential against the [native size limit](../reference/credential-sources/managed-static.md#preview-openshell-custody) before importing a Provider profile or changing a Provider.
+OpenShell TokenService enforces the [size limit](../reference/credential-sources/managed-static.md#preview-openshell-custody) before importing profiles or changing Providers.
 
 The legacy Proxy still exposes a deprecated [protected metadata Source](../reference/credential-sources/protected-repository-metadata.md). Credential 1.0 retires it. Ordinary metadata reads require only a Sandbox network rule.
 
@@ -89,14 +89,14 @@ GitHub App Sources follow the [issuance and renewal flow](#issue-and-renew-a-git
 
 OCC checks each Source’s readiness, owner, Namespace and permissions for the caller and Agent.
 
-OCC selects the model Source by `harnessAuth.sourceId`, regardless of binding order. For [custom model endpoints](../reference/credential-sources/managed-static.md#custom-openai-compatible-endpoints), OpenShell requires a static Bearer Template and a DNS host. Dedicated Codex supports Responses on an approved HTTPS port. Dedicated OpenClaw supports Responses or Chat Completions on port 443. OCC derives the exact inference POST from the selected protocol and base URL. Saved grants and derived requests must fit the Installation ceiling. A matching plaintext request can still receive the key on OpenShell.
+OCC selects the model Source by `harnessAuth.sourceId`, regardless of binding order. For [custom model endpoints](../reference/credential-sources/managed-static.md#custom-openai-compatible-endpoints), OpenShell requires a Static Template and a DNS host. Dedicated Codex supports Responses on an approved HTTPS port. Dedicated OpenClaw supports Responses or Chat Completions on port 443. OCC derives the exact inference POST from the selected protocol and base URL. Saved grants and derived requests must fit the Installation ceiling. A matching plaintext request can still receive the key on OpenShell.
 
-[Direct bindings](../reference/credential-sources.md#bind-a-source-to-an-agent) require a different Source, a Sandbox and a static Bearer or verified manual OAuth Template with explicit methods and DNS hosts on port 443. Each direct binding names its Source and environment variable. OCC rejects reserved or duplicate `credentialSources[].environment` names, collisions with Secret bindings or normalized Configuration variables, and direct requests that match public Plugin or repository requests. OAuth also requires active matching consent.
+[Direct bindings](../reference/credential-sources.md#bind-a-source-to-an-agent) require a different Source, a Sandbox and a Static Template or verified manual OAuth Template with explicit methods and DNS hosts on port 443. Each direct binding names its Source and environment variable. OCC rejects reserved or duplicate `credentialSources[].environment` names, collisions with Secret bindings or normalized Configuration variables, and direct requests that match public Plugin or repository requests. OAuth also requires active matching consent.
 
-- [OpenShell](../../apps/controller/src/composition/openshell-credential-admission.ts) requires one executable grant per direct destination. OCC replaces its port grant with HTTP rules, retaining approved model requests. A direct `GET` without `HEAD` gets an explicit `HEAD` deny. For REST Plugin reads, a `GET` rule permits `HEAD`. Manual OAuth Templates must cover `HEAD` on that host, port and full path.
+- [OpenShell](../../apps/controller/src/composition/openshell-credential-admission.ts) requires one executable grant per direct destination. HTTP rules replace the port grant and retain approved model requests. The compiler denies `HEAD` on direct `GET`-only routes, including subtree bases. Admission rejects conflicting `HEAD` grants on new revisions. Saved policies still compile for withdrawal and Stop. The Proxy verifies the effective denials. A REST Plugin `GET` also permits `HEAD`. A static Template or a manual OAuth Template with `methods` must cover `HEAD` on that host, port and full path.
 - [Strands Box](strands-box-companion.md#managed-source-startup) pairs a dedicated Codex Agent with its static OpenAI preset Source through `agentGrants`. The only model route is `POST api.openai.com:443/v1/responses`. The [Box qualifier](../../apps/controller/src/composition/strands-box-credential-admission.ts) admits direct routes on configured port-443 endpoints. It rejects prefixes that overlap another binding or public route. Network and injection policies both use `subject: "agent"`.
 
-OCC rechecks model, Plugin and direct Template versions together. A mismatch returns `409`. [PostgreSQL State](../../packages/occ/src/state/postgres-state.ts) also locks the model Template version through commit or returns `409`. Other Templates can change after the recheck. The revision saves the versions and approved requests. Later Template edits require a new deployment to change those requests.
+OCC rechecks model, Plugin and direct Template versions together. A mismatch returns `409`. After the final Template read, OCC rechecks the selected Drivers before asking State to create the revision. [PostgreSQL State](../../packages/occ/src/state/postgres-state.ts) locks every frozen Template version through commit or returns `409`. The revision saves the versions and approved requests. Later Template edits require a new deployment to change those requests.
 
 <a id="4-resolve-the-source-at-dispatch"></a>
 <a id="pending-native-integration"></a>
@@ -109,7 +109,7 @@ Compute opens authenticated operator enrollment on an idle Sandbox without model
 
 With OCC custody, Worker resolves each Source at most once per preparation. OpenShell Proxy checks the current Source version independently before attaching each Provider. On mismatch, activation waits for fresh delivery. A static Source update can refresh the copy. Each binding gets a fresh placeholder.
 
-For [OpenShell custody](../reference/credential-sources/managed-static.md#preview-openshell-custody), `apps/controller/src/drivers/token-service/openshell.ts:resolveNativeProvider` verifies Source, Workspace and Provider identity before Proxy attaches the Provider. `apps/controller/src/drivers/sandbox/openshell.ts:prepareStagedHarness` maps the supervisor placeholder to the binding’s environment variable and removes the internal variable. Dedicated OpenClaw passes verified placeholders to the worker in `OPENCLAW_WORKER_TOOL_DATA` (`directCredentialPlaceholders`).
+For [OpenShell custody](../reference/credential-sources/managed-static.md#preview-openshell-custody), `apps/controller/src/drivers/token-service/openshell.ts:resolveNativeProvider` verifies Source, Workspace and Provider identity before Proxy attaches the Provider. `apps/controller/src/drivers/sandbox/openshell.ts:prepareStagedHarness` maps the supervisor placeholder to the binding’s environment variable and removes the internal variable. Dedicated OpenClaw records verified placeholders in worker tool data (`directCredentialPlaceholders`); no OCE code reads them yet.
 
 Worker authenticates the Box launcher and verifies access and projections before release. Box reads direct tokens from `credsd://api_<N>`, keeping them out of the launcher environment. Static tokens stay fixed in `-material` without `expires_at`. Box reloads OAuth from `-refresh`. Each complete mounted file (`material.json` or `tokens.json`) must fit within 64 KiB.
 
@@ -212,6 +212,12 @@ For retry failures, check the audit and `credential.resolution_failed` or `crede
 
 ## Changelog
 
+- 2026-12-02 09:27: Rename Static Templates. (authoring-run/ebdb9166-ab24-4ed8-985c-14955ce8f653 - 0817674ef5fb62ca19731f4908a84bf5d394abef)
+
+- 2026-12-02 06:10: Explain how OpenShell qualifies new HEAD grants and retains saved policies for withdrawal. (authoring-run/bc6302b3-6f51-4ff0-9182-c43c3f77f50d - 14b6616ff80d8b6b00fa84be14b4894014c6eb6d)
+
+- 2026-12-02 05:32: Recheck selected Drivers after the final Template read. (authoring-run/14ce22b9-3e18-450c-916c-c4604ab75839 - bfaa8b7b8ed6b4e5e476acaf098b5d472ede4f67)
+
 - 2026-12-02 01:16: Trace model and direct admission, delivery and withdrawal on OpenShell and Box. (authoring-run/2c5d93ea-2764-4922-9c0b-5624bbb5138b - d84900f70471d1384d78c30970155c90cee92ad8)
 
 - 2026-12-02 01:05: Distinguish model, Plugin and direct Template checks. (authoring-run/7e490e9f-2294-4629-9a47-fb8e0f637349 - dc50b4378d0c7d4326fb0064a7e7dc4aef66afb6)
@@ -241,13 +247,5 @@ For retry failures, check the audit and `credential.resolution_failed` or `crede
 - 2026-11-30 11:27: Trace OpenShell policy retries after the Sandbox resource version changes. (authoring-run/57fc1a58-2a28-4131-a3b3-2374db4f4acf - c2fb1e773d579148c35fa33872ddd3dabaf69fd5)
 
 - 2026-11-30 10:48: Enforce the Installation repository ceiling on GitHub App Source reuse, pre-issuance account checks, persistence, and renewal, with best-effort revocation for unexpected responses. (authoring-run/442b6e0b-81e7-48b2-ac05-b47b3df63af1 - 1b6c25d01cae7e029e33da9697894ee34fe3458e)
-
-- 2026-11-26 09:03: Check serving readiness for an already-persisted Source version without rewriting the Provider. (authoring-run/b6362a0b-1ad4-4db1-9018-9dba014291fc - fdd646b4ab8a8c9ad44a10ecfe09f88acae35735)
-
-- 2026-11-25 13:09: Trace Client continuity during GitHub Source persistence. (authoring-run/2f7e175f-ccea-4569-8017-cb40f1852076 - 1fdc956c0c6f8e9c2d94f22adf220cc4dec92d19)
-- 2026-11-25 11:27: Trace Credential Client persistence and direct GitHub issuance before the Source save transaction. (authoring-run/4cdd2925-8687-45e2-8e5f-6bc296f9f54c - b29bb40f04d07fb306f87aa8c1c260bb2a6e1e19)
-- 2026-11-25 06:13: Trace generic native static custody and binding-specific placeholder delivery. (authoring-run/8d6879f5-e9be-4828-a054-6fb620189dfb - 2ed738ba4cb4c54802879a4c41ca98221f9716e8)
-
-- 2026-11-25 03:35: Trace Agent grants and model Source withdrawal in the Strands Box preview. (authoring-run/83fdae3f-2140-4db1-967e-5da6bd61d976 - 4f3d75d53b467001be8a590a231c8be3e0485ba4)
 
 Earlier entries are preserved in [credential source lifecycle documentation history](credential-source-lifecycle/history.md).

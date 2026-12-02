@@ -492,12 +492,12 @@ test(
       },
     };
     // Startup must load the real policy registry without a legacy sender or private key file.
-    const loadRuntime = async () => {
+    const loadRuntime = async (selected: typeof installation = installation) => {
       const runtime = await loadInstallationFile(
         t,
         {
-          ...installation,
-          backend: [...installation.backend, backend],
+          ...selected,
+          backend: [...selected.backend, backend],
           repository: { id: backend.drivers.repo, configuration: { sessionDurationSeconds: 600 } },
         },
         {
@@ -1762,9 +1762,9 @@ test(
       level: "info",
       destination: logStream,
     });
-    const startRenewalAPI = async () => {
+    const startRenewalAPI = async (selected: typeof installation = installation) => {
       // API processes compose their own Driver registrations and share only external custody.
-      const apiRuntime = await loadRuntime();
+      const apiRuntime = await loadRuntime(selected);
       const apiCompute = apiRuntime.computeDriver;
       assert.ok(apiCompute instanceof KubernetesComputeDriver);
       t.mock.method(apiCompute, "preflight", async () => ({ warnings: [] }));
@@ -1777,7 +1777,17 @@ test(
           nativeAdmin: { enabled: false, domain: "agents.oce.localhost" },
           authSecret: "staged-repository-source-admission-secret",
           logger: renewalLogger,
-          drivers: { ...apiRuntime, installation: drivers.installation, secretDriver: driver },
+          drivers: {
+            ...apiRuntime,
+            installation: {
+              ...apiRuntime.installation,
+              drivers: {
+                ...apiRuntime.installation.drivers,
+                secret: drivers.installation.drivers.secret,
+              },
+            },
+            secretDriver: driver,
+          },
         },
         { githubAppIssuerOptions: { apiOrigin, ca: tls.ca, clock } },
       );
@@ -2196,6 +2206,28 @@ test(
       configurationAdmission: writeTarget.admission,
       mainProcessInstanceId: randomUUID(),
     });
+
+    // After a Sandbox Driver configuration change both running revisions record a driver that
+    // differs from the selected one only in configurationId: they stay authorized recipients.
+    const reconfigured = structuredClone(installation);
+    reconfigured.drivers.sandbox.configuration.policy.networkPolicies[0]!.endpoints[0]!.host =
+      "reconfigured-baseline.example.test";
+    const reconfiguredAPI = await startRenewalAPI(reconfigured);
+    const reconfiguredRef = (await loadRuntime(reconfigured)).credentialDeliveryRegistration?.ref;
+    assert.ok(reconfiguredRef && writePeerRevision.credentialDeployment?.driver);
+    assert.notEqual(
+      reconfiguredRef.configurationId,
+      writePeerRevision.credentialDeployment.driver.configurationId,
+    );
+    await waitFor(
+      "pending renewal delivery to clear after the Driver configuration change",
+      async () => (await readReceipt()).deliveryPending === undefined || undefined,
+    );
+    const attemptsBeforeReconfiguredRotate = deliveryAttempts;
+    const reconfiguredRotate = await inject("POST", renewalPath, undefined, reconfiguredAPI);
+    await reconfiguredAPI.close();
+    assert.equal(reconfiguredRotate.statusCode, 200, reconfiguredRotate.body);
+    assert.equal(deliveryAttempts, attemptsBeforeReconfiguredRotate + 1);
 
     const peerRenewalAPI = await startRenewalAPI();
     await waitFor(
@@ -3342,7 +3374,7 @@ test(
       const template = await tightened.request("POST", "/connection-templates", {
         namespaceId,
         displayName: `Direct GET ${path}`,
-        mode: "static_bearer",
+        mode: "static",
         destinations: [{ host: "api.github.com", port: 443, path, method: "GET" }],
       });
       assert.equal(template.statusCode, 201, template.body);
@@ -3916,6 +3948,14 @@ test(
       return { payload, resourceVersion: secret.metadata.resourceVersion };
     };
 
+    // Kubernetes also creates this ConfigMap. The Box selector must exclude it.
+    await kube.create({
+      apiVersion: "v1",
+      kind: "ConfigMap",
+      metadata: { name: "kube-root-ca.crt", namespace: k8sNamespace },
+      data: { "ca.crt": tls.ca.toString("utf8") },
+    });
+
     // A signed-in rotation delivers the newly issued token to this exact target.
     const rotated = await active.request("POST", rotatePath);
     assert.equal(rotated.statusCode, 200, rotated.body);
@@ -3981,7 +4021,7 @@ test(
     const ghUserTemplate = await active.request("POST", "/connection-templates", {
       namespaceId,
       displayName: "GitHub User Direct API",
-      mode: "static_bearer",
+      mode: "static",
       destinations: [{ host: "api.github.com", port: 443, path: "/user", method: "GET" }],
     });
     assert.equal(ghUserTemplate.statusCode, 201, ghUserTemplate.body);
@@ -4018,7 +4058,7 @@ test(
       const template = await coexistBox.request("POST", "/connection-templates", {
         namespaceId,
         displayName: `GitHub Repo Overlap Direct API ${access}`,
-        mode: "static_bearer",
+        mode: "static",
         destinations: [{ host: "api.github.com", port: 443, path, method: "GET" }],
       });
       assert.equal(template.statusCode, 201, template.body);

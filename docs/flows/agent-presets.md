@@ -35,7 +35,7 @@ through existing APIs. Deployment follows
 ```mermaid
 graph TD
   S0["API startup with defaults enabled"] --> S1["Authorize and lock eligible Namespaces"]
-  S1 --> S2["Create missing names; preserve existing copies"]
+  S1 --> S2["Create missing defaults and refresh eligible copies"]
   S2 --> C
   N["Authorized Namespace creation"] --> S2
   A["Operator creates or updates a Preset"] --> B["OCC checks the grant"]
@@ -49,17 +49,22 @@ graph TD
   E --> F["Renderer copies launch settings"]
   F --> G["Chooser closes; user edits and saves ordinary draft"]
   U["User selects Start without Preset"] --> G
-  G --> S["Password input: create Secret in current Namespace"]
+  G --> S["Resolve credential binding or storage"]
   S --> H["Configuration API admits and saves"]
-  G -->|Existing credential binding| H
+  S -->|Unknown write| X["Lock creation; check affected resource"]
+  H -->|Unknown| X
   H --> I["Agent API admits and saves"]
-  I -->|Model Secret selected| O["Grant Agent access to the selected model Secret"]
-  I -->|No model Secret| J
+  I -->|Credential grant needed| O["Create or reuse exact AccessBinding"]
+  I -->|No grant needed| J
   O --> J["Independent Agent draft"]
-  O -->|Grant fails| R["Retain Agent and retry credential access"]
+  O -->|Grant fails| R["Keep Agent and show recovery options"]
   F -->|Invalid variable| E
-  I -->|Agent save fails| K["Keep Configuration ID for safe retry"]
-  J --> L["Credential preparation and version admission"]
+  I -->|Confirmed refusal| K["Keep Configuration ID for safe retry"]
+  I -->|Unknown| X
+  J -->|Legacy review required| GHR["Review saved GitHub access"]
+  GHR -->|Confirmed| L["Credential preparation and version admission"]
+  GHR -->|Failed or unconfirmed| Blocked["Block deployment"]
+  J -->|Review not required| L
 ```
 
 ## Execution Trace
@@ -82,35 +87,30 @@ startup snapshot and source path; only the API applies defaults and logs warning
 [development composition](../../apps/controller/src/composition/development-postgres.ts)
 pass definitions to `ControllerOptions.defaultPresets` , select Configuration and IAM
 Drivers, then try persisted Installation administrators in turn. Startup fails only if
-none can seed the Namespace Presets. Native templates remain bundled; OCC owns generic
-lifecycle. Seeding and rendering copy the
+none can seed Namespace Presets. Native templates remain bundled; OCC owns lifecycle.
+Seeding and rendering copy the
 [standard Codex artifact](../../deploy/presets/standard-codex.json) policy
 ([build hosts](../guides/topics/standard-codex-preset.md#build-network-allowlist)); the
 deployed Codex plugin enforces it. Regardless of defaults, `loadBundledPresetVersions`
 loads every version in `deploy/presets/archive/versions.json` into
 `ControllerOptions.bundledPresetVersions` . `tests/conformance/presets.test.ts` requires
-archiving the previous version when a bundled file changes.
+archiving previous versions when bundled files change.
 
 `packages/occ/src/preset-operations.ts:initializeDefaultPresets`
 
-Initialization authorizes Installation administration, locks Namespaces in ID
-order in one transaction, and skips failed/deleting Namespaces. Missing names
-require Preset create permission and ordinary template/Driver validation before
-storage and mutation audit. A deny Restriction on a creation leaves the name
-missing with one `presets.default-create-skipped` warning; a missing grant
-still needs another administrator. While `includeDefaults` is enabled, an
-existing copy of a bundled default that still equals a superseded shipped version requires
-Preset update permission; its
-template is replaced in place and audited with `source: installation-defaults-refresh`.
-A refresh the policy refuses keeps the copy and logs one
-`presets.default-refresh-skipped` warning naming it and the reason. Startup
-first skips only refusals from a deny Restriction, which binds every
-administrator; only when no single administrator can then complete
-initialization does it skip every refused refresh. Removing the Restriction, or
-granting `preset:update` to an Installation administrator, lets the next startup
-refresh the copy.
-Other existing copies are untouched. Any other failure rolls back
-the transaction and prevents API startup. Namespace creation uses the same
+Initialization authorizes Installation administration, locks Namespaces in ID order
+in one transaction, and skips failed/deleting Namespaces. Missing names require
+Preset create permission and template/Driver validation; creation is stored and audited. A deny Restriction leaves
+the name missing and logs `presets.default-create-skipped`; a missing grant needs
+another administrator. With refresh enabled, the configured name and template must
+equal the current bundled definition, and the stored copy must match a superseded
+version of that same bundled file and name. An identical configured file qualifies;
+a customized one does not. Refresh requires `preset:update`, keeps the ID, and audits
+`source: installation-defaults-refresh`. A refused refresh keeps the copy and logs
+`presets.default-refresh-skipped`. Startup first skips deny-Restriction refusals;
+if no administrator can initialize, it skips all refused refreshes. Fixing access
+allows a later refresh. Other copies stay unchanged; other failures roll back and
+prevent API startup. Namespace creation uses the same
 helper before queuing provisioning, so denied or invalid defaults also roll back
 the new Namespace. Disabling defaults leaves persisted copies alone.
 
@@ -240,67 +240,67 @@ state. Clearing/navigation retain policies, fallbacks and referenced metadata.
 
 [The creation form](../../apps/controller/src/console/agents/create.mts) copies
 rendered settings into editable fields and checks their form representation.
-A method-only Preset authentication default selects API key or Service Accounts
-without binding a Secret. The shared Secret picker requires a same-Namespace
-selection. **Create new Secret...** saves immediately and stages the reference;
-the browser never reads existing Secret bytes. Final Agent admission still
-requires a complete authentication binding.
+A method-only Preset default selects API key or Service Accounts without binding a
+credential. A Secret must be in the same Namespace. **Create new Secret...** saves
+and stages its reference without reading existing bytes. Admission requires a complete binding.
 Rendered `agent.pluginApprovers` and `agent.credentialSources` stay ordinary Agent draft data. Direct `{ sourceId, environment }` entries populate the direct API credentials editor and bypass guided provisioning, saving via `POST /agents` for separate deployment. The Agent API and Plugin Driver validate rendered approvers and credential bindings at create.
-The approver finder uses the staged Slack bot binding or a separately selected
-same-Namespace Secret, held only for search. OCC authorizes Agent creation and
-`operate` on the exact Secret per lookup. Results add workspace-qualified IDs.
+The approver finder uses the selected Slack bot Credential Source. OCC authorizes
+Agent creation and exact Source `operate` per lookup. Results add workspace-qualified IDs.
 Preset `agent.initialWorkspaceFiles` override matching workspace defaults,
 including explicit empty strings. The shared Preset validator checks supported
 filenames, Unicode, NUL, and byte limits before and after expansion; password
 variables remain confined to the credential field. User-edited workspace bytes
 follow the existing private workspace setup path in both regular and provisioning
-creation. The form keeps Secret bindings internally and exposes channel-specific
-Secret controls rather than a raw bindings editor.
-Model Secret references survive draft navigation; passwords do not. Provider or
-authentication-method changes clear the selection. Existing or Preset-bound
-references are reused. Ordinary creation grants the Agent service principal
-exact Secret `operate` access; Agent-conflict and grant retries retain the
-reference. The caller needs grant-management permission. A failed grant keeps
-the saved Agent and offers retry. Provisioning derives it from `harnessAuth.source`.
-Password inputs first create a same-Namespace Secret, clear the input, and
-retain the reference. Save then creates Configuration and Agent resources and
-grants access; dedicated provisioning follows its existing flow. Password bytes
-reach only Secret creation. Each API request performs schema, native credential
-and authorization admission before persistence.
+creation. The form keeps bindings internally and exposes channel-specific credential controls
+rather than a raw bindings editor.
+Model Secret references survive navigation, Agent conflicts and grant retries; passwords
+do not. Changing provider or authentication clears the selection. Existing bindings are
+reused. An unbound password enrolls a static Credential Source through TokenService when
+Dedicated OpenAI API-key or Codex-token capabilities require it; otherwise it creates
+a same-Namespace Secret. Confirmed credentials survive failures. Unknown writes clear the
+input and lock creation; check the relevant store before acting. Values never enter Agent
+or Configuration JSON. See
+[Agent creation](platform-console/agent-creation.md#4-submit-provisioning-or-an-ordinary-draft).
 
-A confirmed duplicate-name Secret response offers the permission-aware picker or an
-independent new name in the same form. Selection clears the entered key; neither option
-reads or deletes the existing value, and other draft fields remain. Other known refusals
-retain the masked input for correction or retry; uncertain writes clear it and lock
-creation. Agent-name conflicts do not enable Secret recovery. Credential-context changes
-clear the notice, alternate name and required state; returning to a password method does
-not restore that recovery. The focused notice and choices sit under model credentials
-and belong to the attempted name. Changing that name or submitting a new attempt clears
-feedback but preserves an edited alternate name. Submit trims and validates alternate
-names before writing. Selecting an existing Secret restores the optional service-account
-plugin discovery token field. Later save failures reuse the saved Secret reference.
-If Configuration creation succeeds but Agent creation fails, the form retains
-the Configuration ID and locks Configuration-affecting controls. A safe retry
-reuses the saved Configuration. An uncertain response requires inspection before
-another creation attempt. See [creation recovery](../reference/console/create-and-deploy.md#create-an-agent).
+Console IAM grants require grant-management permission. Console verifies the saved Agent
+and creates or reuses eligible exact `operate` AccessBindings. A copied Configuration
+binding alone triggers no grant; deployment rechecks authorization, and a deny
+Restriction can block use. See [credential access](platform-console/agent-creation.md#5-grant-secret-access-and-edit-authentication).
+Dedicated provisioning uses `harnessAuth.source`.
+
+After a confirmed Secret-name conflict, pick an existing Secret or choose a new name;
+other fields remain. Picking clears the key without reading or deleting the Secret.
+Other known refusals retain input; Agent-name conflicts do not enable Secret recovery.
+The focused notice names the attempted Secret. Changing credential context clears recovery;
+returning to password input cannot restore it. Renaming or resubmitting clears feedback
+but preserves alternate-name edits; submit trims and validates the name. Credential-scoped
+plugin discovery needs a ready model Credential Source. A Dedicated catalog declaring no
+credential can proceed without one, unless unavailable or Codex uses an API key. An uncertain Configuration save prevents Agent POST.
+Known Agent refusal locks Configuration controls; refresh repository choices if required and
+retry with the saved Configuration. An uncertain Agent POST locks creation; check Agents before acting. Follow the [creation trace](platform-console/agent-creation.md#4-submit-provisioning-or-an-ordinary-draft)
+and [creation recovery](../reference/console/create-and-deploy.md#create-an-agent).
 
 ### 5. Hand off to deployment
 
 `packages/occ/src/agent-deployment-admission.ts:admitAgentDeployment`
 
-The saved Agent has a new identity and no Preset reference. Variable inputs are
-not stored as a separate map. Rendered values are ordinary Agent/Configuration
-settings. Credential preparation and [version admission](configuration-driver/persistence-and-revisions.md)
-read those resources, not the Preset. Later Preset changes cannot change a draft
-or an immutable saved version.
+The Agent has its own ID and no Preset reference or variable map. Console opens
+the saved draft after any required grant checks. A first legacy GitHub draft with
+saved grants requires **Review saved GitHub access** before deployment. Failed or
+unconfirmed review blocks deployment until review succeeds or the saved draft is
+reloaded and checked. Automatic GitHub App access skips only this legacy review.
+See [Agent creation](platform-console/agent-creation.md#5-grant-secret-access-and-edit-authentication).
+[Version admission](configuration-driver/persistence-and-revisions.md) reads the
+Agent and Configuration. Preset edits leave drafts and saved versions unchanged.
 
 ## Debugging and Verification
 
 - A missing selector entry can mean missing exact Preset `read` permission;
   compare the Namespace and the authenticated list response.
-- Chooser errors identify variable or form-field problems before any save. Save errors
-  come from existing Configuration or Agent admission; retain request and saved
-  Configuration IDs when investigating partial or uncertain outcomes.
+- Chooser errors identify variable or form-field problems before any save.
+- For a save error, identify the failed request and which resources were saved.
+  Keep any available request ID and saved resource IDs. See [step 4](#4-save-an-independent-draft)
+  for recovery.
 - [Controller integration coverage](../../tests/integration/presets-controller.test.ts)
   exercises the HTTP workflow, admission, isolation, and copy independence.
   [PostgreSQL coverage](../../tests/integration/postgres-presets.test.ts) exercises

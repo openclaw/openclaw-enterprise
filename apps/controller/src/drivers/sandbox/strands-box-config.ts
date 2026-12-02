@@ -187,6 +187,13 @@ export function pathPrefixCovers(prefix: string, candidate: string): boolean {
   );
 }
 
+/** Whether Box could match a request for `candidate` against the destination `prefix` if it
+ * compares destinations as plain strings: `/v1/charges` then also reaches `/v1/charges-export`.
+ * Admission uses this so that the choice of secret never depends on Box's matching rule. */
+export function pathStringPrefixes(prefix: string, candidate: string): boolean {
+  return normalizeDestinationPath(candidate).startsWith(normalizeDestinationPath(prefix));
+}
+
 export function httpDestinations(matches: readonly DeploymentRequestMatch[]): string[] {
   const entries: {
     authority: string;
@@ -387,7 +394,7 @@ export function compileStockRoutes(
   }
 
   const hasRepository = policy.bindings.some((binding) => binding.consumer.kind === "repository");
-  const hasManagedApi = policy.bindings.some(
+  const hasDirectApi = policy.bindings.some(
     (binding) => binding.consumer.kind === "credential_source",
   );
   if (hasRepository) {
@@ -400,7 +407,7 @@ export function compileStockRoutes(
     policies.push(
       '@id("oce_skills")\npermit (principal, action == Box::Action::"fs:read", resource)\nwhen { context.input.path == "/usr/local/lib/oce/skills" || context.input.path like "/usr/local/lib/oce/skills/*" };',
     );
-  } else if (hasManagedApi) {
+  } else if (hasDirectApi) {
     policies.push(
       `@id("admitted_tools")\npermit (principal, action == Box::Action::"shell:spawn", resource)\nwhen { context.input.program_path == ${JSON.stringify("/usr/bin/curl")} };`,
     );

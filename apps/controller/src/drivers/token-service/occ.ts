@@ -269,6 +269,8 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     const { id, kind, namespaceId, tokenServiceInstanceId } = client;
     const scope = namespaceId === undefined ? "installation" : "namespace";
     if (
+      client.registrationRef !== undefined ||
+      client.backendRef !== undefined ||
       tokenServiceInstanceId !== this.tokenServiceInstanceId ||
       !isNonEmptyString(id) ||
       (namespaceId !== undefined && !isNonEmptyString(namespaceId)) ||
@@ -735,7 +737,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     source: TokenServiceSourceInstance,
     projected: { version: string; credential: string },
     signal: AbortSignal,
-  ): Promise<{ version: "current" | "changed" } | { conflict: string }> {
+  ): Promise<{ version: "current" | "changed"; expiresAt?: string } | { conflict: string }> {
     signal.throwIfAborted();
     const ref = this.ownedRef(source);
     const found = this.ownedSource(

@@ -4215,6 +4215,8 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 }
 .slack-directory-input input {
   flex: 1 1 15rem;
+  /* Tab scrolls the input into view, but the focus ring surrounds its padded wrapper. */
+  scroll-margin-block: var(--space-4);
   width: auto;
   min-width: 0;
   padding: var(--space-1) 0;
@@ -4261,6 +4263,9 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
+}
+:where(.slack-directory-results:focus-visible) {
+  scroll-margin-block: var(--space-1);
 }
 .slack-directory-results {
   display: grid;

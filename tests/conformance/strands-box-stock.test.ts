@@ -1679,6 +1679,25 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
   assert.ok(staticPolicy.includes('@id("admitted_tools")'));
   assert.ok(staticPolicy.includes('context.input.program_path == "/usr/bin/curl"'));
   assert.equal(staticPolicy.includes('"/usr/bin/git"'), false);
+  // The request permit pins host, port, interception, method and path of every direct operation.
+  const requestRules = staticPolicy
+    .split("@id")
+    .filter((rule) => rule.includes('Box::Action::"http:request"'));
+  const stripeRules = requestRules.filter((rule) =>
+    rule.includes('context.input.host == "api.stripe.com"'),
+  );
+  assert.equal(stripeRules.length, 1);
+  assert.ok(
+    stripeRules[0]!.includes(
+      'when { context.input.host == "api.stripe.com" && context.input.port == 443 && context.input.intercepted && (' +
+        '(context.input.method == "GET" && (context.input.path == "/v1/charges" || context.input.path like "/v1/charges/*")) || ' +
+        '(context.input.method == "POST" && context.input.path == "/v1/charges")) };',
+    ),
+    stripeRules[0]!,
+  );
+  assert.ok(requestRules.length >= 2);
+  assert.ok(requestRules.every((rule) => rule.includes(" && context.input.intercepted && ")));
+  assert.equal(/context\.input\.method == "(?:OPTIONS|HEAD)"/u.test(staticPolicy), false);
   assert.equal(staticRendered.workload.environment.STRIPE_API_KEY, undefined);
   assert.equal(
     staticRendered.pod.volumes!.some((v) => v.name === "stock-refresh"),
@@ -1805,6 +1824,36 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
     ),
     false,
   );
+  // Bindings on one host whose paths are plain string prefixes of each other are refused, because
+  // Box might match the destination /v1/charges for /v1/charges-export; disjoint siblings are admitted.
+  for (const [path, expected] of [
+    ["/v1/charges-export", false],
+    ["/v1/charges-export/**", false],
+    ["/v1/refunds/**", true],
+  ] as const) {
+    const sibling = {
+      ...stripeDelete,
+      requestPolicy: { type: "http" as const, method: "GET" as const, path },
+    };
+    assert.equal(
+      supportsStockPolicy(
+        {
+          ...staticOnlyDeployment,
+          bindings: [...staticOnlyDeployment.bindings, conflictingMethodBinding],
+          injectionPolicies: [
+            ...staticOnlyDeployment.injectionPolicies,
+            { bindingRef: conflictingMethodBinding.bindingRef, allowedRequests: [sibling] },
+          ],
+          networkAccessPolicy: {
+            allowed: [...staticOnlyDeployment.networkAccessPolicy.allowed, sibling],
+          },
+        },
+        { endpoints: apiOptions.policy.network.endpoints },
+      ),
+      expected,
+      path,
+    );
+  }
   // Direct binding overlapping model prefix on api.openai.com is refused.
   const openaiOverlap = {
     subject: "agent" as const,
@@ -1854,6 +1903,8 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
     for (const [path, expected] of [
       ["/user", true],
       ["/repos/acme/app-tools", true],
+      // A credential destination that is a string prefix of the public metadata route is refused.
+      ["/repos/acme/ap", false],
       ["/repos/acme/**", false],
       ["/repos/acme/app", false],
       ["/repos/acme/app/pulls/1", !publish],

@@ -21,7 +21,7 @@ export interface ConnectionEndpoint {
   readonly methods?: readonly StandardHttpMethod[];
 }
 
-/** An allowed HTTP request that can receive a static bearer credential. */
+/** An allowed HTTP request that can receive a static credential. */
 export interface StaticKeyDestination extends Omit<ConnectionEndpoint, "methods"> {
   readonly method: string;
 }
@@ -89,7 +89,7 @@ export interface ConnectionTemplateValues {
 }
 
 export interface StaticKeyTemplateValues {
-  readonly mode: "static_bearer";
+  readonly mode: "static";
   readonly destinations: readonly StaticKeyDestination[];
 }
 export type ConnectionTemplateSettings = ConnectionTemplateValues | StaticKeyTemplateValues;
@@ -199,6 +199,23 @@ const ipv4Pattern = /^(?:0|[1-9][0-9]{0,2})(?:\.(?:0|[1-9][0-9]{0,2})){3}$/;
 /** Accept a canonical lowercase multi-label DNS hostname (no IP literals, wildcards, or single-label hosts). */
 export function isDirectTemplateDnsHost(host: string): boolean {
   return host.length <= 253 && dnsHostPattern.test(host);
+}
+
+/** A request for a direct credential Source: one DNS host, port 443 only and a standard HTTP method. */
+export function isDirectCredentialSourceRequest(request: {
+  readonly host: string;
+  readonly ports: readonly { readonly from: number; readonly to: number }[];
+  readonly requestPolicy?: { readonly type: string; readonly method: string };
+}): boolean {
+  const { host, ports, requestPolicy } = request;
+  return (
+    isDirectTemplateDnsHost(host) &&
+    ports.length === 1 &&
+    ports[0]?.from === 443 &&
+    ports[0]?.to === 443 &&
+    requestPolicy?.type === "http" &&
+    isStandardHttpMethod(requestPolicy.method)
+  );
 }
 
 /** Accept an exact DNS name or canonical RFC 1918 IPv4 address. */
@@ -346,7 +363,7 @@ export function normalizeStaticKeyDestinations(
 
 /** The in-memory repository mirrors the persisted version's nonempty, canonical destination set. */
 export function validateConnectionTemplateDestinations(values: ConnectionTemplateSettings): void {
-  if (values.mode === "static_bearer") {
+  if (values.mode === "static") {
     const canonical = normalizeStaticKeyDestinations(values.destinations);
     if (
       values.destinations.length !== canonical.length ||
@@ -404,10 +421,10 @@ export function connectionValuesChanged(
   current: Readonly<ConnectionTemplateSettings>,
   next: Readonly<ConnectionTemplateSettings>,
 ): boolean {
-  if (current.mode === "static_bearer" || next.mode === "static_bearer") {
+  if (current.mode === "static" || next.mode === "static") {
     return (
-      current.mode !== "static_bearer" ||
-      next.mode !== "static_bearer" ||
+      current.mode !== "static" ||
+      next.mode !== "static" ||
       !sameStaticDestinations(current.destinations, next.destinations)
     );
   }

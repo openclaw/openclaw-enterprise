@@ -39,7 +39,7 @@ function templateAllowsRouteMethod(
   method: "HEAD",
 ): boolean {
   const routeHost = route.host.toLowerCase();
-  if (template.mode === "static_bearer") {
+  if (template.mode === "static") {
     return template.destinations.some(
       ({ host, port, path, method: allowed }) =>
         host.toLowerCase() === routeHost &&
@@ -88,9 +88,28 @@ export const supportsOpenShellCredentialDeployment: NonNullable<
         (route.binding.consumer.kind !== "plugin" &&
           route.binding.consumer.kind !== "credential_source") ||
         route.protocol !== "rest" ||
-        !route.rules.some(({ allow }) => allow.method === "GET") ||
-        openShellHostedPluginMethodLimits(route).deny_rules !== undefined
+        !route.rules.some(({ allow }) => allow.method === "GET")
       ) {
+        continue;
+      }
+      const { deny_rules } = openShellHostedPluginMethodLimits(route);
+      if (deny_rules) {
+        // A deny wins across matching endpoints, even when a narrower route grants HEAD.
+        // Only fresh admissions must reject this. Withdrawal still compiles saved policies.
+        if (
+          credentialRoutes.some(
+            (grant) =>
+              grant.protocol === "rest" &&
+              grant.binding.bindingRef === route.binding.bindingRef &&
+              grant.binary === route.binary &&
+              grant.host.toLowerCase() === route.host.toLowerCase() &&
+              grant.port === route.port &&
+              grant.rules.some(({ allow }) => allow.method === "HEAD") &&
+              deny_rules.some((deny) => pathCovered(grant.path, deny.path)),
+          )
+        ) {
+          return false;
+        }
         continue;
       }
       const template = templates?.get(route.binding.sourceRef.id);

@@ -4294,9 +4294,9 @@ function renderAgentForm(
       event.key === "Enter" &&
       target instanceof HTMLInputElement &&
       target.form === form &&
-      (target.type === "radio" || target.type === "checkbox")
+      (event.isComposing || target.type === "radio" || target.type === "checkbox")
     ) {
-      // Enter on a choice can activate the form's submit button.
+      // Enter can submit the form while the user is composing text or choosing an option.
       event.preventDefault();
     }
   });

@@ -277,29 +277,29 @@ remain unavailable. Executable-specific rules cannot authorize a whole Agent.
 
 #### Repository access and direct API Sources
 
-- **Repository access (`allowRepositoryAccess: true`):** Attach a ready GitHub
-  App Source and canonical repository grants within `repositoryNetworkPolicyCeiling`.
-  Add `github.com:443` to `policy.network.endpoints`. Pull request creation
-  (`POST /repos/{owner}/{repo}/pulls`) and repository metadata reads
-  (`GET /repos/{owner}/{repo}`) are derived automatically when the Agent has
-  repository `Write` access, verified GitHub App Source pull-request
-  permissions, Namespace repository policy coverage across the Source, and
-  `api.github.com:443` in `policy.network.endpoints`. Without
+- **Git.** Set `allowRepositoryAccess: true` and add `github.com:443` to
+  `policy.network.endpoints`. In the saved Agent's `repositoryAccess`, select
+  the GitHub App Client and each repository's `read` or `write` access within
+  `repositoryNetworkPolicyCeiling`. Deployment resolves the installation Source.
+  Do not attach it directly. See [Remove Git write access from one Agent](../credential-sources/withdrawal.md#remove-git-write-access-from-one-strands-box-agent).
+- **GitHub API.** Adding `api.github.com:443` permits public metadata reads
+  (`GET /repos/{owner}/{repo}`) for selected repositories without injecting a
+  token. Pull request creation (`POST /repos/{owner}/{repo}/pulls`) also requires
+  `write` access, pull request permission on the Source and Namespace repository
+  policy coverage across the Source.
+- **No repository access.** Without
   `allowRepositoryAccess: true`, leave `repositoryNetworkPolicyCeiling` empty.
-- **Direct API Sources:** No extra grant flag is needed. Attach direct
-  `static_bearer` or verified `manual` OAuth Sources in
-  `agent.credentialSources` with safe placeholder names, list each exact DNS
-  host on port `443` in `policy.network.endpoints` (IPv4 literals and wildcards
-  are rejected), and keep prefixes disjoint across bindings and public routes.
-  Direct Templates may target `github.com` or `api.github.com` on routes
-  disjoint from Repository Access; prefer Repository Access for GitHub
-  repository workflows (immutable repo-ID tracking, Namespace `apiLimits`,
-  short-lived GitHub App tokens). Box admits `/usr/bin/curl` only with direct
-  API or repository bindings, enables `secret-sources = true`, routes static
-  and rotating API Sources over `credsd://api_<N>` (zero direct keys in
-  launcher env), verifies static values in `materialProof`, omits `expires_at`
-  for static entries (`BoundSecret::Fixed`, no `-refresh` Secret), and
-  hot-reloads rotating OAuth via `-refresh`.
+- **Direct API Sources:** Attach direct `static` or verified `manual` OAuth
+  Sources in `agent.credentialSources` with safe placeholder names, list each
+  exact DNS host on port `443` in `policy.network.endpoints` (no IPv4 literals
+  or wildcards), and keep prefixes disjoint across bindings and public routes. Direct routes on `github.com` or
+  `api.github.com` must be disjoint from Repository Access; use Repository
+  Access for repository workflows. Box admits `/usr/bin/curl` only with direct
+  API or repository bindings and serves each API Source over `credsd://api_<N>`
+  with `secret-sources = true`, never the launcher environment. Static values
+  are verified in `materialProof`, omit `expires_at` and get no `-refresh`
+  Secret. Rotating OAuth hot-reloads via `-refresh`. Adding an endpoint stops
+  refresh for running revisions: redeploy.
 - **Node seccomp profile.** Follow the [stock node profile instructions](../../../deploy/runtime/strands-box/profiles/README.md)
   to regenerate the profile from the node's RuntimeDefault with `seccomp.py`.
   The stock launcher needs the private PID namespace as well as the `0x1026`
@@ -310,12 +310,13 @@ remain unavailable. Executable-specific rules cannot authorize a whole Agent.
 
 - **Live rotation.** Box reads refreshed GitHub App and OAuth tokens from the
   Pod's credential service without restarting the Pod. On a conflicting Secret
-  write, the Driver reads the latest Secret and resolves the token again. Each
-  material or refresh file can hold up to 64 KiB of UTF-8 JSON. Each delivered
-  secret value (model keys, direct API keys, and refreshed tokens) must be
-  16–4096 printable non-whitespace ASCII characters (`0x21`–`0x7E`, no spaces,
-  control characters, or non-ASCII bytes) and must not start with
-  `strands_box_`. An oversized renewal leaves the previous file in place.
+  write, the Driver reads the latest Secret and resolves the token again. OAuth
+  tokens renew ten minutes before expiry (half a shorter lifetime); the
+  kubelet's volume sync delays them about a minute, so very short-lived tokens
+  can lapse. Each material or refresh file can hold up to 64 KiB of UTF-8 JSON.
+  Each delivered secret value must be 16–4096 printable ASCII characters
+  (`0x21`–`0x7E`) and must not start with `strands_box_`. An oversized renewal
+  leaves the previous file in place.
   Updating a static model or API Source returns `409` while an active or
   retained revision references it. To rotate a static key, retire the revision,
   update the Source and deploy a new revision under the same registration.
@@ -336,6 +337,6 @@ remain unavailable. Executable-specific rules cannot authorize a whole Agent.
   credential at the provider. This affects everyone who shares it. See
   [Source withdrawal](../credential-sources/withdrawal.md) for recovery.
   Keep the original API, Worker and grant until cleanup finishes.
-  Removing the pair disables its checks for retained copies. When changing
-  registrations, plan to use a new Agent because deployment and Stop revisit
-  earlier revisions.
+  Removing the pair disables its checks for retained copies. Deployment,
+  refresh and observation require the unchanged registration; Stop and cleanup
+  tolerate a changed configuration.

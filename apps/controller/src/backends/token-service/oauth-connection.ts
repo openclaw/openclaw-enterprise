@@ -73,6 +73,9 @@ const RENEWAL_BUDGET_MS = 5 * 60_000;
 
 type StoredConnection = OAuthMaterial | FailedRefresh;
 
+type OAuthProjectionCheck =
+  { version: "current"; expiresAt: string } | { version: "changed" } | { conflict: string };
+
 function material(value: string): StoredConnection {
   let data: Record<string, unknown> | undefined;
   try {
@@ -122,8 +125,9 @@ function ready(
   if (!Number.isFinite(expires) || expires <= now) {
     throw new BrowserAuthorizationError("access_token_expired", "retry");
   }
-  // Begin renewal a minute before expiry, or halfway through a shorter token's lifetime.
-  const renewAt = expires - Math.min(60_000, Math.ceil((expires - now) / 2));
+  // Begin renewal ten minutes before expiry, or halfway through a shorter token's lifetime.
+  // A projected file (Strands Box) reaches the Pod only after the kubelet's volume sync.
+  const renewAt = expires - Math.min(600_000, Math.ceil((expires - now) / 2));
   return {
     grantedScopes: grant.grantedScopes,
     accessToken: grant.accessToken,
@@ -380,7 +384,7 @@ export class OAuthGrantStore {
     projected: { version: string; credential: string },
     matchesCredential: (actual: string, candidate: string) => boolean,
     signal: AbortSignal,
-  ): Promise<{ version: "current" | "changed" } | { conflict: string }> {
+  ): Promise<OAuthProjectionCheck> {
     signal.throwIfAborted();
     return this.secrets.withValue(custody.secret, async (value) => {
       signal.throwIfAborted();
@@ -397,7 +401,7 @@ export class OAuthGrantStore {
       if (!matchesCredential(stored.accessToken, projected.credential)) {
         return { conflict: "The projected OAuth credential does not match its Source." };
       }
-      return { version: "current" as const };
+      return { version: "current" as const, expiresAt: stored.expiresAt };
     });
   }
 }
@@ -585,7 +589,7 @@ export class OAuthAccountTokens {
     projected: { version: string; credential: string },
     matchesCredential: (actual: string, candidate: string) => boolean,
     signal: AbortSignal,
-  ): Promise<{ version: "current" | "changed" } | { conflict: string }> {
+  ): Promise<OAuthProjectionCheck> {
     signal.throwIfAborted();
     let custody: OAuthTokenCustody | undefined;
     try {

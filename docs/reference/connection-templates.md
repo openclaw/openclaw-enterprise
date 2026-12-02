@@ -1,6 +1,6 @@
 # Connection templates and OAuth clients
 
-Installation administrators can create a Connection Template for the Installation or one Namespace. A template defines allowed destinations for static Bearer authentication or settings for OAuth authentication. Open **Credentials → Connection templates** to create, view, edit, or delete either kind.
+Installation administrators can create a Connection Template for the Installation or one Namespace. A template defines allowed destinations for a static credential or settings for OAuth authentication. Open **Credentials → Connection templates** to create, view, edit, or delete either kind.
 
 For OAuth, create a Template and register a compatible OAuth client. The account
 owner selects both when starting consent. A Namespace can use an Installation
@@ -32,11 +32,28 @@ consent attempt or a Source that uses the client blocks its removal.
 
 For GitHub App registration, see the [repository access guide](../guides/repository-credentials.md#select-a-github-source-for-an-openshell-agent).
 
+### Recover an interrupted Client registration
+
+Check the Client list after a lost response. If the Client appears, registration
+succeeded. Otherwise, a hidden reservation can still prevent a second registration.
+The Worker first checks an interrupted registration after five minutes. For a
+Driver that returns a private receipt, OCC keeps the reservation while a write
+could still complete.
+
+For a blocked cleanup, look for `worker.credential-client-cleanup.warning`.
+Use `credentialClientId`, `namespaceId` (if present) and `reasonCode` to identify
+the operation. Restore access to the original store if it is unavailable. If
+ownership conflicts, ask the authorized store operator to stop competing writes
+and verify the original records. Leave unrelated objects untouched. The Worker
+retries cleanup. If the Driver cannot rule out a late write, the reservation
+can remain until an authorized [Namespace teardown](drivers/namespace-lifecycle.md)
+removes the original store. Register again only after the reservation clears.
+
 ## Create a template
 
-In **Credentials → Connection templates → Create connection template**, **Template availability** starts with the current readable Namespace. If there is none, choose availability before registering a client or saving the template. Choose **Installation-wide** to share the template across Namespaces. The authentication method (**Static Bearer** or **OAuth**) and availability are fixed after creation. Create a new template to change either.
+In **Credentials → Connection templates → Create connection template**, **Template availability** starts with the current readable Namespace. If there is none, choose availability before registering a client or saving the template. Choose **Installation-wide** to share the template across Namespaces. The authentication method (**Static Template** or **OAuth**) and availability are fixed after creation. Create a new template to change either.
 
-For a static Bearer template, set **Authentication method** to **Static Bearer**. Enter the **Template name**, choose availability, and add each allowed HTTP **Method**, **Host**, **Port**, and **Path** under **API destinations**. A terminal `/**` includes the path subtree. Choose **Create template**. The catalog shows the authentication method and current version. Choose **Edit** to rename the template or change destinations, then choose **Save changes**. A rename keeps the current version; changing destinations creates a new version. Static templates do not use OAuth clients.
+Select **Static Template** under **Authentication method** to approve destinations for a credential that an operator supplies and replaces. Enter the **Template name**, choose availability, and add each allowed HTTP **Method**, **Host**, **Port**, and **Path** under **API destinations**. A terminal `/**` includes the path subtree. Choose **Create template**. The catalog shows the authentication method and current version. Choose **Edit** to rename the template or change destinations, then choose **Save changes**. A rename keeps the current version; changing destinations creates a new version. Static Templates do not use OAuth clients.
 
 Each Installation starts with an unverified **Google OAuth** starter and no registered client. Open **Edit** and save the full configuration to verify its issuer before consent; bootstrap does not contact Google. Choose **Edit Google OAuth** and expand **API destinations** to review the Google Workspace plugin’s default hosts, ports and paths. For example, Calendar and Drive both use `www.googleapis.com:443`, with paths `/calendar/**` and `/drive/**`. Save edits to change these destinations or set a scope limit. Google connections request offline access for refresh after consent.
 
@@ -46,11 +63,11 @@ A new OAuth template starts with **No template limit** (`scopes: []`). Select **
 
 Use `POST /connection-templates` with one of these setup methods.
 
-- With `mode: static_bearer`, supply 1 to 128 allowed HTTP destinations. Each row must contain an exact DNS host or private IPv4 address, port, path and uppercase HTTP method, for example `{"host":"service.example.test","port":443,"path":"/reports/**","method":"GET"}`. Use an absolute exact path or a terminal `/**` subtree. Dot segments and other wildcard forms are rejected. The mode specifies Bearer authentication. The template stores no credential material and needs no OAuth client.
+- With `mode: static`, supply 1 to 128 allowed HTTP destinations. Each row must contain an exact DNS host or private IPv4 address, port, path and uppercase HTTP method, for example `{"host":"service.example.test","port":443,"path":"/reports/**","method":"GET"}`. Use an absolute exact path or a terminal `/**` subtree. Dot segments and other wildcard forms are rejected. The Template stores no credential material and needs no OAuth client. API callers must use `static`. OCC rejects the former `static_bearer` spelling.
 - With `mode: manual`, supply the issuer, OAuth URLs, scopes and a nonempty `destinations` array. OCC verifies the URLs against the issuer's metadata before saving. Each destination has a host, port and path. Use `methods` to limit requests to a subset of `GET`, `POST`, `PUT`, `PATCH`, `DELETE` and `HEAD`. For example, `{"host":"mail.example.test","port":443,"path":"/inbox/**","methods":["GET"]}`. For [direct Agent attachment](credential-sources.md#bind-a-source-to-an-agent), every destination needs a DNS hostname, port `443`, a canonical path and an explicit method list. Templates without methods remain available to named Plugin accounts.
 - With `mode: mcp_discovery`, preview metadata with `POST /connection-templates/discover`. Send the MCP server URL. When the resource advertises several issuers, select one and repeat discovery. The response includes the protected resource, advertised capabilities and scopes. Choose the scopes allowed for this template. OCC repeats discovery when saving, verifies the issuer's exact endpoints, and pins the selected issuer, resource and exact MCP server URL. Discovery can report a registration endpoint. Register the client separately.
 
-OpenShell also allows HEAD when a Plugin can send GET. A manual OAuth Template that restricts methods must cover HEAD for the same host, port and full path, or deployment is refused.
+OpenShell also allows HEAD when a Plugin can send GET. A static Template, or a manual OAuth Template that restricts methods, must cover HEAD for the same host, port and full path, or deployment is refused. An update replaces the whole destination list, so a destination sent without `methods` becomes unrestricted.
 
 Use `GET /connection-templates` to list templates and `GET /connection-templates/{connectionTemplateId}` to read one. Use `PATCH /connection-templates/{connectionTemplateId}` with the full configuration to change settings. A change creates an immutable version; changing only `displayName` renames the template without creating a version. Use `DELETE /connection-templates/{connectionTemplateId}` to remove it. These operations require Installation administration.
 
@@ -68,8 +85,8 @@ OCC handles browser consent and the callback. After the code exchange, the selec
 
 1. Use a signed-in browser session. List available templates at
    `GET /namespaces/{namespaceId}/connection-templates`. OCC requires
-   `credential_source:create` for that Namespace. The list can include static
-   Bearer templates. For OAuth consent, select a template whose `current.mode`
+   `credential_source:create` for that Namespace. The list can include Static
+   Templates. For OAuth consent, select a template whose `current.mode`
    is `manual` or `mcp_discovery`.
 2. List compatible clients with `GET /namespaces/{namespaceId}/connections/oauth-clients`
    and the `connectionTemplateId` query parameter. Send the chosen template and

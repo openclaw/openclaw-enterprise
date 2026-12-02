@@ -1463,12 +1463,15 @@ test("stagedHarnessSupervisor forwards direct template placeholders in toolData 
       [
         process.execPath,
         "-e",
-        `require("node:fs").writeFileSync(${JSON.stringify(marker)}, JSON.stringify({
+        `const fs = require("node:fs");
+        const marker = ${JSON.stringify(marker)};
+        fs.writeFileSync(marker + ".tmp", JSON.stringify({
           model: process.env.OPENAI_API_KEY,
           crm: process.env.CRM_API_TOKEN,
           billing: process.env.BILLING_API_TOKEN,
           workerExecution: process.env.OPENCLAW_NODE_WORKER_EXECUTION ?? null
-        }))`,
+        }));
+        fs.renameSync(marker + ".tmp", marker);`,
       ],
       workerRepositories,
       forwardDirectPlaceholders,
@@ -1693,13 +1696,16 @@ test("OpenShell Dedicated Codex forwards direct credential placeholders through 
         [
           process.execPath,
           "-e",
-          `require("node:fs").writeFileSync(${JSON.stringify(marker)}, JSON.stringify({
+          `const fs = require("node:fs");
+          const marker = ${JSON.stringify(marker)};
+          fs.writeFileSync(marker + ".tmp", JSON.stringify({
             model: process.env.OPENAI_API_KEY,
             partner: process.env.PARTNER_API_TOKEN,
             billing: process.env.BILLING_SECRET_KEY,
             directShellEnv: process.env[${JSON.stringify(CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT)}] ?? null,
             workerExecution: process.env.OPENCLAW_NODE_WORKER_EXECUTION ?? null
-          }))`,
+          }));
+          fs.renameSync(marker + ".tmp", marker);`,
         ],
         undefined,
         "codex",
@@ -1881,7 +1887,7 @@ test("OpenShell Dedicated Codex forwards direct credential placeholders through 
       assert.equal(
         args.some((arg) => arg.includes("ignore_default_excludes")),
         false,
-        "ignore_default_excludes must remain false (unset)",
+        "the launch leaves ignore_default_excludes at the Codex default (true in 0.164.0)",
       );
       assert.equal(
         Object.hasOwn(env, CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT),

@@ -741,7 +741,14 @@
       "idx": 106,
       "version": "7",
       "when": 1787000000106,
-      "tag": "0106_direct_template_credential_sources",
+      "tag": "0106_credential_client_receipts",
+      "breakpoints": true
+    },
+    {
+      "idx": 107,
+      "version": "7",
+      "when": 1787000000107,
+      "tag": "0107_direct_template_credential_sources",
       "breakpoints": true
     }
   ]

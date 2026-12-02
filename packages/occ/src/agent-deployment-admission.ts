@@ -95,10 +95,10 @@ import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
 import type { ControllerWorkRecorder } from "./controller-work-recorder.ts";
 import {
-  qualifyStaticBearerModelTemplate,
+  qualifyStaticModelTemplate,
   type AgentCredentialAccess,
   type DirectTemplateCredentialBinding,
-  type StaticBearerTemplateVersion,
+  type StaticTemplateVersion,
 } from "./agent-credential-access.ts";
 import {
   runtimeCredentialOperation,
@@ -145,7 +145,7 @@ export interface FirstDeploymentGuard {
     { readonly prepared: PreparedDeploymentChannels } | { readonly error: unknown };
 }
 
-/** Input for resolving a model credential profile from a built-in preset or static Bearer template. */
+/** Input for resolving a model credential profile from a built-in preset or Static Template. */
 export type ModelCredentialPresetInput = (
   | { readonly presetId: string; readonly template?: undefined }
   | { readonly template: StaticKeyTemplateValues; readonly presetId?: undefined }
@@ -180,8 +180,8 @@ export type AgentModelGrant = (input: {
 type ModelCredentialAuthority =
   | { readonly kind: "preset"; readonly presetId: SourceProviderPresetId | "builtin_codex" }
   | {
-      readonly kind: "static_bearer_template";
-      readonly template: StaticBearerTemplateVersion;
+      readonly kind: "static_template";
+      readonly template: StaticTemplateVersion;
     };
 
 interface PreparedModelCredentialDeployment {
@@ -319,7 +319,6 @@ function expandEnvironmentNames(rawName: string): readonly string[] {
 
 function reservedDeploymentEnvironments(
   secretBindings: SecretBindings,
-  harnessAuth: HarnessAuthSnapshot,
   configuration: Readonly<OpenClawConfigurationDocument>,
   modelProjectionEnvironment?: string,
 ): ReadonlySet<string> {
@@ -331,14 +330,6 @@ function reservedDeploymentEnvironments(
   };
   for (const key of Object.keys(secretBindings)) {
     reserve(key);
-  }
-  if (harnessAuth.method === "api_key") {
-    reserve("OPENAI_API_KEY");
-    reserve("ANTHROPIC_API_KEY");
-    reserve("OCE_MODEL_API_KEY");
-  } else if (harnessAuth.method === "codex_pat") {
-    reserve("CODEX_ACCESS_TOKEN");
-    reserve("OPENAI_API_KEY");
   }
   const providers = asRecord(asRecord(configuration.models)?.providers);
   for (const provider of Object.values(providers ?? {})) {
@@ -471,12 +462,12 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
   ): Promise<ModelCredentialAuthority> {
     if (source.type === "static") {
       if (source.connectionTemplateId !== undefined) {
-        const template = await qualifyStaticBearerModelTemplate(
+        const template = await qualifyStaticModelTemplate(
           state,
           agent.namespaceId,
           source.connectionTemplateId,
         );
-        return { kind: "static_bearer_template", template };
+        return { kind: "static_template", template };
       }
       const presetId = source.config[SOURCE_PROVIDER_PRESET_CONFIG_KEY];
       if (isSourceProviderPresetId(presetId)) {
@@ -515,7 +506,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     }
     if (preset === undefined) {
       throw new ResourceStateConflictError(
-        authority.kind === "static_bearer_template"
+        authority.kind === "static_template"
           ? "The selected model route is not approved by the Harness credential source's Connection Template."
           : "The selected model has no matching approved source preset and explicit inference route.",
       );
@@ -690,7 +681,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     const injections: CredentialInjectionPolicy[] = [];
     const agentCeiling: DeploymentRequestMatch[] = [];
     const replacedL4Port443 = new Set<string>();
-    const environments = new Set<string>(reservedEnvironments);
+    const environments = new Set<string>();
     function reserveEnvironment(name: string): void {
       const expanded = expandEnvironmentNames(name);
       if (expanded.some((candidate) => environments.has(candidate))) {
@@ -775,7 +766,12 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       }
     }
     for (const { environment, source, destinations } of directBindings) {
-      if (!isAllowedDirectCredentialEnvironment(environment)) {
+      // Configuration and Secret binding names are reserved against direct bindings only, so
+      // Agents without one keep the model, Plugin and repository names they deployed with.
+      if (
+        !isAllowedDirectCredentialEnvironment(environment) ||
+        expandEnvironmentNames(environment).some((name) => reservedEnvironments.has(name))
+      ) {
         throw new ResourceStateConflictError(
           "Credential bindings require distinct environment variables.",
         );
@@ -789,6 +785,9 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           ports: [{ from: port, to: port }],
           requestPolicy: { type: "http", method, path },
         }));
+        // The ceiling check below cannot limit these: the whole-Agent Sandbox Driver does, in
+        // supportsCredentialDeployment (Strands Box: every request on an Installation endpoint,
+        // no path overlap between bindings, the model route or Repository Access routes).
         agentCeiling.push(...allowedRequests);
       } else {
         const resolved: DeploymentRequestMatch[] = [];
@@ -887,7 +886,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     if (!supported) {
       throw new ResourceStateConflictError(
         descriptions.size > 0
-          ? "The selected Sandbox and Credential Proxy cannot enforce the Plugin credential policy."
+          ? "The selected Sandbox and Credential Proxy cannot enforce the Plugin credential policy. On OpenShell, a Template that permits GET must also permit HEAD for the same host, port and path."
           : directBindings.length > 0
             ? "The selected Sandbox and Credential Proxy cannot enforce the credential source policy."
             : "The staged model credential and network policy cannot be enforced.",
@@ -1545,7 +1544,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       );
       dependencies.harnessAuth.requireCredentialSourceDrivers(harnessAuth, sandbox);
       const modelTemplate =
-        modelSource && modelAuthority?.kind === "static_bearer_template"
+        modelSource && modelAuthority?.kind === "static_template"
           ? { sourceId: modelSource.id, version: modelAuthority.template }
           : undefined;
       const admittedSources = await dependencies.credentialAccess.admitCredentialSources(
@@ -1733,11 +1732,6 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           namespaceId: namespace.id,
         });
       }
-      if (admittedSources.directBindings.length > 0 && lockedAgent.executionMode !== "dedicated") {
-        throw new ResourceStateConflictError(
-          "Direct template-associated credential sources require dedicated execution.",
-        );
-      }
       if (
         stagedCredential &&
         ((repositoryCredentials !== undefined && stagedRepository === undefined) ||
@@ -1767,7 +1761,6 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           : undefined;
       const reservedEnvironments = reservedDeploymentEnvironments(
         secretBindings,
-        harnessAuth,
         admittedConfiguration,
         stagedModel?.preset.projection.environment,
       );
@@ -2024,6 +2017,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       }
 
       const candidate = policyAdmittedRevision ?? prepareComputeRevision(compute, revisionDraft);
+      await admittedSources.assertTemplatesCurrent();
       if (gatewayTokenServiceInstanceId !== undefined) {
         requireGatewaySourceDelivery(compute, gatewayTokenServiceInstanceId);
       }
@@ -2055,7 +2049,6 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         }
       }
       assertProvidersCurrent();
-      await admittedSources.assertTemplatesCurrent();
       const revision = await state.revisions.createRevision(
         candidate,
         first?.digest,

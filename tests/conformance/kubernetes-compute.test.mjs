@@ -26,6 +26,7 @@ import {
   KubernetesComputeDriver,
   kubernetesNamespaceName,
   kubernetesGatewayNamespaceName,
+  sameStagedDriverAcrossConfiguration,
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { OPENSHELL_HARNESS_POD_LABEL_ALLOWLIST } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
 import {
@@ -1915,6 +1916,38 @@ test("staged Compute prepares an idle target, activates the Harness, and publish
   boundRemovalFailure = undefined;
   await withYieldingComputeStop(() => driver.stopRevision(revision));
   assert.equal(objects.has(key("ConfigMap", targetName)), false);
+});
+
+test("a recorded staged Driver survives a configuration change only with the same identity and implementation", () => {
+  const current = {
+    id: "openshell-sandbox",
+    implementation: "openshell",
+    configurationId: "a".repeat(64),
+  };
+  const reconfigured = { ...current, configurationId: "b".repeat(64) };
+  assert.equal(sameStagedDriverAcrossConfiguration(current, current), true);
+  assert.equal(sameStagedDriverAcrossConfiguration(reconfigured, current), true);
+  assert.equal(
+    sameStagedDriverAcrossConfiguration({ ...reconfigured, id: "other-sandbox" }, current),
+    false,
+  );
+  assert.equal(
+    sameStagedDriverAcrossConfiguration(
+      { ...reconfigured, implementation: "strands-box" },
+      current,
+    ),
+    false,
+  );
+  assert.equal(
+    sameStagedDriverAcrossConfiguration({ ...current, configurationId: "B".repeat(64) }, current),
+    false,
+  );
+  assert.equal(
+    sameStagedDriverAcrossConfiguration({ ...current, configurationId: "a".repeat(63) }, current),
+    false,
+  );
+  assert.equal(sameStagedDriverAcrossConfiguration(undefined, current), false);
+  assert.equal(sameStagedDriverAcrossConfiguration(reconfigured, undefined), false);
 });
 
 test("staged standalone driver reconfiguration refuses launch of older revisions while allowing stop, retire, and cleanup", async () => {

@@ -4072,7 +4072,8 @@ export class OpenShellSandboxDriver implements SandboxDriver {
                   !codex && stagedRepository
                     ? repositoryPolicy!.grants.map(({ repository }) => repository)
                     : undefined,
-                  !codex ? true : directBindings.length > 0 ? "codex" : false,
+                  // Adoption compares the immutable command, even after a Provider detaches.
+                  directBindings.length > 0 && (codex ? "codex" : true),
                 ),
               ),
             ],
