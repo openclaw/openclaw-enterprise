@@ -163,6 +163,11 @@ replacement before notification; a failed delivery retries the committed value
 without minting another token. Removal or withdrawal detaches the exact binding;
 TokenService retains Source custody until Source deletion.
 
+OpenShell pushes Source updates to revisions deployed before a Sandbox Driver
+configuration change when the Driver identity and implementation match. If a new
+Sandbox attaches to an existing OpenShell copy with an older Source version,
+activation stays pending until the next rotation or repair rewrites that copy.
+
 ## Configuration
 
 Select TokenService and a compatible Sandbox registration. The registration
