@@ -113,10 +113,7 @@ export interface OpenShellAuditBatch {
 }
 
 export type OpenShellAuditRejection =
-  | "undecodable"
-  | "too_many_records"
-  | "mixed_supervisors"
-  | "invalid_record";
+  "undecodable" | "too_many_records" | "mixed_supervisors" | "invalid_record";
 
 /** A refused batch. It carries counts and the Sandbox ID only, never record contents. */
 export class OpenShellAuditBatchError extends Error {
@@ -196,7 +193,9 @@ export function createOpenShellAuditDecoder() {
           let event: NetworkDecision | ReturnType<typeof lossReport> | undefined;
           try {
             event =
-              record.event_name === GAP_EVENT ? lossReport(record) : networkDecision(record, sandboxId);
+              record.event_name === GAP_EVENT
+                ? lossReport(record)
+                : networkDecision(record, sandboxId);
           } catch {
             throw new OpenShellAuditBatchError("invalid_record", records, reporter ?? sandboxId);
           }
