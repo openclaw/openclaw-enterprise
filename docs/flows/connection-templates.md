@@ -1,7 +1,7 @@
 ---
 created: "2026-11-04"
 updated: 2026-12-02
-last_updated_session: authoring-run/1e4fdc68-d10b-4842-821e-f7d6bcbed327
+last_updated_session: authoring-run/1779993d-46f4-4d7f-bd0c-b44114a21016
 ---
 
 # How OCC saves a connection template
@@ -104,6 +104,11 @@ after the Driver confirms removal of the original store.
 
 Before listing available templates, OCC checks `credential_source:create` and confirms that the requested Namespace exists. If the Namespace is absent, OCC returns `404` to an authorized caller.
 
+`apps/controller/src/composition/token-service.ts:oauthIssuerForTokenService`
+identifies which grants the selected owner can renew. OCC checks this when
+listing Clients, starting consent and authorizing the code exchange. A Client
+can remain available for administration even if the owner cannot renew its grant.
+
 Before starting browser consent and again before exchanging the code, OCC checks that the IAM Driver can grant the creator read and operate access to the new Source.
 
 OCC verifies the person's Namespace permission and selected TokenService, then saves the chosen client and Template version in an `oauth_connection` row in `occ.authentication_states`. The row contains the state hash, callback URL, browser session, principal, requested scopes, and Proof Key for Code Exchange (PKCE) verifier. The provider receives the state and the challenge derived from the verifier. OCC includes the OAuth resource for MCP consent and omits the scope parameter when the person requests provider defaults. The worker removes expired attempts. Device login uses the same store with a different kind and lifecycle.
@@ -146,11 +151,14 @@ Built-in Codex device login uses no Connection Template. See the [Credential sou
 
 ## Changelog
 
+- 2026-12-02 10:01: Check renewal eligibility before offering a Client for consent. (authoring-run/1779993d-46f4-4d7f-bd0c-b44114a21016 - 2061d9d86fcebc07a56e31a4e4073f6de1c69764)
+
 - 2026-12-02 09:51: Trace Client token URLs, version-specific callbacks and renewal. (authoring-run/1e4fdc68-d10b-4842-821e-f7d6bcbed327 - 9ce4275d1a98855b34aa73e288adbf80b8f3fa3a)
 
 - 2026-12-02 09:50: Trace private Client receipts, Worker retries and Namespace teardown. (authoring-run/a6dbdebd-0031-42ac-9f47-54dc40162d1d - 81550dd77eb887931d09ffeef4ba81d0965b437c)
 
 - 2026-12-02 09:27: Use Static Template and `mode: static` for credentials that an operator supplies. (authoring-run/ebdb9166-ab24-4ed8-985c-14955ce8f653 - 0817674ef5fb62ca19731f4908a84bf5d394abef)
+
 - 2026-11-25 14:46: Point Credential Client administration to its own module. (authoring-run/2ae72e91-8611-461a-b01f-65bf8fc3e7a1 - 407247469c435c400c2bf7af763ec69cfebb6b53)
 
 - 2026-11-24 11:56: Record the OAuth maintenance interval and on-demand renewal. (authoring-run/12723449-2a3d-4726-9b6e-1901a7a00090 - b49a9c6cface9c77134d4e83674c003138169c68)
