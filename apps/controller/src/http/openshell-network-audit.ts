@@ -55,7 +55,10 @@ function networkDecision(record: OtlpLogRecord, sandboxId: string): NetworkDecis
     throw new Error("The OpenShell network audit record is invalid.");
   }
   const body = object(JSON.parse(source) as unknown);
-  if ((body?.action_id !== 1 && body?.action_id !== 2) || body.disposition_id !== body.action_id) {
+  if (body === undefined) {
+    throw new Error("The OpenShell network audit record is invalid.");
+  }
+  if ((body.action_id !== 1 && body.action_id !== 2) || body.disposition_id !== body.action_id) {
     return undefined;
   }
   const metadata = object(body.metadata);
@@ -101,7 +104,8 @@ export function createOpenShellAuditDecoder() {
       const attributes = entry.resource?.attributes;
       const service = attribute(attributes, "service.name")?.string_value;
       const sandboxId = attribute(attributes, SANDBOX_ID)?.string_value;
-      const mapped = service === "openshell-supervisor" && sandboxId && UUID.test(sandboxId);
+      const mapped =
+        service === "openshell-supervisor" && sandboxId !== undefined && UUID.test(sandboxId);
       for (const scope of entry.scope_logs ?? []) {
         const records = scope.log_records ?? [];
         totalRecords += records.length;

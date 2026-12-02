@@ -711,6 +711,9 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- if .Values.gatewayRouting.enabled -}}
 {{- $roles = append $roles (list "the generated runtime audit root" "openclaw-enterprise-runtime-audit-root") -}}
 {{- $roles = append $roles (list "the generated runtime audit TLS Secret" "openclaw-enterprise-runtime-audit-tls") -}}
+{{- if .Values.controlPlaneAudit.openShellExporterSecret -}}
+{{- $roles = append $roles (list "controlPlaneAudit.openShellExporterSecret" .Values.controlPlaneAudit.openShellExporterSecret) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- if .Values.egressAuthority.enabled -}}

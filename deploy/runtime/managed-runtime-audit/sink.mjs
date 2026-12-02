@@ -127,7 +127,7 @@ function openQueue(command, directory = defaultPaths.queueDirectory) {
 
 function openToolStore(directory, filename, pages) {
   const db = new DatabaseSync(checkedPath(directory ?? defaultPaths.queueDirectory, filename), {
-    timeout: 25,
+    timeout: 250,
   });
   try {
     db.exec(`
@@ -217,7 +217,8 @@ function openReviewGuard(directory) {
         sent INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (revision_id, review_hash)
       ) STRICT, WITHOUT ROWID;
-      CREATE INDEX IF NOT EXISTS pending_guard_revocations ON review_guard(endpoint)
+      CREATE INDEX IF NOT EXISTS pending_guard_revocations
+        ON review_guard(endpoint, revision_id, review_hash)
         WHERE blocked=1 AND sent=0 AND revocation IS NOT NULL;
       CREATE TABLE IF NOT EXISTS review_guard_revisions (
         revision_id TEXT PRIMARY KEY,
@@ -286,6 +287,9 @@ function openReviewGuard(directory) {
           }
         }
       },
+      isDisabled(revisionId) {
+        return registered.get(revisionId)?.disabled === 1;
+      },
       disable(revisionId) {
         if (!disable.run(revisionId).changes) {
           throw new Error("Missing revision guard.");
@@ -343,7 +347,7 @@ function openReviewGuard(directory) {
 
 // Transcript candidates can outnumber verified reviews. A separate budget
 // prevents unconfirmed candidates from filling the native admission store.
-function openReviewLinks(directory) {
+function openReviewLinks(directory, currentScope = "") {
   const db = openToolStore(directory, "review-links.sqlite", 4096);
   try {
     db.exec(`
@@ -364,6 +368,7 @@ function openReviewLinks(directory) {
         signature TEXT NOT NULL CHECK (length(signature) = 86)
       ) STRICT;
       CREATE INDEX IF NOT EXISTS pending_review_endpoint ON review_outbox(endpoint);
+      CREATE INDEX IF NOT EXISTS pending_review_endpoint_scope ON review_outbox(endpoint, scope);
       CREATE INDEX IF NOT EXISTS pending_review_identity ON review_outbox(revision_id, review_hash);
       CREATE TABLE IF NOT EXISTS unbound_reviews (
         revision_id TEXT NOT NULL,
@@ -391,12 +396,20 @@ function openReviewLinks(directory) {
         AND json_extract(body, '$.action') = 'openclaw.runtime.tool_content.linked'
         AND json_extract(body, '$.reviewStatus') <> 'conflict'
     `);
-    const next = db.prepare(`
+    const nextFrom = (inclusive) =>
+      db.prepare(`
       SELECT rowid, scope, revision_id, review_hash, source, endpoint, body, verifier, signature
-      FROM review_outbox WHERE endpoint = ?
-        AND scope NOT IN (SELECT value FROM json_each(?))
-      ORDER BY rowid LIMIT 1
+      FROM review_outbox
+      WHERE endpoint = $endpoint
+        AND scope ${inclusive ? ">=" : ">"} $after
+        AND scope NOT IN (SELECT value FROM json_each($blocked))
+      ORDER BY scope, rowid LIMIT 1
     `);
+    const startup = nextFrom(true);
+    const pending = nextFrom(false);
+    const hasPending = db.prepare("SELECT 1 FROM review_outbox WHERE endpoint = ? LIMIT 1");
+    let firstBatch = true;
+    let lastScope = currentScope;
     const remove = db.prepare("DELETE FROM review_outbox WHERE rowid=?");
     const unbound = db.prepare(
       "SELECT approval_id FROM unbound_reviews WHERE revision_id=? AND call_hash=?",
@@ -463,9 +476,13 @@ function openReviewLinks(directory) {
             if (seen.has(event.eventId)) {
               continue;
             }
-            if (event.action === "openclaw.runtime.tool_content.linked" && unavailable) {
-              // The guard supplies the revocation independently. Never send
-              // a new link or a second conflict event for this lost history.
+            if (
+              event.action === "openclaw.runtime.tool_content.linked" &&
+              unavailable &&
+              (event.reviewStatus !== "conflict" || guard)
+            ) {
+              // When the guard is available it supplies the revocation independently.
+              // Never send a new link or a second conflict event for this lost history.
               retract.run(revisionId, hash);
               continue;
             }
@@ -511,22 +528,29 @@ function openReviewLinks(directory) {
         });
       },
       transfer(endpoint, enqueue) {
-        // One batch bounds synchronous work. Skip a full revision so its
-        // predecessor cannot starve a new one. Never hold a lock across HTTP.
+        // One batch bounds synchronous work. Rotate scopes across polls so
+        // more than 16 blocked predecessors cannot starve the live revision.
+        // Never hold a lock across HTTP.
         return transaction(() => {
           const blocked = [];
           for (let i = 0; i < 16; ++i) {
-            const row = next.get(endpoint, JSON.stringify(blocked));
+            const params = { endpoint, after: lastScope, blocked: JSON.stringify(blocked) };
+            const statement = firstBatch ? startup : pending;
+            firstBatch = false;
+            const row =
+              statement.get(params) ??
+              (lastScope ? pending.get({ ...params, after: "" }) : undefined);
             if (!row) {
-              break;
+              return { blocked: blocked.length > 0, remaining: blocked.length > 0 };
             }
+            lastScope = row.scope;
             if (!enqueue(row)) {
               blocked.push(row.scope);
               continue;
             }
             remove.run(row.rowid);
           }
-          return { blocked: blocked.length > 0, remaining: !!next.get(endpoint, "[]") };
+          return { blocked: blocked.length > 0, remaining: !!hasPending.get(endpoint) };
         });
       },
       close: () => db.close(),
@@ -811,15 +835,21 @@ export function createAuditDelivery(destination, ca, token, directory) {
     let guard;
     // Revocations must not depend on opening the ordinary review database.
     try {
-      if (reviewGuard || existsSync(join(recoveryDirectory, "review-guard.sqlite"))) {
-        guard = getReviewGuard();
+      if (
+        reviewGuard ||
+        lstatSync(join(recoveryDirectory, "review-guard.sqlite"), { throwIfNoEntry: false })
+      ) {
+        const opened = getReviewGuard();
         if (checkDisk) {
-          guard.refreshDisabled();
+          opened.refreshDisabled();
         }
         if (!disableReviewLinks && lstatSync(disabledPath, { throwIfNoEntry: false })) {
           disableReviewLinks = true;
-          guard.disable(revisionId);
         }
+        if (disableReviewLinks && !opened.isDisabled(revisionId)) {
+          opened.disable(revisionId);
+        }
+        guard = opened;
         const urgent = guard.transfer(endpoint.href, queueReview);
         remaining = urgent.remaining;
         blocked = urgent.blocked;
@@ -829,8 +859,11 @@ export function createAuditDelivery(destination, ca, token, directory) {
       warnReviewStorage();
     }
     try {
-      if (reviewLinks || existsSync(join(recoveryDirectory, "review-links.sqlite"))) {
-        reviewLinks ??= openReviewLinks(directory);
+      if (
+        reviewLinks ||
+        lstatSync(join(recoveryDirectory, "review-links.sqlite"), { throwIfNoEntry: false })
+      ) {
+        reviewLinks ??= openReviewLinks(directory, scope);
         const ordinary = reviewLinks.transfer(endpoint.href, (row) => {
           const status = JSON.parse(row.body).reviewStatus;
           if (status && status !== "conflict") {
@@ -957,10 +990,13 @@ export function createAuditDelivery(destination, ca, token, directory) {
         return [];
       }
       try {
-        if (!reviewLinks && !existsSync(join(recoveryDirectory, "review-links.sqlite"))) {
+        if (
+          !reviewLinks &&
+          !lstatSync(join(recoveryDirectory, "review-links.sqlite"), { throwIfNoEntry: false })
+        ) {
           return [];
         }
-        reviewLinks ??= openReviewLinks(directory);
+        reviewLinks ??= openReviewLinks(directory, scope);
         return reviewLinks.pendingReviewIds(revisionId, callKey);
       } catch {
         warnReviewStorage();
@@ -975,17 +1011,20 @@ export function createAuditDelivery(destination, ca, token, directory) {
       try {
         let guard;
         try {
-          guard = getReviewGuard();
+          const opened = getReviewGuard();
           if (!disableReviewLinks && lstatSync(disabledPath, { throwIfNoEntry: false })) {
             disableReviewLinks = true;
-            guard.disable(revisionId);
           }
+          if (disableReviewLinks && !opened.isDisabled(revisionId)) {
+            opened.disable(revisionId);
+          }
+          guard = opened;
         } catch {
           // An unavailable guard cannot authorize a reason link. A trusted
           // verdict can still reach its own durable outbox.
           failReview(hash);
         }
-        reviewLinks ??= openReviewLinks(directory);
+        reviewLinks ??= openReviewLinks(directory, scope);
         const added = reviewLinks.update(
           revisionId,
           hash,

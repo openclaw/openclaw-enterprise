@@ -120,6 +120,18 @@ test("the single audit switch configures private Gateway HTTPS and scopes audit 
     assert.ok(claim, "the API must retain pending HTTP records when settings change");
     assert.equal(claim.metadata.annotations["helm.sh/resource-policy"], "keep");
     assert.deepEqual(claim.spec.accessModes, ["ReadWriteOnce"]);
+    const initJob = objects.find((resource) => resource.kind === "Job");
+    assert.ok(initJob);
+    const installCheck = initJob.spec.template.spec.initContainers.find(
+      (item) => item.name === "installation-check",
+    );
+    assert.ok(installCheck);
+    assert.equal(
+      installCheck.env.some(
+        (item) => item.name === "OCC_CHART_OPENSHELL_AUDIT" && item.value === "true",
+      ),
+      openShellAudit,
+    );
     for (const component of ["api", "worker"]) {
       const { spec } = findResource(objects, "Deployment", `openclaw-enterprise-${component}`);
       const pod = spec.template.spec;
@@ -288,6 +300,31 @@ test("the single audit switch configures private Gateway HTTPS and scopes audit 
       /database\.caMountPath must be distinct/,
     );
   }
+  // OpenShell exporter Secret must be a valid Kubernetes resource name and distinct from other Secrets.
+  await assert.rejects(
+    renderProductionChart({
+      ...gatewayRoutingValues,
+      "controlPlaneAudit.enabled": "true",
+      "controlPlaneAudit.openShellExporterSecret": "openclaw-enterprise-runtime-audit-tls",
+    }),
+    /controlPlaneAudit\.openShellExporterSecret must name a dedicated Secret/,
+  );
+  await assert.rejects(
+    renderProductionChart({
+      ...gatewayRoutingValues,
+      "controlPlaneAudit.enabled": "true",
+      "controlPlaneAudit.openShellExporterSecret": "occ-auth",
+    }),
+    /must name a dedicated Secret/,
+  );
+  await assert.rejects(
+    renderProductionChart({
+      ...gatewayRoutingValues,
+      "controlPlaneAudit.enabled": "true",
+      "controlPlaneAudit.openShellExporterSecret": "Invalid_Secret",
+    }),
+    /controlPlaneAudit\.openShellExporterSecret must be a Kubernetes resource name/,
+  );
 });
 
 test("console themes mount only on the API and restart it when the checksum changes", async () => {

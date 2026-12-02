@@ -175,14 +175,31 @@ function recordModel(
   });
 }
 
+function requiresAudit(config) {
+  const plugins = config?.plugins;
+  return (
+    plugins?.entries?.[id]?.enabled === true &&
+    plugins.enabled !== false &&
+    !plugins.deny?.some((name) => typeof name === "string" && name.trim().toLowerCase() === id)
+  );
+}
+
 function managedMcpToolNames(config) {
-  const policy = config.plugins?.entries?.["oce-managed-mcp-policy"];
-  if (policy?.enabled !== true) {
+  const plugins = config?.plugins;
+  const policyId = "oce-managed-mcp-policy";
+  const policy = plugins?.entries?.[policyId];
+  if (
+    plugins?.enabled === false ||
+    policy?.enabled !== true ||
+    plugins.deny?.some((name) => typeof name === "string" && name.trim().toLowerCase() === policyId)
+  ) {
     return new Set();
   }
   return new Set(
     Object.entries(policy.config?.servers ?? {}).flatMap(([server, tools]) =>
-      Object.keys(tools).map((tool) => `${server}_${tool}`),
+      tools && typeof tools === "object"
+        ? Object.keys(tools).map((tool) => `${server}_${tool}`)
+        : [],
     ),
   );
 }
@@ -336,7 +353,7 @@ export default {
     registerCodexGuardianSubscription(api, () =>
       active?.sink.source === "codex" ? active.tools : undefined,
     );
-    if (hasAuditDestination()) {
+    if (hasAuditDestination() || requiresAudit(api.config)) {
       api.on(
         "before_tool_call",
         (event, context) => {

@@ -65,12 +65,12 @@ function nativeAttemptKey(scope, attemptId) {
   return JSON.stringify([keyFor(scope), attemptId]);
 }
 
-function approvalStageKey(approvalId, decision, reviewerType) {
-  return JSON.stringify([
-    reviewerType,
-    approvalId,
-    decision === undefined ? "requested" : "resolved",
-  ]);
+function approvalEntryKey(approvalId, reviewerType) {
+  return JSON.stringify([reviewerType, approvalId]);
+}
+
+function approvalStage(decision) {
+  return decision === undefined ? "requested" : "resolved";
 }
 
 function remember(map, key, value) {
@@ -135,11 +135,20 @@ export function createToolAudit(
       acceptReview(call.identity, approval);
       return;
     }
-    const key = approvalStageKey(approvalId, decision, reviewerType);
-    if (call.approvals.has(key) || call.approvals.size >= maxPendingApprovals) {
+    const entryKey = approvalEntryKey(approvalId, reviewerType);
+    const stage = approvalStage(decision);
+    let stages = call.approvals.get(entryKey);
+    if (stages?.has(stage)) {
       return;
     }
-    call.approvals.add(key);
+    if (!stages) {
+      if (call.approvals.size >= maxPendingApprovals) {
+        return;
+      }
+      stages = new Set();
+      call.approvals.set(entryKey, stages);
+    }
+    stages.add(stage);
     if (!decision && policy) {
       sink.emit({
         action: "openclaw.runtime.policy.decided",
@@ -222,14 +231,16 @@ export function createToolAudit(
       requestQueued: observedBy === "runtime",
       attempts: 0,
       completed: false,
-      approvals: new Set(),
+      approvals: new Map(),
     };
     remember(calls, key, call);
     if (call.requestQueued) {
       sink.emit(request);
     }
-    for (const approval of pendingApprovals.get(key)?.values() ?? []) {
-      approve(call, approval);
+    for (const stages of pendingApprovals.get(key)?.values() ?? []) {
+      for (const approval of stages.values()) {
+        approve(call, approval);
+      }
     }
     pendingApprovals.delete(key);
     if (sink.source === "codex") {
@@ -295,11 +306,21 @@ export function createToolAudit(
       return;
     }
     const pending = pendingApprovals.get(key) ?? new Map();
-    const stage = approvalStageKey(approvalId, decision, reviewerType);
-    if (pending.size < maxPendingApprovals && !pending.has(stage)) {
-      pending.set(stage, approval);
-      remember(pendingApprovals, key, pending);
+    const entryKey = approvalEntryKey(approvalId, reviewerType);
+    const stage = approvalStage(decision);
+    let stages = pending.get(entryKey);
+    if (stages?.has(stage)) {
+      return;
     }
+    if (!stages) {
+      if (pending.size >= maxPendingApprovals) {
+        return;
+      }
+      stages = new Map();
+      pending.set(entryKey, stages);
+    }
+    stages.set(stage, approval);
+    remember(pendingApprovals, key, pending);
   }
 
   function observeNativeTool({ sessionId, runId, ts, data }) {
@@ -322,7 +343,6 @@ export function createToolAudit(
         reviewerType: "auto",
         reviewTrigger: data.reviewTrigger,
         decision,
-        policy: "exec_policy",
         occurredAt,
       });
       return;

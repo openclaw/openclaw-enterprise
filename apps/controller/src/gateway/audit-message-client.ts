@@ -93,7 +93,7 @@ function projectToolContent(message: Record<string, unknown>, link: ToolLink) {
   }
   const matches = reviews.map(asRecord).filter((review) => review?.id === link.approvalId);
   const match = matches.length === 1 ? matches[0] : undefined;
-  if (!match || link.reviewStatus === "conflict" || match.status !== link.reviewStatus) {
+  if (!match || match.status !== link.reviewStatus) {
     return undefined;
   }
   const reason = permittedRuntimeToolText(match.rationale);

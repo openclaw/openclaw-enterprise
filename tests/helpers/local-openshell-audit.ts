@@ -60,8 +60,8 @@ export async function enableOpenShellAudit(
   // Copy only the public CA. The Gateway distributes the exporter settings to its supervisors.
   const ca = await get("secret", `${service}-root`, ".data.tls\\.crt");
   assert.ok(ca.length);
-  const port = Number(await get("service", service, ".spec.ports[0].port"));
-  assert.ok(port > 0);
+  const servicePort = Number(await get("service", service, ".spec.ports[0].port"));
+  assert.ok(servicePort > 0);
   const exporter = `${name}-exporter`;
   await secret(exporter, { headers, "ca.crt": ca });
   const workspaces = (
@@ -104,7 +104,8 @@ export async function enableOpenShellAudit(
                 "app.kubernetes.io/component": "api",
               }),
             ],
-            ports: [{ protocol: "TCP", port }],
+            // Service port 10445 routes to the API Pod's named runtime-audit target port (10445-10448).
+            ports: [{ protocol: "TCP", port: "runtime-audit" }],
           },
           {
             to: [peer("kube-system", { "k8s-app": "kube-dns" })],
@@ -132,7 +133,7 @@ export async function enableOpenShellAudit(
       "openshell.gateway.otlp.ocsf": {
         enabled: true,
         protocol: "http/protobuf",
-        endpoint: `https://${service}.${namespace}.svc:${port}/internal/openshell-audit`,
+        endpoint: `https://${service}.${namespace}.svc:${servicePort}/internal/openshell-audit`,
         headers_file: `${mountPath}/headers`,
         ca_file: `${mountPath}/ca.crt`,
       },

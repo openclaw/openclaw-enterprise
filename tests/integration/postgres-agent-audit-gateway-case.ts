@@ -44,12 +44,6 @@ export async function startListener(t: TestContext, app: App) {
     loadTls: async () => tls,
     onTlsReloadError: () => assert.fail("Cannot reload the certificate."),
   });
-  t.after(
-    () =>
-      new Promise<void>((resolve, reject) =>
-        listener.close((error) => (error ? reject(error) : resolve())),
-      ),
-  );
   const address = listener.address();
   assert.ok(address && typeof address !== "string");
   const agent = new HttpsAgent({
@@ -57,7 +51,14 @@ export async function startListener(t: TestContext, app: App) {
     // Verify the listener's real 127.0.0.1 certificate even when a test sends a spoofed Host header.
     checkServerIdentity: (_host, cert) => checkServerIdentity("127.0.0.1", cert),
   });
-  t.after(() => agent.destroy());
+  // node:test runs t.after hooks FIFO; destroy keep-alive clients before closing the listener.
+  t.after(async () => {
+    agent.destroy();
+    listener.closeAllConnections();
+    await new Promise<void>((resolve, reject) =>
+      listener.close((error) => (error ? reject(error) : resolve())),
+    );
+  });
   const post = (
     event: unknown,
     token: string,
@@ -817,7 +818,7 @@ export async function checkGatewayAudit(
     retired: { revisionId: revision.id, token },
     codex: { agentId: input.codex.agentId, revisionId: input.codex.id, token: codex.token },
   });
-  await checkSandboxAudit(state, { ...revision, id: replacementId }, replacement, post, () =>
+  await checkSandboxAudit(app, state, { ...revision, id: replacementId }, replacement, post, () =>
     input.readPage(revision.agentId),
   );
   return {

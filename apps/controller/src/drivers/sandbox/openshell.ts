@@ -4313,6 +4313,8 @@ export class OpenShellSandboxDriver implements SandboxDriver {
       }
       if (
         live.id === undefined ||
+        live.annotations["openclaw.dev/namespace-id"] !== context.revision.namespaceId ||
+        live.annotations["openclaw.dev/agent-id"] !== context.revision.agentId ||
         live.annotations["openclaw.dev/revision-id"] !== context.revision.id
       ) {
         throw new OpenShellSandboxConfigurationFailure(
@@ -4401,12 +4403,12 @@ export class OpenShellSandboxDriver implements SandboxDriver {
             "OPENSHELL_HARNESS_SERVICE_INVALID",
           );
         }
+        await enrollForAudit(created);
         if (this.options.startupDelayMs !== undefined) {
           // TODO(openshell-service-readiness): Replace this bounded compatibility
           // delay when OpenShell reports that an exposed Sandbox service is ready.
           await delay(this.options.startupDelayMs, undefined, { signal: context.signal });
         }
-        await enrollForAudit(created);
         return sandbox;
       }
       existing = await refused(() => client.getSandbox(selector, context.signal));
@@ -5134,7 +5136,6 @@ export class OpenShellSandboxDriver implements SandboxDriver {
         );
       }
       const sandbox = this.sandboxRef({ namespace: context.namespace, revision: context.revision });
-      await this.runtimeAudit?.unbind(context.revision);
       if (
         context.revision.harness.mode === "dedicated" &&
         context.revision.harness.id === "openclaw"
@@ -5173,6 +5174,7 @@ export class OpenShellSandboxDriver implements SandboxDriver {
       if (present !== undefined) {
         await refused(() => client.deleteSandbox(selector, context.signal));
       }
+      await this.runtimeAudit?.unbind(context.revision);
       const harnessId = context.revision.harness.id;
       if (
         context.revision.harness.mode === "dedicated" &&

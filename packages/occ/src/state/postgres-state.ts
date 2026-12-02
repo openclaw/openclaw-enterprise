@@ -1427,6 +1427,12 @@ export async function appendReceiptAuthorization(
   if (!projection) {
     throw new ScopeViolationError("Invalid audit receipt reference.");
   }
+  const installation = await client.query("SELECT id FROM occ.installation WHERE id = $1", [
+    scope.installationId,
+  ]);
+  if (installation.rowCount !== 1) {
+    throw new ScopeViolationError("The audit event Installation does not match.");
+  }
   const event = new AuditEventFactory().create({
     installationId: scope.installationId,
     namespaceId: scope.namespaceId,
@@ -2192,7 +2198,7 @@ export class PostgresPlatformState implements PlatformStateStore {
     readonly agentId: string;
     readonly id: string;
   }): Promise<void> {
-    await this.transact((unit) =>
+    await this.transactReadCommitted((unit) =>
       this.queryInTransaction(
         unit,
         `DELETE FROM occ.sandbox_runtime_audit_bindings

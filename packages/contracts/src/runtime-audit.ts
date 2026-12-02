@@ -190,22 +190,28 @@ const argumentLink = runtimeEvent("openclaw.runtime.tool_content.linked", {
   ...transcriptLink,
   contentKind: Type.Literal("arguments"),
 });
-const reasonLink = runtimeEvent("openclaw.runtime.tool_content.linked", {
+const publicReviewStatuses = ["approved", "denied", "timed_out", "aborted"] as const;
+const reasonLinkFields = {
   ...transcriptLink,
   contentKind: Type.Literal("classifierReason"),
   approvalId: reference,
-  // A conflict is internal evidence. It can invalidate an earlier link, but
-  // the public query never selects this marker for listing or disclosure.
-  reviewStatus: Type.Enum(["approved", "denied", "timed_out", "aborted", "conflict"]),
+};
+const reasonLinkObservation = runtimeEvent("openclaw.runtime.tool_content.linked", {
+  ...reasonLinkFields,
+  // A conflict is internal evidence. Ingestion accepts it to invalidate an
+  // earlier link, while the public projection and OpenAPI schema exclude it.
+  reviewStatus: Type.Enum([...publicReviewStatuses, "conflict"]),
+});
+const reasonLink = runtimeEvent("openclaw.runtime.tool_content.linked", {
+  ...reasonLinkFields,
+  reviewStatus: Type.Enum(publicReviewStatuses),
 });
 
 export function linkedToolEntries<Common extends TProperties>(common: Common) {
   return [argumentLink.pageEntry(common), reasonLink.pageEntry(common)] as const;
 }
 
-const gatewaySchemas = [
-  argumentLink,
-  reasonLink,
+const commonGatewaySchemas = [
   runtimeEvent("openclaw.runtime.session.started", session),
   runtimeEvent("openclaw.runtime.session.ended", session),
   ...turnSchemas({ ...turn, messageLink }),
@@ -294,6 +300,8 @@ const egress = runtimeEvent(
   {},
   Type.Literal("occ"),
 );
+const gatewayObservationSchemas = [argumentLink, reasonLinkObservation, ...commonGatewaySchemas];
+const gatewaySchemas = [argumentLink, reasonLink, ...commonGatewaySchemas];
 const schemas = [...gatewaySchemas, network, repository, egress];
 
 // TypeBox infers unions from tuples. Preserve the union of the individual
@@ -306,7 +314,7 @@ export const RUNTIME_AUDIT_ACTIONS = Object.freeze([
   ...new Set(schemas.map((schema) => schema.action)),
 ]);
 export const RuntimeAuditObservationSchema = schemaUnion(
-  gatewaySchemas.map((schema) => schema.observation),
+  gatewayObservationSchemas.map((schema) => schema.observation),
 );
 export type RuntimeAuditObservation =
   Static<typeof RuntimeAuditObservationSchema> | Static<typeof network.observation>;

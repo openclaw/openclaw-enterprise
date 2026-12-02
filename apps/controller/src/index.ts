@@ -2,6 +2,10 @@ import { AGENT_CHAT_BODY_LIMIT, relayAgentChat } from "./http/agent-chat.ts";
 import { sandboxPolicyHandlers } from "./http/sandbox-policy.ts";
 import { createAgentAuditReader, getAgentAuditEventMessage } from "./http/agent-audit.ts";
 import {
+  registerOpenShellRuntimeAudit,
+  type OpenShellRuntimeAuditOptions,
+} from "./http/openshell-runtime-audit.ts";
+import {
   registerGatewayRuntimeAudit,
   type GatewayRuntimeAuditWriter,
 } from "./http/runtime-audit.ts";
@@ -4272,7 +4276,3 @@ export function createControllerApp(options: ControllerAppOptions): ControllerAp
     },
   };
 }
-import {
-  registerOpenShellRuntimeAudit,
-  type OpenShellRuntimeAuditOptions,
-} from "./http/openshell-runtime-audit.ts";

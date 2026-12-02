@@ -4,7 +4,11 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import type { AgentAuditPage, AgentRevision } from "@openclaw-enterprise/contracts";
 
+import { OPENSHELL_AUDIT_BYTES } from "../../apps/controller/src/http/openshell-network-audit.ts";
+import type { startGatewayRuntimeAuditListener } from "../../apps/controller/src/http/runtime-audit.ts";
 import type { PostgresPlatformState } from "../../packages/occ/src/index.ts";
+
+type App = Parameters<typeof startGatewayRuntimeAuditListener>[0];
 
 const require = createRequire(new URL("../../apps/controller/package.json", import.meta.url));
 const { loadSync } = require("@grpc/proto-loader");
@@ -19,13 +23,94 @@ const token = randomBytes(32).toString("base64url");
 export const openShellAuditHeaders = `authorization=Bearer ${token}\n`;
 const route = "/internal/openshell-audit/v1/logs";
 
+function encodeVarint(value: number): Buffer {
+  const bytes: number[] = [];
+  let remaining = value >>> 0;
+  while (remaining >= 0x80) {
+    bytes.push((remaining & 0x7f) | 0x80);
+    remaining >>>= 7;
+  }
+  bytes.push(remaining);
+  return Buffer.from(bytes);
+}
+
+function fieldBytes(fieldNumber: number, payload: Buffer): Buffer {
+  return Buffer.concat([
+    encodeVarint((fieldNumber << 3) | 2),
+    encodeVarint(payload.length),
+    payload,
+  ]);
+}
+
+function fieldString(fieldNumber: number, value: string): Buffer {
+  return fieldBytes(fieldNumber, Buffer.from(value, "utf8"));
+}
+
+function fieldVarint(fieldNumber: number, value: number): Buffer {
+  return Buffer.concat([encodeVarint((fieldNumber << 3) | 0), encodeVarint(value)]);
+}
+
+function fieldFixed64(fieldNumber: number, value: bigint): Buffer {
+  const out = Buffer.alloc(8);
+  out.writeBigUInt64LE(value);
+  return Buffer.concat([encodeVarint((fieldNumber << 3) | 1), out]);
+}
+
+// Hand-encoded OTLP v1 wire payload independent of otlp-audit-logs.proto, including unknown
+// OTLP fields (time_unix_nano=1, event_name=12, bool_value=2, schema_url=3) to prove skipping.
+function rawOtlpBatch(sandboxId: string, uid: string, actionId: number, classUid: 4001 | 4002) {
+  const anyString = (value: string) => fieldString(1, value);
+  const anyBool = (value: boolean) => fieldVarint(2, value ? 1 : 0);
+  const anyInt = (value: number) => fieldVarint(3, value);
+  const kv = (key: string, value: Buffer) =>
+    Buffer.concat([fieldString(1, key), fieldBytes(2, value)]);
+  const body = {
+    metadata: { uid, version: "1.8.0", product: { name: "OpenShell Sandbox Supervisor" } },
+    class_uid: classUid,
+    action_id: actionId,
+    disposition_id: actionId,
+    device: { container: { uid: sandboxId } },
+    time: Date.now(),
+    http_request: { url: { hostname: "private.example.invalid" } },
+    message: "private http details",
+  };
+  const resource = Buffer.concat([
+    fieldBytes(1, kv("service.name", anyString("openshell-supervisor"))),
+    fieldBytes(1, kv("openshell.sandbox.id", anyString(sandboxId))),
+    fieldBytes(1, kv("openshell.unknown_flag", anyBool(true))),
+  ]);
+  const scope = Buffer.concat([fieldString(1, "openshell.ocsf"), fieldString(2, "1.8.0")]);
+  const record = Buffer.concat([
+    fieldFixed64(1, BigInt(Date.now()) * 1_000_000n),
+    fieldBytes(5, anyString(JSON.stringify(body))),
+    fieldBytes(6, kv("openshell.sandbox.id", anyString(sandboxId))),
+    fieldBytes(6, kv("ocsf.metadata.uid", anyString(uid))),
+    fieldBytes(6, kv("ocsf.class_uid", anyInt(classUid))),
+    fieldBytes(6, kv("ocsf.extra_bool", anyBool(true))),
+    fieldString(12, "openshell.network.decision"),
+  ]);
+  const scopeLogs = Buffer.concat([fieldBytes(1, scope), fieldBytes(2, record)]);
+  const resourceLogs = Buffer.concat([
+    fieldBytes(1, resource),
+    fieldBytes(2, scopeLogs),
+    fieldString(3, "https://opentelemetry.io/schemas/1.26.0"),
+  ]);
+  return fieldBytes(1, resourceLogs);
+}
+
 // Wire fixture for the private receiver. local-first-agent-real exercises the stock exporter.
-function batch(sandboxId: string, uid: string, actionId: number, containerId = sandboxId) {
+function batch(
+  sandboxId: string,
+  uid: string,
+  actionId: number,
+  containerId = sandboxId,
+  classUid: 4001 | 4002 = 4001,
+) {
   const str = (key: string, value: string) => ({ key, value: { string_value: value } });
   const sandbox = str("openshell.sandbox.id", sandboxId);
   const body = {
     metadata: { uid, version: "1.8.0", product: { name: "OpenShell Sandbox Supervisor" } },
-    class_uid: 4001,
+    class_uid: classUid,
     action_id: actionId,
     disposition_id: actionId,
     device: { container: { uid: containerId } },
@@ -36,7 +121,7 @@ function batch(sandboxId: string, uid: string, actionId: number, containerId = s
   const attributes = [
     sandbox,
     str("ocsf.metadata.uid", uid),
-    { key: "ocsf.class_uid", value: { int_value: 4001 } },
+    { key: "ocsf.class_uid", value: { int_value: classUid } },
   ];
   return serialize({
     resource_logs: [
@@ -53,7 +138,25 @@ function batch(sandboxId: string, uid: string, actionId: number, containerId = s
   });
 }
 
+function recordEntry(
+  sandboxId: string,
+  uid: string,
+  bodyText: string,
+  classUid: 4001 | 4002 = 4001,
+) {
+  const str = (key: string, value: string) => ({ key, value: { string_value: value } });
+  return {
+    attributes: [
+      str("openshell.sandbox.id", sandboxId),
+      str("ocsf.metadata.uid", uid),
+      { key: "ocsf.class_uid", value: { int_value: classUid } },
+    ],
+    body: { string_value: bodyText },
+  };
+}
+
 export async function checkSandboxAudit(
+  app: App,
   state: PostgresPlatformState,
   revision: AgentRevision,
   credential: {
@@ -70,15 +173,56 @@ export async function checkSandboxAudit(
 ) {
   const sandboxId = randomUUID();
   const next = randomUUID();
+  const third = randomUUID();
   const uid = randomUUID();
   const deny = batch(sandboxId, uid, 2);
   const send = (payload: Buffer, bearer = token) => post(payload, bearer, "openshell", route);
   const read = async () =>
     (await readPage()).events.filter(
-      (event) => event.event === "runtime_activity" && event.details.runtimeSource === "openshell",
+      (
+        event,
+      ): event is Extract<
+        AgentAuditPage["events"][number],
+        { event: "runtime_activity"; details: { runtimeSource: "openshell" } }
+      > => event.event === "runtime_activity" && event.details.runtimeSource === "openshell",
     );
   const action = "openclaw.runtime.policy.decided";
   const details = { policy: "network_policy", decision: "deny", sandboxId };
+
+  // Public listener must never mount /internal/openshell-audit/v1/logs: small bodies return 404,
+  // and bodies above the public 64 KiB limit (still below OPENSHELL_AUDIT_BYTES) hit the public
+  // 413 limit identically to any unknown path instead of matching a 2 MiB private route.
+  const publicSmall = await app.inject({
+    method: "POST",
+    url: route,
+    headers: {
+      "content-type": "application/x-protobuf",
+      authorization: `Bearer ${token}`,
+    },
+    payload: deny,
+  });
+  assert.equal(publicSmall.statusCode, 404);
+  const publicAboveDefaultLimit = await app.inject({
+    method: "POST",
+    url: route,
+    headers: {
+      "content-type": "application/x-protobuf",
+      authorization: `Bearer ${token}`,
+    },
+    payload: Buffer.alloc(128 * 1024),
+  });
+  assert.equal(publicAboveDefaultLimit.statusCode, 413);
+  const publicOversized = await app.inject({
+    method: "POST",
+    url: route,
+    headers: {
+      "content-type": "application/x-protobuf",
+      authorization: `Bearer ${token}`,
+    },
+    payload: Buffer.alloc(OPENSHELL_AUDIT_BYTES + 64),
+  });
+  assert.equal(publicOversized.statusCode, 413);
+
   // The exporter cannot pick an owner. Accepted, unrelated traffic produces no Agent row.
   assert.equal(await send(deny), 200);
   assert.deepEqual(await read(), []);
@@ -93,6 +237,87 @@ export async function checkSandboxAudit(
     400,
   );
   assert.equal(await send(batch(sandboxId, uid, 2, next)), 400);
+
+  // Non-object JSON OCSF bodies ("null", "[]", "123") must fail with 400 instead of silent 200.
+  const str = (key: string, value: string) => ({ key, value: { string_value: value } });
+  for (const invalidBody of ["null", "[]", "123"]) {
+    const payload = serialize({
+      resource_logs: [
+        {
+          resource: {
+            attributes: [
+              str("service.name", "openshell-supervisor"),
+              str("openshell.sandbox.id", sandboxId),
+            ],
+          },
+          scope_logs: [
+            {
+              scope: { name: "openshell.ocsf" },
+              log_records: [recordEntry(sandboxId, randomUUID(), invalidBody)],
+            },
+          ],
+        },
+      ],
+    });
+    assert.equal(await send(payload), 400, `Expected 400 for non-object JSON body ${invalidBody}`);
+  }
+
+  // Batches exceeding 101 OTLP records must be rejected with 400.
+  const tooManyRecords = serialize({
+    resource_logs: [
+      {
+        resource: {
+          attributes: [
+            str("service.name", "openshell-supervisor"),
+            str("openshell.sandbox.id", sandboxId),
+          ],
+        },
+        scope_logs: [
+          {
+            scope: { name: "openshell.ocsf" },
+            log_records: Array.from({ length: 102 }, () => ({
+              attributes: [{ key: "ocsf.class_uid", value: { int_value: 9999 } }],
+              body: { string_value: "{}" },
+            })),
+          },
+        ],
+      },
+    ],
+  });
+  assert.equal(await send(tooManyRecords), 400);
+
+  // Multi-supervisor batches mixing two Sandbox IDs must be rejected with 400.
+  const makeResourceLogs = (id: string) => {
+    const eventUid = randomUUID();
+    const body = JSON.stringify({
+      metadata: {
+        uid: eventUid,
+        version: "1.8.0",
+        product: { name: "OpenShell Sandbox Supervisor" },
+      },
+      class_uid: 4001,
+      action_id: 2,
+      disposition_id: 2,
+      device: { container: { uid: id } },
+      time: Date.now(),
+    });
+    return {
+      resource: {
+        attributes: [str("service.name", "openshell-supervisor"), str("openshell.sandbox.id", id)],
+      },
+      scope_logs: [
+        {
+          scope: { name: "openshell.ocsf" },
+          log_records: [recordEntry(id, eventUid, body)],
+        },
+      ],
+    };
+  };
+  assert.equal(
+    await send(serialize({ resource_logs: [makeResourceLogs(sandboxId), makeResourceLogs(next)] })),
+    400,
+  );
+
   assert.equal(await send(deny), 200);
   assert.equal(await send(deny), 200);
   assert.equal(await send(batch(sandboxId, uid, 1)), 409);
@@ -102,21 +327,50 @@ export async function checkSandboxAudit(
     [entry.action, entry.outcome, entry.details],
     [action, "denied", { ...details, agentRevisionId: revision.id, runtimeSource: "openshell" }],
   );
+
+  // Hand-encoded OTLP v1 wire payload with unknown fields and OCSF HTTP Activity (4002).
+  assert.equal(await send(rawOtlpBatch(sandboxId, randomUUID(), 1, 4002)), 200);
+  const afterHttpActivity = await read();
+  assert.equal(afterHttpActivity.length, 2);
+  const httpAllowed = afterHttpActivity.find(
+    (event) => event.outcome === "success" && event.details.sandboxId === sandboxId,
+  );
+  assert.ok(httpAllowed?.event === "runtime_activity");
+  assert.deepEqual(httpAllowed.details, {
+    ...details,
+    decision: "allow",
+    agentRevisionId: revision.id,
+    runtimeSource: "openshell",
+  });
+
   // A replaced Sandbox loses authority before the new supervisor reports.
   await state.bindSandboxRuntimeAudit(revision, next);
   assert.equal(await send(batch(sandboxId, randomUUID(), 2)), 200);
   assert.equal(await send(batch(next, randomUUID(), 1)), 200);
+
+  // Unbinding the revision stops attributing further Sandbox decisions without removing its grant.
+  await state.bindSandboxRuntimeAudit(revision, third);
+  assert.equal(await send(batch(third, randomUUID(), 2)), 200);
+  await state.unbindSandboxRuntimeAudit(revision);
+  assert.equal(await send(batch(third, randomUUID(), 1)), 200);
+
+  await state.bindSandboxRuntimeAudit(revision, next);
   await state.removeGatewayRuntimeGrant(credential.grant);
   assert.equal(await send(batch(next, randomUUID(), 2)), 200);
   const events = await read();
-  assert.equal(events.length, 2);
-  const allowed = events.find((event) => event.outcome === "success");
-  assert.ok(allowed?.event === "runtime_activity");
-  assert.deepEqual(allowed.details, {
+  assert.equal(events.length, 4);
+  const allowedNext = events.find(
+    (event) => event.outcome === "success" && event.details.sandboxId === next,
+  );
+  assert.ok(allowedNext?.event === "runtime_activity");
+  assert.deepEqual(allowedNext.details, {
     ...details,
     sandboxId: next,
     decision: "allow",
     agentRevisionId: revision.id,
     runtimeSource: "openshell",
   });
+  const thirdEvents = events.filter((event) => event.details.sandboxId === third);
+  assert.equal(thirdEvents.length, 1);
+  assert.equal(thirdEvents[0]?.outcome, "denied");
 }

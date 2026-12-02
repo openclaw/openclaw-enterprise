@@ -108,6 +108,7 @@ export interface PreparedRepositorySession {
   readonly standingApprovalId?: string;
   readonly standingApprovalGeneration?: number;
   readonly standingApprovalScopeFingerprint?: string;
+  readonly installationId: string;
   readonly agentId: string;
   readonly namespaceId: string;
   readonly revisionId: string;
@@ -1283,10 +1284,10 @@ export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
         installation ? installed!.route!.fence : null,
       ],
     );
-    const { namespaceId, agentId, revisionId } = current.session;
+    const { namespaceId, agentId, revisionId, installationId } = current.session;
     await this.auditAuthorization?.(
       c,
-      { namespaceId, agentId, revisionId, installationId: grant.installationId },
+      { namespaceId, agentId, revisionId, installationId },
       {
         policy: "repository_send",
         receiptId: exchangeId,

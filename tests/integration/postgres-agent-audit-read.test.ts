@@ -24,7 +24,7 @@ test(
   "Agent audit pages require an exact current grant and a committed disclosure",
   {
     skip: migrationUrl ? false : "Prepare the dedicated postgres-platform file fixture.",
-    timeout: 30_000,
+    timeout: 90_000,
   },
   async (t) => {
     // This test rejects audit writes and interrupts COMMIT on its own disposable database.

@@ -25,7 +25,12 @@ import {
   mergeNoProxy,
 } from "../../deploy/runtime/managed-runtime-audit/codex-worker.mjs";
 import { subscribeDedicatedCalls } from "../../deploy/runtime/managed-runtime-audit/dedicated.mjs";
-import { createAuditSink } from "../../deploy/runtime/managed-runtime-audit/sink.mjs";
+import { registerCodexGuardianSubscription } from "../../deploy/runtime/managed-runtime-audit/guardian.mjs";
+import {
+  createAuditDelivery,
+  createAuditSink,
+} from "../../deploy/runtime/managed-runtime-audit/sink.mjs";
+import { createToolAudit } from "../../deploy/runtime/managed-runtime-audit/tools.mjs";
 import { selfSigned } from "../helpers/certificates.ts";
 import { withEnvironment } from "../helpers/environment.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
@@ -266,10 +271,15 @@ test("tool content withholds structured data and credential labels but keeps ord
   for (const value of [
     'Denied: {"clientSecret":"fixture-value"}',
     'Denied: {"accessToken":"fixture-value"}',
+    'Denied: {"client_secret":"fixture-value"}',
+    'Denied: {"auth":{"refreshToken":"fixture-value"}}',
+    'Denied: {"client\\u0053ecret":"fixture-value"}',
     'Denied: {"opaqueFieldName":"fixture-value"}',
     JSON.stringify(JSON.stringify({ clientSecret: "fixture-value" })),
+    JSON.stringify(JSON.stringify({ customField: "fixture-value" })),
     'Request: "accessToken": "fixture-value"',
     "Denied: ClIeNtSeCrEt: fixture-value",
+    "Denied: ClIeNt SeCrEt: fixture-value",
     "Denied: namedField: fixture-value",
     "Denied: custom_field: fixture-value",
     "Denied: auth: fixture-value",
@@ -282,6 +292,7 @@ test("tool content withholds structured data and credential labels but keeps ord
     "Denied: accessToken%3Afixture-value",
     "Denied: clieＮtＳecret： fixture-value",
     "Rejected: client\\u0053ecret: fixture-value",
+    "Denied: accEss\\u0054oken: fixture-value",
     'Rejected: ["opaqueFieldName", "fixture-value"]',
   ]) {
     assert.ok(permittedRuntimeToolText(value) === undefined);
@@ -290,15 +301,22 @@ test("tool content withholds structured data and credential labels but keeps ord
 
 test("tool content withholds all labeled values, including in a denial explanation", () => {
   for (const value of [
+    "Bearer example-credential",
     "passphrase: fixture-value",
+    "pass phrase = fixture-value",
     "pwd: fixture-value",
     "pin: fixture-value",
     "Denied: pwd: fixture-value",
+    "Denied: pIn: fixture-value",
     "Denied: Denied: fixture-value",
     "Denied: customer defined label = fixture-value",
+    "Denied: unknown label: fixture-value",
+    "either label: fixture-value",
     "Denied: 認証情報： fixture-value",
     "Denied: “PaSsPhRaSe” : fixture-value",
+    "Denied: “PaSsPhRaSe” ： fixture-value",
     "Denied: ｐｗｄ＝fixture-value",
+    "ＰＷＤ： fixture-value",
     "Denied: ＰＩＮ： fixture-value",
     "Denied: pin∶ fixture-value",
     "Denied: pin꞉ fixture-value",
@@ -321,12 +339,47 @@ test("tool content withholds all labeled values, including in a denial explanati
   }
 });
 
-test("tool content withholds credential flags and retains safe flag explanations", () => {
-  const safe = "The command only requests --help for the read-only tool.";
-  assert.equal(permittedRuntimeToolText(safe), safe);
+test("tool content withholds credential flags, token formats, and Unicode dash lookalikes", () => {
+  for (const safe of [
+    "The command only requests --help for the read-only tool.",
+    "The command only requests --version.",
+    "Allowed — workspace check-in only.",
+  ]) {
+    assert.equal(permittedRuntimeToolText(safe), safe);
+  }
+  const jwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiJ0ZXN0In0", "signature123456"].join(".");
+  const awsAccessKey = ["AKIA", "0123456789ABCDEF"].join("");
+  const awsSessionKey = ["ASIA", "FEDCBA9876543210"].join("");
+  const googleApiKey = ["AIza", "SyFixtureExampleKey12345"].join("");
+  const gitlabPat = ["glpat-", "fixtureToken1234"].join("");
+  for (const token of [
+    jwt,
+    `Basic ${Buffer.from("user:secret").toString("base64").replace(/=+$/u, "")}`,
+    `Basic ${Buffer.from("user:secret").toString("base64")}`,
+    `Ｂａｓｉｃ ${Buffer.from("user:secret").toString("base64").replace(/=+$/u, "")}`,
+    awsAccessKey,
+    awsSessionKey,
+    googleApiKey,
+    gitlabPat,
+  ]) {
+    assert.equal(
+      permittedRuntimeToolText(`Denied because command leaked ${token}`),
+      undefined,
+      token,
+    );
+  }
+  for (const redacted of [jwt, awsAccessKey, awsSessionKey, googleApiKey, gitlabPat]) {
+    assert.equal(redactAuditDetails(redacted), "[REDACTED]", redacted);
+  }
   for (const flag of [
     "--password fixture-value",
+    "---password fixture-value",
+    "---help",
     "－－ｐａｓｓｗｏｒｄ fixture-value",
+    "\u2010password fixture-value",
+    "\u2013token fixture-value",
+    "\u2014\u2014secret fixture-value",
+    "\u2212pfixture-value",
     "--token fixture-value",
     "--client-secret 'fixture-value'",
     "-password fixture-value",
@@ -336,7 +389,7 @@ test("tool content withholds credential flags and retains safe flag explanations
     "--custom-auth fixture-value",
     '["--access-token", "fixture-value"]',
   ]) {
-    assert.ok(permittedRuntimeToolText(`Denied: command uses ${flag}`) === undefined);
+    assert.ok(permittedRuntimeToolText(`Denied: command uses ${flag}`) === undefined, flag);
   }
 });
 
@@ -346,6 +399,7 @@ test("standalone runtime audit modules stay self-contained and hash empty refere
   for (const relativePath of [
     "../../packages/audit/src/runtime-reference.ts",
     "../../packages/audit/src/runtime-replay.ts",
+    "../../packages/audit/src/runtime-tool-content.ts",
   ]) {
     const source = await readFile(new URL(relativePath, import.meta.url), "utf8");
     const specifiers = [
@@ -725,4 +779,236 @@ test("HTTP chat audit queue scopes capacity, initializes retry_at to 0, holds pe
   }
   await Promise.all([queue.close(), queue.close()]);
   await queue.close();
+});
+
+test("tool audit tracks 8 distinct human approvals without dropping resolutions and guardian guards invalid inputs", () => {
+  const emitted: Record<string, unknown>[] = [];
+  const sink = {
+    source: "openclaw",
+    emit(event: Record<string, unknown>) {
+      emitted.push(event);
+    },
+    pendingReviewIds: () => [],
+    updateReview: () => {},
+  };
+  const tools = createToolAudit(sink);
+  const recordApproval = (input: Record<string, unknown>) =>
+    (tools.recordApproval as unknown as (arg: Record<string, unknown>) => void)(input);
+  const scope = { sessionId: "ses_1", runId: "run_1", toolCallId: "call_1" };
+  tools.observeAgentEvent({
+    ...scope,
+    stream: "tool",
+    ts: Date.now(),
+    data: { phase: "start", name: "exec", toolCallId: scope.toolCallId },
+  });
+  // Request 8 distinct human approvals, then resolve all 8: none of the resolutions may be dropped.
+  for (let i = 0; i < 8; i += 1) {
+    recordApproval({
+      ...scope,
+      approvalId: `apr_${i}`,
+      reviewerType: "human",
+      occurredAt: new Date().toISOString(),
+    });
+  }
+  // A 9th distinct approval is capped, while resolutions for all 8 tracked approvals still emit.
+  recordApproval({
+    ...scope,
+    approvalId: "apr_overflow",
+    reviewerType: "human",
+    occurredAt: new Date().toISOString(),
+  });
+  for (let i = 0; i < 8; i += 1) {
+    recordApproval({
+      ...scope,
+      approvalId: `apr_${i}`,
+      reviewerType: "human",
+      decision: "allow-once",
+      reviewerId: "usr_reviewer",
+      occurredAt: new Date().toISOString(),
+    });
+  }
+  const requested = emitted.filter((e) => e.action === "openclaw.runtime.approval.requested");
+  const resolved = emitted.filter((e) => e.action === "openclaw.runtime.approval.resolved");
+  assert.equal(requested.length, 8);
+  assert.equal(resolved.length, 8);
+  assert.deepEqual(
+    resolved.map((e) => e.approvalId),
+    Array.from({ length: 8 }, (_, i) => `apr_${i}`),
+  );
+
+  // Guardian subscription must ignore missing data and normalize invalid timestamps safely.
+  const recordedGuardian: Record<string, unknown>[] = [];
+  let handleGuardian!: (event: Record<string, unknown>) => void;
+  registerCodexGuardianSubscription(
+    {
+      agent: {
+        events: {
+          registerAgentEventSubscription(sub: { handle: typeof handleGuardian }) {
+            handleGuardian = sub.handle;
+          },
+        },
+      },
+    },
+    () => ({
+      recordApproval(approval: Record<string, unknown>) {
+        recordedGuardian.push(approval);
+      },
+    }),
+  );
+  assert.doesNotThrow(() => handleGuardian({ sessionId: "s", runId: "r", ts: Number.NaN }));
+  assert.doesNotThrow(() =>
+    handleGuardian({
+      sessionId: "s",
+      runId: "r",
+      ts: Number.NaN,
+      data: {
+        phase: "completed",
+        method: "item/autoApprovalReview/completed",
+        status: "denied",
+        actionType: "command",
+        reviewId: "rev_guardian",
+        targetItemId: "call_guardian",
+      },
+    }),
+  );
+  assert.equal(recordedGuardian.length, 1);
+  assert.match(
+    String(recordedGuardian[0]?.occurredAt),
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/,
+  );
+});
+
+test("review_outbox rotates across more than 16 blocked scopes without starving the live revision", async (t) => {
+  const root = await temporaryDirectory(t, "review-outbox-fairness-");
+  const certDir = join(root, "tls");
+  const queueDirectory = join(root, "queue");
+  await mkdir(certDir, { mode: 0o700 });
+  await mkdir(queueDirectory, { mode: 0o700 });
+  await chmod(queueDirectory, 0o700);
+  const material = await selfSigned(certDir, { subjectAltName: "IP:127.0.0.1" });
+  const received: Record<string, unknown>[] = [];
+  const server = createHttpsServer(
+    { key: material.key, cert: material.cert },
+    (request, response) => {
+      const chunks: Buffer[] = [];
+      request.on("data", (chunk: Buffer) => chunks.push(chunk));
+      request.on("end", () => {
+        received.push(
+          JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>,
+        );
+        response.writeHead(204).end();
+      });
+    },
+  );
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve())),
+    );
+  });
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const endpointUrl = `https://127.0.0.1:${address.port}/internal/runtime-audit`;
+  const liveRevision = "rev_live_fairness";
+  const token = randomBytes(32).toString("base64url");
+  const sink = createAuditDelivery(
+    { url: endpointUrl, source: "codex", revisionId: liveRevision },
+    material.cert,
+    token,
+    queueDirectory,
+  );
+  t.after(() => sink.close());
+  const tools = createToolAudit(sink);
+  const recordApproval = (input: Record<string, unknown>) =>
+    (tools.recordApproval as unknown as (arg: Record<string, unknown>) => void)(input);
+
+  // Trigger review-links.sqlite creation, then pre-seed 20 blocked scopes ahead of liveRevision.
+  const warmupCall = randomUUID();
+  const warmupApproval = randomUUID();
+  tools.observeAgentEvent({
+    sessionId: "ses_fair",
+    runId: "run_fair",
+    stream: "tool",
+    ts: Date.now(),
+    data: { phase: "start", name: "bash", toolCallId: warmupCall },
+  });
+  recordApproval({
+    sessionId: "ses_fair",
+    runId: "run_fair",
+    toolCallId: warmupCall,
+    approvalId: warmupApproval,
+    reviewerType: "auto",
+    decision: "deny",
+    reviewTrigger: "unavailable",
+    occurredAt: new Date().toISOString(),
+  });
+  await waitUntil("warmup verdict to deliver", () =>
+    received.some((entry) => entry.approvalId === warmupApproval),
+  );
+
+  const obsDb = new DatabaseSync(join(queueDirectory, "observations.sqlite"));
+  const linksDb = new DatabaseSync(join(queueDirectory, "review-links.sqlite"));
+  try {
+    // Reject inserts for the 20 synthetic blocked scopes so they always fail enqueue.
+    obsDb.exec(`CREATE TRIGGER block_old_scopes BEFORE INSERT ON observations
+      WHEN NEW.scope LIKE '0000_blocked_%' BEGIN SELECT RAISE(IGNORE); END`);
+    const insertOutbox = linksDb.prepare(`
+      INSERT INTO review_outbox
+        (scope, revision_id, review_hash, source, endpoint, body, verifier, signature)
+      VALUES (?, ?, ?, 'codex', ?, ?, ?, ?)
+    `);
+    const dummyVerifier = "A".repeat(43);
+    const dummySignature = "B".repeat(86);
+    for (let i = 0; i < 20; i += 1) {
+      const blockedScope = `0000_blocked_${String(i).padStart(2, "0")}`;
+      const body = JSON.stringify({
+        action: "openclaw.runtime.approval.resolved",
+        eventId: randomUUID(),
+        occurredAt: new Date().toISOString(),
+      });
+      insertOutbox.run(
+        blockedScope,
+        `rev_old_${i}`,
+        createHash("sha256").update(`blocked-${i}`).digest(),
+        endpointUrl,
+        body,
+        dummyVerifier,
+        dummySignature,
+      );
+    }
+  } finally {
+    linksDb.close();
+    obsDb.close();
+  }
+
+  // A new live review must still reach the HTTPS endpoint despite 20 blocked older scopes.
+  const liveCall = randomUUID();
+  const liveApproval = randomUUID();
+  tools.observeAgentEvent({
+    sessionId: "ses_fair",
+    runId: "run_fair",
+    stream: "tool",
+    ts: Date.now(),
+    data: { phase: "start", name: "bash", toolCallId: liveCall },
+  });
+  recordApproval({
+    sessionId: "ses_fair",
+    runId: "run_fair",
+    toolCallId: liveCall,
+    approvalId: liveApproval,
+    reviewerType: "auto",
+    decision: "deny",
+    reviewTrigger: "unavailable",
+    occurredAt: new Date().toISOString(),
+  });
+  await waitUntil("live review verdict to drain past 20 blocked review_outbox scopes", () =>
+    received.some((entry) => entry.approvalId === liveApproval),
+  );
 });

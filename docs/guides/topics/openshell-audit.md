@@ -33,7 +33,8 @@ releases, manage Secrets, and configure workspace network policies.
    ```
 
 3. After cert-manager issues the certificate, retrieve the public root and
-   the listener port. Set `OS_NS` to the OpenShell Gateway namespace.
+   the Service port (`10445`) for the exporter endpoint. Set `OS_NS` to the
+   OpenShell Gateway namespace.
 
    ```sh
    kubectl -n "$OCC_NS" get secret openclaw-enterprise-runtime-audit-root -o 'jsonpath={.data.tls\.crt}' | openssl base64 -d -A > "$audit_dir/ca.crt"
@@ -45,15 +46,20 @@ releases, manage Secrets, and configure workspace network policies.
 
 ## Configure the OpenShell exporter
 
-Allow DNS and TCP egress from supervisor Pods to the OCC API Pods on the
-listener port. The OCC chart accepts supervisor Pods with the labels
+Allow DNS and TCP egress from supervisor Pods to the OCC API Pods on the API
+Pod `runtime-audit` target port (`10445`–`10448`, or named port `runtime-audit`).
+The Service exposes port `10445` for the exporter `endpoint`, while the API Pod
+target port can shift when `api.port` or `metrics.port` uses `10445`. The OCC
+chart accepts supervisor Pods with the labels
 `openshell.ai/managed-by=openshell` and `openshell.ai/boundary-role=supervisor`
 in namespaces labeled `openshell.ai/openclaw-workspace=true`. Restrict who
 can assign these labels.
 
 Merge the following values into the OpenShell Gateway release. Replace
-`OCC_NAMESPACE` and `PORT` with the OCC namespace and listener port. Append
-the volume and mount to any existing entries. The exporter adds `/v1/logs`.
+`OCC_NAMESPACE` and `PORT` with the OCC namespace and Service port (`10445`).
+Append the volume and mount to any existing entries. The exporter adds
+`/v1/logs`. Keep OTLP HTTP compression disabled; the private receiver accepts
+uncompressed `application/x-protobuf` payloads only.
 
 ```yaml
 gatewayConfig:

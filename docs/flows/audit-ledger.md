@@ -152,12 +152,12 @@ transaction. Only permanent failure sets `final`.
 `packages/occ/src/state/postgres-state.ts:PostgresPlatformState`, and
 `packages/occ/src/ports/transaction.ts:RepositoryTransactionLifetime`
 
-Nested mutations share one transaction. On a definite failure the owner
-runs compensation. State stops admitting work and drains operations before
-COMMIT. A transport error stops further calls. A lost COMMIT reply or failed
-cleanup after COMMIT leaves the result unknown. OCC logs
-`http.commit_outcome_unknown` and attempts a `COMMIT_OUTCOME_UNKNOWN` audit.
-Do not replay automatically. An append or list result cannot prove commit.
+Nested mutations share one transaction. On definite failure, the owner runs
+compensation. State stops admitting work and drains operations before COMMIT.
+Transport errors stop further calls. A lost COMMIT reply or post-COMMIT cleanup
+failure leaves the outcome unknown: OCC logs `http.commit_outcome_unknown` and
+attempts a `COMMIT_OUTCOME_UNKNOWN` audit. Do not replay automatically; append
+or list results do not prove commit.
 
 ### 5. Internal list decodes the ledger
 
@@ -228,16 +228,16 @@ It queues an attempt only if a saved prompt uniquely links the Codex turn to the
 Gateway session and run. The endpoint span supplies start time and call ID. A
 request without headers requires a reported error and retains only `TRANSPORT_ERROR`.
 
-`deploy/runtime/managed-runtime-audit/sink.mjs:createAuditSink` keeps queued
+`deploy/runtime/managed-runtime-audit/sink.mjs:createAuditSink` persists queued
 events in `/home/node/.openclaw/state/pending-runtime-audit/observations.sqlite`
-across Pod replacements. The original Gateway signs each event. A later Gateway
-can relay it with its own credential to the same endpoint. OCC checks both Agent
-scopes and the original public verifier, then commits the original revision and
-event ID. HTTP 204 confirms commit. [Retries](../guides/topics/audit-log.md#recover-delayed-runtime-events)
-preserve the record. Retirement revokes the old credential; its public verifier
-cannot authorize new events. OCC rejects modified or conflicting records.
+across Pod replacements. The original Gateway signs each event so a later
+Gateway can relay it to the same endpoint. OCC verifies both Agent scopes and
+the original verifier before committing under the original revision and event ID
+(HTTP 204). [Retries](../guides/topics/audit-log.md#recover-delayed-runtime-events)
+preserve records; retirement revokes the old credential without letting its
+verifier authorize new events. OCC rejects modified or conflicting records.
 
-The plugin warns of queue failure or overflow. Agent deletion removes the queue.
+The plugin warns on queue failure or overflow. Agent deletion removes the queue.
 
 ### 8. An analyst opens the user message for a turn
 
@@ -304,31 +304,24 @@ See [OpenShell audit setup](../guides/topics/openshell-audit.md).
 `packages/occ/src/state/postgres-state.ts:appendReceiptAuthorization` and
 `apps/controller/src/drivers/repo/github/access/prepared-repository-git.ts`
 
-OCC appends `repository_send` or `egress_send` authorization in the transaction
-that prepares the existing send receipt. A failed append prevents issuance of
-the send permission. The event refers to the receipt and the verified revision.
-The receipt owner retains authority over dispatch and outcome. An upstream
-response establishes only the facts that the receipt owner observed.
+OCC appends `repository_send` or `egress_send` authorization inside the
+receipt transaction; append failure blocks issuance. The event links the receipt
+and verified revision. The receipt owner retains dispatch authority, and
+upstream responses establish only what it observed.
 
 ## Debugging and Verification
 
-- The [audit guide](../guides/topics/audit-log.md#read-an-agents-audit-events)
-  describes access and pagination for one Agent. The internal repository list
-  serves State callers.
-- `ScopeViolationError` on append can indicate an Installation mismatch, a
-  Namespace mismatch, or reserved persistence metadata. Invalid persisted event
-  values or JSON can make the entire internal list fail.
-- The `postgres-platform` test lane checks request records, Agent result scope,
-  shutdown after a client disconnects, failed admission writes, and outage
-  refusals in `tests/integration/postgres-api-request-audit.test.ts`. It checks
-  worker claim writes in `tests/integration/postgres-worker-audit.test.ts`.
-- `tests/integration/postgres-agent-audit-read.test.ts` exercises the Agent
-  route with real PostgreSQL, grant revocation, a refused disclosure insert,
-  and a lost commit acknowledgement.
-- `tests/integration/postgres-repository-transactions.test.ts` contains
-  PostgreSQL append, metadata decoding, rejection, and rollback cases. Those
-  cases require the [PostgreSQL test setup](../testing/postgresql.md); their
-  presence and this source trace do not prove a test or deployed system passed.
+- See the [audit guide](../guides/topics/audit-log.md#read-an-agents-audit-events)
+  for per-Agent access and pagination; the internal list serves State callers.
+- `ScopeViolationError` indicates Installation or Namespace mismatch or reserved
+  metadata; invalid rows or JSON fail the internal list.
+- In `postgres-platform`: `tests/integration/postgres-api-request-audit.test.ts`
+  covers request scope, disconnect shutdown, admission failures, and outages;
+  `tests/integration/postgres-worker-audit.test.ts` covers worker claims;
+  `tests/integration/postgres-agent-audit-read.test.ts` covers Agent reads,
+  revocation, disclosure refusal, and lost commit acks;
+  `tests/integration/postgres-repository-transactions.test.ts` covers append,
+  decoding, rejection, and rollback under [PostgreSQL test setup](../testing/postgresql.md).
 
 ## Related docs
 
