@@ -259,7 +259,7 @@ test("released Google and Slack slots accept authorized typed Template Sources w
     templateId: staticTemplateId,
     version: 1,
     createdAt,
-    mode: "static_bearer",
+    mode: "static",
     destinations: [{ method: "POST", host: "mcp.slack.com", port: 443, path: "/mcp" }],
   };
   templates.set(staticSlack.id, staticTemplate);

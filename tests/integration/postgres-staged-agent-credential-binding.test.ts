@@ -559,7 +559,7 @@ test(
     const template = await inject("POST", "/connection-templates", {
       namespaceId,
       displayName: "Plugin API access",
-      mode: "static_bearer",
+      mode: "static",
       destinations: [{ method: "GET", host: "api.example.test", port: 443, path: "/v1/**" }],
     });
     assert.equal(template.statusCode, 201, template.body);
@@ -590,7 +590,7 @@ test(
     // Installation-wide Templates are available in either ready Namespace.
     const installedTemplate = await inject("POST", "/connection-templates", {
       displayName: "Installed API access",
-      mode: "static_bearer",
+      mode: "static",
       destinations: [{ method: "GET", host: "api.example.test", port: 443, path: "/shared/**" }],
     });
     assert.equal(installedTemplate.statusCode, 201, installedTemplate.body);
@@ -630,7 +630,7 @@ test(
       .json()
       .data.find(
         (entry: { namespaceId?: string; current: { mode: string } }) =>
-          entry.namespaceId === undefined && entry.current.mode !== "static_bearer",
+          entry.namespaceId === undefined && entry.current.mode !== "static",
       );
     assert.ok(installationOAuthTemplate);
     const wrongMode = remember(
@@ -670,7 +670,7 @@ test(
       { code: "23514" },
     );
     const advanced = await inject("PATCH", `/connection-templates/${templateId}`, {
-      mode: "static_bearer",
+      mode: "static",
       destinations: [{ method: "GET", host: "api.example.test", port: 443, path: "/v2/**" }],
     });
     assert.equal(advanced.statusCode, 200, advanced.body);
@@ -1901,7 +1901,7 @@ test(
       {
         namespaceId,
         displayName: "Gmail Plugin access",
-        mode: "static_bearer",
+        mode: "static",
         destinations: [
           { method: "GET", host: "gmail.googleapis.com", port: 443, path: "/gmail/v1/users/**" },
         ],
@@ -2468,7 +2468,7 @@ test(
       {
         namespaceId,
         displayName: "Slack MCP",
-        mode: "static_bearer",
+        mode: "static",
         destinations: [{ method: "POST", ...slack.endpoint }],
       },
       201,
@@ -3604,7 +3604,7 @@ test(
       },
     );
 
-    await t.test("static_bearer model Connection Templates", async (t) => {
+    await t.test("static model Connection Templates", async (t) => {
       const retirementClients = Reflect.get(compute, "apiClients");
       assert.ok(Reflect.set(compute, "apiClients", admissionClients));
       t.after(() => {
@@ -3625,7 +3625,7 @@ test(
         request(
           "POST",
           "/connection-templates",
-          { displayName, namespaceId, mode: "static_bearer", destinations },
+          { displayName, namespaceId, mode: "static", destinations },
           201,
         );
       const responses = (
@@ -3774,7 +3774,7 @@ test(
               url: `/connection-templates/${template.id}`,
               headers: { host: new URL(editor.origin).host, ...authenticatedHeaders(editor) },
               payload: {
-                mode: "static_bearer",
+                mode: "static",
                 destinations: [post("llm-v2.example.test", 8443, "/v1/responses")],
               },
             });
