@@ -3614,6 +3614,11 @@ test("OpenShell GitHub App Source admission requires exact repository sets and n
     issues: "read",
     pull_requests: "write",
   } as const;
+  const sourcePermissions = {
+    metadata: "read",
+    contents: "write",
+    pull_requests: "write",
+  } as const;
   const registry: GitHubRepositoryRegistry = {
     version: 1,
     backendId: "github-backend",
@@ -3678,7 +3683,7 @@ test("OpenShell GitHub App Source admission requires exact repository sets and n
       appId: registry.appId,
       installationId: registry.githubInstallationId,
       repositories,
-      permissions,
+      permissions: sourcePermissions,
     },
     state: "ready",
     createdAt: "2026-01-01T00:00:00.000Z",
