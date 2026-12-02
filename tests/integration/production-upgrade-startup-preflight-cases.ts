@@ -2697,6 +2697,19 @@ exec "$0.fixture" "$@"
 
   // The API Job evaluates current PostgreSQL metadata. The wire fixture supplies
   // rows, not admission decisions. It does not exercise SQL or installed workloads.
+  const replacementAgent = {
+    id: "ins_test",
+    supported: "true",
+    namespaceId: "ns_test",
+    agentId: "agt_test",
+    name: "Mail triage",
+    baselineRevisionId: "rev_old",
+    executionMode: "embedded",
+    configurationId: "cfg_agt_test",
+    generation: "1",
+    version: "2",
+    owner: "",
+  };
   for (const staged of [true, false]) {
     test(
       staged
@@ -2706,21 +2719,11 @@ exec "$0.fixture" "$@"
         if (skipWithoutHelm(t, realHelm)) {
           return;
         }
-        const agent = {
-          namespaceId: "ns_test",
-          agentId: "agt_test",
-          name: "Mail triage",
-          baselineRevisionId: "rev_old",
-          executionMode: "embedded",
-          configurationId: "cfg_agt_test",
-          generation: "1",
-          version: staged ? "8" : "2",
-          owner: "",
-        };
+        const agent = { ...replacementAgent, version: staged ? "8" : "2" };
         const f = await fixture(t, {
           agent: true,
           chart: { installation: (installation) => installation },
-          databaseAnswer: () => ({ rows: [{ id: "ins_test", supported: "true", ...agent }] }),
+          databaseAnswer: () => ({ rows: [agent] }),
         });
         if (staged) {
           await assert.rejects(
@@ -2742,6 +2745,74 @@ exec "$0.fixture" "$@"
         agent.generation = "2";
         await assert.rejects(f.run("--resume"), /Cannot replace the recorded Agent revisions/);
         await assertStoppedBeforeWriters(f);
+      },
+    );
+  }
+
+  for (const populated of [true, false]) {
+    test(
+      populated
+        ? "runtime resume rechecks the recorded Configuration after a separate migration"
+        : "runtime resume verifies even an empty selection after a separate migration",
+      async (t) => {
+        if (skipWithoutHelm(t, realHelm)) {
+          return;
+        }
+        assert.ok(realHelm);
+        let supported = populated;
+        let running = populated ? [replacementAgent] : [];
+        const { f } = await separateMigrationFixture(
+          t,
+          (context, options) =>
+            fixture(context, {
+              ...options,
+              controllerOnly: false,
+              agent: populated,
+              databaseAnswer: (query) => ({
+                rows: query.includes("FROM occ.agents")
+                  ? running
+                  : [{ id: "ins_test", supported: String(supported) }],
+              }),
+              preflightResults: {
+                "--check-for-installation": {
+                  phase: "Succeeded",
+                  log: '{"event":"migration.checked-for-installation","history":"completed"}\n',
+                },
+              },
+            }),
+          realHelm,
+          repository,
+        );
+        await assert.rejects(f.run(), { code: 3, stderr: /separate database deployment/ });
+
+        const resume = ["--resume", "--migration-history-checked"];
+        const values = join(f.directory, "values.json");
+        const originalValues = await readFile(values, "utf8");
+        const stopped = await f.state();
+        if (!supported) {
+          // An older application schema is possible before migration. After the
+          // handoff, the migrator's completed history cannot vouch for the API connection.
+          await assert.rejects(f.run(...resume), /application database schema cannot verify/);
+          supported = true;
+        }
+
+        // A restored copy can share the Installation ID but change a draft or
+        // introduce the first running Agent since the selection was recorded.
+        running = populated ? [{ ...replacementAgent, generation: "2" }] : [replacementAgent];
+        await assert.rejects(f.run(...resume), {
+          stderr: /Cannot replace the recorded Agent revisions.*keep stopped writers offline/s,
+        });
+        const refused = await f.state();
+        assert.equal(refused.api, 0);
+        assert.equal(refused.worker, 0);
+        assert.equal(await readFile(values, "utf8"), originalValues);
+        assert.deepEqual(refused.secret, stopped.secret);
+        assert.equal(existsSync(join(f.evidence, "helm-started")), false);
+        assert.equal(refused.helmSubmissions ?? 0, 0);
+
+        running = populated ? [replacementAgent] : [];
+        await runWithInjectedFault(f, "reject-helm-submission", ...resume);
+        assert.equal((await f.state()).helmSubmissions, 1);
       },
     );
   }

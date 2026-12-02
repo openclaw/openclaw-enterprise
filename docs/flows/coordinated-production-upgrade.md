@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
 updated: 2026-12-02
-last_updated_session: authoring-run/0af443b7-5809-4582-9716-8f3fe366b2a9
+last_updated_session: authoring-run/656b85a1-93f9-4834-8158-138e57990122
 ---
 
 # Production image upgrade flow
@@ -111,8 +111,8 @@ switches require string keys.
 Preparation rejects extra active Deployments or StatefulSets matching the drain selector.
 
 Preparation checks retained revisions’ saved Harness settings and [restart assessment](../reference/repository-credentials/worker-replacement.md).
-Runtime upgrades record replacements, checking draft images, sizes, baseline versions
-and Namespace readiness. They skip stopped or deleting Agents and allow pending repository cleanup.
+Runtime upgrades check draft images, sizes, baseline versions and Namespace
+readiness. They skip stopped or deleting Agents and allow pending repository cleanup.
 
 `deploymentInventorySnapshot` rejects missing or mismatched work within one State snapshot.
 Credential withdrawal is separate. `findRevisionForBrowsing` reports unreadable snapshots as
@@ -139,9 +139,8 @@ Different immutable Secret data requires a staged successor via
 `--candidate-values`. Prepared attempts keep their recorded Secret. Denied
 mutable Secret update reviews block preparation. Inconclusive reviews warn.
 
-`preflight_startup` dry-runs Certificate admission before Jobs (45-second
-timeout, including 30 seconds for the webhook). Failure retains protected
-diagnostics and blocks shutdown.
+`preflight_startup` dry-runs Certificate admission before Jobs (45 seconds,
+including 30 for the webhook). Failure preserves diagnostics and blocks shutdown.
 
 `scripts/upgrade-startup-preflight.ts` builds single-Pod Jobs with candidate
 images, credentials, mounts, deadline and zero retries. UID changes, multiple
@@ -158,19 +157,19 @@ and CA Secret identities.
 before shutdown. Cleanup advice requires a failed Job whose sole migration event
 confirms refusal. Apply rechecks.
 
-The API Job tests themes. Both Jobs load startup and Installation configuration
-without database access and check token file readability without reading tokens.
+Both Jobs check token files and load settings offline. The API checks themes.
 
 `connectionPlan` keeps private OIDC CA mounts and database preload.
-Read-only `OCC_DATABASE_URL` queries compare OCC and Secret Installation IDs
-(5 seconds per statement or lock, 15 overall). Logs omit connection errors and rows.
+Read-only `OCC_DATABASE_URL` queries match Installation IDs
+(5 seconds per statement or lock, 15 overall). Logs omit rows and connection errors.
 
-On schemas with staged credentials, the API Job compares saved revisions and
-Configuration generations before handoff or Helm, including resume.
-Version 8 admissions or drafts selecting a TokenService Harness source block replacement.
+Runtime preflight compares the entire running set, revisions and Configuration
+generations. Missing prerequisites, version 8 admissions or TokenService Harness
+drafts block replacement. Older schemas defer comparison. After handoff,
+confirmed resume requires it before Helm intent.
 
 `preflight_resume` rechecks history and writer identities until Helm completes.
-Preflight checks Job/Pod identities around log retrieval and rejects NUL.
+Log reads verify Job/Pod identities and reject NUL.
 `formatStartupConfigurationFailure` reports up to 32 field diagnostics.
 
 Kubernetes Compute uses Pod service accounts and refuses single-cluster
@@ -341,15 +340,15 @@ requires no Agents or Secrets.
 
 ## Debugging and Verification
 
-- Check `helm-attempts/<UUID>/` render and dry-run output, and
-  `preflight-<api|worker|migration>.log`, `-logs.err` and `-status.json`. For resume,
-  use the current `upgrade-preflight-resume.*` directory.
+- Inspect `helm-attempts/<UUID>/` renders and dry runs.
+- Check `preflight-<api|worker|migration>.log`, `-logs.err` and `-status.json`
+  under `upgrade-preflight-resume.*` on resume.
 - See [upgrade recovery](../guides/deploy/production-upgrade-recovery.md) for
   `native-command-failures.tsv`, migration journals and dispatch results.
-- Compare `before-workloads.json` and `after-workloads.json` for controller-only
-  rollouts. Check broker-affected repository versions separately.
-- Command fixtures prove control flow. End-to-end proof requires credentialed
-  production Kubernetes and distinct images.
+- For controller-only rollouts, compare `before-workloads.json` and
+  `after-workloads.json`. Check broker-affected repository versions separately.
+- Fixtures test control flow. End-to-end tests require credentialed production
+  Kubernetes and distinct images.
 
 ## Related docs
 
@@ -366,6 +365,8 @@ requires no Agents or Secrets.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-02 10:15: Recheck all runtime replacements after migration. (authoring-run/656b85a1-93f9-4834-8158-138e57990122 - ce875e99c1b116e5257e224a57d7021172bcf911)
 
 - 2026-12-02 00:25: Separate replacement and migration checks. (authoring-run/0af443b7-5809-4582-9716-8f3fe366b2a9 - 315f3598d9e576e17245a43cc34a121405ce9091)
 

@@ -59,15 +59,17 @@ function replacementDigest(targets: JsonObject[]): string {
   return createHash("sha256").update(keys.sort().join("\n")).digest("hex");
 }
 
-const replacementQuery = `SELECT a.namespace_id AS "namespaceId", a.id AS "agentId", a.name,
+// Keep every running Agent visible. A missing prerequisite must fail the
+// comparison, even when all the other rows match the recorded selection.
+const replacementQuery = `SELECT n.id AS "namespaceId", a.id AS "agentId", a.name,
     r.id AS "baselineRevisionId", a.execution_mode AS "executionMode",
     c.id AS "configurationId", c.generation::text AS generation,
     r.admitted_spec #>> '{execution_admission,version}' AS version,
     COALESCE(s.owner_capability, '') AS owner
   FROM occ.agents a
-  JOIN occ.namespaces n ON n.id = a.namespace_id AND n.status = 'ready' AND n.deleted_at IS NULL
-  JOIN occ.agent_revisions r ON (r.namespace_id, r.agent_id, r.id) = (a.namespace_id, a.id, a.active_revision_id)
-  JOIN occ.configurations c ON (c.namespace_id, c.id) = (a.namespace_id, a.configuration_id)
+  LEFT JOIN occ.namespaces n ON n.id = a.namespace_id AND n.status = 'ready' AND n.deleted_at IS NULL
+  LEFT JOIN occ.agent_revisions r ON (r.namespace_id, r.agent_id, r.id) = (a.namespace_id, a.id, a.active_revision_id)
+  LEFT JOIN occ.configurations c ON (c.namespace_id, c.id) = (a.namespace_id, a.configuration_id)
   LEFT JOIN occ.credential_sources s ON (s.namespace_id, s.id) = (a.namespace_id, a.harness_auth_credential_source_id)
   WHERE a.status = 'active' AND a.desired_runtime_state = 'running'`;
 
@@ -129,6 +131,11 @@ try {
         const { rows: fleet } = await identityClient.query(${JSON.stringify(replacementQuery)});
         const { createHash } = await import("node:crypto");
         ${replacementDigest.toString()}
+        if (fleet.some(({ namespaceId, baselineRevisionId, configurationId }) =>
+          !namespaceId || !baselineRevisionId || !configurationId)) {
+          process.stdout.write("A running Agent lacks a ready Namespace, active revision or Configuration.\\n");
+          throw new Error();
+        }
         if (replacementDigest(fleet) !== process.env.${replacementVariable}) throw new Error();
         let refused = false;
         for (const { namespaceId, agentId, name, version, owner } of fleet) {
@@ -141,8 +148,12 @@ try {
           refused = true;
         }
         if (refused) throw new Error();
-      } else if (schema.supported !== "false") throw new Error();
-      process.stdout.write("agent-replacements-checked\\n");
+        process.stdout.write("agent-replacements-checked\\n");
+      } else if (schema.supported === "false") {
+        process.stdout.write("agent-replacements-unavailable\\n");
+      } else {
+        throw new Error();
+      }
     } catch {
       // A large refusal list may still be queued on the Job's stdout pipe.
       await new Promise((done) => process.stdout.write("", done));

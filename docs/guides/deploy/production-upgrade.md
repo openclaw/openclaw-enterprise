@@ -311,39 +311,42 @@ scripts/upgrade-production-images "${target[@]}" \
 With repository credentials, also pass `--controller-image` (current
 digest) and `--broker-image` (selected digest). The worker and broker still restart.
 
-Preflight refuses replacement when the active revision uses staged credentials
-or the draft selects a TokenService Harness source. Schedule downtime, complete
-Agent Stop, upgrade with fresh evidence and deploy affected Agents separately.
-
-Check warnings. Images without draft validation or oversized drafts defer other Configuration checks
-until deployment, which also checks Drivers, credentials, plugins and repositories.
-Correct refused drafts or stop affected Agents.
-
 Preparation requires complete authorized inventory without pending deployments.
-Each running Agent needs a readable active revision in a ready Namespace.
-For missing revisions, the refusal lists up to ten Agents by ID, name and
-Namespace. Stop, delete or deploy them successfully and prepare fresh evidence.
+Each running Agent needs a ready Namespace, readable active revision and
+Configuration. Preflight compares the full set, even when empty. An active revision with staged
+credentials or a draft selecting a TokenService Harness source blocks replacement.
 
-The helper sets both Kubernetes Compute images. After stopping OCC, it updates
-the mutable Installation Secret or selects its staged immutable successor, and
-runs Helm. The new checksum restarts API and worker on the current controller image.
+- **Before shutdown**, review draft warnings. For blocked credentials, schedule
+  downtime, complete Agent Stop, upgrade with fresh evidence and deploy affected
+  Agents separately. For missing revisions, preflight lists up to ten Agents by
+  ID, name and Namespace. Stop, delete or successfully deploy them before retrying.
+- **On resume**, keep stopped writers offline. Preserve the original evidence and
+  [reconcile the upgrade](#recover-from-a-partial-failure). After separate migration,
+  check both database targets. Older schemas can defer comparison before migration.
+  With `--migration-history-checked`, the API must verify replacements before
+  the first Helm request.
 
-After OCC recovers, the helper deploys each recorded running Agent. It
-requires durable success, a new selected revision and `Running`, `Ready` Pods
-on the requested runtime digest. If OCC refuses deployment, the helper names
-the Agent and reason. [Correct the problem and resume](production-upgrade-recovery.md#correct-a-refused-agent-deployment).
-Stopped and deleting Agents remain untouched. An empty fleet updates the saved
-runtime selection without proving image startup.
+Deployment checks Drivers, credentials, plugins and repositories. Older images
+or oversized drafts can defer Configuration checks until deployment.
 
-OpenClaw runs startup-safe migrations and plugin convergence before each gateway
-becomes ready. This workflow replaces immutable images instead of running
-`openclaw update`, so the command then runs
-`openclaw doctor --lint --json --severity-min error` inside every replacement
-gateway, one at a time, each within `--timeout-seconds`. Doctor shares the
-gateway's memory limit, so it first waits for free gateway memory; this cannot
-reserve memory or guarantee no OOM kill. Doctor is read-only here; a reported
-error, or a gateway evicted, replaced, restarted, or not `Ready` after the last
-Doctor, fails the upgrade. Doctor output is saved under `status/*.doctor.*`; see
+The helper sets both Compute images, stops OCC, updates the mutable Installation
+Secret or selects its staged immutable successor, then runs Helm. The checksum
+restarts the API and Worker on the selected controller image.
+
+After recovery, each recorded running Agent needs a successful deployment, new
+selected revision and `Running`, `Ready` Pods on the requested digest.
+For refusals, use the reported Agent and reason to
+[correct the problem and resume](production-upgrade-recovery.md#correct-a-refused-agent-deployment).
+Stopped and deleting Agents remain untouched. An empty fleet saves the selection
+without proving image startup.
+
+OpenClaw runs startup-safe migrations and converges plugins before gateway
+readiness. This workflow replaces immutable images without `openclaw update`.
+The helper runs read-only `openclaw doctor --lint --json --severity-min error`
+sequentially in replacement gateways, allowing `--timeout-seconds` each.
+Doctor shares the gateway memory limit. Waiting for free memory cannot prevent
+OOM kills. A reported error fails the upgrade. After the last check, eviction,
+replacement, restart or a gateway that is not Ready also fails the upgrade. Inspect `status/*.doctor.*` and follow
 [Doctor recovery](production-upgrade-recovery.md#correct-a-doctor-failure).
 Gateways run `doctor --fix` themselves only
 for [older state](../../reference/drivers/kubernetes-compute/storage-and-credentials.md#gateway-storage).
