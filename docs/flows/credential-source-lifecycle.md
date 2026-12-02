@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: 2026-12-01
-last_updated_session: authoring-run/2fb279e1-b5be-40fa-b186-7d6427699eea
+updated: 2026-12-02
+last_updated_session: authoring-run/7e490e9f-2294-4629-9a47-fb8e0f637349
 ---
 
 # Credential source lifecycle flow
@@ -25,7 +25,7 @@ graph TD
   Select["<b>OCC</b><br/>Authorize create and validate optional Template"] --> Register["<b>TokenService</b><br/>Store credential and Source"]
   Register --> Associate["<b>OCC</b><br/>Grant creator access and audit"]
   Associate --> Kind{"Template-associated Source?"}
-  Kind -->|Yes| Discover["<b>OCC</b><br/>Resolve current Template for Plugin or direct Agent Source"]
+  Kind -->|Yes| Discover["<b>OCC</b><br/>Resolve the Template for a model,<br/>Plugin or direct binding"]
   Kind -->|No, model preset| Admit["<b>OCC</b><br/>Authorize Sources and save policies"]
   Discover --> Admit
   Admit --> Target["<b>Compute</b><br/>Create idle Sandbox"]
@@ -83,17 +83,19 @@ GitHub App Sources follow the [issuance and renewal flow](#issue-and-renew-a-git
 
 ### 2. Bind and admit an Agent revision
 
-`packages/occ/src/harness-auth.ts:authorizeHarnessAuthSource`, `packages/occ/src/agent-credential-access.ts:authorizeAgentCredentialSources`, `packages/occ/src/agent-deployment-admission.ts:createAgentDeploymentAdmission`
+`packages/occ/src/harness-auth.ts:authorizeHarnessAuthSource`, `packages/occ/src/agent-credential-access.ts:authorizeAgentCredentialSources`, `packages/occ/src/agent-deployment-admission.ts:createAgentDeploymentAdmission`, `apps/controller/src/composition/model-credential-presets.ts:resolveModelCredentialPreset`
 
-OCC checks Source readiness, Namespace, ownership and caller and Agent permissions. For Harness authentication, it verifies the destination and uses a saved grant or [preset model requests](../reference/credential-sources/managed-static.md#native-model-requests) within the Installation ceiling.
+OCC checks each Source’s readiness, owner, Namespace and permissions for the caller and Agent.
 
-OCC rechecks every Plugin and direct Template after reading the last binding. If a version changed, deployment returns a conflict. Otherwise the saved versions were all current together during admission. [OpenShell](../../apps/controller/src/composition/openshell-credential-admission.ts) can serve `HEAD` under a Plugin `GET` rule. For manual OAuth, OCC refuses admission unless the Template covers `HEAD` across that host, port and full path.
+For [model requests](../reference/credential-sources/managed-static.md#native-model-requests), OCC checks the destination against the preset or static Bearer Template. Saved grants and derived requests must fit the Installation ceiling.
 
-[Direct bindings](../reference/credential-sources.md#bind-a-source-to-an-agent) require a Sandbox and a static Bearer or verified manual OAuth Template with explicit methods, DNS hosts and port 443. OCC rejects `credentialSources[].environment` names that collide with reserved names, Secret bindings or normalized Configuration variables, including aliases.
+[Direct bindings](../reference/credential-sources.md#bind-a-source-to-an-agent) require a Sandbox and a static Bearer or verified manual OAuth Template with explicit methods and DNS hosts on port 443. OCC rejects reserved `credentialSources[].environment` names and collisions with Secret bindings or normalized Configuration variables, including aliases. OCC uses the Source ID to identify the consumer. For OpenShell, HTTP rules replace the port grant for one executable per destination. Whole-Agent Sandboxes use `subject: "agent"`. The built-in OpenShell and Strands Box Drivers refuse direct delivery.
 
-The revision identifies the consumer by Source ID. OpenShell replaces the port grant with HTTP rules for one executable per destination. Whole-Agent Sandboxes use `subject: "agent"`. The built-in OpenShell and Strands Box Drivers still refuse direct delivery.
+[OpenShell](../../apps/controller/src/composition/openshell-credential-admission.ts) rejects ambiguous or unsupported policies. It permits `HEAD` under a Plugin `GET` rule. For manual OAuth, the Template must cover `HEAD` on that host, port and full path.
 
-In the [Strands Box preview](strands-box-companion.md#managed-source-startup), the operator names a saved dedicated Codex Agent and a static OpenAI Source in `agentGrants`. On deployment, OCC saves the [same Responses rule](../../apps/controller/src/drivers/sandbox/strands-box-model.ts) with `subject: "agent"` in both policies. Worker authenticates the idle launcher before delivery and rechecks Source access before Compute releases that launch.
+OCC rechecks all model, Plugin and direct Template versions together. A mismatch returns `409`. [PostgreSQL State](../../packages/occ/src/state/postgres-state.ts) locks the model Template version through commit or returns `409`. The revision saves that version and the exact model POST.
+
+[Strands Box](strands-box-companion.md#managed-source-startup) `agentGrants` pairs the dedicated Codex Agent with its preset OpenAI Source. Both policies grant [Responses](../../apps/controller/src/drivers/sandbox/strands-box-model.ts) to `subject: "agent"`. Worker authenticates the launcher before delivery and rechecks access before release.
 
 <a id="4-resolve-the-source-at-dispatch"></a>
 <a id="pending-native-integration"></a>
@@ -205,13 +207,23 @@ For retry failures, check the audit and `credential.resolution_failed` or `crede
 
 ## Changelog
 
+- 2026-12-02 01:05: Distinguish model, Plugin and direct Template checks. (authoring-run/7e490e9f-2294-4629-9a47-fb8e0f637349 - dc50b4378d0c7d4326fb0064a7e7dc4aef66afb6)
+
+- 2026-12-02 01:03: Distinguish model Template approval from the OpenShell HEAD check for Plugin reads. (authoring-run/7a73c64c-33e4-4a1c-9a7f-66e264012154 - 838ec3f027c91a84615b33f7f358c2add3d2fec9)
+
 - 2026-12-01 19:44: Check that the selected Template versions were current together. (authoring-run/2fb279e1-b5be-40fa-b186-7d6427699eea - d5c79f182af7c0433248562f00370c478e5df823)
+
+- 2026-12-01 19:31: Check model Template versions. (authoring-run/c448e5dd-0e62-4da9-a453-19e3e8bf47b9 - b0c2443501edaa95cab35a2506ba73bd905c6b49)
+
+- 2026-12-01 19:12: Distinguish Template admission from whole-Agent grants. (authoring-run/3bc4e7cf-4800-4f1d-8562-da2aa8c04d2b - 31fc7480fd7f7a6d378938f41959ef417135a58e)
 
 - 2026-12-01 18:43: Clarify Plugin HEAD coverage and direct Source admission. (authoring-run/1260974e-b0f3-400d-90f0-83052b0db30f - 5ec377898f4d85f6e69f18cf2671a56e6f6e1371)
 
 - 2026-12-01 18:34: Check HEAD on manual OAuth Plugin reads. (authoring-run/45787d12-90c0-4770-80a2-b6254774e5cd - c75fc2d18ec32c5bc1ffddf214fc1b615a56e1d4)
 
 - 2026-12-01 13:30: Document direct Template-associated Source admission, normalized Configuration environment collision checks, Dedicated OpenClaw `OPENCLAW_WORKER_TOOL_DATA` placeholder forwarding, and the current Driver refusal boundary.
+
+- 2026-11-30 23:35: Admit `static_bearer` Connection Template Sources for Dedicated Codex and Dedicated OpenClaw model authentication, pinning the approved Template version and narrowing to the exact inference request within the Installation ceiling. (authoring-run/2ae7ef4c-6245-41d1-846c-78ff86110d42 - bfe2cc4cac1ba1de94a471a0c24e1f47ef0247db)
 
 - 2026-11-30 16:10: Link selected hosted plugin requests to their deployment flow. (authoring-run/9d8cdfc0-94ba-4b4e-b545-ae275cba9008 - a65a873c4208b6a452b9f58d51b219e920dc4bd7)
 
