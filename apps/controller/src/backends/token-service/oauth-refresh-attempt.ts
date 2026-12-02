@@ -1,30 +1,15 @@
-type ClaimResult = "unclaimed" | "lost" | "claimed" | "unconfirmed";
-
-/** Coordinate one private grant claim with one HTTP request across the transport timeout. */
+/** The transport claims the grant after connecting and checks it again just before writing. */
 export function createRefreshAttempt(
   signal: AbortSignal,
   deadline: number,
-  swap: (expected: string, replacement: string) => Promise<boolean>,
-  previous: string,
-  intent: string,
+  claimGrant: () => Promise<boolean>,
 ) {
-  let pending: Promise<ClaimResult> | undefined;
-  let owned = false;
-  let sent = false;
-  let closed = false;
-
-  async function claim(): Promise<ClaimResult> {
-    try {
-      return (await swap(previous, intent)) ? "claimed" : "lost";
-    } catch {
-      // The store can still commit a write after its caller loses the reply.
-      return "unconfirmed";
-    }
-  }
+  let state: "open" | "claimed" | "sending" | "closed" = "open";
+  let claim: Promise<boolean> | undefined;
 
   function checkOpen() {
     signal.throwIfAborted();
-    if (closed || Date.now() >= deadline) {
+    if (state === "closed" || Date.now() >= deadline) {
       throw new Error("The OAuth refresh attempt has ended.");
     }
   }
@@ -32,49 +17,39 @@ export function createRefreshAttempt(
   return {
     async claim() {
       checkOpen();
-      if (pending) {
+      if (claim) {
         throw new Error("The OAuth refresh attempt already requested custody.");
       }
-      pending = claim();
-      owned = (await pending) === "claimed";
-      checkOpen();
-      if (!owned) {
+      claim = claimGrant();
+      if (!(await claim)) {
         throw new Error("The OAuth grant changed before renewal.");
       }
+      checkOpen();
+      state = "claimed";
     },
     sending() {
       checkOpen();
-      if (!owned || sent) {
+      if (state !== "claimed") {
         throw new Error("The OAuth refresh request cannot be sent.");
       }
-      sent = true;
+      state = "sending";
     },
-    async finish() {
-      // Close first. A late claim must settle before its owner can restore the grant,
-      // but a transport still waiting for that claim must never start sending.
-      closed = true;
-      const claim = (await pending) ?? "unclaimed";
+    async finish(): Promise<"sent" | "lost" | "unclaimed" | "claimed" | "unconfirmed"> {
+      // A timeout can end the transport while the store is still writing the claim.
+      // Prevent a late send before waiting to learn which value we can safely replace.
+      const sent = state === "sending";
+      state = "closed";
       if (sent) {
-        return { state: "sent" as const };
+        return "sent";
       }
-      if (claim === "lost") {
-        return { state: "lost" as const };
+      if (!claim) {
+        return "unclaimed";
       }
-      return {
-        state: "unsent" as const,
-        claim,
-        async save(replacement: string) {
-          if (claim === "claimed") {
-            return swap(intent, replacement);
-          }
-          // Replace the original first to prevent a delayed claim from committing.
-          // If it already committed, only this owner's unique intent may be replaced.
-          if (await swap(previous, replacement)) {
-            return true;
-          }
-          return claim === "unconfirmed" && swap(intent, replacement);
-        },
-      };
+      try {
+        return (await claim) ? "claimed" : "lost";
+      } catch {
+        return "unconfirmed";
+      }
     },
   };
 }
