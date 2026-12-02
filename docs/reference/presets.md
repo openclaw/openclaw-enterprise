@@ -180,7 +180,7 @@ variables. Omit `agent.pluginApprovers` to inherit the form default; use `[]`
 for no Slack approvers. Agent creation validates rendered approvers with the
 Plugin Driver.
 
-`agent.credentialSources` accepts `{ sourceId }` and direct Template-associated `{ sourceId, environment }` entries, A Preset save checks only their shape: at most 64 entries, a non-empty `sourceId`, and a string `environment`. The [Agent credential rules](credential-sources.md#bind-a-source-to-an-agent) (ready same-Namespace Sources, unique IDs, valid unreserved variable names) apply when an Agent is created from the Preset. Presets with `agent.credentialSources` bypass guided provisioning and save an ordinary draft (`POST /agents`) for separate deployment.
+`agent.credentialSources` accepts `{ sourceId }` and direct Template-associated `{ sourceId, environment }` entries, Preset saves check only their shape (at most 64 entries, non-empty `sourceId`, string `environment`); [Agent credential rules](credential-sources.md#bind-a-source-to-an-agent) apply when an Agent is created from the Preset. Presets with `agent.credentialSources` bypass guided provisioning and save an ordinary draft (`POST /agents`) for separate deployment.
 
 ### TypeScript consumers
 
