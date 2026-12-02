@@ -57,6 +57,20 @@ and pairing recovery. Remove this bridge once the source provides that contract.
 OCE omits restart scopes and keeps upstream policy unchanged.
 Previously scoped work may be refused; see
 [interrupted turns](../../docs/reference/agents/interrupted-turns.md).
+
+Three patches carry audit observations that upstream merged after the pin. Remove each
+once the pin includes its upstream change:
+
+- `openclaw-worker-model-observations.patch`
+  ([OpenClaw #210419](https://github.com/openclaw/openclaw/pull/210419)) reports
+  worker-local model calls and provider HTTP attempts to Gateway observers.
+- `openclaw-approval-reviewer-attribution.patch`
+  ([OpenClaw #210400](https://github.com/openclaw/openclaw/pull/210400)) attributes
+  authenticated approval reviewers and binds verified node invoke call IDs.
+- `openclaw-tool-attempt-observations.patch`
+  ([OpenClaw #210409](https://github.com/openclaw/openclaw/pull/210409)) observes tool
+  execution attempts and automatic exec reviews.
+
 Provenance `patches` records each patch's SHA-256 in order; tests compare
 `scripts/build-runtime-assets.ts` with the Dockerfile.
 
