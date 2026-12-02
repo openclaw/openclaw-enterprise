@@ -102,7 +102,7 @@ async function waitForPort(child, port, stderr) {
   throw new Error(`OpenShell port-forward did not become ready: ${stderr()}`);
 }
 
-async function waitForNamespaceReady(environment, apiPort, stateDirectory, namespaceId) {
+async function waitForNamespaceReady(environment, apiPort, keyPath, namespaceId) {
   const deadline = Date.now() + 120_000;
   while (Date.now() < deadline) {
     const result = await execute(occ, ["namespace", "get", namespaceId, "--output", "json"], {
@@ -110,7 +110,7 @@ async function waitForNamespaceReady(environment, apiPort, stateDirectory, names
       env: {
         ...environment,
         OCC_URL: `http://127.0.0.1:${apiPort}`,
-        OCC_SERVICE_KEY_FILE: join(stateDirectory, "initial-admin-service-key.json"),
+        OCC_SERVICE_KEY_FILE: keyPath,
       },
       maxBuffer: 4 * 1024 * 1024,
     });
@@ -167,12 +167,13 @@ async function runGatewayProbe({
   name,
   image,
   gatewayIP,
+  port = 8080,
   labels,
 }) {
   const manifestPath = join(directory, `${name}.json`);
   const connect = [
     "const net=require('node:net')",
-    "const socket=net.connect(8080,process.argv[1])",
+    `const socket=net.connect(${port},process.argv[1])`,
     "const timer=setTimeout(()=>{socket.destroy();process.exit(2)},5000)",
     "socket.once('connect',()=>{clearTimeout(timer);socket.destroy();process.exit(0)})",
     "socket.once('error',()=>{clearTimeout(timer);process.exit(3)})",
@@ -251,6 +252,47 @@ async function runGatewayProbe({
       { cwd: repository, env: environment },
     );
   }
+}
+
+async function verifyManagedDevelopmentInstallation(
+  kubectl,
+  environment,
+  stateDirectory,
+  namespace,
+) {
+  const installation = loadYaml(await readFile(join(stateDirectory, "installation.yaml"), "utf8"));
+  const sandbox = installation.drivers.sandbox.configuration;
+  assert.equal(Object.hasOwn(sandbox, "integrationMode"), false);
+  assert.equal(Object.hasOwn(sandbox, "sandboxNamePrefix"), false);
+  assert.equal(sandbox.kubernetes.sandboxDataMount.mountPath, "/sandbox/oce/workspace");
+  const { stdout } = await execute(
+    "helm",
+    [
+      "get",
+      "values",
+      "openshell-gateway",
+      "--all",
+      "-o",
+      "json",
+      "-n",
+      namespace,
+      ...kubectl.map((argument) => (argument === "--context" ? "--kube-context" : argument)),
+    ],
+    { cwd: repository, env: environment },
+  );
+  const values = JSON.parse(stdout);
+  assert.equal(values.server.drivers.kubernetes.workspaceMode, "managed");
+  assert.equal(values.server.drivers.kubernetes.allowDriverConfig, false);
+  assert.equal(values.server.workspaceStorageClass, "occ-openshell-workspace");
+  await execute(
+    "kubectl",
+    [...kubectl, "get", "storageclass", values.server.workspaceStorageClass],
+    {
+      cwd: repository,
+      env: environment,
+    },
+  );
+  return installation;
 }
 
 test(
@@ -340,6 +382,7 @@ test(
       `k3d-${cluster}`,
     ];
     await verifyDevelopmentAgentSandbox(kubectl, environment, result.stdout, state);
+    await verifyManagedDevelopmentInstallation(kubectl, environment, stateDirectory, "oce-system");
     const { stdout: helmList } = await execute(
       "helm",
       [
@@ -578,7 +621,7 @@ test(
     });
     assert.match(checked.stdout, /Agent Sandbox controller is ready/);
 
-    assert.equal(namespaceList.items[0].metadata.labels["openshell.ai/openclaw-workspace"], "true");
+    const harnessNamespace = `openshell-openshell-gateway-${namespace}`;
     const service = JSON.parse(
       (
         await execute(
@@ -655,13 +698,14 @@ test(
       "Failed",
       "an ordinary tenant Pod must not reach the Gateway",
     );
+    // A supervisor in the wrong Namespace must not inherit callback access.
     assert.equal(
       await runGatewayProbe({
         directory: root,
         kubectl,
         environment,
         namespace,
-        name: `gateway-allowed-${suffix}`,
+        name: `gateway-wrong-namespace-${suffix}`,
         image: controllerImage,
         gatewayIP: service.spec.clusterIP,
         labels: {
@@ -669,13 +713,7 @@ test(
           "openshell.ai/boundary-role": "supervisor",
         },
       }),
-      "Succeeded",
-      "an OpenShell supervisor Pod must retain its Gateway callback",
-    );
-    await execute(
-      "kubectl",
-      [...kubectl, "get", "serviceaccount", "openshell-sandbox", "--namespace", namespace],
-      { cwd: repository, env: environment },
+      "Failed",
     );
     const classes = await execute("kubectl", [...kubectl, "get", "runtimeclass", "-o", "json"], {
       cwd: repository,
@@ -724,22 +762,28 @@ test(
       cwd: repository,
       env: environment,
     });
-    for (const name of [
-      "openclaw-development-tenant-worker",
-      "openclaw-development-openshell-workspace-rbac",
-      "openclaw-development-tenant-configuration",
-      "openclaw-development-tenant-secrets",
+    // Check the installed worker's effective authorization, not the names of its bindings.
+    const worker = "system:serviceaccount:oce-system:openclaw-enterprise-worker";
+    const canI = (verb, resource, target) =>
+      execute(
+        "kubectl",
+        [...kubectl, "--as", worker, "-n", target, "auth", "can-i", verb, resource],
+        {
+          cwd: repository,
+          env: environment,
+        },
+      );
+    assert.equal((await canI("get", "pods", namespace)).stdout.trim(), "yes");
+    for (const [verb, resource] of [
+      ["get", "pods"],
+      ["get", "secrets"],
+      ["create", "pods"],
     ]) {
-      await execute("kubectl", [...kubectl, "get", "clusterrolebinding", name], {
-        cwd: repository,
-        env: environment,
+      await assert.rejects(canI(verb, resource, harnessNamespace), (error) => {
+        assert.equal(error.stdout.trim(), "no");
+        return true;
       });
     }
-    await execute(
-      "kubectl",
-      [...kubectl, "get", "clusterrole", "openclaw-development-openshell-workspace-rbac"],
-      { cwd: repository, env: environment },
-    );
 
     // The namespace is not ready until the Sandbox Driver has created and
     // adopted its corresponding Gateway Workspace through the real gRPC API.
@@ -814,59 +858,12 @@ test(
       namespaceList.items[0].metadata.annotations["openclaw.dev/namespace-id"],
     );
 
-    // A Namespace created after startup must receive the same chart resources
-    // through ensureNamespace; no host-side Helm release participates.
+    // The Kubernetes-only worker has workload grants only in the initial tenant.
     const occEnvironment = {
       ...environment,
       OCC_URL: `http://127.0.0.1:${apiPort}`,
       OCC_SERVICE_KEY_FILE: join(stateDirectory, "initial-admin-service-key.json"),
     };
-    const created = JSON.parse(
-      (
-        await execute(occ, ["namespace", "create", `operator-${suffix}`, "--output", "json"], {
-          cwd: repository,
-          env: occEnvironment,
-          maxBuffer: 4 * 1024 * 1024,
-        })
-      ).stdout,
-    );
-    await waitForNamespaceReady(environment, apiPort, stateDirectory, created.id);
-    const createdNamespaceList = JSON.parse(
-      (
-        await execute(
-          "kubectl",
-          [
-            ...kubectl,
-            "get",
-            "namespaces",
-            "--selector",
-            `openclaw.dev/namespace=${created.id}`,
-            "-o",
-            "json",
-          ],
-          { cwd: repository, env: environment, maxBuffer: 4 * 1024 * 1024 },
-        )
-      ).stdout,
-    );
-    assert.equal(createdNamespaceList.items.length, 1);
-    const createdPhysicalNamespace = createdNamespaceList.items[0].metadata.name;
-    await execute(
-      "kubectl",
-      [
-        ...kubectl,
-        "get",
-        "serviceaccount",
-        "openshell-sandbox",
-        "--namespace",
-        createdPhysicalNamespace,
-      ],
-      { cwd: repository, env: environment },
-    );
-    const createdWorkspace = await gateway.getWorkspace(
-      createdPhysicalNamespace,
-      AbortSignal.timeout(10_000),
-    );
-    assert.equal(createdWorkspace?.labels["openclaw.dev/namespace-id"], created.id);
 
     const namespaces = await execute(occ, ["namespace", "list", "--output", "json"], {
       cwd: repository,
@@ -886,7 +883,10 @@ test(
         (
           await execute(occ, [...args, "--output", "json"], {
             cwd: repository,
-            env: { ...occEnvironment, OCC_NAMESPACE: created.id },
+            env: {
+              ...occEnvironment,
+              OCC_NAMESPACE: workspace.labels["openclaw.dev/namespace-id"],
+            },
             maxBuffer: 4 * 1024 * 1024,
           })
         ).stdout,
@@ -919,10 +919,7 @@ test(
       [source.id],
     );
     // An unbound Source stays in TokenService. No Provider delivery copy should exist.
-    const providers = await gateway.listProviders(
-      createdPhysicalNamespace,
-      AbortSignal.timeout(10_000),
-    );
+    const providers = await gateway.listProviders(namespace, AbortSignal.timeout(10_000));
     assert.equal(
       providers.some(
         (provider) => provider.labels["openclaw.dev/credential-source-id"] === source.id,
@@ -956,6 +953,24 @@ test(
       kubectl,
       environment,
     });
+    // OpenShell creates its physical namespace on first Sandbox use. Verify
+    // callback access now, after the regular Agent workflow exercised it.
+    assert.equal(
+      await runGatewayProbe({
+        directory: root,
+        kubectl,
+        environment,
+        namespace: harnessNamespace,
+        name: `gateway-allowed-${suffix}`,
+        image: controllerImage,
+        gatewayIP: service.spec.clusterIP,
+        labels: {
+          "openshell.ai/managed-by": "openshell",
+          "openshell.ai/boundary-role": "supervisor",
+        },
+      }),
+      "Succeeded",
+    );
   },
 );
 
@@ -1052,8 +1067,8 @@ test(
     assert.match(result.stdout, /Control plane: Compose/);
     assert.match(result.stdout, /Sandbox Driver: openshell/);
 
-    // The authenticated OCC API is served by Compose while its worker creates
-    // the operator-mode OpenShell Workspace through the real k3d cluster.
+    // Compose retains the local cluster's admin kubeconfig. Its worker still
+    // creates the managed Workspace through the OpenShell API.
     const state = JSON.parse(await readFile(join(stateDirectory, "state.json"), "utf8"));
     assert.equal(state.cluster, cluster);
     assert.equal(state.sandboxDriver, "openshell");
@@ -1127,6 +1142,30 @@ test(
       `k3d-${cluster}`,
     ];
     await verifyDevelopmentAgentSandbox(kubectl, environment, result.stdout, state);
+    await verifyManagedDevelopmentInstallation(
+      kubectl,
+      environment,
+      stateDirectory,
+      "openshell-system",
+    );
+    const { stdout: kubeconfigView } = await execute(
+      "kubectl",
+      [
+        "--kubeconfig",
+        join(stateDirectory, "container-kubeconfig"),
+        "config",
+        "view",
+        "-o",
+        "json",
+      ],
+      { cwd: repository, env: environment },
+    );
+    const containerConfig = JSON.parse(kubeconfigView);
+    assert.equal(containerConfig.clusters.length, 1);
+    assert.equal(
+      containerConfig.clusters[0].cluster.server,
+      `https://k3d-${cluster}-serverlb:6443`,
+    );
     const envoySelector =
       "app.kubernetes.io/component=proxy,app.kubernetes.io/managed-by=envoy-gateway," +
       "gateway.envoyproxy.io/owning-gateway-namespace=oce-system," +
@@ -1244,11 +1283,9 @@ test(
     );
     assert.equal(namespaceList.items.length, 1);
     const namespace = namespaceList.items[0].metadata.name;
-    assert.equal(namespaceList.items[0].metadata.labels["openshell.ai/openclaw-workspace"], "true");
-    await execute(
-      "kubectl",
-      [...kubectl, "get", "serviceaccount", "openshell-sandbox", "--namespace", namespace],
-      { cwd: repository, env: environment },
+    assert.equal(
+      namespaceList.items[0].metadata.labels["openshell.ai/openclaw-workspace"],
+      undefined,
     );
 
     const gatewayPort = await availablePort();
@@ -1278,6 +1315,43 @@ test(
     const workspace = await gateway.getWorkspace(namespace, AbortSignal.timeout(10_000));
     assert.equal(workspace?.name, namespace);
     assert.equal(workspace?.labels["app.kubernetes.io/managed-by"], "openclaw-enterprise");
+
+    // Compose retains permission to bootstrap another OCE Namespace, and its
+    // logical Workspace still belongs to OpenShell rather than an operator chart.
+    const { stdout: additional } = await execute(
+      occ,
+      ["namespace", "create", `compose-${suffix}`, "--output", "json"],
+      {
+        cwd: repository,
+        env: {
+          ...environment,
+          OCC_URL: `http://127.0.0.1:${apiPort}`,
+          OCC_SERVICE_KEY_FILE: state.keyPath,
+        },
+      },
+    );
+    const created = JSON.parse(additional);
+    await waitForNamespaceReady(environment, apiPort, state.keyPath, created.id);
+    const { stdout: physical } = await execute(
+      "kubectl",
+      [
+        ...kubectl,
+        "get",
+        "namespaces",
+        "--selector",
+        `openclaw.dev/namespace=${created.id}`,
+        "-o",
+        "json",
+      ],
+      { cwd: repository, env: environment },
+    );
+    const [tenant] = JSON.parse(physical).items;
+    assert.ok(tenant);
+    const addedWorkspace = await gateway.getWorkspace(
+      tenant.metadata.name,
+      AbortSignal.timeout(10_000),
+    );
+    assert.equal(addedWorkspace?.labels["openclaw.dev/namespace-id"], created.id);
 
     await stopProcess(forward);
     await execute(devDown, [], {

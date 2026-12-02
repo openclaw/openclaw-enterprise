@@ -12,6 +12,7 @@ import type {
   SandboxResourceRef,
 } from "@openclaw-enterprise/contracts";
 import {
+  SandboxNamespaceRefusedError,
   SandboxNetworkPolicyConflictError,
   SandboxRevisionUnsupportedError,
 } from "@openclaw-enterprise/occ";
@@ -27,8 +28,6 @@ import {
   verifyWorkspaceOwnership,
   workspaceLabels,
   workspaceName,
-  type OpenShellSandboxDriverOptions,
-  type OpenShellSandboxDriverSelection,
   type WorkspaceNodeBinding,
 } from "./driver.ts";
 import {
@@ -42,7 +41,12 @@ import {
 } from "../../../backends/openshell/gateway-client.ts";
 import type { openShellManagedMcpPolicies } from "./managed-mcp-policy.ts";
 import type { openShellPluginPolicy } from "./plugin-policy.ts";
-import { openShellPolicyBaselineDigest, sameOpenShellPolicy } from "./policy.ts";
+import {
+  OPEN_SHELL_STAGED_HTTP_RULE_PREFIX,
+  openShellPolicyBaselineDigest,
+  sameOpenShellPolicy,
+} from "./policy.ts";
+import { stagedCredentialPolicies } from "./staged-credential-policy.ts";
 import { RUNTIME_WRAPPER_COMMAND } from "../../compute/kubernetes/runtime-entrypoints.ts";
 import {
   deleteRetiredGitProviders,
@@ -76,34 +80,7 @@ function requireManagedTemplate(sandbox: OpenShellSandboxResponse): void {
 export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
   readonly workspaceStorage = "provider" as const;
 
-  constructor(options: OpenShellSandboxDriverOptions, selection: OpenShellSandboxDriverSelection) {
-    super(options, selection);
-    if (
-      options.integrationMode !== "service" ||
-      options.gateway.operatorNamespaceLabels !== undefined ||
-      options.gateway.operatorWorkspaceResources !== undefined ||
-      options.gateway.networkPolicyResources !== undefined ||
-      options.gateway.readiness !== undefined ||
-      options.kubernetes.sandboxDataMount.claimName !== undefined ||
-      options.kubernetes.sandboxDataMount.subPath !== "workspace" ||
-      (options.sandboxNamePrefix !== undefined && options.sandboxNamePrefix !== "oc") ||
-      options.kubernetes.sandboxDataMount.mountPath !== DATA + "/workspace" ||
-      options.kubernetes.sandboxDataMount.readOnly ||
-      options.policy.filesystem?.readOnly?.some(
-        (path) => path === "/sandbox" || path.startsWith("/sandbox/"),
-      )
-    ) {
-      throw new Error(
-        "OpenShell service integration requires integrationMode: service, writable /sandbox, /sandbox/oce/workspace, and no operator namespace resources or PVC selection.",
-      );
-    }
-  }
-
   override readonly harnessHome = `${RUNTIME_ROOT}/home`;
-
-  protected override requireLegacyIntegration(_operation: string): void {
-    // All overridden storage and lifecycle paths use the managed Workspace API.
-  }
 
   protected override workspaceInitializationPath(_context: SandboxHarnessContext): string {
     // The image bootstrap owns this retained directory; managed storage has no PVC mounts.
@@ -111,6 +88,24 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
   }
 
   override async ensureNamespace(context: SandboxNamespaceContext): Promise<void> {
+    try {
+      await this.ensureWorkspace(context);
+    } catch (error) {
+      const response = asRecord(error);
+      // A gateway identity refusal is permanent; transient transport errors still retry.
+      const grpcCode = typeof response?.details === "string" ? response.code : undefined;
+      if (grpcCode === 7 || grpcCode === 16) {
+        const reason = grpcCode === 7 ? "PERMISSION_DENIED" : "UNAUTHENTICATED";
+        throw new SandboxNamespaceRefusedError(
+          `OpenShell refused the controller gateway identity with gRPC ${reason}.`,
+          { cause: error },
+        );
+      }
+      throw error;
+    }
+  }
+
+  private async ensureWorkspace(context: SandboxNamespaceContext): Promise<void> {
     const client = this.gatewayClientForNamespace(context.namespace.name);
     await client.health(context.signal);
     const name = workspaceName(context.namespace);
@@ -803,26 +798,57 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
       throw new Error("Managed Sandbox requires current policy observation.");
     }
     const { policy } = await client.getPolicyStatus(request, signal);
-    const stagedRepository =
+    const deployment = revision.credentialDeployment;
+    const staged =
       revision.executionAdmission.mode === "standalone" &&
       revision.executionAdmission.version === 8 &&
       revision.sandboxDriverId === this.id &&
-      revision.credentialDeployment?.proxyDriverId === this.id &&
-      revision.credentialDeployment.bindings.some(
+      deployment?.proxyDriverId === this.id;
+    const stagedRepository =
+      staged &&
+      deployment.bindings.some(
         (binding) =>
           binding.consumer.kind === "repository" &&
           bindingUsesHeader(revision.credentialDeployment, binding.bindingRef, "authorization") &&
           binding.sourceRef.namespaceId === revision.namespaceId,
       );
-    if (
-      sandbox.annotations[POLICY_BASELINE] !==
-      openShellPolicyBaselineDigest(policy, stagedRepository)
-    ) {
-      throw new SandboxNetworkPolicyConflictError(
-        "Live Sandbox policy differs from its admitted baseline.",
-      );
+    const digest = sandbox.annotations[POLICY_BASELINE];
+    if (digest === openShellPolicyBaselineDigest(policy, stagedRepository)) {
+      return policy;
     }
-    return policy;
+
+    const networks = asRecord(policy.network_policies);
+    const snapshot = revision.sandboxPolicy;
+    if (
+      staged &&
+      snapshot !== undefined &&
+      networks !== undefined &&
+      Object.keys(networks).some((name) => name.startsWith(OPEN_SHELL_STAGED_HTTP_RULE_PREFIX))
+    ) {
+      const { admitted } = stagedCredentialPolicies(
+        policy,
+        revision,
+        snapshot,
+        undefined,
+        this.nativeSourceOwner,
+      );
+      const expected = asRecord(admitted.network_policies) ?? {};
+      // A generated name alone does not prove that a rule belongs to the saved revision.
+      const fixed = Object.fromEntries(
+        Object.entries(networks).filter(
+          ([name, rule]) =>
+            !name.startsWith(OPEN_SHELL_STAGED_HTTP_RULE_PREFIX) ||
+            !Object.hasOwn(expected, name) ||
+            !sameOpenShellPolicy(rule, expected[name]),
+        ),
+      );
+      if (digest === openShellPolicyBaselineDigest({ ...policy, network_policies: fixed })) {
+        return policy;
+      }
+    }
+    throw new SandboxNetworkPolicyConflictError(
+      "Live Sandbox policy differs from its admitted baseline.",
+    );
   }
 
   override async observeHarness(context: SandboxLogContext): Promise<SandboxHarnessObservation> {
@@ -848,11 +874,6 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     return policy.state === "POLICY_STATUS_LOADED" && policy.activeVersion === policy.version
       ? observation
       : { state: "starting" };
-  }
-
-  override async workspaceNodePeerLabels(): Promise<undefined> {
-    // Managed nodes use OCE's Envoy route; their network placement belongs to OpenShell.
-    return undefined;
   }
 
   override async withdrawHarnessExposure(context: SandboxHarnessWithdrawalContext): Promise<void> {

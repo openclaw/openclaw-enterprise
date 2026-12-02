@@ -37,12 +37,12 @@ test("startup rejects invalid bundled OpenShell configuration before invoking an
     return true;
   });
   assert.equal(invokedFactory, false);
-  // Control: the same factory is reached once the configuration is valid.
+  // The valid configuration composes the bundled managed collaborator, not the injected factory.
   await assert.rejects(
     loadInstallationFile(t, sandboxInstallation(), options),
-    (error: unknown) => error === factoryError,
+    /requires its bundled Sandbox collaborator/,
   );
-  assert.equal(invokedFactory, true);
+  assert.equal(invokedFactory, false);
 });
 
 // Each test below changes settings of a valid installation, and startup refuses each change.
@@ -99,7 +99,7 @@ test("startup refuses unknown OpenShell settings and invalid Agent resource quan
         Object.assign(sandboxOf(c).gateway, {
           readiness: { ...readinessWait, timeoutMs: 1, pollInterval: 5 },
         }),
-      "/gateway/readiness",
+      "/gateway",
     ],
   ] satisfies [ConfigurationMutation, string][]) {
     await rejectsAtStartup(
@@ -108,11 +108,11 @@ test("startup refuses unknown OpenShell settings and invalid Agent resource quan
       structuralRefusal(path, "additionalProperties", "UNKNOWN_FIELD"),
     );
   }
-  for (const integrationMode of ["managed", "operator", "kubernetes", "invalid"]) {
+  for (const integrationMode of ["legacy", "service"]) {
     await rejectsAtStartup(
       t,
       (c) => Object.assign(sandboxOf(c), { integrationMode }),
-      structuralRefusal("/integrationMode", "enum"),
+      structuralRefusal("", "additionalProperties", "UNKNOWN_FIELD"),
     );
   }
   const quantity =
@@ -194,96 +194,34 @@ test("startup refuses unknown OpenShell settings and invalid Agent resource quan
       limits: { cpu: "0.5", memory: "4e9", "example.com/gpu": "1" },
     },
   });
-  Object.assign(sandboxOf(accepted).kubernetes.sandboxDataMount, { claimName: "workspace" });
-  Object.assign(sandboxOf(accepted).gateway, {
-    readiness: { ...readinessWait, timeoutMs: 1, pollIntervalMs: 5 },
-  });
   await loadInstallationFile(t, accepted);
 });
 
-test("startup refuses invalid or conflicting exact-Agent resource overrides", async (t) => {
-  const override = {
-    namespaceId: "ns_00000000-0000-4000-8000-000000000001",
-    agentId: "agt_00000000-0000-4000-8000-000000000003",
-    requests: { cpu: "88" },
-    limits: { cpu: "90" },
-  };
-  const path = "/kubernetes/agentResourceOverrides";
-  for (const [field, value] of [
-    ["namespaceId", `${override.namespaceId} `],
-    ["agentId", "agent-display-name"],
-  ] as const) {
-    await t.test(`refuses a malformed ${field}`, async (scopeTest) => {
-      await rejectsAtStartup(
-        scopeTest,
-        (c) => {
-          Reflect.set(sandboxOf(c).kubernetes, "agentResourceOverrides", [
-            { ...override, [field]: value },
-          ]);
-        },
-        structuralRefusal(`${path}/0/${field}`, "pattern", "INVALID_FORMAT"),
-      );
-    });
+test("startup rejects removed OpenShell gateway and storage options", async (t) => {
+  for (const key of [
+    "operatorNamespaceLabels",
+    "operatorWorkspaceResources",
+    "networkPolicyResources",
+    "namespaceGatewayResources",
+  ]) {
+    await rejectsAtStartup(
+      t,
+      (c) => Reflect.set(sandboxOf(c).gateway, key, {}),
+      structuralRefusal("/gateway", "additionalProperties", "UNKNOWN_FIELD"),
+    );
   }
   await rejectsAtStartup(
     t,
-    (c) => {
-      Reflect.set(sandboxOf(c).kubernetes, "agentResourceOverrides", [override, override]);
-    },
-    invalidValue(`${path}/1`, "An Agent can have only one resource override."),
+    (c) => Reflect.set(sandboxOf(c).kubernetes, "agentResourceOverrides", []),
+    structuralRefusal("/kubernetes", "additionalProperties", "UNKNOWN_FIELD"),
   );
   await rejectsAtStartup(
     t,
-    (c) => {
-      Reflect.set(sandboxOf(c).kubernetes, "agentResourceOverrides", [
-        { ...override, requests: { cpu: "-1" } },
-      ]);
-    },
-    invalidValue(
-      `${path}/0/requests`,
-      "Each value must be a quoted, non-negative Kubernetes quantity, such as 500m or 1Gi.",
-    ),
-  );
-  await rejectsAtStartup(
-    t,
-    (c) => {
-      const kubernetes = sandboxOf(c).kubernetes;
-      Object.assign(kubernetes, {
-        agentResources: { requests: { cpu: "1" }, limits: { cpu: "4" } },
-      });
-      Reflect.set(kubernetes, "agentResourceOverrides", [{ ...override, limits: {} }]);
-    },
-    [
-      {
-        path: `${path}/0/requests`,
-        code: "INVALID_RANGE",
-        message: "The cpu request (88) cannot exceed its limit (4).",
-      },
-    ],
-  );
-  await rejectsAtStartup(
-    t,
-    (c) => {
-      Reflect.set(sandboxOf(c).kubernetes, "agentResourceOverrides", [
-        { ...override, limits: { "ephemeral-storage": "2Gi" } },
-      ]);
-    },
-    structuralRefusal(`${path}/0/limits`, "additionalProperties", "UNKNOWN_FIELD"),
-  );
-  await rejectsAtStartup(
-    t,
-    (c) => {
-      Reflect.set(sandboxOf(c).kubernetes, "agentResourceOverrides", [
-        { ...override, runtimeClassName: "runc" },
-      ]);
-    },
-    structuralRefusal(`${path}/0`, "additionalProperties", "UNKNOWN_FIELD"),
+    (c) => Reflect.set(sandboxOf(c).kubernetes.sandboxDataMount, "claimName", "old-claim"),
+    structuralRefusal("/kubernetes/sandboxDataMount", "additionalProperties", "UNKNOWN_FIELD"),
   );
 });
 
-// The Gateway refuses these protocols at CreateSandbox (finding 2335): unknown names, L7
-// protocols without an access preset, access or enforcement on tcp, enforce on sql, and json-rpc
-// or mcp, which need rules.
 test("startup refuses OpenShell endpoint protocols the gateway refuses", async (t) => {
   const unknown =
     "Use tcp, rest, websocket, graphql or sql, or omit protocol; OpenShell needs rules for json-rpc and mcp, which this setting cannot express.";
@@ -392,48 +330,19 @@ test("OpenShell network policy compiles tls: terminate by omitting tls while pre
   }
 });
 
-// The schema leaves these open, so the Driver's own checks are the only refusal. Startup
-// reports each as the same generic detail, so every case must change one valid field of
-// the fixture, and the control below shows the fixture loads otherwise.
-test("startup refuses OpenShell settings its schema leaves open", async (t) => {
-  const refused = invalidValue("", "Configuration violates the Driver's constraints.");
+test("startup requires the managed OpenShell workspace mount and write policy", async (t) => {
   const dataMount = (c: SandboxInstallation) => sandboxOf(c).kubernetes.sandboxDataMount;
+  const refused = invalidValue(
+    "/kubernetes/sandboxDataMount",
+    "OpenShell requires writable /sandbox and the logical workspace at /sandbox/oce/workspace.",
+  );
   for (const change of [
-    // labels() refuses an empty map before the explicit empty check does.
-    (c) => Object.assign(sandboxOf(c).gateway, { operatorNamespaceLabels: {} }),
-    (c) =>
-      Object.assign(sandboxOf(c).gateway, {
-        operatorWorkspaceResources: [
-          { apiVersion: "v2", kind: "ServiceAccount", metadata: { name: "sandbox" } },
-        ],
-      }),
-    (c) =>
-      Object.assign(sandboxOf(c).gateway, {
-        readiness: { ...readinessWait, serviceName: "", timeoutMs: 1 },
-      }),
-    (c) => (dataMount(c).subPath = "."),
     (c) => (dataMount(c).mountPath = "/data"),
-    (c) => Reflect.deleteProperty(dataMount(c), "readOnly"),
-    // Sandbox names need 17 characters after the prefix (a dash and a 16-character hash),
-    // and OpenShell allows 19.
-    (c) => Object.assign(sandboxOf(c), { sandboxNamePrefix: "abc" }),
+    (c) => (dataMount(c).subPath = "."),
+    (c) => (dataMount(c).readOnly = true),
+    (c) => Object.assign(sandboxOf(c).policy, { filesystem: { readOnly: ["/sandbox"] } }),
   ] satisfies ConfigurationMutation[]) {
     await rejectsAtStartup(t, change, refused);
   }
-  // Control: the same fields load with accepted values.
-  const accepted = sandboxInstallation();
-  Object.assign(sandboxOf(accepted).gateway, {
-    operatorNamespaceLabels: { team: "agents" },
-    operatorWorkspaceResources: [
-      { apiVersion: "v1", kind: "ServiceAccount", metadata: { name: "sandbox" } },
-    ],
-    readiness: { ...readinessWait, timeoutMs: 1 },
-  });
-  Object.assign(dataMount(accepted), {
-    subPath: "a/b",
-    mountPath: "/sandbox/data",
-    readOnly: true,
-  });
-  Object.assign(sandboxOf(accepted), { sandboxNamePrefix: "ab" });
-  await loadInstallationFile(t, accepted);
+  await loadInstallationFile(t, sandboxInstallation());
 });

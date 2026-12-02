@@ -1,31 +1,19 @@
 import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import assert from "node:assert/strict";
-import { chmod, mkdtemp, rm, stat } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
 import test from "node:test";
 import pg from "pg";
-import { NATIVE_WORKER_ENTRYPOINT } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import { OpenShellCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/openshell/driver.ts";
 import { installationControllerOptions } from "../../apps/controller/src/composition/installation-config.ts";
 import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
-import {
-  OpenShellSandboxDriver,
-  type OpenShellSandboxDriverOptions,
-} from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
+import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import type {
   AgentRevision,
   ConfigurationValidationError,
   OpenShellBackendConfiguration,
 } from "../../packages/contracts/src/index.ts";
-import {
-  ConfigurationHarnessError,
-  DriverSelectionError,
-  OpenClawController,
-} from "../../packages/occ/src/index.ts";
-import { asRecord } from "../../packages/utils/src/index.ts";
-import { reservedPortArgs } from "../helpers/available-port.ts";
+import { DriverSelectionError, OpenClawController } from "../../packages/occ/src/index.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { createCredentialProxyInstallationConfiguration } from "../helpers/installation-driver-configuration.ts";
 import { conformanceKubernetesOptions } from "../helpers/kubernetes-compute.ts";
@@ -42,7 +30,6 @@ import {
 import {
   codexRequirements,
   dedicatedRevision,
-  harnessRuntimeCommand,
   harnessService,
   kubernetesObjectClient,
   namespaceContext,
@@ -55,10 +42,6 @@ import { workspaceGatewayClient } from "./sandbox-workspace-gateway-fixture.ts";
 
 type Installation = ReturnType<typeof sandboxInstallation>;
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
-type HarnessOptions = {
-  gateway: Mutable<OpenShellSandboxDriverOptions["gateway"]>;
-  kubernetes: Mutable<OpenShellSandboxDriverOptions["kubernetes"]>;
-};
 type RefusalDetail = ConfigurationValidationError["error"]["details"][number];
 type Harness = AgentRevision["harness"];
 function dedicatedHarness(id: string, mode: Harness["mode"] = "dedicated"): Harness {
@@ -102,20 +85,11 @@ export function sandboxStartupGuardChecks() {
 }
 
 export const harnessLifecycleChecks = createSandboxHarnessLifecycleChecks({
-  chmod,
-  mkdtemp,
-  nativeWorkerEntrypoint: NATIVE_WORKER_ENTRYPOINT,
-  reservedPortArgs,
-  rm,
-  stat,
-  tmpdir,
   codexRequirements,
   dedicatedRevision,
-  harnessRuntimeCommand,
   harnessService,
   namespaceContext,
   openShellDriver,
-  runtimeSandboxFixture,
   storedSandbox,
 });
 export const codexHarnessChecks = createSandboxCodexHarnessChecks({
@@ -333,68 +307,5 @@ export function registerSandboxDriverStartupWiringCases() {
       configureAgent: (configuration, id, mode) =>
         driver.configureAgent(configuration, dedicatedHarness(id, mode)),
     });
-  });
-
-  // Native OpenClaw's private workspace preparation needs userNamespaces: false and at most one
-  // operator-mode ServiceAccount, and it runs only after a dedicated deploy has stopped its
-  // predecessors. Agent save and deploy admission call configureAgent, so they refuse those
-  // settings first (findings 2334, 2346).
-  test("OpenShell refuses dedicated OpenClaw on settings its workspace preparation refuses", () => {
-    const configuration = { agents: { defaults: { model: "openai/gpt-5" } } };
-    const userNamespaces =
-      "Dedicated OpenClaw needs kubernetes.userNamespaces: false in the OpenShell Sandbox Driver configuration. Select Codex, or ask an operator to set it.";
-    const accounts =
-      "Dedicated OpenClaw needs at most one ServiceAccount in gateway.operatorWorkspaceResources of the OpenShell Sandbox Driver configuration. Select Codex, or ask an operator to remove the others.";
-    const serviceAccount = (name: string) => ({
-      apiVersion: "v1",
-      kind: "ServiceAccount",
-      metadata: { name },
-    });
-    const role = {
-      apiVersion: "rbac.authorization.k8s.io/v1",
-      kind: "Role",
-      metadata: { name: "r" },
-    };
-    for (const [settings, message] of [
-      [(options) => delete options.kubernetes.userNamespaces, userNamespaces],
-      [(options) => (options.kubernetes.userNamespaces = true), userNamespaces],
-      [
-        (options) =>
-          (options.gateway.operatorWorkspaceResources = [serviceAccount("a"), serviceAccount("b")]),
-        accounts,
-      ],
-      // Control: one ServiceAccount beside other resources still prepares.
-      [(options) => (options.gateway.operatorWorkspaceResources = [serviceAccount("a"), role])],
-    ] satisfies [settings: (options: HarnessOptions) => void, message?: string][]) {
-      const options = sandboxOf(sandboxInstallation());
-      settings(options);
-      const driver = openShellDriver(workspaceGatewayClient(), options);
-      assert.deepEqual(driver.supportsHarnessExecutionMode.openclaw, {
-        embedded: { supported: false },
-        dedicated:
-          message === undefined ? { supported: true } : { supported: false, reason: message },
-      });
-      assert.throws(() => {
-        Object.assign(driver.supportsHarnessExecutionMode.openclaw.dedicated, { supported: false });
-      }, TypeError);
-      // A caller's later mutation cannot change the constructed Driver's support decision.
-      options.kubernetes.userNamespaces = !options.kubernetes.userNamespaces;
-      if (message === undefined) {
-        assert.ok(driver.configureAgent(configuration, dedicatedHarness("openclaw")));
-      } else {
-        assert.throws(
-          () => driver.configureAgent(configuration, dedicatedHarness("openclaw")),
-          (error) => {
-            // workspace-setup-api.test.mjs proves the API's 400 with these messages.
-            assert.ok(error instanceof ConfigurationHarnessError);
-            assert.equal(error.message, message);
-            return true;
-          },
-        );
-      }
-      // Codex never runs the preparation, so it is still admitted.
-      const configured = driver.configureAgent(configuration, dedicatedHarness("codex"));
-      assert.ok(asRecord(asRecord(configured.plugins)?.entries)?.codex);
-    }
   });
 }

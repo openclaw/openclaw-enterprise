@@ -8,11 +8,11 @@ import { fileURLToPath } from "node:url";
 
 import { admitRepositoryNetworkPolicy } from "../../packages/contracts/src/index.ts";
 
-import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
-import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import type { OpenShellNetworkPolicyRule } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
-import { createOpenShellInstallationConfiguration } from "../helpers/openshell-kubernetes-real.mjs";
+import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
+import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
+import { buildSandboxInstallation } from "./sandbox-driver-installation-fixture.ts";
 
 const repository = fileURLToPath(new URL("../../", import.meta.url));
 const require = createRequire(join(repository, "apps/controller/package.json"));
@@ -25,25 +25,8 @@ const example = loadYaml(
   ),
 ) as { networkPolicies: OpenShellNetworkPolicyRule[] };
 
-type OpenShellInstallationFixture = ReturnType<typeof createOpenShellInstallationConfiguration> & {
-  backend: Parameters<typeof createOpenShellBackend>[0][];
-  drivers: {
-    sandbox: {
-      id: string;
-      configuration: ConstructorParameters<typeof OpenShellSandboxDriver>[0];
-    };
-  };
-};
-
 function installation(artifactRules: readonly OpenShellNetworkPolicyRule[]) {
-  const image = "registry.example/runtime@sha256:" + "a".repeat(64);
-  const base = createOpenShellInstallationConfiguration({
-    authentication: { mode: "inCluster" },
-    platformNamespace: "oce-system",
-    gatewayImage: image,
-    codexImage: image,
-    cluster: "quickstart-policy",
-  }) as OpenShellInstallationFixture;
+  const base = buildSandboxInstallation();
   const sandbox = base.drivers.sandbox;
   const networkPolicies: OpenShellNetworkPolicyRule[] = [
     ...sandbox.configuration.policy.networkPolicies,
@@ -79,6 +62,43 @@ function edit(directory: string) {
   });
 }
 
+test("the rendered Kubernetes quickstart Installation composes managed OpenShell", async (t) => {
+  const assets = join(repository, "docs/snippets/openshell-quickstart/kubernetes");
+  // Use the documented generator rather than a hand-built configuration that can hide stale keys.
+  const rendered = spawnSync(
+    "jq",
+    [
+      "-n",
+      "--arg",
+      "cluster",
+      "quickstart-policy",
+      "--arg",
+      "runtime",
+      `registry.example/runtime@sha256:${"a".repeat(64)}`,
+      "--arg",
+      "storageClass",
+      "managed-workspace",
+      "--arg",
+      "hostname",
+      "occ-gateway-362888b35fce.envoy-gateway-system.svc.cluster.local",
+      "--arg",
+      "openshellIP",
+      "10.43.0.40",
+      "--argjson",
+      "proxyCidrs",
+      '["127.0.0.1/32"]',
+      "-f",
+      join(assets, "installation.jq"),
+    ],
+    { encoding: "utf8", timeout: 10_000 },
+  );
+  assert.ifError(rendered.error);
+  assert.equal(rendered.status, 0, rendered.stderr);
+  const settings: unknown = JSON.parse(rendered.stdout);
+  const runtime = await loadInstallationFile(t, settings);
+  assert.ok(runtime?.sandboxDriver instanceof ManagedOpenShellSandbox);
+});
+
 test("quickstart configuration script explicitly selects the supplied artifact rule and the real Sandbox admits only that subset", async (t) => {
   const directory = await temporaryDirectory(t, "oce-quickstart-policy-");
   const file = join(directory, "installation.yaml");
@@ -93,14 +113,9 @@ test("quickstart configuration script explicitly selects the supplied artifact r
     ),
     false,
   );
-  const definition = output.backend[0]!;
-  const backend = createOpenShellBackend(definition);
-  t.after(() => backend.client.close());
-  const driver = new OpenShellSandboxDriver(output.drivers.sandbox.configuration, {
-    id: output.drivers.sandbox.id,
-    backend,
-    stagedRepositoryPolicy: true,
-  });
+  const runtime = await loadInstallationFile(t, output);
+  const driver = runtime?.sandboxDriver;
+  assert.ok(driver instanceof ManagedOpenShellSandbox);
   const admitted = driver.admitProtectedCodexArtifactPolicy(1);
   assert.deepEqual(admitted.declaredRuleNames, ["codex-plugin-artifacts"]);
   assert.deepEqual(Object.keys(admitted.snapshot.defaults), ["codex-plugin-artifacts"]);

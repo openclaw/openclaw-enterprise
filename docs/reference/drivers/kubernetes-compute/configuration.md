@@ -126,8 +126,9 @@ authenticated app server and fail-closed HTTP; see
 
 ### Scratch volumes
 
-`runtime.scratchVolumes` selects existing, operator-owned filesystem PVCs for
-dedicated Codex or OpenClaw Harnesses provisioned by OpenShell. Each entry requires
+The bundled OpenShell Sandbox does not accept `runtime.scratchVolumes` for its
+managed Harnesses. For a Sandbox provider that supports this Kubernetes Compute
+setting, it selects existing operator-owned filesystem PVCs. Each entry requires
 `namespaceId` and `agentId` (OCE IDs), `namespace` (the resolved execution Kubernetes
 namespace), `claimName`, and `claimUid`. Each Agent and each namespace/claim pair
 may appear only once in the configuration. The operator must reserve the claim
@@ -145,22 +146,16 @@ claims are allowed for `WaitForFirstConsumer`; a successful check does not prove
 scheduling, filesystem permissions, or available capacity.
 
 The Harness mounts private subpath `scratch` read-write at `/sandbox/scratch`.
-OpenShell's `sandboxDataMount` cannot select the scratch claim or a path that
-overlaps `/sandbox/scratch`, including normalized aliases. It must retain separate
-durable storage. Native OpenClaw preparation creates the scratch directory if
-absent; an existing directory must already be owned by the preparation process
-with mode `0700`. The initializer does not chmod/chown existing scratch or move,
-delete or rewrite sibling content. Kubernetes or the storage driver may still
-change volume group ownership and modes through `fsGroup`; dedicate the claim to
-this Agent.
+It must be separate from durable workspace storage. Kubernetes or the storage
+driver may change volume group ownership and modes through `fsGroup`; dedicate
+the claim to this Agent.
 Its workspace and the Gateway's state mounts stay unchanged. OCE retains the
 scratch claim on revision retirement and Agent deletion; the operator owns
 reclamation. Deleting its Kubernetes namespace still deletes the namespaced PVC. Native permission profiles still govern tool access. Commands must
 select scratch explicitly; caches, temporary files, and workspaces are not
 redirected automatically.
 
-Follow [scratch setup and verification](../../../guides/topics/remote-harness.md#add-operator-owned-scratch-storage)
-before admitting a replacement. The [stop-before-prepare limitation](storage-and-credentials.md#harness-storage)
+The [stop-before-prepare limitation](storage-and-credentials.md#harness-storage)
 also applies to failed scratch checks.
 
 ## Private routing

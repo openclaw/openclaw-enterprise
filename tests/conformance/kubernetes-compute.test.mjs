@@ -46,7 +46,6 @@ import { withYieldingComputeStop } from "../../apps/controller/src/drivers/compu
 import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
-import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import {
   decodeReplacementRuntime,
   encodeReplacementRuntime,
@@ -291,20 +290,12 @@ import {
 import {
   checkContainmentRetirementRetry,
   checkContainmentStopOrder,
-  checkFailedHarnessStopEndsWait,
   checkForeignWorkloadPodRefusal,
   checkGatewayDrainYield,
-  checkNativeHarnessStopsAtOnce,
-  checkOtherHarnessStopsDoNotWait,
   checkProviderStopTermination,
   checkRefusedCandidateStopOrder,
-  checkServingHarnessStopsAtOnce,
-  checkStartingHarnessStopBound,
-  checkStartingHarnessStopWaitsForServing,
-  checkStartingHarnessStopYields,
   checkStopPreservesReplacement,
   checkStopRetainsAgentStorage,
-  checkUnreadHarnessStopsAtOnce,
   lifecycleNamespaceReads,
 } from "./kubernetes-revision-stop-cases.ts";
 import {
@@ -1126,41 +1117,21 @@ for (const { name, ...auth } of [
 }
 
 test("staged Repository Compute freezes and revalidates dedicated Harness runtime inputs", async (t) => {
-  for (const [harnessId, mode, publicationAllowed, direct = false] of [
-    ["codex", "legacy", false],
-    ["codex", "service", true],
-    ["openclaw", "service", true],
-    ["openclaw", "service", true, true],
+  for (const { harnessId, direct = false } of [
+    { harnessId: "codex" },
+    { harnessId: "openclaw" },
+    { harnessId: "openclaw", direct: true },
   ]) {
-    await t.test(`${harnessId} ${mode}${direct ? " direct" : ""}`, async (t) => {
+    await t.test(`${harnessId}${direct ? " direct" : ""}`, async (t) => {
       const base = buildSandboxInstallation().drivers.sandbox.configuration;
-      const selection = {
+      const sandbox = new ManagedOpenShellSandbox(base, {
         id: "openshell-sandbox",
         backend: backendFor({
           async getSandbox() {
             return undefined;
           },
         }),
-        stagedRepositoryPolicy: true,
-      };
-      const sandbox =
-        mode === "legacy"
-          ? new OpenShellSandboxDriver(base, selection)
-          : new ManagedOpenShellSandbox(
-              {
-                ...base,
-                integrationMode: "service",
-                gateway: {},
-                kubernetes: {
-                  ...base.kubernetes,
-                  sandboxDataMount: {
-                    ...base.kubernetes.sandboxDataMount,
-                    mountPath: "/sandbox/oce/workspace",
-                  },
-                },
-              },
-              selection,
-            );
+      });
       const captured = new Error("captured fresh staged Harness requirements");
       let requirements;
       t.mock.method(sandbox, "provisionStagedHarness", async (context) => {
@@ -1233,12 +1204,12 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
         },
       };
       const grants = [
-        { repository: "octo/project", access: publicationAllowed ? "write" : "read" },
+        { repository: "octo/project", access: "write" },
         { repository: "octo/second", access: "read" },
       ];
       const repositoryRequests = [
         ...openShellRepositoryCredentialRequests(grants),
-        ...(publicationAllowed ? [githubPullRequestCreationRequest("octo/project")] : []),
+        githubPullRequestCreationRequest("octo/project"),
       ];
       const configuration = createHarnessConfiguration(harnessId, "gpt-5");
       const makeFixture = () =>
@@ -1347,7 +1318,7 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
         });
       // Both dedicated Harnesses can use the configured images without build-time approval.
       const fixture = makeFixture();
-      const browserEnabled = harnessId === "codex" && mode === "legacy";
+      const browserEnabled = harnessId === "codex";
       if (browserEnabled) {
         fixture.revision.configuration = {
           ...fixture.revision.configuration,
@@ -1372,7 +1343,7 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
       );
       const frozen = decodeReplacementRuntime(fixture.revision.compute.runtimeInputs);
       assert.equal(frozen.scope, "repository-policy");
-      assert.equal(frozen.workspace.mode, mode);
+      assert.equal(frozen.workspace.mode, "service");
       assert.match(frozen.workspace.url, /\/node$/);
       fixture.driver.validateRepositoryCredentials(fixture.revision.harness, sandbox.id);
       // Revision activation must recheck the frozen route before it provisions the Sandbox.
@@ -1396,20 +1367,15 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
       // The Gateway replaces generic GitHub instructions only with a skill the Agent can use.
       assert.equal(baseConfig.skills.entries.github.enabled, false);
       // Only a Dedicated OpenClaw direct binding adds the direct credential reader skill.
-      if (publicationAllowed) {
-        assert.deepEqual(baseConfig.agents.defaults.skills, [
-          "github-repository-rest",
-          "slack",
-          ...(direct ? ["direct-credentials"] : []),
-        ]);
-        assert.deepEqual(baseConfig.skills.load.extraDirs, [
-          "/usr/local/lib/oce/skills/github-repository-rest",
-          ...(direct ? ["/usr/local/lib/oce/skills/direct-credentials"] : []),
-        ]);
-      } else {
-        assert.equal(baseConfig.skills.entries["github-repository-rest"]?.enabled, false);
-        assert.doesNotMatch(JSON.stringify(baseConfig.skills.load ?? {}), /github-repository-rest/);
-      }
+      assert.deepEqual(baseConfig.agents.defaults.skills, [
+        "github-repository-rest",
+        "slack",
+        ...(direct ? ["direct-credentials"] : []),
+      ]);
+      assert.deepEqual(baseConfig.skills.load.extraDirs, [
+        "/usr/local/lib/oce/skills/github-repository-rest",
+        ...(direct ? ["/usr/local/lib/oce/skills/direct-credentials"] : []),
+      ]);
       if (browserEnabled) {
         assert.equal(gateway.volumeMounts.find(({ name }) => name === config.name)?.readOnly, true);
         assert.equal(
@@ -7867,46 +7833,6 @@ test(
 test(
   "stopping a provider-owned Kubernetes revision waits for Sandbox workload termination",
   checkProviderStopTermination,
-);
-
-test(
-  "an ordinary stop lets a starting OpenShell Harness finish before its Sandbox is deleted",
-  checkStartingHarnessStopWaitsForServing,
-);
-
-test(
-  "an ordinary stop deletes an OpenShell Harness once it reports a held startup failure",
-  checkFailedHarnessStopEndsWait,
-);
-
-test(
-  "an ordinary stop deletes a serving OpenShell Harness at once",
-  checkServingHarnessStopsAtOnce,
-);
-
-test(
-  "a failed OpenShell Harness status read does not hold an ordinary stop",
-  checkUnreadHarnessStopsAtOnce,
-);
-
-test(
-  "the wait for a starting OpenShell Harness yields to due work",
-  checkStartingHarnessStopYields,
-);
-
-test(
-  "the wait for a starting OpenShell Harness ends 120 s after its first starting read",
-  checkStartingHarnessStopBound,
-);
-
-test(
-  "deleting an Agent and stopping a refused candidate do not wait for a starting Harness",
-  checkOtherHarnessStopsDoNotWait,
-);
-
-test(
-  "an ordinary stop deletes a dedicated OpenClaw worker's Sandbox without waiting for its Harness",
-  checkNativeHarnessStopsAtOnce,
 );
 
 test("stop and retirement end credential-source access through Sandbox cleanup", async () => {

@@ -28,7 +28,6 @@ export function createOpenShellCapabilities(input: {
     selection: OpenShellSandboxDriverSelection,
   ) => SandboxDriver;
   readonly backend: Backend<OpenShellGateway>;
-  readonly operatorOwnedKubernetesResources: boolean;
   readonly repository?: {
     readonly configuration: OpenShellGitRuntimeConfiguration | undefined;
     readonly resolveDelivery: RepositoryGitDeliveryResolver | undefined;
@@ -56,7 +55,6 @@ export function createOpenShellCapabilities(input: {
       id: input.sandbox.id,
       implementation: input.sandbox.implementation,
       backend: input.backend,
-      operatorOwnedKubernetesResources: input.operatorOwnedKubernetesResources,
       ...(git && { openShellGit: git }),
     },
   );

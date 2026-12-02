@@ -355,24 +355,10 @@ export function registerManagedPluginPolicyCases(): void {
     await assert.rejects(provision, /pinned Google request routes/);
     credentialedHosts.delete("www.googleapis.com");
 
-    // The worker dispatches the same admitted revision without the withdrawn tool source.
-    revision.credentialSources = [
-      {
-        sourceId,
-        credentialGatewayId: "openshell-credentials",
-        sourceType: "oauth2-refresh-token",
-      },
-      {
-        sourceId: slackId,
-        credentialGatewayId: "openshell-credentials",
-        sourceType: "bearer-token",
-      },
-    ];
-    requirements.credentialAttachments = [slack];
-    await assert.rejects(provision, /exact AgentRevision ownership and content/);
-    // OpenShell's detach removes the provider from a standing Sandbox. Its immutable launch
-    // environment and policy still describe the original request. It can be safely adopted.
+    // An optional Provider can detach from a live Sandbox. Reconcile must not
+    // re-adopt it as if its launch environment and policy had also changed.
     const standing = getCreated();
+    requirements.credentialAttachments = [slack];
     created = {
       ...standing,
       spec: {
@@ -382,22 +368,8 @@ export function registerManagedPluginPolicyCases(): void {
         ),
       },
     };
-    await provision();
-    created = undefined;
-    await provision();
-    const { spec: detached } = getCreated();
-    const detachedProviders = observedProviders(detached);
-    const detachedPolicy = observedRecord(detached.policy, "policy");
-    const detachedNetworks = networkPolicies(detachedPolicy);
-    assert.ok(detachedProviders.includes(slack.ref));
-    assert.deepEqual(detachedNetworks["oce-slack-mcp"], slackNetwork);
-    assert.ok(!detachedProviders.includes(openShellProviderName(sourceId)));
-    assert.equal(
-      observedRecord(detached.environment, "environment").OPENCLAW_MANAGED_CREDENTIAL_ENV,
-      undefined,
-    );
-    assert.equal(asRecord(detachedPolicy.network_middlewares)?.[registration], undefined);
-    assert.equal(detachedNetworks["oce-google-requests"], undefined);
+    await assert.rejects(provision, /requires its selected OpenShell provider/);
+    assert.deepEqual(getCreated().spec.policy, standing.spec.policy);
   });
 
   // The launch policy takes network_middlewares from the egress policy or the plugin guard,
@@ -481,7 +453,7 @@ export function registerManagedPluginPolicyCases(): void {
     verifyManagedMcpProjection();
   });
 
-  test("OpenShell limits a Slack connection to the revision's exact MCP tools and recovers after detach", async () => {
+  test("OpenShell limits Slack to exact MCP tools and refuses live launch changes after detach", async () => {
     const managedSlackInstall = managedMcpInstalls.find(
       ({ id }) => id === "occ-plugin:slack@1.0.0",
     );
@@ -635,11 +607,9 @@ export function registerManagedPluginPolicyCases(): void {
     await assert.rejects(provision, /overlaps the credentialed managed MCP endpoint/);
     broadenEffective = false;
 
-    // Keep the launch rule while reflecting OpenShell's independent provider detach.
+    // A detach does not authorize rewriting a running Sandbox's launch policy.
     requirements.credentialAttachments = [];
-    await assert.rejects(provision, /exact AgentRevision ownership and content/);
     const standing = getCreated();
-    observedRecord(slackEndpoint.mcp, "mcp")._strict_tool_names = "strict_tool_names";
     created = {
       ...standing,
       spec: {
@@ -647,11 +617,7 @@ export function registerManagedPluginPolicyCases(): void {
         providers: observedProviders(standing.spec).filter((name) => name !== ref),
       },
     };
-    await provision();
-    created = undefined;
-    await provision();
-    const { spec: detached } = getCreated();
-    assert.equal(networkPolicies(observedRecord(detached.policy, "policy"))[routeName], undefined);
-    assert.ok(!observedProviders(detached).includes(ref));
+    await assert.rejects(provision, /Stop the previous managed workload/);
+    assert.deepEqual(getCreated().spec.policy, standing.spec.policy);
   });
 }

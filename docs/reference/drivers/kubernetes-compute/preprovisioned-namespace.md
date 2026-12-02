@@ -70,16 +70,9 @@ Create the namespace with the derived name. Compute refuses it unless it is
 | Label      | `pod-security.kubernetes.io/warn`                          | `restricted`                                                                   |
 
 The gateway label is the selector of the Gateway's `https` listener; see
-[Gateway routing](../../gateway-routing.md). Also add the OpenShell Sandbox
-`gateway.operatorNamespaceLabels`.
-
-Create every manifest in the OpenShell Sandbox
-`gateway.operatorWorkspaceResources` and `gateway.networkPolicyResources`
-in the namespace. Give each one the label
-`app.kubernetes.io/managed-by: openclaw-enterprise`, the label
-`openclaw.dev/namespace` and the annotation `openclaw.dev/namespace-id`, both
-set to the Namespace ID. Their NetworkPolicies must use
-`networking.k8s.io/v1` and declare a `spec`.
+[Gateway routing](../../gateway-routing.md). Do not add OpenShell Workspace
+manifests to the OCE tenant namespace. OpenShell owns its separate Harness
+namespace; see [managed execution](../kubernetes-openshell-compute.md).
 
 ### Check the worker's named reads
 

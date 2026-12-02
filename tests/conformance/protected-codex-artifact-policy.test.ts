@@ -1,3 +1,4 @@
+import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { TestContext } from "node:test";
@@ -16,7 +17,6 @@ import { openShellGitRuntimeFixture } from "../helpers/openshell-git-runtime.ts"
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 
 import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
-import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import type { OpenShellNetworkPolicyRule } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 
 const native =
@@ -58,16 +58,15 @@ function sandbox(
   backend = newBackend(),
 ) {
   t.after(() => backend.client.close());
-  return new OpenShellSandboxDriver(
+  return new ManagedOpenShellSandbox(
     {
-      integrationMode: "legacy",
       gateway: {},
       kubernetes: {
         userNamespaces: false,
         serviceAccount: { mode: "gatewayConfigured" },
         sandboxDataMount: {
           subPath: "workspace",
-          mountPath: "/sandbox/enterprise",
+          mountPath: "/sandbox/oce/workspace",
           readOnly: false,
         },
       },

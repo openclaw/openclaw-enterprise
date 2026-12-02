@@ -8,10 +8,7 @@ import type {
   OpenShellSandboxExecRequest,
   OpenShellSandboxResponse,
 } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
-import {
-  OpenShellSandboxDriver,
-  type OpenShellSandboxDriverOptions,
-} from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
+import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import { WORKSPACE_DEFAULTS, WORKSPACE_DEFAULTS_ID } from "../../packages/contracts/src/index.ts";
 import { SandboxWorkspaceSetupRefusedError } from "../../packages/occ/src/index.ts";
 import { callCount, storedSandbox } from "./sandbox-driver-gateway-response-fixture.ts";
@@ -28,47 +25,22 @@ import { runNativeWorkspaceSetupCase } from "./sandbox-driver-workspace-setup-ca
 import { workspaceGatewayClient } from "./sandbox-workspace-gateway-fixture.ts";
 
 export function registerInitialWorkspaceCases(): void {
-  for (const [harnessId, integrationMode] of [
-    ["codex", "legacy"],
-    ["openclaw", "legacy"],
-    ["codex", "service"],
-    ["openclaw", "service"],
-  ] as const) {
-    test(`OpenShell ${integrationMode} delivers ${harnessId} initial workspace files privately after supervisor readiness`, async (t) => {
+  for (const harnessId of ["codex", "openclaw"] as const) {
+    test(`Managed OpenShell delivers ${harnessId} initial workspace files privately after supervisor readiness`, async (t) => {
       const gatewayClient = workspaceGatewayClient();
-      const base = buildSandboxInstallation().drivers.sandbox.configuration;
-      const managed = integrationMode === "service";
-      const { userNamespaces: _userNamespaces, ...kubernetes } = base.kubernetes;
-      const configuration: OpenShellSandboxDriverOptions = managed
-        ? {
-            ...base,
-            integrationMode,
-            gateway: {},
-            kubernetes: {
-              ...kubernetes,
-              sandboxDataMount: {
-                ...kubernetes.sandboxDataMount,
-                mountPath: "/sandbox/oce/workspace",
-              },
-            },
-          }
-        : base;
-      const driver = managed
-        ? new ManagedOpenShellSandbox(configuration, {
-            id: "openshell-sandbox",
-            implementation: "openshell",
-            backend: backendFor(gatewayClient),
-          })
-        : openShellDriver(gatewayClient, configuration);
+      const configuration = buildSandboxInstallation().drivers.sandbox.configuration;
+      const driver = new ManagedOpenShellSandbox(configuration, {
+        id: "openshell-sandbox",
+        implementation: "openshell",
+        backend: backendFor(gatewayClient),
+      });
       const {
         context,
         revision: fixtureRevision,
         requirements,
         prepared,
       } = runtimeSandboxFixture(driver, { harnessId });
-      if (managed) {
-        requirements.workspaceMounts = [];
-      }
+      requirements.workspaceMounts = [];
       const revision = completeWorkspaceRevision(fixtureRevision, requirements);
       const setup = {
         id: "initial-workspace",
@@ -120,18 +92,15 @@ export function registerInitialWorkspaceCases(): void {
 
       await provision();
       assert.equal(executions.length, 0, "private initialization waits for supervisor readiness");
-      assert.equal(prepared.length, harnessId === "openclaw" && !managed ? 1 : 0);
+      assert.equal(prepared.length, 0);
       assert.ok(sandbox, "provisioning created the Sandbox before readiness");
       sandbox = { ...sandbox, phase: "SANDBOX_PHASE_READY" };
       await provision();
       const execution = executions[0];
       assert.ok(execution, "the ready Sandbox receives its initializer request");
       assert.deepEqual(JSON.parse(execution.stdin), setup);
-      assert.equal(
-        execution.environment.OPENCLAW_WORKSPACE_DIR,
-        managed ? "/sandbox/oce/workspace" : "/sandbox/enterprise",
-      );
-      const home = managed ? "/opt/oce/managed/private/home" : "/sandbox/.openclaw-runtime/home";
+      assert.equal(execution.environment.OPENCLAW_WORKSPACE_DIR, "/sandbox/oce/workspace");
+      const home = "/opt/oce/managed/private/home";
       assert.equal(execution.environment.HOME, home);
       assert.equal(execution.environment.OPENCLAW_STATE_DIR, `${home}/.openclaw`);
       assert.equal(execution.environment.OPENCLAW_GATEWAY_REQUIRE_NAMESPACE_PROOF, "1");

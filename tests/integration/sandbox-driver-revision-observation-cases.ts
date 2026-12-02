@@ -5,6 +5,8 @@ import type {
   OpenShellSandboxResponse,
 } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import type { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
+import { storedSandbox as sandboxResponse } from "./sandbox-driver-gateway-response-fixture.ts";
+import { harnessService } from "./sandbox-driver-startup-orchestration.ts";
 import { workspaceGatewayClient } from "./sandbox-workspace-gateway-fixture.ts";
 
 type GatewayMethods = Pick<OpenShellGatewayClient, "createSandbox" | "getSandbox">;
@@ -32,14 +34,18 @@ export async function verifyRevisionProviderRetention({
     operation: "createProvider" | "updateProviderCredentials",
   ) => number;
 }) {
-  let sandboxCreates = 0;
-  const gatewayClient: RevisionGateway = workspaceGatewayClient();
+  const requestIds: string[] = [];
+  const gatewayClient = workspaceGatewayClient();
+  gatewayClient.getService = async (_workspace, sandbox, name) =>
+    harnessService(sandbox, name, "http://codex.example.test:8080/");
   gatewayClient.createSandbox = async (request) => {
-    sandboxCreates++;
-    if (sandboxCreates === 1) {
+    requestIds.push(request.requestId);
+    if (requestIds.length === 1) {
       throw new Error("CreateSandbox deadline exceeded");
     }
-    return storedSandbox(request, { serviceUrls: { "": "http://codex.example.test" } });
+    const record = storedSandbox(request, { serviceUrls: { "": "http://codex.example.test" } });
+    gatewayClient.sandboxes.set(request.name, record);
+    return record;
   };
   const provision = prepareProvision(openShellDriver(gatewayClient));
 
@@ -50,7 +56,8 @@ export async function verifyRevisionProviderRetention({
 
   await provision();
 
-  assert.equal(sandboxCreates, 2);
+  assert.equal(requestIds.length, 2);
+  assert.notEqual(requestIds[0], requestIds[1], "retry must use a fresh OpenShell request ID");
   assert.equal(callCount(gatewayClient, "createProvider"), 1);
   assert.equal(callCount(gatewayClient, "updateProviderCredentials"), 0);
   assert.equal(gatewayClient.providers.has(runtimeProvider), true);
@@ -60,27 +67,28 @@ export async function verifyForeignSandboxAnnotations({
   openShellDriver,
   prepareProvision,
 }: ProvisionDependencies) {
-  let storedSandbox: OpenShellSandboxResponse | undefined;
-  const gatewayClient: RevisionGateway = workspaceGatewayClient();
+  const gatewayClient = workspaceGatewayClient();
+  gatewayClient.getService = async (_workspace, sandbox, name) =>
+    harnessService(sandbox, name, "http://codex.example.test:8080/");
   gatewayClient.createSandbox = async (request) => {
-    storedSandbox = {
-      name: request.name,
-      workspace: request.workspace,
-      labels: structuredClone(request.labels),
-      annotations: {
-        ...structuredClone(request.annotations),
-        "example.test/foreign-owner": "foreign",
-      },
-      spec: structuredClone(request.spec),
-      serviceUrls: {},
-    };
-    return { ...storedSandbox, serviceUrls: { "": "http://codex.example.test" } };
+    const record = sandboxResponse(request);
+    gatewayClient.sandboxes.set(request.name, record);
+    return record;
   };
-  gatewayClient.getSandbox = async () => storedSandbox;
   const provision = prepareProvision(openShellDriver(gatewayClient));
-
-  await provision();
-  await assert.rejects(provision(), /without exact AgentRevision ownership and content/);
+  const { resourceName } = await provision();
+  const stored = gatewayClient.sandboxes.get(resourceName);
+  assert.ok(stored);
+  const foreign = {
+    ...stored,
+    annotations: { ...stored.annotations, "example.test/foreign-owner": "foreign" },
+  };
+  gatewayClient.sandboxes.set(resourceName, foreign);
+  await assert.rejects(
+    provision(),
+    /Stop the previous managed workload before updating its Sandbox/,
+  );
+  assert.equal(gatewayClient.sandboxes.get(resourceName), foreign);
 }
 
 export async function verifyPreparedGitCleanupRefusals({

@@ -1,3 +1,4 @@
+import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { writeFile } from "node:fs/promises";
@@ -145,7 +146,7 @@ export function createSandboxCodexHarnessChecks({
           },
           { gatewayClient },
         );
-        const driver = new OpenShellSandboxDriver(openShellWorkspaceHarnessConfiguration(), {
+        const driver = new ManagedOpenShellSandbox(openShellWorkspaceHarnessConfiguration(), {
           id: "openshell-sandbox",
           implementation: "openshell",
           backend: { ...backendFor(gatewayClient), client },
@@ -159,7 +160,7 @@ export function createSandboxCodexHarnessChecks({
       };
       assert.deepEqual(await endpoint(tls.rootCertificatePath), {
         url: "wss://harness.example.test:8080/",
-        workspaceRoot: "/sandbox/enterprise",
+        workspaceRoot: "/sandbox/oce/workspace",
         codexPermissionProfile: ":danger-full-access",
         tls: { caBundle: tls.caBundle },
       });

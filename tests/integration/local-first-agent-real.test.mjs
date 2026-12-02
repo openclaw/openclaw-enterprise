@@ -1,3 +1,4 @@
+import { setLocalSetupAudit } from "../../scripts/ci/first-agent-smoke/setup.ts";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -20,7 +21,6 @@ import {
   createApi,
   expectPersistedRuntimeAudit,
 } from "../../scripts/ci/first-agent-smoke/setup.ts";
-import { enableOpenShellAudit, expectOpenShellDecision } from "../helpers/local-openshell-audit.ts";
 import { waitFor } from "../../scripts/ci/first-agent-smoke/process.ts";
 import {
   RUNTIME_AUDIT_ACTIONS,
@@ -801,7 +801,7 @@ test(
     if (auditAdministratorPassword !== undefined) {
       assert.equal(recorded.deploymentMode, "k3d");
       sensitiveValues.add(auditAdministratorPassword);
-      await enableOpenShellAudit(chartStack, chartOptions);
+      await setLocalSetupAudit(chartStack, true, chartOptions);
       servingApi = await apiProcess(chartStack, chartOptions);
     }
     const keyFile = await stat(recorded.keyPath);
@@ -1122,15 +1122,20 @@ test(
         assert.equal(sandbox.metadata.uid, owner.uid);
         const container = pod.spec.containers.find(({ name }) => name === "agent");
         assert.ok(container, "The Sandbox must contain its native Harness");
-        const mount = container.volumeMounts.find(({ mountPath }) => mountPath === workspaceRoot);
-        assert.ok(mount?.subPath, "The native workspace must use an exact Agent storage subpath");
+        assert.equal(workspaceRoot, "/sandbox/oce/workspace");
+        const mount = container.volumeMounts.find(({ mountPath }) => mountPath === "/sandbox");
+        assert.ok(mount, "The native Harness must mount the OpenShell-managed workspace volume");
         assert.notEqual(mount.readOnly, true);
         const volume = pod.spec.volumes.find(({ name }) => name === mount.name);
-        assert.ok(volume?.persistentVolumeClaim?.claimName);
-        const workspaceStorage = {
-          claimName: volume.persistentVolumeClaim.claimName,
-          subPath: mount.subPath,
-        };
+        const claimName = volume?.persistentVolumeClaim?.claimName;
+        assert.ok(claimName);
+        const claim = await readKubernetesJson(
+          kube,
+          ["get", "pvc", claimName, "--namespace", pod.metadata.namespace],
+          "the OpenShell-managed workspace claim",
+        );
+        assert.ok(claim.metadata.uid);
+        const workspaceStorage = { claimName, uid: claim.metadata.uid };
         // Match RPC node observations to this revision's configured workspace node.
         // Kubernetes supplies the public identity independently of the setup Secret.
         const gatewayPods = await readKubernetesJson(
@@ -1171,25 +1176,13 @@ test(
         "native-initial",
         nativeRequestedAt,
       );
-      if (readAudit !== undefined) {
-        // A provider connection during enrollment already crosses the supervisor.
-        // Check its policy decision independently of the model result.
-        await nativeContext.test(
-          "OpenShell records a network decision for the enrolled Sandbox",
-          async () => {
-            const sandboxId = initialProvider.pod.metadata.labels["openshell.ai/boundary-pair"];
-            assert.ok(sandboxId);
-            await expectOpenShellDecision(readAudit, initialRevisionId, sandboxId);
-          },
-        );
-      }
       const setupSecrets = await readKubernetesJson(
         kube,
         [
           "get",
           "secrets",
           "--namespace",
-          initialProvider.pod.metadata.namespace,
+          initialProvider.gatewayPod.metadata.namespace,
           "--selector",
           `openclaw.dev/agent=${nativeAgent.id},openclaw.dev/namespace=${nativeNamespace.id}`,
         ],
@@ -1203,7 +1196,13 @@ test(
       const readSetup = async () => {
         const secret = await readKubernetesJson(
           kube,
-          ["get", "secret", setupName, "--namespace", initialProvider.pod.metadata.namespace],
+          [
+            "get",
+            "secret",
+            setupName,
+            "--namespace",
+            initialProvider.gatewayPod.metadata.namespace,
+          ],
           "the retained native setup Secret",
         );
         assert.equal(secret.metadata.labels?.["openclaw.dev/namespace"], nativeNamespace.id);
@@ -1396,9 +1395,10 @@ test(
       // An aged-out receipt may be empty; the exact Secret, setup digest,
       // device, revision, retained files and real model/exec proofs still apply.
       assert.notEqual(replacementProvider.pod.metadata.uid, initialProvider.pod.metadata.uid);
-      assert.notEqual(
+      assert.equal(
         replacementProvider.sandbox.metadata.uid,
         initialProvider.sandbox.metadata.uid,
+        "OpenShell must replace the Harness without recreating its Sandbox",
       );
       assert.deepEqual(replacementProvider.workspaceStorage, initialProvider.workspaceStorage);
       await checkNormalChat(
@@ -1444,6 +1444,45 @@ test(
         "The resumed exec must read the relative file written before redeployment",
       );
       await checkAudit(replacement.id, replacementNativeProof);
+
+      // The Agent API must remove both OpenShell-owned resources; cluster cleanup
+      // alone would not show that the normal deletion workflow can release them.
+      await request("DELETE", nativePath);
+      await waitUntil(
+        "final deletion of the native Sandbox and workspace",
+        async () => {
+          const remaining = await request("GET", `${base}/agents`);
+          if (remaining.some(({ id }) => id === nativeAgent.id)) {
+            return false;
+          }
+          for (const [kind, name] of [
+            ["sandboxes.agents.x-k8s.io", replacementProvider.sandbox.metadata.name],
+            ["persistentvolumeclaim", replacementProvider.workspaceStorage.claimName],
+          ]) {
+            const found = await readKubernetes(
+              kube,
+              [
+                "get",
+                kind,
+                name,
+                "--namespace",
+                replacementProvider.pod.metadata.namespace,
+                "--ignore-not-found",
+                "-o",
+                "name",
+              ],
+              "retained OpenShell resources after Agent deletion",
+              undefined,
+              nativeContext.signal,
+            );
+            if (found.trim() !== "") {
+              return false;
+            }
+          }
+          return true;
+        },
+        { timeoutMs: 4 * 60_000, intervalMs: 2000 },
+      );
     };
     // Distinct Agents and sources share only the already-ready Namespace. Keep
     // mutation/denial checks below the join and retain each real identity proof.

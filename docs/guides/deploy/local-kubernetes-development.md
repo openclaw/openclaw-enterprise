@@ -159,14 +159,15 @@ mounts its service key and public CA only into the controller and
 Installation. It enables OCC native administration, publishes loopback HTTPS
 for console and Agent hosts, and prints the browser CA path.
 `OCC_DEVELOPMENT_BROWSER_PORT` must differ from Compose and k3d API ports.
-Skip manual hybrid routing.
+The Compose controller and worker use the administrator kubeconfig for the
+disposable k3d cluster created by the launcher. Do not use this profile with
+an existing or production cluster. Skip manual hybrid routing.
 
 Runtime changes need [explicit source verification](../../../deploy/runtime/README.md#verify-runtime-source).
 
 Image preparation requires [host registry access](../operate/troubleshooting.md#local-agent-sandbox-controller-image-pull-fails).
 For reviewed local charts and manifests, set
-`OCC_DEVELOPMENT_OPENSHELL_HELM_CHART`,
-`OCC_DEVELOPMENT_OPENSHELL_WORKSPACE_HELM_CHART`, and
+`OCC_DEVELOPMENT_OPENSHELL_HELM_CHART` and
 `OCC_DEVELOPMENT_OPENSHELL_AGENT_SANDBOX_MANIFEST` to absolute paths.
 To test a candidate release, [select its OpenShell images by digest](local-openshell-images.md).
 

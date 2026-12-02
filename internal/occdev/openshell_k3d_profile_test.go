@@ -145,9 +145,7 @@ func TestKubernetesOnlyClusterPinsItsNodeAndKeepsVerifiedImages(t *testing.T) {
 
 func TestKubernetesOnlyOpenShellInstallationUsesInClusterServices(t *testing.T) {
 	state := kubernetesOnlyOpenShellState(t)
-	assets := &openShellDevelopmentAssets{workspaceResources: []any{map[string]any{
-		"apiVersion": "v1", "kind": "ServiceAccount", "metadata": map[string]any{"name": "openshell-sandbox"},
-	}}}
+	assets := &openShellDevelopmentAssets{}
 	if err := writeInstallation(state, "runtime@"+profileTestDigest, assets, "10.43.0.50", "", "10.42.0.1/32"); err != nil {
 		t.Fatal(err)
 	}
@@ -165,13 +163,16 @@ func TestKubernetesOnlyOpenShellInstallationUsesInClusterServices(t *testing.T) 
 		"endpoint: https://openshell-gateway.oce-system.svc.cluster.local:8080",
 		"requestTimeoutMs: 30000",
 		"mode: inCluster",
-		"integrationMode: legacy",
-		"operatorWorkspaceResources:",
+		"mountPath: /sandbox/oce/workspace",
 		"userNamespaces: false",
-		`openshell.ai/openclaw-workspace: "true"`,
 	} {
 		if !strings.Contains(text, required) {
 			t.Fatalf("installation.yaml is missing %q", required)
+		}
+	}
+	for _, removed := range []string{"integrationMode:", "sandboxNamePrefix:", "operatorWorkspaceResources:"} {
+		if strings.Contains(text, removed) {
+			t.Fatalf("installation.yaml still contains %q", removed)
 		}
 	}
 	// Default Gateway authentication must not opt into static-inference authority.
@@ -192,15 +193,6 @@ func TestKubernetesOnlyOpenShellInstallationUsesInClusterServices(t *testing.T) 
 			Sandbox struct {
 				Configuration struct {
 					StartupDelayMs *int `yaml:"startupDelayMs"`
-					Gateway        struct {
-						NetworkPolicyResources []struct {
-							Spec struct {
-								PodSelector struct {
-									MatchLabels map[string]string `yaml:"matchLabels"`
-								} `yaml:"podSelector"`
-							} `yaml:"spec"`
-						} `yaml:"networkPolicyResources"`
-					} `yaml:"gateway"`
 				} `yaml:"configuration"`
 			} `yaml:"sandbox"`
 			Compute struct {
@@ -224,13 +216,6 @@ func TestKubernetesOnlyOpenShellInstallationUsesInClusterServices(t *testing.T) 
 	}
 	if installation.Drivers.TokenService.ID != "occ" || strings.Contains(text, "credential_gateway:") {
 		t.Fatal("the local OpenShell profile must use OCC TokenService for Source enrollment")
-	}
-	// Only OpenShell supervisors may use the tenant callback egress rule.
-	if len(sandbox.Gateway.NetworkPolicyResources) == 0 || !reflect.DeepEqual(
-		sandbox.Gateway.NetworkPolicyResources[0].Spec.PodSelector.MatchLabels,
-		map[string]string{"openshell.ai/managed-by": "openshell", "openshell.ai/boundary-role": "supervisor"},
-	) {
-		t.Fatalf("unexpected OpenShell callback selector: %+v", sandbox.Gateway.NetworkPolicyResources)
 	}
 	compute := installation.Drivers.Compute.Configuration
 	// Agent Gateways reach the OpenShell gateway that this profile installs in its
@@ -267,9 +252,7 @@ func TestKubernetesOnlyOpenShellGatewayAdmitsOnlyItsClients(t *testing.T) {
 	if ingress == nil {
 		t.Fatal("missing OpenShell gateway ingress policy")
 	}
-	// The worker provisions Sandboxes, the API registers credential sources,
-	// supervisors call back, and dedicated Agent Gateways relay to OpenShell-exposed
-	// Harnesses. No other OCE component or tenant workload is admitted.
+	// API, worker and Agent Gateway access is separate from the managed supervisor rule.
 	expected := jsonValue(t, []any{
 		map[string]any{"podSelector": map[string]any{
 			"matchLabels": map[string]string{"app.kubernetes.io/name": "openclaw-enterprise", "app.kubernetes.io/instance": "openclaw-enterprise"},
@@ -277,15 +260,6 @@ func TestKubernetesOnlyOpenShellGatewayAdmitsOnlyItsClients(t *testing.T) {
 				"key": "app.kubernetes.io/component", "operator": "In", "values": []string{"api", "worker"},
 			}},
 		}},
-		map[string]any{
-			"namespaceSelector": map[string]any{
-				"matchLabels":      map[string]string{"openshell.ai/openclaw-workspace": "true"},
-				"matchExpressions": []any{map[string]any{"key": "openclaw.dev/namespace", "operator": "Exists"}},
-			},
-			"podSelector": map[string]any{"matchLabels": map[string]string{
-				"openshell.ai/managed-by": "openshell", "openshell.ai/boundary-role": "supervisor",
-			}},
-		},
 		map[string]any{
 			"namespaceSelector": map[string]any{
 				"matchExpressions": []any{map[string]any{"key": "openclaw.dev/gateway-namespace", "operator": "Exists"}},
@@ -363,9 +337,11 @@ func TestKubernetesOnlyOpenShellGatewayInstallsImportedImagesBehindAClusterIP(t 
 				"kubectl": `"get namespace oce-system") ;;
 "create secret generic openshell-gateway-jwt-keys "*) ;;
 "rollout status deployment/agent-sandbox-controller "*) ;;
+"-n kube-system get deployment/local-path-provisioner "*) printf 'local-path-provisioner:test' ;;
+"-n kube-system get configmap/local-path-config "*) printf 'apiVersion: v1\nkind: Pod\n' ;;
+"-n kube-system rollout status deployment/occ-openshell-workspace "*) ;;
 "apply -f "*) ;;`,
 				"helm": `"show chart "*) ;;
-"template openshell-workspace "*) printf 'apiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: openshell-sandbox\n' ;;
 "upgrade --install openshell-gateway "*) ;;`,
 			})
 			var stdout bytes.Buffer
@@ -378,7 +354,6 @@ func TestKubernetesOnlyOpenShellGatewayInstallsImportedImagesBehindAClusterIP(t 
 				}
 			}
 			r.env["OCC_DEVELOPMENT_OPENSHELL_HELM_CHART"] = chart
-			r.env["OCC_DEVELOPMENT_OPENSHELL_WORKSPACE_HELM_CHART"] = chart
 			r.env["OCC_DEVELOPMENT_OPENSHELL_AGENT_SANDBOX_MANIFEST"] = manifest
 			assets, err := r.prepareOpenShell(context.Background(), state, time.Minute)
 			if err != nil {
@@ -399,10 +374,11 @@ func TestKubernetesOnlyOpenShellGatewayInstallsImportedImagesBehindAClusterIP(t 
 				"--set=sandboxRuntime.image.pullPolicy=Never",
 				"--set=supervisor.image.pullPolicy=Never",
 				"--set=workspaceResources.enabled=false",
-				"--set=server.drivers.kubernetes.allowDriverConfig=true",
+				"--set=server.drivers.kubernetes.allowDriverConfig=false",
 				"--set=server.drivers.kubernetes.resourceAdmission.enabled=false",
-				"--set-string=server.drivers.kubernetes.workspaceMode=operator",
-				"--set-string=server.drivers.kubernetes.operatorNamespaceLabel=openshell.ai/openclaw-workspace=true",
+				"--set-string=server.drivers.kubernetes.workspaceMode=managed",
+				"--set-string=server.workspaceStorageClass=occ-openshell-workspace",
+				"OPENSHELL_ENABLE_SANDBOX_UPDATES",
 				// One OCC caller serves every Namespace; OpenShell's default of 1000 admissions is too low.
 				`--set=gatewayConfig.openshell\.gateway.mutation_admission_limit_per_caller=5000`,
 				`--set=gatewayConfig.openshell\.gateway.enable_gateway_service_routing=true`,

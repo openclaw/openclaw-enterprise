@@ -19,10 +19,16 @@ export CLUSTER_DOMAIN
 printf 'Cluster DNS domain: %s\n' "$CLUSTER_DOMAIN"
 ```
 
+Set `OPENSHELL_WORKSPACE_STORAGE_CLASS` to a StorageClass that provisions a
+writable `/sandbox` mount for the OpenShell runtime user. If the directory is
+group- or world-writable, it must have the sticky bit. Confirm this with the
+storage administrator before installing OpenShell.
+
 ```bash
 assets="$RUN_DIR/kubernetes"
 jq -n --arg registry "${SANDBOX_REGISTRY:?}" \
   --arg storageClass "${STORAGE_CLASS:?}" \
+  --arg workspaceStorageClass "${OPENSHELL_WORKSPACE_STORAGE_CLASS:?}" \
   --arg clusterDomain "${CLUSTER_DOMAIN:?}" \
   --arg repository "${SANDBOX_REPOSITORY:?}" -f "$assets/openshell-values.jq" \
   > "$RUN_DIR/openshell.json"
@@ -221,13 +227,6 @@ TENANT_NAMESPACE=$(kubectl get ns -l "openclaw.dev/namespace=$namespace" -o json
   jq -er '.items|select(length==1)|first.metadata.name')
 worker_sa="$PLATFORM_NS:openclaw-enterprise-worker"
 api_sa="$PLATFORM_NS:openclaw-enterprise-api"
-kubectl -n "$TENANT_NAMESPACE" create role oce-workspace-provisioner \
-  --verb=get,list,watch,create,update,patch,delete --resource=roles,rolebindings \
-  --dry-run=client -o json |
-  jq '.rules += [{apiGroups:["rbac.authorization.k8s.io"],resources:["roles"],
-    resourceNames:["openshell-workspace-sandbox"],verbs:["bind","escalate"]}]' | kubectl create -f -
-kubectl -n "$TENANT_NAMESPACE" create rolebinding oce-workspace-provisioner \
-  --role=oce-workspace-provisioner --serviceaccount="$worker_sa"
 kubectl -n "$TENANT_NAMESPACE" create rolebinding oce-api-secrets \
   --clusterrole=oce-openclaw-tenant-api --serviceaccount="$api_sa"
 kubectl -n "$TENANT_NAMESPACE" create rolebinding oce-api-configuration \

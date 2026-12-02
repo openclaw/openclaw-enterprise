@@ -497,13 +497,6 @@ export async function loadStartupConfigurationSnapshot(options: {
   });
 }
 
-interface BundledOpenShellSandboxDriverModule extends DriverImplementation {
-  readonly OpenShellSandboxDriver: new (
-    configuration: ConfigurationRecord,
-    selection: OpenShellSandboxDriverSelection,
-  ) => SandboxDriver;
-}
-
 /**
  * Validate `drivers.credential_proxy.requestCapacity`, the request registry's in-memory bounds
  * per API process, and fill omitted bounds. Each fault names its field, never its value.
@@ -989,7 +982,6 @@ export async function loadInstallationConfiguration(options: {
   readonly gatewayRuntimeAudit?: NonNullable<
     ConstructorParameters<typeof KubernetesComputeDriver>[1]
   >["gatewayRuntimeAudit"];
-  readonly sandboxRuntimeAudit?: OpenShellSandboxDriverSelection["runtimeAudit"];
   /** Real-runtime tests replace the transport or the Driver; never a production path. */
   readonly createOpenShellBackend?: (
     definition: OpenShellBackendDefinition,
@@ -1416,18 +1408,10 @@ async function composeInstallationConfiguration(
       "Staged Strands Box requires the bundled Sandbox, OCC TokenService and no additional network grants.",
     );
   }
-  const openShellServiceIntegration =
-    kubernetesCompute &&
-    sandbox !== undefined &&
-    sandboxPackage === undefined &&
-    (sandbox.configuration as unknown as OpenShellSandboxDriverOptions).integrationMode ===
-      "service";
-  if (openShellServiceIntegration && environment.OCC_CHART_OPENSHELL_AUDIT === "true") {
-    throw new Error(
-      "OpenShell network audit requires a separate Sandbox per revision (integrationMode: legacy).",
-    );
+  if (bundledSandboxPackage && environment.OCC_CHART_OPENSHELL_AUDIT === "true") {
+    throw new Error("OpenShell network audit is not supported with managed OpenShell Sandboxes.");
   }
-  if (openShellServiceIntegration && options.createSandboxDriver !== undefined) {
+  if (bundledSandboxPackage && options.createSandboxDriver !== undefined) {
     throw new Error(
       "Managed Kubernetes + OpenShell Compute requires its bundled Sandbox collaborator.",
     );
@@ -1464,15 +1448,10 @@ async function composeInstallationConfiguration(
     configuration: Readonly<Record<string, unknown>>,
     selection: OpenShellSandboxDriverSelection,
   ): SandboxDriver =>
-    openShellServiceIntegration
-      ? new ManagedOpenShellSandbox(
-          configuration as unknown as OpenShellSandboxDriverOptions,
-          selection,
-        )
-      : new bundledSandboxPackage!.OpenShellSandboxDriver(configuration, {
-          ...selection,
-          ...(options.sandboxRuntimeAudit && { runtimeAudit: options.sandboxRuntimeAudit }),
-        });
+    new ManagedOpenShellSandbox(
+      configuration as unknown as OpenShellSandboxDriverOptions,
+      selection,
+    );
   const secret = selected(
     secretSelection,
     "secret",
@@ -1497,15 +1476,9 @@ async function composeInstallationConfiguration(
         "A preprovisioned Namespace requires single-cluster bundled Kubernetes and OpenShell Drivers with Credential Proxy and gateway routing.",
       );
     }
-    const workspace = (sandboxSelection.configuration as unknown as OpenShellSandboxDriverOptions)
-      .gateway;
     preprovisionedNamespace = new PreprovisionedKubernetesNamespace(
       namespaceBinding,
       k.gatewayRouting,
-      [
-        ...(workspace.operatorWorkspaceResources ?? []),
-        ...(workspace.networkPolicyResources ?? []),
-      ].filter((resource) => resource.kind === "NetworkPolicy"),
     );
   }
   if (repositoryDeliveryMode === "native") {
@@ -1810,8 +1783,6 @@ async function composeInstallationConfiguration(
           id: sandbox.id,
           implementation: sandbox.implementation,
           backend: openShell!,
-          operatorOwnedKubernetesResources: preprovisionedNamespace !== undefined,
-          stagedRepositoryPolicy: repositoryDeliveryMode === "token-service",
         }),
       };
     }
@@ -1820,7 +1791,6 @@ async function composeInstallationConfiguration(
     const capabilities = createOpenShellCapabilities({
       sandbox,
       backend: openShell!,
-      operatorOwnedKubernetesResources: preprovisionedNamespace !== undefined,
       createSandbox: createOpenShellSandbox,
       repository: repositoryDelivery,
       proxy: {
@@ -2079,7 +2049,7 @@ async function composeInstallationConfiguration(
   });
 }
 
-async function loadBundledOpenShellSandboxDriver(): Promise<BundledOpenShellSandboxDriverModule> {
+async function loadBundledOpenShellSandboxDriver(): Promise<DriverImplementation> {
   const modulePath = "../drivers/sandbox/openshell/driver.ts";
   let imported: unknown;
   try {
@@ -2089,14 +2059,13 @@ async function loadBundledOpenShellSandboxDriver(): Promise<BundledOpenShellSand
   }
   const module = object(imported, "drivers.sandbox bundled OpenShell exports");
   if (
-    typeof module.OpenShellSandboxDriver !== "function" ||
     typeof module.validateConfiguration !== "function" ||
     typeof module.configurationSchema !== "object" ||
     module.configurationSchema === null
   ) {
     throw new Error("drivers.sandbox bundled OpenShell module is not a valid Driver package.");
   }
-  return module as unknown as BundledOpenShellSandboxDriverModule;
+  return module as unknown as DriverImplementation;
 }
 
 function validateCreatedSandboxDriver(

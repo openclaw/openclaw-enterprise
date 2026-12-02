@@ -1,3 +1,4 @@
+import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
@@ -41,7 +42,6 @@ import {
   compileOpenShellBoundGitRule,
   openShellGitNetworkDefaults,
 } from "../../apps/controller/src/drivers/sandbox/openshell/git-network-policy.ts";
-import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import { OpenShellAdmissionLimitError } from "../../apps/controller/src/backends/openshell/gateway-errors.ts";
 import {
   admitRepositoryNetworkPolicy,
@@ -3974,6 +3974,7 @@ async function verifyScopedRestReadback(
   } = await selectedV5(t, true, undefined, { permissions, ...(outside && { outside }) });
   const client = fixtureClient(f);
   let created: Awaited<ReturnType<RuntimeClient["createSandbox"]>> | undefined;
+  let serviceExposures: Parameters<RuntimeClient["createSandbox"]>[0]["serviceExposures"] = [];
   const getSandbox = client.getSandbox.bind(client);
   client.getSandbox = async (...args) => created ?? getSandbox(...args);
   client.getWorkspace = async (name) => ({ id: "workspace-id-one", name, labels: {} });
@@ -3988,6 +3989,13 @@ async function verifyScopedRestReadback(
     ...(await createProvider(request, signal)),
     config: request.config ?? {},
   });
+  client.getPolicyStatus = async ({ workspace, sandbox }) => {
+    assert.equal(workspace, created?.workspace);
+    assert.equal(sandbox, created?.name);
+    const policy = asRecord(created?.spec?.policy);
+    assert.ok(policy);
+    return { activeVersion: 1, version: 1, state: "POLICY_STATUS_LOADED", policy };
+  };
   let observedSource = false;
   client.getSandboxPolicyStatus = async () => {
     assert.ok(created?.spec?.policy);
@@ -3998,6 +4006,7 @@ async function verifyScopedRestReadback(
     };
   };
   client.createSandbox = async (request) => {
+    serviceExposures = request.serviceExposures;
     created = {
       ...request,
       id: f.sandbox.id,
@@ -4005,6 +4014,25 @@ async function verifyScopedRestReadback(
       serviceUrls: { "": "http://192.0.2.2:8090" },
     };
     return created;
+  };
+  client.getService = async (workspace, sandbox, service) => {
+    assert.equal(workspace, created?.workspace);
+    assert.equal(sandbox, created?.name);
+    const exposure = serviceExposures.find((entry) => entry.service === service);
+    if (exposure === undefined) {
+      return undefined;
+    }
+    return {
+      sandbox,
+      name: service,
+      targetPort: exposure.targetPort,
+      authorizationMode:
+        exposure.authorizationMode === "bearer_passthrough"
+          ? "SERVICE_AUTHORIZATION_MODE_BEARER_PASSTHROUGH"
+          : "SERVICE_AUTHORIZATION_MODE_STRIP",
+      advertisedUrl: "http://192.0.2.2:8090",
+      url: "http://192.0.2.2:8090",
+    };
   };
   const options = {
     middlewareName: "oce-prepared-git",
@@ -4016,16 +4044,15 @@ async function verifyScopedRestReadback(
     drivers: { sandbox: "openshell" },
     client: new OpenShellGateway({ serviceName: "openshell" }, { gatewayClient: client }),
   };
-  const sandbox = new OpenShellSandboxDriver(
+  const sandbox = new ManagedOpenShellSandbox(
     {
-      integrationMode: "legacy",
       gateway: {},
       kubernetes: {
         userNamespaces: false,
         serviceAccount: { mode: "gatewayConfigured" },
         sandboxDataMount: {
           subPath: "workspace",
-          mountPath: "/sandbox/enterprise",
+          mountPath: "/sandbox/oce/workspace",
           readOnly: false,
         },
       },
@@ -4130,14 +4157,7 @@ async function verifyScopedRestReadback(
           content: 'model = "synthetic"',
         },
       ],
-      workspaceMounts: [
-        {
-          claimName: "workspace-codex",
-          subPath: "workspace",
-          mountPath: "/sandbox/enterprise",
-          readOnly: false,
-        },
-      ],
+      workspaceMounts: [],
       retainedDirectories: [],
       proxyWiring,
     },

@@ -5,8 +5,6 @@ import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
-import type { AgentRevision, SandboxDriver } from "../../packages/contracts/src/index.ts";
-import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import {
   createKubernetesComputeDriver,
   harnessWorkspacePreparationScript,
@@ -16,7 +14,7 @@ import {
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import type { createKubernetesClientConfiguration } from "../../apps/controller/src/drivers/kubernetes/client.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
-import { options, routedRevision, tenant } from "../helpers/kubernetes-routed-scenarios.mjs";
+import { options, tenant } from "../helpers/kubernetes-routed-scenarios.mjs";
 import { resourceRecord, resourceRecords } from "../helpers/kubernetes-rendered-resources.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 
@@ -371,21 +369,10 @@ type HarnessRender = (
   environment?: Record<string, string>,
   scratch?: ScratchVolume,
 ) => { driver: KubernetesComputeDriver; pod: unknown };
-type ScratchCompute = (bindings?: readonly ScratchVolume[]) => KubernetesComputeDriver;
 type RequirementsForLaunch = (
   driver: KubernetesComputeDriver,
   owner: HarnessOwner,
 ) => (scratch?: ScratchVolume) => unknown;
-type ScratchOperations = {
-  scratchAdmission(driver: KubernetesComputeDriver, revision: AgentRevision): unknown;
-  sandboxDriver(driver: KubernetesComputeDriver): unknown;
-  codexLaunch(
-    driver: KubernetesComputeDriver,
-    revision: AgentRevision,
-    sandbox: SandboxDriver,
-  ): unknown;
-  runtimeAdmission(driver: KubernetesComputeDriver, revision: AgentRevision): unknown;
-};
 const claimVolume = "openclaw-workspace";
 const nodePath = "/home/node/.openclaw-node";
 const homePath = "/home/node/.codex";
@@ -402,24 +389,6 @@ function renderedPod(value: unknown) {
 
 function volumeMounts(container: Record<string, unknown>) {
   return resourceRecords(container.volumeMounts, "container volume mounts");
-}
-
-function scratchAdmission(
-  operations: ScratchOperations,
-  driver: KubernetesComputeDriver,
-  revision: AgentRevision,
-) {
-  const admission = resourceRecord(
-    operations.scratchAdmission(driver, revision),
-    "scratch admission",
-  );
-  assert.ok(Object.hasOwn(admission, "runtime"), "scratch admission must contain runtime");
-  const runtime = admission.runtime;
-  assert.ok(
-    runtime === undefined || typeof runtime === "string",
-    "scratch admission runtime must be a string or undefined",
-  );
-  return { binding: admission.binding, runtime };
 }
 
 export async function checkDedicatedHarnessClaim(
@@ -575,53 +544,5 @@ export function checkScratchRequirements(
       withoutScratch.workspaceMounts,
       "Harness workspace mounts without scratch",
     ).some(({ mountPath }) => mountPath === "/sandbox/scratch"),
-  );
-}
-
-const createSiblingRevision: (
-  driver: KubernetesComputeDriver,
-  overrides: Required<Pick<AgentRevision, "agentId" | "sandboxDriverId">>,
-) => AgentRevision = routedRevision;
-
-export function checkPinnedScratchAdmission(
-  scratchCompute: ScratchCompute,
-  scratchRevision: (driver: KubernetesComputeDriver) => AgentRevision,
-  operatorBinding: ScratchVolume,
-  operations: ScratchOperations,
-) {
-  const original = scratchCompute([operatorBinding]);
-  const admitted = scratchRevision(original);
-  const replacement = scratchCompute([
-    { ...operatorBinding, claimName: "replacement", claimUid: "new-uid" },
-  ]);
-  const withoutScratch = scratchRevision(scratchCompute());
-  assert.deepEqual(scratchAdmission(operations, replacement, admitted).binding, operatorBinding);
-  const sandbox = operations.sandboxDriver(replacement);
-  assert.ok(sandbox instanceof OpenShellSandboxDriver);
-  assert.equal(
-    resourceRecord(operations.codexLaunch(replacement, admitted, sandbox), "Codex launch")
-      .openShellProgram,
-    "ordinary",
-  );
-  assert.equal(operations.runtimeAdmission(replacement, admitted), undefined);
-  assert.equal(scratchAdmission(operations, original, withoutScratch).binding, undefined);
-  assert.equal(
-    scratchAdmission(operations, scratchCompute(), admitted).runtime,
-    scratchAdmission(operations, original, admitted).runtime,
-  );
-  const sibling = createSiblingRevision(original, {
-    agentId: "sibling",
-    sandboxDriverId: "scratch-openshell",
-  });
-  assert.equal(sibling.agentId, "sibling");
-  assert.equal(sibling.sandboxDriverId, "scratch-openshell");
-  assert.equal(scratchAdmission(operations, original, sibling).binding, undefined);
-  assert.throws(
-    () => scratchAdmission(operations, original, { ...admitted, namespaceId: "foreign" }),
-    /scratch volume admission is invalid/,
-  );
-  assert.throws(
-    () => scratchAdmission(operations, original, { ...admitted, agentId: "foreign" }),
-    /scratch volume admission is invalid/,
   );
 }

@@ -94,10 +94,8 @@ Harnesses require the Sandbox's `validateWorkspaceSetup(harness, configuration)`
 Compute delegates validation of the relocated workspace, or returns `409` before
 staging inputs. Preparation repeats this check.
 
-In operator mode, OpenShell prepares native Harness PVC subpaths without documents.
-It preserves entries and checks ownership/mode; UID-fenced preparer deletion and
-writer termination precede Sandbox creation. See
-[OpenShell preparation](openshell-sandbox-provisioning.md#3-validate-and-serialize-the-sandbox).
+OpenShell prepares its retained workspace in the Sandbox before the Harness
+starts. See [managed workspace startup](openshell-managed-workload.md).
 
 `apps/controller/src/drivers/compute/kubernetes/index.ts:harnessLaunch`
 hands Sandbox the [setup identity and exact Secret reference](../reference/drivers/sandbox.md#provisioning-inputs).

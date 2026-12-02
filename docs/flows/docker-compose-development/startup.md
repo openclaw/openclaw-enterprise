@@ -39,7 +39,7 @@ graph TD
   F2 -- "Yes" --> F3["<b>Expose browser endpoint</b><br/>Loopback HTTPS console and Agent hosts"]
   F3 --> F4["<b>Admit exact browser origin</b><br/>Trusted bridge peer only"]
   F4 --> R
-  F3 --> H["<b>Own Workspace</b><br/>OpenShell operator mode"]
+  F3 --> H["<b>Own Workspace</b><br/>OpenShell managed workspace"]
   E --> R
   R -- "Validated cni0 source" --> G
   R -- "Deadline or query failure" --> X["<b>Fail startup</b><br/>Skip Installation writing"]
@@ -313,10 +313,8 @@ images. Unlisted sources or failed pulls keep the original reference and filter.
 `internal/occdev/status_proxy_k3d.go:developmentStatusProxySource` before
 `writeInstallation`, retaining caller context for node inventory.
 
-`internal/occdev/up.go:poll` bounds route queries to two minutes through
-`exec.CommandContext`; deadline or cancellation stops blocked queries.
-`developmentStatusProxyCidr` requires one non-network IPv4 `cni0` source in the
-Pod CIDR and returns `/32`. Errors stop Installation writing and trigger cleanup.
+Route queries time out after two minutes. `developmentStatusProxyCidr` returns
+one `cni0` source `/32` within the Pod CIDR. Failure stops startup and triggers cleanup.
 
 `internal/occdev/kubernetes.go:writeInstallation` then selects Kubernetes Compute,
 Configuration, and Secret Drivers with native IAM; without OpenShell,
@@ -325,8 +323,7 @@ sandbox check. Its runtime sets the transport Secret prefix, gateway
 storage class, and memory limits
 of 4 GiB per gateway and 6 GiB per Harness.
 
-Compose installs OpenShell in k3d operator workspace mode; see the
-[OpenShell provisioning flow](../openshell-sandbox-provisioning.md#0-create-the-development-control-plane).
+Compose uses [managed OpenShell](../openshell-sandbox-provisioning.md#0-create-the-development-control-plane).
 
 `internal/occdev/compose_routing.go:prepareComposePrivateFiles` builds selected services
 before `--no-build` startup. Both Compose Kubernetes profiles assign browser TLS

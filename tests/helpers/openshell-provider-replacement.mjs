@@ -289,19 +289,11 @@ async function prepareInstallation(
   };
 }
 
-export async function verifyOpenShellTemplateResources(context, inputFile, workspaceMode) {
+export async function verifyOpenShellTemplateResources(context, inputFile) {
   const input = await readInput(inputFile);
   assert.equal(input.disposable, true, "Resource proof requires a disposable installation");
   assert.equal(input.existingCluster, undefined);
-  assert.ok(["operator", "managed"].includes(workspaceMode));
   assert.ok(input.expectedResources, "Supply independently expected Agent container resources");
-  if (workspaceMode === "operator") {
-    assert.ok(input.expectedMounts?.length, "Select the approved operator mounts");
-    for (const mount of input.expectedMounts) {
-      assert.ok(mount.mountPath?.startsWith("/sandbox/"));
-      assert.ok(mount.subPath, "Select the approved PVC subpath, not just its mount path");
-    }
-  }
 
   const { kubeconfigPath, kubernetesContext, harnessNamespace } = input;
   assert.ok(
@@ -309,19 +301,38 @@ export async function verifyOpenShellTemplateResources(context, inputFile, works
     "Select this installation's kubeconfig and context",
   );
   assert.match(harnessNamespace, /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/);
-  const { fixture, gateway, workspace, signal, deploy, turn, createAgent } =
+  const { api, base, fixture, gateway, workspace, signal, wait, deploy, turn, createAgent } =
     await prepareInstallation(context, input, { selection: { kubeconfigPath, kubernetesContext } });
   const agent = await createAgent();
   const revision = await deploy(agent);
-  const pods = await fixture.resources("pods", harnessNamespace);
-  const candidates = pods.filter(
-    (entry) =>
-      !entry.metadata.deletionTimestamp &&
-      entry.metadata.labels?.["openclaw.dev/agent"] === agent.id &&
-      entry.spec.containers.some((container) => container.name === "agent"),
-  );
-  assert.equal(candidates.length, 1, "OpenShell must create one real Agent Pod");
-  const [pod] = candidates;
+  const readHarness = async (revisionId) => {
+    const pods = await fixture.resources("pods", harnessNamespace);
+    const candidates = pods.filter(
+      (entry) =>
+        !entry.metadata.deletionTimestamp &&
+        entry.metadata.labels?.["openclaw.dev/agent"] === agent.id &&
+        entry.metadata.labels?.["openclaw.dev/revision"] === revisionId &&
+        entry.spec.containers.some((container) => container.name === "agent"),
+    );
+    assert.equal(
+      candidates.length,
+      1,
+      "OpenShell must create one real Agent Pod for the active revision",
+    );
+    return candidates[0];
+  };
+  const readClaimIdentity = async (pod) => {
+    const container = pod.spec.containers.find(({ name }) => name === "agent");
+    const mount = container.volumeMounts.find(({ mountPath }) => mountPath === "/sandbox");
+    assert.ok(mount && mount.readOnly !== true);
+    const volume = pod.spec.volumes.find(({ name }) => name === mount.name);
+    const name = volume?.persistentVolumeClaim?.claimName;
+    assert.ok(name);
+    const claim = await fixture.resource("persistentvolumeclaim", name, harnessNamespace);
+    assert.ok(claim.metadata.uid);
+    return { name, uid: claim.metadata.uid };
+  };
+  const pod = await readHarness(revision.id);
   const owner = pod.metadata.ownerReferences?.find(
     (ref) => ref.controller && ref.kind === "Sandbox",
   );
@@ -349,73 +360,61 @@ export async function verifyOpenShellTemplateResources(context, inputFile, works
   assert.deepEqual(container.resources, input.expectedResources);
   assert.equal(container.resources.requests["ephemeral-storage"], "256Mi");
   assert.equal(container.resources.limits["ephemeral-storage"], "1Gi");
-  if (workspaceMode === "managed") {
-    assert.equal(current.spec.template.driver_config, undefined);
-    // A negative control distinguishes disabled caller config from merely omitting
-    // it in a permissive installation. Cleanup removes an unexpectedly accepted probe.
-    const probeName = `rp-${randomUUID().slice(0, 12)}`;
-    const probeId = randomUUID();
-    try {
-      await assert.rejects(
-        gateway.createSandbox(
-          {
-            name: probeName,
-            workspace,
-            requestId: randomUUID(),
-            labels: {},
-            annotations: { "openclaw.dev/probe-id": probeId },
-            serviceExposures: [],
-            spec: {
-              command: ["/bin/true"],
-              policy: current.spec.policy,
-              template: {
-                image: current.spec.template.image,
-                driver_config: {
-                  fields: {
-                    kubernetes: {
-                      structValue: {
-                        fields: { pod: { structValue: { fields: {} } } },
-                      },
+  assert.equal(current.spec.template.driver_config, undefined);
+  // A negative control distinguishes disabled caller config from merely omitting
+  // it in a permissive installation. Cleanup removes an unexpectedly accepted probe.
+  const probeName = `rp-${randomUUID().slice(0, 12)}`;
+  const probeId = randomUUID();
+  try {
+    await assert.rejects(
+      gateway.createSandbox(
+        {
+          name: probeName,
+          workspace,
+          requestId: randomUUID(),
+          labels: {},
+          annotations: { "openclaw.dev/probe-id": probeId },
+          serviceExposures: [],
+          spec: {
+            command: ["/bin/true"],
+            policy: current.spec.policy,
+            template: {
+              image: current.spec.template.image,
+              driver_config: {
+                fields: {
+                  kubernetes: {
+                    structValue: {
+                      fields: { pod: { structValue: { fields: {} } } },
                     },
                   },
                 },
               },
             },
           },
-          signal(),
-        ),
-        (error) => error.requestDiagnostic?.validationCategory === "CALLER_DRIVER_CONFIG_DISABLED",
-      );
-    } finally {
-      const probe = await gateway.getSandbox({ workspace, name: probeName }, signal());
-      if (probe) {
-        assert.equal(probe.annotations["openclaw.dev/probe-id"], probeId);
-        await gateway.deleteSandbox({ workspace, name: probeName }, signal());
-      }
-    }
-  } else {
-    assert.ok(current.spec.template.driver_config);
-    for (const expected of input.expectedMounts) {
-      assert.ok(
-        container.volumeMounts.some((mount) =>
-          Object.entries(expected).every(([key, value]) => mount[key] === value),
-        ),
-        "Operator mount must survive resource serialization",
-      );
+        },
+        signal(),
+      ),
+      (error) => error.requestDiagnostic?.validationCategory === "CALLER_DRIVER_CONFIG_DISABLED",
+    );
+  } finally {
+    const probe = await gateway.getSandbox({ workspace, name: probeName }, signal());
+    if (probe) {
+      assert.equal(probe.annotations["openclaw.dev/probe-id"], probeId);
+      await gateway.deleteSandbox({ workspace, name: probeName }, signal());
     }
   }
   const nonce = randomUUID();
   const workspacePath = current.spec.environment.OPENCLAW_WORKSPACE_DIR;
-  assert.ok(workspacePath?.startsWith("/sandbox/"));
-  assert.equal(
-    await gateway.execSandbox(
+  assert.equal(workspacePath, "/sandbox/oce/workspace");
+  const workspaceProbe = (script) =>
+    gateway.execSandbox(
       {
         workspace,
         sandbox: current.name,
         command: [
           "/bin/sh",
           "-ec",
-          'printf %s "$2" > "$1"; test "$(cat "$1")" = "$2"; rm "$1"',
+          script,
           "resources-proof",
           `${workspacePath}/resources-${nonce}`,
           nonce,
@@ -424,15 +423,44 @@ export async function verifyOpenShellTemplateResources(context, inputFile, works
         timeoutSeconds: 25,
       },
       signal(),
-    ),
-    0,
-    "The deployed Harness must retain workspace access",
-  );
+    );
+  const claim = await readClaimIdentity(pod);
+  assert.equal(await workspaceProbe('printf %s "$2" > "$1"'), 0);
   await turn(agent, revision);
+
+  // Replacement must change the workload but retain its exact Sandbox and storage.
+  const successor = await deploy(agent);
+  assert.notEqual(successor.id, revision.id);
+  const replacement = await readHarness(successor.id);
+  assert.notEqual(replacement.metadata.uid, pod.metadata.uid);
+  assert.ok(
+    replacement.metadata.ownerReferences.some((ref) => ref.controller && ref.uid === owner.uid),
+  );
+  const retained = await gateway.getSandbox({ workspace, name }, signal());
+  assert.equal(retained?.id, current.id);
+  assert.equal(retained.annotations["openclaw.dev/revision-id"], successor.id);
+  assert.deepEqual(await readClaimIdentity(replacement), claim);
+  assert.equal(
+    await workspaceProbe('test "$(cat "$1")" = "$2"'),
+    0,
+    "The new workload must read the file written by its predecessor",
+  );
+  await turn(agent, successor);
+
+  await api("DELETE", `${base}/agents/${agent.id}`);
+  await wait("final deletion removes the managed Sandbox and its claim", async () => {
+    const agents = await api("GET", `${base}/agents`);
+    const sandbox = await gateway.getSandbox({ workspace, name }, signal());
+    const claims = await fixture.resources("persistentvolumeclaims", harnessNamespace);
+    return (
+      !agents.some((entry) => entry.id === agent.id) &&
+      sandbox === undefined &&
+      !claims.some((entry) => entry.metadata.uid === claim.uid)
+    );
+  });
   return {
-    workspaceMode,
     agentId: agent.id,
-    revisionId: revision.id,
+    revisionId: successor.id,
     podUid: pod.metadata.uid,
     resources: container.resources,
   };

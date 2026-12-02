@@ -1,3 +1,4 @@
+import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
 import { openShellWorkspaceProtocol } from "../helpers/openshell-workspace-protocol.ts";
 import { sandboxNamespaceLifecycleBinding } from "../../apps/controller/src/composition/namespace-lifecycle.ts";
@@ -54,13 +55,12 @@ async function createPolicyApp(
   // The real Driver validates and freezes policy; this case proves HTTP/IAM/PostgreSQL admission,
   // while the OpenShell runtime lane proves enforcement and loaded-version application.
   const sandboxConfiguration = {
-    integrationMode: "legacy",
     gateway: {},
     kubernetes: {
       serviceAccount: { mode: "gatewayConfigured" },
       sandboxDataMount: {
         subPath: "workspace",
-        mountPath: "/sandbox/enterprise",
+        mountPath: "/sandbox/oce/workspace",
         readOnly: false,
       },
     },
@@ -75,7 +75,7 @@ async function createPolicyApp(
       ],
     },
   };
-  const sandboxDriver = new OpenShellSandboxDriver(sandboxConfiguration, {
+  const sandboxDriver = new ManagedOpenShellSandbox(sandboxConfiguration, {
     id: "policy-openshell",
     implementation: "openshell",
     backend: {

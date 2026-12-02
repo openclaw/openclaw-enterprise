@@ -78,13 +78,13 @@ supported behavior and limits. Source implementation is not proof that a
 particular deployment enforces its networking, storage, or placement requirements.
 
 The API, console, durable worker, PostgreSQL persistence, and Kubernetes packaging
-are implemented. Single-cluster Kubernetes execution places Gateway and Harness in one tenant
-namespace with separate Pods, identities and storage. External access-gateway admission, workload
-token authentication to OCC, and general credential-free model inference remain
-planned. The two-cluster profile is experimental. The Kubernetes Compute Driver's experimental
-[managed OpenShell runtime](reference/drivers/kubernetes-openshell-compute.md)
-uses OpenShell-managed Harness namespaces and storage with a stable Sandbox per
-Agent. Its cluster integration and generation-fenced replacement remain unverified.
+are implemented. Without OpenShell, single-cluster Kubernetes execution places Gateway and
+Harness in one tenant namespace with separate Pods, identities and storage. With the bundled
+OpenShell Sandbox Driver, OCE manages the Gateway and OpenShell alone manages the Harness
+namespace and storage, with a stable Sandbox per Agent. See the experimental
+[managed OpenShell runtime](reference/drivers/kubernetes-openshell-compute.md) for qualification
+limits. External access-gateway admission, workload token authentication to OCC, and general
+credential-free model inference remain planned. The two-cluster profile is experimental.
 
 <a id="current-limitations"></a>
 <a id="near-term-future-work"></a>

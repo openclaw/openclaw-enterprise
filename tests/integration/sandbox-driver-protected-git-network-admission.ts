@@ -1,3 +1,4 @@
+import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import {
@@ -173,7 +174,7 @@ export async function verifyProtectedGitNetworkPolicy({
     );
   }
   // The same policy is fine without the Git route.
-  const routeless = new OpenShellSandboxDriver(collisionConfiguration, {
+  const routeless = new ManagedOpenShellSandbox(collisionConfiguration, {
     id: sandbox.id,
     backend,
   });
