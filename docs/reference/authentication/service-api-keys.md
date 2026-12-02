@@ -219,11 +219,18 @@ it does not appear in process arguments:
 ```bash
 set -o pipefail
 python3 -c 'import json, os, pathlib, sys; key=json.loads(pathlib.Path(os.environ["OCC_ADMIN_SERVICE_KEY_FILE"]).read_text())["data"]["key"]; sys.stdout.write("x-api-key: " + key + "\n")' |
-  curl --fail-with-body --silent --show-error --header @- "$OCC_URL/api/auth/service-keys" \
+  curl -q --location --max-redirs 0 --fail-with-body --silent --show-error --header @- "$OCC_URL/api/auth/service-keys" \
   -H 'Content-Type: application/json' \
   --data '{"servicePrincipalId":"<service-principal-id>","namespaceId":"<namespace-id>","name":"nightly-reader","expiresIn":2592000}' \
+  --write-out '%{http_code}\n' \
   --output "$OCC_SERVICE_KEY_FILE"
 ```
+
+Check the pipeline exit status immediately with `echo "$?"`. Continue only
+if curl printed `201`, the pipeline exited with `0`, and you verified the
+saved response privately without printing the key. Otherwise, keep the file
+private and [resolve the uncertain outcome](#recover-a-lost-or-exposed-service-key)
+before deleting it or issuing another key.
 
 Use the same protected header pattern with `DELETE /api/auth/service-keys/:keyId`
 to revoke a key. Revocation needs the same coverage as issuance: a caller that
