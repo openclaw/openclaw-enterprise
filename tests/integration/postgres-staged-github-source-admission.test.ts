@@ -3845,6 +3845,7 @@ function boxGitCase(scenario: "renewal" | "valid" | "expired" | "overlap" | "act
           assert.equal(due.rowCount, 1);
           return settled(due.rows[0]!.idempotency_key);
         };
+        const releases = t.mock.method(sandbox, "activateStagedHarness");
         try {
           await worker.start();
           const initial = await settled(`${prefix}reconcile`);
@@ -3952,6 +3953,28 @@ function boxGitCase(scenario: "renewal" | "valid" | "expired" | "overlap" | "act
               token.value === stored.credential &&
               token.expiresAt === stored.expiresAt,
           );
+
+          if (scenario === "activation") {
+            // Recheck the actual release after changing only the acknowledged refresh expiry.
+            const call = releases.mock.calls[0];
+            assert.ok(call);
+            const context = { ...call.arguments[0], signal: t.signal };
+            const data = asRecord(refresh.data);
+            assert.ok(data && token);
+            assert.ok(Date.parse(stored.providerExpiresAt) > Date.parse(stored.expiresAt));
+            await sandbox.activateStagedHarness(context);
+            token.expiresAt = stored.providerExpiresAt;
+            data["tokens.json"] = Buffer.from(JSON.stringify({ tokens })).toString("base64");
+            try {
+              await assert.rejects(
+                sandbox.activateStagedHarness(context),
+                /The projected Box credential version changed/,
+              );
+            } finally {
+              data["tokens.json"] = encoded;
+            }
+            await sandbox.activateStagedHarness(context);
+          }
 
           // A stale delivery observation must preserve the release and its next maintenance.
           const next = await runMaintenance();

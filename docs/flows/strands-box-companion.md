@@ -1,7 +1,7 @@
 ---
 created: "2026-11-18"
 updated: "2026-12-02"
-last_updated_session: "authoring-run/d95052f1-1270-486b-b938-34029670ec4a"
+last_updated_session: "authoring-run/9614d062-2950-409f-8b71-d6dc3fb707e8"
 ---
 
 # Run the Strands Box companion
@@ -165,12 +165,13 @@ confirms Pod and credential removal before settling withdrawal.
 
 ### Git renewal after release
 
-TokenService saves the new GitHub App credential before the Proxy writes the
-refresh Secret. Maintenance checks custody before and after reading that Secret.
-If delivery was pending or the version changed across the read, a stale repository
-copy leaves the check pending. The Worker schedules another pass without retiring
-the revision. That pass can confirm delivery or detect a persistent mismatch.
-Pending grants no access and delays DNS refresh. Stop and withdrawal are unchanged.
+TokenService saves the replacement before the Proxy writes the refresh Secret.
+The Worker checks custody before and after reading it. Version, value and effective
+expiry must match. The local issuer checks the clock before serving the token.
+
+If delivery was pending or the version changed during the read, the Worker retries
+a stale version on the next pass. Pending delays DNS refresh without retiring the
+revision or granting access. Persistent mismatches fail. Stop and withdrawal are unchanged.
 
 ## Kubernetes startup convergence
 
@@ -246,6 +247,7 @@ Run `node --test tests/conformance/strands-box-transport.test.ts` for channel li
 
 ## Changelog
 
+- 2026-12-02 20:17: Check delivered Git expiry (authoring-run/9614d062-2950-409f-8b71-d6dc3fb707e8 - f1f0096ab7498bf3a6ae6cab55125dfdd2287a0c)
 - 2026-12-02 17:03: Describe pending released Git renewal (authoring-run/d95052f1-1270-486b-b938-34029670ec4a - b5c26f8d26c2dec47212f9f8407ebac1de3d285a)
 - 2026-12-02 15:01: Clarify first-release expiry, retry deadline and recovery (authoring-run/69b6e918-d8b7-4c03-a3c4-d54aed51827d - 5cb1b70e3e5205e5abcf3ca5a1c453d11e4893c3)
 - 2026-12-02 14:53: Document the accompanying first-release Git expiry check (authoring-run/6bb8a2c5-444d-4c56-aa0d-b738d8ace8b2 - 648c7aee186fbe7774a599994815e8bb10c00e38)

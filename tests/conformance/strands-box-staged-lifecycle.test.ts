@@ -1427,6 +1427,19 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
   assert.deepEqual(await status(), changed);
   receipt = { ...report, released: true };
 
+  // An acknowledged refresh must match custody, even when the actual expiry has passed.
+  const refresh = resources.get(refreshKey) as V1Secret;
+  const encoded = refresh.data!["tokens.json"]!;
+  const expiry = Date.parse(sourceExpiry);
+  updatedRefresh.tokens[repoSourceId].expiresAt = new Date(expiry + 60_000).toISOString();
+  refresh.data!["tokens.json"] = Buffer.from(JSON.stringify(updatedRefresh)).toString("base64");
+  assert.deepEqual(await status(), changed);
+  refresh.data!["tokens.json"] = encoded;
+  now = expiry;
+  assert.deepEqual(await status(), { state: "ready" });
+  assert.equal(resources.get(releaseKey), release);
+  now = deadline;
+
   // The observer's GET captures the old Secret. Delivery and acknowledgement finish
   // before that snapshot returns, so the second custody check sees no pending bit.
   for (const timing of ["mint during read", "already pending"]) {

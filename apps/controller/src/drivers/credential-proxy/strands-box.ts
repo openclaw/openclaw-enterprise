@@ -598,6 +598,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
         );
         ownerChecks.push(refreshStatus.requireOwner);
         if (refreshed && refreshStatus.current) {
+          changed ||= refreshStatus.expiresAt !== refreshed.expiresAt;
           continue;
         }
         const after = refreshStatus.gitDelivery;
