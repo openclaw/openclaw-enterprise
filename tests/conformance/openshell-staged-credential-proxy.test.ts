@@ -3188,6 +3188,56 @@ test("canonical OpenShell Proxy preserves exact Repository authority through del
       );
     }
   }
+  // Git smart-HTTP routes must also match their admitted endpointPath, not omit,
+  // wildcard, or redirect it to another repository.
+  for (const { method, gitPath, wildcardPath, otherPath } of [
+    {
+      method: "GET",
+      gitPath: "/fixture/write.git/info/refs",
+      wildcardPath: "/fixture/write.git/**",
+      otherPath: "/fixture/other.git/info/refs",
+    },
+    {
+      method: "POST",
+      gitPath: "/fixture/write.git/git-upload-pack",
+      wildcardPath: "/fixture/write.git/**",
+      otherPath: "/fixture/other.git/git-upload-pack",
+    },
+    {
+      method: "POST",
+      gitPath: "/fixture/write.git/git-receive-pack",
+      wildcardPath: "/fixture/write.git/**",
+      otherPath: "/fixture/other.git/git-receive-pack",
+    },
+  ]) {
+    const gitRoute = {
+      binding: repository,
+      provider: "fixture-provider",
+      binary: "/usr/bin/git",
+      host: "github.com",
+      port: 443,
+      protocol: "rest" as const,
+      path: gitPath,
+      endpointPath: gitPath,
+      rules: [{ allow: { method, path: gitPath } }],
+    };
+    const [narrowedGitRoute] = narrowOpenShellRepositoryRoutes(context.revision, [gitRoute]);
+    assert.equal(narrowedGitRoute?.endpointPath, gitPath);
+    for (const endpointPath of [undefined, wildcardPath, otherPath]) {
+      const mismatch = { ...gitRoute };
+      if (endpointPath === undefined) {
+        Reflect.deleteProperty(mismatch, "endpointPath");
+      } else {
+        mismatch.endpointPath = endpointPath;
+      }
+      for (const routes of [[mismatch], [gitRoute, mismatch]]) {
+        assert.throws(
+          () => narrowOpenShellRepositoryRoutes(context.revision, routes),
+          /repository route differs from its admitted grant/,
+        );
+      }
+    }
+  }
   // A generic allow at the same GitHub destination would bypass the saved Repo grant.
   const overlapping = {
     ...context,
