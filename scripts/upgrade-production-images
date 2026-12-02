@@ -3969,7 +3969,7 @@ def deployment_timeout(deployments, statuses, current):
         label = "saved name " + json.dumps(name) if name else "name unavailable"
         observed = f"last confirmed status this run: {status}" if status else "no status confirmed this run"
         if i == current:
-            observed += ", latest check timed out"
+            observed += ", polling stopped here"
         print(f"  - Agent {json.dumps(agent)} in Namespace {json.dumps(namespace)} ({label}), "
               f"deployment {json.dumps(deployment)}: {observed}", file=sys.stderr)
     print("Deployments may continue. Check their status in OCC before running the original helper "

@@ -1693,7 +1693,7 @@ exec "$0.original" "$@"
       assert.equal(existsSync(join(f.evidence, "completed")), false);
       assert.match(
         failure.stderr,
-        /Agent "agt_test" in Namespace "ns_test".*deployment "rev_new": no status confirmed this run, latest check timed out/,
+        /Agent "agt_test" in Namespace "ns_test".*deployment "rev_new": no status confirmed this run, polling stopped here/,
       );
       assert.doesNotMatch(failure.stderr, /remained incomplete|Their last statuses are in/);
       assert.equal((await f.state()).dispatches, 1);
@@ -1739,7 +1739,7 @@ exec "$0.original" "$@"
       );
       assert.match(
         failure.stderr,
-        /Agent "agt_a" in Namespace "ns_test".*deployment "rev_new": last confirmed status this run: running, latest check timed out/,
+        /Agent "agt_a" in Namespace "ns_test".*deployment "rev_new": last confirmed status this run: running, polling stopped here/,
       );
       assert.deepEqual((await readFile(occ + ".reads", "utf8")).trim().split("\n"), [
         "a",
@@ -1902,7 +1902,7 @@ with open(sys.argv[1]) as marker:
         assert.equal(heading, "upgrade-production-images: Timed out checking Agent deployments:");
         // The deadline can fall during a poll or between polls.
         assert.equal(
-          detail?.replace(/, latest check timed out$/, ""),
+          detail?.replace(/, polling stopped here$/, ""),
           `  - Agent "agt_test" in Namespace "ns_test" (${name}), deployment "rev_new": last confirmed status this run: running`,
         );
         assert.equal(
