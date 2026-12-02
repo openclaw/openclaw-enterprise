@@ -5056,6 +5056,36 @@ test(
           assert.equal(updated.data.current.version, 2);
         });
 
+        // An edit still open after the final recheck holds the direct Template row: the
+        // revision write refuses it without waiting instead of freezing a superseded version.
+        {
+          const editor = await pool.connect();
+          try {
+            await editor.query("BEGIN");
+            const held = await editor.query(
+              "SELECT id FROM occ.connection_templates WHERE id=$1 FOR UPDATE",
+              [billingTemplate.id],
+            );
+            assert.equal(held.rowCount, 1);
+            const deploying = inject(
+              "POST",
+              `${directBase}/agents/${openclawAgent.id}/deploy`,
+              {},
+              admissionApp,
+            );
+            await within(deploying, "deployment must not wait on the editing transaction");
+            const conflict = remember(await deploying);
+            assert.equal(conflict.statusCode, 409, conflict.body);
+            assert.equal(
+              conflict.json().error.message,
+              "A Connection Template changed during deployment. Review the Agent before deploying.",
+            );
+          } finally {
+            await editor.query("ROLLBACK");
+            editor.release();
+          }
+        }
+
         // A fresh deployment freezes both current versions and their request policies together.
         const admittedOpenClaw = (
           await directRequest("POST", `${directBase}/agents/${openclawAgent.id}/deploy`, {}, 202)
