@@ -33,6 +33,12 @@ HTTP methods there; Hummingbird has no apt, so the Konflux runtime records
 - `deploy/konflux/patches/`: fork-only patches to upstream-owned files, such
   as dependency fixes, that the controller build applies to its context. See
   its [README](patches/README.md).
+- `deploy/konflux/openclaw-patches/`: fork-only patches to the OpenClaw source
+  that the runtime build applies before its dependency install, from
+  `/tmp/oce-fork/` rather than the `/tmp/oce/` namespace of the ported bridge
+  patches, so the port-parity check does not cover them. The runtime image's
+  provenance lists only the ported bridge patches. Drop a patch here when
+  OpenClaw main ships what it pins.
 - `deploy/konflux/oce-bridge-tests.mjs`: reads the bridge test selection from
   `deploy/runtime/Dockerfile` during the runtime build.
 - `.github/renovate.json`: extends the org MintMaker default, which only

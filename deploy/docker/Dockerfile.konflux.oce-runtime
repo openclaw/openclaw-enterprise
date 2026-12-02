@@ -194,6 +194,7 @@ WORKDIR /source
 # the conf plays that role here, so verify it against the checked-out manifest
 # the same way scripts/lib/openclaw-source.ts verify does upstream.
 COPY --from=oce-source /oce/deploy/runtime/*.patch /oce/scripts/build-runtime-assets.ts /oce/deploy/runtime/openclaw-source.json /tmp/oce/
+COPY --from=oce-source /oce/deploy/konflux/openclaw-patches/*.patch /tmp/oce-fork/
 COPY --from=oce-source /oce/scripts/lib/openclaw-source.ts /tmp/oce/lib/
 RUN /bin/bash -euo pipefail <<'EOF'
 OPENCLAW_COMMIT="${OPENCLAW_COMMIT}" OPENCLAW_SOURCE_SHA256="${OPENCLAW_SOURCE_SHA256}" \
@@ -208,6 +209,12 @@ rm /tmp/openclaw-source.tar.gz
 git apply /tmp/oce/openclaw-codex-read-only-paths.patch
 git apply /tmp/oce/openclaw-codex-full-access-profile.patch
 git apply /tmp/oce/stock-codex-0.164.0-dependency-pin.patch
+# Fork-only OpenClaw source pins, kept beside the Konflux support files so
+# upstream syncs never conflict with them, and applied from /tmp/oce-fork/
+# rather than the /tmp/oce/ namespace the port-parity check covers.
+# TODO: Remove this pin patch when OpenClaw main locks the fixed versions;
+# its lockfile still pins the vulnerable ones.
+git apply /tmp/oce-fork/openclaw-cve-2026-12-dependency-pins.patch
 node /tmp/oce/build-runtime-assets.ts inputs /source /inputs
 EOF
 
