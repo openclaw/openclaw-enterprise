@@ -111,50 +111,31 @@ No Harness code selects volumes by Driver name.
 
 ### Operator uninstall
 
+The operator must prevent new use before cleanup. Pause deployments and
+Namespace changes, drain in-flight work, and stop or replace dependent Agents.
+Wait for ordinary retirement to release active, candidate, and retiring revision
+resources. Keep the Driver configured and keep new use paused until every API
+and worker instance runs without that registration. OCC relies on the operator
+to enforce this precondition.
+
 For [issue #7811](https://github.com/openclaw/openclaw-enterprise/issues/7811),
-add `uninstallNamespace(context)` to the Platform Driver contract. It receives
-one Namespace and an abort signal. It returns whether Driver-owned Namespace
-resources are removed, with a retryable or permanent failure when needed.
-It must be idempotent, preserve operator-owned source Secrets, and never delete
-Compute infrastructure or another Driver's resources. OCC calls it only after
-all dependent revision workloads and their resources are removed. Revision
-cleanup continues to use the existing `cleanup` hook in reverse order.
+add one synchronous `POST /platform-drivers/{driverId}/uninstall` operation.
+Require `administer` on the singleton Installation. Audit the caller, Driver,
+and outcome. Call the selected Driver's `uninstallNamespace({ namespace, signal })`
+for each live Namespace. The hook resolves when its own dependencies are gone
+and throws on failure. It must tolerate absent resources and repeated calls.
+Preserve the Namespace, other Drivers, unrelated Agents, and operator-owned Secrets.
 
-Add Installation-scoped status and uninstall operations:
-`GET /platform-drivers/:driverId` and
-`POST /platform-drivers/:driverId/uninstall`. Both require `administer` on
-the singleton Installation through IAM. Record the actor, Driver ID, request,
-cleanup attempts, failures, and completion through ordinary audit persistence.
-The POST returns durable progress; repeating it retries incomplete work or
-returns the completed result without creating another uninstall.
+Return HTTP 204 when all calls succeed. Otherwise report the failed Namespace
+count and up to 20 IDs with HTTP 503. Keep raw Driver errors private. After a
+failure, interruption, or lost response, repeat the POST with the Driver still
+configured. Each request visits all live Namespaces. No uninstall state survives
+in OCC. After success, remove the static entry and roll out the configuration.
+Until then the Driver remains usable, including after restart.
 
-Persist the Driver identity, initiating actor, uninstall state, remaining
-Namespaces and revisions, and sanitized failure information in PostgreSQL.
-Commit the uninstall barrier and its cleanup work atomically. Admission and
-Namespace setup must serialize against that barrier. From that commit onward,
-reject new dependencies and treat saved revisions using this Driver as
-withdrawn. Drain in-flight work before Namespace cleanup. Preserve a newer
-unrelated deployment; otherwise stop the affected Agent. Clean active,
-candidate, and retiring revisions through their existing lifecycle, including
-Compute-owned companion Pods, projected Secrets, and authorization leases.
-Do not mutate immutable Agent revisions or delete source Secrets.
-
-The worker retains the selected Driver for cleanup while uninstall is pending.
-Persist progress after each successful cleanup. Recover work after worker lease
-expiry or restart; failures keep the barrier closed and expose remaining work.
-Missing Driver configuration blocks unfinished hook cleanup with an explicit
-operator error. Final removal requires every revision and Namespace cleanup to
-succeed. Keep a durable completed record keyed by Driver ID so an unchanged
-static Installation file cannot enable setup, admission, or lease renewal after
-restart. Removing the entry from that file remains an operator action. This
-proposal does not add reinstall or automatic configuration-file editing.
-
-Kerberos currently has no separate Namespace resources. Its uninstall hook
-validates its Namespace scope and completes after OCC verifies revision cleanup.
-The existing cleanup-only Kerberos handler remains available when configuration
-is already missing; it cannot authorize a start or replace the general uninstall
-hook. The signed operator binding and privileged Secret-read boundary remain
-unchanged.
+Kerberos owns no Namespace resources. Ordinary revision retirement removes its
+companion, projected keytab, and lease. The Namespace hook leaves the signed
+approval files and source keytab alone.
 
 ## Simplifications
 
@@ -176,11 +157,8 @@ revision identity. Keep Kerberos configuration and ticket operations in its Driv
   process. Prove that a worker restart preserves scheduled maintenance.
 - **AC-4** Withdraw the signed binding or replace the Secret. Check detection time, exact workload
   removal, and cleanup retries. Confirm the replacement and other Agents survive.
-
-- **AC-5** Through the real API and worker, uninstall a Driver used by Agents in
-  two Namespaces, including active, candidate, and retiring revisions. Race a
-  deployment with uninstall and prove no dependencies appear after the barrier.
-  Fail cleanup, inspect remaining work, retry, and restart the worker. Repeat a
-  completed uninstall and restart with unchanged static configuration. Confirm
-  unrelated Agents and Drivers survive, no ticket lease is renewed, companion
-  and projected keytab resources are absent, and the source keytab is preserved.
+- **AC-5** Drain dependent revisions in two Namespaces before calling uninstall.
+  Verify authorization, denial, and audit evidence. Fail one Namespace, report
+  it, then retry and repeat cleanup safely. Preserve unrelated resources and
+  source keytabs. Verify that removing the static registration and restarting
+  makes that Driver unavailable.
