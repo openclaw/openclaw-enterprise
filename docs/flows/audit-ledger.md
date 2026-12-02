@@ -1,6 +1,6 @@
 ---
 created: "2026-09-26"
-updated: "2026-12-02 10:30"
+updated: "2026-12-02 09:42"
 last_updated_session: "authoring-run/214562d3-ff66-4116-aa22-2ed5970995a9"
 ---
 
@@ -192,7 +192,7 @@ and `apps/controller/src/http/runtime-audit.ts`
 
 With audit and managed routing, Helm creates a private HTTPS listener. Compute
 mounts the revision token and CA, permits the connection, and registers the token
-hash and public replay verifier, replacing a stale grant. Stop revokes the revision's
+hash and public replay verifier, replacing a stale grant. Stop revokes the
 grant; retirement deletes the Secret.
 
 `PostgresWorkQueue.scheduleGatewayAuditMaintenance` queues up to eight
@@ -216,7 +216,6 @@ For dedicated OpenClaw,
 uses the worker commit key, session, turn and message ID to report a saved
 response hash or error code. `subscribeDedicatedCalls` queues call and attempt
 metadata from `openclaw.worker.model` after the callback returns.
-The current image does not publish this channel.
 
 `deploy/runtime/managed-runtime-audit/codex-worker.mjs:configureServingAudit`
 sets local Codex trace export in its dedicated Pod on the control cluster.
@@ -234,7 +233,7 @@ events in `/home/node/.openclaw/state/pending-runtime-audit/observations.sqlite`
 across Pod replacements. The original Gateway signs each event so a later
 Gateway can relay it to the same endpoint. OCC verifies both Agent scopes and
 the original verifier before committing under the original revision and event ID
-(HTTP 204). Past 90 % of the audit limit it answers 503. [Retries](../guides/topics/audit-log.md#recover-delayed-runtime-events)
+(HTTP 204). Past 90 % of the limit it answers 503. [Retries](../guides/topics/audit-log.md#recover-delayed-runtime-events)
 preserve records; retirement revokes the old credential without letting its
 verifier authorize new events. OCC rejects modified or conflicting records.
 
@@ -278,12 +277,12 @@ identify a call. Attempts use `attemptId`. Reviews use `approvalId`. Codex Guard
 is `unavailable`.
 
 The Gateway saves hashed attempt IDs and refuses repeats after restart.
-`openNativeAttempts` deletes IDs after 30 days. A full file deletes the
-oldest 8,192, which shortens the replay window. It records one
-`gateway_tool_audit` denial per call, also after restart, unless the caller aborted. The original attempt can finish. The Gateway ignores plugin-tagged
-starts. Only private decisions record human decisions.
-The private decision must carry its session ID. The Gateway drops it if the
-session is missing instead of guessing from an active run.
+`openNativeAttempts` deletes IDs after 30 days, and the oldest 8,192 when the
+file is full. Each call records one `gateway_tool_audit` denial, also after
+restart, unless the caller aborted. The original can finish. The Gateway
+ignores plugin-tagged starts. Only private decisions record human decisions.
+A private decision without its session ID is dropped, never matched to an
+active run.
 
 The Gateway filters IDs before SQLite saves pending decisions and updates.
 Each reason link needs a saved revocation. A batch skips blocked revisions
@@ -344,8 +343,8 @@ upstream responses establish only what it observed.
 ## Changelog
 
 - 2026-12-02 09:42: Log lost OpenShell decisions; stop them at 75 %. (authoring-run/18f9354c-9e6b-40d7-9a7d-435d9ca1fca0 - 47026e3212710eed50f37eee707ecd61b761767a)
-- 2026-12-02 09:18: Add Gateway audit headroom; replace stale grants. (authoring-run/18f9354c-9e6b-40d7-9a7d-435d9ca1fca0 - 087027baf58e1757c33be7c7711c00f11baa0183)
-- 2026-12-02 09:10: Trace attempt ID retention and refusals after restart. (authoring-run/18f9354c-9e6b-40d7-9a7d-435d9ca1fca0 - 739e875216d38188ef58f5d84246db11f76353ad)
+- 2026-12-02 09:18: Add audit headroom; replace stale grants. (authoring-run/18f9354c-9e6b-40d7-9a7d-435d9ca1fca0 - 087027baf58e1757c33be7c7711c00f11baa0183)
+- 2026-12-02 09:10: Trace attempt retention. (authoring-run/18f9354c-9e6b-40d7-9a7d-435d9ca1fca0 - 739e875216d38188ef58f5d84246db11f76353ad)
 - 2026-12-02 03:28: Require the session on private decisions. (authoring-run/214562d3-ff66-4116-aa22-2ed5970995a9 - c0046a68005d077c79611d02c2b66d2279af650c)
 - 2026-12-01 23:58: Trace duplicate refusals. (authoring-run/f6fa40a7-2d14-47ff-bb6a-01783bc191ba - 1f8054c63316a51251038189da0a312c5402b46f)
 - 2026-12-01 15:48: Trace revocation delivery across revisions. (authoring-run/e21079c6-71b3-45b9-9320-73f9fd14701a - 4e2d14d0eff947c1bc3d5035e56306b21e24a632)
