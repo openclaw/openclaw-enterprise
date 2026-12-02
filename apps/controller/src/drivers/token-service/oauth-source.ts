@@ -27,7 +27,7 @@ export function oauthSource(
   };
   if (input.consent.kind === "connection_template") {
     if (!input.connectionTemplateId) {
-      throw new ScopeViolationError("The OAuth Source requires its approved Template.");
+      throw new ScopeViolationError("The OAuth Source requires its Connection Template.");
     }
     return {
       ...common,

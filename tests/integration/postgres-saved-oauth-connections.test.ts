@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { manualTokenUrls, mcpTokenUrls } from "./oauth-endpoint-cases.ts";
+import { manualCallbacks, manualTokenUrls, mcpTokenUrls } from "./oauth-endpoint-cases.ts";
 import { betterAuthIssuer } from "../../apps/controller/src/auth/index.ts";
 import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import { scheduleTokenServiceMaintenance } from "../../apps/controller/src/composition/token-service.ts";
@@ -211,7 +211,7 @@ test(
     const callbackUri: string = template.json().data.current.redirectUri;
     const callbackPath = new URL(callbackUri).pathname;
     const secretRead = t.mock.method(secrets.privateSecrets, "withValue");
-    // A manual Template can name an unapproved endpoint, but no Client can use it.
+    // A Template can name an endpoint outside this Client’s allowlist.
     const wrongOrigin = await accountSession(app, adminAccount.email, adminAccount.password);
     const wrongHost = await wrongOrigin(
       "GET",
@@ -412,9 +412,14 @@ test(
 );
 
 test(
-  "manual consent and rotation keep each approved HTTPS endpoint without discovery",
+  "manual consent and renewal use the configured HTTPS endpoints",
   requiresPostgres,
   manualTokenUrls,
+);
+test(
+  "manual consent pins the callback and checks the issuer on success and provider errors",
+  requiresPostgres,
+  manualCallbacks,
 );
 test(
   "MCP verifies issuer metadata at consent and renews only at the original allowed endpoint",
@@ -829,9 +834,9 @@ test(
     );
     assert.equal(updated.statusCode, 200, updated.body);
     assert.deepEqual(updated.json().data.current.destinations, widened);
-    const approved = (await owner("GET", `${sources}/${defaultsId}`)).json().data;
-    assert.deepEqual(approved.consent, defaultConsent);
-    assert.ok(approved.consent.version < updated.json().data.current.version);
+    const originalSource = (await owner("GET", `${sources}/${defaultsId}`)).json().data;
+    assert.deepEqual(originalSource.consent, defaultConsent);
+    assert.ok(originalSource.consent.version < updated.json().data.current.version);
     const templatePath = "/connection-templates/" + defaultSource.connectionTemplateId;
     // The provider grant remains refreshable through its original consent even if the current issuer changes.
     const incompatible = await inject("PATCH", templatePath, {
