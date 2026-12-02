@@ -350,7 +350,7 @@ export class OAuthGrantStore {
       claimId: randomUUID(),
     });
     const tokenSignal = AbortSignal.any([signal, AbortSignal.timeout(RENEWAL_BUDGET_MS)]);
-    const swap = (expected: string, replacement: string) =>
+    const swap = async (expected: string, replacement: string) =>
       this.secrets.compareAndSwap(custody.secret, expected, replacement);
     const attempt = createRefreshAttempt(tokenSignal, deadline, () => swap(previous, intent));
     let result: ExchangeResult;
