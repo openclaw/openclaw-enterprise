@@ -108,6 +108,8 @@ export async function checkGatewayAudit(
     pool: pg.Pool;
     state: PostgresPlatformState;
     migrationUrl: string;
+    /** The same API and receiver over a pool whose shared audit storage limit is `maxBytes`. */
+    startCappedApp: (maxBytes: bigint) => Promise<{ app: App; state: PostgresPlatformState }>;
     revision: AgentRevision;
     other: AgentRevision;
     codex: AgentRevision;
@@ -768,6 +770,26 @@ export async function checkGatewayAudit(
       [secondCall, 2, 200, "success"],
     ].sort(),
   );
+
+  // Gateway rows stop at 90 % of the shared audit storage limit. Size the limit so the
+  // table is already past 90 % but below the limit: the Gateway row is refused with a
+  // status it retries, and a Control Plane covered row still fits.
+  const used = await pool.query<{ size: string }>(
+    "SELECT pg_total_relation_size('occ.audit_events')::text AS size",
+  );
+  const capped = await input.startCappedApp((BigInt(used.rows[0]!.size) * 10n) / 9n);
+  const cappedReceiver = await startListener(t, capped.app);
+  const refused = { ...envelope(), ...session, action: "openclaw.runtime.session.started" };
+  assert.equal(await cappedReceiver.post(refused, replacement.token), 503);
+  const headroomChat = { ...terminal, id: `aud_${randomUUID()}`, requestId: `req_${randomUUID()}` };
+  await capped.state.auditSink.append(headroomChat);
+  assert.equal(
+    (await pool.query("SELECT 1 FROM occ.audit_events WHERE id = $1", [headroomChat.id])).rowCount,
+    1,
+  );
+  // The refused event is intact and stores normally under the default limit.
+  assert.equal(await post(refused, replacement.token), 204);
+
   return {
     end: historicalEnd,
     sessionEventId: replayRows.rows[0].id as string,

@@ -1218,6 +1218,8 @@ const AUDIT_ROW_CHECKS = new Set([
   "audit_events_outcome_valid",
   "audit_events_details_object",
 ]);
+// Tiers that refuse workload-produced rows below the shared limit (migration 0106).
+const AUDIT_HEADROOM_CONSTRAINTS = new Set(["gateway_runtime_audit_capacity"]);
 
 function databaseError(error: unknown): Error {
   if (
@@ -1235,6 +1237,9 @@ function databaseError(error: unknown): Error {
     "constraint" in error && typeof error.constraint === "string" ? error.constraint : undefined;
   if (constraint === "control_plane_audit_capacity") {
     return new AuditAppendUnavailableError("AUDIT_CAPACITY_EXCEEDED");
+  }
+  if (constraint !== undefined && AUDIT_HEADROOM_CONSTRAINTS.has(constraint)) {
+    return new AuditAppendUnavailableError("AUDIT_HEADROOM_EXCEEDED");
   }
   // Preserve the existing scope error for an audit row that violates the ledger schema.
   const invalidAuditRow =

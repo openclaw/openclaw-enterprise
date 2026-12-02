@@ -4,6 +4,56 @@ BEFORE INSERT ON occ.audit_events FOR EACH ROW
 WHEN (NEW.kind = 'runtime_activity')
 EXECUTE FUNCTION occ.guard_control_plane_audit_append();
 --> statement-breakpoint
+CREATE FUNCTION occ.control_plane_audit_max_bytes() RETURNS bigint
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  configured text := nullif(current_setting('occ.control_plane_audit_max_bytes', true), '');
+BEGIN
+  IF configured IS NULL THEN
+    RETURN 1073741824;
+  END IF;
+  IF configured !~ '^[1-9][0-9]{0,15}$' THEN
+    RAISE EXCEPTION 'Invalid control plane audit storage budget'
+      USING ERRCODE = '53400', CONSTRAINT = 'control_plane_audit_capacity';
+  END IF;
+  RETURN configured::bigint;
+END;
+$$;
+--> statement-breakpoint
+REVOKE ALL ON FUNCTION occ.control_plane_audit_max_bytes() FROM PUBLIC, occ_app;
+--> statement-breakpoint
+GRANT EXECUTE ON FUNCTION occ.control_plane_audit_max_bytes() TO occ_app;
+--> statement-breakpoint
+CREATE OR REPLACE FUNCTION occ.control_plane_audit_capacity_available() RETURNS boolean
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  RETURN pg_total_relation_size('occ.audit_events'::regclass) < occ.control_plane_audit_max_bytes();
+END;
+$$;
+--> statement-breakpoint
+-- Rows a workload can produce stop below the shared limit, so control-plane rows
+-- keep headroom. Trigger arguments: the percentage of the limit at which this
+-- tier stops, and the constraint name reported when it does.
+CREATE FUNCTION occ.guard_audit_append_headroom() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF pg_total_relation_size('occ.audit_events'::regclass)
+     >= occ.control_plane_audit_max_bytes() * TG_ARGV[0]::integer / 100 THEN
+    RAISE EXCEPTION 'Audit storage headroom for this source reached'
+      USING ERRCODE = '53400', CONSTRAINT = TG_ARGV[1];
+  END IF;
+  RETURN NEW;
+END;
+$$;
+--> statement-breakpoint
+REVOKE ALL ON FUNCTION occ.guard_audit_append_headroom() FROM PUBLIC, occ_app;
+--> statement-breakpoint
+-- The private Gateway receiver stores the grant's source, which is always one of these.
+CREATE TRIGGER gateway_runtime_audit_headroom
+BEFORE INSERT ON occ.audit_events FOR EACH ROW
+WHEN (NEW.kind = 'runtime_activity' AND NEW.details->>'runtimeSource' IN ('openclaw', 'codex'))
+EXECUTE FUNCTION occ.guard_audit_append_headroom('90', 'gateway_runtime_audit_capacity');
+--> statement-breakpoint
 CREATE INDEX audit_events_agent_runtime_page_idx ON occ.audit_events
   (namespace_id, resource_id, occurred_at DESC, id DESC)
   WHERE resource_kind = 'agent' AND kind = 'runtime_activity';
@@ -51,11 +101,6 @@ GRANT SELECT, INSERT, DELETE ON occ.gateway_runtime_audit_grants TO occ_app;
 -- The trigger above rejects every update. Revocation deletes the matching row.
 GRANT UPDATE (runtime_source) ON occ.gateway_runtime_audit_grants TO occ_app;
 --> statement-breakpoint
-ALTER TABLE occ.iam_restrictions
-  DROP CONSTRAINT iam_restrictions_action_valid,
-  ADD CONSTRAINT iam_restrictions_action_valid
-    CHECK (action IN ('create','read','update','delete','deploy','operate','administer','read_logs','manage_policy','read_audit','publish_plugins','read_audit_content'));
---> statement-breakpoint
 CREATE TRIGGER audit_message_read_limits
 BEFORE INSERT ON occ.audit_events FOR EACH ROW
 WHEN (NEW.action = 'openclaw.audit.agent.message.read')
@@ -101,3 +146,10 @@ CREATE INDEX audit_events_agent_http_chat_page_idx ON occ.audit_events
     'openclaw.agents.chat.admitted', 'openclaw.agents.chat.completed',
     'openclaw.agents.chat.failed', 'openclaw.agents.chat.interrupted'
   );
+--> statement-breakpoint
+-- Take the exclusive lock on IAM restrictions last, after the audit index builds,
+-- so readers wait for it only until COMMIT.
+ALTER TABLE occ.iam_restrictions
+  DROP CONSTRAINT iam_restrictions_action_valid,
+  ADD CONSTRAINT iam_restrictions_action_valid
+    CHECK (action IN ('create','read','update','delete','deploy','operate','administer','read_logs','manage_policy','read_audit','publish_plugins','read_audit_content'));

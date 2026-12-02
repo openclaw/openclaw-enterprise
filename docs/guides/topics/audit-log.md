@@ -201,6 +201,8 @@ and runtime activity record to 8 KiB of JSON. At 1 GiB of
 allocated space for the `occ.audit_events` table and its indexes, PostgreSQL
 refuses new records of these types by default. Other event types can still grow
 the table.
+Gateway runtime events stop at 90 % of the limit, keeping space for others.
+The Gateway [retries](#recover-delayed-runtime-events) them.
 Concurrent writes and page allocations can take the table above the threshold.
 
 Check the storage threshold before enabling Control Plane audit and while it runs.
