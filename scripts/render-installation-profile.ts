@@ -1129,6 +1129,10 @@ const oidcEndpoint =
 // must not name a port. Returns the lowercase host, or undefined.
 function oidcEndpointHost(value: string, { issuer = false } = {}) {
   const trimmed = value.trim();
+  // Match the API before URL parsing can strip an embedded tab or newline.
+  if (/\p{C}/u.test(trimmed)) {
+    return undefined;
+  }
   const match = oidcEndpoint.exec(trimmed);
   if (match === null || match[1]!.length > 253 || (issuer && /^https:\/\/[^/]*:/i.test(trimmed))) {
     return undefined;

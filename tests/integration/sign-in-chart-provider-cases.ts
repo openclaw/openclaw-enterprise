@@ -478,6 +478,33 @@ export function registerProviderCases() {
         },
       );
 
+      await t.test(
+        "the API checks the exact issuer rendered by Helm against its Unicode version",
+        async () => {
+          const issuerEnvironment = async (issuer: string) => {
+            const objects = await render(
+              multiProviderValues({ "auth.oidc.providers.partner.issuer": issuer }),
+            );
+            const env = resolveMultiSecrets(signInSettings(deploymentEnv(objects, "api")));
+            assert.equal(env.OCC_AUTH_OIDC_PARTNER_ISSUER, issuer);
+            return env;
+          };
+          // U+2EBF0 is printable in Unicode 15.1, even when Helm's Go version predates it.
+          const printable = "https://sso.example.com/tenant/\u{2EBF0}";
+          assert.equal(
+            oidcLoginConfigurations(await issuerEnvironment(printable))[1]?.config.issuer,
+            printable,
+          );
+          // Helm leaves unassigned code points to Node, which rejects them before sign-in.
+          const unassigned = await issuerEnvironment("https://sso.example.com/re\u0378alm");
+          assert.throws(
+            () => oidcLoginConfigurations(unassigned),
+            /OCC_AUTH_OIDC_ISSUER must be an https URL/,
+          );
+          assert.equal(await startupCode(unassigned), "STARTUP_FAILED");
+        },
+      );
+
       await t.test("multi-provider OIDC chart and API refuse invalid configurations", async () => {
         const baseEnv = resolveMultiSecrets(
           signInSettings(deploymentEnv(await render(multiProviderValues()), "api")),
@@ -503,6 +530,13 @@ export function registerProviderCases() {
           values: Record<string, string | boolean | number>,
           pattern: RegExp,
         ][] = [
+          [
+            "format character in a named provider's authorization path",
+            multiProviderValues({
+              "auth.oidc.providers.partner.authorizationUrl": "https://sso.example.com/au\u200bth",
+            }),
+            /auth\.oidc\.providers\.partner\.authorizationUrl must be an https URL/,
+          ],
           [
             "mixing top-level issuer with providers",
             multiProviderValues({ "auth.oidc.issuer": fixtureOidcIssuer.issuer }),
@@ -591,6 +625,14 @@ export function registerProviderCases() {
           }),
         );
         // Mirror the env-observable refusals at API configuration parsing.
+        assert.throws(
+          () =>
+            oidcLoginConfigurations({
+              ...baseEnv,
+              OCC_AUTH_OIDC_PARTNER_AUTHORIZATION_URL: "https://sso.example.com/au\u200bth",
+            }),
+          /OCC_AUTH_OIDC_AUTHORIZATION_URL must be an https URL/,
+        );
         assert.throws(
           () => oidcLoginConfigurations({ ...baseEnv, OCC_AUTH_OIDC_ISSUER: corpIssuer.issuer }),
           /Legacy OCC_AUTH_OIDC_\* variables cannot be combined with OCC_AUTH_OIDC_PROVIDERS/,

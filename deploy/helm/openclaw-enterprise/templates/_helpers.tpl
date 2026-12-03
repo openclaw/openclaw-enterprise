@@ -307,7 +307,8 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- if not $recoveryUserId -}}{{- fail "auth.oidc.enabled requires auth.recoveryUserId: install without OIDC first, then upgrade with the administrator's user ID" -}}{{- end -}}
 {{- if ne $baseUrl.scheme "https" -}}{{- fail "auth.oidc requires an HTTPS auth.baseUrl" -}}{{- end -}}
 {{- /* The API's startup checks, mirrored for each configured URL: https on 443, a DNS host, no userinfo, query or fragment. */ -}}
-{{- $endpoint := "^[Hh][Tt][Tt][Pp][Ss]://(([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)+[A-Za-z]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(:443)?(/[^?#]*)?$" -}}
+{{- /* Leave unassigned code points (Cn) to the profile preflight and API. Helm's Unicode tables may predate printable characters in an existing issuer. */ -}}
+{{- $endpoint := "^[Hh][Tt][Tt][Pp][Ss]://(([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)+[A-Za-z]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(:443)?(/[^?#\\p{Cc}\\p{Cf}\\p{Co}\\p{Cs}]*)?$" -}}
 {{- $seenLabels := list -}}
 {{- if and $google $google.enabled -}}{{- $seenLabels = append $seenLabels "Google" -}}{{- end -}}
 {{- range $key := sortAlpha (keys $oidcProviders) -}}

@@ -1123,7 +1123,51 @@ test(
       /name: OCC_AGENT_NATIVE_ADMIN_SESSION_MODE\n\s+value: "host-only-exchange"/,
     );
 
+    // Check the raw path before URL parsing can silently strip the tab. Whitespace
+    // around the whole URL remains valid because the API trims it before validation.
+    const flatTab = { ...oidcEndpoints, tokenUrl: "https://sso.example.com/to\tken" };
+    // Only the Node preflight knows which code points its Unicode version leaves unassigned.
+    await withProfile(
+      input({
+        google: undefined,
+        oidc: { providers: twoProviders({}, { issuer: "https://sso.example.com/re\u0378alm" }) },
+      }),
+      ({ directory, renderer }) => {
+        assert.equal(renderer.ok, false);
+        assert.match(
+          renderer.output,
+          /controlPlane\.oidc\.providers\.partner\.issuer must be an https URL/,
+        );
+        assert.equal(existsSync(join(directory, "values.yaml")), false);
+        assert.equal(existsSync(join(directory, "installation.yaml")), false);
+      },
+    );
+    const namedPrintable = {
+      providers: twoProviders({}, { issuer: "https://sso.example.com/tenant/\u{2EBF0}" }),
+    };
+    const padded = {
+      providers: twoProviders({}, { jwksUrl: "\thttps://sso.example.com/clés \uFEFF" }),
+    };
     const cases: ParityCase[] = [
+      {
+        label: "embedded tab in a flat token URL",
+        controlPlane: { google: undefined, oidc: flatTab },
+        values: { auth: { google: { enabled: false }, oidc: { enabled: true, ...flatTab } } },
+        accepted: false,
+        rendererError: /controlPlane\.oidc\.tokenUrl must be an https URL/,
+        chartError: /auth\.oidc\.tokenUrl must be an https URL/,
+      },
+      {
+        label: "named issuer with a printable character added in Unicode 15.1",
+        controlPlane: { google: undefined, oidc: namedPrintable },
+        accepted: true,
+      },
+      {
+        label: "named JWKS URL with outer whitespace and a printable Unicode path",
+        controlPlane: { google: undefined, oidc: padded },
+        values: { auth: { google: { enabled: false }, oidc: { enabled: true, ...padded } } },
+        accepted: true,
+      },
       {
         label: "Google display label allowed on named OIDC when Google is disabled",
         controlPlane: {

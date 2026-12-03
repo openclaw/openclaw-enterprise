@@ -1279,9 +1279,10 @@ test(
       password: createSecretValue(),
       email: `helm-corp-${suffix}@corp.example.test`,
     });
+    // Only the custom keys exist. Dropping either mapping during the upgrade prevents Pod startup.
     await createSecret(corpSecretName, {
-      "client-id": corpClient.clientId,
-      "client-secret": corpClient.clientSecret,
+      "app-id": corpClient.clientId,
+      "app-secret": corpClient.clientSecret,
     });
 
     const partnerRealm = await createKeycloakTestRealm(
@@ -1413,9 +1414,9 @@ test(
       oidc: {
         ...corpEndpoints,
         secretName: corpSecretName,
-        clientIdKey: "client-id",
-        clientSecretKey: "client-secret",
-        displayName: "Corp Keycloak",
+        clientIdKey: "app-id",
+        clientSecretKey: "app-secret",
+        displayName: "",
       },
       caSecret: { secretName: oidcCaSecretName, key: "ca.pem" },
     });
@@ -1440,7 +1441,7 @@ test(
     );
     assert.equal(legacyProviders.oidc, true);
     assert.deepEqual(legacyProviders.oidcSignIn, {
-      label: "Corp Keycloak",
+      label: "single sign-on",
       authorizationUrl: corpEndpoints.authorizationUrl,
     });
     assert.equal(legacyProviders.password, true);
@@ -1458,7 +1459,7 @@ test(
     const preUpgradeCorp = await signInWithKeycloak(t, browser, {
       origin,
       keycloakOrigin,
-      buttonLabel: "Continue with Corp Keycloak",
+      buttonLabel: "Continue with single sign-on",
       username: corpUser.username,
       password: corpUser.password,
       expectedCallbackPath: "/api/auth/providers/oidc/callback",
@@ -1474,10 +1475,11 @@ test(
     const corpProvider = {
       ...corpEndpoints,
       secretName: corpSecretName,
-      clientIdKey: "client-id",
-      clientSecretKey: "client-secret",
+      clientIdKey: "app-id",
+      clientSecretKey: "app-secret",
       tokenAuth: "client_secret_post",
-      displayName: "Corp Keycloak",
+      // Preserve the flat provider's default label. Named providers reject an explicit blank.
+      displayName: "single sign-on",
       legacyCallback: true,
     };
     const partnerProvider = {
@@ -1572,7 +1574,7 @@ test(
       {
         key: "corp",
         route: "oidc",
-        label: "Corp Keycloak",
+        label: "single sign-on",
         authorizationUrl: corpEndpoints.authorizationUrl,
       },
       {
@@ -1606,7 +1608,7 @@ test(
     const corpFresh = await signInWithKeycloak(t, browser, {
       origin,
       keycloakOrigin,
-      buttonLabel: "Continue with Corp Keycloak",
+      buttonLabel: "Continue with single sign-on",
       username: corpUser.username,
       password: corpUser.password,
       expectedCallbackPath: "/api/auth/providers/oidc/callback",
@@ -1620,7 +1622,7 @@ test(
     const partnerProbePage = await partnerContext.newPage();
     await partnerProbePage.goto(`${origin}/console/`);
     await partnerProbePage
-      .getByRole("button", { name: "Continue with Corp Keycloak", exact: true })
+      .getByRole("button", { name: "Continue with single sign-on", exact: true })
       .waitFor({ state: "visible", timeout: 20_000 });
     await partnerProbePage
       .getByRole("button", { name: "Continue with Partner Keycloak", exact: true })
