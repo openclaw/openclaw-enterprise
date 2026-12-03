@@ -54,7 +54,7 @@ Apply the test to the **issued token**. If B already has a separately bound B-on
 ### Request lifecycle
 
 1. At deployment, OCC resolves repository IDs, canonical names, grants and the pinned GitHub Template. Admit candidate operations under the saved ceilings. TokenService requests only the required permissions for the exact selected IDs. Verify the issued token’s repository set and permissions before enabling delivery, and again at renewal. A broader or unverifiable token cannot qualify.
-2. The Sandbox enforces network access and the Credential Proxy injects the token only for the matching request from that Agent execution. Require HTTPS on both hops, verified upstream identity, and the exact admitted repository, host, method, path and query. Keep the route bound to its repository ID through rename or name reuse. Never follow a redirected write under the original grant.
+2. The Agent uses HTTPS. The Sandbox and Credential Proxy check the grant for that Agent execution before sending the request to GitHub. Verify GitHub’s certificate and match the admitted repository, host, method, path and query. Keep the route bound to its repository ID through rename or name reuse. Never follow a redirected write under the original grant.
 3. The Agent sends ordinary GitHub JSON. GitHub decides which labels, assignees, milestones, parent links and other fields it accepts. Notifications, cross-references and repository automation can run normally. OCE does not inspect individual fields. On an uncertain write, check GitHub before retrying.
 
 | Operation | Match under `/repos/{owner}/{repo}`        | Additional requirement                                                   |
@@ -83,7 +83,7 @@ Persist the limits on the Agent’s repository grants. The Repository compiler s
 
 ### Driver contracts
 
-Both [Drivers](../../docs/reference/drivers/credential-proxy.md) must enforce the saved Agent subject and the complete match for each admitted operation. Qualify OpenShell and Box separately. Omit unsupported operations on fresh deployments. Refuse activation or renewal of an affected binding if it loses a required protection. Restart, replacement and token refresh cannot add authority. Finish Stop and verify retirement before deploying a narrower grant where the runtime requires it.
+Both [Drivers](../../docs/reference/drivers/credential-proxy.md) must enforce the saved Agent subject and the complete match before forwarding a request. The trusted proxy may fill in a header locally before it denies a request. A denied request must never reach the origin, even through a redirect or retry. Keep the token out of the workload, errors and logs. Qualify OpenShell and Box separately. Omit unsupported operations on fresh deployments. Refuse activation or renewal of an affected binding if it loses a required protection. Restart, replacement and token refresh cannot add authority. Finish Stop and verify retirement before deploying a narrower grant where the runtime requires it.
 
 ## Simplifications
 
@@ -92,7 +92,7 @@ One grant controls the endpoint. No extra opt-in, JSON schema or per-request OCC
 ## Acceptance Criteria
 
 - **AC-1 (G1)** — On live GitHub, use a saved Agent with a B-only App token to create an issue. Independently read back its ID, URL and repository. Try a parent in C in the same installation but outside the issued token. Check both sides for an unauthorized link, regardless of HTTP status.
-- **AC-2 (G1, G2)** — With A and B both eligible, create on each. Verify an independent HTTPS client in the same execution has the same access as `gh`. Deny an ungranted Agent, a revision without that grant and an unidentified caller. Verify no real credential is readable by the workload. Deny plaintext, wrong targets and overlapping broader rules. Exercise query, method overrides and redirects against the actual sender and verify the effective operation and target. Do not blindly replay an uncertain POST.
+- **AC-2 (G1, G2)** — With A and B both eligible, create on each. Verify an independent HTTPS client in the same execution has the same access as `gh`. Deny an ungranted Agent, a revision without that grant and an unidentified caller. Verify no real credential is readable by the workload. Reject wrong targets and overlapping rules that widen access. Exercise query, method overrides and redirects against the actual sender and verify the effective operation and target. Do not blindly replay an uncertain POST.
 - **AC-3 (G2)** — Keep both Git grants at Contributor and set `apiLimits.issues` to `read` on A. Save, reopen and preview. Complete Stop, verify withdrawal, then redeploy. Neither POST may reach GitHub through the A+B token. Verify other eligible operations and an unaffected peer still work, including after renewal.
 - **AC-4 (G2)** — Deploy a revision without issue access. Restart and renew it without widening access. Admit a new revision through manual and automated deployment and verify the same eligible defaults.
 - **AC-4a (G2)** — Save an explicit Issues opt-out. With a newly verified write-capable Source, verify the opt-out survives redeployment. Repeat with a Namespace limit and verify the stricter scope wins.
@@ -103,7 +103,9 @@ One grant controls the endpoint. No extra opt-in, JSON schema or per-request OCC
 
 Start with the exact create route on one eligible repository. Test mixed grants and renewal before widening rollout. Deliver numbered reads and listing as independent changes.
 
-On GitHub.com (API `2026-03-10`), separate single-repository App tokens created an issue through each spelling. Both returned `201` without a redirect. An independent reader verified both issues, and both were closed. This verifies the provider on that API version. Repository name reuse, cross-repository links and installed Agent acceptance remain open.
+Verify TLS on both hops for the supported HTTPS request. OpenShell v0.1.11 can also relay plaintext inside CONNECT on port 443, which can expose an injected credential in transit. Issue creation can ship with this documented limitation. [OpenShell #6138](https://github.com/ai-openshell/openshell/pull/6138) proposes a policy to require TLS. Test plaintext rejection before advertising that guarantee.
+
+On GitHub.com (API `2026-03-10`), both the named and numeric routes created issues without a redirect. For a child in B with a parent in C, a B-only App token returned `422` and created neither child nor link. With the same installation and parent, a token covering B and C returned `201` and linked the issues. An independent reader verified both sides. This is why the repository in the URL alone cannot bound the write. The installed Agent and mixed OCE grants still need verification.
 
 <a id="alternatives-and-open-decisions"></a>
 
