@@ -63,7 +63,7 @@ startup. Keep this marker and the existing addresses when updating the Driver.
 Compare-and-swap protects OAuth rotation. On cleanup, verify ownership even
 when a create response was lost. An absent value completes a deletion retry.
 
-## Namespace Secret IAM
+## IAM
 
 OCC authorizes creation on the Namespace's Secret collection.
 `GET /namespaces/:namespaceId/secrets` requires Namespace `read` and returns
@@ -87,12 +87,12 @@ contains the token. See [Agent channel directory lookup](../../flows/agent-chann
 Backend permissions and encryption remain the operator's responsibility. See
 [Secret binding permissions](../configuration/secrets.md) and [authorization](../authorization.md).
 
-## Namespace Secret lifecycle
+## Lifecycle
 
-Startup constructs the selected Driver from trusted configuration. The shared
-interface has no initializer or destructor; process shutdown does not delete
-Secrets. OCC requires a ready Namespace for creation and updates; the current
-projection path also requires the tenant infrastructure to be ready.
+Startup constructs the selected Driver from trusted configuration. Shutting
+down the process leaves stored values intact. To create or update a Namespace
+Secret, OCC requires a ready Namespace. Projection also requires the tenant
+infrastructure to be ready.
 
 On creation, the Driver writes the value and OCC stores the returned identity.
 OCC registers backend deletion for a known failed transaction; it does not do
