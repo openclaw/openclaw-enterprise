@@ -301,11 +301,8 @@ Development logging override variables:
 | `OCC_DOCKER_LOGGING_ADDRESS`       | `127.0.0.1:24224` when the override is active. | Tells Docker Compute where the Engine should forward managed gateway and Codex container logs; keep it loopback. |
 
 Both Compose files publish PostgreSQL on `127.0.0.1`. Set `OCC_POSTGRES_PORT`
-(default `55432`) to change the port for host connections. The root Compose
-stack connects to `postgres:5432` and uses local role passwords from
-`PGPASSWORD`. A URL password in a Compose override takes precedence.
-For a custom URL without a password, set or clear `PGPASSWORD` in the same
-service override to match your authentication method.
+(default `55432`) to change the port for host connections. Services in the
+root Compose stack still connect to `postgres:5432`.
 
 For a second Compose project, set `OCC_DEVELOPMENT_TRUSTED_BRIDGE_CIDR` to an
 unused range. It sets both the network range and the controller's trust range.
@@ -326,8 +323,9 @@ Never give the controller the migrator or administrator URL. The application
 role cannot create schema objects, modify migration history, or rewrite
 immutable audit and Agent revision records.
 
-For database-only debugging, use Docker and Bash. When prompted, enter the
-corresponding local role password from the table.
+For database-only debugging, use Docker and Bash. At each prompt, enter the
+local role password from the table. The commands use `PGPASSWORD` in a
+subshell, so the password does not remain in the calling shell.
 
 ```bash
 DEV_POSTGRES_ADDRESS=
