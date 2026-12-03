@@ -94,7 +94,7 @@ Recovery must advance exactly one revision and preserve the completed initialize
 Job, Pod, and committed migration history. The test leaves Helm storage and hooks
 intact. It fails if Helm finishes before interruption.
 
-Both archive return modes use chart defaults. Compare fresh clusters with matching
+Both archive return modes use chart resource defaults. Compare fresh clusters with matching
 image digests and resource limits. Earlier fixtures used 1 CPU and 1 GiB.
 In `proof.json`, each API and worker Pod records its container limits (`null` if absent).
 
