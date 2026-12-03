@@ -2,6 +2,15 @@
 
 Simulations cannot verify persistence or runtime behavior.
 
+At desktop and phone widths, open **Limited Agent Operator** from **Pages /
+Agent detail**. The Policy denials link opens **Workspace files** with one
+**Operator access** badge. Switch from **IDENTITY.md** to **AGENTS.md**. Choose
+**Open chat** and confirm the fixture opens in a new tab.
+
+In **Current Configuration Reader**, check **View access**, the readable
+snapshot, and workspace Reload. In **Runtime Status Only**, check Pod status.
+Draft, Save, and log controls follow the grants in each story.
+
 Start **Agent detail / First version** on desktop. Focus the selected tab. Press End, then Left.
 Narrow the same window to 920, then 390 px. Neither fade obscures the penultimate label
 or focus ring. The panel stays open.
@@ -33,21 +42,15 @@ Reopen **Edit Configuration**. In **Configuration JSON**, select a few character
 with Shift+Left. Switch browser tabs and return. After the access check, press
 Shift+Left again. The selection should extend one more character to the left.
 
-At desktop and 390-pixel widths, open **Pages / Agent detail / Channels access
-could not be checked on tab return** in its own preview tab. Open **Edit Slack**
-with the keyboard, then choose **Cancel** and confirm focus returns to **Edit
-Slack**. Switch to another browser tab and return. The fixture returns one
-HTTP 503 for the Agent permission check. Confirm **Channels** stays selected
-and receives focus. Read the access-check message on the Channels panel and
-check that the Slack card and **Deploy new version** describe why their actions
-are unavailable. Choose **Refresh** in the page header and check that **Edit
-Slack** is available again and the access-check message clears. Reload the
-preview to repeat.
+At desktop and 390 px, open **Channels access could not be checked on tab
+return** in its own tab. Use the keyboard to open and cancel **Edit Slack**.
+Focus returns to **Edit Slack**. Switch browser tabs and return. One HTTP 503
+keeps focus on **Channels**. The Slack card and **Deploy new version** explain
+why actions are unavailable. **Refresh** restores editing. Reload to repeat.
 
-After Cancel, scroll to the bottom with **Channels** in view. Switch browser
-tabs and return twice to see the failed check and recovery. Each time, the
-Channels tab should stay in the same place on screen unless the page is too
-short to allow it.
+After Cancel, scroll down with **Channels** visible. Refocus twice. The tab
+keeps its position through the failed check and recovery if the page has enough
+scroll room.
 
 For retained Harness settings, open **Pages / Agent detail / Retained Harness
 history** (`retainedHarnessHistory`). Load older versions, select v1 and read the
@@ -83,18 +86,12 @@ without an Agent name. Use Tab to reach **Retry** and press Enter. The next read
 uses the normal fixture response: confirm the H1 becomes **Research assistant**
 and receives keyboard focus. This story simulates one failed GET with status 503.
 
-At desktop and 390-pixel widths, open **Pages / Agent detail / Revision history
-rejects with null** (`revisionRejected`, Storybook ID
-`pages-agent-detail--revision-rejected`). The fixture rejects only the Agent's
-revision-history GET with raw JavaScript `null`, with no HTTP status. The draft
-Configuration GET uses its normal fixture response. Confirm **Version history
-unavailable.** is visible, with no **No readable versions** message or **Load
-older versions** control. Read the draft, open **Edit Configuration**, then
-**Cancel**. Confirm **Deploy new version** stays unavailable and says version
-history is required before deploying. The separate **Revision history
-unavailable** (`revisionError`) preview still simulates HTTP 403. This null
-rejection is simulated UI proof, not a normal browser network failure or proof of
-backend persistence or deployment.
+At desktop and 390 px, open **Revision history rejects with null**
+(`pages-agent-detail--revision-rejected`). Only revision history rejects with
+JavaScript `null`. **Version history unavailable.** appears without **No readable
+versions** or **Load older versions**. Open and cancel **Edit Configuration**.
+**Deploy new version** stays unavailable and explains that it requires history.
+**Revision history unavailable** (`revisionError`) simulates HTTP 403.
 
 Open **Pages / Agent detail / Runtime Logs Source Switch After Rate Limit**
 (`pages-agent-detail--runtime-logs-source-switch-after-rate-limit`). Wait for

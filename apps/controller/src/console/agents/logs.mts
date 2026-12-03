@@ -52,6 +52,7 @@ interface AgentLogsOptions {
   agent: { id: string };
   revisionId: string;
   shown?: Promise<void>;
+  runtimeOnly?(): boolean;
   permissions?(options?: {
     fresh: boolean;
   }): Promise<{ operate: boolean; readLogs?: boolean } | null>;
@@ -323,6 +324,7 @@ export function renderAgentLogs(
     agent,
     revisionId,
     shown = Promise.resolve(),
+    runtimeOnly = () => false,
     // Returns the caller's newest permission answer; `{ fresh: true }` reads it again.
     permissions = () => Promise.resolve(null),
     versionRead = Promise.resolve(undefined),
@@ -1364,6 +1366,9 @@ export function renderAgentLogs(
   }
 
   async function readLogs({ restart }: { restart: boolean }) {
+    if (runtimeOnly()) {
+      return;
+    }
     const source = selectedSource();
     const pod = selectedPod();
     if (reading && restart) {
@@ -1418,14 +1423,14 @@ export function renderAgentLogs(
       // a read was allowed, a later refusal is the API's own, which says access changed. An
       // unknown answer still reads.
       if (!logsAllowed && (await permissions())?.readLogs === false) {
-        if (current() && !logsDenied) {
+        if (current() && !logsDenied && !runtimeOnly()) {
           showLogError(LOG_TEXT_DENIED);
           disableLogText();
         }
         return;
       }
       const response: unknown = await read(`${base}/logs?${query}`);
-      if (!current() || restartPending || logsDenied) {
+      if (!current() || restartPending || logsDenied || runtimeOnly()) {
         restoreShownStatus();
         return;
       }
@@ -1523,6 +1528,67 @@ export function renderAgentLogs(
     void readLogs({ restart: true });
   });
 
+  const logViewer = element(
+    "div",
+    { className: "log-viewer", hidden: runtimeOnly() },
+    element(
+      "div",
+      { className: "log-viewer-header" },
+      element("h3", {}, "Logs"),
+      element(
+        "p",
+        { className: "log-safety" },
+        "Only operational output and sandbox policy decisions. Credential-shaped text is masked; structured payloads, prompts and protocol traffic are withheld. Nothing here is stored.",
+      ),
+    ),
+    element(
+      "div",
+      { className: "log-controls" },
+      element(
+        "div",
+        { className: "log-toolbar" },
+        element(
+          "div",
+          { className: "log-picker" },
+          element("label", { for: "runtime-log-source" }, "Source"),
+          sourceSelect,
+        ),
+        podPicker,
+        element(
+          "div",
+          { className: "log-options" },
+          element("label", { className: "log-option" }, previous, " Previous instance"),
+          element("label", { className: "log-option" }, includeDebug, " Include debug"),
+        ),
+        element("div", { className: "log-actions" }, followButton, refreshButton, downloadButton),
+      ),
+      previousHint,
+      element(
+        "div",
+        { className: "log-filters", role: "group", "aria-label": "Log filters" },
+        element(
+          "div",
+          { className: "log-levels" },
+          element("span", { className: "log-filter-label" }, "Levels"),
+          ...levelChips,
+        ),
+        followHintRow,
+        previousHint,
+        element(
+          "div",
+          { className: "log-search" },
+          element("label", { for: "runtime-log-filter" }, "Filter"),
+          filterInput,
+        ),
+      ),
+      filterStatus,
+    ),
+    sourceHint,
+    logError,
+    logStatus,
+    pane,
+    retention,
+  );
   section.append(
     element("h3", {}, "Runtime"),
     stripLine,
@@ -1530,66 +1596,7 @@ export function renderAgentLogs(
     deploymentFailureNotice,
     servingChangeNotice,
     runningVersionNotice,
-    element(
-      "div",
-      { className: "log-viewer" },
-      element(
-        "div",
-        { className: "log-viewer-header" },
-        element("h3", {}, "Logs"),
-        element(
-          "p",
-          { className: "log-safety" },
-          "Only operational output and sandbox policy decisions. Credential-shaped text is masked; structured payloads, prompts and protocol traffic are withheld. Nothing here is stored.",
-        ),
-      ),
-      element(
-        "div",
-        { className: "log-controls" },
-        element(
-          "div",
-          { className: "log-toolbar" },
-          element(
-            "div",
-            { className: "log-picker" },
-            element("label", { for: "runtime-log-source" }, "Source"),
-            sourceSelect,
-          ),
-          podPicker,
-          element(
-            "div",
-            { className: "log-options" },
-            element("label", { className: "log-option" }, previous, " Previous instance"),
-            element("label", { className: "log-option" }, includeDebug, " Include debug"),
-          ),
-          element("div", { className: "log-actions" }, followButton, refreshButton, downloadButton),
-        ),
-        followHintRow,
-        previousHint,
-        element(
-          "div",
-          { className: "log-filters", role: "group", "aria-label": "Log filters" },
-          element(
-            "div",
-            { className: "log-levels" },
-            element("span", { className: "log-filter-label" }, "Levels"),
-            ...levelChips,
-          ),
-          element(
-            "div",
-            { className: "log-search" },
-            element("label", { for: "runtime-log-filter" }, "Filter"),
-            filterInput,
-          ),
-        ),
-        filterStatus,
-      ),
-      sourceHint,
-      logError,
-      logStatus,
-      pane,
-      retention,
-    ),
+    logViewer,
   );
   if (logsDenied) {
     showLogError(
@@ -1664,5 +1671,25 @@ export function renderAgentLogs(
     .then(() => firstLogRead)
     .catch(() => {})
     .finally(showFirstView);
-  return { section, firstView, showDeploymentFailure, showServingChange, clearRunningVersion };
+  function applyLogVisibility() {
+    const hidden = runtimeOnly();
+    if (hidden === logViewer.hidden) {
+      return;
+    }
+    setHidden(logViewer, hidden);
+    if (hidden) {
+      setFollow(false);
+      clearShownLines();
+    } else {
+      void readLogs({ restart: true });
+    }
+  }
+  return {
+    section,
+    firstView,
+    showDeploymentFailure,
+    showServingChange,
+    clearRunningVersion,
+    applyLogVisibility,
+  };
 }

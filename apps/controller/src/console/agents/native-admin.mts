@@ -88,6 +88,7 @@ export function renderNativeAdminAccess(
     recovery(availability: Availability): HTMLElement | null;
     // False when the caller may not save the Agent's Configuration; undefined when unknown.
     configurationEditable?(): boolean | undefined;
+    compact?(): boolean;
   },
 ) {
   const statusPath = `${path}/native-admin`;
@@ -142,6 +143,7 @@ export function renderNativeAdminAccess(
   );
 
   let current: Availability | undefined;
+  let compact = false;
   let launching = false;
   launch.addEventListener("click", (event) => {
     if (current?.status !== "available" || current.sessionMode !== "host-only-exchange") {
@@ -158,10 +160,12 @@ export function renderNativeAdminAccess(
     const popup = window.open("about:blank", target);
     if (!popup) {
       error.textContent = "Allow popups for this console, then open the Agent again.";
+      section.hidden = false;
       return;
     }
     launching = true;
     error.textContent = "";
+    section.hidden = false;
     status.hidden = false;
     status.textContent = "Opening a secure Agent session…";
     let receive: ((event: MessageEvent) => void) | undefined;
@@ -297,7 +301,10 @@ export function renderNativeAdminAccess(
     reload.setAttribute("aria-disabled", String(pending));
     // The launch link and the unavailable button take turns in one place. A swap would hide the
     // one with focus and drop focus to the page, so the other takes it (finding 2880).
-    const focused = [launch, unavailable].find((control) => control === document.activeElement);
+    compact = options?.compact?.() === true;
+    const focused = [launch, unavailable, reload].find(
+      (control) => control === document.activeElement,
+    );
     const url = !pending && current?.status === "available" ? current.url : undefined;
     launch.hidden = url === undefined;
     if (url === undefined) {
@@ -306,7 +313,7 @@ export function renderNativeAdminAccess(
       launch.href =
         current?.status === "available" && current.sessionMode === "host-only-exchange" ? "#" : url;
     }
-    scope.hidden = launch.hidden;
+    scope.hidden = compact || launch.hidden;
     const chat = current?.status === "available" && current.mode === "chat";
     const launchLabel = chat ? "Open chat" : "Open Agent UI";
     launch.replaceChildren(
@@ -321,22 +328,27 @@ export function renderNativeAdminAccess(
         : "Full Agent administration, including conversations and accessible credentials.",
     );
     caution.hidden = launch.hidden || chat;
-    launch.setAttribute(
-      "aria-describedby",
-      chat
-        ? "native-admin-target native-admin-scope"
-        : "native-admin-target native-admin-scope native-admin-warning",
-    );
-    status.hidden = !launch.hidden;
-    section.hidden =
-      !failed &&
-      (current === undefined || current.status === "disabled" || current.status === "denied");
-    unavailable.hidden = section.hidden || !launch.hidden;
+    const description = [target, scope, caution]
+      .filter((node) => (node === target ? !compact && !launch.hidden : !node.hidden))
+      .map((node) => node.id)
+      .join(" ");
+    if (description) {
+      launch.setAttribute("aria-describedby", description);
+    } else {
+      launch.removeAttribute("aria-describedby");
+    }
+    status.hidden = !launch.hidden || compact;
+    reload.hidden = compact && !failed;
+    section.hidden = compact
+      ? !failed && !error.textContent && !launching && caution.hidden
+      : !failed &&
+        (current === undefined || current.status === "disabled" || current.status === "denied");
+    unavailable.hidden = compact || section.hidden || !launch.hidden;
     const replacement = focused === launch ? unavailable : launch;
     if (focused?.hidden && !replacement.hidden) {
       replacement.focus({ preventScroll: true });
     }
-    target.hidden = launch.hidden;
+    target.hidden = compact || launch.hidden;
     updateTarget();
     const nextRecovery = current && launch.hidden ? options?.recovery(current) : null;
     // An unchanged recovery link keeps focus if the reader moved there during the access read.
@@ -439,9 +451,22 @@ export function renderNativeAdminAccess(
     launch,
     unavailable,
     updateTarget,
+    updatePresentation() {
+      if (compact !== (options?.compact?.() === true)) {
+        updateControls();
+      }
+    },
     ready: load({ retryDenied: options?.retryDenied ?? false }),
     applyPermissions({ administer, operate }: { administer: boolean; operate: boolean }) {
       launch.inert = !administer && !operate;
+      if (
+        compact &&
+        current?.status === "available" &&
+        (current.mode === "admin" ? !administer : !operate)
+      ) {
+        hideAccess();
+        updateControls();
+      }
       // The Controller offers admin first. A revoked mode needs a new status response.
       if (!administer) {
         retryModes?.delete("admin");

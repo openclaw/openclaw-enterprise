@@ -150,6 +150,7 @@ export function renderWorkspaceFiles(
   agent: Pick<AgentRead, "activeRevisionId">,
   path: string,
   operateAllowed?: Promise<boolean | undefined> | null,
+  compact = () => false,
 ) {
   const refreshers: Array<() => Promise<void>> = [];
   const denials: Array<() => void> = [];
@@ -160,15 +161,14 @@ export function renderWorkspaceFiles(
     { className: "workspace-files" },
     element("h2", {}, "Workspace files"),
   );
-  section.append(
-    statusBlock(
-      "info",
-      null,
-      "These files belong to the Agent's live workspace. Saving replaces one file immediately and does not change Configuration or Agent versions. Concurrent writes use the last saved contents.",
-      [],
-      { role: null },
-    ),
+  const saveNote = statusBlock(
+    "info",
+    null,
+    "These files belong to the Agent's live workspace. Saving replaces one file immediately and does not change Configuration or Agent versions. Concurrent writes use the last saved contents.",
+    [],
+    { role: null },
   );
+  section.append(saveNote);
   const operateNote = element("p", {
     id: "workspace-operate-denied",
     className: "muted",
@@ -439,8 +439,12 @@ export function renderWorkspaceFiles(
       // The file stays readable and selectable, but an edit no Save can keep is not offered.
       editor.readOnly = operateDenied;
       reload.disabled = pending;
-      // aria-disabled, not disabled: Save stays in the Tab order and its description names the
-      // grant it needs. The submit handler ignores it.
+      const hideSave = compact() && operateDenied;
+      const saveFocused = document.activeElement === save;
+      save.hidden = hideSave;
+      if (hideSave && saveFocused) {
+        reload.focus({ preventScroll: true });
+      }
       save.disabled =
         !operateDenied && (pending || !loaded || outcomeUnknown || editor.value === baseline);
       if (operateDenied) {
@@ -478,7 +482,7 @@ export function renderWorkspaceFiles(
       } else if (loaded && baseline === undefined) {
         state = "Missing";
         tone = "warning";
-      } else if (operateDenied) {
+      } else if (operateDenied && !compact()) {
         state = "Read-only";
       }
       for (const indicator of [badge, editorBadge]) {
@@ -783,13 +787,16 @@ export function renderWorkspaceFiles(
   // changes only this section's own nodes.
   function applyOperate(allowed: boolean | undefined) {
     const denied = allowed === false;
-    if (denied === operateDenied) {
+    const hideNotes = compact() && denied;
+    saveNote.hidden = hideNotes;
+    operateNote.hidden = !denied || hideNotes;
+    if (denied === operateDenied && !denied) {
       return;
     }
     operateDenied = denied;
     if (denied) {
       operateNote.textContent = OPERATE_DENIED;
-      operateNote.hidden = false;
+      operateNote.hidden = compact();
       for (const deny of denials) {
         deny();
       }

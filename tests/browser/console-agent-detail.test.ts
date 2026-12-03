@@ -2283,7 +2283,17 @@ test("Agent stop keeps a used card for a viewer who reads no version", async (t)
     `/console/agents/${agent.id}?namespace=${namespace.id}`,
     operator.credentials,
   );
-  await page.getByRole("heading", { name: "Unreadable Stop" }).waitFor();
+  await page.getByText("Operator access", { exact: true }).waitFor();
+  const tabs = page.getByRole("tablist", { name: "Agent configuration views" });
+  // Agent operate keeps the live workspace and Stop available without AgentRevision read.
+  await tabs.getByRole("tab", { name: "Workspace files", selected: true }).waitFor();
+  assert.deepEqual(await tabs.getByRole("tab").allTextContents(), ["Workspace files"]);
+  assert.equal(await page.getByRole("button", { name: "Open draft" }).count(), 0);
+  assert.equal(await page.getByLabel("Viewing version", { exact: true }).isVisible(), false);
+  assert.equal(
+    await page.getByText("A version you cannot read", { exact: true }).isVisible(),
+    false,
+  );
   const stopRegion = page.getByRole("region", { name: "Stop Agent", exact: true });
   await stopRegion.getByRole("button", { name: "Stop Agent", exact: true }).click();
   await page
@@ -2585,11 +2595,8 @@ test("a read-only principal sees Agent mutation controls disabled or absent befo
   const current = detailUrl(fixture, namespace.id, agent.id, active.revision.id, "configuration");
   await page.goto(current.href);
   await page.getByRole("heading", { name: "Read-only Agent" }).waitFor();
-  const openDraft = page
-    .locator(".agent-toolbar-actions")
-    .getByRole("button", { name: "Open draft" });
-  await openDraft.waitFor();
-  await waitForEnabled(openDraft);
+  await page.getByText("View access", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Open draft" }).count(), 0);
   // The answer denies operate and delete, so the page has no danger zone at all (UX spec 3.9):
   // a reader is not offered Stop or Delete, disabled or not.
   await waitForDangerZoneRows(page, { stop: false, delete: false });
@@ -3171,95 +3178,32 @@ test("a reader without update views the version draft read-only", async (t) => {
   );
   assert.deepEqual(pathRequests(requests, "GET", `${path}/plugins/capabilities`), []);
 
-  // The current version's Configuration opens the draft to read it; it offers no editor.
+  // A viewer can inspect the admitted version and its deployment independently of draft access.
   await page.goto(
     detailUrl(fixture, namespace.id, agent.id, active.revision.id, "configuration").href,
   );
-  const snapshot = page
-    .locator("section.agent-card")
-    .filter({ has: page.getByRole("heading", { name: "Configuration snapshot" }) });
-  // The entry to the draft sits in the version's Settings card, below its snapshot summary.
-  const openDraft = page
-    .locator("section.agent-card")
-    .filter({ has: page.getByRole("heading", { name: "Settings", exact: true }) })
-    .getByRole("button", { name: "Open draft", exact: true });
-  // Draft-only tabs open on this Agent. Back returns to the saved version's shortcut.
-  const snapshotUrl = page.url();
-  for (const name of ["Credentials", "Repositories"]) {
-    await openDraft.waitFor();
-    const link = snapshot.getByRole("link", { name: `Draft ${name.toLowerCase()}` });
-    assert.equal(await link.isVisible(), true);
-    await link.press("Enter");
-    await page.getByText(READ_ONLY_DRAFT_NOTICE, { exact: true }).waitFor();
-    const selected = page.getByRole("tab", { name, selected: true });
-    assert.equal(await hasFocus(selected), true);
-    assert.equal(new URL(page.url()).searchParams.get("revision"), "draft");
-    await page.goBack();
-    await page.waitForURL(snapshotUrl);
-    await link.waitFor();
-    await page.locator(settledView).waitFor();
-    assert.ok(await hasFocus(link), name);
-  }
-  await openDraft.click();
-  await page.getByText(CONFIGURATION_READ_ONLY, { exact: true }).waitFor();
-  assert.equal(new URL(page.url()).searchParams.get("revision"), "draft");
-  assert.equal(await page.getByRole("button", { name: "Edit current Configuration" }).count(), 0);
-  const draftLinks = snapshot.getByRole("link", { name: /^Draft / });
-  const permissionUrl = `${fixture.origin}${path}/permissions`;
-  await t.test("losing a snapshot shortcut on refocus preserves keyboard position", async () => {
-    const tab = page.getByRole("tab", { name: "Configuration", exact: true });
-    const navigation = page.getByRole("link", { name: "Agents", exact: true });
-    for (const moveFocus of [true, false]) {
-      await page.goto(snapshotUrl);
-      await page.locator(settledView).waitFor();
-      await draftLinks.first().focus();
-      const restore = revokeMemberGrant(fixture, "draft-reader", ["read", "configuration"]);
-      const permissions = await holdRequests(t, page, permissionUrl, {
-        once: true,
-        afterServer: true,
-      });
-      await page.evaluate(() => globalThis.dispatchEvent(new Event("focus")));
-      await permissions.requested;
-      // The sidebar stays active while the Controller rechecks the snapshot.
-      if (moveFocus) {
-        await navigation.focus();
-      }
-      permissions.release();
-      await page.locator(settledView).waitFor();
-      restore();
-      assert.equal(await draftLinks.count(), 0);
-      assert.ok(await hasFocus(moveFocus ? navigation : tab), moveFocus ? "sidebar" : "tab");
-    }
-  });
-
-  // A fresh grant does not clear this tab's 403 on the exact saved Configuration.
-  await page.goto(snapshotUrl);
-  await draftLinks.first().waitFor();
-  const restore = revokeMemberGrant(fixture, "draft-reader", ["read", "configuration"]);
-  const configurationPath = `/namespaces/${namespace.id}/configurations/${agent.configurationId}`;
-  const denied = page.waitForResponse(fixture.origin + configurationPath);
-  await draftLinks.first().click();
-  assert.equal((await denied).status(), 403);
-  await page.getByRole("heading", { name: "Configuration unavailable" }).waitFor();
-  restore();
-  const granted = page.waitForResponse(permissionUrl);
-  await page.goBack();
-  assert.equal(
-    wireBody(fixture, AgentCallerPermissionsResponse, await (await granted).json()).data
-      .configurationRead,
-    true,
-  );
-  await page.locator(settledView).waitFor();
-  await openDraft.waitFor();
-  assert.equal(await draftLinks.count(), 0);
-  assert.ok(await hasFocus(page.getByRole("heading", { level: 1 })));
+  await page.getByText("View access", { exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Configuration snapshot" }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Open draft", exact: true }).count(), 0);
+  assert.equal(await page.getByRole("link", { name: /^Draft / }).count(), 0);
+  const tabs = page.getByRole("tablist", { name: "Agent configuration views" });
+  assert.deepEqual(await tabs.getByRole("tab").allTextContents(), [
+    "Configuration",
+    "Plugins",
+    "Channels",
+    "Workspace files",
+    "Deployment",
+  ]);
+  await tabs.getByRole("tab", { name: "Workspace files" }).click();
+  await page.getByRole("tab", { name: /AGENTS.md/ }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Save AGENTS.md" }).count(), 0);
   assert.deepEqual(nonAuthWriteRequests(requests), []);
 });
 
 // The permission answer can land after a version's page or the Plugins tab is drawn. A reader's
-// Edit current Configuration turns into Open draft in place, and the Plugins tab waits
+// Edit current Configuration disappears in place, and the Plugins tab waits
 // for the answer before it reads the policy capabilities, which need Agent update (finding 2436).
-test("a late permission answer relabels a reader's version entry and skips plugin capabilities", async (t) => {
+test("a late permission answer hides a reader's draft entry and skips plugin capabilities", async (t) => {
   const { FIRST_ACTIVITY_WAIT_MS } = await importConsoleModule("agents/detail.mjs");
   const { fixture, namespace } = await createRuntimeAuthFixture(t, "Late plugin reader");
   const agent = await fixture.createAgent(namespace.id, "Late plugin Agent", nativeValues("v1"), {
@@ -3293,19 +3237,25 @@ test("a late permission answer relabels a reader's version entry and skips plugi
   const snapshot = page
     .locator("section.agent-card")
     .filter({ has: page.getByRole("heading", { name: "Configuration snapshot" }) });
-  // The entry to the draft sits in the version's Settings card, below its snapshot summary.
-  const settingsCard = page
+  const settings = page
     .locator("section.agent-card")
     .filter({ has: page.getByRole("heading", { name: "Settings", exact: true }) });
-  // Until the answer lands the page assumes an editor.
-  await settingsCard
-    .getByRole("button", { name: "Edit current Configuration", exact: true })
-    .waitFor();
+  // While permissions are pending, the snapshot is readable without exposing draft actions.
+  await snapshot.getByRole("heading", { name: "Configuration snapshot" }).waitFor();
+  assert.equal(
+    await settings.getByRole("button", { name: "Edit current Configuration" }).count(),
+    0,
+  );
   const draftLinks = snapshot.getByRole("link", { name: /^Draft (credentials|repositories)$/ });
   assert.equal(await draftLinks.count(), 0);
   firstAnswer.release();
-  await settingsCard.getByRole("button", { name: "Open draft", exact: true }).waitFor();
-  assert.equal(await draftLinks.count(), 2);
+  await page.getByText("View access", { exact: true }).waitFor();
+  assert.equal(await settings.getByRole("button", { name: "Open draft", exact: true }).count(), 0);
+  assert.equal(
+    await settings.getByRole("button", { name: "Edit current Configuration" }).count(),
+    0,
+  );
+  assert.equal(await draftLinks.count(), 0);
 
   const secondAnswer = await holdRequests(t, page, `${fixture.origin}${path}/permissions`, {
     afterServer: true,
@@ -3446,14 +3396,11 @@ test("an editor without operate on a bound Secret views the version draft read-o
     .getByRole("heading", { name: "Version draft", exact: true, includeHidden: true })
     .waitFor({ state: "attached" });
   assert.equal(await page.getByRole("heading", { name: "Prepare this version" }).count(), 0);
-  // The current version's header opens the draft rather than offering to create a version.
   await page.goto(
     detailUrl(fixture, namespace.id, agent.id, active.revision.id, "configuration").href,
   );
-  await page
-    .locator(".agent-toolbar-actions")
-    .getByRole("button", { name: "Open draft", exact: true })
-    .waitFor();
+  await page.getByText("View access", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Open draft", exact: true }).count(), 0);
   assert.deepEqual(nonAuthWriteRequests(requests), []);
 });
 

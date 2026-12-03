@@ -262,32 +262,30 @@ channels and credentials; [workspace files](platform-console/agent-workspace-fil
 [stop and deletion](platform-console/agent-stop-and-deletion.md) trace those operations;
 [Agent sharing](platform-console/agent-sharing.md) traces policy writes.
 
-`channels/slack.mjs:supportSlack` rejects shapes the editor cannot preserve. The
-[editing flow](platform-console/agent-editing.md#4-render-draft-revision-or-channels)
-owns DM policies and channel-only reply defaults. Admission snapshots native values;
-Kubernetes `prepareRevision` carries them into `openclaw.json` without adding defaults.
+The [editing flow](platform-console/agent-editing.md#4-render-draft-revision-or-channels)
+covers Slack settings. `supportSlack` rejects shapes the editor cannot preserve.
+Admission saves native values, and Kubernetes `prepareRevision` carries them
+into `openclaw.json`.
 
-`apps/controller/src/console/agents/detail.mts:renderAgentDetail` registers tabs
-with `console.mjs:loadPage`. Within one Agent, Namespace and version, tabs replace
-content; shell, native-admin and version controls remain mounted. Configuration
-and revision reads are shared; direct Workspace URLs start neither. Refresh,
-version changes and successful channel/authentication edits reload fully.
-`console.mjs:deniedReadsFor` remembers audited Configuration/revision `403` paths
-in owner-scoped tab `sessionStorage`. Later views show **Configuration unavailable**
-without rereading; **Retry** forgets and rereads. Logout clears denials.
+`agents/detail.mts:renderAgentDetail` keeps the shell and version controls
+mounted between tab visits. Tabs share Configuration and revision reads.
+Workspace URLs skip those reads. `updateDetailAccess` uses Agent permissions
+and readable revision data to hide tabs and discard a panel that loses access.
+The first available tab takes its place. Callers who cannot edit or deploy the
+draft see an access badge. The native access check separately controls chat.
 
-`agents/detail.mts:renderTab` reveals clipped tabs horizontally without changing
-focus or vertical scroll. Its ResizeObserver repeats on resize, disconnects for
-inactive/detached views, and re-arms on resume.
-Tabs retain DOM/drafts except during pending/failed reads, passwords or mutations;
-unmounted responses are ignored.
+`console.mjs:deniedReadsFor` keeps audited Configuration and revision denials in
+tab storage for the signed-in account. **Retry**, when shown, clears the denial
+and reads the resource again. Logout clears the denials.
+
+`agents/detail.mts:renderTab` scrolls clipped tabs into view and keeps focus in
+place. Tabs retain drafts across visits except during pending or failed reads,
+password entry, or mutations. The Console ignores responses for unmounted tabs.
 [Draft captures](platform-console/agent-editing.md#4-render-draft-revision-or-channels)
-exclude passwords. Secret saves update the shared snapshot.
-`agents/detail.mts:boundSecretsDenied` reuses Deploy's authorized names.
-Configuration excludes Harness-only Secrets; Plugins/Credentials include them.
-Epochs fence publication; rechecks clear names and refresh authorized reads.
-Deploy keeps its last Secret operate answer until the refreshed one lands.
-Late names preserve state/focus; metadata failures keep IDs; unknown grants stay generic.
+exclude passwords. Secret saves update the shared snapshot. `boundSecretsDenied`
+reuses Deploy's authorized names. Configuration excludes Harness-only Secrets.
+Plugins and Credentials include them. Rechecks clear stale names. Deploy keeps
+its last Secret operate answer until it receives a fresh one.
 
 [Save handling](platform-console/agent-editing.md#5-save-authentication-and-deploy-the-first-version)
 owns receipts and draft retirement.

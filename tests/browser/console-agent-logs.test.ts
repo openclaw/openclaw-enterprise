@@ -4061,10 +4061,8 @@ test("the Gateway hint skips a rollout's old Harness Pod and reports a previousl
     .waitFor();
 });
 
-// The permission answer already says the reader lacks operate and log text, so neither the status
-// read nor the log text read, each an audited denial, is sent (findings 2454, D758); the strip and
-// the log pane each say what they need.
-test("a reader without operate learns what log text needs and is not asked for status", async (t) => {
+// A reader with neither runtime grant lands on readable Configuration from a Logs link.
+test("a reader without runtime grants is not offered Logs or status", async (t) => {
   const { fixture, namespace, agent, revisionId } = await logsFixture(t);
   const { account: reader } = await logsMember(fixture, namespace, "runtime-reader", ["read"]);
   const { page } = await newPage(t, fixture);
@@ -4072,28 +4070,13 @@ test("a reader without operate learns what log text needs and is not asked for s
   const url = detailUrl(fixture, namespace.id, agent.id, revisionId, "logs");
   await login(page, fixture, url, reader.credentials);
 
-  await page.getByText(RUNTIME_STATUS_OPERATE_DENIED, { exact: true }).waitFor();
-  await page.locator(".log-error").getByText(LOG_TEXT_DENIED, { exact: true }).waitFor();
-  // One refusal, one sentence: only the log pane says what log text needs (finding D763).
-  assert.equal(await page.getByText(/read_logs/).count(), 1);
-  const statusReads = () =>
-    requests.filter(({ path }) => path.endsWith(`/deployments/${revisionId}/runtime`)).length;
+  await page.getByRole("heading", { name: "Configuration snapshot" }).waitFor();
+  assert.equal(await page.getByRole("tab", { name: "Logs", exact: true }).count(), 0);
   await settlePageRequests(page);
-  assert.equal(statusReads(), 0);
-  assert.equal(logRequests(requests, revisionId).length, 0);
-  // Neither refusal shows a Request ID: nothing was sent.
-  assert.doesNotMatch(
-    (await page.getByText(/^Runtime status requires Agent operate/).textContent()) ?? "",
-    /Request ID/,
+  assert.equal(
+    requests.filter(({ path }) => path.endsWith(`/deployments/${revisionId}/runtime`)).length,
+    0,
   );
-
-  // Reopening the tab does not ask either.
-  await page.getByRole("tab", { name: "Configuration", exact: true }).click();
-  await page.getByRole("tab", { name: "Logs", exact: true }).click();
-  // The reopened tab shows this text only after its status decision, so a read would have started.
-  await page.getByText(RUNTIME_STATUS_OPERATE_DENIED, { exact: true }).waitFor();
-  await settlePageRequests(page);
-  assert.equal(statusReads(), 0);
   assert.equal(logRequests(requests, revisionId).length, 0);
 });
 
@@ -4502,7 +4485,8 @@ test("a member's Back reuses a followed Logs view, and not once log access is re
   changeGrant(role, "read_logs", false);
   const wasPainted = await watchPainted(page, { text: "member before leaving" });
   await page.goBack();
-  await page.getByText(LOGS_CHANGED).waitFor();
+  await page.getByRole("heading", { name: "Configuration snapshot" }).waitFor();
+  assert.equal(await page.getByRole("tab", { name: "Logs", exact: true }).count(), 0);
   assert.equal(await wasPainted(), false);
   assert.equal(await panel.evaluate((node) => node.isConnected), false);
   assert.equal(await pane.getByText("member before leaving").count(), 0);
@@ -4558,11 +4542,10 @@ test("Back rebuilds an Agent view whose runtime status or version read was refus
   await leaveTaggedView(page);
   revoke("agent_revision", "read");
   await page.goBack();
-  // The page names the current version in words once its read is refused (finding D791).
-  await page
-    .locator(".agent-current-summary")
-    .getByText("A version you cannot read", { exact: true })
-    .waitFor();
+  // Log text has its own permission. Back removes the unavailable snapshot while
+  // retaining the caller's ability to read the output.
+  await pane.getByText("operator output").waitFor();
+  assert.equal(await page.getByRole("tab", { name: "Configuration", exact: true }).count(), 0);
   assert.equal(await viewKept(page), false);
 });
 
@@ -5075,50 +5058,27 @@ test("Back keeps a view whose refusal is unchanged and rebuilds one granted or r
   assert.equal(await back(), false);
 });
 
-// Log denials last for a sign-in, not for the tab. A status denial is asked once more when the
-// permission answer allows operate again (finding 1563).
-test("a restored operate grant shows status on Back, and a new sign-in asks for log text again", async (t) => {
-  const { logs, account, role, page, logReads, leave, statusReads, permissionReads } =
-    await openMemberLogs(t, "restored", ["read"], { lines: [line(1, "granted output")] });
-  await page.getByText(/Log text requires Agent read_logs/).waitFor();
-  // The answer says no operate and no log text, so neither is asked (findings 2454, D758).
-  assert.equal(statusReads(), 0);
-  assert.equal(logReads(), 0);
-
-  // Each Back that rebuilds the page reads the answer twice: Back's check and the page's own
-  // read, which the rebuilt Logs view reuses while it is in flight.
-  await leave();
-  changeGrant(role, "operate", true);
-  let permissionsBefore = permissionReads();
-  await page.goBack();
+// Agent operate can grant Pod status independently of log text. After its revocation
+// Back must remove the runtime panel. A new sign-in with read_logs opens log output again.
+test("runtime status follows operate and a new sign-in reads permitted log text", async (t) => {
+  const { logs, account, role, page, logReads, leave } = await openMemberLogs(
+    t,
+    "restored",
+    ["read", "operate"],
+    { lines: [line(1, "granted output")] },
+  );
+  await page.getByRole("tab", { name: "Runtime", selected: true }).waitFor();
   await page.locator(".runtime-pod").first().waitFor();
-  await waitForIdleFetches(page);
-  assert.equal(statusReads(), 1);
-  assert.equal(permissionReads() - permissionsBefore, 2);
-  // The log text denial stands for this sign-in, still without a read.
+  assert.equal(await page.getByRole("log", { name: "Runtime log output" }).count(), 0);
   assert.equal(logReads(), 0);
-  await page.getByText(/Log text requires Agent read_logs/).waitFor();
 
-  // Operate revoked: Back's check of the shown status is refused once; the rebuilt view takes
-  // that refusal and the page's answer, and does not ask again across Backs.
   await leave();
   changeGrant(role, "operate", false);
-  permissionsBefore = permissionReads();
   await page.goBack();
-  await page.getByText(STATUS_CHANGED).waitFor();
-  await waitForIdleFetches(page);
-  assert.equal(statusReads(), 2);
-  assert.equal(permissionReads() - permissionsBefore, 2);
-  // A kept view takes the answer Back's check read; it does not ask again.
-  await leave();
-  permissionsBefore = permissionReads();
-  await page.goBack();
-  await page.getByText(STATUS_CHANGED).waitFor();
-  await waitForIdleFetches(page);
-  assert.equal(statusReads(), 2);
-  assert.equal(permissionReads() - permissionsBefore, 1);
+  await page.getByRole("heading", { name: "Configuration snapshot" }).waitFor();
+  assert.equal(await page.getByRole("tab", { name: "Logs", exact: true }).count(), 0);
+  assert.equal(await page.locator(".runtime-pod").count(), 0);
 
-  // Sign out and in again as the same member, without reloading the tab.
   changeGrant(role, "read_logs", true);
   await signInAgain(page, account.credentials);
   const url = detailUrl(logs.fixture, logs.namespace.id, logs.agent.id, logs.revisionId, "logs");
