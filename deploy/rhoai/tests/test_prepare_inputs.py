@@ -277,7 +277,7 @@ class PrepareInputsTests(unittest.TestCase):
         # so the ceiling path must be an exact array member, not a substring.
         artifacts = (
             REPOSITORY
-            / "apps/controller/src/drivers/sandbox/openshell-codex-artifacts.ts"
+            / "apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts"
         ).read_text()
         block = re.search(
             r"OPEN_SHELL_CODEX_BINARIES = \[(.*?)\] as const", artifacts, re.DOTALL
@@ -292,7 +292,7 @@ class PrepareInputsTests(unittest.TestCase):
         self.assertTrue(
             approved,
             "extract no paths from OPEN_SHELL_CODEX_BINARIES; update this "
-            "extraction for the current openshell-codex-artifacts.ts",
+            "extraction for the current openshell/codex-artifacts.ts",
         )
         self.assertIn(binary, approved)
 
