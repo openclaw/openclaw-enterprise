@@ -170,15 +170,14 @@ Registration alone does not qualify a new staged deployment. The bundled
 OpenShell pair still has to validate the policy.
 
 For bundled OpenShell registrations, `apps/controller/src/composition/installation-config.ts`
-derives `ref.configurationId` from transport, placement, and security-boundary
-fields only: `integrationMode`, `sandboxNamePrefix`, `gateway.managedPluginMiddleware`,
+derives `ref.configurationId` from Gateway transport and placement fields
+only: `integrationMode`, `sandboxNamePrefix`, `gateway.managedPluginMiddleware`,
 `egress`, the Backend's `id`, `type`, `drivers`, and connection/auth/TLS settings
 (excluding `requestTimeoutMs`), plus `credential_proxy`, repository authority
-identity, and Namespace binding when configured. Operational defaults
-(`policy.*`, `kubernetes.agentResources`, `agentResourceOverrides`, readiness
-and workspace templates, `startupDelayMs`, `logLevel`, `providers`) are excluded
-so routine Installation edits preserve staged and protected revision ownership
-across Stop, Delete, credential renewal, and mutable redeploys. Managed
+identity, and Namespace binding when configured. All other Sandbox fields
+(`policy.*`, `kubernetes.*`, other `gateway.*` settings, `startupDelayMs`,
+`logLevel`, `providers`) are excluded, so routine Installation edits keep
+earlier staged and protected revisions launchable. Managed
 Workspaces still enforce `SANDBOX_WORKLOAD_IMMUTABLE` on `agentResources`
 changes and static-policy refusals on `policy.filesystem` or `policy.process`
 changes during in-place Harness replacement.
@@ -192,9 +191,9 @@ previously verified aliases for the current `ref.configurationId`. Upgrading on
 the unchanged Installation configuration persists that cutover so subsequent
 operational edits keep matching pre-upgrade revisions; editing operational
 defaults simultaneously with the upgrade without first starting on the prior
-configuration cannot verify the legacy digest. Transport, placement, or
-security-boundary edits change `ref.configurationId` and fail closed for both
-current and legacy references.
+configuration cannot verify the legacy digest. Transport or placement edits
+change `ref.configurationId`, so launch and credential admission of earlier
+revisions fail closed for both current and legacy references.
 
 Kubernetes-specific image and projected-credential requirements apply only to
 bundled Kubernetes Compute. SSH preflight verifies local SSH files and probes
