@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: 2026-12-02
-last_updated_session: authoring-run/4c353aea-642b-4bb3-bec3-a8cbf0b97de6
+last_updated_session: authoring-run/1779993d-46f4-4d7f-bd0c-b44114a21016
 ---
 
 # Credential source lifecycle flow
@@ -65,7 +65,9 @@ OpenShell TokenService enforces the [size limit](../reference/credential-sources
 
 Ordinary metadata reads need only a Sandbox network rule. The [protected metadata Source](../reference/credential-sources/protected-repository-metadata.md) is deprecated.
 
-After [consent](connection-templates.md#3-authorize-the-account-in-the-browser), TokenService stores the grant. [Source metadata](../reference/credential-sources.md#read-and-list-sources) keeps the original Template version and Client. [Reconnect](../reference/connection-templates.md#reconnect-an-incompatible-grant) if that version lacks configuration.
+For a confidential OpenShell Client, [`OpenShellClientSecrets.prepare`](../../apps/controller/src/drivers/token-service/openshell-workspace-secret.ts) identifies the Workspace. OCC holds the Client lock through publication and records the Secret ID. The Driver checks the Workspace and Secret IDs before use. The Worker removes matching orphans without reading their values. A possible late write keeps the reservation until cleanup or confirmed Workspace removal during Namespace teardown.
+
+When the owner supports renewal, [consent](connection-templates.md#3-authorize-the-account-in-the-browser) creates a Source. TokenService stores the grant. [Source metadata](../reference/credential-sources.md#read-and-list-sources) retains the original Template version and Client. [Reconnect](../reference/connection-templates.md#reconnect-an-incompatible-grant) if that version lacks configuration.
 
 #### Device authorization and configuration
 
@@ -214,6 +216,8 @@ For retry failures, check the audit and `credential.resolution_failed` or `crede
 
 ## Changelog
 
+- 2026-12-02 10:01: Trace Workspace Secret registration and recovery separately from OAuth enrollment. (authoring-run/1779993d-46f4-4d7f-bd0c-b44114a21016 - 2061d9d86fcebc07a56e31a4e4073f6de1c69764)
+
 - 2026-12-02 09:53: Record the credential header on each approved request. (authoring-run/4c353aea-642b-4bb3-bec3-a8cbf0b97de6 - 3b2a2f0955d30ee8745fe484aaa0ae379e05001c)
 
 - 2026-12-02 20:11: Link recovery for incompatible grants. (authoring-run/ecafa18f-a2df-4c9d-aa4b-9563056aed3f - dfa0303238612a9caf9003967edafe0e67b8758c)
@@ -245,13 +249,5 @@ For retry failures, check the audit and `credential.resolution_failed` or `crede
 - 2026-12-01 18:34: Check HEAD on manual OAuth Plugin reads. (authoring-run/45787d12-90c0-4770-80a2-b6254774e5cd - c75fc2d18ec32c5bc1ffddf214fc1b615a56e1d4)
 
 - 2026-12-01 13:30: Document direct Template-associated Source admission, normalized Configuration environment collision checks, Dedicated OpenClaw `OPENCLAW_WORKER_TOOL_DATA` placeholder forwarding, and the current Driver refusal boundary.
-
-- 2026-11-30 23:35: Admit `static_bearer` Connection Template Sources for Dedicated Codex and Dedicated OpenClaw model authentication, pinning the approved Template version and narrowing to the exact inference request within the Installation ceiling. (authoring-run/2ae7ef4c-6245-41d1-846c-78ff86110d42 - bfe2cc4cac1ba1de94a471a0c24e1f47ef0247db)
-
-- 2026-11-30 16:10: Link selected hosted plugin requests to their deployment flow. (authoring-run/9d8cdfc0-94ba-4b4e-b545-ae275cba9008 - a65a873c4208b6a452b9f58d51b219e920dc4bd7)
-
-- 2026-11-30 11:27: Trace OpenShell policy retries after the Sandbox resource version changes. (authoring-run/57fc1a58-2a28-4131-a3b3-2374db4f4acf - c2fb1e773d579148c35fa33872ddd3dabaf69fd5)
-
-- 2026-11-30 10:48: Enforce the Installation repository ceiling on GitHub App Source reuse, pre-issuance account checks, persistence, and renewal, with best-effort revocation for unexpected responses. (authoring-run/442b6e0b-81e7-48b2-ac05-b47b3df63af1 - 1b6c25d01cae7e029e33da9697894ee34fe3458e)
 
 Earlier entries are preserved in [credential source lifecycle documentation history](credential-source-lifecycle/history.md).

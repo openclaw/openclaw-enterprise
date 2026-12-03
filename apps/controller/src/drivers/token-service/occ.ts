@@ -154,6 +154,15 @@ function sourceMaintenanceResult(
   };
 }
 
+type ProjectedCredential = { version: string; credential: string };
+type SourceProjectionCheck =
+  | {
+      version: "current" | "changed";
+      expiresAt?: string;
+      gitDelivery?: { version: string; pending: boolean };
+    }
+  | { conflict: string };
+
 type StaticUpdateGuard = (
   ref: CredentialSourceReference,
   agents: PlatformReadView["agents"],
@@ -735,16 +744,9 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
   /** Confirm a projected Source (static, GitHub App, or OAuth) without returning credential bytes. */
   async verifySourceProjection(
     source: TokenServiceSourceInstance,
-    projected: { version: string; credential: string },
+    projected: ProjectedCredential,
     signal: AbortSignal,
-  ): Promise<
-    | {
-        version: "current" | "changed";
-        expiresAt?: string;
-        gitDelivery?: { version: string; pending: boolean };
-      }
-    | { conflict: string }
-  > {
+  ): Promise<SourceProjectionCheck> {
     signal.throwIfAborted();
     const ref = this.ownedRef(source);
     const found = this.ownedSource(
@@ -804,7 +806,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
   /** Confirm an immutable projection without returning credential material to its observer. */
   async verifyStaticProjection(
     source: TokenServiceSourceInstance,
-    projected: { version: string; credential: string },
+    projected: ProjectedCredential,
     signal: AbortSignal,
   ): Promise<{ version: "current" | "changed" } | { conflict: string }> {
     signal.throwIfAborted();

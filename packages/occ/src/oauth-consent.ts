@@ -171,7 +171,8 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
         .filter(
           (client): client is Extract<typeof client, { kind: "oauth2" }> =>
             client.kind === "oauth2" &&
-            eligibleClient(client, namespaceId, version, owner, instanceId),
+            matchesConnection(client, namespaceId, version, owner, instanceId) &&
+            supportsRenewal(client, version),
         )
         .map((client) => clientMetadata(client));
     });
@@ -436,7 +437,7 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
     }
     return deps.oauthIssuer;
   }
-  function eligibleClient(
+  function matchesConnection(
     client: Extract<StoredCredentialClient, { kind: "oauth2" }>,
     namespaceId: string,
     version: OAuthConnectionTemplateVersion,
@@ -452,6 +453,19 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
     );
   }
 
+  function supportsRenewal(
+    client: Extract<StoredCredentialClient, { kind: "oauth2" }>,
+    version: OAuthConnectionTemplateVersion,
+  ): boolean {
+    return (
+      deps.oauthIssuer?.supportsRenewal?.({
+        tokenUrl: version.tokenUrl,
+        method: client.tokenEndpointAuthMethod,
+        requirePublicAddresses: version.mode === "mcp_discovery",
+      }) !== false
+    );
+  }
+
   async function connectionClientForVersion(
     view: PlatformReadView,
     namespaceId: string,
@@ -462,7 +476,7 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
     if (
       !client ||
       client.kind !== "oauth2" ||
-      !eligibleClient(
+      !matchesConnection(
         client,
         namespaceId,
         version,
@@ -471,6 +485,9 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
       )
     ) {
       throw new BrowserAuthorizationError("client_unavailable", "fix_configuration");
+    }
+    if (!supportsRenewal(client, version)) {
+      throw new BrowserAuthorizationError("renewal_unsupported", "fix_configuration");
     }
     return clientMetadata(client);
   }

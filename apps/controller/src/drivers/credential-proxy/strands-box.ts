@@ -405,6 +405,68 @@ function requireProjectionStatus(check: ProjectionStatus | ProjectionFailure | "
   throw new DependencyUnavailableError(check.unavailable);
 }
 
+type Rotation = {
+  sourceRef: CredentialSourceReference;
+  delivery: DeliveryEntry;
+  before: GitDelivery | undefined;
+};
+type DeliveryState = "current" | "pending" | "changed";
+
+function observedRefreshTokens(target: Target, secret: V1Secret | undefined) {
+  if (secret) {
+    const { metadata } = secret;
+    if (
+      secret.type !== "Opaque" ||
+      metadata?.deletionTimestamp ||
+      !Object.entries(target.labels).every(([key, value]) => metadata?.labels?.[key] === value) ||
+      (metadata?.ownerReferences?.length && !matchesPodOwner(metadata, target))
+    ) {
+      refuse();
+    }
+  }
+  return readRefreshTokens(secret);
+}
+
+function rotationState(
+  context: CredentialDeploymentContext,
+  { sourceRef, before }: Rotation,
+  secret: V1Secret | undefined,
+  refreshed: RefreshTokenRecord | undefined,
+  status: ProjectionStatus,
+): DeliveryState {
+  if (refreshed && status.current) {
+    return status.expiresAt === refreshed.expiresAt ? "current" : "changed";
+  }
+  const after = status.gitDelivery;
+  if (!before || !after || (!before.pending && before.version === after.version)) {
+    return "changed";
+  }
+  if (secret && !secret.data?.["tokens.json"]) {
+    return "changed";
+  }
+  const onlyRepositories = context.revision.credentialDeployment!.bindings.every(
+    (binding) => binding.sourceRef.id !== sourceRef.id || binding.consumer.kind === "repository",
+  );
+  return onlyRepositories ? "pending" : "changed";
+}
+
+type SeedDeadline = number | "mismatch";
+
+function seedReleaseError(deadline: SeedDeadline) {
+  if (deadline === "mismatch") {
+    return new ResourceStateConflictError(
+      "The projected Box credential expiry differs from its Source.",
+    );
+  }
+  if (deadline <= Date.now()) {
+    return new ActivationPendingError(
+      "CREDENTIAL_ACTIVATION_PENDING",
+      "The held Box credential has expired.",
+    );
+  }
+  return undefined;
+}
+
 export function stockCredentialProjection(
   binding: DeploymentCredentialBinding,
 ): CredentialProjection {
@@ -549,16 +611,10 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
         sourceById.set(binding.sourceRef.id, binding.sourceRef);
       }
     }
-    const rotations: {
-      sourceRef: CredentialSourceReference;
-      delivery: DeliveryEntry;
-      before: GitDelivery | undefined;
-    }[] = [];
+    const rotations: Rotation[] = [];
     const ownerChecks: (() => undefined)[] = [];
-    let changed = false;
-    let pending = false;
-    let expiryMatches = true;
-    let releaseBefore = Infinity;
+    const states: DeliveryState[] = [];
+    let releaseBefore: SeedDeadline = Infinity;
     for (const delivery of projected.deliveries) {
       const sourceRef = sourceById.get(delivery.sourceId);
       if (!sourceRef) {
@@ -572,8 +628,9 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
       );
       ownerChecks.push(status.requireOwner);
       if (status.current) {
-        expiryMatches &&= status.expiresAt === delivery.expiresAt;
-        if (status.expiresAt !== undefined) {
+        if (status.expiresAt !== delivery.expiresAt) {
+          releaseBefore = "mismatch";
+        } else if (releaseBefore !== "mismatch" && status.expiresAt !== undefined) {
           releaseBefore = Math.min(releaseBefore, Date.parse(status.expiresAt));
         }
         continue;
@@ -585,85 +642,51 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
       ) {
         rotations.push({ sourceRef, delivery, before: status.gitDelivery });
       } else {
-        changed = true;
+        states.push("changed");
       }
     }
     // Sample custody for every Source before reading the shared Secret. A notification
     // writes the Secret before clearing pending, and a new mint always changes version.
     if (rotations.length > 0) {
-      const refreshSecret = await readSecret(target, "-refresh");
+      const secret = await readSecret(target, "-refresh");
       context.signal.throwIfAborted();
-      if (refreshSecret) {
-        const { metadata } = refreshSecret;
-        if (
-          refreshSecret.type !== "Opaque" ||
-          metadata?.deletionTimestamp ||
-          !Object.entries(target.labels).every(
-            ([key, value]) => metadata?.labels?.[key] === value,
-          ) ||
-          (metadata?.ownerReferences?.length && !matchesPodOwner(metadata, target))
-        ) {
-          refuse();
-        }
-      }
-      const refreshTokens = readRefreshTokens(refreshSecret);
-      for (const { sourceRef, delivery, before } of rotations) {
+      const tokens = observedRefreshTokens(target, secret);
+      for (const rotation of rotations) {
+        const { sourceRef, delivery } = rotation;
         // Without an entry, recheck the seed to bracket even an absent first refresh.
-        const refreshed = refreshTokens[sourceRef.id];
+        const refreshed = tokens[sourceRef.id];
         const candidate = refreshed ?? delivery;
-        const refreshStatus = requireProjectionStatus(
+        const status = requireProjectionStatus(
           await this.checkProjection(context, sourceRef, {
             version: candidate.version,
             credential: candidate.value,
           }),
         );
-        ownerChecks.push(refreshStatus.requireOwner);
-        if (refreshed && refreshStatus.current) {
-          changed ||= refreshStatus.expiresAt !== refreshed.expiresAt;
-          continue;
-        }
-        const after = refreshStatus.gitDelivery;
-        if (
-          before &&
-          after &&
-          (before.pending || before.version !== after.version) &&
-          (!refreshSecret || refreshSecret.data?.["tokens.json"]) &&
-          context.revision.credentialDeployment!.bindings.every(
-            (binding) =>
-              binding.sourceRef.id !== sourceRef.id || binding.consumer.kind === "repository",
-          )
-        ) {
-          pending = true;
-        } else {
-          changed = true;
-        }
+        ownerChecks.push(status.requireOwner);
+        states.push(rotationState(context, rotation, secret, refreshed, status));
       }
     }
-    if (pending && !changed) {
+    const changed = states.includes("changed");
+    const pending = !changed && states.includes("pending");
+    const requireOwners = () => {
       for (const check of ownerChecks) {
         check();
       }
+    };
+    if (pending) {
+      requireOwners();
     }
     return {
       uid: projected.uid,
       current: !changed && !pending,
-      pending: !changed && pending,
+      pending,
       requireOwner: () => {
-        for (const check of ownerChecks) {
-          check();
-        }
+        requireOwners();
         // Only a new release invokes this callback. Recovery and maintenance
         // can still observe an existing release after the immutable seed expires.
-        if (!expiryMatches) {
-          throw new ResourceStateConflictError(
-            "The projected Box credential expiry differs from its Source.",
-          );
-        }
-        if (releaseBefore <= Date.now()) {
-          throw new ActivationPendingError(
-            "CREDENTIAL_ACTIVATION_PENDING",
-            "The held Box credential has expired.",
-          );
+        const error = seedReleaseError(releaseBefore);
+        if (error) {
+          throw error;
         }
         return undefined;
       },

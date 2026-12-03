@@ -13,7 +13,8 @@ import {
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test, { type TestContext } from "node:test";
-import type { Dialog, Locator, Page, Request } from "playwright";
+import type { APIResponse, Dialog, Locator, Page, Request } from "playwright";
+import type { TSchema } from "typebox";
 
 import { normalizePresetTemplate } from "../../packages/contracts/src/presets.ts";
 import {
@@ -27,16 +28,20 @@ import {
   type SandboxDriver,
 } from "../../packages/contracts/src/index.ts";
 import type { CreateAgentBody, CreateSecretBody } from "../../packages/contracts/src/api/common.ts";
-import type {
-  AgentWire,
+import {
+  type AgentWire,
   ConfigurationResponse,
+  type ConfigurationWire,
+  CredentialSourceResponse,
+  IAMAccessBindingListResponse,
+  IAMAccessBindingResponse,
+  IAMRoleListResponse,
+  PresetResponse,
+  PresetListResponse,
+  SecretListResponse,
   SecretResponse,
-  ConfigurationWire,
-  IAMAccessBindingWire,
-  IAMRoleWire,
-  SecretWire,
+  type SecretWire,
 } from "../../packages/contracts/src/api/resources.ts";
-import { PresetResponse, PresetListResponse } from "../../packages/contracts/src/api/resources.ts";
 
 import type { PlatformUnitOfWork } from "../../packages/occ/src/ports/platform-unit-of-work.ts";
 import type {
@@ -52,6 +57,7 @@ import {
   createConsoleAppFixture as createBaseConsoleAppFixture,
   backendFixtures,
 } from "../helpers/console-app.mjs";
+import { apiErrorResponse } from "../helpers/api-error-response.ts";
 import { authenticatedHeaders } from "../helpers/auth-session.ts";
 import { consoleStorage } from "../helpers/console-storage.ts";
 import { installDeviceTokenService } from "../helpers/device-token-service.ts";
@@ -72,10 +78,12 @@ import {
 import { DEDICATED_OPENCLAW_SUPPORT } from "../helpers/sandbox-driver.ts";
 import {
   accessibleDescription,
+  accessBindingPostRequests,
   apiRequests,
   consoleViewports,
   detailUrl,
   expectReachableReason,
+  hasFocus,
   holdRequests,
   inViewport,
   isRecord,
@@ -125,6 +133,17 @@ type FixtureResponse<Data> = Omit<Awaited<ReturnType<ConsoleFixture["request"]>>
   data: Data;
 };
 type ModelConfiguration = ConfigurationWire & { values: ReturnType<typeof nativeValues> };
+
+async function createdReply<T extends TSchema>(
+  fixture: ConsoleFixture,
+  reply: Pick<APIResponse, "status" | "json" | "url">,
+  schema: T,
+) {
+  const status = reply.status();
+  const operation = `POST ${new URL(reply.url()).pathname}`;
+  assert.equal(status, 201, operation);
+  return fixture.fixtureResponse({ status, body: await reply.json() }, 201, schema, operation);
+}
 
 async function createPreset(fixture: ConsoleFixture, namespaceId: string, body: unknown) {
   const response = await fixture.request("POST", `/namespaces/${namespaceId}/presets`, { body });
@@ -1143,6 +1162,17 @@ test("Create Agent clears approvers when the selected Harness has no plugin cata
   assert.equal(Object.hasOwn(response.request().postDataJSON(), "pluginApprovers"), false);
 });
 
+async function waitForCodexPatSource(page: Page, fixture: ConsoleFixture, namespaceId: string) {
+  const url = `${fixture.origin}/namespaces/${namespaceId}/credential-sources`;
+  const reply = await responseTo(page, "POST", url);
+  const { data: source } = await createdReply(fixture, reply, CredentialSourceResponse);
+  assert.equal(source.namespaceId, namespaceId);
+  assert.equal(source.type, "static");
+  assert.deepEqual(source.config, { provider_preset: "codex-pat" });
+  assert.equal(source.ref.id, source.id);
+  return source;
+}
+
 test("Create Agent discovers hosted plugins through a saved TokenService Source", async (t) => {
   const fixture = await createTokenServiceConsoleFixture(t);
   const driver = new CodexPluginDriver();
@@ -1316,18 +1346,11 @@ test("Create Agent discovers hosted plugins through a saved TokenService Source"
   await page.getByLabel("Authentication method", { exact: true }).selectOption("codex_pat");
   await page.getByLabel("Model credential", { exact: true }).selectOption("new");
   await page.getByLabel("Agent name", { exact: true }).fill("Hosted catalog Agent");
-  const enrolled = page.waitForResponse(
-    (response) =>
-      response.url().endsWith("/credential-sources") && response.request().method() === "POST",
-  );
   await page.getByLabel("Service account token", { exact: true }).fill("at-browser-plugin-one");
-  await page.getByRole("button", { name: "Save service account token", exact: true }).click();
-  const enrollment = await enrolled;
-  assert.equal(enrollment.status(), 201);
-  const { data: credentialSource } = await enrollment.json();
-  assert.equal(credentialSource.type, "static");
-  assert.deepEqual(credentialSource.config, { provider_preset: "codex-pat" });
-  const sourceRef = credentialSource.ref;
+  const [{ ref: sourceRef }] = await Promise.all([
+    waitForCodexPatSource(page, fixture, namespace.id),
+    page.getByRole("button", { name: "Save service account token", exact: true }).click(),
+  ]);
   assert.match(sourceRef.id, /^cs_/);
   const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
   assert.equal(await dialog.isVisible(), false);
@@ -2733,19 +2756,37 @@ test("Create Agent stays in view after Use Preset fills a long form", async (t) 
   }
 });
 
+async function openPresetForm(t: TestContext, fixture: ConsoleFixture, namespaceId: string) {
+  const { page } = await newPage(t, fixture);
+  await routeInstallationWithoutProvisioning(page, fixture);
+  const requests = apiRequests(page, fixture.origin);
+  await login(page, fixture, `/console/agents/new?namespace=${namespaceId}`);
+  return { page, requests };
+}
+
+async function selectModelPreset(page: Page, presetId: string, name: string, model = "gpt-5.1") {
+  await page.getByLabel("Preset template").selectOption(presetId);
+  await page.getByLabel("Name", { exact: true }).fill(name);
+  await page.getByLabel("Model", { exact: true }).fill(model);
+}
+
+async function listAccessBindings(fixture: ConsoleFixture, namespaceId: string) {
+  return fixture.fixtureResponse(
+    await fixture.request("GET", `/namespaces/${namespaceId}/iam/access-bindings`),
+    200,
+    IAMAccessBindingListResponse,
+    "list access bindings",
+  ).data;
+}
+
 test("standard Codex password Preset creates one scoped Secret and reuses it after an Agent conflict", async (t) => {
   const { fixture, namespace } = await presetNamespace(t, "Password Preset");
   await fixture.createAgent(namespace.id, "Existing Agent");
   const artifact = structuredClone(standardCodexPreset);
   const preset = await createPreset(fixture, namespace.id, artifact);
 
-  const { page } = await newPage(t, fixture);
-  await routeInstallationWithoutProvisioning(page, fixture);
-  const requests = apiRequests(page, fixture.origin);
-  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByLabel("Preset template").selectOption(preset.id);
-  await page.getByLabel("Name", { exact: true }).fill("Existing Agent");
-  await page.getByLabel("Model", { exact: true }).fill("gpt-5.1");
+  const { page, requests } = await openPresetForm(t, fixture, namespace.id);
+  await selectModelPreset(page, preset.id, "Existing Agent");
   const password = page.getByLabel("Model Secret", { exact: true });
   assert.equal(await password.getAttribute("type"), "password");
   await page.getByRole("button", { name: "Use Preset" }).click();
@@ -2764,16 +2805,12 @@ test("standard Codex password Preset creates one scoped Secret and reuses it aft
     false,
   );
   assert.equal(nonAuthWriteRequests(requests).length, 0);
-  const save = page.getByRole("button", { name: "Create Agent", exact: true });
   // The preflight refuses the taken name before the Preset's model Secret is saved, so no Secret
   // is left behind, and marks the name field (finding 2420).
-  const preflight = page.waitForResponse(
-    (response) =>
-      response.url().endsWith(`/namespaces/${namespace.id}/agents/validate`) &&
-      response.request().method() === "POST",
-  );
-  await save.click();
-  assert.equal((await preflight).status(), 409);
+  const preflight = await submitCreateAgent(page, fixture, namespace.id, {
+    path: "agents/validate",
+  });
+  assert.equal(preflight.status(), 409);
   await page.getByText(AGENT_NAME_CONFLICT).waitFor();
   await assertAgentNameTaken(page);
   assert.deepEqual(secretPostRequests(requests, namespace.id), []);
@@ -2783,13 +2820,8 @@ test("standard Codex password Preset creates one scoped Secret and reuses it aft
   // saved, and the retry reuses them.
   await page.getByLabel("Agent name", { exact: true }).fill("Racing Agent");
   await raceAgentName(page, fixture, namespace.id, "Racing Agent");
-  const conflict = page.waitForResponse(
-    (response) =>
-      response.url().endsWith(`/namespaces/${namespace.id}/agents`) &&
-      response.request().method() === "POST",
-  );
-  await save.click();
-  assert.equal((await conflict).status(), 409);
+  const conflict = await submitCreateAgent(page, fixture, namespace.id);
+  assert.equal(conflict.status(), 409);
   await page.getByText(AGENT_NAME_CONFLICT).waitFor();
   assert.equal(await apiKey.inputValue(), "");
   assert.equal(await page.getByRole("button", { name: "Start over" }).isDisabled(), true);
@@ -2811,20 +2843,19 @@ test("standard Codex password Preset creates one scoped Secret and reuses it aft
   assert.ok(auth?.method === "api_key" && auth.source.kind === "secret");
   const source = auth.source;
   assert.equal(source.namespaceId, namespace.id);
-  const secrets: FixtureResponse<SecretWire[]> = await fixture.request(
-    "GET",
-    `/namespaces/${namespace.id}/secrets`,
+  const secrets = fixture.fixtureResponse(
+    await fixture.request("GET", `/namespaces/${namespace.id}/secrets`),
+    200,
+    SecretListResponse,
+    "list Secrets",
   );
   assert.ok(secrets.data.some((secret) => secret.id === source.id));
-  assert.equal(JSON.stringify(secrets.body).includes(key), false);
+  assert.equal(JSON.stringify(secrets).includes(key), false);
   const retained = await readPreset(fixture, namespace.id, preset.id);
   assert.deepEqual(retained.template, artifact.template);
-  const access: FixtureResponse<IAMAccessBindingWire[]> = await fixture.request(
-    "GET",
-    `/namespaces/${namespace.id}/iam/access-bindings`,
-  );
+  const access = await listAccessBindings(fixture, namespace.id);
   assert.ok(
-    access.data.some(
+    access.some(
       (binding) =>
         binding.subjectId === created.servicePrincipalId &&
         "resourceId" in binding &&
@@ -3169,21 +3200,18 @@ test("Preset with a prebound model Secret grants the created draft access", asyn
   const { page } = await newPage(t, fixture);
   await routeInstallationWithoutProvisioning(page, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByLabel("Preset template").selectOption(preset.id);
-  await page.getByLabel("Name", { exact: true }).fill("Bound Secret Agent");
-  await page.getByLabel("Model", { exact: true }).fill("gpt-5.1");
+  await selectModelPreset(page, preset.id, "Bound Secret Agent");
   await page.getByRole("button", { name: "Use Preset" }).click();
   const created = await createAgentThroughForm(page, fixture, namespace.id);
   await page.waitForURL((url) => url.pathname === `/console/agents/${created.id}`);
-  const bindings: FixtureResponse<IAMAccessBindingWire[]> = await fixture.request(
-    "GET",
-    `/namespaces/${namespace.id}/iam/access-bindings`,
-  );
-  const roles: FixtureResponse<IAMRoleWire[]> = await fixture.request(
-    "GET",
-    `/namespaces/${namespace.id}/iam/roles`,
-  );
-  const secretOperateRole = roles.data.find(
+  const bindings = await listAccessBindings(fixture, namespace.id);
+  const roles = fixture.fixtureResponse(
+    await fixture.request("GET", `/namespaces/${namespace.id}/iam/roles`),
+    200,
+    IAMRoleListResponse,
+    "list roles",
+  ).data;
+  const secretOperateRole = roles.find(
     (role) =>
       role.permissions.length === 1 &&
       role.permissions[0]?.resourceKind === "secret" &&
@@ -3191,7 +3219,7 @@ test("Preset with a prebound model Secret grants the created draft access", asyn
   );
   assert.ok(secretOperateRole);
   assert.ok(
-    bindings.data.some(
+    bindings.some(
       (binding) =>
         binding.subjectKind === "identity" &&
         binding.subjectId === created.servicePrincipalId &&
@@ -3203,10 +3231,41 @@ test("Preset with a prebound model Secret grants the created draft access", asyn
   );
 });
 
+async function applyPasswordPreset(page: Page, presetId: string, name: string, key: string) {
+  await selectModelPreset(page, presetId, name);
+  await page.getByLabel("Model Secret", { exact: true }).fill(key);
+  await page.getByRole("button", { name: "Use Preset" }).click();
+}
+
+// Record the upstream reply before the browser sees the interruption.
+// Check it after the alert so a missing write fails immediately.
+async function loseCreateReply(page: Page, url: string) {
+  const replies: APIResponse[] = [];
+  await page.route(url, async (route) => {
+    if (route.request().method() !== "POST") {
+      return route.continue();
+    }
+    replies.push(await route.fetch());
+    await route.abort("failed");
+  });
+  return () => {
+    assert.equal(replies.length, 1, "expected one upstream reply before interruption");
+    const [reply] = replies;
+    assert.ok(reply);
+    return reply;
+  };
+}
+
+async function resubmitLockedForm(page: Page) {
+  await page
+    .locator("#create-agent-form")
+    .evaluate((form: HTMLFormElement) => form.requestSubmit());
+  await settlePageRequests(page);
+}
+
 for (const collection of ["secrets", "configurations"]) {
   test(`password Preset does not adopt a different ${collection} create response`, async (t) => {
     const { fixture, namespace } = await presetNamespace(t, "Preset creation receipts");
-    const root = `/namespaces/${namespace.id}`;
     const other: SecretWire | ConfigurationWire =
       collection === "secrets"
         ? await fixture.createSecret(namespace.id, "Other model credential", "other-test-value")
@@ -3216,28 +3275,25 @@ for (const collection of ["secrets", "configurations"]) {
     const { page } = await newPage(t, fixture);
     await routeInstallationWithoutProvisioning(page, fixture);
     const requests = apiRequests(page, fixture.origin);
-    const path = `${root}/${collection}`;
-    await page.route(`**${path}`, async (route) => {
+    const path = `${fixture.origin}/namespaces/${namespace.id}/${collection}`;
+    const schema = collection === "secrets" ? SecretResponse : ConfigurationResponse;
+    await page.route(path, async (route) => {
       if (route.request().method() !== "POST") {
         return route.fallback();
       }
       // The requested write commits. Return a genuine record from this same Namespace in its place.
-      const response = await route.fetch();
-      assert.equal(response.status(), 201);
-      const { data, meta }: SecretResponse | ConfigurationResponse = await response.json();
+      const { data, meta } = await createdReply(fixture, await route.fetch(), schema);
       assert.notEqual(data.id, other.id);
       assert.equal(data.namespaceId, other.namespaceId);
       await route.fulfill({ status: 201, json: { data: other, meta } });
     });
 
     await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-    await page.getByLabel("Preset template").selectOption(preset.id);
-    await page.getByLabel("Name", { exact: true }).fill("Requested model");
-    await page.getByLabel("Model", { exact: true }).fill("gpt-5.1");
-    await page.getByLabel("Model Secret", { exact: true }).fill("test-preset-value");
-    await page.getByRole("button", { name: "Use Preset" }).click();
+    await applyPasswordPreset(page, preset.id, "Requested model", "test-preset-value");
     const create = page.getByRole("button", { name: "Create Agent", exact: true });
-    await create.click();
+    const reply = await submitCreateAgent(page, fixture, namespace.id, { path: collection });
+    const received = await createdReply(fixture, reply, schema);
+    assert.equal(received.data.id, other.id);
     await page
       .getByRole("alert")
       .filter({ hasText: /Outcome unknown/ })
@@ -3245,18 +3301,14 @@ for (const collection of ["secrets", "configurations"]) {
     assert.equal(await page.getByLabel("API key", { exact: true }).inputValue(), "");
     assert.equal(await create.isDisabled(), true);
     assert.equal(await page.getByRole("button", { name: "Start over" }).isDisabled(), true);
-    await page
-      .locator("#create-agent-form")
-      .evaluate((form: HTMLFormElement) => form.requestSubmit());
-    await settlePageRequests(page);
-    const bindings = `${root}/iam/access-bindings`;
+    await resubmitLockedForm(page);
     assert.equal(
-      pathRequests(requests, "POST", bindings).length,
+      accessBindingPostRequests(requests, namespace.id).length,
       0,
       "do not grant a Secret after an unconfirmed create",
     );
     assert.equal(agentPostRequests(requests, namespace.id).length, 0);
-    assert.equal(pathRequests(requests, "POST", `${root}/secrets`).length, 1);
+    assert.equal(secretPostRequests(requests, namespace.id).length, 1);
     assert.equal(
       configurationPostRequests(requests, namespace.id).length,
       collection === "secrets" ? 0 : 1,
@@ -3274,14 +3326,9 @@ test("password Preset can reuse an existing Secret and retry an uncertain grant 
   const artifact = structuredClone(standardCodexPreset);
   const preset = await createPreset(fixture, namespace.id, artifact);
 
-  const { page } = await newPage(t, fixture);
-  await routeInstallationWithoutProvisioning(page, fixture);
-  const requests = apiRequests(page, fixture.origin);
-  const bindingPath = `/namespaces/${namespace.id}/iam/access-bindings`;
-  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByLabel("Preset template").selectOption(preset.id);
-  await page.getByLabel("Name", { exact: true }).fill("Existing Secret Agent");
-  await page.getByLabel("Model", { exact: true }).fill("gpt-5.1");
+  const { page, requests } = await openPresetForm(t, fixture, namespace.id);
+  const bindingPath = `${fixture.origin}/namespaces/${namespace.id}/iam/access-bindings`;
+  await selectModelPreset(page, preset.id, "Existing Secret Agent");
   await page.getByLabel("Secret source for Model Secret", { exact: true }).selectOption("existing");
   const existingSecret = page.getByLabel("Existing Secret for Model Secret", { exact: true });
   await existingSecret.selectOption(modelSecret.id);
@@ -3292,25 +3339,19 @@ test("password Preset can reuse an existing Secret and retry an uncertain grant 
     .waitFor();
   assert.equal(await page.getByLabel("API key", { exact: true }).count(), 0);
 
-  await page.route(`**${bindingPath}`, async (route) => {
-    if (route.request().method() !== "POST") {
-      await route.continue();
-      return;
-    }
-    const response = await route.fetch();
-    assert.equal(response.status(), 201);
-    await route.abort("failed");
-  });
+  const grantReply = await loseCreateReply(page, bindingPath);
   const created = await createAgentThroughForm(page, fixture, namespace.id);
   await page
     .getByRole("alert")
     .filter({ hasText: /credential access is not confirmed.*interrupted/ })
     .waitFor();
-  await page.unroute(`**${bindingPath}`);
+  await createdReply(fixture, grantReply(), IAMAccessBindingResponse);
+  await page.unroute(bindingPath);
   await page.getByRole("button", { name: "Retry credential access" }).click();
   await page.waitForURL((url) => url.pathname === `/console/agents/${created.id}`);
 
-  assert.equal(pathRequests(requests, "POST", `/namespaces/${namespace.id}/secrets`).length, 0);
+  assert.equal(secretPostRequests(requests, namespace.id).length, 0);
+  assert.equal(configurationPostRequests(requests, namespace.id).length, 1);
   const agentWrites = agentPostRequests(requests, namespace.id);
   assert.equal(agentWrites.length, 1);
   const body = agentWrites[0]?.body;
@@ -3319,13 +3360,9 @@ test("password Preset can reuse an existing Secret and retry an uncertain grant 
     method: "api_key",
     source: modelSecret.ref,
   } satisfies CreateAgentBody["harnessAuth"]);
-  const bindings: FixtureResponse<IAMAccessBindingWire[]> = await fixture.request(
-    "GET",
-    bindingPath,
-  );
-  assert.equal(bindings.status, 200);
-  assert.equal(bindings.data.length, 1);
-  const [binding] = bindings.data;
+  const bindings = await listAccessBindings(fixture, namespace.id);
+  assert.equal(bindings.length, 1);
+  const [binding] = bindings;
   assert.ok(binding && "resourceId" in binding, "the committed grant must name the Secret");
   assert.equal(binding.subjectId, created.servicePrincipalId);
   assert.equal(binding.resourceId, modelSecret.id);
@@ -3342,29 +3379,18 @@ test("codex_pat password Preset creates one Secret and reuses it after an Agent 
   artifact.template.agent.harnessAuth = { ...auth, method: "codex_pat" };
   const preset = await createPreset(fixture, namespace.id, artifact);
 
-  const { page } = await newPage(t, fixture);
-  await routeInstallationWithoutProvisioning(page, fixture);
-  const requests = apiRequests(page, fixture.origin);
-  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByLabel("Preset template").selectOption(preset.id);
-  await page.getByLabel("Name", { exact: true }).fill("Existing Codex Agent");
-  await page.getByLabel("Model", { exact: true }).fill("gpt-6-astra");
+  const { page, requests } = await openPresetForm(t, fixture, namespace.id);
+  await selectModelPreset(page, preset.id, "Existing Codex Agent", "gpt-6-astra");
   await page.getByLabel("Secret source for Model Secret", { exact: true }).selectOption("new");
   const password = page.getByLabel("Model Secret", { exact: true });
   await password.fill("at-codex-pat-preset-token");
   await page.getByRole("button", { name: "Use Preset" }).click();
   const token = page.getByLabel("Service account token", { exact: true });
   assert.equal(await token.inputValue(), "at-codex-pat-preset-token");
-  const save = page.getByRole("button", { name: "Create Agent", exact: true });
   // Another create takes the name after the preflight, so the Secret is saved first.
   await raceAgentName(page, fixture, namespace.id, "Existing Codex Agent");
-  const conflict = page.waitForResponse(
-    (response) =>
-      response.url().endsWith(`/namespaces/${namespace.id}/agents`) &&
-      response.request().method() === "POST",
-  );
-  await save.click();
-  assert.equal((await conflict).status(), 409);
+  const conflict = await submitCreateAgent(page, fixture, namespace.id);
+  assert.equal(conflict.status(), 409);
   await page.getByText(AGENT_NAME_CONFLICT).waitFor();
   assert.equal(await token.inputValue(), "");
   await page.getByLabel("Agent name", { exact: true }).fill("Codex PAT Agent");
@@ -3379,6 +3405,24 @@ test("codex_pat password Preset creates one Secret and reuses it after an Agent 
   assert.equal(created.harnessAuth?.method, "codex_pat");
 });
 
+async function openPasswordDraft(t: TestContext, fixture: ConsoleFixture, namespaceId: string) {
+  const preset = await createPreset(fixture, namespaceId, structuredClone(standardCodexPreset));
+  const { page, requests } = await openPresetForm(t, fixture, namespaceId);
+  await applyPasswordPreset(page, preset.id, "Recreated Agent", "replacement-model-key");
+  return { page, requests, preset, apiKey: page.getByLabel("API key", { exact: true }) };
+}
+
+async function expectSecretConflict(page: Page, fixture: ConsoleFixture, namespaceId: string) {
+  const conflict = await submitCreateAgent(page, fixture, namespaceId, { path: "secrets" });
+  assert.equal(conflict.status(), 409);
+}
+
+function assertNoDownstreamWrites(requests: ReturnType<typeof apiRequests>, namespaceId: string) {
+  assert.equal(configurationPostRequests(requests, namespaceId).length, 0);
+  assert.equal(agentPostRequests(requests, namespaceId).length, 0);
+  assert.equal(accessBindingPostRequests(requests, namespaceId).length, 0);
+}
+
 for (const recovery of ["existing", "alternate", "denied existing"] as const) {
   test(`password Preset recovers a confirmed Secret name conflict with ${recovery}`, async (t) => {
     const { fixture, namespace } = await presetNamespace(t, "Secret name conflict");
@@ -3388,40 +3432,27 @@ for (const recovery of ["existing", "alternate", "denied existing"] as const) {
       "Recreated Agent",
       "earlier-model-key",
     );
-    const artifact = structuredClone(standardCodexPreset);
-    const preset = await createPreset(fixture, namespace.id, artifact);
-
-    const { page } = await newPage(t, fixture);
-    await routeInstallationWithoutProvisioning(page, fixture);
-    const requests = apiRequests(page, fixture.origin);
-    await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-    await page.getByLabel("Preset template").selectOption(preset.id);
-    await page.getByLabel("Name", { exact: true }).fill("Recreated Agent");
-    await page.getByLabel("Model", { exact: true }).fill("gpt-5.1");
-    await page.getByLabel("Model Secret", { exact: true }).fill("replacement-model-key");
-    await page.getByRole("button", { name: "Use Preset" }).click();
-    const apiKey = page.getByLabel("API key", { exact: true });
+    const { page, requests, apiKey } = await openPasswordDraft(t, fixture, namespace.id);
+    const agentName = page.getByLabel("Agent name", { exact: true });
+    const conflictPanel = page.locator("#model-secret-conflict");
+    const chooseExisting = page.getByRole("button", {
+      name: "Choose existing Secret",
+      exact: true,
+    });
     const save = page.getByRole("button", { name: "Create Agent", exact: true });
     await openAdvancedSettings(page);
     await page.getByLabel("USER.md", { exact: true }).fill("Preserve this workspace draft.");
     const configurationBefore = await page
       .getByLabel("Configuration JSON", { exact: true })
       .inputValue();
-    const conflict = page.waitForResponse(
-      (response) =>
-        response.url().endsWith(`/namespaces/${namespace.id}/secrets`) &&
-        response.request().method() === "POST",
-    );
-    await save.click();
-    assert.equal((await conflict).status(), 409);
+    await expectSecretConflict(page, fixture, namespace.id);
     await page
       .getByText(
         'A Secret named "Recreated Agent" already exists in this Namespace. Choose an existing Secret or use another Secret name. Other draft fields stay unchanged.',
         { exact: false },
       )
       .waitFor();
-    assert.equal(configurationPostRequests(requests, namespace.id).length, 0);
-    assert.equal(agentPostRequests(requests, namespace.id).length, 0);
+    assertNoDownstreamWrites(requests, namespace.id);
     assert.equal(await apiKey.inputValue(), "replacement-model-key");
     if (recovery === "denied existing") {
       // Access can change after the conflict. The picker must not allow this exact Secret.
@@ -3429,30 +3460,25 @@ for (const recovery of ["existing", "alternate", "denied existing"] as const) {
         namespaceId: namespace.id,
         resourceId: existing.id,
       });
-      await page.getByRole("button", { name: "Choose existing Secret", exact: true }).click();
+      await chooseExisting.click();
       await operateDeniedSecretOption(page, "API key Secret", existing);
       assert.equal(
         await page.getByLabel("API key Secret", { exact: true }).inputValue(),
         existing.name,
       );
-      assert.equal(agentPostRequests(requests, namespace.id).length, 0);
-      assert.equal(configurationPostRequests(requests, namespace.id).length, 0);
+      assert.equal(secretPostRequests(requests, namespace.id).length, 1);
+      assertNoDownstreamWrites(requests, namespace.id);
       return;
     }
     if (recovery === "existing") {
       // A different Agent name also changes the generated Secret name; the old refusal is stale.
-      const agentName = page.getByLabel("Agent name", { exact: true });
       await agentName.fill("Different Agent");
-      assert.equal(await page.locator("#model-secret-conflict").isVisible(), false);
+      assert.equal(await conflictPanel.isVisible(), false);
       assert.equal(secretPostRequests(requests, namespace.id).length, 1);
       await agentName.fill("Recreated Agent");
-      assert.equal(await page.locator("#model-secret-conflict").isVisible(), false);
-      const repeatedConflict = page.waitForResponse(
-        (response) => response.url().endsWith("/secrets") && response.request().method() === "POST",
-      );
-      await save.click();
-      assert.equal((await repeatedConflict).status(), 409);
-      await page.getByRole("button", { name: "Choose existing Secret", exact: true }).click();
+      assert.equal(await conflictPanel.isVisible(), false);
+      await expectSecretConflict(page, fixture, namespace.id);
+      await chooseExisting.click();
       assert.equal(await page.getByLabel("API key Secret", { exact: true }).inputValue(), "");
       await selectSecret(page, "API key Secret", existing);
     } else {
@@ -3468,22 +3494,18 @@ for (const recovery of ["existing", "alternate", "denied existing"] as const) {
         );
         assert.equal(nonAuthWriteRequests(requests).length, writesBeforeInvalidName);
         assert.equal(secretPostRequests(requests, namespace.id).length, 1);
-        assert.equal(configurationPostRequests(requests, namespace.id).length, 0);
-        assert.equal(agentPostRequests(requests, namespace.id).length, 0);
+        assertNoDownstreamWrites(requests, namespace.id);
         assert.equal(await apiKey.inputValue(), "replacement-model-key");
       }
       await alternateName.fill("  Alternate model key  ");
-      assert.equal(await page.locator("#model-secret-conflict").isVisible(), false);
+      assert.equal(await conflictPanel.isVisible(), false);
       // Updating controls or the Agent name must not discard an independent alternate name.
-      await page.getByLabel("Agent name", { exact: true }).fill("Different Agent");
+      await agentName.fill("Different Agent");
       assert.equal(await alternateName.inputValue(), "  Alternate model key  ");
       assert.equal(await alternateName.isVisible(), true);
-      await page.getByLabel("Agent name", { exact: true }).fill("Recreated Agent");
+      await agentName.fill("Recreated Agent");
     }
-    assert.equal(
-      await page.getByLabel("Agent name", { exact: true }).inputValue(),
-      "Recreated Agent",
-    );
+    assert.equal(await agentName.inputValue(), "Recreated Agent");
     assert.equal(await page.getByLabel("Model ID", { exact: true }).inputValue(), "gpt-5.1");
     assert.equal(
       await page.getByLabel("USER.md", { exact: true }).inputValue(),
@@ -3493,7 +3515,14 @@ for (const recovery of ["existing", "alternate", "denied existing"] as const) {
       await page.getByLabel("Configuration JSON", { exact: true }).inputValue(),
       configurationBefore,
     );
-    const created = await createAgentThroughForm(page, fixture, namespace.id);
+    const [alternateReply, created] = await Promise.all([
+      recovery === "alternate"
+        ? responseTo(page, "POST", `${fixture.origin}/namespaces/${namespace.id}/secrets`).then(
+            (reply) => createdReply(fixture, reply, SecretResponse),
+          )
+        : undefined,
+      createAgentThroughForm(page, fixture, namespace.id),
+    ]);
     await page.waitForURL((url) => url.pathname === `/console/agents/${created.id}`);
     const secretWrites = secretPostRequests(requests, namespace.id);
     assert.deepEqual(
@@ -3503,7 +3532,15 @@ for (const recovery of ["existing", "alternate", "denied existing"] as const) {
         : ["Recreated Agent", "Alternate model key"]
       ).map((name) => ({ name, value: "replacement-model-key" }) satisfies CreateSecretBody),
     );
-    if (recovery === "existing") {
+    if (alternateReply) {
+      const alternate = alternateReply.data;
+      assert.equal(alternate.namespaceId, namespace.id);
+      assert.equal(alternate.name, "Alternate model key");
+      assert.notEqual(alternate.id, existing.id);
+      assert.equal(alternate.ref.id, alternate.id);
+      assert.equal(alternate.ref.namespaceId, namespace.id);
+      assert.deepEqual(created.harnessAuth, { method: "api_key", source: alternate.ref });
+    } else {
       assert.deepEqual(created.harnessAuth, { method: "api_key", source: existing.ref });
     }
     assert.equal(requests.filter(({ method }) => method === "DELETE").length, 0);
@@ -3514,55 +3551,29 @@ test("password Secret recovery clears on OAuth and Preset context changes", asyn
   const { fixture, namespace } = await presetNamespace(t, "Secret name conflict");
   // Deleting an Agent keeps its model Secret, which is named after the Agent.
   await fixture.createSecret(namespace.id, "Recreated Agent", "earlier-model-key");
-  const artifact = structuredClone(standardCodexPreset);
-  const preset = await createPreset(fixture, namespace.id, artifact);
-
-  const { page } = await newPage(t, fixture);
-  await routeInstallationWithoutProvisioning(page, fixture);
-  const requests = apiRequests(page, fixture.origin);
-  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByLabel("Preset template").selectOption(preset.id);
-  await page.getByLabel("Name", { exact: true }).fill("Recreated Agent");
-  await page.getByLabel("Model", { exact: true }).fill("gpt-5.1");
-  await page.getByLabel("Model Secret", { exact: true }).fill("replacement-model-key");
-  await page.getByRole("button", { name: "Use Preset" }).click();
-  const apiKey = page.getByLabel("API key", { exact: true });
-  const save = page.getByRole("button", { name: "Create Agent", exact: true });
+  const { page, requests, preset, apiKey } = await openPasswordDraft(t, fixture, namespace.id);
   await openAdvancedSettings(page);
   await page.getByLabel("USER.md", { exact: true }).fill("Preserve this workspace draft.");
 
-  const conflict = page.waitForResponse(
-    (response) =>
-      response.url().endsWith(`/namespaces/${namespace.id}/secrets`) &&
-      response.request().method() === "POST",
-  );
-  await save.click();
-  assert.equal((await conflict).status(), 409);
+  await expectSecretConflict(page, fixture, namespace.id);
 
+  const chooseExisting = page.getByRole("button", { name: "Choose existing Secret", exact: true });
   const alternate = page.getByRole("button", { name: "Use another Secret name", exact: true });
   await page.waitForFunction(() => document.activeElement?.id === "model-secret-conflict");
   await page.keyboard.press("Tab");
-  assert.equal(
-    await page
-      .getByRole("button", { name: "Choose existing Secret", exact: true })
-      .evaluate((node) => node === document.activeElement),
-    true,
-  );
+  assert.equal(await hasFocus(chooseExisting), true);
   await page.keyboard.press("Tab");
-  assert.equal(await alternate.evaluate((node) => node === document.activeElement), true);
+  assert.equal(await hasFocus(alternate), true);
   await page.keyboard.press("Enter");
   const alternateName = page.getByLabel("New Secret name", { exact: true });
-  assert.equal(await alternateName.evaluate((node) => node === document.activeElement), true);
+  assert.equal(await hasFocus(alternateName), true);
   const method = page.getByLabel("Authentication method", { exact: true });
   await method.focus();
   await method.selectOption("credential_source");
-  assert.equal(await method.evaluate((node) => node === document.activeElement), true);
+  assert.equal(await hasFocus(method), true);
   assert.equal(await alternate.isVisible(), false, "OAuth does not own a model Secret write");
   assert.equal(await alternateName.evaluate((node: HTMLInputElement) => node.required), false);
-  assert.equal(
-    await page.getByRole("button", { name: "Choose existing Secret", exact: true }).isVisible(),
-    false,
-  );
+  assert.equal(await chooseExisting.isVisible(), false);
   assert.equal(
     await page.getByLabel("USER.md", { exact: true }).inputValue(),
     "Preserve this workspace draft.",
@@ -3585,126 +3596,92 @@ test("password Secret recovery clears on OAuth and Preset context changes", asyn
     1,
     "context changes do not retry the write",
   );
-  assert.equal(configurationPostRequests(requests, namespace.id).length, 0);
-  assert.equal(agentPostRequests(requests, namespace.id).length, 0);
+  assertNoDownstreamWrites(requests, namespace.id);
   assert.equal(
     requests.filter(({ method }) => ["DELETE", "PATCH", "PUT"].includes(method)).length,
     0,
   );
   page.once("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: "Start over", exact: true }).click();
-  await page.getByLabel("Preset template").selectOption(preset.id);
-  await page.getByLabel("Name", { exact: true }).fill("Fresh preset draft");
-  await page.getByLabel("Model", { exact: true }).fill("gpt-5.1");
-  await page.getByLabel("Model Secret", { exact: true }).fill("fresh-preset-key");
-  await page.getByRole("button", { name: "Use Preset" }).click();
+  await applyPasswordPreset(page, preset.id, "Fresh preset draft", "fresh-preset-key");
   assert.equal(await alternate.isVisible(), false);
-  assert.equal(await page.getByLabel("API key", { exact: true }).inputValue(), "fresh-preset-key");
+  assert.equal(await apiKey.inputValue(), "fresh-preset-key");
   assert.equal(secretPostRequests(requests, namespace.id).length, 1);
 });
 
 for (const failure of ["denied", "uncertain", "generic conflict"] as const) {
   test(`password Preset does not offer Secret recovery after ${failure}`, async (t) => {
     const { fixture, namespace } = await presetNamespace(t, "Secret name conflict");
-    const artifact = structuredClone(standardCodexPreset);
-    const preset = await createPreset(fixture, namespace.id, artifact);
-
-    const { page } = await newPage(t, fixture);
-    await routeInstallationWithoutProvisioning(page, fixture);
-    const requests = apiRequests(page, fixture.origin);
-    await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-    await page.getByLabel("Preset template").selectOption(preset.id);
-    await page.getByLabel("Name", { exact: true }).fill("Recreated Agent");
-    await page.getByLabel("Model", { exact: true }).fill("gpt-5.1");
-    await page.getByLabel("Model Secret", { exact: true }).fill("replacement-model-key");
-    await page.getByRole("button", { name: "Use Preset" }).click();
-    const apiKey = page.getByLabel("API key", { exact: true });
+    const { page, requests, apiKey } = await openPasswordDraft(t, fixture, namespace.id);
     const save = page.getByRole("button", { name: "Create Agent", exact: true });
 
     const path = `${fixture.origin}/namespaces/${namespace.id}/secrets`;
+    const alert = page.getByRole("alert");
     if (failure === "generic conflict") {
       // The next known refusal must replace an earlier real duplicate-name response.
       await fixture.createSecret(namespace.id, "Recreated Agent", "earlier-model-key");
-      const duplicate = page.waitForResponse(
-        (response) => response.url() === path && response.request().method() === "POST",
-      );
-      await save.click();
-      assert.equal((await duplicate).status(), 409);
+      await expectSecretConflict(page, fixture, namespace.id);
       await page.getByRole("button", { name: "Use another Secret name", exact: true }).click();
       await page.getByLabel("New Secret name", { exact: true }).fill("Recreated Agent");
       assert.equal(await page.locator("#model-secret-conflict").isVisible(), true);
-    }
-    if (failure === "denied") {
-      // Revoke after rendering: the real native IAM admission must deny the write.
-      restrict(fixture.policy, "create", "secret", { namespaceId: namespace.id });
-    } else {
-      await page.route(path, async (route) => {
-        if (route.request().method() !== "POST") {
-          await route.continue();
-          return;
-        }
-        if (failure === "uncertain") {
-          // Persist through the real API, then lose its reply. Retrying could duplicate work.
-          const response = await route.fetch();
-          assert.equal(response.status(), 201);
-          await route.abort("failed");
-        } else {
-          await route.fulfill({
-            status: 409,
-            contentType: "application/json",
-            body: JSON.stringify({
-              error: {
-                code: "RESOURCE_CONFLICT",
-                message: "The requested platform resource already exists.",
-              },
-              meta: { requestId: "req_00000000-0000-4000-8000-000000000409" },
-            }),
-          });
-        }
+
+      const requestId = "req_00000000-0000-4000-8000-000000000409";
+      const refusal = apiErrorResponse(
+        409,
+        "RESOURCE_CONFLICT",
+        "The requested platform resource already exists.",
+        { requestId },
+      );
+      await page.route(path, (route) =>
+        route.request().method() === "POST" ? route.fulfill(refusal) : route.continue(),
+      );
+      // A refusal during validation also clears the panel. Require the Secret refusal itself.
+      const validation = await submitCreateAgent(page, fixture, namespace.id, {
+        path: "agents/validate",
       });
-    }
-    const reply =
-      failure === "denied"
-        ? page.waitForResponse(
-            (response) => response.url() === path && response.request().method() === "POST",
-          )
-        : undefined;
-    await save.click();
-    if (reply) {
-      assert.equal((await reply).status(), 403);
-    }
-    await page
-      .getByRole("alert")
-      .filter({
-        hasText: failure === "uncertain" ? /unknown|not confirmed|could not|cannot confirm/i : /\S/,
-      })
-      .first()
-      .waitFor();
-    assert.equal(
-      await page.getByRole("button", { name: "Choose existing Secret", exact: true }).isVisible(),
-      false,
-    );
-    assert.equal(
-      await page.getByRole("button", { name: "Use another Secret name", exact: true }).isVisible(),
-      false,
-    );
-    assert.equal(configurationPostRequests(requests, namespace.id).length, 0);
-    assert.equal(agentPostRequests(requests, namespace.id).length, 0);
-    assert.equal(
-      await page.getByLabel("Agent name", { exact: true }).inputValue(),
-      "Recreated Agent",
-    );
-    if (failure === "generic conflict") {
+      assert.ok(validation.ok(), `Agent validation returned ${validation.status()}`);
+      await alert.filter({ hasText: requestId }).waitFor();
       assert.equal(await page.locator("#model-secret-conflict").isVisible(), false);
       const alternateName = page.getByLabel("New Secret name", { exact: true });
       assert.equal(await alternateName.isVisible(), true);
       assert.equal(await alternateName.inputValue(), "Recreated Agent");
       assert.equal(await apiKey.inputValue(), "replacement-model-key");
-    }
-    if (failure === "uncertain") {
+    } else if (failure === "denied") {
+      // Revoke after rendering: the real native IAM admission must deny the write.
+      restrict(fixture.policy, "create", "secret", { namespaceId: namespace.id });
+      const denied = await submitCreateAgent(page, fixture, namespace.id, { path: "secrets" });
+      assert.equal(denied.status(), 403);
+      await alert.filter({ hasText: /\S/ }).first().waitFor();
+    } else {
+      const secretReply = await loseCreateReply(page, path);
+      await save.click();
+      await alert
+        .filter({ hasText: /unknown|not confirmed|could not|cannot confirm/i })
+        .first()
+        .waitFor();
+      const { data: secret } = await createdReply(fixture, secretReply(), SecretResponse);
+      assert.equal(secret.namespaceId, namespace.id);
+      assert.equal(secret.name, "Recreated Agent");
       assert.equal(await apiKey.inputValue(), "");
       assert.equal(await save.isDisabled(), true);
     }
+    for (const name of ["Choose existing Secret", "Use another Secret name"]) {
+      assert.equal(await page.getByRole("button", { name, exact: true }).isVisible(), false, name);
+    }
+    assertNoDownstreamWrites(requests, namespace.id);
+    assert.equal(
+      await page.getByLabel("Agent name", { exact: true }).inputValue(),
+      "Recreated Agent",
+    );
+    if (failure === "uncertain") {
+      // A forced resubmit must not repeat an uncertain write.
+      await resubmitLockedForm(page);
+      assertNoDownstreamWrites(requests, namespace.id);
+    }
+    assert.equal(
+      secretPostRequests(requests, namespace.id).length,
+      failure === "generic conflict" ? 2 : 1,
+    );
   });
 }
 
@@ -3720,9 +3697,7 @@ test("method-only codex_pat Preset requires credential entry in the create form"
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByLabel("Preset template").selectOption(preset.id);
-  await page.getByLabel("Name", { exact: true }).fill("Method-only Codex Agent");
-  await page.getByLabel("Model", { exact: true }).fill("gpt-6-astra");
+  await selectModelPreset(page, preset.id, "Method-only Codex Agent", "gpt-6-astra");
   assert.equal(await page.getByLabel("Model Secret", { exact: true }).count(), 0);
   await page.getByRole("button", { name: "Use Preset" }).click();
   await page.getByLabel("Model credential", { exact: true }).selectOption("new");
@@ -3756,17 +3731,11 @@ test("method-only codex_pat Preset requires credential entry in the create form"
 
   const modelToken = "at-method-only-preset-fixture";
   await credential.fill(modelToken);
-  const enrolled = page.waitForResponse(
-    (response) =>
-      response.url().endsWith("/credential-sources") && response.request().method() === "POST",
-  );
-  const created = await createAgentThroughForm(page, fixture, namespace.id);
+  const [source, created] = await Promise.all([
+    waitForCodexPatSource(page, fixture, namespace.id),
+    createAgentThroughForm(page, fixture, namespace.id),
+  ]);
   await page.waitForURL((url) => url.pathname === `/console/agents/${created.id}`);
-  const sourceResponse = await enrolled;
-  assert.equal(sourceResponse.status(), 201);
-  const { data: source } = await sourceResponse.json();
-  assert.equal(source.type, "static");
-  assert.deepEqual(source.config, { provider_preset: "codex-pat" });
   assert.equal(secretPostRequests(requests, namespace.id).length, 0);
   const agentWrites = agentPostRequests(requests, namespace.id);
   assert.equal(agentWrites.length, 1);
@@ -3834,11 +3803,7 @@ test("Create Agent reuses its PAT Secret and resumes plugin prefetch after an Ag
   const save = page.getByRole("button", { name: "Create Agent", exact: true });
   const catalogPath = `/namespaces/${namespace.id}/agents/plugins`;
   const catalogRequestsBeforeSubmit = pathRequests(requests, "POST", catalogPath).length;
-  const conflict = page.waitForResponse(
-    (response) =>
-      response.url().endsWith(`/namespaces/${namespace.id}/agents`) &&
-      response.request().method() === "POST",
-  );
+  const conflict = responseTo(page, "POST", `${fixture.origin}/namespaces/${namespace.id}/agents`);
   await save.click();
   await within(submitStarted.promise, "the held create request");
   // A prefetch due during submission must resume after the real duplicate-name rejection.
@@ -3848,11 +3813,7 @@ test("Create Agent reuses its PAT Secret and resumes plugin prefetch after an Ag
   assert.equal((await conflict).status(), 409);
   await page.getByText(AGENT_NAME_CONFLICT).waitFor();
   assert.equal(secretPostRequests(requests, namespace.id).length, 1);
-  const prefetched = page.waitForResponse(
-    (response) =>
-      response.url() === `${fixture.origin}${catalogPath}` &&
-      response.request().method() === "POST",
-  );
+  const prefetched = responseTo(page, "POST", `${fixture.origin}${catalogPath}`);
   await page.clock.runFor(300);
   assert.equal((await prefetched).status(), 200);
   const plugins = page.getByRole("dialog", { name: "Configure plugins", exact: true });
