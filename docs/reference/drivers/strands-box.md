@@ -273,10 +273,10 @@ Revocation affects everyone who uses that key. Omit `stockLauncher` to keep the 
 
 ### Use a managed OpenAI Source
 
-If you already use a managed Source, keep the original API, Worker, grant and
-companion in place. Stop the Agent and verify that its Pod and credential copies
-are gone before upgrading. The new launcher requires a proof key in the
-material Secret, and the new Worker requires a proof from the launcher.
+Before upgrading a managed Source, keep the original API, Worker, grant and
+companion in place. Stop the Agent and verify its Pod and credential copies are
+gone. The new launcher needs a proof key in the material Secret. The new Worker
+verifies the launcher's proof.
 
 Use an OCE-managed Namespace and the `occ` TokenService. Apply migration 0103
 after approval if needed.
@@ -294,28 +294,28 @@ agentGrants:
   - agentId: <saved Agent ID>
     sourceId: <OpenAI Source ID>
     profile: openai-responses
-    allowRepositoryAccess: true # optional: GitHub App Git + PR publication
+    allowRepositoryAccess: true # optional: GitHub App repository access
 ```
 
-For Git, include the settings below when you roll out the grant. Only the named
-Agent can use this Source and Responses endpoint under v8 `standalone` admission
-and staged delivery. Leave `sandboxNetworkPolicyCeiling` empty; managed plugins
-remain unavailable. Executable-specific rules cannot authorize a whole Agent.
+Roll out Git settings with the grant. v8 `standalone` admission and staged delivery
+limit this Source and Responses endpoint to the named Agent. Leave
+`sandboxNetworkPolicyCeiling` empty. Managed plugins remain unavailable.
+Executable-specific rules cannot authorize an Agent.
 
 #### Opt-in GitHub repository access
 
-- **Git.** Set `allowRepositoryAccess: true` and add `github.com:443` to
-  `policy.network.endpoints`. Roll out the GitHub Backend, registry, `repository`
+- **Git.** Set `allowRepositoryAccess: true` on the grant. Add `github.com:443`
+  to `policy.network.endpoints`. Roll out the GitHub Backend, registry, `repository`
   and `repositoryNetworkPolicyCeiling` with the grant. Set `repository.id` to the
-  Backend's `drivers.repo`. Then set the stopped Agent's `repositoryAccess` to the
-  GitHub App Client and the permitted repositories and access levels. Deployment
-  resolves the installation Source. Do not attach it directly. See [Remove Git
-  write access](../credential-sources/withdrawal.md#remove-git-write-access-from-one-strands-box-agent).
-- **GitHub API.** Adding `api.github.com:443` permits public metadata reads
-  (`GET /repos/{owner}/{repo}`) for selected repositories without injecting a
-  token. Pull request creation (`POST /repos/{owner}/{repo}/pulls`) also requires
-  `write` access, pull request permission on the Source and Namespace repository
-  policy coverage across the Source.
+  Backend's `drivers.repo`. Select the GitHub App Client, repositories and access
+  levels in the stopped Agent's `repositoryAccess`. Deploy resolves the installation
+  Source. Do not attach it directly. See [Remove Git write access](../credential-sources/withdrawal.md#remove-git-write-access-from-one-strands-box-agent).
+- **GitHub API.** The controller uses the API to mint installation tokens.
+  For Git alone, omit `api.github.com:443` from the Agent's endpoints. Adding it
+  permits public `GET /repos/{owner}/{repo}` for selected repositories without
+  token injection. Creating a pull request (`POST /repos/{owner}/{repo}/pulls`)
+  also requires `write` access, pull request permission on the Source and
+  Namespace repository policy coverage across the Source.
 - **No repository access.** Without
   `allowRepositoryAccess: true`, leave `repositoryNetworkPolicyCeiling` empty.
 - **Node seccomp profile.** Follow the [stock node profile instructions](../../../deploy/runtime/strands-box/profiles/README.md)
