@@ -33,6 +33,9 @@ For the experimental two-cluster profile, first
 
 ## Prepare the release
 
+For stock Strands Box, [check the image pair](../integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair)
+before upgrading the controller. Some releases need the matching companion first.
+
 For retained conversations, send a unique nonsecret marker through the approved
 interface. Privately record its Agent and location.
 
@@ -303,6 +306,9 @@ Helm migrates or [verifies a separate database deployment](separate-database-upg
 
 ## Upgrade Agent runtimes
 
+For separate Gateway and Box images, skip `--runtime-image` and
+use the [separate image procedure](../integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair).
+
 ```bash
 export RUNTIME_IMAGE='<registry>/runtime@sha256:<64-hex-digest>'
 
@@ -319,27 +325,22 @@ if it supports draft validation and the drafts fit in the temporary Secret.
 Otherwise, OCC checks them at deployment. Correct refused drafts or stop their
 Agents before retrying. Deployment checks Drivers, credentials, plugins and repositories.
 
-Before mutation, the command requires a complete authorized inventory with no
-deployment in progress. Every running Agent must have a readable selected version
-in a ready Namespace. A running Agent without one, usually a failed initial
-deployment, stops the command before any change; the refusal lists up to ten
-by ID, name and Namespace. Stop, delete or successfully deploy each, then start
-again with a new evidence directory.
+Before mutation, the command requires a complete authorized inventory, no
+deployment in progress, and a readable selected version in a ready Namespace
+for each running Agent. For missing versions, the refusal lists up to ten Agents
+by ID, name and Namespace. Stop, delete or successfully deploy each, then use
+a new evidence directory.
 
-The command writes the runtime digest to both Kubernetes Compute image fields,
-updates the mutable Installation Secret or selects its staged immutable successor,
-and runs Helm after quiescing OCC with the
-current controller image.
-The Installation checksum restarts API and worker to load the new configuration
-without changing their software version.
+After quiescing OCC, the command updates the mutable startup Secret or selects
+its staged immutable successor, then runs Helm with the selected controller. The
+checksum restarts API and Worker.
 
 After OCC recovers, the command deploys every recorded running Agent, waits for
 durable success, confirms each new selected version, and requires its Pods to be
 `Running` and `Ready` on the requested runtime digest. If OCC refuses an
 Agent's deployment, the command names the Agent and the refusal; correct it and
 [resume](production-upgrade-recovery.md#correct-a-refused-agent-deployment).
-Stopped and deleting Agents remain untouched. An empty fleet updates the saved
-runtime selection without proving image startup.
+Stopped and deleting Agents remain untouched. An empty fleet updates defaults without proving startup.
 
 OpenClaw runs startup-safe migrations and plugin convergence before each gateway
 becomes ready. This workflow replaces immutable images instead of running
