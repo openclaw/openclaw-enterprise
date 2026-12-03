@@ -14,6 +14,8 @@ This record preserves the dated changes to the credential source lifecycle flow.
 
 - 2026-12-03 17:03: Explain why automatic renewal leaves a shorter-lived token valid. (authoring-run/a33e4ca2-2629-4e05-a7f4-7a6130351b85 - b71fb22c92101baaae89033915e929e846ca1239)
 
+- 2026-12-03 17:00: Let every OpenShell process use direct routes.
+
 - 2026-12-03 11:03: Document GitHub renewal alongside direct credential delivery. (authoring-run/dadfde48-c28d-42ac-bd22-79445950d6f7 - 0df7f022171eb01df60c77b5e5d4492b519cb353)
 
 - 2026-12-03 10:48: Explain Client registration before repository selection. (authoring-run/f53865e8-8afd-45ed-9d35-7c6504394e4d - 6cf4e275a255a92f477b3277d00f6d157855929e)

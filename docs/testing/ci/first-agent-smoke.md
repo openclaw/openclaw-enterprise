@@ -68,8 +68,11 @@ node scripts/ci/first-agent-smoke.ts images
 node scripts/ci/first-agent-smoke.ts run
 ```
 
-The second command builds images; `run` requires those build results. Do not
-substitute a production cluster for the script's disposable installation.
+The second command builds images and saves the selection in `images.json` in
+the smoke work directory. `run` uses that selection as a whole, including the
+provider image. It reads image settings from the environment only when the file
+is absent. Do not substitute a production cluster for the script's disposable
+installation.
 
 Image build commands have a 40-minute budget. The protected prepared-Git job
 allows 120 minutes for image builds and its installed proof; the ordinary

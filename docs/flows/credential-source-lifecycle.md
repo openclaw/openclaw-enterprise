@@ -83,7 +83,7 @@ check the same Workspace, Provider and Client before enabling renewal. The
 Gateway can then refresh independently. The [Driver guide](../../apps/controller/src/drivers/token-service/openshell/README.md)
 explains how the files divide this work.
 
-A TokenService Driver can return a `registering` OAuth Source. In `packages/occ/src/oauth-consent.ts:publishOAuthSource`, OCC rechecks the caller’s session and permissions, then atomically records consent, applies any creator binding and publishes `ready`. Browser consent grants the owner exact Source access; device login uses any configured creator role. Failed transactions leave the Source unavailable for administrator retirement.
+A TokenService Driver can return a `registering` OAuth Source. In `packages/occ/src/oauth-consent.ts:publishOAuthSource`, OCC rechecks the caller’s session and permissions, then atomically records consent, applies any creator binding and publishes `ready`. Browser consent grants the owner exact Source access; device login uses any configured creator role. If publication fails, Agents cannot use the Source. An administrator can retire it.
 
 #### Device authorization and configuration
 
@@ -107,10 +107,10 @@ OCC selects the model Source by `harnessAuth.sourceId`, regardless of binding or
 
 OCC saves each request’s [credential header](../reference/drivers/credential-proxy.md#properties) separately from network grants.
 
-- [OpenShell](../../apps/controller/src/composition/openshell-credential-admission.ts) requires one executable grant per direct destination. HTTP rules replace the port grant and retain approved model requests. The compiler denies `HEAD` on direct `GET`-only routes, including subtree bases. Admission rejects conflicting `HEAD` grants on new revisions. Saved policies still compile for withdrawal and Stop. Proxy verifies the denials. A REST Plugin `GET` also permits `HEAD`. A Static Template or manual OAuth Template with `methods` must cover `HEAD` on that host, port and full path.
+- [OpenShell](../../apps/controller/src/composition/openshell-credential-admission.ts) lets every Sandbox process use direct routes (`binary: "/**"`) without a saved Agent network rule. HTTP rules replace port 443 on exact hosts and keep approved model requests. Admission rejects covering wildcards and conflicting `HEAD` grants on new revisions. The compiler denies `HEAD` on direct `GET`-only routes, including subtree bases. Proxy verifies denials. Saved policies still compile for withdrawal and Stop. REST Plugin `GET` permits `HEAD`. Static or manual OAuth Templates specifying methods must cover `HEAD` on that host, port and full path.
 - [Strands Box](strands-box-companion.md#managed-source-startup) pairs a dedicated Codex Agent with its static OpenAI preset Source through `agentGrants`. The only model route is `POST api.openai.com:443/v1/responses`. The [Box qualifier](../../apps/controller/src/composition/strands-box-credential-admission.ts) admits direct routes on configured port-443 endpoints. It rejects prefixes overlapping another binding or public route. Network and injection policies both use `subject: "agent"`.
 
-OCC rechecks model, Plugin and direct Template versions together. A mismatch returns `409`. After the final Template read, OCC rechecks the selected Drivers before asking State to create the revision. [PostgreSQL State](../../packages/occ/src/state/postgres-state.ts) locks every frozen Template version through commit or returns `409`. The revision saves the versions and approved requests. Later Template edits require a new deployment to change those requests.
+OCC rechecks model, Plugin and direct Template versions together, then the selected Drivers. [PostgreSQL State](../../packages/occ/src/state/postgres-state.ts) locks each Template version through commit. Version mismatches return `409`. The revision stores the versions and approved requests. Changing those requests requires a new deployment.
 
 <a id="4-resolve-the-source-at-dispatch"></a>
 <a id="pending-native-integration"></a>
