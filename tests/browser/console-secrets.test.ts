@@ -644,7 +644,7 @@ test("a Template neither assigns nor fences an independent credential client", a
   assert.equal(Object.hasOwn(current.data.current, "oauthClientId"), false);
 });
 
-test("an administrator registers and rotates a verified GitHub App signing key", async (t) => {
+test("an administrator registers a GitHub App, rotates its key and sees a pending Source", async (t) => {
   // Exercise the real TokenService verifier against the existing signed TLS issuer fixture.
   const clock = createControlledClock();
   const tls = await createTlsMaterial(t);
@@ -756,6 +756,40 @@ test("an administrator registers and rotates a verified GitHub App signing key",
   assert.equal((await rotated.json()).data.namespaceId, namespace.id);
   await page.getByText("Rotated Repository App.", { exact: true }).waitFor();
   assert.equal((await page.locator("body").innerText()).includes("BEGIN PRIVATE KEY"), false);
+
+  // Simulate the interval between saving the Provider identity and receiving the first token.
+  const controller = fixture.controller;
+  assert.ok(controller instanceof OpenClawController);
+  const id = `cs_${randomUUID()}`;
+  await controller.transact(({ credentialSources }) =>
+    credentialSources.createCredentialSource({
+      id,
+      namespaceId: namespace.id,
+      name: "Repository access",
+      type: "github-app-installation",
+      state: "registering",
+      ownerCapability: "token_service",
+      tokenServiceInstanceId: controller.currentTokenServiceInstanceId(),
+      createdAt: new Date().toISOString(),
+      clientId: client.id,
+      scope: {
+        appId: fixtureAppId,
+        installationId: "12345",
+        repositories: [{ repository: "example/widgets", repositoryId: "42" }],
+        permissions: { metadata: "read", contents: "read" },
+      },
+    }),
+  );
+  const pending = await fixture.request(
+    "GET",
+    `/namespaces/${namespace.id}/credential-sources/${id}`,
+  );
+  assert.equal(pending.status, 200);
+  assert.equal(pending.data.state, "registering");
+  await page.goto(fixture.origin + secretsUrl(namespace));
+  const source = page.getByRole("row").filter({ hasText: id });
+  await source.getByText("GitHub App installation", { exact: true }).waitFor();
+  await source.getByText("Registering", { exact: true }).waitFor();
 });
 
 for (const outcome of [

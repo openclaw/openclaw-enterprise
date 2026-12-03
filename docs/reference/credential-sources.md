@@ -81,9 +81,11 @@ Exact GET requires `credential_source:read` and returns all nonsecret metadata f
 
 OCC uses the recorded TokenService instance for Source status, replacement, refresh, and deletion.
 
-With OpenShell custody, an OAuth Source can appear in `registering` while OCC
-confirms enrollment. Only a `ready` Source can serve an Agent. If setup failed,
-follow [account recovery](credential-sources/openshell.md#if-enrollment-stops).
+With OpenShell custody, the API and Console show `registering` while OCC confirms
+an OAuth grant or waits for the first GitHub installation token. Only a `ready`
+Source can serve an Agent. If registration stops, OCC cleans up interrupted
+[GitHub registrations](credential-sources/openshell.md#github-app-custody).
+For OAuth, follow [account recovery](credential-sources/openshell.md#if-enrollment-stops).
 
 An associated Source reports `connectionTemplateId`. For Template-based OAuth, `OAuthCredentialSource.consent` records the original Template version, OAuth client, principal and scopes. A successful Codex device login creates a `builtin_codex` Source with trusted account metadata and the fixed issuer/client preset. It needs no Template. Both kinds expose only nonsecret metadata.
 

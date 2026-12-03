@@ -5,7 +5,7 @@ export default { title: "Pages/Credentials" };
 export const CredentialSources = {
   ...story("credentialsSourceInventory", {
     instructions:
-      "Find Unfinished support login in the Registering state. Choose Disconnect and confirm that the row disappears. Open Create Credential Source. If you Tab to Cancel while templates load, focus should stay there when the form appears. Press Enter to close the dialog.",
+      "Check that Repository access and Unfinished support login both show Registering. Disconnect the unfinished OAuth login and confirm that Repository access stays visible. Open Create Credential Source. If you Tab to Cancel while templates load, focus should stay there when the form appears. Press Enter to close the dialog.",
   }),
   name: "Credentials",
 };

@@ -61,6 +61,23 @@ const registeringOAuthSource: OAuthSource = {
   state: "registering",
   ref: { kind: "credential_source", namespaceId, id: registeringId },
 };
+const gitHubId = "cs_00000000-0000-4000-8000-000000000030";
+const registeringGitHubSource = {
+  id: gitHubId,
+  namespaceId,
+  name: "Repository access",
+  type: "github-app-installation",
+  state: "registering",
+  ref: { kind: "credential_source", namespaceId, id: gitHubId },
+  createdAt: "2026-09-01T12:00:00.000Z",
+  clientId: "ccr_00000000-0000-4000-8000-000000000007",
+  scope: {
+    appId: "123",
+    installationId: "12345",
+    repositories: [{ repository: "example/widgets", repositoryId: "42" }],
+    permissions: { metadata: "read", contents: "read" },
+  },
+} satisfies CredentialSourceResponse["data"];
 const proxySourceId = "cs_00000000-0000-4000-8000-000000000025";
 const previewProxySource: ProxySource = {
   id: proxySourceId,
@@ -146,9 +163,13 @@ export const credentialSourceScenarios = {
     name: "Credentials",
     path,
     oauthCatalog: "ready",
-    initialCredentialSources: [registeringOAuthSource, ...previewInventory],
+    initialCredentialSources: [
+      registeringOAuthSource,
+      registeringGitHubSource,
+      ...previewInventory,
+    ],
     description:
-      "Inspect static, OAuth, and protected Proxy Sources. One OAuth registration is unfinished. Another account needs reconnection after an upgrade. Both can be disconnected.",
+      "Inspect the GitHub App and OAuth Sources during registration. Another OAuth account needs reconnection after an upgrade.",
   },
   credentialsSourceEmpty: {
     group: "Pages/Credentials",
