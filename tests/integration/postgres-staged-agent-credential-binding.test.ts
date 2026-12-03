@@ -4093,7 +4093,8 @@ test(
             observe,
             "CREDENTIAL_WITHDRAWAL_PENDING",
           );
-          assert.notEqual(work?.state, "failed_permanent", name);
+          // A numbered maintenance bucket records a pending pass as failed and continues the chain.
+          assert.equal(work?.reasonCode, "CREDENTIAL_WITHDRAWAL_PENDING", name);
           assert.equal(
             (await request("GET", directAgentPath, undefined, 200, box.app)).activeRevisionId,
             revision.id,
@@ -4211,7 +4212,7 @@ test(
           staticRevision,
         );
         assert.ok(staticOnly.statuses.every((status) => status.state !== "failed"));
-        assert.notEqual(staticOnly.work?.state, "failed_permanent");
+        assert.equal(staticOnly.work?.reasonCode, "CREDENTIAL_WITHDRAWAL_PENDING");
         assert.equal(
           (await request("GET", directAgentPath, undefined, 200, box.app)).activeRevisionId,
           staticRevision.id,
