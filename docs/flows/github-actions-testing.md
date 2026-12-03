@@ -1,14 +1,14 @@
 ---
 created: 2026-09-04
-updated: "2026-12-01 03:07"
-last_updated_session: "authoring-run/20abe145-f1d9-4120-9588-db121db780e1"
+updated: "2026-12-03 12:42"
+last_updated_session: "authoring-run/d217e062-37c3-4816-870d-ee8a6573376b"
 ---
 
 # GitHub Actions testing flow
 
 ## Overview
 
-[Ordinary CI lanes](../testing/ci/required-checks.md) reject missing or skipped coverage.
+[Coverage requirements](../testing/ci/required-checks.md)
 
 ## Entry Points
 
@@ -98,17 +98,19 @@ selecting tests or gating CI. Base-loaded policy cannot prevent PR workflow chan
 Focused jobs verify SHA and ordered PR parents. QA materializes only the
 [selected credential](../testing/ci/qa-advisory.md#trigger).
 
-[Scheduled admission](../testing/ci/full-integration.md#trigger) checks `github.sha`,
-cadence and receipts under lock. Cooldown skips coverage lookup.
-`readUnmarkedClock` skips explicitly targeted live work.
-Scheduled GETs share one 502/503/504 retry. `Retry-After` or zero quota suppresses it.
-Admission and coverage share one recheck for short artifact lists (limit 100).
-Starting work or claiming coverage requires a complete list preserving or increasing
-the total and retaining eligible artifact IDs, run IDs, SHAs and creation times.
-If short admission lists agree on totals and eligible markers, preflight rechecks
-the newest marker’s scheduled first attempt. Confirmed admission and a running lane step
-allow an active skip. A completed lane step allows a cooldown skip after finish,
-without an eligibility time. Otherwise preflight stops.
+[Scheduled admission](../testing/ci/full-integration.md#trigger) rechecks
+`github.sha`, cadence and receipts under lock. Cooldown skips coverage lookup.
+`readUnmarkedClock` excludes explicit live targets.
+`scripts/ci/full-integration-schedule-history.ts` requires a valid workflow ID
+before excluding another workflow. Missing, invalid or repeated job IDs within
+an attempt page stop admission even when the count matches.
+
+Scheduled GETs share one 502/503/504 retry. `Retry-After` or zero quota suppresses it. Admission and coverage share one short-list recheck (limit 100).
+Starting or claiming coverage requires complete lists, nondecreasing totals
+and preserved eligible artifact IDs, runs, SHAs and timestamps.
+Matching short admission pages permit only a skip after rechecking the newest
+scheduled candidate. Confirmed admission plus a running lane step proves activity.
+A completed step can prove cooldown without an eligibility time. Otherwise stop.
 “Scheduled preflight diagnostic” shows stage and allowlisted HTTP codes.
 Reruns require [fresh approved dispatch](../testing/ci/configuration.md#environments)
 (dispatcher, team, environment). Slack Live permits one concurrent job across the repository; Local Kubernetes
@@ -162,14 +164,13 @@ name-based deletion/retry. Observation failures preserve the original error.
 `nodeLogExcerpt` orders streams and retry summaries by UTC timestamp and ASCII
 comparison ([CI guide](../testing/ci.md)).
 
-`scripts/ci/run-tests.ts:runFile` watches Compute-managed Pods and namespace
-events in ready k3d clusters before test deletion. On pass or failure,
-`scripts/ci/k3d-diagnostics.ts:projectAgentNamespaceActivity` records
-`agentNamespaces`: up to 200 Pod and 200 event records per file and cluster, retaining 40
-entries. Messages are redacted and truncated; Pod specs are omitted. Separate raw watch
-files in the cluster directory are removed on completion.
-Cluster-wide watches can include sibling namespaces under `fileConcurrency`.
-Failed starts log `Agent namespace activity unavailable`. Producing lanes upload the artifact.
+`scripts/ci/run-tests.ts:runFile` waits up to ten seconds per file for initial k3d bookmarks,
+bounded by the lane deadline. Tests need one second left.
+`scripts/ci/k3d-diagnostics.ts:projectAgentNamespaceActivity` keeps 40 `agentNamespaces`
+entries, capped at 200 Pod and 200 Event records per file and cluster. Events require
+namespaces seen by that cluster’s managed Pod watch, including concurrent siblings.
+Messages are redacted and truncated. Pod specs are omitted. Failed removal of private
+raw files emits a sanitized warning.
 
 Before Agent Pods exist, `tests/helpers/kubernetes-real.ts:waitForDeploymentAvailable`
 captures Deployment logs and Pod/events, retaining the last eight `containerLogs` records.
@@ -192,31 +193,27 @@ image pulls and again when creating the
 
 `scripts/ci/run-tests.ts:runFile` starts Node via `runner-process.ts:runNode`.
 `runner-reporter-output.ts:readFileEvidence` accounts for
-`reporter.ts:jsonLinesReporter`’s JSON Lines output. `runner-lifecycle.ts:runCompleteLifecycle`
-forks the same entry per phase. The selected checkout supplies manifest,
-tests, preparation, and cleanup.
+`reporter.ts:jsonLinesReporter` JSON Lines. `runner-lifecycle.ts:runCompleteLifecycle`
+forks per phase using checkout-supplied manifests, tests, preparation and cleanup.
 
-`runner-inputs.ts:normalizeFile` validates `file.env`. `runFile` merges filtered
-inherited values, declared inputs, `lane.env`, preparation defaults, `file.env`,
-and generated values in increasing precedence. `validateLaneInputsBeforeSideEffects` reads the manifest before OpenShell
-preparation; `runFile` forwards model selectors with `file.env` precedence. Unfocused
+`runner-inputs.ts:normalizeFile` validates `file.env`. `runFile` merges filtered inherited/declared values, `lane.env`, preparation defaults, `file.env`, then generated values. `validateLaneInputsBeforeSideEffects` reads manifests before OpenShell
+preparation. `file.env` wins for model selectors. Unfocused
 `openshell`, `openshell-policy`, and `openshell-installers` require both
-credentials. `scripts/k3d` scopes preparation with `--selected-file`.
+credentials. `scripts/k3d` passes `--selected-file` to `scripts/ci/prepare.ts`.
 
-The reporter retains names, locations, outcomes, failure messages (600 characters) and top frames (240). Redaction removes repository paths, substitutes nonpublic job/child values (8+ characters) with `[env:NAME]`, and masks token/key shapes, URL passwords and `password=` as `[redacted]`. Generated values require a matching shape.
+Compact results retain test names, locations and outcomes. Messages/frames cap at 600/240 UTF-16 units before markers. Saved message/stack inputs cap at 16,384. A second cut splitting a complete registered single-line value omits its field and context. Redaction strips checkout paths. Nonpublic job/child values (8+ units) use `[env:NAME]`. Token/key shapes, URL passwords and password assignments use `[redacted]`, including generated values. Saved diagnostics mask whole credential-bearing lines and may include a direct cause’s same-file coordinates.
 
-HTTP diagnostics retain numeric actual/expected statuses, allowlisted OCC codes and available ChatGPT operation/status. Denials retain allowlisted categories; plugin failures retain allowlisted readiness/rollout stages. Rollouts retain allowed Pod phases, readiness/scheduling flags, restarts, exit codes and allowlisted reasons.
+HTTP diagnostics keep numeric actual/expected statuses, allowlisted OCC codes and available ChatGPT operation/status. Denials, plugin-readiness and rollout stages use allowlists. Rollouts keep allowlisted Pod phases/reasons, readiness/scheduling flags, restarts and exit codes.
 
-`skipper-release.ts:runSkipperOperation` projects captured errors. After failed installed proof, `skipper-failure-receipt.ts` publishes wrapper
+`skipper-release.ts:runSkipperOperation` projects captured errors. `skipper-failure-receipt.ts` publishes failed installed-proof wrapper
 [checkpoints](../testing/ci/full-integration.md#results-and-limits).
 
 `openshell-progress.ts:emitOpenShellProgress` emits fixed lifecycle categories.
-`runFile` adds lane/file labels. [File receipts](../testing/ci/openshell-execution.md#interpret-timing-and-proof)
+`runFile` adds lane/file labels. [Receipts](../testing/ci/openshell-execution.md#interpret-timing-and-proof)
 retain installation ordinals and millisecond offsets outside live logs. Parent
-byte limits precede partial-record bounds. Failure tails omit markers and
-separators. Timing and case accounting differ.
+byte limits precede partial-record bounds. Failure tails omit markers/separators.
 
-Skips and TODOs fail required-case checks. Coverage requires actual cases and
+Skips/TODOs fail required-case checks. Coverage requires actual cases and
 final reporter output, never diagnostics. Results retain failure, timeout, and cleanup outcomes.
 
 <a id="4-clean-up-and-publish-the-bounded-result" class="anchor-alias"></a>
@@ -299,6 +296,13 @@ awaits an approved resource ledger.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-03 12:42: Locate direct causes. (authoring-run/d217e062-37c3-4816-870d-ee8a6573376b - 0f7b19331790b5e487fb1b1917283b555a5603f1)
+
+- 2026-12-03 10:29: Synchronize k3d watches. (authoring-run/c7ce139c-5294-4768-b420-41f730ba443d - 4ee454ae6eecab4954bed5375a9a8ce018ffd6f7)
+- 2026-12-03 10:23: Clarify failure diagnostic limits. (authoring-run/aa99624e-8559-4753-971b-1519d6996ccc - 4ee454ae6eecab4954bed5375a9a8ce018ffd6f7)
+
+- 2026-12-02 16:44: Explain scheduler identity checks. (authoring-run/22ce5378-a852-4757-bea6-e3c388eeb021 - efb8b0a6b9448ab14707c3294e60e21735dbba53)
 
 - 2026-12-01 03:07: Explain completed-run cooldown skips. (authoring-run/20abe145-f1d9-4120-9588-db121db780e1 - 0927203c08f8d4e20395f894099e47c1f418e24b)
 

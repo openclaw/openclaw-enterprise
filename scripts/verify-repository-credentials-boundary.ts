@@ -175,6 +175,7 @@ const reviewedImports: ReviewedModules = {
       "BrowserAuthorizationError",
       "CredentialDeliveryFailedError",
       "ResourceStateConflictError",
+      "oauthConsentUpgradeRequired",
       "refreshPinnedOAuthGrant",
     ],
     "@openclaw-enterprise/utils": ["asRecord", "isNonEmptyString"],
@@ -300,7 +301,7 @@ const capabilityConsumers: ReviewedModules = {
     "backends/repository-credentials/receipt-server.ts": ["servePrivateRepositoryRequest"],
     "backends/repository-credentials/prepared-git-owner.ts": ["servePrivateRepositoryRequest"],
   },
-  // Selected directly by worker.mjs; no runtime import from credential source is authorized.
+  // Selected directly by worker-startup.ts; no runtime import from credential source is authorized.
   "backends/repository-credentials/prepared-git-owner.ts": {},
   "drivers/repo/github/access/prepared-repository-git.ts": {
     "backends/repository-credentials/prepared-git-owner.ts": ["PreparedRepositoryGitStore"],

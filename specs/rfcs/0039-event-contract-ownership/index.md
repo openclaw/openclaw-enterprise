@@ -11,6 +11,7 @@ author: kevinlin-openai
 - **Last updated:** 2026-12-01
 - **RFC PR:** [#4974](https://github.com/openclaw/openclaw-enterprise/pull/4974)
 - **Related:** [Platform audit](../0013-platform-audit/index.md), [production observability](../0012-production-observability.md), [platform design](../../../docs/design.md#implementation-status).
+- **Plan:** [Control-plane audit coverage](../../plans/0039-event-contract-ownership.md)
 
 ## Summary
 
@@ -223,6 +224,20 @@ Acceptance of M0 is not a claim that comprehensive audit exists.
 Use the regular Agent workflow for proof: message → turn → policy decision →
 tool execution → result → reply. Missing runtime, provider or infrastructure
 proof remains an explicit gap. This document changes no runtime behavior.
+
+The [Milestone 2 runtime audit proposal](runtime-audit-producers.md) defines
+the proposed Compute Driver behavior for sessions, turns, and model calls.
+
+The [Milestone 3 network proposal](network-audit-producer.md) defines how
+the Sandbox Driver registers the source of network decisions. For tool calls,
+extend the enrolled runtime's reporting role to cover requests, local policy
+decisions, approval requests and resolutions, and attempt admissions and results.
+Require durable admission wherever the Gateway plugin can stop a call.
+The managed MCP policy can stop the node invocation after review. A runtime
+hook can stop the call at the hook. Label each boundary so a reader can
+distinguish permission to proceed from a reported result. The repository and
+egress services should link their own receipt when they authorize a send.
+Use each service's verified identifiers for correlation.
 
 ## Rationale and alternatives
 

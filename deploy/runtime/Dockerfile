@@ -502,6 +502,10 @@ RUN --mount=type=secret,id=build-ca,required=false \
     node /tmp/install-gog.mts /usr/local/lib/oce/plugins/google "linux-${TARGETARCH:-amd64}" /usr/local/lib/oce/plugins/google/bin /tmp/download-pinned.sh
 
 COPY apps/controller/plugins/ /usr/local/lib/oce/plugin-catalog/
+COPY deploy/runtime/managed-runtime-audit/ /app/oce-plugins/oce-runtime-audit/
+COPY packages/audit/src/runtime-reference.ts /app/oce-plugins/oce-runtime-audit/
+COPY packages/audit/src/runtime-replay.ts /app/oce-plugins/oce-runtime-audit/
+COPY packages/audit/src/runtime-tool-content.ts /app/oce-plugins/oce-runtime-audit/
 COPY deploy/runtime/managed-mcp-policy/ /usr/local/lib/oce/platform-plugins/oce-managed-mcp-policy/
 
 COPY --from=openclaw-runtime-assets /out/ /opt/oce/runtime/
@@ -536,6 +540,7 @@ RUN --mount=type=bind,source=scripts/lib/runtime-download-clients.ts,target=/tmp
   && find /app -type d ! -perm -0555 -exec chmod a+rx {} + \
   && find /app -type f ! -perm -0444 -exec chmod a+r {} + \
   && find /app -type f -perm /0111 ! -perm -0111 -exec chmod a+x {} + \
+  && chmod -R a=rX /app/oce-plugins/oce-runtime-audit \
   && test -L /app/dist \
   && test -d /app/skills \
   && test ! -L /app/skills \
@@ -573,7 +578,9 @@ RUN cd /usr/local/lib/oce && test ! -w . \
     && test -r openshell-worker.gitconfig && test ! -w openshell-worker.gitconfig \
     && test -x openshell-git-credential.cjs && test ! -w openshell-git-credential.cjs \
     && cd platform-plugins/oce-managed-mcp-policy && test ! -w . \
-    && for file in openclaw.plugin.json package.json index.mjs; do test -r "$file" && test ! -w "$file" || exit 1; done
+    && for file in openclaw.plugin.json package.json index.mjs; do test -r "$file" && test ! -w "$file" || exit 1; done \
+    && cd /app/oce-plugins/oce-runtime-audit && test ! -w . \
+    && for file in openclaw.plugin.json package.json index.mjs sink.mjs tools.ts tool-content.ts managed-mcp.ts tool-audit-types.ts codex.mjs dedicated.mjs openclaw.mjs util.mjs runtime-reference.ts runtime-replay.ts runtime-tool-content.ts *; do test -f "$file" && test -r "$file" && test ! -w "$file" || exit 1; done
 
 # Keep this last: a client change then rebuilds only this layer (see repository-client-build).
 COPY --from=repository-client-build /build/.build/runtime-client/ /

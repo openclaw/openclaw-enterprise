@@ -1,7 +1,7 @@
 ---
 created: 2026-10-20
-updated: 2026-11-26
-last_updated_session: authoring-run/d31dceff-ccfa-45ce-87c9-dd7496e7e787
+updated: 2026-12-03
+last_updated_session: authoring-run/acadd204-2bb5-4e95-b510-6a14e3d7fbac
 ---
 
 # Console Agent creation
@@ -79,6 +79,8 @@ discovery resets both tabs.
 a ready model CredentialSource reference for [credential-scoped Codex discovery](../agent-plugins.md#credential-scoped-discovery).
 Console does not send a Secret or raw token for discovery. Pagination is upstream;
 filtering is local. Credential, provider, and Harness changes invalidate pending reads.
+Catalog `403` clears cached choices, details, setup, and pagination but retains the draft and query. The refusal shows the request ID and **Load plugins**.
+Check Namespace Agent `create` or hosted Credential Source `operate`. Submission checks still apply.
 
 Model Secrets use the shared [Secret picker](agent-editing.md#4-render-draft-revision-or-channels).
 On first opening, `renderCreateAgent` reads `GET /namespaces/:namespaceId/permissions/secrets`,
@@ -125,7 +127,7 @@ Harness, and execution mode. Authentication can still change, clearing the prior
 credential and showing the new method's fields without changing the model or JSON.
 
 `canMergeModelCatalog` checks the provider model list before merging a selection.
-If malformed, the form keeps the typed JSON, opens **Advanced settings**,
+If malformed, the form keeps the typed JSON, opens **Configuration**,
 focuses **Configuration JSON**, and names `models.providers.<provider>.models` in
 the warning. It sends no write request. [Correct the list and retry](../../reference/console/create-and-deploy.md#create-an-agent).
 
@@ -184,11 +186,12 @@ device login. Both bind the Source.
 
 Capabilities do not report whether Compute supplies a Preset's fixed `runtime` binding. `checkRuntimeBinding` preflights it; a `harnessAuth.method` refusal disables **Create Agent** and names the required administrator action.
 
-Before writes, `renderAgentForm` checks the Agent name (`namespaces.mts:namespaceNameProblem`)
-and workspace files (`agents/workspace.mts:workspaceFileProblem`); file errors open
-Advanced settings. If a readable Secret is denied `operate`, the form disables **Create
-new Secret** and refuses a typed key only when it would create a new Secret. Managed Source
-enrollment, existing Sources, OAuth, and already-saved Secrets are outside that guard.
+Before writes, `presets.mts:refuseUnused` or `repositories.mts:blocksCreate` blocks submit.
+`renderAgentForm` checks the Agent name (`namespaces.mts:namespaceNameProblem`)
+and workspace files (`agents/workspace.mts:workspaceFileProblem`); file errors select
+their tab. If a readable Secret is denied `operate`, the form disables **Create
+new Secret** and refuses a typed key that would create one. Managed Source
+enrollment, existing Sources, OAuth, and already-saved Secrets are exempt.
 
 `POST /namespaces/:namespaceId/agents/validate` checks name, unsaved values, staged channel
 `secretBindings`, plugins, and planned `harnessAuth` (method only before enrollment; omitted
@@ -287,6 +290,7 @@ Switching methods hides that feedback without changing the lookup or saved choic
 
 ## Changelog
 
+- 2026-12-03 12:46: Trace catalog refusal and reload. (authoring-run/acadd204-2bb5-4e95-b510-6a14e3d7fbac - 0f7b19331790b5e487fb1b1917283b555a5603f1)
 - 2026-11-25 18:02: Trace the Model credential picker. (authoring-run/8e16452d-53c6-4819-8002-1f5cbb5601bc - e80a503b866e06351b5557ef874183d96ab1f6b8)
 - 2026-11-25 17:02: Trace reuse of a saved built-in Codex OAuth Source in the accompanying Console changes. (authoring-run/8b9726b9-2263-4930-b132-f170f536f67e - 3b195612619556d60097c9fbd0fbfbbd3ba9b0e7)
 - 2026-11-25 11:30: Trace reuse and replacement of an existing managed model Source. (authoring-run/b55a110d-b732-438a-9cbf-aa5480016db9 - 105ffee9962176cf42fc7cfe013b8b94831435db)
@@ -297,6 +301,9 @@ Switching methods hides that feedback without changing the lookup or saved choic
 - 2026-11-22 12:45:07 UTC: Trace matched Agent-save permission refusals, conditional same-draft retry, unknown outcomes, and the saved Configuration warning on Cancel. (authoring-run/0af8b944-e54e-4170-939f-bc90ca8b2967 - e46d3a6401a2b9040ac6001555baad26356c70a3)
 - 2026-11-22 10:40: Trace pending and canceled model Secret choices. (authoring-run/cb3a3926-c616-4777-9f78-5da17d6d53bc - 0706f806d51c60465533b087ae9d0db5c87bc896)
 - 2026-11-20 19:04: Refresh sources. (authoring-run/8a8bde8b-71de-4de5-80bf-e32f0e335c34 - 220f62d86ceb3dfc6f66dbee7c6f86cda50e5d05)
+
+- 2026-11-20 14:31: Trace tabs. (authoring-run/2a00b231-82dc-480a-a3af-9dd8215aefe0 - 5bf2ae7fd703197701f311098d734a10ed4ab593)
+
 - 2026-11-18 10:15: Preserve authored `plugins.allow`, `plugins.deny` and an explicitly disabled native Codex entry across Harness switches, including unfinished JSON recovery. (authoring-run/658e4f7a-f9c1-4bea-8723-f9dfe9053b2f - 27aa612d2bafd819c734942d59125084a6c658eb)
 
 - 2026-11-13 05:52: Trace Configuration Driver admission and cross-Namespace Secret binding checks before Agent creation saves resources. (authoring-run/09e9dfc6-0460-4492-905d-33d9fe7b60d4 - 4ecf71da20e0606cb4f78fc90551462af11b4981)

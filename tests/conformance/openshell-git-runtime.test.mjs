@@ -39,10 +39,8 @@ const registrationLoader = createRequire(
   new URL("../../apps/controller/package.json", import.meta.url),
 )("@grpc/proto-loader");
 const registrationWire = registrationLoader.loadSync(
-  new URL(
-    "../../apps/controller/src/drivers/sandbox/proto/openshell-gateway.proto",
-    import.meta.url,
-  ).pathname,
+  new URL("../../apps/controller/src/backends/openshell/proto/gateway.proto", import.meta.url)
+    .pathname,
   { keepCase: true, longs: String, enums: String, defaults: false, oneofs: true },
 )["openshell.v1.SupervisorMiddlewareService"];
 const legacyRegistrationBytes = Buffer.from(

@@ -1,8 +1,8 @@
-import { CredentialClientId } from "./connection-templates.ts";
 import { SandboxPolicyDecisionSchema } from "../sandbox-policy.ts";
 import { Type } from "typebox";
 import { ComputePreparationFailureEvidenceSchema } from "../compute-preparation.ts";
-import { ConnectionDestinationsSchema, OAuthScope } from "./connection-templates.ts";
+import { ConnectionDestinationsSchema } from "./connection-templates.ts";
+import { OAuthScope } from "./oauth.ts";
 
 import {
   AgentId,
@@ -15,6 +15,7 @@ import {
   ConfigurationKindSchema,
   ConfigurationValues,
   ConnectionTemplateId,
+  CredentialClientId,
   CredentialSourceConfig,
   CredentialSourceId,
   CredentialSourceReference,
@@ -774,6 +775,12 @@ export const CredentialSourceStatusSchema = Type.Object(
   },
 );
 
+const CredentialSourceState = Type.Union([
+  Type.Literal("registering"),
+  Type.Literal("ready"),
+  Type.Literal("deleting"),
+]);
+
 const CredentialSourceCommon = {
   id: CredentialSourceId,
   namespaceId: NamespaceId,
@@ -858,6 +865,7 @@ export const OAuthCredentialSourceSchema = Type.Union([
   Type.Object(
     {
       ...CredentialSourceCommon,
+      state: CredentialSourceState,
       type: Type.Literal("oauth2-refresh-token"),
       connectionTemplateId: ConnectionTemplateId,
       consent: OAuthTemplateSourceConsentSchema,
@@ -867,6 +875,7 @@ export const OAuthCredentialSourceSchema = Type.Union([
   Type.Object(
     {
       ...CredentialSourceCommon,
+      state: CredentialSourceState,
       type: Type.Literal("oauth2-refresh-token"),
       consent: OAuthBuiltinCodexSourceConsentSchema,
     },
@@ -946,11 +955,7 @@ const LegacyCredentialSourceSchema = Type.Object(
       ),
     ),
     secrets: CredentialSourceSecrets,
-    state: Type.Union([
-      Type.Literal("registering"),
-      Type.Literal("ready"),
-      Type.Literal("deleting"),
-    ]),
+    state: CredentialSourceState,
     ref: CredentialSourceReference,
     status: Type.Optional(CredentialSourceStatusSchema),
   },

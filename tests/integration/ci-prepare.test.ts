@@ -256,7 +256,9 @@ function modelImageRoleNotices(stderr: string) {
 }
 
 test("model preparation notices follow completed CLI phases", async (t) => {
+  const attachedPort = 46000;
   const commands = await fixtureImageCommands(t, "local-digest", "k3d-model", {
+    CI_FIXTURE_ATTACHED_POSTGRES_PORT: String(attachedPort),
     GITHUB_ACTIONS: "true",
     GITHUB_RUN_ID: "12345",
     GITHUB_RUN_ATTEMPT: "2",
@@ -269,6 +271,17 @@ test("model preparation notices follow completed CLI phases", async (t) => {
     OCC_TEST_KUBERNETES_AGENT_IMAGE: immutableImage,
   });
   const prepared = await commands.prepare();
+  try {
+    const { resources } = await commands.readState();
+    const postgres = resources.find(({ kind }) => kind === "compose-postgres");
+    assert.equal(postgres?.port, attachedPort, "record the port after network attachment");
+    assert.ok(
+      (await commands.commands()).some(({ command }) => command === "postgres"),
+      "expected SQL on the attached PostgreSQL socket",
+    );
+  } finally {
+    await commands.cleanupSuccessfully();
+  }
   assert.equal(prepared.status, 1, prepared.stderr);
   // The fixture kubectl refuses the seccomp namespace, the first step after image import.
   assertStderrMatch(prepared.stderr, /create namespace .* failed/);
@@ -279,7 +292,6 @@ test("model preparation notices follow completed CLI phases", async (t) => {
   ]);
   assert.deepEqual(modelImageRoleNotices(prepared.stderr), []);
   assert.doesNotMatch(prepared.stderr, /^::notice title=Production Observability timing::/m);
-  await commands.cleanupSuccessfully();
 });
 
 test("model image notices time only requested builds and preserve each outcome", async (t) => {

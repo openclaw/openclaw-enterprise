@@ -13,7 +13,7 @@ import { ConfigurationHarnessError } from "@openclaw-enterprise/occ";
 import {
   OpenShellSandboxDriver,
   type OpenShellHarnessStatusContext,
-} from "../../../sandbox/openshell.ts";
+} from "../../../sandbox/openshell/driver.ts";
 import { ManagedOpenShellSandbox } from "../../../sandbox/openshell/managed.ts";
 import {
   ComputeStopYieldedError,

@@ -1,7 +1,7 @@
 ---
 created: "2026-09-18"
-updated: "2026-12-01"
-last_updated_session: "authoring-run/2a01d657-6779-4c8c-a207-2b9d411282b3"
+updated: "2026-12-03"
+last_updated_session: "authoring-run/5e09a76a-77b7-434a-8ac2-8c4afe72e102"
 ---
 
 # Agent repository credential flow
@@ -253,8 +253,9 @@ Codex checks the named profile at thread start, resume, fork and turns.
 With PR authority, Compute loads `github-repository-rest` from
 `/usr/local/lib/oce/skills` and remaps `github` selections. Both Harnesses use the
 catalog. Codex calls `skills_read`. The binding supplies the placeholder.
-Dedicated Codex with a legacy Repository grant uses this skill with existing
-client and route limits.
+Dedicated Codex with a legacy, non-prepared Repository grant uses this skill with
+existing limits.
+A retained revision with the skill keeps its ConfigMap.
 
 Configuration routes canonical HTTPS hosts to the Gateway. The helper checks
 host, path, generation and deadline before returning a bearer.
@@ -284,13 +285,27 @@ See the [service exchange flow](repository-credentials.md#4-reserve-acquire-and-
 
 ### 6. Maintain, recover and retire ownership
 
+For Strands Box, [Credential Proxy](../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts)
+checks authority and reads the revision's refresh Secret before resolving the
+Source token. On a write conflict it repeats all three steps. An authorized
+write can finish after withdrawal starts.
+
+When Box asks [`credsd`](../../deploy/runtime/strands-box/stock-credsd.mjs)
+for a token, the process rereads the projection. Git and draft lookups share
+its per-Source history. Until this process observes a rotation, a missing or
+malformed entry can fall back to the unexpired startup token. Once it observes
+one, it refuses missing, malformed, expired or superseded entries and shorter
+expiries for the current version (`REAUTH_REQUIRED`). It cannot order unseen
+versions. Stop retires the Pod and its copies. Cached tokens can work until
+expiry or provider revocation.
+
 The [worker](../../apps/controller/src/worker.mjs) [binds](../../apps/controller/src/composition/repository-credentials/transport.ts)
 `ProtectedRepositoryGitAuthority` with matching Drivers. `OpenShellGitRuntime.start`
 reserves one instance before installing worker dependencies. Failed setup permits retry.
 Close is terminal. Serial `reconcile` uses a 25-second timeout and one-second interval.
 Close aborts and joins. Readback cannot restore authority.
 
-[The gRPC client](../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts) verifies profile identity before treating omitted endpoint/credential lists as empty.
+[The gRPC client](../../apps/controller/src/backends/openshell/gateway-client.ts) verifies profile identity before treating omitted endpoint/credential lists as empty.
 [Withdrawal](../../apps/controller/src/drivers/egress-proxy/openshell-git-installation.ts) accepts files-only profiles, refusing missing, mismatched or Git-overlapping profiles.
 
 Maintenance uses 30 seconds, the sender interval or shorter Compute interval. Restart invalidates missing sessions without reminting.
@@ -378,6 +393,8 @@ See [repository credential tests](../testing/repository-credentials.md).
 
 ## Changelog
 
+- 2026-12-03 00:06: Trace Box Git rotation, conflict retries and observed-version limits. (authoring-run/5e09a76a-77b7-434a-8ac2-8c4afe72e102 - df96cd9cae0f7573f404cbcadf24945373156e33)
+
 - 2026-12-01 02:27: Withdraw staged GitHub App access on downgrade or Client change, reuse only exact-set Sources, and recheck saved access at renewal. (authoring-run/2a01d657-6779-4c8c-a207-2b9d411282b3 - cbb614f1f3426efb9f59836c25d2d91fece877f5)
 
 - 2026-11-30 16:55: Remove compiled Git image approval. (authoring-run/01a22edc-be90-7bd2-a305-6e44abb9ef13 - c9c04bee05fa664b44f3da1f5128bfda8624cde1)
@@ -405,28 +422,5 @@ See [repository credential tests](../testing/repository-credentials.md).
 - 2026-11-10 07:56: Merge repository flow. (authoring-run/38bf80b2-72d7-4de5-8ae3-6f161a5a5296 - 71d4ad6cdb9587a86c46c64c661a9009d413e51f)
 
 - 2026-11-10 02:09: Trace built-in repository policy. (authoring-run/a84609c2-f340-4cbc-b986-39550c4c7b2e - 83c78fb0c2ed8524d906cca60845bc9141424000)
-
-- 2026-11-08 07:45: Preserve withdrawal across Stop. (authoring-run/0bed479f-9c58-4dbb-bb72-972d7dfe9790 - d9dc87c351a0046df90915d66cbcc931ec649bb6)
-
-- 2026-11-07 12:52: Trace removal supervision. (authoring-run/631f2612-7e8d-438d-a2bf-6ab23999c345 - 6d538feb96fa163d4b74e0dd4d21b29d1cedd641)
-
-- 2026-11-07 05:27: Reconcile predecessor identity and observation freshness. (authoring-run/6c9b5f78-aa31-4b52-9acc-f4b7b99f0dd6 - 8b62face5f6d3e8bda91f18e44755663542efcad)
-
-- 2026-11-07 08:06: Assess repository worker replacement before stopping writers. (authoring-run/dc361ab2-8dc2-4ed3-872d-220eb9cce3c1 - d84756d04bec6aa6499364548cd21a07bbbc86d7)
-
-- 2026-11-07 03:14: Capture policy. (authoring-run/ca379ce8-200d-4822-9b71-87f49f7644dc - 8c600ad53844dca9d2f9eda87ba8733c628d28aa)
-- 2026-11-06 20:39: Distinguish terminal held-launch replacement from transient standing verification. (authoring-run/d966f693-ccc4-4b07-8fbc-f66738672284 - 21a933338904531c51a67f9aaf98c3401ceff025)
-- 2026-11-06 20:36: Document expired predecessor evidence. (authoring-run/b722f746-1774-4354-b82c-00dfe10fb371 - 7e80c3a05be9b84bb1c2fd502675111ca7621d54)
-
-- 2026-11-05 15:33: Document profile wire defaults. (authoring-run/6cd890b4-603a-482b-85a1-f9f601ae5c3c - 821ce63ee1)
-- 2026-11-05 14:57: Bind selected-repository standing approval to exact permissions and recheck delivery. (authoring-run/97c319f2-8bb0-4db4-9cfb-50478db52fdb - a383313636fc348a2325c0b1f6e05ae80327fd30)
-
-- 2026-11-05 13:46: Admit CLI cache hints without caching authorization. (authoring-run/1247283d-6d2a-4d1f-9804-287f1ae13518 - a825988313)
-
-- 2026-11-05 11:46: Document OpenShell configuration ownership. (authoring-run/507ebdda-c10f-4840-acd7-1667d5919fab - f960b469e2c6dfb6653fd72ba1c1a39b97a9bcf0)
-
-- 2026-11-05 11:20: Trace the selected repository policy in Worker validation. (authoring-run/69db70f5-508f-488f-9329-f7df994260ec - 66bc76b266fe0ba0e35498bbe6d7abe2e74ac0e5)
-
-- 2026-11-05 01:05: Trace Git-only branch-pattern authorization. (authoring-run/f65a98dd-79e1-45e2-a740-b7e73c1d9dd3 - dde29ac47a)
 
 [Earlier changes](agent-repository-credentials/history.md)

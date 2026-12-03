@@ -248,7 +248,7 @@ export async function preparedStandingGitPeer(
   };
   await noBroker();
   t.after(() => prepared.close());
-  let oid = await origin.ref("main");
+  let oid = await origin.ref("refs/heads/main");
   const base = "/" + fixtureRepository + ".git/";
   const packet = (s: string) => (s.length + 4).toString(16).padStart(4, "0") + s;
   const body = () => Buffer.from(packet("want " + oid + "\n") + "0000" + packet("done\n"));

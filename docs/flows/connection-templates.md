@@ -1,19 +1,19 @@
 ---
 created: "2026-11-04"
-updated: 2026-12-02
-last_updated_session: authoring-run/ebdb9166-ab24-4ed8-985c-14955ce8f653
+updated: 2026-12-03
+last_updated_session: authoring-run/d2fa93b2-ea46-4229-a35b-9e2937bedc9f
 ---
 
 # How OCC saves a connection template
 
 ## Overview
 
-An Installation administrator saves allowed destinations in a Static Template or saves OAuth settings in an OAuth template. OCC keeps the template identity and immutable versions in its repository. For OAuth, a person can then select a template to connect an account in a Namespace. OCC runs browser authorization, and the Token Service stores and renews the grant. Static credential enrollment and delivery are outside this flow.
+An Installation administrator saves a Static or OAuth template. When a user connects an OAuth account in a Namespace, OCC runs browser consent. TokenService stores and renews the grant. Static credential enrollment and delivery are outside this flow.
 
 ## Entry Points
 
-- An Installation administrator opens **Credentials → Connection templates** or calls the Connection Template API to manage Static Templates and OAuth templates. An administrator opens **OAuth clients** to register a client against an OAuth template version. `apps/controller/src/console/connection-templates.mts:renderConnectionTemplates` and `apps/controller/src/http/connection-templates.ts:connectionTemplateHandlers`
-- A signed-in person with permission to create a credential in the destination Namespace starts consent with an OAuth template available there. The OAuth provider returns the browser to OCC's shared callback. `packages/occ/src/oauth-consent.ts:startNamespaceConnection`
+- An Installation administrator manages templates in **Credentials → Connection templates** or through the Connection Template API, and registers clients and their allowed token URLs in **Credential clients**. `apps/controller/src/console/connection-templates.mts:renderConnectionTemplates` and `apps/controller/src/http/connection-templates.ts:connectionTemplateHandlers`
+- A signed-in user with `credential_source:create` in the Namespace starts consent with an available OAuth template. The provider redirects to the saved callback. `packages/occ/src/oauth-consent.ts:startNamespaceConnection`
 
 ## Flow
 
@@ -26,9 +26,15 @@ graph TD
   Admin -->|MCP server URL| Discovery["OCC reads provider metadata"]
   Discovery --> Version
   Version --> Saved["OCC returns the saved version"]
-  Admin -->|Confidential client| Secret["TokenService stores its secret"]
+  Admin -->|Confidential client| Reserve["OCC reserves the Client and its store"]
+  Reserve --> Secret["TokenService stores its secret"]
   Admin -->|Public client| Publish["OCC publishes the client registration"]
-  Secret --> Publish
+  Secret -->|Commit receipt and audit| Publish
+  Secret -->|Publication fails| Recover["Worker checks the hidden reservation"]
+  Recover -->|Failed registration in a deleting Namespace| Teardown["Confirm removal of the original store"]
+  Publish -->|Delete client| Cleanup["Worker removes its private value"]
+  Cleanup -->|Removal fails| Retry["OCC schedules and audits a retry"]
+  Cleanup -->|Removal succeeds| Removed["OCC removes the registration and audits success"]
 ```
 
 ### Consent and token custody
@@ -49,11 +55,37 @@ graph TD
 
 `apps/controller/src/console/connection-templates.mts:openConnectionTemplateEditor`, `packages/occ/src/connection-administration.ts:createConnectionTemplate`, `packages/occ/src/connection-administration.ts:updateConnectionTemplate`, `packages/occ/src/state/postgres-connection-templates.ts:postgresConnectionTemplates`, and `apps/controller/src/connections/mcp-discovery.ts:discoverMcpAuthorization`
 
-The Console lists both Static Templates and OAuth templates. Its editor sends the selected authentication method and settings to the same Template API.
+The Console lists both template types. The editor sends the authentication method and settings to the same API. OCC checks Installation administration and the selected Namespace before saving.
 
-OCC checks Installation administration and the selected Namespace before saving a template. For a Static Template, it validates and canonicalizes each complete method, host, port and path row. The path uses the same validator as credential request policy matching (`packages/contracts/src/request-path.ts:validRequestPath`); PostgreSQL enforces the same grammar when it stores a version. No discovery or OAuth client is required. The repository stores version 1 with the template identity. An edit that changes settings adds an immutable version and advances the current version; a rename alone keeps the version. OCC commits each mutation with its audit record.
+For Static Templates, OCC validates and canonicalizes each complete method, host, port and path rule. Credential policies use the same path validator (`packages/contracts/src/request-path.ts:validRequestPath`). PostgreSQL enforces the same path grammar. Static Templates need no discovery or OAuth client.
 
-For manual OAuth, OCC authorizes Installation administration and verifies the entered OAuth URLs against metadata from that exact HTTPS issuer, including an administrator-approved private issuer. For MCP, it reads protected resource metadata over HTTPS, pins each request to public addresses and contacts the selected advertised authorization server. Both modes save the verification and supported authentication methods with the immutable version. The version records what OCC discovered, the OAuth resource and the MCP transport destination. An administrator can also edit the installed Google OAuth template and its prefilled Google Workspace destinations.
+The repository stores the template identity and version 1. Changing settings adds an immutable version and makes it current. Renaming alone keeps the version. OCC commits each change with its audit record.
+
+For manual OAuth, OCC uses the HTTPS endpoints the administrator enters.
+**Use shared callback URL** defaults off. Enable it only for a provider that
+always returns its exact issuer in `iss`, including on errors. In the Console
+editor, each manual OAuth destination row exposes optional `methods` checkboxes
+(`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`; omitted when unchecked for
+Plugin-only templates), and targeting `github.com` or `api.github.com` displays
+a non-blocking hint recommending GitHub App Repository Access.
+
+For MCP, OCC reads protected resource metadata over HTTPS, pins each request to
+public addresses and contacts the selected advertised authorization server.
+It records the endpoints, methods and resource. Only verified metadata with
+`authorization_response_iss_parameter_supported: true` selects the shared path.
+
+`packages/occ/src/oauth-template.ts:connectionCallbackPath` uses
+`/oauth/callback` when the version's effective `useSharedCallback` is true.
+Otherwise it hashes the exact issuer, authorization URL and token URL into a
+distinct path. OCC rejects collisions between different endpoint combinations.
+
+`apps/controller/src/http/connection-templates.ts:withConnectionCallback`
+returns `current.redirectUri` when the OAuth version is configured and OCC
+has a public origin. **Setup required** means `current.configured` is false.
+Review and save the full settings, including for the installed Google starter.
+**Public origin required** means settings are saved and the operator must
+configure the origin. If the Console cannot confirm the saved version, close
+the editor and check the catalog before continuing registration.
 
 <a id="2-register-and-maintain-the-oauth-client"></a>
 
@@ -61,13 +93,33 @@ For manual OAuth, OCC authorizes Installation administration and verifies the en
 
 `packages/occ/src/credential-client-administration.ts:createCredentialClient` and `packages/occ/src/state/postgres-credential-clients.ts:postgresCredentialClients`
 
-`createCredentialClient` and `rotateCredentialClient` reject calls inside `OpenClawController.transact`, including an inherited transaction context, before private operations. Their independent commits preserve the cleanup reservation or, when the caller supplies an audit event, the requested-rotation audit if a later operation fails. The HTTP handlers call these methods directly and supply audit events. `deleteCredentialClient` only stages database work for worker cleanup and remains composable.
+`createCredentialClient` and `rotateCredentialClient` reject calls inside `OpenClawController.transact`, including inherited transactions, before private operations. Independent commits preserve the cleanup reservation or the caller-supplied rotation request audit if a later step fails. HTTP handlers call both directly with audit events. `deleteCredentialClient` can run inside a transaction because it only stages database work for Worker cleanup.
 
-If the save response lacks a valid version, the Console keeps the editor open and disables another save. Close the editor to refresh the catalog and check whether the change was saved before continuing registration.
+OCC saves the Client's scope and exact allowed HTTPS token URLs. Public OAuth Clients need only metadata. For confidential Clients, OCC passes the URLs to the selected TokenService. Before writing private material for a confidential Client or GitHub App, OCC reserves the Client ID, TokenService instance and any Driver-supplied external store ID. OCC locks the reservation, calls the Driver once and commits the receipt, publication and audit together. Listings omit both private references. Rotation and retirement use the original object. The bundled OCC Driver derives its address from the Client and needs no receipt.
 
-OCC records the selected Installation or Namespace scope for either Client kind. For an OAuth2 secret or GitHub App key, OCC reserves a hidden row and asks the selected TokenService to store the material under the Client's private address. A public OAuth2 Client needs only metadata. OCC publishes the Client and records the audit.
+OAuth2 code exchange and refresh read the current secret. The GitHub issuer
+checks the Client's scope against the Source's Namespace before it reads the
+current signing key.
 
-Rotation replaces the private value at the same address. OAuth2 code exchange and refresh read the current secret. The GitHub issuer uses the current signing key and checks the Client's scope against the Source's Namespace before reading it. A pending consent attempt, Agent repository selection or retained Source can block Client deletion. On deletion or interrupted creation, the worker uses the hidden registration to retry private cleanup.
+`packages/occ/src/credential-client-cleanup.ts:createCredentialClientCleanup`
+handles unpublished reservations and retired Clients separately. A pending consent,
+Agent repository selection or Source can prevent retirement. After a failed
+registration, OCC can release a reservation if it knows the write never started.
+Otherwise the Worker retries cleanup at the reserved address. When a Driver
+finds an orphan, OCC commits its immutable ID on the hidden row before deletion.
+The Worker can then verify absence after a lost delete response. For a Driver
+that returns receipts, OCC keeps the reservation while an unseen write could
+still complete.
+
+During authorized Namespace deletion,
+`packages/occ/src/namespace-operations.ts:checkNamespaceDeletion` can transfer
+an unreferenced failed registration with a known store to teardown. This locks
+out publication and regular cleanup. In
+`packages/occ/src/namespace-lifecycle.ts:reconcileNamespaceLifecycle`, the Driver
+checks for orphans before participant cleanup. OCC releases the reservation only
+after the Driver confirms removal of the original store.
+
+OCC audits regular cleanup in the same transaction as the retry or deletion. If the Worker cannot confirm removal, OCC schedules a retry after 60 seconds and records `failure`. Deleting the registration records `success`. Both `openclaw.credential_clients.cleanup` events identify the Client by `credentialClientId`. The actor is unresolved because the hidden registration does not identify the requester.
 
 ### 3. Authorize the account in the browser
 
@@ -75,32 +127,101 @@ Rotation replaces the private value at the same address. OAuth2 code exchange an
 
 Before listing available templates, OCC checks `credential_source:create` and confirms that the requested Namespace exists. If the Namespace is absent, OCC returns `404` to an authorized caller.
 
-Before starting browser consent and again before exchanging the code, OCC checks that the IAM Driver can grant the creator read and operate access to the new Source.
+A listed Template can still need setup. OCC requires a public origin to start
+consent. Both Client listing and direct consent require a configured OAuth
+version, an exact issuer match and a Client that allows its token URL. OCC also
+checks availability, authentication method and TokenService ownership. Before
+consent and again before exchange, OCC checks that the IAM Driver can grant the
+creator read and operate access to the new Source.
 
-OCC verifies the person's Namespace permission and selected TokenService, then saves the chosen client and Template version in an `oauth_connection` row in `occ.authentication_states`. The row contains the state hash, browser session, principal, requested scopes, and Proof Key for Code Exchange (PKCE) verifier. The provider receives the state and the challenge derived from the verifier. OCC includes the OAuth resource for MCP consent and omits the scope parameter when the person requests provider defaults. The worker removes expired attempts. Device login uses the same store with a different kind and lifecycle.
+`apps/controller/src/composition/token-service.ts:oauthIssuerForTokenService`
+identifies which grants the selected owner can renew. OCC checks this when
+listing Clients, starting consent and authorizing the code exchange. A Client
+can remain available for administration even if the owner cannot renew its grant.
+
+OCC verifies the person's Namespace permission and selected TokenService, then saves the chosen client and Template version in an `oauth_connection` row in `occ.authentication_states`. The row contains the state hash, callback URL, browser session, principal, requested scopes, and Proof Key for Code Exchange (PKCE) verifier. The provider receives the state and the challenge derived from the verifier. OCC includes the OAuth resource for MCP consent and omits the scope parameter when the person requests provider defaults. The worker removes expired attempts. Device login uses the same store with a different kind and lifecycle.
 
 ### 4. Exchange the code and save the account
 
-`packages/occ/src/oauth-consent.ts:completeNamespaceConnection` and `apps/controller/src/drivers/token-service/occ.ts:createSource`
+`packages/occ/src/oauth-consent.ts:completeNamespaceConnection` and `apps/controller/src/drivers/token-service/occ/driver.ts:createSource`
 
-On callback, OCC consumes the matching attempt once, checks the person's session and authority, and selects the active TokenService before exchanging the code. It checks a returned issuer against the pinned issuer. If another issuer has a registered client at consent start or callback, OCC requires the issuer in the response. Before reading the current client secret or sending the code, OCC revalidates the original version's exact token endpoint against current issuer metadata. It sends the code and verifier only to that endpoint and includes the MCP resource when applicable. If the exchange times out, the person starts a new attempt.
+OCC consumes the matching attempt once and checks the person's session and
+authority. It uses the original Template version even after an edit. It compares
+the callback origin and path with the saved URL and checks the issuer before
+handling either a code or a provider error. A returned `iss` must match the
+saved issuer exactly. The shared path always requires it.
 
-After exchange, OCC sends the grant and consent details to the selected TokenService. TokenService allocates the Source ID and writes the access token and refresh grant to private storage. It then saves the ready OAuth Source, its custody reference, and its renewal schedule in one transaction. OCC grants the creator access and records completion against the Source and the authorized Namespace create operation. OCC records the requested scopes and the issuer’s valid initial granted scopes separately, even when the issuer grants more than requested. If the issuer omits `scope`, OCC records the requested scopes as granted. The refresh parser refuses any scope outside the prior grant.
+Before reading the current secret or sending a code, OCC checks the selected
+Client against that version again. For MCP it also rechecks issuer metadata,
+including issuer reporting. It sends the code, verifier and saved redirect URI
+only to the allowed token URL and includes the MCP resource when applicable.
+If exchange times out, the person starts a new attempt.
+
+After exchange, OCC sends the grant and consent details to the selected
+TokenService. A Driver may create a ready Source or return one in `registering`.
+In `packages/occ/src/oauth-consent.ts:publishOAuthSource`, OCC publishes a
+registering Source in the transaction that grants creator access and records
+completion. A Source left in `registering` cannot supply credentials. See
+[Source recovery](../reference/credential-sources.md#read-and-list-sources).
+
+OCC records the requested scopes and the issuer’s valid initial granted scopes separately, even when the issuer grants more than requested. If the issuer omits `scope`, OCC records the requested scopes as granted. The OCC refresh parser refuses any scope outside the prior grant.
 
 ### 5. Renew the grant
 
 `apps/controller/src/composition/token-service.ts:scheduleTokenServiceMaintenance` and `apps/controller/src/backends/token-service/oauth-connection.ts:renew`
 
-The API checks for due OAuth Sources on a five-second schedule independent of Git maintenance. The selected TokenService can also renew during an authorized API read. The Worker resolves only an eligible current access token and can retry deployment after API renewal. Template-backed renewal revalidates the original consent version's token endpoint before reading the registered Client's current secret or sending the refresh grant. An unavailable or changed issuer endpoint stops the request; OCC never substitutes the current Template version or another Client. A Template update can affect later admission. The existing grant keeps its issuer endpoint and scope ceiling. TokenService records the next renewal and any narrower granted scopes.
+With [OpenShell custody](../reference/credential-sources/openshell.md#oauth-accounts),
+the Gateway renews grants directly. OCC records initial consent. Use a
+controlled issuer that preserves the account and scopes across renewals.
+If the Gateway reports `reauthorize`, OCC stops deployment and asks the user
+to reconnect.
+
+With OCC custody, the API checks for due Sources every five seconds and can
+renew during authorized reads. The Worker uses a current token or retries
+deployment after renewal. For Template grants, OCC checks that the original
+Client still allows the token URL pinned at consent. Later Template edits or
+metadata changes cannot redirect renewal. OCC requires HTTPS, pins addresses
+and rejects redirects. MCP requires every resolved address to be public.
+
+TokenService records the next renewal and any narrower scopes. When delivery
+notifications are configured, it signals each new access token version before
+updating the schedule. Maintenance can retry delivery without another exchange.
+
+- **Failed delivery.** TokenService can mark an active schedule due unless
+  delivery was acknowledged. If the scheduled version changed, it first
+  verifies that the failed notification still matches the ready grant.
+- **Concurrent renewal.** Under the Source lock, TokenService rereads the
+  grant. If a different version is ready, it preserves the scheduled version and
+  scopes. For unacknowledged delivery, it can bring a later check forward
+  to the grant’s renewal time. Stopped, due and earlier checks stay unchanged.
+- **Codex refresh token rotation.** A read skips notification when only the
+  refresh token changes. With delivery enabled, TokenService checks acknowledgment
+  under the Source lock. It preserves outstanding retries and advances the
+  normal schedule after acknowledgment.
+
+If rotation leaves no usable access token, TokenService schedules another
+attempt. The old timer can remain if the retry write fails and no owner
+observes the grant.
+
+The upgrade to explicit Client URLs expires older Template consent attempts.
+It leaves prior versions unconfigured and prior Client lists empty. In
+`apps/controller/src/backends/token-service/oauth-connection.ts:activeCustody`,
+a grant tied to an unconfigured version requires new consent. The upgrade
+clears its renewal schedule. OCC refuses resolution even before expiry.
+[Retire the Source and reconnect](../reference/connection-templates.md#reconnect-an-incompatible-grant)
+if refresh reports `consent_upgrade_required`.
 
 Built-in Codex device login uses no Connection Template. See the [Credential source lifecycle](credential-source-lifecycle.md#1-register-a-source).
 
 ## Debugging and Verification
 
+- For a hidden Client, follow [registration recovery](../reference/connection-templates.md#recover-an-interrupted-client-registration). The PostgreSQL cases in `tests/integration/postgres-connection-templates.test.ts` exercise publication, concurrent deletion and a blocked handoff. They do not verify a remote Gateway.
+
 - If registration or rotation raises `ResourceConflictError` with `cannot run in a controller transaction`, call the lifecycle method outside that transaction. Preserve the independent reservation commit and any caller-supplied audit commit.
 
 - If the callback redirects with `unknown_session`, start consent again in the signed-in browser that opened it. An expired or consumed attempt cannot complete.
-- If it redirects with `issuer_required`, check whether another configured issuer has a registered client. Inspect the provider's callback configuration for issuer reporting.
+- For `issuer_required` or `issuer_mismatch`, check the provider's success and error responses against the saved issuer. If a manual provider omits `iss`, disable sharing, register the displayed URL and restart consent.
+- For `callback_mismatch`, compare the returned origin and path with the URL used to start the attempt. A later edit can change `current.redirectUri`.
 - If refresh reports `client_refused`, check the current OAuth client registration and its secret. If the provider refused the user's refresh grant, reconnect the account. The [connection template reference](../reference/connection-templates.md) describes the recovery actions.
 
 ## Related docs
@@ -115,8 +236,37 @@ Built-in Codex device login uses no Connection Template. See the [Credential sou
 
 ## Changelog
 
+- 2026-12-03 05:08: Shorten the template and client setup trace. (authoring-run/d2fa93b2-ea46-4229-a35b-9e2937bedc9f - 7059d4f6eb5f5099bcab798e863b2bbb54b1fd0d)
+
+- 2026-12-03 05:03: Clarify OAuth reconnection and delivery retries. (authoring-run/3c595752-54df-4ae2-8828-c40466c44d11 - 21a8d38bf0cf0df23bfad1b2b396065d18fb9e0c)
+
+- 2026-12-03 02:03: Preserve an outstanding delivery retry when a partial Codex refresh keeps the access version. (authoring-run/9ef41e15-9fb8-4c21-a0c9-3771d825aa89 - 1a4bf83ed2bee237793fbfb3d05605b07b5f2177)
+
+- 2026-12-02 22:13: Keep notification retry timing in the flow for pinned OAuth endpoints. (authoring-run/c66b80f9-a0a6-4d09-ae75-e572429c5efc - 84dfc8dd848e39632467ca71434b1c2e8df61fe4)
+
+- 2026-12-02 20:17: Distinguish OCC renewal from delegated Gateway renewal. (authoring-run/10348763-bd20-43ed-ac7e-d8ff4c10794e - 24a00d77e7b6e77d7da2dfe4e9ba7b58c8e66a39)
+
+- 2026-12-02 20:17: Explain when consent publishes an OAuth Source and how to recover an interrupted enrollment. (authoring-run/10348763-bd20-43ed-ac7e-d8ff4c10794e - 3d5ebad2b1888b941421eb4d0d415f5d300dc75d)
+
+- 2026-12-02 10:01: Check renewal eligibility before offering a Client for consent. (authoring-run/1779993d-46f4-4d7f-bd0c-b44114a21016 - 2061d9d86fcebc07a56e31a4e4073f6de1c69764)
+
+- 2026-12-02 20:11: Trace the saved manual or MCP callback choice, issuer checks and recovery for incompatible grants. (authoring-run/ecafa18f-a2df-4c9d-aa4b-9563056aed3f - dfa0303238612a9caf9003967edafe0e67b8758c)
+
+- 2026-12-02 19:48: Keep a stopped renewal timer unchanged when an older delivery fails. (authoring-run/22904710-f87c-4cb8-a329-53f9642d5191 - e25bf9d72cf39f6b17b46c7bcc07db55cefb5f63)
+
+- 2026-12-02 10:49: Explain OAuth delivery retries and when an older renewal can bring the next check forward. (authoring-run/0672e1f6-c872-4c01-a124-da91a1614577 - 0e805602e35c34c48b092dd3b08e42e9667ca0ac)
+
+- 2026-12-02 09:51: Trace Client token URLs, version-specific callbacks and renewal. (authoring-run/1e4fdc68-d10b-4842-821e-f7d6bcbed327 - 9ce4275d1a98855b34aa73e288adbf80b8f3fa3a)
+
+- 2026-12-02 09:50: Trace private Client receipts, Worker retries and Namespace teardown. (authoring-run/a6dbdebd-0031-42ac-9f47-54dc40162d1d - 81550dd77eb887931d09ffeef4ba81d0965b437c)
+
 - 2026-12-02 09:27: Use Static Template and `mode: static` for credentials that an operator supplies. (authoring-run/ebdb9166-ab24-4ed8-985c-14955ce8f653 - 0817674ef5fb62ca19731f4908a84bf5d394abef)
+
+- 2026-11-26 07:39: Trace cleanup evidence in the Credential Client module. (authoring-run/c14b7752-dc1d-449e-9cee-f248859972e8 - c539b52fcf87521d5d18b5bf7ae513c330a1d07c)
+
 - 2026-11-25 14:46: Point Credential Client administration to its own module. (authoring-run/2ae72e91-8611-461a-b01f-65bf8fc3e7a1 - 407247469c435c400c2bf7af763ec69cfebb6b53)
+
+- 2026-11-24 19:38: Record credential client cleanup and retry outcomes. (authoring-run/12bc1c8a-eaac-4de8-a731-f7638d71ab6b - 0865cc4ce1d9308ad66fbb5877dfb57186457e2e)
 
 - 2026-11-24 11:56: Record the OAuth maintenance interval and on-demand renewal. (authoring-run/12723449-2a3d-4726-9b6e-1901a7a00090 - b49a9c6cface9c77134d4e83674c003138169c68)
 
