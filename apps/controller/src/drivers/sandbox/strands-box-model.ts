@@ -27,7 +27,7 @@ import {
   compileStockRoutes,
   GITHUB_GIT_ENV,
   OPENAI_RESPONSES,
-  pathStringPrefixes,
+  pathPrefixCovers,
   responsesRoute,
   STOCK_HTTP_METHODS,
   workspacePolicy,
@@ -361,7 +361,7 @@ export function supportsStockPolicy(
           if (
             left.host === right.host &&
             left.port === right.port &&
-            (pathStringPrefixes(left.path, right.path) || pathStringPrefixes(right.path, left.path))
+            (pathPrefixCovers(left.path, right.path) || pathPrefixCovers(right.path, left.path))
           ) {
             return false;
           }
@@ -411,7 +411,7 @@ export function supportsStockPolicy(
           (cred) =>
             cred.host === pubPrefix.host &&
             cred.port === pubPrefix.port &&
-            pathStringPrefixes(cred.path, pubPrefix.path),
+            pathPrefixCovers(cred.path, pubPrefix.path),
         )
       ) {
         return false;

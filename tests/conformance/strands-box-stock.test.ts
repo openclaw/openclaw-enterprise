@@ -1853,31 +1853,35 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
     ),
     false,
   );
-  // Bindings on one host whose paths are plain string prefixes of each other are refused, because
-  // Box might match the destination /v1/charges for /v1/charges-export; disjoint siblings are admitted.
+  // Box matches a destination path on a segment boundary, so sibling paths on one host deploy
+  // under two Sources; a path that covers another binding's path is refused.
+  const reports = {
+    ...stripeDelete,
+    requestPolicy: { type: "http" as const, method: "GET" as const, path: "/v1/reports/**" },
+  };
   for (const [path, expected] of [
-    ["/v1/charges-export", false],
-    ["/v1/charges-export/**", false],
-    ["/v1/refunds/**", true],
+    ["/v1/reports-archive/**", true],
+    ["/v1/reports/2026/**", false],
   ] as const) {
-    const sibling = {
-      ...stripeDelete,
-      requestPolicy: { type: "http" as const, method: "GET" as const, path },
-    };
+    const other = { ...reports, requestPolicy: { ...reports.requestPolicy, path } };
     assert.equal(
       supportsStockPolicy(
         {
-          ...staticOnlyDeployment,
-          bindings: [...staticOnlyDeployment.bindings, conflictingMethodBinding],
+          ...deployment,
+          bindings: [deployment.bindings[0]!, staticDirectBinding, conflictingMethodBinding],
           injectionPolicies: [
-            ...staticOnlyDeployment.injectionPolicies,
+            deployment.injectionPolicies[0]!,
+            {
+              bindingRef: staticDirectBinding.bindingRef,
+              allowedRequests: [{ ...reports, presentation: authorization }],
+            },
             {
               bindingRef: conflictingMethodBinding.bindingRef,
-              allowedRequests: [{ ...sibling, presentation: authorization }],
+              allowedRequests: [{ ...other, presentation: authorization }],
             },
           ],
           networkAccessPolicy: {
-            allowed: [...staticOnlyDeployment.networkAccessPolicy.allowed, sibling],
+            allowed: [{ ...route, subject: "agent" as const }, reports, other],
           },
         },
         { endpoints: apiOptions.policy.network.endpoints },
@@ -1938,8 +1942,6 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
     for (const [path, expected] of [
       ["/user", true],
       ["/repos/acme/app-tools", true],
-      // A credential destination that is a string prefix of the public metadata route is refused.
-      ["/repos/acme/ap", false],
       ["/repos/acme/**", false],
       ["/repos/acme/app", false],
       ["/repos/acme/app/pulls/1", !publish],
