@@ -614,6 +614,8 @@ export const PermissionActionSchema = Type.Union([
   Type.Literal("read_logs"),
   Type.Literal("manage_policy"),
   Type.Literal("read_audit"),
+  Type.Literal("publish_plugins"),
+  Type.Literal("read_audit_content"),
 ]);
 
 export const ResourceKindSchema = Type.Union([
@@ -1094,6 +1096,7 @@ export const ERROR_CODES = Object.freeze([
   "NAMESPACE_NOT_EMPTY",
   "PAYLOAD_TOO_LARGE",
   "UNSUPPORTED_MEDIA_TYPE",
+  "RATE_LIMITED",
   "UNKNOWN_OUTCOME",
   "NOT_IMPLEMENTED",
   "INTERNAL_ERROR",
@@ -1175,6 +1178,7 @@ export const ErrorResponse = Type.Object(
           Type.Literal("NAMESPACE_NOT_EMPTY"),
           Type.Literal("PAYLOAD_TOO_LARGE"),
           Type.Literal("UNSUPPORTED_MEDIA_TYPE"),
+          Type.Literal("RATE_LIMITED"),
           Type.Literal("UNKNOWN_OUTCOME"),
           Type.Literal("NOT_IMPLEMENTED"),
           Type.Literal("INTERNAL_ERROR"),
@@ -1241,10 +1245,24 @@ export const ErrorResponse = Type.Object(
         ]),
         message: Type.String({ minLength: 1, maxLength: 256 }),
         reason: Type.Optional(
-          Type.Literal("credential_registration_pending", {
-            description:
-              "On credential source DELETE with 503 DEPENDENCY_UNAVAILABLE, registration may still be completing. Retry after the whole seconds in the Retry-After header; the source remains until deletion completes.",
-          }),
+          Type.Union(
+            [
+              Type.Literal("credential_registration_pending", {
+                description:
+                  "On credential source DELETE with 503 DEPENDENCY_UNAVAILABLE, registration may still be completing. Retry after the whole seconds in the Retry-After header; the source remains until deletion completes.",
+              }),
+              Type.Literal("revision_unavailable", {
+                description: "The audit event's Agent revision cannot serve a message lookup.",
+              }),
+              Type.Literal("message_unavailable", {
+                description: "The linked message cannot be returned from chat history.",
+              }),
+            ],
+            {
+              description:
+                "`credential_registration_pending` (503 on credential source DELETE): registration may still be completing; retry after `Retry-After`. `revision_unavailable` or `message_unavailable` (404 on audit message lookup): the event's Agent revision cannot serve the lookup, or chat history cannot return the linked message.",
+            },
+          ),
         ),
         details: Type.Optional(Type.Array(ErrorDetail, { maxItems: 32 })),
         remainingResources: Type.Optional(

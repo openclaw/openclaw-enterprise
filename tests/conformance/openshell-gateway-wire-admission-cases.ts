@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import {
   OpenShellAdmissionLimitError,
   OpenShellRequestReplayRefusedError,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import {
   SandboxRevisionUnsupportedError,
   TransientDependencyError,
@@ -17,7 +17,7 @@ import {
   grpc,
   shutdownWireServer,
 } from "./openshell-gateway-wire-fixture.ts";
-import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 
 export function registerAdmissionCases(): void {
   const require = createRequire(new URL("../../apps/controller/package.json", import.meta.url));

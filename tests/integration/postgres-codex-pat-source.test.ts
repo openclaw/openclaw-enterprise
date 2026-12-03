@@ -8,8 +8,8 @@ import {
   installationControllerOptions,
 } from "../../apps/controller/src/composition/installation-config.ts";
 import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
-import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell-codex-artifacts.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import type { PluginDesiredState } from "../../packages/contracts/src/index.ts";
 import { OpenClawController } from "../../packages/occ/src/index.ts";
 import { controllerIAMConfiguration, defaultUsersIAM } from "../helpers/default-users-iam.ts";
@@ -82,8 +82,6 @@ test(
       networkPolicies: [...sandboxPolicy.networkPolicies, artifactRule],
       codexArtifactRuleNames: [artifactRule.name],
     });
-    Reflect.deleteProperty(installation.drivers, "credential_gateway");
-    Reflect.deleteProperty(installation.backend[0]?.drivers ?? {}, "credential_gateway");
     const core = new FakeSecretCoreV1Api();
     const placed = core.addNamespace(namespaceId);
     Object.assign(core.namespaces.get(placed)!, { apiVersion: "v1", kind: "Namespace" });
@@ -226,7 +224,12 @@ test(
     const [injection] = policy?.injectionPolicies ?? [];
     assert.equal(injection?.bindingRef, binding?.bindingRef);
     assert.ok(injection);
-    assert.deepEqual(injection.allowedRequests, policy?.networkAccessPolicy.allowed);
+    assert.ok(policy);
+    const modelRequests = policy.networkAccessPolicy.allowed;
+    assert.deepEqual(
+      injection.allowedRequests,
+      modelRequests.map((request) => ({ ...request, presentation: { header: "authorization" } })),
+    );
     const requests = injection.allowedRequests.map(({ binary, host, ports, requestPolicy }) => {
       assert.equal(binary, OPEN_SHELL_CODEX_BINARIES[0]);
       assert.deepEqual(ports, [{ from: 443, to: 443 }]);
@@ -288,9 +291,17 @@ test(
       requestPolicy: { type: "http", method, path },
     }));
     // Exact set equality excludes other plugin IDs, alternate executables, and PAT delivery to package hosts.
-    const approvedRequests = new Set([...injection.allowedRequests, ...hostedRequests]);
-    assert.deepEqual(new Set(linkedInjection.allowedRequests), approvedRequests);
-    assert.deepEqual(new Set(linkedPolicy.networkAccessPolicy.allowed), approvedRequests);
+    const approvedRequests = [...modelRequests, ...hostedRequests];
+    assert.deepEqual(new Set(linkedPolicy.networkAccessPolicy.allowed), new Set(approvedRequests));
+    assert.deepEqual(
+      new Set(linkedInjection.allowedRequests),
+      new Set(
+        approvedRequests.map((request) => ({
+          ...request,
+          presentation: { header: "authorization" },
+        })),
+      ),
+    );
 
     const disabled = await deployAgent("Disabled plugin Agent", {
       [linear]: { enabled: false },

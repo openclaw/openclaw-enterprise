@@ -90,7 +90,6 @@ function computeDriver({
   discoverHarnessModels = async () => [],
   agentProvisioning = false,
   sandboxDriver,
-  credentialGatewayDriver,
   resolveSandboxNamespace = async (namespace) => ({
     ...namespace,
     name: kubernetesNamespaceName(namespace.id),
@@ -108,7 +107,6 @@ function computeDriver({
     privateStatus: true,
     repositoryCredentials,
     sandboxDriver,
-    credentialGatewayDriver,
     channelRuntime,
     channelDrivers,
     routed,
@@ -510,7 +508,6 @@ export async function createConsoleAppFixture(t, options = {}) {
         agentProvisioning: options.agentProvisioning,
         modelProvider: options.modelProvider,
         sandboxDriver: options.sandboxDriver,
-        credentialGatewayDriver: options.credentialGatewayDriver,
         resolveSandboxNamespace: options.resolveSandboxNamespace,
         implementation: options.computeImplementation,
       }),

@@ -9,11 +9,24 @@ note under it says so.
 
 ## Register a Google OAuth client
 
-As an Installation administrator, open **Credentials → OAuth clients → Register OAuth client** and select the Installation-wide **Google OAuth** template. Register the displayed redirect URI with Google, then enter the client ID and secret that Google issued.
+1. As an Installation administrator, open **Credentials → Connection templates**
+   and edit **Google OAuth**. A new starter shows **Setup required**.
+2. Review the issuer and OAuth URLs. Leave **Use shared callback URL** off
+   unless the provider returns the exact issuer in `iss` on every authorization
+   response, including errors. Expand **API destinations** and include only
+   hosts you trust to receive existing accounts’ access tokens. Save the settings.
+3. Open the saved template and copy its **Callback URL**. If you see **Public
+   origin required**, have the Installation operator [configure the public
+   origin](../../reference/connection-templates.md#register-the-callback) first.
+   Register the exact URL as an authorized redirect URI for your application
+   in Google Cloud.
+4. Choose **Register a new OAuth client**. Check the fixed issuer and
+   **Template token URL** before entering the client ID and secret from Google.
+   Add another URL only if you trust it to receive this Client’s credentials.
+   You cannot edit the URL list after registration.
 
-To change where the account can send requests, open **Connection templates → Edit Google OAuth** and expand **API destinations**. The Namespace selector on either tab shows Installation-wide entries alongside those available in the selected Namespace. [Connection templates](../../reference/connection-templates.md)
-
-When you edit a saved manual template, add only hosts you trust to receive existing accounts’ access tokens.
+See [Connection templates](../../reference/connection-templates.md) for setup
+and account sign-in.
 
 ## Create and use a Secret
 
@@ -47,16 +60,25 @@ the Secret may not exist or you may not read it.
 
 ## Replace a value
 
+If the credential is exposed, revoke it at the provider immediately and stop
+affected workloads.
+
+Before routine replacement, inspect consumers, including hidden or incomplete
+results, and resolve missing references with authorized owners. Follow
+[Update and redeploy](../../reference/drivers/kubernetes-secret.md#update-and-redeploy)
+before changing a value or invalidating a credential at the provider. Record
+which running Agents should resume. Preserve work that must survive a routine
+stop or redeployment. If coordinated shutdown is needed, arrange recovery,
+stop the affected running workloads and wait for shutdown first.
+
 Select the Secret, then **Replace value**. Enter the replacement and confirm.
 The ID and bindings remain stable. The old value is never loaded into the form.
 Without Secret `update` on it, **Replace value** is disabled and the dialog says
 so; without Secret `delete`, **Delete Secret** is too.
 
-A successful save changes storage. Deploy consuming Agents again through OCE
-and verify credential use. CredentialSources hold a separate copy; follow
-[source updates](../../reference/credential-sources.md#update-a-source) as well.
-See [Update and redeploy](../../reference/drivers/kubernetes-secret.md#update-and-redeploy)
-for delivery and revocation requirements.
+Review affected drafts, deploy only the intended Agents and verify each workflow.
+Where credentials can overlap, verify replacement use before routine revocation.
+Active Slack credentials use Credential Sources instead of Namespace Secrets.
 
 ## Delete and recover
 
@@ -73,9 +95,13 @@ A permission refusal clears the entered value and disables submission. Ask an
 administrator for access, then refresh. Storage failures show a request ID when
 available. An **Outcome unknown** message means the write may have applied:
 
-- After creation, close and refresh the list before deciding to create another.
-- After replacement, verify credential use before deciding to submit another
-  replacement; metadata cannot confirm the stored value.
+- After creation, close the form and refresh the list. A missing name does not
+  prove that creation failed. Ask an authorized owner to inspect the Namespace
+  before creating another Secret.
+- After replacement, verify which credential the consumer used, for example
+  through its non-secret ID at the provider. A consumer can still hold an older
+  copy. Metadata or a successful request alone cannot confirm replacement. Leave
+  the outcome unresolved if you cannot identify the credential used.
 - After deletion, use **Check deletion status**. A failed or denied read cannot
   confirm removal.
 

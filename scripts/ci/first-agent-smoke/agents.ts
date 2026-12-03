@@ -5,7 +5,9 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { defaultAgentModel } from "../../../apps/controller/src/console/agents/starter-model.mts";
+import type { AgentAuditPage } from "../../../packages/contracts/src/index.ts";
 import { createHarnessConfiguration } from "../../../tests/helpers/harness-configuration.ts";
+import { mountsGatewayRevision } from "../../first-agent-model.ts";
 import {
   channelProxyDeploymentStep,
   isChannelProxyDeployment,
@@ -26,7 +28,9 @@ import {
   MalformedSuccessfulApiReplyError,
   modelEvents,
   podList,
+  signInConsole,
   wireField,
+  type KubernetesAccess,
   type LocalSetup,
   type SmokeStack,
   type Pod,
@@ -35,6 +39,10 @@ import {
 
 async function assertModelAnswered(nonce: string, label: string) {
   const events = await modelEvents();
+  const requests = events.filter(
+    ({ event, text, caller }) => event === "request" && text === nonce && caller === label,
+  );
+  assert.ok(requests.length >= 1, `${label}: the provider missed the request for ${nonce}`);
   const answered = events.find(
     ({ event, status, text, caller }) =>
       event === "turn-answered" && status === 200 && text === nonce && caller === label,
@@ -63,8 +71,10 @@ export function cli(
   });
 }
 
-async function cliJson(stack: SmokeStack, args: string[]): Promise<unknown> {
-  const result: unknown = JSON.parse((await cli(stack, [...args, "-o", "json"])).stdout);
+async function cliJson(stack: SmokeStack, args: string[], signal?: AbortSignal): Promise<unknown> {
+  const result: unknown = JSON.parse(
+    (await cli(stack, [...args, "-o", "json"], { signal })).stdout,
+  );
   return result;
 }
 
@@ -127,23 +137,66 @@ export async function waitForDeployment(
   agentId: string,
   revisionId: string | undefined,
   label: string,
-  options: Parameters<typeof waitFor>[3] & { context?: ChannelProxyDeployment } = {},
+  options: Parameters<typeof waitFor>[3] & {
+    context?: ChannelProxyDeployment;
+    signal?: AbortSignal;
+  } = {},
 ) {
+  const signal = options.signal;
   const observe = deploymentWaitObserver(options.context, options.now);
   const base = `/namespaces/${stack.namespaceId}/agents/${agentId}`;
+  // A controller rollout can close either polling socket before fetch receives headers.
+  // Share one retry across both GETs and all polls. Never replay the sibling read or a write.
+  let retryAvailable = true;
+  const read = (path: string, hasTime: () => boolean) =>
+    stack.api("GET", path, undefined, { signal }).catch((error: unknown) => {
+      const eligible = retryAvailable;
+      retryAvailable = false;
+      const fetchError = error instanceof Error ? error.cause : undefined;
+      const socket = fetchError instanceof TypeError ? fetchError.cause : undefined;
+      if (
+        !eligible ||
+        signal?.aborted ||
+        !(socket instanceof Error) ||
+        !("code" in socket) ||
+        socket.code !== "UND_ERR_SOCKET" ||
+        !hasTime()
+      ) {
+        throw error;
+      }
+      const retry = stack.api("GET", path, undefined, { signal });
+      try {
+        log(
+          `deployment wait retrying ${path === base ? "Agent" : "deployment"} GET after UND_ERR_SOCKET`,
+        );
+      } catch {
+        // Reporting must not change the result of the read already in flight.
+      }
+      return retry;
+    });
   await waitFor(
     `${label} revision ${revisionId}`,
-    async () => {
-      const [deployment, agent] = await Promise.all([
-        stack.api("GET", `${base}/deployments/${revisionId}`),
-        stack.api("GET", base),
-      ]);
-      const status = wireField(deployment, "status");
-      if (status === "failed") {
-        throw new Error(
-          `${label}: deployment failed ${JSON.stringify(wireField(deployment, "error"))}`,
-        );
+    async (hasTime) => {
+      const deploymentRead = read(`${base}/deployments/${revisionId}`, hasTime);
+      const terminalCheck = deploymentRead.then((deployment) => {
+        if (deployment != null && wireField(deployment, "status") === "failed") {
+          retryAvailable = false;
+          throw new Error(
+            `${label}: deployment failed ${JSON.stringify(wireField(deployment, "error"))}`,
+          );
+        }
+      });
+      let agentRead: Promise<unknown>;
+      try {
+        agentRead = read(base, hasTime);
+      } catch (error) {
+        retryAvailable = false;
+        // Join both reads while preserving the settlement order of returned promises.
+        agentRead = Promise.reject(error);
       }
+      // Keep both reads at the same depth so the first rejection wins.
+      const [deployment, agent] = await Promise.all([deploymentRead, agentRead, terminalCheck]);
+      const status = wireField(deployment, "status");
       const active = wireField(agent, "activeRevisionId");
       const succeeded = status === "succeeded";
       observe?.(deployment, revisionId !== undefined && active === revisionId, succeeded);
@@ -154,14 +207,17 @@ export async function waitForDeployment(
     },
     10 * minute,
     options,
-  );
+  ).finally(() => {
+    // A losing read may settle after the wait has already failed.
+    retryAvailable = false;
+  });
 }
 
 // Pending or Running Agent Pods. A terminating Pod (deletionTimestamp set)
 // can still be running during graceful shutdown, so it counts unless the
 // caller asks for live Pods only (gateway selection).
 export async function agentPods(
-  stack: LocalSetup,
+  stack: KubernetesAccess,
   agentId: string,
   { includeTerminating = false } = {},
 ): Promise<Pod[]> {
@@ -210,7 +266,7 @@ function revisionTimestamp(value: unknown): number | undefined {
 }
 
 function kubernetesTimestamp(value: unknown): number | undefined {
-  // Kubernetes core/v1 resource timestamps use UTC with whole-second resolution.
+  // Kubernetes resource timestamps here use UTC with whole-second resolution.
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/u.test(value)) {
     return undefined;
   }
@@ -307,34 +363,70 @@ function logHarnessPodOffsets(
         : undefined,
     ],
   ]);
+  return harness;
 }
 
-async function gatewayConfigMapCreatedAt(
-  stack: LocalSetup,
-  namespace: string,
-  configMap: string,
-  agentId: string,
-): Promise<number | undefined> {
-  const stdout = await new Promise<string | undefined>((resolve) => {
+const dnsLabel = /^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?$/u;
+
+// Never interpret Pod-supplied identifiers as flags or paths.
+function validTimingTarget(namespace: string, name: string) {
+  return (
+    typeof namespace === "string" &&
+    namespace.length <= 63 &&
+    dnsLabel.test(namespace) &&
+    typeof name === "string" &&
+    name.length <= 253 &&
+    name.split(".").every((part) => dnsLabel.test(part))
+  );
+}
+
+const controllerFields =
+  'jsonpath={.apiVersion}{"\\t"}{.kind}{"\\t"}{.metadata.name}{"\\t"}{.metadata.namespace}{"\\t"}{.metadata.uid}{"\\t"}{.metadata.creationTimestamp}{"\\t"}{.metadata.deletionTimestamp}';
+const replicaSetOwnerFields = controllerFields + '{"\\t"}{.metadata.ownerReferences}';
+
+const gatewayTimingBudgetMs = 2_000;
+
+interface GatewayTimingSample {
+  stack: KubernetesAccess;
+  namespace: string;
+  deadline: number;
+}
+
+async function gatewayTimingFields(
+  sample: GatewayTimingSample,
+  resource: "configmap" | "replicasets.v1.apps" | "deployments.v1.apps" | "pod",
+  name: string,
+  projection: string,
+): Promise<string[] | undefined> {
+  const { namespace, deadline } = sample;
+  if (!validTimingTarget(namespace, name) || performance.now() >= deadline) {
+    return undefined;
+  }
+  const stdout = await gatewayTimingOutput(
+    sample,
+    ["get", resource, name, "-n", namespace, "-o", projection],
+    resource === "configmap" ? 256 : 512,
+  );
+  return stdout?.split("\t");
+}
+
+async function gatewayTimingOutput(
+  sample: GatewayTimingSample,
+  args: string[],
+  maxBytes: number,
+): Promise<string | undefined> {
+  const { deadline } = sample;
+  if (performance.now() >= deadline) {
+    return undefined;
+  }
+  return new Promise<string | undefined>((resolve) => {
     const child = spawn(
       "kubectl",
-      [
-        "--kubeconfig",
-        stack.kubeconfig,
-        "--context",
-        stack.context,
-        "get",
-        "configmap",
-        configMap,
-        "-n",
-        namespace,
-        "-o",
-        'jsonpath={.metadata.name}{"\\t"}{.metadata.namespace}{"\\t"}{.metadata.labels.openclaw\\.dev/agent}{"\\t"}{.immutable}{"\\t"}{.metadata.creationTimestamp}{"\\t"}{.metadata.deletionTimestamp}',
-      ],
+      ["--kubeconfig", sample.stack.kubeconfig, "--context", sample.stack.context, ...args],
       { cwd: root, stdio: ["ignore", "pipe", "ignore"] },
     );
-    // Bound the projected identifiers and timestamps. Discard stderr at spawn.
-    const output = Buffer.alloc(256);
+    // Bound stdout and discard stderr at spawn.
+    const output = Buffer.alloc(maxBytes);
     let length = 0;
     let stopped = false;
     const stop = () => {
@@ -344,7 +436,8 @@ async function gatewayConfigMapCreatedAt(
         child.stdout.destroy();
       }
     };
-    const timer = setTimeout(stop, 2_000);
+    const remaining = Math.min(gatewayTimingBudgetMs, deadline - performance.now());
+    const timer = remaining > 0 ? setTimeout(stop, remaining) : undefined;
     child.stdout.on("data", (chunk: Buffer) => {
       if (stopped) {
         return;
@@ -362,17 +455,36 @@ async function gatewayConfigMapCreatedAt(
     });
     child.once("close", (code) => {
       clearTimeout(timer);
-      resolve(code === 0 && !stopped ? output.toString("utf8", 0, length) : undefined);
+      resolve(
+        code === 0 && !stopped && performance.now() < deadline
+          ? output.toString("utf8", 0, length)
+          : undefined,
+      );
     });
-  });
-  if (stdout === undefined) {
+    if (timer === undefined) {
+      stop();
+    }
+  }).catch(() => undefined);
+}
+
+async function gatewayConfigMapCreatedAt(
+  sample: GatewayTimingSample,
+  configMap: string,
+  agentId: string,
+): Promise<number | undefined> {
+  const fields = await gatewayTimingFields(
+    sample,
+    "configmap",
+    configMap,
+    'jsonpath={.metadata.name}{"\\t"}{.metadata.namespace}{"\\t"}{.metadata.labels.openclaw\\.dev/agent}{"\\t"}{.immutable}{"\\t"}{.metadata.creationTimestamp}{"\\t"}{.metadata.deletionTimestamp}',
+  );
+  if (fields === undefined) {
     return undefined;
   }
-  const [name, observedNamespace, owner, immutable, createdAt, deletionTimestamp, extra] =
-    stdout.split("\t");
+  const [name, observedNamespace, owner, immutable, createdAt, deletionTimestamp, extra] = fields;
   if (
     name === configMap &&
-    observedNamespace === namespace &&
+    observedNamespace === sample.namespace &&
     owner === agentId &&
     immutable === "true" &&
     deletionTimestamp === "" &&
@@ -383,21 +495,372 @@ async function gatewayConfigMapCreatedAt(
   return undefined;
 }
 
+interface GatewayController {
+  kind: "ReplicaSet" | "Deployment";
+  name: string;
+  uid: string;
+}
+
+function controllingOwner(ownerReferences: unknown, kind: GatewayController["kind"]) {
+  if (!Array.isArray(ownerReferences) || ownerReferences.length > 64) {
+    return undefined;
+  }
+  let owner: GatewayController | undefined;
+  for (const ref of ownerReferences as unknown[]) {
+    if (ref == null || typeof ref !== "object" || Array.isArray(ref)) {
+      return undefined;
+    }
+    const controller = wireField(ref, "controller");
+    if (controller != null && typeof controller !== "boolean") {
+      return undefined;
+    }
+    if (controller === true) {
+      const name = wireField(ref, "name");
+      const uid = wireField(ref, "uid");
+      if (
+        owner !== undefined ||
+        wireField(ref, "apiVersion") !== "apps/v1" ||
+        wireField(ref, "kind") !== kind ||
+        typeof name !== "string" ||
+        typeof uid !== "string" ||
+        !/^[a-zA-Z0-9._-]{1,128}$/u.test(uid)
+      ) {
+        return undefined;
+      }
+      owner = { kind, name, uid };
+    }
+  }
+  return owner;
+}
+
+async function gatewayControllerTiming(
+  sample: GatewayTimingSample,
+  owner: GatewayController | undefined,
+  projection = controllerFields,
+) {
+  if (owner === undefined) {
+    return undefined;
+  }
+  const fields = await gatewayTimingFields(
+    sample,
+    owner.kind === "ReplicaSet" ? "replicasets.v1.apps" : "deployments.v1.apps",
+    owner.name,
+    projection,
+  );
+  if (fields?.length !== (projection === replicaSetOwnerFields ? 8 : 7)) {
+    return undefined;
+  }
+  const [apiVersion, observedKind, name, observedNamespace, uid, createdAt, deleted, owners] =
+    fields;
+  if (
+    apiVersion !== "apps/v1" ||
+    observedKind !== owner.kind ||
+    name !== owner.name ||
+    observedNamespace !== sample.namespace ||
+    uid !== owner.uid ||
+    deleted !== ""
+  ) {
+    return undefined;
+  }
+  return { created: kubernetesTimestamp(createdAt), owners };
+}
+
+function validWorkerDuration(value: unknown): value is number {
+  return (
+    typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= 60 * minute
+  );
+}
+
+function workerPassTimings(record: object) {
+  const duration = (field: string) => {
+    const value = wireField(record, field);
+    return validWorkerDuration(value) ? value : undefined;
+  };
+  const prepare = duration("channelPrepareMs");
+  const wait = wireField(record, "channelWaitInstalledMs");
+  const preparation =
+    prepare !== undefined && (wait === undefined || (validWorkerDuration(wait) && wait <= prepare))
+      ? { prepare, wait }
+      : undefined;
+  return {
+    removal: duration("predecessorGatewayRemovalMs"),
+    stop: duration("predecessorHarnessStopMs"),
+    retirement: duration("predecessorChannelRetireMs"),
+    preparation,
+    yielded: wireField(record, "code") === "PREDECESSOR_STOP_YIELDED",
+  };
+}
+
+// The longest Harness stop and channel preparation can come from different passes.
+// Keep the nested wait with its preparation. Never print log text.
+async function logWorkerTimings(
+  sample: GatewayTimingSample,
+  context: GatewayTimingContext,
+  agentId: string,
+  revisionId: string,
+) {
+  const ns = sample.stack.state.platformNamespace;
+  if (typeof ns !== "string" || ns.length > 63 || !dnsLabel.test(ns)) {
+    return;
+  }
+  // Ask for one extra byte so a truncated, oversized tail exceeds the local cap.
+  const maxBytes = 64 * 1024;
+  const output = await gatewayTimingOutput(
+    sample,
+    [
+      "logs",
+      "deployment/openclaw-enterprise-worker",
+      "-n",
+      ns,
+      "-c",
+      "worker",
+      "--tail=64",
+      `--limit-bytes=${maxBytes + 1}`,
+    ],
+    maxBytes,
+  );
+  if (!output) {
+    return;
+  }
+  let slowest: { prepare: number; wait: number | undefined } | undefined;
+  let longestStop: number | undefined;
+  let longestRemoval: ReturnType<typeof workerPassTimings> | undefined;
+  let longestRetirement: ReturnType<typeof workerPassTimings> | undefined;
+  for (const line of output.split("\n").slice(0, -1)) {
+    let record: unknown;
+    try {
+      record = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (
+      !record ||
+      typeof record !== "object" ||
+      wireField(record, "service") !== "occ-worker" ||
+      wireField(record, "event") !== "worker.completed" ||
+      wireField(record, "operation") !== "agent_revision.reconcile" ||
+      wireField(record, "agentId") !== agentId ||
+      wireField(record, "revisionId") !== revisionId ||
+      wireField(record, "workId") !== `agent_revision:${revisionId}:reconcile`
+    ) {
+      continue;
+    }
+    const pass = workerPassTimings(record);
+    if (pass.stop !== undefined) {
+      longestStop = Math.max(longestStop ?? 0, pass.stop);
+    }
+    if (pass.preparation && (!slowest || pass.preparation.prepare > slowest.prepare)) {
+      slowest = pass.preparation;
+    }
+    if (pass.removal !== undefined && pass.removal > (longestRemoval?.removal ?? -1)) {
+      longestRemoval = pass;
+    }
+    if (pass.retirement !== undefined && pass.retirement > (longestRetirement?.retirement ?? -1)) {
+      longestRetirement = pass;
+    }
+  }
+  if (slowest && performance.now() < sample.deadline) {
+    logPodTiming(context, "longest sampled Worker channel preparation", [
+      ["channelPrepareMs", slowest.prepare],
+      ["channelWaitInstalledMs", slowest.wait],
+    ]);
+  }
+  if (longestStop !== undefined && performance.now() < sample.deadline) {
+    logPodTiming(context, "longest sampled Worker predecessor Harness stop", [
+      ["predecessorHarnessStopMs", longestStop],
+    ]);
+  }
+  // A yielded stop and its retry are separate passes. Report each selected pass only once.
+  for (const pass of new Set([longestRemoval, longestRetirement])) {
+    if (!pass || performance.now() >= sample.deadline) {
+      continue;
+    }
+    const reasons = [];
+    if (pass === longestRemoval) {
+      reasons.push("Gateway removal");
+    }
+    if (pass === longestRetirement) {
+      reasons.push("channel retirement");
+    }
+    const label = `Worker pass with longest sampled predecessor ${reasons.join(" and ")}`;
+    logPodTiming(context, pass.yielded ? `${label} (stop yielded)` : label, [
+      ["predecessorGatewayRemovalMs", pass.removal],
+      ["predecessorHarnessStopMs", pass.stop],
+      ["predecessorChannelRetireMs", pass.retirement],
+      ["channelPrepareMs", pass.preparation?.prepare],
+      ["channelWaitInstalledMs", pass.preparation?.wait],
+    ]);
+  }
+}
+
+async function logNodeConnection(sample: GatewayTimingSample, pod: Pod, revisionCreated: number) {
+  const { name, namespace, labels, deletionTimestamp } = pod.metadata;
+  const uid = wireField(pod.metadata, "uid");
+  const agents = pod.status?.containerStatuses?.filter((c) => c.name === "agent");
+  const agent = agents?.length === 1 ? agents[0] : undefined;
+  const container = agent && wireField(agent, "containerID");
+  const startedAt = agent?.state?.running?.startedAt;
+  const started = kubernetesTimestamp(startedAt);
+  if (
+    !validTimingTarget(namespace, name) ||
+    deletionTimestamp != null ||
+    !labels ||
+    typeof uid !== "string" ||
+    !uid ||
+    typeof container !== "string" ||
+    !container ||
+    pod.status?.phase !== "Running" ||
+    agent?.restartCount !== 0 ||
+    agent.lastState?.terminated != null ||
+    agent.state?.waiting != null ||
+    agent.state?.terminated != null ||
+    started === undefined ||
+    // The kubelet drops milliseconds. Compare whole seconds here and check
+    // the precise log timestamp against the revision below.
+    started < Math.floor(revisionCreated / 1000) * 1000
+  ) {
+    return;
+  }
+  const maxBytes = 64 * 1024;
+  const output = await gatewayTimingOutput(
+    sample,
+    [
+      "logs",
+      `pod/${name}`,
+      "-n",
+      namespace,
+      "-c",
+      "agent",
+      "--timestamps",
+      "--tail=64",
+      `--limit-bytes=${maxBytes + 1}`,
+    ],
+    maxBytes,
+  );
+  if (!output) {
+    return;
+  }
+  // A name can be reused, and the container can restart while kubectl reads its log.
+  const current = await gatewayTimingFields(
+    { ...sample, namespace },
+    "pod",
+    name,
+    'jsonpath={.metadata.name}{"\\t"}{.metadata.namespace}{"\\t"}{.metadata.uid}{"\\t"}{.metadata.deletionTimestamp}{"\\t"}{.metadata.labels.openclaw\\.dev/agent}{"\\t"}{.metadata.labels.openclaw\\.dev/revision}{"\\t"}{.metadata.labels.openclaw\\.dev/workload-role}{"\\t"}{.status.phase}{range .status.containerStatuses[?(@.name=="agent")]}{"\\t"}{.containerID}{"\\t"}{.restartCount}{"\\t"}{.state.running.startedAt}{end}',
+  );
+  const expected = [
+    name,
+    namespace,
+    uid,
+    "",
+    labels["openclaw.dev/agent"],
+    labels["openclaw.dev/revision"],
+    "agent",
+    "Running",
+    container,
+    "0",
+    startedAt,
+  ];
+  if (
+    !current ||
+    current.length !== expected.length ||
+    !current.every((value, i) => value === expected[i])
+  ) {
+    return;
+  }
+  const timing = nodeConnectionIntervals(output, started, revisionCreated);
+  if (!timing || performance.now() >= sample.deadline) {
+    return;
+  }
+  logPodTiming("channel-proxy-move-deploy-a", "sampled file node connection", [
+    ["revisionToEarliestSampledHelloMs", timing.helloMs],
+    ["lastSampled503ToHelloMs", timing.since503Ms],
+  ]);
+}
+
+function nodeConnectionIntervals(output: string, started: number, revisionCreated: number) {
+  // Nanosecond offsets within the one-hour sample fit exactly in a JS number.
+  let hello: number | undefined;
+  const refusals: number[] = [];
+  for (const line of output.split("\n").slice(0, -1)) {
+    const match =
+      /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?Z node host gateway (connected: |connect failed: gateway rejected websocket upgrade \(HTTP 503\)(?::|$))/u.exec(
+        line,
+      );
+    if (!match) {
+      continue;
+    }
+    const second = kubernetesTimestamp(`${match[1]}Z`);
+    if (second === undefined || second < started) {
+      continue;
+    }
+    const ns = (second - revisionCreated) * 1_000_000 + Number((match[2] ?? "").padEnd(9, "0"));
+    if (podInterval(0, ns / 1_000_000) === undefined) {
+      continue;
+    }
+    if (match[3] === "connected: ") {
+      hello = Math.min(hello ?? ns, ns);
+    } else {
+      refusals.push(ns);
+    }
+  }
+  if (hello === undefined) {
+    return;
+  }
+  let last503: number | undefined;
+  for (const ns of refusals) {
+    if (ns < hello) {
+      last503 = Math.max(last503 ?? ns, ns);
+    }
+  }
+  return {
+    helloMs: Math.floor(hello / 1_000_000),
+    since503Ms: last503 === undefined ? undefined : Math.floor((hello - last503) / 1_000_000),
+  };
+}
+
+async function logGatewayDeploymentOffsets(
+  sample: GatewayTimingSample,
+  context: GatewayTimingContext,
+  snapshotCreated: number | undefined,
+  replicaSet: GatewayController | undefined,
+  replicaSetCreated: number | undefined,
+  agentId: string,
+  revisionId: string,
+) {
+  // Check the same ReplicaSet again before following its owner. Its original
+  // timing has already been logged and does not depend on this optional read.
+  const current = await gatewayControllerTiming(sample, replicaSet, replicaSetOwnerFields);
+  if (!current?.owners || current.created !== replicaSetCreated) {
+    return;
+  }
+  const owner = controllingOwner(JSON.parse(current.owners), "Deployment");
+  const deployment = await gatewayControllerTiming(sample, owner);
+  const before = podInterval(snapshotCreated, deployment?.created);
+  const after = podInterval(deployment?.created, replicaSetCreated);
+  if (before !== undefined && after !== undefined) {
+    logPodTiming(context, "sampled gateway Deployment offsets", [
+      ["gatewayConfigMapToDeploymentCreationMs", before],
+      ["gatewayDeploymentToReplicaSetCreationMs", after],
+    ]);
+    if (context === "channel-proxy-move-deploy-a") {
+      await logWorkerTimings(sample, context, agentId, revisionId);
+    }
+  }
+}
+
 export async function readyGateway(
-  stack: LocalSetup,
+  stack: KubernetesAccess,
   agentId: string,
   revision: string | SubmittedAgentRevision,
   context?: GatewayTimingContext,
 ): Promise<GatewayPod> {
   const revisionId = typeof revision === "string" ? revision : revision.id;
   const pods = await agentPods(stack, agentId);
-  // Same revision match as scripts/first-agent-model.ts: the gateway Pod
-  // mounts its revision's configuration ConfigMap.
-  const configMap = `gateway-${idHash(agentId)}-rev-${idHash(revisionId)}`;
+  // Match the revision's ConfigMap in a direct or projected Gateway volume.
   const gateways = pods.filter(
     (pod) =>
       pod.metadata.labels?.["openclaw.dev/workload-role"] === "gateway" &&
-      pod.spec?.volumes?.some((volume) => volume.configMap?.name === configMap) &&
+      mountsGatewayRevision(pod, agentId, revisionId) &&
       pod.status?.conditions?.some(({ type, status }) => type === "Ready" && status === "True"),
   );
   assert.equal(
@@ -428,20 +891,26 @@ export async function readyGateway(
         if (elapsed !== undefined) {
           log(`${context}: revisionToPodCreationMs=${elapsed}`);
         }
-        logHarnessPodOffsets(pods, agentId, revisionId, revisionCreated, context);
+        const harness = logHarnessPodOffsets(pods, agentId, revisionId, revisionCreated, context);
         // The snapshot has an Agent label and a revision-derived name. The
         // revision label on the selected Pod also binds its mount to this deployment.
-        if (
-          elapsed !== undefined &&
-          namespace &&
-          gateway.metadata.labels["openclaw.dev/revision"] === revisionId
-        ) {
-          const snapshotCreated = await gatewayConfigMapCreatedAt(
-            stack,
-            namespace,
-            configMap,
-            agentId,
-          );
+        const matchesRevision =
+          namespace && gateway.metadata.labels["openclaw.dev/revision"] === revisionId;
+        // All optional reads, including follow-ups, share one monotonic deadline.
+        const sample = { stack, namespace, deadline: performance.now() + gatewayTimingBudgetMs };
+        if (elapsed !== undefined && matchesRevision) {
+          const replicaSetOwner =
+            gateway.metadata.deletionTimestamp == null
+              ? controllingOwner(gateway.metadata.ownerReferences, "ReplicaSet")
+              : undefined;
+          const [snapshotCreated, replicaSet] = await Promise.all([
+            gatewayConfigMapCreatedAt(
+              sample,
+              `gateway-${idHash(agentId)}-rev-${idHash(revisionId)}`,
+              agentId,
+            ),
+            gatewayControllerTiming(sample, replicaSetOwner),
+          ]);
           const beforeSnapshot = podInterval(revisionCreated, snapshotCreated);
           const afterSnapshot = podInterval(snapshotCreated, podCreated);
           if (beforeSnapshot !== undefined && afterSnapshot !== undefined) {
@@ -449,7 +918,32 @@ export async function readyGateway(
               ["revisionToGatewayConfigMapCreationMs", beforeSnapshot],
               ["gatewayConfigMapToPodCreationMs", afterSnapshot],
             ]);
+            const beforeReplicaSet = podInterval(snapshotCreated, replicaSet?.created);
+            const afterReplicaSet = podInterval(replicaSet?.created, podCreated);
+            if (beforeReplicaSet !== undefined && afterReplicaSet !== undefined) {
+              logPodTiming(context, "sampled gateway ReplicaSet offsets", [
+                ["gatewayConfigMapToReplicaSetCreationMs", beforeReplicaSet],
+                ["gatewayReplicaSetToPodCreationMs", afterReplicaSet],
+              ]);
+              await logGatewayDeploymentOffsets(
+                sample,
+                context,
+                snapshotCreated,
+                replicaSetOwner,
+                replicaSet?.created,
+                agentId,
+                revisionId,
+              );
+            }
           }
+        }
+        if (
+          context === "channel-proxy-move-deploy-a" &&
+          matchesRevision &&
+          harness &&
+          revisionCreated !== undefined
+        ) {
+          await logNodeConnection(sample, harness, revisionCreated);
         }
       } catch {
         // An unavailable sample must not change the readiness result.
@@ -502,12 +996,15 @@ export function assertChatReply(result: unknown, nonce: string, label: string) {
     !wireField(result, "invalidResponse"),
     `${label}: chat turn returned an unreadable response`,
   );
+  assertAssistantReply(result, nonce, label);
+}
+
+function assertAssistantReply(result: unknown, nonce: string, label: string) {
   assert.ok(
     wireField(result, "role") === "assistant",
     `${label}: reply was not an assistant message`,
   );
-  // This smoke uses a deterministic provider that returns the nonce verbatim.
-  // Whitespace is harmless; an echoed prompt is not a completed answer.
+  // The assistant must return the nonce to prove it answered this request.
   const content = wireField(result, "content");
   assert.ok(
     typeof content === "string" && content.trim() === nonce,
@@ -544,6 +1041,515 @@ export async function chatTurn(
   const transport = await assertModelAnswered(nonce, agent.label);
   const revisionId = typeof revision === "string" ? revision : revision.id;
   log(`${agent.label}: chat turn on ${revisionId} answered over ${transport}`);
+  return nonce;
+}
+
+export async function allowAgentAuditRead(
+  stack: Pick<LocalSetup, "directory" | "state"> & { namespaceId: string },
+  agent: Pick<SmokeAgent, "id">,
+  adminPassword: string,
+) {
+  const administrator = await signInConsole(stack, {
+    email: "admin@development.openclaw.invalid",
+    password: adminPassword,
+  });
+  const reader = {
+    email: `smoke-audit-${randomUUID()}@development.openclaw.invalid`,
+    password: randomUUID(),
+  };
+  // Provision the reader without an initial role. The response identifies its IAM Principal.
+  const account = await administrator("POST", "/api/auth/accounts", reader);
+  const principalId = wireField(account, "principalId");
+  assert.ok(
+    typeof principalId === "string" && principalId.startsWith("prn_"),
+    "missing Principal ID",
+  );
+  const base = `/namespaces/${stack.namespaceId}`;
+  const api = await signInConsole(stack, reader);
+  const path = `${base}/agents/${agent.id}/audit-events`;
+  const readAudit = async (signal?: AbortSignal) =>
+    (await api("GET", `${path}?limit=100`, undefined, { signal })) as AgentAuditPage;
+  const readMessage = (id: string) => api("GET", `${path}/${id}/message`);
+  // The same human session gains access only after the direct Agent grant.
+  await assert.rejects(readAudit(), /HTTP 403$/);
+  async function grant(action: "read_audit" | "read_audit_content") {
+    const role = await administrator("POST", `${base}/iam/roles`, {
+      name: `First Agent ${action}`,
+      permissions: [{ action, resourceKind: "agent" }],
+    });
+    await administrator("POST", `${base}/iam/access-bindings`, {
+      subjectKind: "identity",
+      subjectId: principalId,
+      roleId: wireField(role, "id"),
+      resourceKind: "agent",
+      resourceId: agent.id,
+    });
+  }
+  await grant("read_audit");
+  return { readAudit, readMessage, grantContent: () => grant("read_audit_content") };
+}
+
+type AuditReader = Awaited<ReturnType<typeof allowAgentAuditRead>>;
+type SmokeRuntime = "codex" | "embedded-openclaw" | "dedicated-openclaw";
+
+async function assertHttpChatAudit(
+  reader: AuditReader,
+  input: {
+    requestId: string;
+    turnId: string;
+    revisionId: string;
+    messageCount: number;
+    text: string;
+  },
+) {
+  const events = await waitFor(
+    `HTTP chat audit for request ${input.requestId}`,
+    async () => {
+      const page = await reader.readAudit();
+      const records = page.events
+        .filter((event) => event.event === "http_chat")
+        .filter((event) => event.requestId === input.requestId);
+      const admitted = records.find((event) => event.action === "openclaw.agents.chat.admitted");
+      const completed = records.find((event) => event.action === "openclaw.agents.chat.completed");
+      return {
+        done: !!admitted && completed?.turnId === input.turnId,
+        value: { admitted, completed },
+      };
+    },
+    minute,
+  );
+  assert.ok(events?.admitted && events.completed);
+  for (const event of [events.admitted, events.completed]) {
+    assert.equal(event.agentRevisionId, input.revisionId);
+    assert.equal(event.messageCount, input.messageCount);
+    assert.ok(!JSON.stringify(event).includes(input.text), "HTTP audit exposed message content");
+  }
+  assert.equal(events.admitted.turnId, undefined, "admission invented a turn before the reply");
+  const completionIdHash = createHash("sha256")
+    .update(`audit-chat-completion-v1:${input.turnId}`)
+    .digest("hex");
+  assert.equal(
+    events.completed.completionIdHash,
+    completionIdHash,
+    "HTTP result lost its completion hash",
+  );
+  assert.equal(events.completed.turnId, input.turnId, "HTTP result linked the wrong turn");
+}
+
+export async function assertAgentTurnAudit(
+  readAudit: () => Promise<AgentAuditPage>,
+  {
+    label,
+    revisionId,
+    runtimeSource,
+    sessionId,
+    turnId,
+    model,
+    responseIdHash,
+    previousIds,
+    requireSuccess = true,
+  }: {
+    label: string;
+    revisionId: string;
+    runtimeSource: "openclaw" | "codex";
+    sessionId?: string;
+    turnId?: string;
+    model?: string;
+    responseIdHash?: string;
+    previousIds?: ReadonlySet<string>;
+    requireSuccess?: boolean;
+  },
+) {
+  const event = await waitFor(
+    `${label} turn audit on ${revisionId}`,
+    async () => {
+      const page = await readAudit();
+      const events = page.events
+        .filter((event) => event.event === "runtime_activity")
+        .filter(
+          (event) =>
+            event.details.runtimeSource === runtimeSource &&
+            event.details.agentRevisionId === revisionId &&
+            !previousIds?.has(event.id) &&
+            (sessionId === undefined ||
+              ("sessionId" in event.details && event.details.sessionId === sessionId)),
+        );
+      const starts = events.filter((event) => event.action === "openclaw.runtime.turn.started");
+      const completes = events.filter(
+        (event) => event.action === "openclaw.runtime.turn.completed",
+      );
+      const modelStarts = events.filter(
+        (event) => event.action === "openclaw.runtime.model_call.started",
+      );
+      const modelResults = events.filter(
+        (event) => event.action === "openclaw.runtime.model_call.completed",
+      );
+      const value = completes.find(({ details: turn }) => {
+        const started = starts.some(
+          ({ details }) => details.sessionId === turn.sessionId && details.turnId === turn.turnId,
+        );
+        if (
+          !started ||
+          (requireSuccess && turn.outcome !== "succeeded") ||
+          (turnId !== undefined && turn.turnId !== turnId)
+        ) {
+          return false;
+        }
+        if (responseIdHash !== undefined) {
+          return events.some(
+            (event) =>
+              event.action === "openclaw.runtime.model_response.observed" &&
+              event.details.sessionId === turn.sessionId &&
+              event.details.turnId === turn.turnId &&
+              event.details.provider === "codex" &&
+              event.details.model === model &&
+              event.details.responseIdHash === responseIdHash,
+          );
+        }
+        if (model === undefined) {
+          return true;
+        }
+        return modelResults.some(({ details: result }) => {
+          if (
+            result.outcome !== "succeeded" ||
+            result.model !== model ||
+            result.sessionId !== turn.sessionId ||
+            result.turnId !== turn.turnId
+          ) {
+            return false;
+          }
+          return modelStarts.some(
+            ({ details: start }) =>
+              start.modelCallId === result.modelCallId &&
+              start.sessionId === result.sessionId &&
+              start.turnId === result.turnId &&
+              start.model === result.model &&
+              start.provider === result.provider,
+          );
+        });
+      });
+      if (value) {
+        const matching = starts.filter(
+          ({ details }) =>
+            details.sessionId === value.details.sessionId &&
+            details.turnId === value.details.turnId,
+        );
+        assert.equal(matching.length, 1, `${label}: expected one start for the completed turn`);
+      }
+      return {
+        done: value !== undefined,
+        value,
+        state: { actions: events.map(({ action }) => action) },
+      };
+    },
+    minute,
+  );
+  assert.ok(event);
+  log(
+    `${label}: stored matching turn start and result (${event.details.outcome}) on ${revisionId}`,
+  );
+  return event;
+}
+
+export async function assertAgentAuditMessage(
+  { readMessage, grantContent }: AuditReader,
+  event: Awaited<ReturnType<typeof assertAgentTurnAudit>>,
+  source: { messageId: string; text: string },
+  { checkGrant = false } = {},
+) {
+  // The Gateway supplies the expected transcript ID, independently of the audit plugin.
+  assert.ok(source.messageId, "missing original user message in chat history");
+  assert.equal(event.details.messageId, source.messageId, "turn points to the wrong chat message");
+  assert.equal(event.details.messageLink, "linked");
+  assert.ok(!JSON.stringify(event).includes(source.text), "the audit list exposed message content");
+  if (checkGrant) {
+    // The same signed-in analyst can list this turn but needs a second grant to open it.
+    await assert.rejects(readMessage(event.id), /HTTP 403$/);
+    await grantContent();
+  }
+  const result = await readMessage(event.id);
+  assert.deepEqual(wireField(result, "event"), event);
+  const message = wireField(result, "message");
+  assert.equal(wireField(message, "role"), "user");
+  // Avoid putting the transcript in test logs if the response differs.
+  assert.ok(wireField(message, "text") === source.text, "the message differs from the original");
+}
+
+function codexResponse(nonce: string) {
+  const hash = createHash("sha256")
+    .update(`openclaw:codex:response-id:v1\0resp_${nonce}`)
+    .digest("hex");
+  return {
+    model: `openai-compatible/${defaultAgentModel}`,
+    responseIdHash: `sha256:${hash.slice(0, 16)}`,
+  };
+}
+
+export async function chatCodexWithAudit(
+  stack: SmokeStack,
+  agent: SmokeAgent,
+  revision: string | SubmittedAgentRevision,
+  readAudit: () => Promise<AgentAuditPage>,
+  context?: "codex-after-stop",
+) {
+  const revisionId = typeof revision === "string" ? revision : revision.id;
+  const previousIds = new Set((await readAudit()).events.map(({ id }) => id));
+  const nonce = await chatTurn(stack, agent, revision, context);
+  await assertAgentTurnAudit(readAudit, {
+    label: agent.label,
+    revisionId,
+    runtimeSource: "codex",
+    ...codexResponse(nonce),
+    previousIds,
+  });
+}
+
+async function gatewayRpc(
+  stack: KubernetesAccess,
+  { namespace, pod }: GatewayPod,
+  method: string,
+  params: Record<string, unknown>,
+): Promise<unknown> {
+  // The runtime CLI uses the Gateway's own credentials. Send the test input on stdin.
+  const input = `
+    import { execFileSync } from "node:child_process";
+    process.stdout.write(execFileSync(process.execPath, ["/app/openclaw.mjs", "gateway", "call",
+      ${JSON.stringify(method)}, "--params", ${JSON.stringify(JSON.stringify(params))},
+      "--json", "--timeout", "30000"], { timeout: 45000 }));
+  `;
+  const { stdout } = await kubectl(
+    stack,
+    ["exec", "-i", "-n", namespace, pod, "-c", "gateway", "--", "node", "--input-type=module", "-"],
+    { input, timeout: minute },
+  );
+  return JSON.parse(stdout) as unknown;
+}
+
+async function savedUserMessageIds(
+  stack: KubernetesAccess,
+  gateway: GatewayPod,
+  sessionKey: string,
+  sessionId: string,
+) {
+  const history = await gatewayRpc(stack, gateway, "chat.history", { sessionKey, limit: 10 });
+  assert.equal(wireField(history, "sessionId"), sessionId);
+  const messages = wireField(history, "messages");
+  assert.ok(Array.isArray(messages));
+  const users = messages.filter((message) => wireField(message, "role") === "user");
+  assert.equal(users.length, 2, "expected two saved user messages");
+  function id(message: unknown) {
+    const value = wireField(wireField(message, "__openclaw"), "id");
+    assert.ok(typeof value === "string" && value.length > 0, "missing saved user message ID");
+    return value;
+  }
+  const first = id(users[0]);
+  const second = id(users[1]);
+  assert.notEqual(first, second);
+  return { first, second };
+}
+
+function openHttpChat(stack: KubernetesAccess & Pick<LocalSetup, "api">, agent: SmokeAgent) {
+  const signal = stack.commandOptions?.signal;
+  const user = `audit-http-${randomUUID()}`;
+
+  function nextPrompt() {
+    const nonce = `OCE_SMOKE_${randomUUID()}`;
+    return {
+      nonce,
+      text: `Reply with exactly this nonce and no other text: ${nonce}`,
+    };
+  }
+  function post(inputs: string[], expectedStatus: number, streaming = false) {
+    const timeout = AbortSignal.timeout(3 * minute);
+    return stack.api(
+      "POST",
+      `/agents/${agent.id}/chat`,
+      {
+        user,
+        messages: inputs.map((content) => ({ role: "user", content })),
+        ...(streaming ? { stream: true } : {}),
+      },
+      {
+        response: streaming ? "chat_stream" : "chat",
+        expectedStatus,
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      },
+    );
+  }
+  async function respond(
+    prefixInputs: readonly string[] = [],
+    prompt: { readonly nonce: string; readonly text: string } = nextPrompt(),
+  ) {
+    const { nonce, text } = prompt;
+    const response = await post([...prefixInputs, text], 200);
+    const requestId = wireField(response, "requestId");
+    assert.ok(typeof requestId === "string" && requestId.length > 0);
+    const result = wireField(response, "body");
+    const choices = wireField(result, "choices");
+    assert.ok(Array.isArray(choices) && choices.length === 1);
+    const reply = wireField(choices[0], "message");
+    assertAssistantReply(reply, nonce, agent.label);
+    const turnId = wireField(result, "id");
+    assert.ok(typeof turnId === "string" && turnId.length > 0);
+    return { turnId, requestId, nonce, text };
+  }
+  async function respondStream(prefixInputs: readonly string[] = []) {
+    const { nonce, text } = nextPrompt();
+    const response = await post([...prefixInputs, text], 200, true);
+    const requestId = wireField(response, "requestId");
+    const body = wireField(response, "body");
+    assert.ok(typeof requestId === "string" && requestId.length > 0);
+    assert.ok(typeof body === "string");
+    const frames = body
+      .split(/\r?\n\r?\n/u)
+      .flatMap((frame) => frame.split(/\r?\n/u).filter((line) => line.startsWith("data:")));
+    assert.ok(
+      frames.some((frame) => frame.slice(5).trim() === "[DONE]"),
+      "stream has no final marker",
+    );
+    const chunks = frames
+      .map((frame) => frame.slice(5).trim())
+      .filter((data) => data !== "[DONE]")
+      .map((data): unknown => JSON.parse(data));
+    assert.ok(chunks.length > 0, "stream has no completion chunk");
+    const turnId = wireField(chunks[0], "id");
+    assert.ok(typeof turnId === "string" && turnId.length > 0);
+    let content = "";
+    for (const chunk of chunks) {
+      assert.equal(wireField(chunk, "id"), turnId, "stream changed its completion ID");
+      const choices = wireField(chunk, "choices");
+      assert.ok(Array.isArray(choices));
+      for (const choice of choices) {
+        const delta = wireField(choice, "delta");
+        const part = delta && wireField(delta, "content");
+        if (typeof part === "string") {
+          content += part;
+        }
+      }
+    }
+    assert.ok(content === nonce, "stream content differs from the model reply");
+    return { requestId, turnId, nonce, text };
+  }
+  return { respond, respondStream };
+}
+
+async function httpMessageIds(stack: KubernetesAccess, gateway: GatewayPod, sessionId: string) {
+  const session = await gatewayRpc(stack, gateway, "sessions.resolve", { sessionId });
+  assert.equal(wireField(session, "ok"), true);
+  const sessionKey = wireField(session, "key");
+  assert.ok(typeof sessionKey === "string" && sessionKey.length > 0);
+  return savedUserMessageIds(stack, gateway, sessionKey, sessionId);
+}
+
+export async function checkHttpTurnAudit(
+  stack: KubernetesAccess & Pick<LocalSetup, "api" | "state">,
+  agent: SmokeAgent,
+  revisionId: string,
+  reader: AuditReader,
+  runtime: SmokeRuntime,
+) {
+  const gateway = await readyGateway(stack, agent.id, revisionId);
+  const chat = openHttpChat(stack, agent);
+  async function readTurn(nonce: string, turnId: string) {
+    if (runtime !== "dedicated-openclaw") {
+      await assertModelAnswered(nonce, agent.label);
+    }
+    return assertAgentTurnAudit(reader.readAudit, {
+      label: agent.label,
+      revisionId,
+      runtimeSource: runtime === "codex" ? "codex" : "openclaw",
+      turnId,
+      ...(runtime === "codex" ? codexResponse(nonce) : {}),
+      ...(runtime === "embedded-openclaw" ? { model: defaultAgentModel } : {}),
+    });
+  }
+
+  // Send the same prompt twice to prove one session creates two distinct turns and message links.
+  const firstTurn = await chat.respond();
+  const first = await readTurn(firstTurn.nonce, firstTurn.turnId);
+  const sessionId = first.details.sessionId;
+  await assertHttpChatAudit(reader, { ...firstTurn, revisionId, messageCount: 1 });
+
+  const secondTurn = await chat.respond([], firstTurn);
+  const second = await readTurn(secondTurn.nonce, secondTurn.turnId);
+  assert.notEqual(first.details.turnId, second.details.turnId);
+  assert.equal(second.details.sessionId, sessionId);
+  const ids = await httpMessageIds(stack, gateway, sessionId);
+  await assertAgentAuditMessage(reader, first, { messageId: ids.first, text: firstTurn.text });
+  await assertAgentAuditMessage(reader, second, { messageId: ids.second, text: secondTurn.text });
+  await assertHttpChatAudit(reader, { ...secondTurn, revisionId, messageCount: 1 });
+  log(`${agent.label}: OCC HTTP turn events matched the saved user messages`);
+
+  if (runtime === "codex") {
+    const streamed = await chat.respondStream();
+    const turn = await readTurn(streamed.nonce, streamed.turnId);
+    assert.equal(turn.details.sessionId, sessionId);
+    await assertHttpChatAudit(reader, { ...streamed, revisionId, messageCount: 1 });
+  } else {
+    // An HTTP turn can have a reply even when it has no single original user message.
+    const streamed = await chat.respondStream(["An earlier user message."]);
+    const combined = await readTurn(streamed.nonce, streamed.turnId);
+    assert.equal(combined.details.messageId, undefined);
+    assert.equal(combined.details.messageLink, "unknown");
+    await assert.rejects(reader.readMessage(combined.id), /HTTP 404$/);
+    await assertHttpChatAudit(reader, { ...streamed, revisionId, messageCount: 2 });
+  }
+
+  // The audit row remains, but a deleted chat can no longer return its text.
+  const session = await gatewayRpc(stack, gateway, "sessions.resolve", { sessionId });
+  const key = wireField(session, "key");
+  assert.ok(typeof key === "string" && key.length > 0);
+  await gatewayRpc(stack, gateway, "sessions.delete", { key, expectedSessionId: sessionId });
+  await assert.rejects(reader.readMessage(second.id), (error: unknown) =>
+    error instanceof Error ? wireField(error, "reason") === "message_unavailable" : false,
+  );
+}
+
+export async function checkLinkedChat(
+  stack: SmokeStack,
+  agent: SmokeAgent,
+  revisionId: string,
+  reader: AuditReader,
+  runtimeSource: "codex" | "openclaw",
+) {
+  const gateway = await readyGateway(stack, agent.id, revisionId);
+  const sessionKey = `agent:main:message-${randomUUID()}`;
+  async function send(idempotencyKey: string, turnId = idempotencyKey) {
+    const nonce = `OCE_SMOKE_${randomUUID()}`;
+    const text = `Reply with exactly ${nonce} and no other text.`;
+    const sent = await gatewayRpc(stack, gateway, "chat.send", {
+      sessionKey,
+      idempotencyKey,
+      message: text,
+    });
+    assert.equal(wireField(sent, "runId"), idempotencyKey);
+    const turn = await assertAgentTurnAudit(reader.readAudit, {
+      revisionId,
+      runtimeSource,
+      label: agent.label,
+      turnId,
+      ...(runtimeSource === "codex" ? codexResponse(nonce) : { model: defaultAgentModel }),
+    });
+    return { turn, text };
+  }
+  const first = await send(randomUUID());
+  // The Gateway accepts caller keys with spaces and more than 256 characters.
+  // Audit must accept the chat and use the same digest in each event for that turn.
+  const callerKey = `caller ${randomUUID()} ${"x".repeat(300)}`;
+  const digest = createHash("sha256").update(JSON.stringify(callerKey)).digest("hex");
+  const second = await send(callerKey, `sha256:${digest}`);
+  assert.equal(second.turn.details.sessionId, first.turn.details.sessionId);
+  // Opening the earlier event after a follow-up must return the first user message.
+  const ids = await savedUserMessageIds(stack, gateway, sessionKey, first.turn.details.sessionId);
+  await assertAgentAuditMessage(
+    reader,
+    first.turn,
+    { messageId: ids.first, text: first.text },
+    { checkGrant: true },
+  );
+  await assertAgentAuditMessage(reader, second.turn, { messageId: ids.second, text: second.text });
+  log(`${agent.label}: both audit messages matched their chats after the content grant`);
+  return first;
 }
 
 const codexWorkspaceFile = "USER.md";
@@ -720,28 +1726,35 @@ export async function deployAgent(
   stack: SmokeStack,
   agent: SmokeAgent,
   timing?: ChannelProxyDeploymentTiming,
+  signal?: AbortSignal,
 ): Promise<string> {
-  return (await deployAgentRevision(stack, agent, timing)).id;
+  return (await deployAgentRevision(stack, agent, timing, signal)).id;
 }
 
 export async function deployAgentRevision(
   stack: SmokeStack,
   agent: SmokeAgent,
   timing?: ChannelProxyDeploymentTiming,
+  signal?: AbortSignal,
 ): Promise<SubmittedAgentRevision> {
   const measure = channelProxyDeploymentStep(timing);
   const revision = await measure("submit", async () => {
-    const revision = await cliJson(stack, ["agent", "deploy", agent.id]);
+    const revision = await cliJson(stack, ["agent", "deploy", agent.id], signal);
     const id = wireField(revision, "id") as string | null | undefined;
     assert.match(id ?? "", /^rev_/, `${agent.label}: deploy returned no revision`);
     return { id: id!, createdAt: wireField(revision, "createdAt") };
   });
-  const options = timing && { context: timing.context };
+  const options = { ...(timing ? { context: timing.context } : {}), ...(signal ? { signal } : {}) };
   await measure("wait", () =>
     waitForDeployment(stack, agent.id, revision.id, agent.label, options),
   );
   await measure("verify", async () => {
-    const current = await stack.api("GET", `/namespaces/${stack.namespaceId}/agents/${agent.id}`);
+    const current = await stack.api(
+      "GET",
+      `/namespaces/${stack.namespaceId}/agents/${agent.id}`,
+      undefined,
+      { signal },
+    );
     assert.equal(
       wireField(current, "desiredRuntimeState"),
       "running",
@@ -761,6 +1774,7 @@ export async function runFirstAgent(stack: SmokeStack, modelCredential: string) 
         OCC_DEVELOPMENT_STATE_DIRECTORY: stack.directory,
         OCC_SERVICE_KEY_FILE: stack.keyPath,
         OCC_URL: stack.origin,
+        OPENCLAW_FIRST_AGENT_MODEL: defaultAgentModel,
         OPENAI_API_KEY: modelCredential,
       },
       timeout: 15 * minute,
