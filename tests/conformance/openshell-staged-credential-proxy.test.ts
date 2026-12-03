@@ -3511,11 +3511,12 @@ test("the Worker re-admits a retained repository revision by destination, not by
   const approved = (
     frozen: readonly DeploymentRequestMatch[],
     current: readonly DeploymentRequestMatch[] = [...git, publication],
+    network: readonly DeploymentRequestMatch[] = frozen,
   ) =>
     frozenRepositoryRequestsApproved({
       frozen: frozen.map(authorize),
       admitted: current.map(authorize),
-      network: frozen,
+      network,
     });
   assert.equal(approved([...git, publication]), true);
   assert.equal(approved(retained), true);
@@ -3532,6 +3533,17 @@ test("the Worker re-admits a retained repository revision by destination, not by
     ),
     false,
   );
+  // A direct Template route on github.com beside Repository Access is not a repository request.
+  const direct: DeploymentRequestMatch = {
+    binary: ANY_EXECUTABLE,
+    host: "github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http", method: "GET", path: "/settings/profile" },
+  };
+  assert.equal(approved(retained, undefined, [direct, ...retained]), true);
+  assert.equal(approved([...git, publication], undefined, [...git, direct, publication]), true);
+  // The frozen network policy must still carry every frozen repository request.
+  assert.equal(approved(retained, undefined, [direct, ...retained.slice(1)]), false);
   // A request shaped for a whole-Agent Sandbox is not the OpenShell request.
   assert.equal(
     approved(

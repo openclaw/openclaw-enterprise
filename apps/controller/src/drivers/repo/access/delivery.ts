@@ -55,11 +55,10 @@ export function frozenRepositoryRequestsApproved({
       isDeepStrictEqual(saved, repositoryRequestDestinations([request])[0]),
     );
   const approved = repositoryRequestDestinations(admitted?.filter(isRepositoryRequest) ?? []);
+  // Only the repository requests: a direct Template route may also use github.com.
   const requestedNetwork = frozen.map(injectionRequestMatch);
-  const frozenNetwork = network.filter(
-    (request) =>
-      isGitHubHttps(request) ||
-      requestedNetwork.some((saved) => isDeepStrictEqual(saved, request)),
+  const frozenNetwork = network.filter((request) =>
+    requestedNetwork.some((saved) => isDeepStrictEqual(saved, request)),
   );
   return (
     admitted?.some(isGitHubHttps) === true &&
