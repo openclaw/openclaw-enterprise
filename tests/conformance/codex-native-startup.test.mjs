@@ -1520,7 +1520,10 @@ test("the direct credential reader reports a command it cannot start with the sh
   // A directory is found but cannot be executed, even by root.
   const notExecutable = launch(fileURLToPath(new URL(".", import.meta.url)));
   assert.equal(notExecutable.status, 126);
-  assert.equal(notExecutable.stderr, "Cannot execute the command (EACCES). Check its permissions.\n");
+  assert.equal(
+    notExecutable.stderr,
+    "Cannot execute the command (EACCES). Check its permissions.\n",
+  );
 });
 
 test("stagedHarnessSupervisor forwards direct template placeholders in toolData for Dedicated OpenClaw and merges with repository toolData", async (t) => {
