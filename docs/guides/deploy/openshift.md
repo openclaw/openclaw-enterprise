@@ -25,11 +25,22 @@ label.
 
 On OpenShift with OVN-Kubernetes, the CNI applies egress policy after the
 `kubernetes` Service translates port 443 to the API server port, usually 6443.
-Set Helm `cluster.cidrs` to the API server endpoint IPs and `cluster.port` to
-that port so initialization can reach the API. In a profile input, set
-`controlPlane.clusterCidrs` and `controlPlane.clusterPort`. API and worker Pods
-have unrestricted egress. List the endpoints with
-`oc get endpoints kubernetes -n default`.
+List the API server endpoints in the cluster you selected during preparation.
+
+```sh
+oc --kubeconfig "${KUBECONFIG_FILE:?Set KUBECONFIG_FILE}" \
+  --context "${CONTEXT:?Set CONTEXT}" \
+  -n default get endpoints kubernetes -o json
+```
+
+Use the JSON output because the default table can hide addresses. In each
+entry in `subsets`, read the ready addresses from `addresses[].ip` and the API
+server port from `ports[].port`. If the endpoint list is marked as truncated,
+get the complete list from your cluster administrator.
+
+In Helm, set `cluster.cidrs` to one IPv4 `/32` per address and `cluster.port`
+to the API server port. In a profile input, set `controlPlane.clusterCidrs`
+and `controlPlane.clusterPort`.
 
 ## Continue installation
 
@@ -39,5 +50,7 @@ in the same operator shell.
 
 If the installation runs an initialization Job, check DNS from its Pod while the
 Job runs. Check the API, worker and enabled supporting workloads as they start.
-For each workload, verify that DNS resolution works over UDP and TCP. Confirm
+For each workload, verify that DNS resolution works over UDP and TCP.
+The chart allows unrestricted egress from the API and worker Pods.
+For workloads whose policies restrict DNS to the selected Pods, confirm
 that DNS traffic to a Pod outside the configured DNS selectors is denied.

@@ -242,13 +242,15 @@ database outages keep liveness green while readiness expires. Liveness fails
 past `max(120 s, 240 polls, 6 leases, 2 database timeouts)`; readiness fails
 past `max(15 s, 60 polls, 3 leases)`.
 
-Start the worker only after the controller is healthy and the Installation exists:
+Set `OCC_DATABASE_URL` privately to the same application-role connection as the
+controller. Start the worker only after the controller is healthy and the
+Installation exists:
 
 ```bash
 NODE_ENV=development \
-OCC_DATABASE_URL=postgresql://occ_app:occ-app-local@127.0.0.1:55432/openclaw_enterprise \
+OCC_DATABASE_URL="${OCC_DATABASE_URL:?set OCC_DATABASE_URL}" \
 OCC_DOCKER_RUNTIME_IMAGE=openclaw-enterprise-runtime:quickstart \
-OPENAI_API_KEY=${OPENAI_API_KEY:?set OPENAI_API_KEY} \
+OPENAI_API_KEY="${OPENAI_API_KEY:?set OPENAI_API_KEY}" \
 node apps/controller/src/worker.mjs
 ```
 
@@ -267,24 +269,17 @@ impose a Namespace-wide Agent limit.
 
 ## Local Compose and PostgreSQL configuration
 
-The root Compose development stack starts PostgreSQL 18.6, migrations,
-bootstrap, API, and worker. `occ dev up` starts the supported development
-profile; the checkout-local `scripts/dev-up` entry point uses the same path.
-Startup prepares private credential files outside the checkout, validates
-Compose configuration, waits for services, and proves authenticated access with
-the locally prepared CLI key file. `OCC_DEVELOPMENT_COMPUTE_DRIVER` selects Docker Compute or Kubernetes
-Compute. Kubernetes Compute can use a Compose control plane or the
+For a Compose profile, `occ dev up` or `scripts/dev-up` starts PostgreSQL 18.6,
+migration, bootstrap, API, and worker services. Direct `docker compose`
+commands also work. Use
+[`compose.postgres.yaml`](../../../compose.postgres.yaml) for database-only work.
+
+`OCC_DEVELOPMENT_COMPUTE_DRIVER` selects Docker Compute or Kubernetes Compute.
+Kubernetes Compute can use Compose or the
 [Kubernetes-only profile](../../guides/deploy/local-kubernetes-development.md).
-The helper prefers a usable Docker Engine and otherwise selects Podman directly,
-even when no `docker` compatibility alias exists. Podman requires the standalone
-`podman-compose` provider; Docker Compute also requires `yq` v4. The helper
-pins that provider for consistent behavior. Docker Compute mounts the selected engine socket into its
-worker. That socket-owning worker disables SELinux process labeling because the
-host engine socket must not be relabeled; all other services retain SELinux
-confinement. Direct `docker compose` commands remain supported. The Podman
-override supplies the reported Podman socket and is not used with Docker Engine.
-[`compose.postgres.yaml`](../../../compose.postgres.yaml) remains the focused
-database-only helper for tests and manual PostgreSQL debugging.
+The [Compose startup flow](../../flows/docker-compose-development/startup.md)
+describes credential setup, readiness, Docker and Podman requirements, and
+SELinux confinement for services that do not mount the engine socket.
 
 [`compose.logging.yaml`](../../../compose.logging.yaml) enables Docker development collection
 and mounts [`deploy/logging/occ.yaml`](../../../deploy/logging/occ.yaml) as
@@ -303,21 +298,15 @@ Development logging override variables:
 | `OTEL_COLLECTOR_METRICS_PORT`      | `8888`.                                        | Publishes Collector self-metrics on `127.0.0.1:<port>`.                                                          |
 | `OCC_DOCKER_LOGGING_ADDRESS`       | `127.0.0.1:24224` when the override is active. | Tells Docker Compute where the Engine should forward managed gateway and Codex container logs; keep it loopback. |
 
-Both Compose files bind PostgreSQL to loopback:
+Both Compose files publish PostgreSQL on `127.0.0.1`. Set `OCC_POSTGRES_PORT`
+(default `55432`) to change the port for host connections. Services in the
+root Compose stack still connect to `postgres:5432`.
 
-| Variable            | Default | Behavior                                                                                              |
-| ------------------- | ------- | ----------------------------------------------------------------------------------------------------- |
-| `OCC_POSTGRES_PORT` | `55432` | Maps `127.0.0.1:<port>` to container port `5432`. Update every PostgreSQL connection URL to match it. |
+For a second Compose project, set `OCC_DEVELOPMENT_TRUSTED_BRIDGE_CIDR` to an
+unused range. It sets both the network range and the controller's trust range.
 
-The fixed bridge CIDR must not overlap another local container network. For a
-second isolated Compose project, select an unused value through
-`OCC_DEVELOPMENT_TRUSTED_BRIDGE_CIDR`; the same value configures the controller's
-explicitly trusted development bridge.
-
-The Compose service fixes `POSTGRES_DB=openclaw_enterprise`,
-`POSTGRES_USER=postgres`, and `POSTGRES_PASSWORD=openclaw-local-admin`. These
-values describe a local-only disposable service; they are not controller
-environment variables or production credentials.
+Compose creates the local `openclaw_enterprise` database as `postgres`. These
+development credentials are not for production.
 
 [`migrations/init-local.sql`](../../../migrations/init-local.sql) creates separate
 least-privilege local roles:
@@ -332,14 +321,21 @@ Never give the controller the migrator or administrator URL. The application
 role cannot create schema objects, modify migration history, or rewrite
 immutable audit and Agent revision records.
 
-Database-only debugging requires a local Docker engine.
+For database-only debugging, use Docker and Bash. At each prompt, enter the
+local role password from the table. The commands use `PGPASSWORD` in a
+subshell, so the password does not remain in the calling shell.
 
 ```bash
 DEV_POSTGRES_ADDRESS=
 docker compose -f compose.postgres.yaml up -d --wait &&
 address=$(docker compose -f compose.postgres.yaml port postgres 5432) &&
 if [[ $address =~ ^127\.0\.0\.1:[0-9]+$ ]]; then
-  OCC_MIGRATION_DATABASE_URL="postgresql://occ_migrator:occ-migrator-local@$address/openclaw_enterprise" pnpm db:migrate &&
+  (
+    read -rsp 'Local occ_migrator password: ' PGPASSWORD || exit 1
+    printf '\n'
+    export PGPASSWORD
+    OCC_MIGRATION_DATABASE_URL="postgresql://occ_migrator@$address/openclaw_enterprise" pnpm db:migrate
+  ) &&
   DEV_POSTGRES_ADDRESS=$address
 else
   echo 'PostgreSQL must publish 127.0.0.1:<port>' >&2
@@ -357,7 +353,10 @@ Retain files in a private directory outside the checkout. Reinitialization does 
   set -e
   : "${DEV_POSTGRES_ADDRESS:?Complete database setup in this Bash shell first}"
   unset OCC_MIGRATION_DATABASE_URL
-  export OCC_DATABASE_URL="postgresql://occ_app:occ-app-local@$DEV_POSTGRES_ADDRESS/openclaw_enterprise"
+  read -rsp 'Local occ_app password: ' PGPASSWORD
+  printf '\n'
+  export PGPASSWORD
+  export OCC_DATABASE_URL="postgresql://occ_app@$DEV_POSTGRES_ADDRESS/openclaw_enterprise"
   export OCC_DATABASE_POOL_MAX=10
   export OCC_DEVELOPMENT_CONFIGURATION_ROOT="$(pwd)/.development/configurations"
   export OCC_BOOTSTRAP_ADMIN_PASSWORD_INPUT_FILE='/absolute/private-directory/admin-password'

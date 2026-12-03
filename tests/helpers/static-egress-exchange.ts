@@ -104,7 +104,7 @@ const exchangeMethod = "/" + exchangeService + "/Exchange";
 export const loadExchangeDefinition = () =>
   loader.loadSync(
     new URL(
-      "../../apps/controller/src/drivers/egress-proxy/proto/supervisor_middleware.proto",
+      "../../apps/controller/src/backends/openshell/supervisor-middleware/proto/supervisor_middleware.proto",
       import.meta.url,
     ).pathname,
     { keepCase: true, longs: String, enums: Number, defaults: false, oneofs: true },

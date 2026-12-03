@@ -124,7 +124,7 @@ test("Dedicated Codex repository policy preserves explicit broker host denies", 
       assert.equal(error.message, BROKER_HOST_DENIED);
       // Only preparation catches this deny, and the worker drops the whole
       // worker.compute-prepare-failed line when the message is over 256 characters
-      // (apps/controller/src/worker.ts MAX_COMPUTE_FAILURE_MESSAGE_LENGTH): the text must fit.
+      // (packages/utils/src/validation.ts MAX_COMPUTE_FAILURE_MESSAGE_LENGTH): the text must fit.
       const diagnostic = f.driver.describePrepareRevisionFailure(error);
       assert.equal(diagnostic.message, BROKER_HOST_DENIED);
       assert.ok(diagnostic.message.length <= 256, `${diagnostic.message.length} characters`);

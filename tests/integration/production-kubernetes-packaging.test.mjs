@@ -1,3 +1,4 @@
+import { chartRuntimeAudit } from "../../apps/controller/src/composition/control-plane-audit.ts";
 import { selectedImageMigrationEntry } from "../../scripts/lib/selected-image-migration.ts";
 import assert from "node:assert/strict";
 import { ConfigurationValidationError } from "../../packages/contracts/src/index.ts";
@@ -77,6 +78,243 @@ import {
 } from "./production-kubernetes-secret-cases.ts";
 
 const execute = promisify(execFile);
+
+test("the single audit switch configures private Gateway HTTPS and scopes audit Secrets", async () => {
+  const cases = [
+    { audit: false, routing: true, exporter: true },
+    { audit: true, routing: true, listenerPort: 10445 },
+    { audit: true, routing: true, apiPort: 10445, listenerPort: 10446, exporter: true },
+    { audit: true, routing: true, metricsPort: 10445, listenerPort: 10446 },
+    { audit: true, routing: true, apiPort: 10445, metricsPort: 10446, listenerPort: 10447 },
+    { audit: true, routing: false, exporter: true },
+  ];
+  for (const { audit, apiPort, metricsPort, routing, listenerPort, exporter = false } of cases) {
+    const privateAudit = audit && routing;
+    const openShellAudit = privateAudit && exporter;
+    const objects = await resources(
+      (
+        await renderProductionChart(
+          {
+            ...(routing ? gatewayRoutingValues : {}),
+            "controlPlaneAudit.enabled": String(audit),
+            ...(exporter && { "controlPlaneAudit.openShellExporterSecret": "exporter-secret" }),
+            ...(apiPort === undefined ? {} : { "api.port": String(apiPort) }),
+            ...(metricsPort === undefined ? {} : { "metrics.port": String(metricsPort) }),
+          },
+          { isUpgrade: metricsPort !== undefined },
+        )
+      ).stdout,
+    );
+    const auditService = objects.find(
+      (resource) =>
+        resource.kind === "Service" &&
+        resource.metadata.name === "openclaw-enterprise-runtime-audit",
+    );
+    assert.equal(Boolean(auditService), privateAudit);
+    const initJob = objects.find((resource) => resource.kind === "Job");
+    assert.ok(initJob);
+    const installCheck = initJob.spec.template.spec.initContainers.find(
+      (item) => item.name === "installation-check",
+    );
+    assert.ok(installCheck);
+    assert.equal(
+      installCheck.env.some(
+        (item) => item.name === "OCC_CHART_OPENSHELL_AUDIT" && item.value === "true",
+      ),
+      openShellAudit,
+    );
+    for (const component of ["api", "worker"]) {
+      const { spec } = findResource(objects, "Deployment", `openclaw-enterprise-${component}`);
+      const pod = spec.template.spec;
+      const container = pod.containers.find((item) => item.name === component);
+      const auditConfig = container.env.find((item) => item.name === "OCC_CHART_RUNTIME_AUDIT");
+      assert.equal(
+        container.env.some((item) => item.name === "OCC_CHART_OPENSHELL_AUDIT"),
+        openShellAudit,
+      );
+      assert.equal(
+        pod.volumes.some((v) => v.secret?.secretName === "exporter-secret"),
+        openShellAudit && component === "api",
+      );
+      assert.equal(Boolean(auditConfig), privateAudit);
+      const tlsVolume = pod.volumes.find(({ name }) => name === "runtime-audit-tls");
+      const caVolume = pod.volumes.find(({ name }) => name === "runtime-audit-ca");
+      assert.equal(Boolean(tlsVolume), privateAudit && component === "api");
+      assert.equal(Boolean(caVolume), privateAudit && component === "worker");
+      if (privateAudit) {
+        const config = JSON.parse(auditConfig.value);
+        // A Gateway keeps the Service URL in its immutable revision ConfigMap and replay
+        // grant. The API Pod listener can move when metrics takes its previous port.
+        assert.equal(config.servicePort, 10445);
+        assert.equal(config.listenerPort, listenerPort);
+        const runtime = chartRuntimeAudit(auditConfig.value);
+        assert.equal(
+          runtime.endpoint,
+          "https://openclaw-enterprise-runtime-audit.openclaw-system.svc:10445/internal/runtime-audit",
+        );
+        assert.equal(runtime.listenerPort, listenerPort);
+        if (metricsPort === 10445 && component === "api") {
+          for (const key of ["listenerPort", "servicePort"]) {
+            assert.throws(
+              () => chartRuntimeAudit(JSON.stringify({ ...config, [key]: 0 })),
+              /OCC_CHART_RUNTIME_AUDIT must identify/,
+            );
+          }
+        }
+        assert.deepEqual(auditService.spec.ports, [
+          { name: "runtime-audit", port: 10445, targetPort: "runtime-audit" },
+        ]);
+        if (component === "api") {
+          const listener = container.ports.find(({ name }) => name === "runtime-audit");
+          assert.equal(listener.containerPort, listenerPort);
+          assert.equal(
+            container.ports.filter(({ containerPort }) => containerPort === listenerPort).length,
+            1,
+          );
+        }
+        assert.equal(auditService.spec.type, "ClusterIP");
+        const leaf = findResource(objects, "Certificate", "openclaw-enterprise-runtime-audit-tls");
+        assert.deepEqual(leaf.spec.dnsNames, [
+          `openclaw-enterprise-runtime-audit.${config.namespace}.svc`,
+        ]);
+        const ingress = findResource(
+          objects,
+          "NetworkPolicy",
+          "openclaw-enterprise-runtime-audit-ingress",
+        );
+        assert.equal(ingress.spec.ingress.length, 1);
+        const peers = ingress.spec.ingress[0].from;
+        assert.equal(peers.length, openShellAudit ? 2 : 1);
+        if (openShellAudit) {
+          assert.equal(
+            peers[1].podSelector.matchLabels["openshell.ai/boundary-role"],
+            "supervisor",
+          );
+          assert.equal(
+            peers[1].namespaceSelector.matchLabels["openshell.ai/openclaw-workspace"],
+            "true",
+          );
+        }
+        assert.deepEqual(ingress.spec.ingress[0].from[0].podSelector.matchLabels, {
+          "app.kubernetes.io/managed-by": "openclaw-enterprise",
+          "openclaw.dev/workload-role": "gateway",
+        });
+        assert.ok(
+          ingress.spec.ingress[0].from[0].namespaceSelector.matchLabels[
+            "openclaw-enterprise.io/gateway"
+          ],
+        );
+        assert.deepEqual(ingress.spec.ingress[0].ports, [
+          { protocol: "TCP", port: "runtime-audit" },
+        ]);
+        assert.deepEqual(
+          tlsVolume?.secret.items ?? caVolume.secret.items,
+          component === "api"
+            ? [
+                { key: "tls.crt", path: "tls.crt" },
+                { key: "tls.key", path: "tls.key" },
+              ]
+            : [{ key: "tls.crt", path: "ca.crt" }],
+        );
+      }
+    }
+  }
+
+  // Dotted Helm release names are valid DNS-1123 subdomains; runtime-audit resources carry standard labels.
+  const dottedRelease = "openclaw.prod.1";
+  const dottedObjects = await resources(
+    (
+      await renderProductionChart(
+        {
+          ...gatewayRoutingValues,
+          "controlPlaneAudit.enabled": "true",
+        },
+        { release: dottedRelease },
+      )
+    ).stdout,
+  );
+  const dottedApi = findResource(dottedObjects, "Deployment", "openclaw-enterprise-api");
+  const dottedConfig = dottedApi.spec.template.spec.containers
+    .find((item) => item.name === "api")
+    .env.find((item) => item.name === "OCC_CHART_RUNTIME_AUDIT");
+  assert.ok(dottedConfig);
+  const parsedDotted = chartRuntimeAudit(dottedConfig.value);
+  assert.equal(parsedDotted.release, dottedRelease);
+  const parsedJson = JSON.parse(dottedConfig.value);
+  for (const invalidRelease of ["openclaw..prod", ".openclaw", "openclaw.", "a".repeat(54)]) {
+    assert.throws(
+      () => chartRuntimeAudit(JSON.stringify({ ...parsedJson, release: invalidRelease })),
+      /OCC_CHART_RUNTIME_AUDIT must identify/,
+    );
+  }
+  for (const [kind, name] of [
+    ["Issuer", "openclaw-enterprise-runtime-audit-bootstrap"],
+    ["Certificate", "openclaw-enterprise-runtime-audit-root"],
+    ["Issuer", "openclaw-enterprise-runtime-audit-ca"],
+    ["Certificate", "openclaw-enterprise-runtime-audit-tls"],
+    ["Service", "openclaw-enterprise-runtime-audit"],
+    ["NetworkPolicy", "openclaw-enterprise-runtime-audit-ingress"],
+  ]) {
+    const resource = findResource(dottedObjects, kind, name);
+    assert.equal(resource.metadata.labels["app.kubernetes.io/name"], "openclaw-enterprise", name);
+    assert.equal(resource.metadata.labels["app.kubernetes.io/instance"], dottedRelease, name);
+    assert.equal(resource.metadata.labels["app.kubernetes.io/component"], "api", name);
+  }
+  const auditWithDatabaseCa = {
+    ...gatewayRoutingValues,
+    "controlPlaneAudit.enabled": "true",
+    "database.caSecretName": "occ-rds-ca",
+    "database.caKey": "ca.pem",
+  };
+  // The exporter mount is free until the API actually uses it.
+  await renderProductionChart({
+    ...auditWithDatabaseCa,
+    "database.caMountPath": "/etc/openclaw/openshell-audit",
+  });
+  for (const reservedMount of [
+    "/etc/openclaw/runtime-audit-tls",
+    "/etc/openclaw/runtime-audit-ca",
+    "/etc/openclaw/openshell-audit",
+  ]) {
+    await assert.rejects(
+      renderProductionChart({
+        ...auditWithDatabaseCa,
+        "controlPlaneAudit.openShellExporterSecret": "exporter-secret",
+        "database.caMountPath": reservedMount,
+      }),
+      /database\.caMountPath must be distinct/,
+    );
+  }
+  // OpenShell exporter Secret must be a valid Kubernetes resource name and distinct from other Secrets.
+  await assert.rejects(
+    renderProductionChart({
+      ...gatewayRoutingValues,
+      "controlPlaneAudit.enabled": "true",
+      "controlPlaneAudit.openShellExporterSecret": "openclaw-enterprise-runtime-audit-tls",
+    }),
+    /controlPlaneAudit\.openShellExporterSecret must name a dedicated Secret/,
+  );
+  await assert.rejects(
+    renderProductionChart({
+      ...gatewayRoutingValues,
+      "controlPlaneAudit.enabled": "true",
+      "controlPlaneAudit.openShellExporterSecret": "occ-auth",
+    }),
+    /must name a dedicated Secret/,
+  );
+  await assert.rejects(
+    renderProductionChart({
+      ...gatewayRoutingValues,
+      "controlPlaneAudit.enabled": "true",
+      "controlPlaneAudit.openShellExporterSecret": "Invalid_Secret",
+    }),
+    /controlPlaneAudit\.openShellExporterSecret must be a Kubernetes resource name/,
+  );
+  await assert.rejects(
+    renderProductionChart({}, { strings: { "controlPlaneAudit.enabled": "false" } }),
+    /controlPlaneAudit\.enabled must be a boolean/,
+  );
+});
 
 test("console themes mount only on the API and restart it when the checksum changes", async () => {
   const defaults = await resources((await renderProductionChart()).stdout);

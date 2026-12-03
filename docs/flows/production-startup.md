@@ -1,7 +1,7 @@
 ---
 created: 2026-08-25
-updated: "2026-11-30"
-last_updated_session: "authoring-run/dc4bd35e-5a35-48dc-9eef-37b8e241ed04"
+updated: "2026-12-01"
+last_updated_session: "authoring-run/166f600f-d99f-485e-b9c4-45cb0daee394"
 ---
 
 # Production Startup Flow
@@ -153,6 +153,8 @@ ports, hosts or paths as `CHART_LISTENER_MISMATCH`.
 
 `openclaw.listenerEnv` passes routing settings to the hook, API and worker.
 `requireChartGatewayRouting` reports mismatched fields without values.
+For bundled Strands Box, startup checks the chart settings for worker ReplicaSet
+reads and TCP 18791 egress. Live access needs separate verification.
 
 The hook validates its name and distinct database Secret keys; both database containers can mount the CA ([production settings](../reference/settings/production.md)).
 
@@ -368,6 +370,8 @@ The shell initializes the missing annotation, patches with UID and
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-01 05:25: Trace the chart check for Strands Box worker readiness. (authoring-run/166f600f-d99f-485e-b9c4-45cb0daee394 - a62dad329e7458148b6ccd280f1a8688b5eef0bc)
 
 - 2026-11-30 22:48: Explain which local connection failures retry and when a read may have reached the API. (authoring-run/dc4bd35e-5a35-48dc-9eef-37b8e241ed04 - 4b69877a1d49efc9518d1b556954b270eac8c3d6)
 

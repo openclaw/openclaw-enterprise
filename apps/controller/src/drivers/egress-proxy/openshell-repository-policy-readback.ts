@@ -5,13 +5,13 @@ import {
   type OpenShellGatewayClient,
   type OpenShellProviderProfile,
   type OpenShellSandboxResponse,
-} from "../sandbox/openshell-gateway-client.ts";
+} from "../../backends/openshell/gateway-client.ts";
 import {
   inspectedWorkspaceNodeRule,
   type InspectedWorkspaceNodeRoute,
-} from "../sandbox/openshell-workspace-node-policy.ts";
+} from "../sandbox/openshell/workspace-node-policy.ts";
 import type { OpenShellPreparedGitInstalled } from "./openshell-prepared-git-provider.ts";
-import { wirePolicy } from "./openshell-wire-policy.ts";
+import { wirePolicy } from "../sandbox/openshell/wire-policy.ts";
 
 /** Expected composition of an OCE-owned profile, before it is attached to a Sandbox. */
 export function openShellExpectedProviderRule(

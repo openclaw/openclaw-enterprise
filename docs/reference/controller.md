@@ -148,18 +148,34 @@ The worker emits fixed operational event classes through the same logger:
   `predecessorStop`, the stop's `cause`, if it still fails; a stopped one retries it.
   A superseded, inactive dedicated version whose own stop's drain yielded stays pending
   with `SUPERSEDED_STOP_YIELDED` until a later pass finishes that stop.
-  Only the work's first yield, then at most one a minute, is logged; these lines and the
-  work's next other line add `stopYields`, the yields this worker counted for it. A provisioning plan that the Compute Driver refuses for a reason the caller
-  cannot fix adds that `reason`. A failed Namespace pass adds the Compute Driver's
-  `reason` when it gives one: at most 256 printable characters that never carry another
-  tenant's values. These fields stay in the local log; the Collector
-  exports only the result code. Each deployment pass adds worker wall-clock milliseconds:
+  Only the work's first yield, then at most one a minute, is logged; these lines and
+  the work's next other line add `stopYields`, the yields this worker counted for it.
+  A provisioning plan that the Compute Driver refuses for a reason the caller cannot
+  fix adds that `reason`. A failed Namespace pass, ensure or delete, adds a `reason`
+  when the Compute Driver or a participant composition hook supplies one: at most 256
+  printable characters that never carry another tenant's values. These fields stay in
+  the local log; the Collector exports only the result code. Each deployment pass adds
+  worker wall-clock milliseconds:
   `durationMs` for the pass, `deployPasses` and summed Compute `prepareMs` so
   far, `readinessWaitMs` from the first unready observation to the first ready
   one (or to now while pending), `activationMs` from the ready observation to
   completion, and `elapsedMs` since admission. Totals cover the passes this
   worker process ran. A restart resets them. Maintenance, cleanup, and stop
   work carry no deployment timing.
+
+  For Kubernetes channel egress, `channelPrepareMs` measures channel preparation
+  in this pass. It includes `channelWaitInstalledMs`, the time spent checking that
+  the expected Envoy configuration is installed across the egress fleet, including
+  validation and polling. Both durations use a monotonic clock and sum repeated
+  calls within the pass, including calls that fail. A step that did not run has no
+  field. Do not add these durations together or add them to `prepareMs`.
+
+  During a dedicated Kubernetes replacement, `predecessorHarnessStopMs`
+  measures the Worker’s call to `harness.stop` for the active predecessor.
+  The timer starts after the old Gateway Pods are gone. A successful return
+  records the duration, including any cleanup inside that call. Later removal
+  of staged credentials and channel retirement are outside the timer. This
+  interval is part of `prepareMs`. Paths that skip the call omit the field.
 
   On a replacement, `predecessorStoppingAtMs` gives the Unix time in milliseconds
   when the database first recorded the old revision entering the

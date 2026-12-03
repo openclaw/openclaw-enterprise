@@ -1,6 +1,6 @@
-import { wirePolicy } from "./openshell-wire-policy.ts";
+import { wirePolicy } from "../sandbox/openshell/wire-policy.ts";
 import type { EgressAuthorityConfiguration } from "../../composition/egress-authority.ts";
-import { bindOpenShellExchange } from "./openshell-exchange-binding.ts";
+import { bindOpenShellExchange } from "../../backends/openshell/supervisor-middleware/binding.ts";
 import { openShellGitMiddleware, type OpenShellGitRuntime } from "./openshell-git-runtime.ts";
 import { repositoryGitDeliveryProfile, requireConfiguration } from "@openclaw-enterprise/contracts";
 import type {
@@ -31,21 +31,21 @@ import {
   RetryLaterError,
 } from "@openclaw-enterprise/occ";
 import { asRecord, immutableCopy, sha256Hex } from "@openclaw-enterprise/utils";
-import { type OpenShellGateway, openShellWorkspaceName } from "../../backends/openshell.ts";
+import { type OpenShellGateway, openShellWorkspaceName } from "../../backends/openshell/backend.ts";
 import {
   confirmSandboxAbsent,
   gatewayIdentityRefusal,
-} from "../sandbox/openshell-gateway-errors.ts";
+} from "../../backends/openshell/gateway-errors.ts";
 import {
   advertisesOpenShellExecutionProfile,
   openShellExchangeCapabilities as capabilities,
-} from "./openshell-exchange-capabilities.ts";
+} from "../../backends/openshell/supervisor-middleware/exchange-capabilities.ts";
 import { createOpenAiStaticProvider } from "./openai-provider.ts";
-import { openShellProtectedCodexArtifacts } from "../sandbox/openshell-codex-artifacts.ts";
+import { openShellProtectedCodexArtifacts } from "../sandbox/openshell/codex-artifacts.ts";
 import {
   assertBoundedWorkspaceNodeRule,
   workspaceNodePathFor,
-} from "../sandbox/openshell-workspace-node-policy.ts";
+} from "../sandbox/openshell/workspace-node-policy.ts";
 
 /** Whether `registration` is a registered supervisor middleware advertising no execution capability. */
 function registeredWithoutExecution(extensions: unknown, registration: string): boolean {

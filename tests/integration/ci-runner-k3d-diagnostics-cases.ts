@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -194,8 +194,9 @@ export async function checkBoundedAgentNamespaceActivity(t: TestContext) {
     kind: "watch" as const,
     clusterDirectory,
     captureBarrierDirectory: join(root, "state"),
-    podRecords: pods.length,
-    eventRecords: events.length,
+    // Each stream starts with its initial bookmark before the fixture records.
+    podRecords: pods.length + 1,
+    eventRecords: events.length + 1,
   };
   await writeK3dChildTest(join(root, "tests/integration/agent.test.mjs"), {
     ...watchCase,
@@ -340,15 +341,62 @@ export async function checkBoundedAgentNamespaceActivity(t: TestContext) {
   assert.doesNotMatch(pairText, /do-not-publish|unrelated system event/);
   assert.deepEqual(await readdir(clusterDirectory), []);
 
-  // A second cluster whose directory is gone fails the capture after the first cluster's
-  // watches started. The file still runs, and those watches are stopped: left running,
-  // their child processes would hold the runner until the watch timeout.
+  const transientRoot = await createRunnerFixture(t);
+  const child = "tests/integration/transient.test.ts";
+  const transient = await prepareK3dDiagnosticsRun(transientRoot, [
+    { path: child, expectedTests: ["short-lived Agent namespace"] },
+  ]);
+  const peer = await writeK3dKubectl(transientRoot, {
+    kind: "watch",
+    pods: [pod(false, "ADDED"), pod(false, "DELETED")],
+    events: [event("occ-agent-a", "short", "ShortLived", "Created and deleted", 1)],
+    transientDirectory: transientRoot,
+  });
+  await writeK3dChildTest(join(transientRoot, child), {
+    kind: "transient",
+    directory: transientRoot,
+  });
+  const short = runRunnerSync(transient.args, { OCC_KUBECTL_BIN: peer });
+  assert.equal(short.status, 0, short.stderr);
+  assert.doesNotMatch(short.stderr, /Agent namespace activity unavailable/);
+  for (const kind of ["pods", "events"]) {
+    assert.equal(await readFile(join(transientRoot, `${kind}.observed`), "utf8"), "done");
+  }
+  const transientReport = await readRecord(`${transient.statePath}.diagnostics.json`);
+  const timeline = firstRecord(transientReport.agentNamespaces, "short-lived namespace");
+  assert.deepEqual(
+    records(timeline.pods, "short-lived Pod").map(({ watch }) => watch),
+    ["ADDED", "DELETED"],
+  );
+  assert.equal(firstRecord(timeline.events, "short-lived Event").reason, "ShortLived");
+  assert.deepEqual(await readdir(transient.clusterDirectory), []);
+
+  // Losing a second cluster's directory must not discard the healthy cluster's capture.
+  // The same namespace name on another cluster is insufficient to attribute
+  // its Events when that cluster's own Pod watch is unavailable.
+  const eventOnly = join(root, "event-only");
+  await mkdir(eventOnly);
+  const eventPeer = await writeK3dKubectl(eventOnly, {
+    kind: "watch",
+    pods,
+    events,
+    unavailable: "pods",
+  });
   const brokenStatePath = join(root, "state/k3d-broken.json");
   await writeJson(brokenStatePath, {
     lane: "k3d-lane",
     prefix: "openclaw-ci-k3d-lane-3456789abcde",
     resources: [
       ...array((await readRecord(statePath)).resources, "prepared resources"),
+      {
+        kind: "k3d-cluster",
+        status: "ready",
+        name: "event-only",
+        directory: eventOnly,
+        kubeconfig: join(eventOnly, "kubeconfig"),
+        context: "k3d-event-only",
+        kubectl: eventPeer,
+      },
       {
         kind: "k3d-cluster",
         status: "ready",
@@ -391,7 +439,77 @@ export async function checkBoundedAgentNamespaceActivity(t: TestContext) {
     broken.stderr,
     /Agent namespace activity unavailable for tests\/integration\/agent\.test\.mjs/,
   );
+  const partial = await readRecord(`${brokenStatePath}.diagnostics.json`);
+  assert.deepEqual(records(partial.agentNamespaces, "surviving captures").map(captureFields), [
+    singleCapture,
+  ]);
+  assert.equal(
+    (await readdir(eventOnly)).some((name) => name.startsWith("agent-activity-")),
+    false,
+  );
   assert.deepEqual(await readdir(clusterDirectory), []);
+
+  await t.test(
+    "reports failed raw watch cleanup without losing either cluster's evidence",
+    {
+      skip:
+        process.platform === "win32" || process.getuid?.() === 0
+          ? "requires unprivileged POSIX directory permissions"
+          : false,
+    },
+    async (t) => {
+      const root = await createRunnerFixture(t);
+      const protectedDirectory = join(root, "private-watch-path");
+      await mkdir(protectedDirectory);
+      const file = "tests/integration/unlink.test.ts";
+      const run = await prepareK3dDiagnosticsRun(root, [
+        { path: file, expectedTests: ["close directory"] },
+      ]);
+      const state = await readRecord(run.statePath);
+      await writeJson(run.statePath, {
+        ...state,
+        resources: [
+          ...array(state.resources, "prepared clusters"),
+          {
+            kind: "k3d-cluster",
+            status: "ready",
+            name: "protected-cluster",
+            directory: protectedDirectory,
+            kubeconfig: join(protectedDirectory, "kubeconfig"),
+            context: "k3d-protected",
+          },
+        ],
+      });
+      await writeK3dChildTest(join(root, file), {
+        ...watchCase,
+        name: "close directory",
+        id: "unlink",
+        clusterDirectory: run.clusterDirectory,
+        captureBarrierDirectory: join(root, "state"),
+        protectedDirectory,
+      });
+      const peer = await writeK3dKubectl(root, { kind: "watch", pods, events });
+      try {
+        const result = runRunnerSync(run.args, { OCC_KUBECTL_BIN: peer });
+        assert.equal(result.status, 0, result.stderr);
+        assert.match(result.stderr, /Could not remove all private Agent watch files/);
+        assert.doesNotMatch(result.stderr, /private-watch-path|agent-activity-|do-not-publish/);
+        const report = await readRecord(`${run.statePath}.diagnostics.json`);
+        assert.deepEqual(records(report.agentNamespaces, "retained clusters").map(captureFields), [
+          singleCapture,
+          { ...singleCapture, cluster: "protected-cluster" },
+        ]);
+        assert.deepEqual(await readdir(run.clusterDirectory), []);
+        const retained = await readdir(protectedDirectory);
+        assert.equal(retained.length, 2);
+        for (const kind of ["pods", "events"]) {
+          assert.ok(retained.some((name) => name.endsWith(`-${kind}.ndjson`)));
+        }
+      } finally {
+        await chmod(protectedDirectory, 0o700);
+      }
+    },
+  );
 }
 
 export async function checkMixedPrecisionEventOrder() {
@@ -612,6 +730,9 @@ export async function checkFailedWaitContainerLog(t: TestContext) {
   assert.equal(report.preparationId, createHash("sha256").update(state.prefix).digest("hex"));
   assert.ok(!JSON.stringify(summary).includes(provenanceCanary));
   assert.ok(!text.includes(provenanceCanary));
+  const retained = firstRecord(report.agentNamespaces, "Pod capture after Event watch exit");
+  assert.equal(firstRecord(retained.pods, "retained Pod").name, "gateway-0");
+  assert.deepEqual(retained.events, []);
   const containerLogs = records(report.containerLogs, "failed wait container logs");
   // Only the failed wait writes a record: not the wait that settled, not the passing file.
   assert.equal(containerLogs.length, 1);
