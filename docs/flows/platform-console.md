@@ -269,7 +269,7 @@ into `openclaw.json`.
 
 `agents/detail.mts:renderAgentDetail` keeps the shell and version controls
 mounted between tab visits. Tabs share Configuration and revision reads.
-Workspace URLs skip those reads. `updateDetailAccess` uses Agent permissions
+Workspace URLs skip those reads. `updateDetailAccess` uses confirmed Agent permissions
 and readable revision data to hide tabs and discard a panel that loses access.
 The first available tab takes its place. Callers who cannot edit or deploy the
 draft see an access badge. The native access check separately controls chat.

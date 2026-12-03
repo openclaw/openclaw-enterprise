@@ -14,7 +14,7 @@ import {
   SECRET_CREATE_MEMBER_DENIED,
   SLACK_SETUP_HINT,
 } from "../helpers/refusal-text.mjs";
-import { AGENT_CREATE_DENIED, DIAGNOSTICS_DENIED } from "../helpers/refusal-access.ts";
+import { AGENT_CREATE_DENIED } from "../helpers/refusal-access.ts";
 import {
   AGENT_READ,
   accessibleDescription,
@@ -52,7 +52,7 @@ function description(value: unknown): string {
 // user with a dead control and no why (finding D749). Each disabled control below is described
 // by the sentence a sighted reader sees beside it.
 
-test("a reader's disabled Deploy, diagnostics and authentication controls name their reasons", async (t) => {
+test("a reader's disabled Deploy and authentication controls name their reasons", async (t) => {
   const { fixture, namespace } = await createReadyConsoleNamespace(t, "Described reader");
   const agent: unknown = await fixture.createAgent(
     namespace.id,
@@ -69,10 +69,10 @@ test("a reader's disabled Deploy, diagnostics and authentication controls name t
   assertId(revision);
   const current = detailUrl(fixture, namespace.id, agent.id, revision.id, "deployment");
   await login(page, fixture, current, reader.credentials);
-  await page.getByText(DIAGNOSTICS_DENIED, { exact: true }).waitFor();
-  const run = page.getByRole("button", { name: "Run diagnostics for this version" });
-  assert.equal(await run.isDisabled(), true);
-  await expectReachableReason(page, run, DIAGNOSTICS_DENIED);
+  await page.getByText("View access", { exact: true }).waitFor();
+  await page
+    .getByRole("button", { name: "Run diagnostics for this version" })
+    .waitFor({ state: "hidden" });
 
   // The draft: Deploy needs Agent deploy.
   await page.goto(detailUrl(fixture, namespace.id, agent.id, "draft", "configuration").href);

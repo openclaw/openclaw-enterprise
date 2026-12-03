@@ -973,22 +973,14 @@ test("Run diagnostics access and outcomes", async (t) => {
 
   // Run diagnostics needs Agent operate. A reader without it saw the button enabled beside a
   // disabled Stop and Delete (now hidden), and its 403 landed below the fold at 1440 (finding 1992).
-  await t.test(
-    "Run diagnostics is disabled with its reason for a reader without operate",
-    async (t) => {
-      const version = await activeAgent();
-      const { page } = await newPage(t, fixture, { browser });
-      const { observations, run } = await openVersion(page, version, reader.credentials);
-      // The same answer that hides the Stop row disables Run diagnostics.
-      await page.waitForFunction(
-        () => globalThis.document.querySelector<HTMLElement>("section.stop-note")?.hidden === true,
-      );
-      const reason = observations.getByRole("status").filter({ hasText: DIAGNOSTICS_REASON });
-      await reason.waitFor();
-      assertPaint(await statusPaint(reason), "info", "diagnostics reason");
-      assert.equal(await run.isDisabled(), true);
-    },
-  );
+  await t.test("Run diagnostics is hidden for a reader without operate", async (t) => {
+    const version = await activeAgent();
+    const { page } = await newPage(t, fixture, { browser });
+    const { observations, run } = await openVersion(page, version, reader.credentials);
+    await page.getByText("View access", { exact: true }).waitFor();
+    await observations.waitFor({ state: "hidden" });
+    assert.equal(await run.count(), 0);
+  });
 
   // A 403 that still happens (the permission answer allowed it, the API refused) comes into view
   // below the button, which keeps focus (since #2779).

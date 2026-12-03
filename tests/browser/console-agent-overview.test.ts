@@ -2306,7 +2306,7 @@ test("Recovery offers no draft link without Configuration update or Agent deploy
     readLogs: true,
   });
   await recovery.getByText("v2 deployment failed").waitFor();
-  await page.getByRole("button", { name: "Open draft" }).first().waitFor();
+  assert.equal(await page.getByRole("button", { name: "Open draft" }).count(), 0);
   await waitForIdleFetches(page);
   await assertOnlyRecoveryLogs(recovery);
 

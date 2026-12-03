@@ -233,11 +233,8 @@ for (const source of ["selected", "automatic", "overlapping refresh", "regrant"]
       }
       await card.getByText("Recorded outcome: Completed", { exact: true }).waitFor();
       release.resolve();
-      await page
-        .getByText("v1 remains selected for service. Browsing does not deploy or roll back.", {
-          exact: true,
-        })
-        .waitFor();
+      // The summary confirms the readback. The viewer has no draft or version-change actions.
+      assert.equal(await page.getByRole("button", { name: "Open draft", exact: true }).count(), 0);
       await waitForIdleFetches(page);
       assert.match(await page.locator("main").innerText(), /Selected for service\nv1/);
       assert.match(await activity.innerText(), /Recorded status: Completed/);

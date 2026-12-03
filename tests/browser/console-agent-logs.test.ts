@@ -31,7 +31,6 @@ import {
 import { grantRole } from "../helpers/iam-grants.ts";
 import { STOP_REQUESTED_FIRST_DEPLOYMENT } from "../helpers/refusal-text.mjs";
 import {
-  LOG_TEXT_DENIED,
   RUNTIME_STATUS_DENIED,
   RUNTIME_STATUS_OPERATE_DENIED,
   RUNTIME_STATUS_VERSION_UNREADABLE,
@@ -1655,23 +1654,10 @@ test("an operator without administer sees status but no log text and is never re
   await login(page, fixture, url, operator.credentials);
 
   await page.locator(".runtime-pod").getByRole("heading", { name: "Gateway" }).waitFor();
-  await page.getByText(LOG_TEXT_DENIED).waitFor();
+  await page.getByRole("tab", { name: "Runtime", selected: true }).waitFor();
+  assert.equal(await page.getByRole("log", { name: "Runtime log output" }).count(), 0);
   assert.equal(await page.getByText("operator must not see this").count(), 0);
-  // Every log control is disabled and described by the refusal beside it (finding D749), and
-  // Tab still reaches it (finding 2899).
-  const refusal = (await page.locator(".log-error").textContent())?.trim() ?? "";
-  assert.ok(refusal.startsWith(LOG_TEXT_DENIED));
-  for (const control of [
-    page.locator("#runtime-log-source"),
-    page.getByLabel("Previous instance"),
-    page.getByLabel("Include debug"),
-    page.getByRole("button", { name: "Follow" }),
-    page.getByRole("button", { name: "Refresh logs" }),
-    page.getByRole("button", { name: "Download" }),
-  ]) {
-    assert.equal(await control.isDisabled(), true);
-    await expectReachableReason(page, control, refusal);
-  }
+  assert.equal(await page.getByRole("button", { name: "Refresh logs" }).count(), 0);
   // The permission answer says log text is denied, so the read the API would refuse and audit
   // is never sent (finding D758).
   const denied = logRequests(requests, revisionId).length;
@@ -2504,40 +2490,41 @@ async function openUnreadableCurrent(
   const summary = page.getByRole("region", { name: "Agent state at a glance" });
   const shows = (pattern: RegExp) =>
     waitForCondition(async () => pattern.test(await summary.innerText()), String(pattern));
-  await shows(/Selected for service\s+A (newer )?version you cannot read/);
-  const versionContext = page.locator(".agent-version-context");
-  await versionContext.getByText(/version you cannot read remains selected/).waitFor();
+  await page
+    .getByText(actions.includes("operate") ? "Operator access" : "View access", {
+      exact: true,
+    })
+    .waitFor();
+  await page
+    .getByRole("tab", { name: tab === "logs" ? "Logs" : "Workspace files", selected: true })
+    .waitFor();
+  assert.equal(await summary.getByText("Selected for service", { exact: true }).isVisible(), false);
+  assert.equal(await page.getByRole("tab", { name: "Configuration", exact: true }).count(), 0);
 
   // Another session stops the Agent; the stop clears its selected version.
   const stopElsewhere = async () => {
     await logs.requestStop();
     await logs.clearActiveRevision(hidden.id);
   };
-  // The viewed version was selected for service, so it exists: once it is no longer selected the
-  // page names it in words, not by its ID as a version that may not exist.
-  const namesFormerVersion = async () => {
-    await page
-      .getByText("You cannot read the version that was selected for service, so", { exact: false })
-      .waitFor();
+  const expectNoUnreadableVersionDetails = async () => {
     const shown = await page.locator("main").innerText();
-    assert.doesNotMatch(shown, /does not exist/);
+    assert.doesNotMatch(shown, /does not exist|You cannot read the version that was selected/);
     assert.ok(!shown.includes(hidden.id.slice(0, 12)), shown);
   };
   return {
     grantVersion,
     hidden,
-    namesFormerVersion,
+    expectNoUnreadableVersionDetails,
     page,
     requests,
     shows,
     stopElsewhere,
-    versionContext,
   };
 }
 
 test("a refocus shows a stop made elsewhere while a version the caller cannot read was selected", async (t) => {
   const logs = await logsFixture(t);
-  const { namesFormerVersion, page, shows, stopElsewhere, versionContext } =
+  const { expectNoUnreadableVersionDetails, page, shows, stopElsewhere } =
     await openUnreadableCurrent(t, logs, "hidden-current-refocus", "configuration");
   await stopElsewhere();
   const agentReads = await settledFetches(page, logs.agentPath);
@@ -2546,26 +2533,15 @@ test("a refocus shows a stop made elsewhere while a version the caller cannot re
   await waitForSettledFetches(page, logs.agentPath, agentReads + 1);
   // The page applies the Agent's state in place, as a reload would show it.
   await shows(/Selected for service\s+None/);
-  await versionContext.getByText(/^No version is selected for service\./).waitFor();
-  await namesFormerVersion();
-
-  // Finding 3004: a tab built after the stop named the version as one that may not exist ("Version
-  // not found or not shared"), below the line that says it was selected for service.
-  const panelHeading = page.getByRole("heading", {
-    name: /^(You cannot read this version|Version not found or not shared)$/,
-  });
-  for (const name of ["Deployment", "Configuration"]) {
-    const tab = page.getByRole("tab", { name, exact: true });
-    await tab.click();
-    await waitForCondition(
-      async () => (await tab.getAttribute("aria-selected")) === "true",
-      `${name} selected`,
-    );
-    await waitForIdleFetches(page);
-    await waitForCondition(async () => (await panelHeading.count()) === 1, `${name} panel`);
-    assert.equal(await panelHeading.innerText(), "You cannot read this version", name);
-    await namesFormerVersion();
-  }
+  await expectNoUnreadableVersionDetails();
+  assert.equal(await page.getByRole("tab", { name: "Configuration", exact: true }).count(), 0);
+  await page.getByRole("tab", { name: "Deployment", exact: true }).click();
+  await waitForIdleFetches(page);
+  assert.equal(
+    await page.getByRole("heading", { name: "You cannot read this version" }).count(),
+    0,
+  );
+  await expectNoUnreadableVersionDetails();
 });
 
 // Finding 3012 (dogfood r63, D825): the stop showed only in the page summary, which at 390 px wide
@@ -2580,10 +2556,17 @@ for (const viewport of [
   test(`Logs of a version the caller cannot read show a stop and a redeploy made elsewhere at ${viewport.width}x${viewport.height}`, async (t) => {
     const logs = await logsFixture(t);
     const { fixture, namespace, agent, agentPath } = logs;
-    const { grantVersion, hidden, namesFormerVersion, page, requests, shows, stopElsewhere } =
-      await openUnreadableCurrent(t, logs, "hidden-current-poll", "logs", undefined, {
-        context: { viewport },
-      });
+    const {
+      grantVersion,
+      hidden,
+      expectNoUnreadableVersionDetails,
+      page,
+      requests,
+      shows,
+      stopElsewhere,
+    } = await openUnreadableCurrent(t, logs, "hidden-current-poll", "logs", undefined, {
+      context: { viewport },
+    });
     await page.getByText(RUNTIME_STATUS_VERSION_UNREADABLE, { exact: true }).waitFor();
     await page.locator(settledView).waitFor();
     await waitForIdleFetches(page);
@@ -2598,7 +2581,7 @@ for (const viewport of [
     await stopElsewhere();
     await settleAgentPoll(page, agentPath);
     await shows(/Selected for service\s+None/);
-    await namesFormerVersion();
+    await expectNoUnreadableVersionDetails();
     const STOPPED =
       "Stop requested. This Agent will not start again until a new version is deployed.";
     await notice.getByText(STOPPED, { exact: true }).waitFor();
@@ -2683,13 +2666,8 @@ test("a refocus recheck's older Agent answer leaves a newer poll's state", async
 test("Logs of a version a reader without operate cannot read show a stop made elsewhere", async (t) => {
   const logs = await logsFixture(t);
   const { fixture, agentPath } = logs;
-  const { namesFormerVersion, page, requests, shows, stopElsewhere } = await openUnreadableCurrent(
-    t,
-    logs,
-    "hidden-current-reader",
-    "logs",
-    ["read", "read_logs"],
-  );
+  const { expectNoUnreadableVersionDetails, page, requests, shows, stopElsewhere } =
+    await openUnreadableCurrent(t, logs, "hidden-current-reader", "logs", ["read", "read_logs"]);
   await page.getByText(RUNTIME_STATUS_DENIED, { exact: true }).waitFor();
   await waitForIdleFetches(page);
   const denied = authorizationDenials(fixture.auditSink).length;
@@ -2697,7 +2675,7 @@ test("Logs of a version a reader without operate cannot read show a stop made el
   await stopElsewhere();
   await advanceAgentPoll(page, agentPath);
   await shows(/Selected for service\s+None/);
-  await namesFormerVersion();
+  await expectNoUnreadableVersionDetails();
   await waitForIdleFetches(page);
   assert.equal(
     requests.some(({ path }) => path.endsWith("/runtime")),
@@ -3926,6 +3904,11 @@ test("Policy denials says a version runs without a Sandbox when only the log ans
     "read",
     "read_logs",
   ]);
+  grantRole(fixture.policy, reader.principal.id, {
+    id: "role-policy-log-editor",
+    namespaceId: namespace.id,
+    permissions: { agent: ["update"] },
+  });
   const logsPath = `${agentPath}/deployments/${revisionId}/runtime/logs`;
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
@@ -4162,6 +4145,7 @@ test("a status denial for one operator does not carry over to the next sign-in o
   const { fixture, namespace, agent, revisionId } = await logsFixture(t);
   const { account: reader } = await logsMember(fixture, namespace, "runtime-switch-reader", [
     "read",
+    "read_logs",
   ]);
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
@@ -4716,7 +4700,8 @@ test("a refused follow poll clears the shown output, Back rebuilds the view, and
   await leave();
   const wasPainted = await watchPainted(page, { text: "read before revoke" });
   await page.goBack();
-  await page.getByText(LOGS_CHANGED).waitFor();
+  await page.getByRole("heading", { name: "Configuration snapshot" }).waitFor();
+  assert.equal(await page.getByRole("tab", { name: "Logs", exact: true }).count(), 0);
   await waitForIdleFetches(page);
   assert.equal(await viewKept(page), false);
   assert.equal(await wasPainted(), false);

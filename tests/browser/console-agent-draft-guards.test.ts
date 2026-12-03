@@ -660,8 +660,11 @@ test("A policy read grant after the page loaded shows the policy on the first vi
   assert.equal(record(record(await (await answer).json()).data).sandboxPolicyRead, false);
   await settlePageRequests(page);
 
+  const policy = page.getByRole("tab", { name: "Policy denials", exact: true });
+  assert.equal(await policy.count(), 0);
   role.permissions.push({ action: "read", resourceKind: "sandbox_policy" });
-  await page.getByRole("tab", { name: "Policy denials", exact: true }).click();
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await policy.click();
   const tab = page.locator(".sandbox-policy");
   await tab.getByText("0 explicit rules", { exact: true }).waitFor();
   await settlePageRequests(page);

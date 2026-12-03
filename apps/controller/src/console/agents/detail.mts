@@ -1028,7 +1028,13 @@ export async function renderAgentDetail(
   const agentReadOnly = () => agentSaveDenial(callerPermissions, agent) !== undefined;
   // Channel saves that replace a bound Secret keep the draft changeable (finding 2444).
   const draftReadOnly = () => agentReadOnly() && channelsReadOnly();
-  const limitedAccess = () => draftReadOnly() && callerPermissions?.deploy === false;
+  // Use confirmed grants for presentation. The fallback permission record gates writes
+  // during a failed check while the editor retains its draft and recovery controls.
+  const limitedAccess = () =>
+    callerPermissions !== unconfirmedPermissions &&
+    callerPermissions?.update === false &&
+    callerPermissions.configurationUpdate === false &&
+    callerPermissions.deploy === false;
   const runtimeOnly = () => limitedAccess() && callerPermissions?.readLogs === false;
   const draftAvailable = () =>
     callerPermissionsSettled &&
@@ -2774,9 +2780,21 @@ export async function renderAgentDetail(
   }
   function snapshotUnavailable() {
     return (
-      selectedSnapshotDenied ||
-      (selected === "draft" && callerPermissions?.configurationRead === false) ||
-      (selected !== "draft" && revisionHidden(selected) && !viewedSnapshot)
+      selected !== "draft" &&
+      (selected === currentRevisionId || formerCurrent.has(selected)) &&
+      (selectedSnapshotDenied || (revisionHidden(selected) && !viewedSnapshot))
+    );
+  }
+
+  // An explicit historical link can point at a missing version. Preserve its recovery panel.
+  function explicitVersionUnavailable() {
+    return (
+      url.searchParams.has("revision") &&
+      selected !== "draft" &&
+      selected !== currentRevisionId &&
+      !formerCurrent.has(selected) &&
+      !viewedSnapshot &&
+      detailLoadFinished
     );
   }
 
@@ -2838,11 +2856,12 @@ export async function renderAgentDetail(
       pageDisclosure,
       limited || (selected !== "draft" && !["deployment", "access"].includes(selectedTab)),
     );
-    if (limited) {
-      showTabNotice("");
-    }
-    if (selectedTab !== availableTab(selectedTab)) {
+    // A refused Access read owns its own navigation and announcement.
+    if (selectedTab !== "access" && selectedTab !== availableTab(selectedTab)) {
       selectedTab = fallback;
+      if (selectedTab !== "configuration") {
+        showTabNotice("");
+      }
       if (mountedTab) {
         // Discard the parked view if its read permission is withdrawn.
         mountedTab.reusable = false;
@@ -3336,9 +3355,10 @@ export async function renderAgentDetail(
     setHidden(
       selectedVersionFact,
       limited &&
-        (!currentRevisionId ||
-          (!visibleRevisions.some(({ id }) => id === currentRevisionId) &&
-            viewedSnapshot?.id !== currentRevisionId)),
+        (currentRevisionId
+          ? !visibleRevisions.some(({ id }) => id === currentRevisionId) &&
+            viewedSnapshot?.id !== currentRevisionId
+          : !latest),
     );
     setHidden(latestDeploymentFact, limited && !latest);
     setHidden(
@@ -3346,7 +3366,8 @@ export async function renderAgentDetail(
       limited &&
         selectedVersionFact.hidden &&
         latestDeploymentFact.hidden &&
-        !runtimeFact.isConnected,
+        !runtimeFact.isConnected &&
+        !explicitVersionUnavailable(),
     );
     setHidden(deploymentEmpty, Boolean(latest) || latestRevisionResult?.status !== "fulfilled");
     // Keep an existing notice in place until permissions settle and recovery can render.
@@ -3417,7 +3438,7 @@ export async function renderAgentDetail(
         setDelayedText(latestDeploymentNote, "", "Reading deployment history.");
       }
       const hidden = accepted ?? [selected, currentRevisionId].find(revisionHidden);
-      setHidden(statusLine, limited || hidden === undefined);
+      setHidden(statusLine, (limited && !explicitVersionUnavailable()) || hidden === undefined);
       // The current version is known to exist, and so is one this tab deployed; a requested one
       // that is neither, such as one from an edited link, may not (findings D750, D751).
       setText(
@@ -3542,7 +3563,8 @@ export async function renderAgentDetail(
     const hiddenNotice = requestedHidden || acceptedHidden || newerHidden || failureBehindHidden;
     setHidden(
       statusLine,
-      limited || (!hiddenNotice && !failureBehindUnknown && !successBehindUnknown),
+      (limited && !explicitVersionUnavailable()) ||
+        (!hiddenNotice && !failureBehindUnknown && !successBehindUnknown),
     );
     if (!statusLine.hidden) {
       const unlistedSelection = `The ${selectionDescription}, ${shortId(currentRevisionId ?? "")},`;
@@ -4002,7 +4024,6 @@ export async function renderAgentDetail(
     // A denied read is audited, so reuse this tab's settled denial instead of asking per view.
     if (
       context.deniedReads?.has(snapshotPath) ||
-      (selected === "draft" && callerPermissions?.configurationRead === false) ||
       (await deployedVersionUnlisted()) ||
       (await currentVersionUnlisted())
     ) {
@@ -9028,7 +9049,8 @@ export async function renderAgentDetail(
   context.setTabNavigation((next, onBlocked) => {
     const nextRevision = next.searchParams.get("revision") ?? agent.activeRevisionId ?? "draft";
     const requestedTab = next.searchParams.get("tab");
-    const nextTab = availableTab(requestedTab);
+    // Let the Access panel normalize a History entry after its policy read was refused.
+    const nextTab = requestedTab === "access" && sharingTab ? "access" : availableTab(requestedTab);
     if (
       !context.isCurrent() ||
       deleting ||
@@ -9074,7 +9096,7 @@ export async function renderAgentDetail(
     configureRepositories =
       nextTab === "repositories" && next.searchParams.get("repositoryAccess") === "1";
     selectedTab = nextTab;
-    showTabNotice(limitedAccess() ? "" : unavailableTabNotice(requestedTab));
+    showTabNotice(unavailableTabNotice(requestedTab));
     void renderTab({ activated: true });
     // Logs scrolls to its output once that has loaded.
     if (linked?.open && nextTab !== "logs") {

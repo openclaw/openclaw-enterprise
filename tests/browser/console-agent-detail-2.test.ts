@@ -49,7 +49,7 @@ import {
   nativeAdminValues,
   omitNativeAdminStatusFields,
 } from "./console-agents-test-support.ts";
-import { STOP_REQUESTED, VERSION_READ_DENIED_HEADING } from "../helpers/refusal-text.mjs";
+import { STOP_REQUESTED } from "../helpers/refusal-text.mjs";
 import { liftRestriction, restrict } from "../helpers/iam-grants.ts";
 import {
   registerDeletionAndNavigationCases,
@@ -782,10 +782,10 @@ test("Agent sharing grants existing people exact discovery and native access, th
   const recipient = (await newPage(t, fixture, browserOptions)).page;
   const recipientRequests = apiRequests(recipient, fixture.origin);
   await login(recipient, fixture, detail, person.credentials);
-  // Agent sharing does not include version read, so the version pane says so.
-  await recipient
-    .getByRole("heading", { name: VERSION_READ_DENIED_HEADING, exact: true })
-    .waitFor();
+  // Agent sharing grants native access independently of version read.
+  await recipient.getByText("Operator access", { exact: true }).waitFor();
+  await recipient.getByRole("tab", { name: "Workspace files", selected: true }).waitFor();
+  assert.equal(await recipient.getByRole("tab", { name: "Configuration", exact: true }).count(), 0);
   // The policy reads are denied, so the sharing card is hidden instead of showing an error.
   await recipient.locator(".agent-access").waitFor({ state: "hidden" });
   assert.equal(
@@ -795,14 +795,12 @@ test("Agent sharing grants existing people exact discovery and native access, th
     0,
   );
   await recipient.getByRole("link", { name: "Open Agent UI" }).waitFor();
-  // A non-administrator never reads sharing policy: each denial would be audited. The link to
-  // the Access tab opens Configuration, and the strip has no Access tab.
+  // A non-administrator never reads sharing policy: each denial would be audited.
   assert.equal(
     await recipient.getByRole("region", { name: "Share Agent", exact: true }).count(),
     0,
   );
   assert.equal(await recipient.getByRole("tab", { name: "Access" }).count(), 0);
-  await recipient.getByRole("tab", { name: "Configuration", selected: true }).waitFor();
   assert.deepEqual(
     recipientRequests.filter((request) => request.path.includes("/iam/")),
     [],
@@ -857,9 +855,8 @@ test("Agent sharing grants existing people exact discovery and native access, th
     "Refreshed Agent permissions must match the Controller contract",
   );
   assert.equal(adviceBody.data.operate, true);
-  await recipient
-    .getByRole("heading", { name: VERSION_READ_DENIED_HEADING, exact: true })
-    .waitFor();
+  await recipient.getByRole("tab", { name: "Workspace files", selected: true }).waitFor();
+  assert.equal(await recipient.getByRole("tab", { name: "Configuration", exact: true }).count(), 0);
   await recipient.getByRole("button", { name: "Stop Agent", exact: true }).click();
   await recipient
     .getByRole("dialog")
