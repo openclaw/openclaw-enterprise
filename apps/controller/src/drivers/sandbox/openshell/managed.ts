@@ -887,6 +887,7 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
       revision.sandboxPolicy,
       undefined,
       this.nativeSourceOwner,
+      { allowRetainedOverlap: true },
     ).idle;
     const creationNetworks = asRecord(creationIdle.network_policies) ?? {};
     const creationLegacyRules = Object.entries(creationNetworks).filter(

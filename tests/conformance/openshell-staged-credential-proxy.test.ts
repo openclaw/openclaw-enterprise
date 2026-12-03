@@ -6333,3 +6333,201 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string) 
   ]);
   assert.deepEqual(f3.sandbox.spec.providers, [modelProviderName]);
 }
+
+test("OpenShell refuses fresh repository delivery with an overlapping model addition while preserving verified withdrawal on a retained pre-upgrade revision", async (t) => {
+  const f = await fixture(t);
+  const grants = [{ repository: "fixture/write", access: "read" as const }];
+  const repoRequests = openShellRepositoryCredentialRequests(grants);
+  const metadata: DeploymentRequestMatch = {
+    binary: "/usr/local/bin/gh",
+    host: "api.github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http", method: "GET", path: "/repos/fixture/write" },
+  };
+  const repository: DeploymentCredentialBinding = {
+    bindingRef: "repository",
+    sourceRef: { kind: "credential_source", namespaceId: namespace.id, id: "cs_retained_repo" },
+    consumer: { kind: "repository" },
+    projection: { environment: "GITHUB_TOKEN" },
+  };
+  const authorization = { header: "authorization" as const };
+  f.sourceVersions.set(repository.sourceRef.id, "gh-v1");
+
+  const baselineRule = {
+    name: "baseline",
+    binaries: [{ path: "/usr/bin/curl" }],
+    endpoints: [{ host: "example.com", ports: [443] }],
+  };
+  const baseline = { version: 1, network_policies: { baseline: baselineRule } };
+  const wildcardModelGrant: SandboxNetworkGrant = {
+    id: "wild-model",
+    binary: "/usr/bin/curl",
+    host: "*.openai.com",
+    ports: [{ from: 443, to: 443 }],
+  };
+  const context: CredentialDeploymentContext = {
+    ...f.context,
+    revision: {
+      ...f.context.revision,
+      sandboxPolicy: {
+        driverId: "sandbox",
+        implementation: "openshell",
+        version: 1,
+        defaults: { baseline: baselineRule },
+        additions: [wildcardModelGrant],
+        repositoryNetworkPolicy: admitRepositoryNetworkPolicy(grants, grants)!,
+      },
+      credentialDeployment: {
+        ...f.context.revision.credentialDeployment!,
+        networkAccessPolicy: { allowed: [request, ...repoRequests, metadata] },
+        bindings: [binding, repository],
+        injectionPolicies: [
+          injection,
+          {
+            bindingRef: repository.bindingRef,
+            allowedRequests: repoRequests.map((entry) => ({
+              ...entry,
+              presentation: authorization,
+            })),
+          },
+        ],
+      },
+    },
+  };
+
+  const allRoutes = narrowOpenShellRepositoryRoutes(
+    context.revision,
+    compileOpenShellCredentialPolicy(
+      context.revision.credentialDeployment!,
+      context.revision.sandboxPolicy!.defaults,
+    ).credentialRoutes,
+  );
+
+  // Fresh rendering and delivery refuse the overlapping wildcard addition.
+  assert.throws(
+    () => openShellRepositoryDeploymentPolicy(context.revision, baseline, allRoutes),
+    /overlap a staged credential route/,
+  );
+  f.sandbox.spec.policy = structuredClone(baseline);
+  f.state.policyStatus = {
+    revision: { version: 1, status: "POLICY_STATUS_LOADED", policy: structuredClone(baseline) },
+    active_version: 1,
+  };
+  await assert.rejects(
+    f.proxy.configureDeployment(context, {
+      ...configuration,
+      bindings: [
+        f.suppliedBinding,
+        {
+          binding: repository,
+          resolveCredential: async () => ({ credential: "synthetic-gh-token", version: "gh-v1" }),
+        },
+      ],
+      injectionPolicies: context.revision.credentialDeployment!.injectionPolicies,
+    }),
+    OpenShellCredentialDeliveryRefusedError,
+  );
+
+  // Reconstruct the pre-upgrade retained Sandbox state carrying the wildcard rule beside
+  // both the model and repository credential routes (create and attach the Providers cleanly,
+  // then load the pre-upgrade combined policy on the Sandbox).
+  const cleanContext: CredentialDeploymentContext = {
+    ...context,
+    revision: {
+      ...context.revision,
+      sandboxPolicy: { ...context.revision.sandboxPolicy!, additions: [] },
+    },
+  };
+  await f.proxy.configureDeployment(cleanContext, {
+    ...configuration,
+    bindings: [
+      f.suppliedBinding,
+      {
+        binding: repository,
+        resolveCredential: async () => ({ credential: "synthetic-gh-token", version: "gh-v1" }),
+      },
+    ],
+    injectionPolicies: context.revision.credentialDeployment!.injectionPolicies,
+  });
+  const preUpgrade = openShellRepositoryDeploymentPolicy(
+    context.revision,
+    baseline,
+    allRoutes,
+    false,
+    { allowRetainedOverlap: true },
+  );
+  const modelProviderName = openShellProviderName(binding.sourceRef.id);
+  const repoProviderName = openShellProjectedCredentialProviderName(
+    repository.sourceRef.id,
+    repository.projection.environment,
+  );
+  assert.deepEqual(
+    [...(f.sandbox.spec.providers ?? [])].sort(),
+    [modelProviderName, repoProviderName].sort(),
+  );
+  f.state.policyStatus = {
+    revision: {
+      version: 2,
+      status: "POLICY_STATUS_LOADED",
+      policy: structuredClone(preUpgrade.combined as Wire),
+    },
+    active_version: 2,
+  };
+  observeConfiguredPolicy(f, baseline);
+
+  // Tampering the retained wildcard rule fails closed without detaching any Provider.
+  const savedStatus = structuredClone(f.state.policyStatus);
+  const tampered = structuredClone(preUpgrade.combined as Wire);
+  record(tampered.network_policies)["oce-agent-wild-model"] = {
+    name: "oce-agent-wild-model",
+    binaries: [{ path: "/usr/bin/curl" }],
+    endpoints: [
+      {
+        host: "*",
+        ports: [443],
+        tls: "NETWORK_TLS_MODE_SKIP",
+        enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
+      },
+    ],
+  };
+  f.state.policyStatus = {
+    revision: { version: 2, status: "POLICY_STATUS_LOADED", policy: tampered },
+    active_version: 2,
+  };
+  await assert.rejects(
+    f.proxy.removeDeployment(context, {
+      targetRef: configuration.targetRef,
+      bindingRefs: [binding.bindingRef],
+    }),
+    (error: unknown) =>
+      error instanceof CredentialWithdrawalRefusedError &&
+      error.code === "CREDENTIAL_WITHDRAWAL_MISCONFIGURED",
+  );
+  assert.deepEqual(
+    [...(f.sandbox.spec.providers ?? [])].sort(),
+    [modelProviderName, repoProviderName].sort(),
+  );
+
+  // Restore exact retained policy: withdrawing the overlapped model binding strips both the
+  // model credential rule and the verified pre-upgrade wildcard addition, and detaches only
+  // the model Provider; subsequently withdrawing repository succeeds cleanly too.
+  f.state.policyStatus = savedStatus;
+  await f.proxy.removeDeployment(context, {
+    targetRef: configuration.targetRef,
+    bindingRefs: [binding.bindingRef],
+  });
+  assert.equal(
+    record(record(record(f.state.policyStatus.revision).policy).network_policies)[
+      "oce-agent-wild-model"
+    ],
+    undefined,
+  );
+  assert.deepEqual(f.sandbox.spec.providers, [repoProviderName]);
+
+  f.sandbox.spec.policy = structuredClone(baseline);
+  await f.proxy.removeDeployment(context, {
+    targetRef: configuration.targetRef,
+    bindingRefs: [repository.bindingRef],
+  });
+  assert.deepEqual(f.sandbox.spec.providers, []);
+});
