@@ -1511,6 +1511,18 @@ test("the direct credential reader refuses malformed tool data without echoing i
   assert.equal(failed.status, 7);
 });
 
+test("the direct credential reader reports a command it cannot start with the shell's exit codes", () => {
+  const launch = (command) =>
+    spawnSync(process.execPath, [directCredentialReader, command], { env: {}, encoding: "utf8" });
+  const missing = launch("/nonexistent/oce-direct-credential-command");
+  assert.equal(missing.status, 127);
+  assert.equal(missing.stderr, "Command not found. Check that it is installed and on PATH.\n");
+  // A directory is found but cannot be executed, even by root.
+  const notExecutable = launch(fileURLToPath(new URL(".", import.meta.url)));
+  assert.equal(notExecutable.status, 126);
+  assert.equal(notExecutable.stderr, "Cannot execute the command (EACCES). Check its permissions.\n");
+});
+
 test("stagedHarnessSupervisor forwards direct template placeholders in toolData for Dedicated OpenClaw and merges with repository toolData", async (t) => {
   const modelPlaceholder = `openshell:resolve:env:s${"a".repeat(64)}_OPENAI_API_KEY`;
   const crmPlaceholder = `openshell:resolve:env:s${"b".repeat(64)}_OCE_SRC_CRM`;

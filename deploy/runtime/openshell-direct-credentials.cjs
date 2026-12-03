@@ -53,8 +53,13 @@ const result = spawnSync(process.argv[2], process.argv.slice(3), {
   stdio: "inherit",
 });
 if (result.error) {
-  process.stderr.write("Cannot run the command.\n");
-  process.exit(127);
+  // Shell convention: 127 when the command is not found, 126 when it cannot be executed.
+  if (result.error.code === "ENOENT") {
+    process.stderr.write("Command not found. Check that it is installed and on PATH.\n");
+    process.exit(127);
+  }
+  process.stderr.write(`Cannot execute the command (${result.error.code}). Check its permissions.\n`);
+  process.exit(126);
 }
 if (result.signal) {
   process.kill(process.pid, result.signal);
