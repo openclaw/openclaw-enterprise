@@ -62,7 +62,13 @@ test(
     assert.deepEqual(choices.json().data, []);
     const direct = await inject("POST", path, { connectionTemplateId, oauthClientId });
     assert.equal(direct.statusCode, 409, direct.body);
-    assert.match(direct.body, /correct the connection template/);
+    assert.match(direct.body, /selected TokenService cannot renew OAuth grants/);
+    const unknown = await inject("POST", path, {
+      connectionTemplateId,
+      oauthClientId: `ccr_${randomUUID()}`,
+    });
+    assert.equal(unknown.statusCode, 409, unknown.body);
+    assert.match(unknown.body, /correct the connection template/);
     // A pending consent would block Client removal.
     assert.equal((await inject("DELETE", "/credential-clients/" + oauthClientId)).statusCode, 204);
     assert.deepEqual(await controller.cleanupCredentialClients(), []);
