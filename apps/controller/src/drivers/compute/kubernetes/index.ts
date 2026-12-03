@@ -405,6 +405,7 @@ import {
   withoutNetworkProfile,
 } from "./resources/network.ts";
 import {
+  includeDirectCredentialSkill,
   includeRepositoryRestSkill,
   REPOSITORY_CLIENT_BIN,
   repositoryNativeConfiguration,
@@ -15221,6 +15222,16 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       revision.repositoryCredentials.authorization === undefined
     ) {
       nativeConfiguration = includeRepositoryRestSkill(nativeConfiguration);
+    }
+    // Dedicated OpenClaw tools on OpenShell reach direct credentials only through the packaged reader.
+    const deployment = revision.credentialDeployment;
+    if (
+      revision.harness.id === "openclaw" &&
+      revision.harness.mode === "dedicated" &&
+      deployment?.driver.implementation === "openshell" &&
+      deployment.bindings.some(({ consumer }) => consumer.kind === "credential_source")
+    ) {
+      nativeConfiguration = includeDirectCredentialSkill(nativeConfiguration);
     }
     const admittedNativeConfiguration = this.gatewayNativeHookRelayConfiguration(
       revision,
