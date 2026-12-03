@@ -464,15 +464,14 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
       });
     }
     if (
-      (path === "/api/auth/providers/oidc/start" || path === "/api/auth/providers/google/start") &&
+      /^\/api\/auth\/providers\/(?:google|oidc(?:\/[a-z][a-z0-9-]{0,31})?)\/start$/.test(path) &&
       method === "POST"
     ) {
       // Keep the preview local; provider navigation needs real backend verification.
       return error(503);
     }
     if (
-      (path === "/api/auth/providers/oidc/result" ||
-        path === "/api/auth/providers/google/result") &&
+      /^\/api\/auth\/providers\/(?:google|oidc(?:\/[a-z][a-z0-9-]{0,31})?)\/result$/.test(path) &&
       method === "POST"
     ) {
       return response({ sessionKey: session.sessionKey });
