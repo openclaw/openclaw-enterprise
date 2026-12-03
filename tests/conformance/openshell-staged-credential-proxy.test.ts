@@ -3499,10 +3499,15 @@ test("the Worker re-admits a retained repository revision by destination, not by
   const publication = githubPullRequestCreationRequest("fixture/write");
   const git = openShellRepositoryCredentialRequests(grants);
   // Admitted before every process could use the Git routes: by grant, executable, then path.
-  const retained = [
+  const retained: DeploymentRequestMatch[] = [
     ...grants.flatMap((grant) =>
       RETAINED_GIT_EXECUTABLES.flatMap((binary) =>
-        openShellRepositoryCredentialRequests([grant]).map((request) => ({ ...request, binary })),
+        openShellRepositoryCredentialRequests([grant]).map(({ host, ports, requestPolicy }) => ({
+          binary,
+          host,
+          ports,
+          ...(requestPolicy && { requestPolicy }),
+        })),
       ),
     ),
     publication,
@@ -3547,9 +3552,11 @@ test("the Worker re-admits a retained repository revision by destination, not by
   // A request shaped for a whole-Agent Sandbox is not the OpenShell request.
   assert.equal(
     approved(
-      retained.map(({ binary: _binary, ...request }) => ({
-        ...request,
+      retained.map(({ host, ports, requestPolicy }) => ({
         subject: "agent" as const,
+        host,
+        ports,
+        ...(requestPolicy && { requestPolicy }),
       })),
     ),
     false,
