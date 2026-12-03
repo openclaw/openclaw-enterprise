@@ -1,4 +1,9 @@
-import { focusedDescription, focusedText, LIVE_BUTTON } from "./console-agents-ui-test-support.ts";
+import {
+  focusedDescription,
+  focusedText,
+  LIVE_BUTTON,
+  openCreateTab,
+} from "./console-agents-ui-test-support.ts";
 import assert from "node:assert/strict";
 import { createServer } from "node:https";
 import test, { type TestContext } from "node:test";
@@ -10,14 +15,14 @@ import {
 } from "../../packages/occ/src/index.ts";
 import { prepareOpenShellRepositorySource } from "../../apps/controller/src/composition/openshell-credential-admission.ts";
 import { sandboxNamespaceLifecycleBinding } from "../../apps/controller/src/composition/namespace-lifecycle.ts";
-import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell.ts";
-import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
-import type { OpenShellProviderResponse } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
+import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
+import type { OpenShellProviderResponse } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
 import { openShellWorkspaceProtocol } from "../helpers/openshell-workspace-protocol.ts";
 import { loadedProxyInstallation } from "../helpers/loaded-proxy-installation.ts";
 import { installationControllerOptions } from "../../apps/controller/src/composition/installation-config.ts";
-import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell-codex-artifacts.ts";
+import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import { OpenShellLegacyEgressProxyDriver } from "../../apps/controller/src/drivers/egress-proxy/openshell.ts";
 import type { Locator, Page, Response } from "playwright";
 import type { SandboxPolicyViewWire } from "../../packages/contracts/src/api/sandbox-policy.ts";
@@ -1325,7 +1330,8 @@ async function openRepositoryCreate(
   const requests = apiRequests(page, fixture.origin);
   const agents = `/namespaces/${namespaceId}/agents`;
   await login(page, fixture, `/console/agents/new?namespace=${namespaceId}`);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  // The tabbed form opens at once with No Preset.
+  await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Agent name", { exact: true }).fill("Scoped assistant");
   await page.getByLabel("Model credential", { exact: true }).selectOption("new");
   await page.getByLabel("API key", { exact: true }).fill("synthetic-console-model");
@@ -1335,6 +1341,7 @@ async function openRepositoryCreate(
   }
   await model.fill("gpt-5.1");
   await model.press("Tab");
+  await openCreateTab(page, "repositories");
   const mode = page.getByLabel("Repository access mode");
   await mode.waitFor();
   return { ...setup, page, requests, agents, mode };
@@ -1353,9 +1360,11 @@ test("Create Agent keeps the Runtime details focus ring above the deployment war
     context: { viewport: { width: 1024, height: 360 } },
   });
   await login(page, fixture, `/console/agents/new?namespace=${namespaceId}`);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Agent name", { exact: true }).fill("Scoped assistant");
+  await openCreateTab(page, "repositories");
   await repositoryCheckbox(page, tooling.repository).waitFor();
+  await openCreateTab(page, "basics");
   await page
     .getByLabel("Authentication method", { exact: true })
     .selectOption({ label: "Service Accounts" });
@@ -1376,10 +1385,18 @@ test("Create Agent keeps the Runtime details focus ring above the deployment war
   const summary = await runtime.boundingBox();
   assert.ok(bar && summary);
   await page.mouse.move(bar.x - 1, bar.y / 2);
+  // The summary can start behind the bar's last pixels, so wait for the wheel itself: a wheel
+  // that lands after Tab would move the summary again.
+  const wheeled = (await page.evaluate(() => globalThis.scrollY)) + Math.floor(summary.y - bar.y);
   await page.mouse.wheel(0, summary.y - bar.y);
   await waitForCondition(async () => {
     const box = await runtime.boundingBox();
-    return box && box.y < bar.y + bar.height && box.y + box.height > bar.y;
+    return (
+      (await page.evaluate(() => globalThis.scrollY)) >= wheeled &&
+      box &&
+      box.y < bar.y + bar.height &&
+      box.y + box.height > bar.y
+    );
   }, "the wheel moves Runtime details behind the action bar");
   assert.equal(await hasFocus(model), true);
 
@@ -1548,7 +1565,7 @@ test("a Namespace member enrolls a TokenService model credential before saving a
   const installationRead = responseTo(page, "GET", `${fixture.origin}/installation`);
   const namespaceRead = responseTo(page, "GET", `${fixture.origin}${namespace}/agent-capabilities`);
   await login(page, fixture, `/console/agents/new?namespace=${namespaceId}`, member.credentials);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
   assert.equal((await installationRead).status(), 403);
   const answer = await namespaceRead;
   assert.equal(answer.status(), 200);
@@ -1645,6 +1662,7 @@ test("Create Agent retains per-repository choices and requires a GitHub App Clie
   await page.waitForURL(/\/console\/agents(\?|$)/);
   await fixture.createSecret(namespaceId, "additional-model", "synthetic-additional-model");
   await page.getByRole("button", { name: "Create Agent", exact: true }).click();
+  await openCreateTab(page, "repositories");
   await mode.waitFor();
   assert.equal(await originalMode!.evaluate((node) => node.isConnected), false);
   assert.equal(
@@ -1664,6 +1682,7 @@ test("Create Agent retains per-repository choices and requires a GitHub App Clie
   ]);
   assert.equal(await access.inputValue(), "write");
   const save = page.getByRole("button", { name: "Save Agent draft" });
+  // The line that says why Save waits shows on Repositories too: it is outside the tab panels.
   await page
     .getByText(
       "Select a GitHub App Client and approved repository access before saving the Agent draft.",

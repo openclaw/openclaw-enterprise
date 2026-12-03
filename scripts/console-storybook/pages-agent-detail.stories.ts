@@ -9,6 +9,7 @@ export const SelectImportedRelease = story("pluginImportAgent");
 
 export const Draft = story("draft");
 export const Layout = story("agentDetailLayout");
+export const NativeHeaderRefresh = story("nativeHeaderRefresh");
 export const ChannelsAccessUnconfirmedOnRefocus = story("channelsAccessUnconfirmedOnRefocus", {
   openInNewTab: true,
 });
@@ -110,6 +111,8 @@ export const PluginAccountConsentStartDelayed = story("pluginAccountConsentStart
 export const PluginAccountTemplateNeedsClient = story("pluginAccountTemplateNeedsClient");
 export const PluginsPrefetchReturn = story("pluginsPrefetchReturn");
 export const PluginsSearchWhileLoading = story("pluginsSearchWhileLoading");
+export const PluginsConfiguredWhileLoading = story("pluginsConfiguredWhileLoading");
+export const PluginsAvailableWhileLoading = story("pluginsAvailableWhileLoading");
 export const PluginsUpdateDenied = story("pluginsUpdateDenied");
 export const DraftReader = story("draftReader");
 export const DraftSourcesOperateDenied = story("draftSourcesOperateDenied");

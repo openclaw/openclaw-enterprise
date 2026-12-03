@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import test from "node:test";
-import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell.ts";
-import { normalizeServiceUrl } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
-import { serviceTarget } from "../../apps/controller/src/drivers/sandbox/openshell-service-transport.ts";
+import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
+import { normalizeServiceUrl } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
+import { serviceTarget } from "../../apps/controller/src/backends/openshell/service-transport.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { grpc, loader, openShellService, type Grpc } from "../helpers/openshell-grpc-sdk.ts";
 import { buildEndpointInstallation } from "./sandbox-driver-installation-fixture.ts";

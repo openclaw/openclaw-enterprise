@@ -166,6 +166,7 @@ type StaticUpdateGuard = (
   ref: CredentialSourceReference,
   agents: PlatformReadView["agents"],
   signal: AbortSignal,
+  revisions?: PlatformReadView["revisions"],
 ) => Promise<void>;
 
 export class OCCTokenServiceDriver implements TokenServiceDriver {
@@ -593,33 +594,35 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
       checkLifecycle(update.lifecycleConfig);
     }
     let version: string | undefined;
-    const updated = await this.state.transact(async ({ namespaces, credentialSources, agents }) => {
-      const namespace = await namespaces.lockNamespace(ref.namespaceId);
-      if (namespace?.status !== "ready") {
-        throw new ResourceStateConflictError("The credential source Namespace is not ready.");
-      }
-      const found = this.ownedSource(
-        await credentialSources.lockCredentialSource(ref.namespaceId, ref.id),
-      );
-      if (found?.state !== "ready" || found.type !== "static") {
-        throw new ResourceStateConflictError("Only a ready static Source can be updated.");
-      }
-      if (update.secret) {
-        // Admission locks this Namespace and Source before requesting execution.
-        await this.staticUpdateGuard?.(ref, agents, signal);
-        const stored = encodeCredential(update.secret);
-        await withComputeAbortSignal(signal, () =>
-          this.store.update(this.storageRef(ref), stored.stored),
+    const updated = await this.state.transact(
+      async ({ namespaces, credentialSources, agents, revisions }) => {
+        const namespace = await namespaces.lockNamespace(ref.namespaceId);
+        if (namespace?.status !== "ready") {
+          throw new ResourceStateConflictError("The credential source Namespace is not ready.");
+        }
+        const found = this.ownedSource(
+          await credentialSources.lockCredentialSource(ref.namespaceId, ref.id),
         );
-        version = stored.version;
-      } else if (update.lifecycleConfig) {
-        await withComputeAbortSignal(signal, () =>
-          this.store.withValue(this.storageRef(ref), async () => undefined),
-        );
-      }
-      signal.throwIfAborted();
-      return found;
-    });
+        if (found?.state !== "ready" || found.type !== "static") {
+          throw new ResourceStateConflictError("Only a ready static Source can be updated.");
+        }
+        if (update.secret) {
+          // Admission locks this Namespace and Source before requesting execution.
+          await this.staticUpdateGuard?.(ref, agents, signal, revisions);
+          const stored = encodeCredential(update.secret);
+          await withComputeAbortSignal(signal, () =>
+            this.store.update(this.storageRef(ref), stored.stored),
+          );
+          version = stored.version;
+        } else if (update.lifecycleConfig) {
+          await withComputeAbortSignal(signal, () =>
+            this.store.withValue(this.storageRef(ref), async () => undefined),
+          );
+        }
+        signal.throwIfAborted();
+        return found;
+      },
+    );
     if (version) {
       await this.notifyCredentialUpdated(source, version, signal);
     }
@@ -664,6 +667,12 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     if (found?.state !== "ready") {
       throw new ResourceStateConflictError("The credential source is unavailable.");
     }
+    if (found.type === "oauth2-refresh-token") {
+      if (!this.oauth) {
+        throw new ResourceStateConflictError("OAuth custody is unavailable.");
+      }
+      return this.oauth.currentVersion(this.oauthAccount(ref), signal);
+    }
     if (found.type === "github-app-installation") {
       await this.assertCurrentGitHubAppSourceScope(found);
       return withComputeAbortSignal(signal, () =>
@@ -678,7 +687,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     );
   }
 
-  /** Confirm a projected Source (static or GitHub App) without returning credential bytes. */
+  /** Confirm a projected Source (static, GitHub App, or OAuth) without returning credential bytes. */
   async verifySourceProjection(
     source: TokenServiceSourceInstance,
     projected: ProjectedCredential,
@@ -696,6 +705,21 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     }
     if (found.type === "static") {
       return this.verifyStaticProjection(source, projected, signal);
+    }
+    if (found.type === "oauth2-refresh-token") {
+      if (!this.oauth) {
+        return { conflict: "OAuth custody is unavailable." };
+      }
+      return this.oauth.verifyProjection(
+        this.oauthAccount(ref),
+        projected,
+        (actualValue, candidateValue) => {
+          const actual = Buffer.from(actualValue);
+          const candidate = Buffer.from(candidateValue);
+          return actual.length === candidate.length && timingSafeEqual(actual, candidate);
+        },
+        signal,
+      );
     }
     if (found.type === "github-app-installation") {
       try {

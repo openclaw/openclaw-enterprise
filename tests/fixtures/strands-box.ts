@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { createConnection } from "node:net";
 import { join } from "node:path";
 import { addAbortSignal } from "node:stream";
-import type { strandsBoxResources } from "../../apps/controller/src/drivers/sandbox/strands-box-resources.ts";
+import type { strandsBoxResources } from "../../apps/controller/src/drivers/sandbox/strands-box/resources.ts";
 import {
   StrandsBoxSandboxDriver,
   type StrandsBoxOptions,
-} from "../../apps/controller/src/drivers/sandbox/strands-box.ts";
-import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box.ts";
+} from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
+import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts";
 import type { OpenClawConfigurationDocument } from "../../packages/contracts/src/index.ts";
 import { agentRuntimeConfiguration } from "../../packages/occ/src/agent-harness-topology.ts";
 import type { CleanupRegistrar } from "../helpers/cleanup-registrar.ts";

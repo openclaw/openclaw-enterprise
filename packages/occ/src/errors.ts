@@ -556,14 +556,17 @@ export class NetworkProxyEnforcementUnavailableError extends DependencyUnavailab
 }
 
 /**
- * An Agent's `harnessAuth` names a credential source its `credentialSources` list does not
- * hold. OCC raises it only after every source authorization, and the rule depends only on
- * the request and the Agent the caller may already update, so HTTP reports it as an invalid
- * request instead of hiding it as a scope miss.
+ * An Agent's `credentialSources` or `harnessAuth` breaks a caller-fixable binding rule (such as
+ * omitting the Harness source from `credentialSources`, omitting or forbidding `environment` on a
+ * bound source, or naming a reserved or duplicate direct placeholder variable). OCC raises it from
+ * request input validation or only after every source authorization, and each text is fixed, so
+ * HTTP reports it as an invalid request instead of hiding it as a scope miss.
  */
 export class AgentCredentialSourceBindingError extends ScopeViolationError {
-  constructor() {
-    super("The Harness credential source must be listed in the Agent's credentialSources.");
+  constructor(
+    message = "The Harness credential source must be listed in the Agent's credentialSources.",
+  ) {
+    super(message);
     this.name = "AgentCredentialSourceBindingError";
   }
 }

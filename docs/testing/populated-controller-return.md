@@ -94,17 +94,21 @@ Recovery must advance exactly one revision and preserve the completed initialize
 Job, Pod, and committed migration history. The test leaves Helm storage and hooks
 intact. It fails if Helm finishes before interruption.
 
-Both archive return modes use chart resource defaults. Compare fresh clusters with matching
-image digests and resource limits. Earlier fixtures used 1 CPU and 1 GiB.
-In `proof.json`, each API and worker Pod records its container limits (`null` if absent).
+Archive returns use chart resource defaults. Compare fresh clusters with matching image
+digests and limits. Earlier fixtures used 1 CPU and 1 GiB. `proof.json` records API
+and worker container limits (`null` if absent).
 
-Compare the previous, candidate, and returned rows in `proof.json` with the UTC
-times in the forward and return HTTP samples. Each initializer Job UID identifies
-its creation, start, and completion times. Archive rollback retains the candidate
-Job (`retainedFromCandidate: true`). Each Pod UID identifies its creation time,
-the running component container’s start, and the last transition of the current
-`Ready=True` condition. Missing or invalid times are omitted. Clocks can differ.
-Readiness alone cannot establish when a Pod served requests or how long an outage lasted.
+Compare previous, candidate, and returned `proof.json` rows with UTC HTTP samples.
+Initializer Jobs record UID and creation, start, and completion times. Archive
+rollback retains the candidate Job (`retainedFromCandidate: true`). Pods record UID,
+creation time, container start, and last `Ready=True` transition. Missing or invalid
+times are omitted.
+
+An API Pod's optional `apiStartup` gives process startup (`startupMs`) and phase
+durations (`phasesMs`) in milliseconds from its `listening` log. Pod and container
+identities must match before and after the read. Omission leaves timing unknown,
+including for older images. Clocks can differ. These observations cannot establish
+uninterrupted service or exact downtime.
 
 After the candidate acknowledges the new Agent, the previous image’s migrator
 must report completed history on the candidate database. If this check fails,
@@ -192,8 +196,11 @@ records when the helper observed the action finish, including an exact slot
 boundary. The last in-flight request and the final read can finish later.
 The final file write and time after the last response are outside coverage.
 
-Timed phases show elapsed milliseconds. `OBSERVED` summarizes action duration,
-request counts, the longest successful-response gap and unprobed slots.
+Timed phases show elapsed milliseconds. `OBSERVED` reports action duration,
+request counts, the longest gap between successful responses and unprobed slots.
+It includes the before and after counts (`n/a` if nothing succeeded, `unknown`
+for missing counts). A positive count after the last success means the final
+sample failed.
 These samples cover the fixture’s HTTPS route only. A passing rehearsal
 allows failed requests. Gaps cannot establish exact downtime.
 

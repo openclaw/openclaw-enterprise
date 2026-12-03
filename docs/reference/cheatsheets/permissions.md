@@ -20,7 +20,7 @@ override grants, and one action never implies another. See
 | `publish_plugins`    | Preview and publish a plugin release in one Namespace.                                                                                                                                                                          |
 | `read_logs`          | Read the exact Agent’s runtime log text without `administer`. Not granted by bootstrap; grant it through a Namespace Role.                                                                                                      |
 | `read_audit`         | Read selected audit metadata for one Agent. Requires a direct AccessBinding on the Agent and a human session.                                                                                                                   |
-| `read_audit_content` | Open the saved user message for a turn. Requires a human session and direct grants for both `read_audit` and `read_audit_content` on the Agent.                                                                                 |
+| `read_audit_content` | Open a linked user message, tool argument summary, or classifier reason. Requires a human session and direct grants for both `read_audit` and `read_audit_content` on the Agent.                                                |
 
 ## Resources and scopes
 

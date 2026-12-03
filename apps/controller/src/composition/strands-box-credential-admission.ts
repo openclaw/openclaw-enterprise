@@ -9,18 +9,18 @@ import {
 import { ResourceStateConflictError, type ControllerOptions } from "@openclaw-enterprise/occ";
 
 import { kubernetesNamespaceName } from "../drivers/compute/kubernetes/index.ts";
-import { StrandsBoxCredentialProxyDriver } from "../drivers/credential-proxy/strands-box.ts";
+import { StrandsBoxCredentialProxyDriver } from "../drivers/credential-proxy/strands-box/driver.ts";
 import {
   githubCredentialRule,
   type GitHubRepositoryRegistry,
 } from "../drivers/repo/github/access/registry.ts";
-import { StrandsBoxSandboxDriver } from "../drivers/sandbox/strands-box.ts";
-import { gitOperationsForGrant } from "../drivers/sandbox/strands-box-config.ts";
+import { StrandsBoxSandboxDriver } from "../drivers/sandbox/strands-box/driver.ts";
+import { gitOperationsForGrant } from "../drivers/sandbox/strands-box/config.ts";
 import {
   STOCK_RESPONSES_MATCH,
   supportsStockPolicy,
   validateStockRevision,
-} from "../drivers/sandbox/strands-box-model.ts";
+} from "../drivers/sandbox/strands-box/model.ts";
 import { resolveStagedRepositoryEligibility } from "./openshell-credential-admission.ts";
 
 function hasEmptyRepositorySelection(repositoryAccess: unknown): boolean {
@@ -94,12 +94,12 @@ export function admitStrandsBoxRepositoryCredentials(
       return undefined;
     }
     const gitRequests = strandsBoxRepositoryCredentialRequests(input.grants);
-    const publication = eligibility.pullRequestRepositories.map((repository) =>
-      strandsBoxPullRequestCreationRequest(repository),
-    );
     const apiEndpointConfigured = sandbox.configuredNetworkEndpoints.some(
       ({ host, ports }) => host === "api.github.com" && ports.includes(443),
     );
+    const publication = apiEndpointConfigured
+      ? eligibility.pullRequestRepositories.map(strandsBoxPullRequestCreationRequest)
+      : [];
     const publicNetworkRequests = apiEndpointConfigured
       ? input.grants.map(({ repository }) => strandsBoxRepositoryMetadataRequest(repository))
       : [];
@@ -163,8 +163,12 @@ export function strandsBoxAgentModelGrant({
             validRepositorySelection &&
             Object.keys(agent.plugins ?? {}).length === 0 &&
             agent.networkProxy === undefined &&
-            (grant.allowRepositoryAccess ||
-              !agent.credentialSources?.some(({ sourceId }) => sourceId !== grant.sourceId))
+            !agent.credentialSources?.some(
+              ({ sourceId, environment }) =>
+                sourceId !== grant.sourceId &&
+                environment === undefined &&
+                !grant.allowRepositoryAccess,
+            )
           );
         })();
   if (
