@@ -82,13 +82,9 @@ export function openShellBindingProviderName(
   binding: DeploymentCredentialBinding,
   nativeSourceOwner: boolean,
 ): string {
-  if (nativeSourceOwner) {
-    if (binding.consumer.kind === "repository") {
-      credentialPolicyFailure();
-    }
-    return openShellProviderName(binding.sourceRef.id);
-  }
-  return openShellCredentialProviderName(binding);
+  return nativeSourceOwner
+    ? openShellProviderName(binding.sourceRef.id)
+    : openShellCredentialProviderName(binding);
 }
 
 export function openShellCredentialProviderName(binding: DeploymentCredentialBinding): string {

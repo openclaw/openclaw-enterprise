@@ -1842,7 +1842,8 @@ test(
       [109, "preRuntimeAudit"],
       [110, "preDirectTemplateCredentialSources"],
       [111, "preSandboxAudit"],
-      [112, "preSandboxPolicyCapacity"],
+      [112, "preGitHubSourceLifecycle"],
+      [113, "preSandboxPolicyCapacity"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -2384,28 +2385,29 @@ async function assertOAuthSourcePublicationUpgrade(db, namespaceId, upgrade) {
      VALUES($1,'github-app',$2,'GitHub App','12345',$3,now())`,
     [clientId, namespaceId, instanceId],
   );
-  await assert.rejects(
-    db.app.query(
-      `INSERT INTO occ.credential_sources
+  // GitHub now records Provider ownership before enabling independent renewal.
+  const gitId = `cs_${randomUUID()}`;
+  await db.app.query(
+    `INSERT INTO occ.credential_sources
        (id,namespace_id,name,type,config,owner_capability,state,created_at,
         token_service_instance_id,github_app_client_id,github_app_scope)
        VALUES($1,$2,'GitHub','github-app-installation','{}','token_service','registering',
               now(),$3,$4,$5::jsonb)`,
-      [
-        `cs_${randomUUID()}`,
-        namespaceId,
-        instanceId,
-        clientId,
-        JSON.stringify({
-          appId: "12345",
-          installationId: "67890",
-          repositories: [{ repositoryId: "30001", repository: "acme/app" }],
-          permissions: { contents: "read", metadata: "read" },
-        }),
-      ],
-    ),
-    refused,
+    [
+      gitId,
+      namespaceId,
+      instanceId,
+      clientId,
+      JSON.stringify({
+        appId: "12345",
+        installationId: "67890",
+        repositories: [{ repositoryId: "30001", repository: "acme/app" }],
+        permissions: { contents: "read", metadata: "read" },
+      }),
+    ],
   );
+  await transition(gitId, "ready");
+  await assert.rejects(transition(gitId, "registering"), { code: "55000" });
 }
 
 async function seedGitHubRepoSource(db, namespaceId, instanceId) {
@@ -3294,7 +3296,8 @@ test(
       [109, "preRuntimeAudit"],
       [110, "preDirectTemplateCredentialSources"],
       [111, "preSandboxAudit"],
-      [112, "preSandboxPolicyCapacity"],
+      [112, "preGitHubSourceLifecycle"],
+      [113, "preSandboxPolicyCapacity"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -5685,7 +5688,8 @@ test(
       [109, "preRuntimeAudit"],
       [110, "preDirectTemplateCredentialSources"],
       [111, "preSandboxAudit"],
-      [112, "preSandboxPolicyCapacity"],
+      [112, "preGitHubSourceLifecycle"],
+      [113, "preSandboxPolicyCapacity"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -5843,7 +5847,8 @@ test(
       [109, "preRuntimeAudit"],
       [110, "preDirectTemplateCredentialSources"],
       [111, "preSandboxAudit"],
-      [112, "preSandboxPolicyCapacity"],
+      [112, "preGitHubSourceLifecycle"],
+      [113, "preSandboxPolicyCapacity"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -6075,7 +6080,8 @@ test(
       [109, "preRuntimeAudit"],
       [110, "preDirectTemplateCredentialSources"],
       [111, "preSandboxAudit"],
-      [112, "preSandboxPolicyCapacity"],
+      [112, "preGitHubSourceLifecycle"],
+      [113, "preSandboxPolicyCapacity"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -6104,7 +6110,8 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
-                [112, "ALTER TABLE"],
+                [113, "ALTER TABLE"],
+                [112, "CREATE INDEX"],
                 [111, "GRANT"],
                 [110, "CREATE FUNCTION"],
                 [108, "ALTER TABLE"],
@@ -6161,6 +6168,9 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
+        } else if (history === "preGitHubSourceLifecycle") {
+          // Reject the cleanup index after 0113 changes the Source constraints and grants.
+          failAt = "";
         } else if (history === "preSandboxAudit") {
           // Abort the final grant after the Sandbox table, index and headroom trigger exist.
           failAt =
@@ -6506,6 +6516,27 @@ test(
           await db.migrator.query(sql);
         }
         await assertHistoryRefused(db);
+      });
+    }
+    for (const [prefix, tag] of [
+      [110, "0111_direct_template_credential_sources"],
+      [111, "0112_sandbox_audit"],
+    ]) {
+      void context.test(`GitHub Source preview in the ${tag} slot`, async (child) => {
+        const db = await historyDatabase(child, fixture, "github_preview", { prefix });
+        const journal = JSON.parse(
+          await readFile(join(migrationsDirectory, "meta/_journal.json"), "utf8"),
+        );
+        const stock = journal.entries[prefix];
+        const github = journal.entries[112];
+        assert.equal(stock.tag, tag);
+        assert.equal(github.tag, "0113_github_source_lifecycle");
+        // Both previews applied the same GitHub SQL. Neither receipt proves that
+        // the published migration at that timestamp ran.
+        await installCanonicalPrefix(db, prefix + 1, {
+          entries: [{ ...github, idx: stock.idx, when: stock.when }],
+        });
+        await assertHistoryRefused(db, /applied receipts differ from canonical history/);
       });
     }
     void context.test("direct template preview in the GitHub narrowing slot", async (child) => {
@@ -7062,7 +7093,7 @@ test(
   requiresHistoryPostgres,
   async (t) => {
     const fixture = await migrationHistoryFixture();
-    const db = await historyDatabase(t, fixture, "policycapacity", { prefix: 112 });
+    const db = await historyDatabase(t, fixture, "policycapacity", { prefix: 113 });
     const namespaceId = await seedCanonicalData(db, {
       preset: true,
       computeAdmission: true,

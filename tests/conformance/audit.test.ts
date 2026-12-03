@@ -35,13 +35,14 @@ import {
 import { DependencyUnavailableError } from "../../packages/occ/src/index.ts";
 import managedMcpPolicyPlugin from "../../deploy/runtime/managed-mcp-policy/index.mjs";
 import { subscribeDedicatedCalls } from "../../deploy/runtime/managed-runtime-audit/dedicated.mjs";
-import { registerManagedMcpAudit } from "../../deploy/runtime/managed-runtime-audit/managed-mcp.mjs";
+import { registerManagedMcpAudit } from "../../deploy/runtime/managed-runtime-audit/managed-mcp.ts";
 import { createAuditSink } from "../../deploy/runtime/managed-runtime-audit/sink.mjs";
-import { createToolContentLinks } from "../../deploy/runtime/managed-runtime-audit/tool-content.mjs";
+import { createToolContentLinks } from "../../deploy/runtime/managed-runtime-audit/tool-content.ts";
 import {
   createToolAudit,
   registerCodexGuardianSubscription,
-} from "../../deploy/runtime/managed-runtime-audit/tools.mjs";
+  type GuardianEvent,
+} from "../../deploy/runtime/managed-runtime-audit/tools.ts";
 import { startAuditTranscriptPeer } from "../helpers/audit-transcript-peer.ts";
 import { selfSigned } from "../helpers/certificates.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
@@ -431,6 +432,7 @@ test("Codex shell commands and tool content links emit deterministic eventIds an
     emit(event: Record<string, unknown>) {
       emitted.push(event);
     },
+    requireRecord: async () => assert.fail("Expected observation without tool admission"),
   };
   const tools = createToolAudit(sink);
   // The Codex transcript mirror writes this shape for a native command item.
@@ -1189,11 +1191,10 @@ test("tool audit tracks 8 distinct human approvals, scopes beforeToolCall, clamp
       required.push(event);
     },
   };
-  const tools = createToolAudit(sink, undefined, undefined, undefined, (runId: string) =>
+  const tools = createToolAudit(sink, undefined, undefined, undefined, (runId) =>
     runId === "run_resolved" ? "ses_from_run" : undefined,
   );
-  const recordApproval = (input: Record<string, unknown>) =>
-    (tools.recordApproval as unknown as (arg: Record<string, unknown>) => void)(input);
+  const { recordApproval } = tools;
   const scope = { sessionId: "ses_1", runId: "run_1", toolCallId: "call_1" };
   tools.observeAgentEvent({
     ...scope,
@@ -1277,19 +1278,20 @@ test("tool audit tracks 8 distinct human approvals, scopes beforeToolCall, clamp
 
   // Guardian subscription ignores missing data and clamps NaN, pre-2020, and far-future timestamps.
   const recordedGuardian: Record<string, unknown>[] = [];
-  let handleGuardian!: (event: Record<string, unknown>) => void;
+  let handleGuardian: (event: GuardianEvent) => void = () =>
+    assert.fail("Expected Guardian subscription before delivering an event");
   registerCodexGuardianSubscription(
     {
       agent: {
         events: {
-          registerAgentEventSubscription(sub: { handle: typeof handleGuardian }) {
+          registerAgentEventSubscription(sub) {
             handleGuardian = sub.handle;
           },
         },
       },
     },
     () => ({
-      recordApproval(approval: Record<string, unknown>) {
+      recordApproval(approval) {
         recordedGuardian.push(approval);
       },
     }),

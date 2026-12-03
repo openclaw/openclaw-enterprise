@@ -20,8 +20,12 @@ export function testRepositoryAdmission(setup: RevisionSetup) {
     async (context) => {
       const repository = repositoryBoundary();
       const fixture = await setup(context, { repoDriver: repository.driver });
+      // The fixture Driver resolves 60 seconds. Give the revision less time.
+      const deadlineWallMs = Date.now() + 58_000;
       const { candidate } = await fixture.admitInitialRevision("repository-ordering", {
-        revision: { repositoryCredentials: repository.snapshot },
+        revision: {
+          repositoryCredentials: { ...repository.snapshot, deadlineWallMs },
+        },
       });
       const open = repository.driver.open;
       repository.driver.open = async (input, signal) => {
@@ -33,7 +37,9 @@ export function testRepositoryAdmission(setup: RevisionSetup) {
         assert.equal(attempt.admissionId, input.admissionId);
         assert.equal(attempt.repositoryRef, input.binding.repositoryRef);
         assert.equal(attempt.durationSeconds, input.durationSeconds);
-        assert.equal(attempt.deadlineWallMs, input.deadlineWallMs);
+        assert.ok(input.durationSeconds >= 1 && input.durationSeconds <= 58);
+        assert.equal(attempt.deadlineWallMs, deadlineWallMs);
+        assert.equal(input.deadlineWallMs, deadlineWallMs);
         return open(input, signal);
       };
       const material: string[] = [];

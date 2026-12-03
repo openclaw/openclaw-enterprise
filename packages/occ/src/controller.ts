@@ -854,9 +854,14 @@ export class OpenClawController {
   }
 
   async listCredentialClients(principalId: string) {
-    return this.composition.credentials.credentialClientAdministration.listCredentialClients(
-      principalId,
-    );
+    const clients =
+      await this.composition.credentials.credentialClientAdministration.listCredentialClients(
+        principalId,
+      );
+    const githubAppRegistration = this.composition.drivers.hasSelection("token_service")
+      ? this.selectedDriver("token_service").githubAppRegistration
+      : undefined;
+    return { clients, githubAppRegistration };
   }
 
   async createCredentialClient(
@@ -901,6 +906,10 @@ export class OpenClawController {
       audit,
       holdSession,
     );
+  }
+
+  async cleanupDeploymentSources(): Promise<void> {
+    return this.composition.credentials.managedCredentialSources.cleanupDeploymentSources();
   }
 
   async cleanupCredentialClients(): Promise<readonly ClientCleanupWarning[]> {
@@ -1950,6 +1959,11 @@ export class OpenClawController {
     options?: Parameters<ControllerTransactions["transact"]>[1],
   ): Promise<T> {
     return this.composition.transactions.transact(work, options);
+  }
+
+  /** Share one read snapshot, and so one IAM policy load, across the IAM decisions in `work`. */
+  async readSnapshot<T>(work: () => Promise<T>): Promise<T> {
+    return this.composition.transactions.readSnapshot(work);
   }
 
   /** Compensate a Driver side effect if the owning resource transaction fails. */

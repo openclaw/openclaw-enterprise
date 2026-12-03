@@ -86,6 +86,22 @@ isolates host-wide names; changing the directory alone does not.
 | `OCC_FIRST_AGENT_SMOKE_DIRECTORY` | `$RUNNER_TEMP/first-agent-smoke`, or `/tmp/first-agent-smoke` | Images, certificates, and Local Setup state.                                                                  |
 | `OCC_FIRST_AGENT_SMOKE_SLOT`      | `0`                                                           | `0`–`31`; selects distinct cluster, registry, and model names, port, and subnet. Also vary development ports. |
 
+### Find the registry after a failed image build
+
+The image command prints a unique owner label before asking Docker to start
+the registry. It also prints the path where Docker writes the container ID.
+If the command fails before it writes `images.json`, use the printed
+`docker ps -a --no-trunc --filter label=...` command on the same Docker daemon.
+A lost create reply can leave a container even when the ID file is empty or missing.
+
+The build step waits for its parallel commands before reporting failure. If a
+client lost its connection, check that the daemon has finished the original
+work. Keep the registry while an installer still needs it. Once it is unused,
+match the unique label to a single container and check the full ID against
+the ID file when available. Remove that container with
+`docker rm --force --volumes <full-container-id>`. If the identities disagree,
+leave the container in place. A later run can reuse the same slot name.
+
 ## Results and limits
 
 Inspect the **Build checkout images** and **Install, deploy, chat, stop and start**

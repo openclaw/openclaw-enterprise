@@ -187,6 +187,7 @@ export {
 export type {
   OAuthClient,
   GitHubAppClient,
+  GitHubAppRegistration,
   CredentialClient,
   OAuthClientAuthMethod,
 } from "./credential-clients.ts";
@@ -683,7 +684,7 @@ export interface GitHubAppInstallationScope {
 }
 
 export interface GitHubAppInstallationCredentialSource extends TokenServiceCredentialSource {
-  readonly state: "ready" | "deleting";
+  readonly state: CredentialSourceState;
   readonly type: "github-app-installation";
   readonly connectionTemplateId?: never;
   readonly clientId: string;

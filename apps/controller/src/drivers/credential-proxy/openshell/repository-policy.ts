@@ -132,6 +132,7 @@ export function narrowOpenShellRepositoryRoutes(
           route.host === host &&
           route.port === 443 &&
           route.path === requestPolicy.path &&
+          route.endpointPath === requestPolicy.path &&
           route.rules.length === 1 &&
           allowed?.method === requestPolicy.method &&
           allowed.path === requestPolicy.path,
@@ -145,6 +146,7 @@ export function narrowOpenShellRepositoryRoutes(
       !rules ||
       route.host !== "github.com" ||
       route.port !== 443 ||
+      route.endpointPath !== route.path ||
       route.rules.length !== 1 ||
       allowed?.method !== rules[0]?.allow.method ||
       allowed?.path !== route.path
@@ -160,6 +162,7 @@ export function openShellRepositoryDeploymentPolicy(
   revision: Readonly<AgentRevision>,
   baseline: Readonly<Record<string, unknown>>,
   routes: readonly OpenShellCredentialRoute[],
+  nativeSourceOwner = false,
 ): {
   readonly idle: Readonly<Record<string, unknown>>;
   readonly generic: Readonly<Record<string, unknown>>;
@@ -201,6 +204,7 @@ export function openShellRepositoryDeploymentPolicy(
     revision,
     snapshot,
     activeBindingRefs,
+    nativeSourceOwner,
   );
   const genericNetworks = asRecord(generic.network_policies);
   if (!genericNetworks) {

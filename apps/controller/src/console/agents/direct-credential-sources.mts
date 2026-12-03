@@ -536,6 +536,9 @@ export function createDirectCredentialSourcesEditor(
           environment: row.envInput.value.trim(),
         }))
         .filter((entry) => entry.sourceId.length > 0 && entry.environment.length > 0),
+    /** The name the rows show for a Source, when the Source list has it. */
+    sourceName: (sourceId: string): string | undefined =>
+      sources.find((source) => source.id === sourceId)?.name,
     validate: () => {
       for (const row of rows) {
         row.touched = true;
