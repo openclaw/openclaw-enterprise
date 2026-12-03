@@ -591,6 +591,76 @@ test("run keeps a failed file's whole messages, stacks and output in the diagnos
   assert.equal(record.output.omittedLines, 0);
 });
 
+test("run withholds a saved diagnostic field when its input limit splits a registered value", async (t) => {
+  const root = await createRunnerFixture(t);
+  const { statePath, resultsPath } = runnerArtifactPaths(root, "registered-bound");
+  const file = "tests/integration/registered-bound.test.ts";
+  const limit = 16_384;
+  const registered = "syntheticClippedPrivate_ending_not_a_secret";
+  const start = "ENOENT before limit\nBearer x1\nBearer y2\nBearer z3\n";
+  const lineGrowth = 3 * ("[redacted credential-bearing line]".length - "Bearer x1".length);
+  const beforeValue = (charactersAtBound: number) =>
+    start + "x".repeat(limit - start.length - lineGrowth - 1 - charactersAtBound) + "\n";
+  const cut = beforeValue(23) + registered + "\nEPIPE after limit";
+  const rawCut =
+    start +
+    "x".repeat(beforeValue(23).length - start.length - 521) +
+    "\n" +
+    "ENOENT earlier raw-cut detail " +
+    "n".repeat(490) +
+    "\n" +
+    registered +
+    "\n" +
+    "z".repeat(350);
+  assert.ok(cut.length < limit && rawCut.length > limit);
+  const messages = {
+    lf: cut,
+    crlf: cut.replaceAll("\n", "\r\n"),
+    rawCut,
+    endsAtBound: beforeValue(registered.length) + registered + "\nEPIPE after limit",
+    startsAtBound: beforeValue(0) + registered + "\nEPIPE after limit",
+    unrelated: "ENOENT separate failure\nEPIPE separate context",
+  };
+  const tests = Object.entries(messages).map(
+    ([name, message]) => `test("${name}", () => { throw new Error(${JSON.stringify(message)}); });`,
+  );
+  await writeFile(
+    join(root, file),
+    ['import test from "node:test";', ...tests, 'test("healthy", () => {});', ""].join("\n"),
+  );
+  await writeRunnerManifest(root, { lanes: { "registered-bound": { files: [{ path: file }] } } });
+  const run = runRunnerSync(laneArgs(root, "registered-bound", statePath, resultsPath), {
+    CI_RUNNER_REGISTERED_BOUND: registered,
+  });
+  assert.equal(run.status, 1);
+
+  const results: unknown = JSON.parse(await readFile(resultsPath, "utf8"));
+  assert(isRecord(results) && isRecord(results.counts));
+  assert.equal(results.counts.failed, Object.keys(messages).length);
+  assert.equal(results.counts.passed, 1);
+  assert.deepEqual(results.issues, []);
+  assert.match(run.stderr, /ENOENT before limit/);
+
+  const diagnostics: unknown = JSON.parse(await readFile(`${statePath}.diagnostics.json`, "utf8"));
+  assert(isRecord(diagnostics) && Array.isArray(diagnostics.failures));
+  const [failedFile]: unknown[] = diagnostics.failures;
+  assert(isRecord(failedFile) && Array.isArray(failedFile.tests));
+  const subsequent: unknown[] = failedFile.tests;
+  const rowFor = (name: keyof typeof messages) => {
+    const row = subsequent.find((entry) => isRecord(entry) && entry.name === name);
+    assert(isRecord(row), `missing diagnostics for ${name}`);
+    return row;
+  };
+  for (const name of ["lf", "crlf", "rawCut"] as const) {
+    const row = rowFor(name);
+    assert.equal(row.message, undefined, `saved diagnostics kept the affected ${name} message`);
+    assert.equal(typeof row.stack, "string");
+  }
+  assert.match(String(rowFor("endsAtBound").message), /\[env:CI_RUNNER_REGISTERED_BOUND\]/);
+  assert.match(String(rowFor("startsAtBound").message), /ENOENT before limit/);
+  assert.equal(rowFor("unrelated").message, messages.unrelated);
+});
+
 test("replacement readiness goes only to the failed attempt diagnostic output", async (t) => {
   const root = await createRunnerFixture(t);
   const { statePath, resultsPath } = runnerArtifactPaths(root, "replacement");
