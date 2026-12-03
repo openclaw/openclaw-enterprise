@@ -24,7 +24,7 @@ import (
 // controller downloads and network-policy probes, which only a real cluster proves
 // (see dev-up-openshell-k3d-real and local-first-agent-openshell-k3d-real).
 
-const profileTestDigest = "sha256:1fd9e1e807990e66c9486a28d3ce9d649fd7528df48d0e830d2de2148b52dfe5"
+const profileTestDigest = "sha256:bd9d96fe8c9dd178028e74a99f9212fc00098123bae238a25d340ad9426b646e"
 
 // fakeProfileCommands puts fake binaries on PATH. Each records its arguments and
 // answers only the listed cases, so a step that issues a new command fails.
@@ -319,9 +319,9 @@ func TestKubernetesOnlyOpenShellGatewayInstallsImportedImagesBehindAClusterIP(t 
 			// Fixed source pins guard the released default; candidate digests deliberately
 			// differ from the containerd manifests returned by the import fixture.
 			sources := []string{
-				"ghcr.io/nvidia/openshell/gateway:0.1.9@sha256:1fd9e1e807990e66c9486a28d3ce9d649fd7528df48d0e830d2de2148b52dfe5",
-				"ghcr.io/nvidia/openshell/sandbox:0.1.9@sha256:e57d07cd6cc1fc314b80368d6b51ec6fbf825fb62cd8f081312941180846866f",
-				"ghcr.io/nvidia/openshell/supervisor:0.1.9@sha256:f1ec231b5dbe5b6a40c33acb2ac847995aabb959a56134ef6d7d7aa4f43199d3",
+				"quay.io/ai-openshell/gateway:0.1.11@sha256:bd9d96fe8c9dd178028e74a99f9212fc00098123bae238a25d340ad9426b646e",
+				"quay.io/ai-openshell/sandbox:0.1.11@sha256:bb4acf54be4389e49bd51da83d6dbbd2c37e4ef889fc8e5b961f57179b7a77ae",
+				"quay.io/ai-openshell/supervisor:0.1.11@sha256:32be028b0d174e7e2144d3c373ff7b377110f2ed6456c51a2fbd0d66f5365820",
 			}
 			selection := candidateOpenShellEnvironment()
 			if candidate {
@@ -405,6 +405,7 @@ func TestKubernetesOnlyOpenShellGatewayInstallsImportedImagesBehindAClusterIP(t 
 				"--set-string=server.drivers.kubernetes.operatorNamespaceLabel=openshell.ai/openclaw-workspace=true",
 				// One OCC caller serves every Namespace; OpenShell's default of 1000 admissions is too low.
 				`--set=gatewayConfig.openshell\.gateway.mutation_admission_limit_per_caller=5000`,
+				`--set=gatewayConfig.openshell\.gateway.enable_gateway_service_routing=true`,
 				// Only in-cluster OCE components reach the gateway in this profile.
 				"--set=service.type=ClusterIP",
 			} {
@@ -515,7 +516,7 @@ func TestOpenShellImageImportRegistersThePodmanRecordedName(t *testing.T) {
 	state := kubernetesOnlyOpenShellState(t)
 	root := t.TempDir()
 	marker := filepath.Join(root, "staged")
-	source := "ghcr.io/nvidia/openshell/gateway@" + profileTestDigest
+	source := "quay.io/ai-openshell/gateway@" + profileTestDigest
 	staging := "openclaw-development/openshell-gateway:occ-dev-owned"
 	recorded := "localhost/" + staging
 	// The first import also loses its stream into the node, so the retry must

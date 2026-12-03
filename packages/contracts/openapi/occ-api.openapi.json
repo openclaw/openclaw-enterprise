@@ -315,7 +315,7 @@
       },
       "RegisterTokenServiceSourceBody": {
         "additionalProperties": false,
-        "description": "Register a managed static Source. Optionally supply connectionTemplateId. OCC validates the approved static Template before TokenService takes custody.",
+        "description": "Register a managed static Source. If you supply connectionTemplateId, OCC validates the static Template before TokenService takes custody.",
         "properties": {
           "config": {
             "additionalProperties": { "maxLength": 2048, "minLength": 1, "type": "string" },
@@ -1628,6 +1628,11 @@
             "pattern": "^https://[^\\s/]",
             "type": "string"
           },
+          "configured": {
+            "description": "Whether this version has a callback policy. If false, an administrator must save the Template settings before anyone can start consent.",
+            "readOnly": true,
+            "type": "boolean"
+          },
           "createdAt": { "type": "string" },
           "destinations": {
             "items": {
@@ -1644,24 +1649,6 @@
             "type": "array"
           },
           "issuer": { "maxLength": 2048, "pattern": "^https://[^\\s/]", "type": "string" },
-          "issuerVerification": {
-            "additionalProperties": false,
-            "description": "Present only after issuer metadata verifies this version's OAuth endpoints.",
-            "properties": {
-              "tokenEndpointAuthMethods": {
-                "items": {
-                  "anyOf": [
-                    { "const": "none", "type": "string" },
-                    { "const": "client_secret_basic", "type": "string" },
-                    { "const": "client_secret_post", "type": "string" }
-                  ]
-                },
-                "type": "array"
-              }
-            },
-            "required": ["tokenEndpointAuthMethods"],
-            "type": "object"
-          },
           "mcp": {
             "additionalProperties": false,
             "properties": {
@@ -1680,6 +1667,7 @@
           "observed": {
             "additionalProperties": false,
             "properties": {
+              "authorizationResponseIssParameterSupported": { "type": "boolean" },
               "authorizationUrl": {
                 "maxLength": 2048,
                 "pattern": "^https://[^\\s/]",
@@ -1735,9 +1723,14 @@
             "required": ["serverUrl", "resource", "issuers", "requestedScopes"],
             "type": "object"
           },
+          "redirectUri": {
+            "description": "Register this exact callback URI with the authorization server. OCC supplies it for configured Templates when it has a public origin.",
+            "readOnly": true,
+            "type": "string"
+          },
           "revocationUrl": { "maxLength": 2048, "pattern": "^https://[^\\s/]", "type": "string" },
           "scopes": {
-            "description": "Scopes approved by the administrator. An empty list leaves scope selection to the account owner and provider.",
+            "description": "Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource.",
             "items": {
               "maxLength": 512,
               "minLength": 1,
@@ -1752,6 +1745,11 @@
             "type": "string"
           },
           "tokenUrl": { "maxLength": 2048, "pattern": "^https://[^\\s/]", "type": "string" },
+          "useSharedCallback": {
+            "description": "Whether this version uses /oauth/callback and requires a matching iss parameter on every response, including errors. Manual Templates use the saved choice. For configured MCP Templates, discovery determines whether the issuer supports iss.",
+            "readOnly": true,
+            "type": "boolean"
+          },
           "version": { "minimum": 1, "type": "integer" }
         },
         "required": [
@@ -1764,7 +1762,9 @@
           "tokenUrl",
           "destinations",
           "scopes",
-          "authorizationParameters"
+          "authorizationParameters",
+          "useSharedCallback",
+          "configured"
         ],
         "title": "OAuth connection template version",
         "type": "object"
@@ -1818,7 +1818,7 @@
             "minItems": 1,
             "type": "array"
           },
-          "mode": { "const": "static_bearer", "type": "string" },
+          "mode": { "const": "static", "type": "string" },
           "templateId": {
             "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
             "type": "string"
@@ -12454,18 +12454,18 @@
                           "current": {
                             "authorizationParameters": {},
                             "authorizationUrl": "https://accounts.example.com/authorize",
+                            "configured": true,
                             "createdAt": "2026-10-01T12:00:00.000Z",
                             "destinations": [
                               { "host": "api.example.com", "path": "/profile", "port": 443 }
                             ],
                             "issuer": "https://accounts.example.com",
-                            "issuerVerification": {
-                              "tokenEndpointAuthMethods": ["client_secret_basic"]
-                            },
                             "mode": "manual",
+                            "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
                             "scopes": ["profile.read"],
                             "templateId": "ctp_123e4567-e89b-42d3-a456-426614174000",
                             "tokenUrl": "https://accounts.example.com/token",
+                            "useSharedCallback": false,
                             "version": 2
                           },
                           "displayName": "Example account",
@@ -12484,7 +12484,6 @@
                     "meta": {
                       "additionalProperties": false,
                       "properties": {
-                        "redirectUri": { "type": "string" },
                         "requestId": {
                           "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                           "type": "string"
@@ -12619,7 +12618,7 @@
                         "type": "array"
                       },
                       "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
-                      "mode": { "const": "static_bearer", "type": "string" },
+                      "mode": { "const": "static", "type": "string" },
                       "namespaceId": {
                         "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                         "type": "string"
@@ -12677,7 +12676,7 @@
                         "type": "string"
                       },
                       "scopes": {
-                        "description": "Scopes approved by the administrator. An empty list leaves scope selection to the account owner and provider.",
+                        "description": "Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource.",
                         "items": {
                           "maxLength": 512,
                           "minLength": 1,
@@ -12691,6 +12690,11 @@
                         "maxLength": 2048,
                         "pattern": "^https://[^\\s/]",
                         "type": "string"
+                      },
+                      "useSharedCallback": {
+                        "default": false,
+                        "description": "Use /oauth/callback. Every authorization response, including errors, must then include an iss parameter that exactly matches the issuer. By default OCC derives the callback from the issuer, authorization URL and token URL.",
+                        "type": "boolean"
                       }
                     },
                     "required": [
@@ -12724,7 +12728,7 @@
                         "type": "string"
                       },
                       "scopes": {
-                        "description": "Scopes approved by the administrator. An empty list leaves scope selection to the account owner and provider.",
+                        "description": "Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource.",
                         "items": {
                           "maxLength": 512,
                           "minLength": 1,
@@ -12762,18 +12766,18 @@
                         "current": {
                           "authorizationParameters": {},
                           "authorizationUrl": "https://accounts.example.com/authorize",
+                          "configured": true,
                           "createdAt": "2026-10-01T12:00:00.000Z",
                           "destinations": [
                             { "host": "api.example.com", "path": "/profile", "port": 443 }
                           ],
                           "issuer": "https://accounts.example.com",
-                          "issuerVerification": {
-                            "tokenEndpointAuthMethods": ["client_secret_basic"]
-                          },
                           "mode": "manual",
+                          "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
                           "scopes": ["profile.read"],
                           "templateId": "ctp_123e4567-e89b-42d3-a456-426614174000",
                           "tokenUrl": "https://accounts.example.com/token",
+                          "useSharedCallback": false,
                           "version": 1
                         },
                         "displayName": "Example account",
@@ -12791,7 +12795,6 @@
                     "meta": {
                       "additionalProperties": false,
                       "properties": {
-                        "redirectUri": { "type": "string" },
                         "requestId": {
                           "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                           "type": "string"
@@ -12960,6 +12963,7 @@
                     "data": {
                       "additionalProperties": false,
                       "properties": {
+                        "authorizationResponseIssParameterSupported": { "type": "boolean" },
                         "authorizationUrl": {
                           "maxLength": 2048,
                           "pattern": "^https://[^\\s/]",
@@ -13041,7 +13045,6 @@
                     "meta": {
                       "additionalProperties": false,
                       "properties": {
-                        "redirectUri": { "type": "string" },
                         "requestId": {
                           "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                           "type": "string"
@@ -13279,18 +13282,18 @@
                         "current": {
                           "authorizationParameters": {},
                           "authorizationUrl": "https://accounts.example.com/authorize",
+                          "configured": true,
                           "createdAt": "2026-10-01T12:00:00.000Z",
                           "destinations": [
                             { "host": "api.example.com", "path": "/profile", "port": 443 }
                           ],
                           "issuer": "https://accounts.example.com",
-                          "issuerVerification": {
-                            "tokenEndpointAuthMethods": ["client_secret_basic"]
-                          },
                           "mode": "manual",
+                          "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
                           "scopes": ["profile.read"],
                           "templateId": "ctp_123e4567-e89b-42d3-a456-426614174000",
                           "tokenUrl": "https://accounts.example.com/token",
+                          "useSharedCallback": false,
                           "version": 2
                         },
                         "displayName": "Example account",
@@ -13308,7 +13311,6 @@
                     "meta": {
                       "additionalProperties": false,
                       "properties": {
-                        "redirectUri": { "type": "string" },
                         "requestId": {
                           "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                           "type": "string"
@@ -13457,7 +13459,7 @@
                         "type": "array"
                       },
                       "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
-                      "mode": { "const": "static_bearer", "type": "string" }
+                      "mode": { "const": "static", "type": "string" }
                     },
                     "required": ["mode", "destinations"],
                     "type": "object"
@@ -13507,7 +13509,7 @@
                         "type": "string"
                       },
                       "scopes": {
-                        "description": "Scopes approved by the administrator. An empty list leaves scope selection to the account owner and provider.",
+                        "description": "Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource.",
                         "items": {
                           "maxLength": 512,
                           "minLength": 1,
@@ -13521,6 +13523,11 @@
                         "maxLength": 2048,
                         "pattern": "^https://[^\\s/]",
                         "type": "string"
+                      },
+                      "useSharedCallback": {
+                        "default": false,
+                        "description": "Use /oauth/callback. Every authorization response, including errors, must then include an iss parameter that exactly matches the issuer. By default OCC derives the callback from the issuer, authorization URL and token URL.",
+                        "type": "boolean"
                       }
                     },
                     "required": [
@@ -13549,7 +13556,7 @@
                       },
                       "mode": { "const": "mcp_discovery", "type": "string" },
                       "scopes": {
-                        "description": "Scopes approved by the administrator. An empty list leaves scope selection to the account owner and provider.",
+                        "description": "Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource.",
                         "items": {
                           "maxLength": 512,
                           "minLength": 1,
@@ -13587,18 +13594,18 @@
                         "current": {
                           "authorizationParameters": {},
                           "authorizationUrl": "https://accounts.example.com/authorize",
+                          "configured": true,
                           "createdAt": "2026-10-01T12:00:00.000Z",
                           "destinations": [
                             { "host": "api.example.com", "path": "/profile", "port": 443 }
                           ],
                           "issuer": "https://accounts.example.com",
-                          "issuerVerification": {
-                            "tokenEndpointAuthMethods": ["client_secret_basic"]
-                          },
                           "mode": "manual",
+                          "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
                           "scopes": ["profile.read"],
                           "templateId": "ctp_123e4567-e89b-42d3-a456-426614174000",
                           "tokenUrl": "https://accounts.example.com/token",
+                          "useSharedCallback": false,
                           "version": 2
                         },
                         "displayName": "Engineering account",
@@ -13616,7 +13623,6 @@
                     "meta": {
                       "additionalProperties": false,
                       "properties": {
-                        "redirectUri": { "type": "string" },
                         "requestId": {
                           "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                           "type": "string"
@@ -13747,6 +13753,7 @@
                     "value": {
                       "data": [
                         {
+                          "allowedTokenUrls": ["https://accounts.example.com/token"],
                           "clientId": "example-client",
                           "createdAt": "2026-10-01T12:00:00.000Z",
                           "displayName": "Example provider client",
@@ -13770,6 +13777,17 @@
                           {
                             "additionalProperties": false,
                             "properties": {
+                              "allowedTokenUrls": {
+                                "description": "Exact token URLs for this Client. An empty list prevents code exchange and renewal.",
+                                "items": {
+                                  "maxLength": 2048,
+                                  "pattern": "^https://[^\\s/]",
+                                  "type": "string"
+                                },
+                                "readOnly": true,
+                                "type": "array",
+                                "uniqueItems": true
+                              },
                               "clientId": { "maxLength": 256, "minLength": 1, "type": "string" },
                               "createdAt": { "type": "string" },
                               "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
@@ -13801,6 +13819,7 @@
                               "clientId",
                               "tokenEndpointAuthMethod",
                               "issuer",
+                              "allowedTokenUrls",
                               "id",
                               "createdAt"
                             ],
@@ -13832,7 +13851,6 @@
                     "meta": {
                       "additionalProperties": false,
                       "properties": {
-                        "redirectUri": { "type": "string" },
                         "requestId": {
                           "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                           "type": "string"
@@ -13922,6 +13940,7 @@
                 "example": {
                   "summary": "Example request",
                   "value": {
+                    "allowedTokenUrls": ["https://accounts.example.com/token"],
                     "clientId": "example-client",
                     "clientSecret": "example-client-secret",
                     "displayName": "Example provider client",
@@ -13937,6 +13956,17 @@
                   {
                     "additionalProperties": false,
                     "properties": {
+                      "allowedTokenUrls": {
+                        "description": "Exact HTTPS token URLs this Client can use for code exchange and renewal. OCC matches the path and any query. Rotating the Client secret preserves this list.",
+                        "items": {
+                          "maxLength": 2048,
+                          "pattern": "^https://[^\\s/]",
+                          "type": "string"
+                        },
+                        "minItems": 1,
+                        "type": "array",
+                        "uniqueItems": true
+                      },
                       "clientId": { "maxLength": 256, "minLength": 1, "type": "string" },
                       "clientSecret": {
                         "maxLength": 4096,
@@ -13968,7 +13998,8 @@
                       "displayName",
                       "clientId",
                       "tokenEndpointAuthMethod",
-                      "issuer"
+                      "issuer",
+                      "allowedTokenUrls"
                     ],
                     "type": "object"
                   },
@@ -14007,6 +14038,7 @@
                     "summary": "Example response",
                     "value": {
                       "data": {
+                        "allowedTokenUrls": ["https://accounts.example.com/token"],
                         "clientId": "example-client",
                         "createdAt": "2026-10-01T12:00:00.000Z",
                         "displayName": "Example provider client",
@@ -14028,6 +14060,17 @@
                         {
                           "additionalProperties": false,
                           "properties": {
+                            "allowedTokenUrls": {
+                              "description": "Exact token URLs for this Client. An empty list prevents code exchange and renewal.",
+                              "items": {
+                                "maxLength": 2048,
+                                "pattern": "^https://[^\\s/]",
+                                "type": "string"
+                              },
+                              "readOnly": true,
+                              "type": "array",
+                              "uniqueItems": true
+                            },
                             "clientId": { "maxLength": 256, "minLength": 1, "type": "string" },
                             "createdAt": { "type": "string" },
                             "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
@@ -14059,6 +14102,7 @@
                             "clientId",
                             "tokenEndpointAuthMethod",
                             "issuer",
+                            "allowedTokenUrls",
                             "id",
                             "createdAt"
                           ],
@@ -14088,7 +14132,6 @@
                     "meta": {
                       "additionalProperties": false,
                       "properties": {
-                        "redirectUri": { "type": "string" },
                         "requestId": {
                           "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                           "type": "string"
@@ -14369,6 +14412,7 @@
                     "summary": "Example response",
                     "value": {
                       "data": {
+                        "allowedTokenUrls": ["https://accounts.example.com/token"],
                         "clientId": "example-client",
                         "createdAt": "2026-10-01T12:00:00.000Z",
                         "displayName": "Example provider client",
@@ -14390,6 +14434,17 @@
                         {
                           "additionalProperties": false,
                           "properties": {
+                            "allowedTokenUrls": {
+                              "description": "Exact token URLs for this Client. An empty list prevents code exchange and renewal.",
+                              "items": {
+                                "maxLength": 2048,
+                                "pattern": "^https://[^\\s/]",
+                                "type": "string"
+                              },
+                              "readOnly": true,
+                              "type": "array",
+                              "uniqueItems": true
+                            },
                             "clientId": { "maxLength": 256, "minLength": 1, "type": "string" },
                             "createdAt": { "type": "string" },
                             "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
@@ -14421,6 +14476,7 @@
                             "clientId",
                             "tokenEndpointAuthMethod",
                             "issuer",
+                            "allowedTokenUrls",
                             "id",
                             "createdAt"
                           ],
@@ -14450,7 +14506,6 @@
                     "meta": {
                       "additionalProperties": false,
                       "properties": {
-                        "redirectUri": { "type": "string" },
                         "requestId": {
                           "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                           "type": "string"
@@ -40395,18 +40450,18 @@
                           "current": {
                             "authorizationParameters": {},
                             "authorizationUrl": "https://accounts.example.com/authorize",
+                            "configured": true,
                             "createdAt": "2026-10-01T12:00:00.000Z",
                             "destinations": [
                               { "host": "api.example.com", "path": "/profile", "port": 443 }
                             ],
                             "issuer": "https://accounts.example.com",
-                            "issuerVerification": {
-                              "tokenEndpointAuthMethods": ["client_secret_basic"]
-                            },
                             "mode": "manual",
+                            "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
                             "scopes": ["profile.read"],
                             "templateId": "ctp_123e4567-e89b-42d3-a456-426614174000",
                             "tokenUrl": "https://accounts.example.com/token",
+                            "useSharedCallback": false,
                             "version": 2
                           },
                           "displayName": "Example account",
@@ -40769,6 +40824,7 @@
                     "value": {
                       "data": [
                         {
+                          "allowedTokenUrls": ["https://accounts.example.com/token"],
                           "clientId": "example-client",
                           "createdAt": "2026-10-01T12:00:00.000Z",
                           "displayName": "Example provider client",
@@ -40790,6 +40846,17 @@
                       "items": {
                         "additionalProperties": false,
                         "properties": {
+                          "allowedTokenUrls": {
+                            "description": "Exact token URLs for this Client. An empty list prevents code exchange and renewal.",
+                            "items": {
+                              "maxLength": 2048,
+                              "pattern": "^https://[^\\s/]",
+                              "type": "string"
+                            },
+                            "readOnly": true,
+                            "type": "array",
+                            "uniqueItems": true
+                          },
                           "clientId": { "maxLength": 256, "minLength": 1, "type": "string" },
                           "createdAt": { "type": "string" },
                           "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
@@ -40821,6 +40888,7 @@
                           "clientId",
                           "tokenEndpointAuthMethod",
                           "issuer",
+                          "allowedTokenUrls",
                           "id",
                           "createdAt"
                         ],
@@ -49678,7 +49746,7 @@
     },
     "/oauth/callback": {
       "get": {
-        "description": "Requires the signed-in human session that started the connection, permission to create a credential source in the starting Namespace, and a template available there. The provider redirects here with `state` and `code`, or with `error`. Browser success returns a small HTML page that confirms the saved Source to the initiating Console tab; other requests redirect to the console without the provider query.",
+        "description": "Requires the browser session that started consent, access to the Template and permission to create a Source in the Namespace. The provider returns `state` with either `code` or `error`. On success, the page confirms the saved Source to the initiating Console tab. Redirects to the Console omit the provider query. Every response, including an error, must include `iss` matching the saved issuer exactly.",
         "operationId": "completeNamespaceConnection",
         "parameters": [
           {
@@ -49690,7 +49758,7 @@
             },
             "in": "query",
             "name": "state",
-            "required": false,
+            "required": true,
             "schema": { "maxLength": 512, "type": "string" }
           },
           {
@@ -49718,7 +49786,103 @@
             "schema": { "maxLength": 256, "type": "string" }
           },
           {
-            "description": "Authorization server issuer. Must match the connection template when present. Required for code exchange if another issuer has a client registration when consent starts or when the callback arrives.",
+            "description": "The issuer must match the saved Template version exactly, including on error responses.",
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "https://accounts.example.com"
+              }
+            },
+            "in": "query",
+            "name": "iss",
+            "required": true,
+            "schema": { "maxLength": 2048, "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/html": {
+                "examples": {
+                  "example": {
+                    "summary": "Browser consent completion page",
+                    "value": "<!doctype html><html>Account connected</html>"
+                  }
+                },
+                "schema": { "type": "string" }
+              }
+            },
+            "description": "Browser consent completion page"
+          },
+          "303": {
+            "content": {
+              "application/json": {
+                "schema": { "description": "Redirect to the console with the connection outcome" }
+              }
+            },
+            "description": "Redirect to the console with the connection outcome"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/RATE_LIMITED" } },
+                "schema": { "description": "Too many requests; wait for Retry-After" }
+              }
+            },
+            "description": "Too many requests; wait for Retry-After"
+          }
+        },
+        "security": [{ "sessionCookie": [] }],
+        "summary": "Complete a browser connection for the signed-in person who started it",
+        "tags": ["Connections"],
+        "x-openclaw-permissions": [
+          { "action": "create", "resourceKind": "credential_source", "scope": "namespace" }
+        ]
+      }
+    },
+    "/oauth/callback/{callbackId}": {
+      "get": {
+        "description": "Requires the browser session that started consent, access to the Template and permission to create a Source in the Namespace. The provider returns `state` with either `code` or `error`. On success, the page confirms the saved Source to the initiating Console tab. Redirects to the Console omit the provider query. If a response includes `iss`, it must match the saved issuer exactly.",
+        "operationId": "completeNamespaceConnectionAtCallback",
+        "parameters": [
+          {
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "example-browser-bound-state"
+              }
+            },
+            "in": "query",
+            "name": "state",
+            "required": true,
+            "schema": { "maxLength": 512, "type": "string" }
+          },
+          {
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "example-provider-code"
+              }
+            },
+            "in": "query",
+            "name": "code",
+            "required": false,
+            "schema": { "maxLength": 4096, "type": "string" }
+          },
+          {
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "access_denied"
+              }
+            },
+            "in": "query",
+            "name": "error",
+            "required": false,
+            "schema": { "maxLength": 256, "type": "string" }
+          },
+          {
+            "description": "The issuer must match the saved Template version exactly, including on error responses.",
             "examples": {
               "example": {
                 "summary": "Example parameter; replace resource IDs with values from your Installation.",
@@ -49729,6 +49893,18 @@
             "name": "iss",
             "required": false,
             "schema": { "maxLength": 2048, "type": "string" }
+          },
+          {
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "pna_exsFLTf_QoGvUipvvQ"
+              }
+            },
+            "in": "path",
+            "name": "callbackId",
+            "required": true,
+            "schema": { "pattern": "^[A-Za-z0-9_-]{22}$", "type": "string" }
           }
         ],
         "responses": {

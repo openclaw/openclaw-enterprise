@@ -619,7 +619,17 @@ test("a held stock revision projects material only on its launcher and refuses m
   ]) {
     for (const override of [
       { networkAccessPolicy: { allowed: grants } },
-      { injectionPolicies: [{ bindingRef: "model", allowedRequests: grants }] },
+      {
+        injectionPolicies: [
+          {
+            bindingRef: "model",
+            allowedRequests: grants.map((request) => ({
+              ...request,
+              presentation: { header: "authorization" },
+            })),
+          },
+        ],
+      },
     ]) {
       const revision = { ...staged.revision, credentialDeployment: { ...deployment, ...override } };
       assert.throws(() => render({ ...staged, revision }, stagedOptions), refused);
@@ -896,13 +906,20 @@ test("staged Box with allowRepositoryAccess renders GitHub Git, PR API, gitconfi
         consumer: { kind: "repository" as const },
         projection: {
           environment: "GITHUB_TOKEN",
-          presentation: "github_repository" as const,
         },
       },
     ],
     injectionPolicies: [
       deployment.injectionPolicies[0]!,
-      { bindingRef: "repository", allowedRequests: [gitInfo, gitUpload, gitReceive, ghPrCreate] },
+      {
+        bindingRef: "repository",
+        allowedRequests: [
+          { ...gitInfo, presentation: { header: "authorization" } },
+          { ...gitUpload, presentation: { header: "authorization" } },
+          { ...gitReceive, presentation: { header: "authorization" } },
+          { ...ghPrCreate, presentation: { header: "authorization" } },
+        ],
+      },
     ],
     networkAccessPolicy: {
       allowed: [
@@ -1037,12 +1054,15 @@ test("staged Box with allowRepositoryAccess renders GitHub Git, PR API, gitconfi
           requirement: "api-key",
           connection: "default",
         },
-        projection: { environment: "VENDOR_API_KEY", presentation: "bearer" as const },
+        projection: { environment: "VENDOR_API_KEY" },
       },
     ],
     injectionPolicies: [
       ...repoDeployment.injectionPolicies,
-      { bindingRef: "plugin:vendor:api-key", allowedRequests: [vendorRequest] },
+      {
+        bindingRef: "plugin:vendor:api-key",
+        allowedRequests: [{ ...vendorRequest, presentation: { header: "authorization" } }],
+      },
     ],
     networkAccessPolicy: {
       allowed: [...repoDeployment.networkAccessPolicy.allowed, vendorRequest],

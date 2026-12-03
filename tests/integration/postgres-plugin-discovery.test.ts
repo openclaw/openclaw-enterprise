@@ -294,6 +294,7 @@ test(
       issuer: slot.issuer,
       displayName: "Slack public client",
       clientId: `slack-probe-${randomUUID()}`,
+      allowedTokenUrls: [template.json().data.current.tokenUrl],
       tokenEndpointAuthMethod: "none",
     });
     assert.equal(client.statusCode, 201, client.body);
@@ -379,6 +380,7 @@ test(
       issuer,
       displayName: "Google confidential client",
       clientId: `google-admission-${randomUUID()}`,
+      allowedTokenUrls: [tokenUrl],
       tokenEndpointAuthMethod: "client_secret_basic",
       clientSecret: randomUUID(),
     });
@@ -837,7 +839,7 @@ test(
     const slackBearerTemplate = await inject("POST", "/connection-templates", {
       namespaceId,
       displayName: "Slack static bearer",
-      mode: "static_bearer",
+      mode: "static",
       destinations: [{ ...slack.endpoint, method: "POST" }],
     });
     assert.equal(slackBearerTemplate.statusCode, 201, slackBearerTemplate.body);
@@ -1020,8 +1022,38 @@ test(
       app,
     );
     assert.equal(network.statusCode, 200, network.body);
+    // Exercise the same API and admission path with alternative declarations from
+    // the trusted Plugin Driver. The caller cannot choose a different header.
+    const override = await inject(
+      "POST",
+      `${url}/deploy`,
+      { presentation: { header: "x-api-key" } },
+      app,
+    );
+    assert.equal(override.statusCode, 400, override.body);
+    const describeDeployment = realPluginDriver.describeDeployment.bind(realPluginDriver);
+    let header: string | undefined;
+    const mock = t.mock.method(
+      realPluginDriver,
+      "describeDeployment",
+      async (input: Parameters<typeof describeDeployment>[0]) => {
+        const description = structuredClone(await describeDeployment(input));
+        for (const account of Object.values(description.credentials.account ?? {})) {
+          for (const rule of account.requests) {
+            Reflect.set(rule, "presentation", header === undefined ? undefined : { header });
+          }
+        }
+        return description;
+      },
+    );
+    for (header of [undefined, "invalid header", "x-api-key"]) {
+      const rejected = await inject("POST", `${url}/deploy`, {}, app);
+      assert.equal(rejected.statusCode, 409, rejected.body);
+    }
+    header = "Authorization";
     const deployed = await inject("POST", `${url}/deploy`, {}, app);
     assert.equal(deployed.statusCode, 202, deployed.body);
+    mock.mock.restore();
     const revisionId = deployed.json().data.id;
     const readRevision = (id: string) =>
       state.read((view) => view.revisions.findRevision(namespaceId, agentId, id));
@@ -1060,7 +1092,7 @@ test(
         requirement: "account",
         connection: "default",
       });
-      assert.deepEqual(binding.projection, { environment, presentation: "bearer" });
+      assert.deepEqual(binding.projection, { environment });
       const injection = deployment.injectionPolicies.find(
         ({ bindingRef }) => bindingRef === binding.bindingRef,
       );
@@ -1085,6 +1117,7 @@ test(
         new Set(injection.allowedRequests),
         new Set(
           policies.map((requestPolicy) => ({
+            presentation: { header: "authorization" },
             binary: plugin.binaryPath,
             host: endpoint.host,
             ports: modelGrant.ports,
@@ -1158,6 +1191,7 @@ test(
       ),
       [
         {
+          presentation: { header: "authorization" },
           binary: google.binaryPath,
           host: gmail.host,
           ports: modelGrant.ports,
@@ -1221,7 +1255,7 @@ test(
       "POST",
       "/connection-templates",
       {
-        mode: "static_bearer",
+        mode: "static",
         namespaceId,
         displayName: "Custom hosted server",
         destinations: [{ method: "POST", host: importedHost, port: 443, path: "/mcp" }],

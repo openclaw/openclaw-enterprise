@@ -1191,6 +1191,7 @@ function referencedBindingIds(
  * name is taken, so naming the kind discloses nothing new.
  */
 const NAME_CONFLICTS: Readonly<Record<string, string>> = Object.freeze({
+  oauth_template_callback_collision: "This callback belongs to different OAuth endpoints.",
   agents_namespace_id_name_unique: AGENT_NAME_CONFLICT,
   secrets_namespace_id_name_unique: SECRET_NAME_CONFLICT,
   presets_namespace_id_name_unique: PRESET_NAME_CONFLICT,
@@ -4575,7 +4576,7 @@ export class PostgresPlatformState implements PlatformStateStore {
             [revision.namespaceId, revision.agentId],
           );
         }
-        await assertRevisionAuthAvailable(
+        const modelTemplate = await assertRevisionAuthAvailable(
           { secrets, serviceAccounts, credentialSources },
           revision,
           async (ids) =>
@@ -4604,6 +4605,20 @@ export class PostgresPlatformState implements PlatformStateStore {
                 : { tokenServiceInstanceId: text(row, "token_service_instance_id") }),
             })),
         );
+        if (modelTemplate) {
+          // Hold the selected version through COMMIT. Never wait here: a Template editor
+          // can hold this row while waiting for our session, or DELETE for our Source.
+          const pinned = await client.query(
+            `SELECT id FROM occ.connection_templates
+             WHERE id = $1 AND current_version = $2 FOR SHARE SKIP LOCKED`,
+            [modelTemplate.id, modelTemplate.version],
+          );
+          if (pinned.rowCount !== 1) {
+            throw new ResourceStateConflictError(
+              "The model Connection Template changed or is being edited. Review the current Template before deploying.",
+            );
+          }
+        }
         const owner = await agents.findAgent(revision.namespaceId, revision.agentId);
         if (
           owner === undefined ||
