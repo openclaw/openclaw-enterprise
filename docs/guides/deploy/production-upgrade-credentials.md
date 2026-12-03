@@ -36,3 +36,8 @@ Remove only the old Providers and profiles identified by the inventory and
 verified ownership. A controller rollback does not restore their state or
 authority. Restore a database only with a matching schema and release under an
 explicit recovery decision.
+
+Before you roll the controller back to a release that does not render credential
+routes for every process (`binary: "/**"`), stop the OpenShell Agents deployed
+after the upgrade, and redeploy them once the rollback completes. An older
+controller refuses to deliver credentials to such a revision or withdraw them from it.
