@@ -12,6 +12,11 @@ import {
   nativeValues,
   newPage,
 } from "./console-agents-browser-helpers.ts";
+import {
+  createAgentThroughForm,
+  enterManualModel,
+  openCreateTab,
+} from "./console-agents-ui-test-support.ts";
 
 // The Configuration tab's Settings view: a form generated from the runtime schema the controller
 // serves, over the same document as the Configuration JSON editor. These tests read the real
@@ -351,4 +356,127 @@ test("a value that leaves out its kind shows that kind's settings, and a kind ch
     ...values,
     tools: { github: { ...github, kind: "app-installation" } },
   });
+});
+
+// Create Agent shows the same views over its Configuration JSON, inside the form. Each test
+// completes Basics first, so that Create Agent and an Enter that submitted the form reach the
+// Configuration.
+async function openCreate(t: TestContext, name: string) {
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, name);
+  const { page } = await newPage(t, fixture, {
+    browser,
+    context: { viewport: { width: 1280, height: 900 } },
+  });
+  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
+  await page.locator("#create-agent-form").waitFor();
+  await enterManualModel(page, "settings-create-model-key", "gpt-5.1");
+  await page.getByLabel("Harness", { exact: true }).selectOption("openclaw");
+  await page.getByLabel("Agent name").fill(`${name} Agent`);
+  await openCreateTab(page, "configuration");
+  let creates = 0;
+  page.on("request", (request) => {
+    if (request.method() === "POST" && /\/agents(\/provision)?$/.test(request.url())) {
+      creates += 1;
+    }
+  });
+  return { fixture, namespace, page, creates: () => creates };
+}
+
+test("Create Agent saves a setting from Settings, and Enter in a setting does not create the Agent", async (t) => {
+  const { fixture, namespace, page, creates } = await openCreate(t, "Settings create");
+  const template: unknown = JSON.parse(await jsonEditor(page).inputValue());
+  assert.ok(typeof template === "object" && template !== null);
+
+  await viewButton(page, "Settings").click();
+  assert.equal(await jsonEditor(page).isVisible(), false);
+  const search = page.getByRole("combobox", { name: "Search settings", exact: true });
+  await search.fill("ack reaction emoji");
+  await search.press("Enter");
+  const reaction = settingRow(page, "messages.ackReaction").getByRole("textbox");
+  await reaction.fill("eyes");
+  // The form is complete, so an Enter that submitted it would create the Agent. Enter changes
+  // the setting, as on the Agent page.
+  await reaction.press("Enter");
+  await page.getByRole("button", { name: /^Reset .* to default$/ }).waitFor();
+  assert.equal(
+    await page.locator("#create-tab-configuration").getAttribute("aria-selected"),
+    "true",
+  );
+  await viewButton(page, "JSON").click();
+  const expected = { ...template, messages: { ackReaction: "eyes" } };
+  assert.deepEqual(JSON.parse(await jsonEditor(page).inputValue()), expected);
+  assert.equal(creates(), 0);
+
+  // Create Agent sends the document the Settings view wrote.
+  await viewButton(page, "Settings").click();
+  const created = await createAgentThroughForm(page, fixture, namespace.id);
+  assert.equal(creates(), 1);
+  const saved = await fixture.request(
+    "GET",
+    `/namespaces/${namespace.id}/configurations/${created.configurationId}`,
+  );
+  assert.partialDeepStrictEqual(saved.data.values, { messages: { ackReaction: "eyes" } });
+});
+
+test("Create Agent Settings counts as an edit, follows Reset template, and gives way to a Configuration JSON error", async (t) => {
+  const { page, creates } = await openCreate(t, "Settings follow");
+
+  await viewButton(page, "Settings").click();
+  const search = page.getByRole("combobox", { name: "Search settings", exact: true });
+  await search.fill("log level");
+  await search.press("Enter");
+  const level = settingRow(page, "logging.level").getByRole("combobox");
+  await level.selectOption({ label: "debug" });
+  const reset = page.getByRole("button", { name: "Reset Log Level to default", exact: true });
+  await reset.waitFor();
+
+  // A change made in Settings is an edit of the form, so Reset template asks first. It then
+  // writes the JSON from the form: Settings stays, and shows the template.
+  let asked = "";
+  page.once("dialog", (dialog) => {
+    asked = dialog.message();
+    void dialog.accept();
+  });
+  await page.getByRole("button", { name: "Reset template", exact: true }).click();
+  await reset.waitFor({ state: "detached" });
+  assert.equal(asked, "Discard your edited launch settings?");
+  assert.equal(await viewButton(page, "Settings").getAttribute("aria-pressed"), "true");
+  const template = await jsonEditor(page).inputValue();
+  assert.equal("logging" in JSON.parse(template), false);
+
+  // A number JSON cannot hold is valid syntax, but Settings would write it back as null. The
+  // JSON view stays and says why.
+  await viewButton(page, "JSON").click();
+  await jsonEditor(page).fill(template.replace(/^\s*\{/, '{"metadata":{"thresholds":[1,1e400]},'));
+  await viewButton(page, "Settings").click();
+  await page
+    .getByText("Correct the Configuration JSON before you switch to Settings.", { exact: true })
+    .waitFor();
+  assert.equal(await viewButton(page, "JSON").getAttribute("aria-pressed"), "true");
+
+  // The form reports a model list it cannot merge under the Configuration JSON. From Settings,
+  // that selects the Configuration tab and the JSON view, with the editor focused.
+  const unmergeable = JSON.parse(template);
+  unmergeable.models = { providers: { openai: { models: "gpt-5.1" } } };
+  await jsonEditor(page).fill(JSON.stringify(unmergeable, null, 2));
+  await viewButton(page, "Settings").click();
+  assert.equal(await jsonEditor(page).isVisible(), false);
+  await openCreateTab(page, "basics");
+  const model = page.getByLabel("Model ID", { exact: true });
+  await model.fill("gpt-5.2");
+  await model.press("Tab");
+  await page
+    .locator("#configuration-json-error")
+    .getByText(/^Set models\.providers\.openai\.models to an array of model objects/)
+    .waitFor();
+  assert.equal(
+    await page.locator("#create-tab-configuration").getAttribute("aria-selected"),
+    "true",
+  );
+  assert.equal(await viewButton(page, "JSON").getAttribute("aria-pressed"), "true");
+  assert.equal(
+    await jsonEditor(page).evaluate((editor) => editor === globalThis.document.activeElement),
+    true,
+  );
+  assert.equal(creates(), 0);
 });

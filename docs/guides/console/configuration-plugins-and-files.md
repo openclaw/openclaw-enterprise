@@ -90,6 +90,9 @@ value against the schema: the save applies the same checks as a JSON edit. JSON
 that the Console cannot read keeps the JSON view until you correct it. If the
 Console cannot read the schema, the card shows the JSON view only.
 
+Create Agent has the same two views on its **Configuration** tab. There, Enter
+in a setting changes the setting and does not create the Agent.
+
 If a number such as `1e400` exceeds JavaScript's finite range, the Console stops
 the save, keeps your draft, and shows the error under **Configuration JSON**.
 Replace the value with a number closer to zero, then select **Save Configuration**

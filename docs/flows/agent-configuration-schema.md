@@ -12,10 +12,11 @@ OpenClaw Control Plane (OCC) serves the configuration JSON Schema and display
 hints of the OpenClaw runtime that its source pins. A contributor generates them
 from a runtime image into one committed file. The controller image carries that
 file, and the API reads it for a caller who can read the Namespace. The Console
-reads the route to show an Agent Configuration as a form. The flow stops when
-the form writes an edit into the Configuration JSON editor; the
-[Agent editing flow](platform-console/agent-editing.md) owns the save. OCC does
-not use the schema to check a saved Configuration.
+reads the route to show an Agent Configuration as a form on the Agent page and
+on Create Agent. The flow stops when the form writes an edit into the
+Configuration JSON editor. The [Agent editing flow](platform-console/agent-editing.md)
+owns the save, and the [Agent creation flow](platform-console/agent-creation.md)
+owns the create. OCC does not use the schema to check a saved Configuration.
 
 ## Entry Points
 
@@ -24,7 +25,7 @@ not use the schema to check a saved Configuration.
 - A caller with `namespace:read` sends
   `GET /namespaces/{namespaceId}/agents/configuration-schema`.
   `apps/controller/src/http/agents.ts:getAgentConfigurationSchema`
-- A Console user opens the Configuration tab of an Agent.
+- A Console user opens the Configuration tab of an Agent, or opens Create Agent.
   `apps/controller/src/console/agents/configuration-settings.mts:configurationSchemaReader`
 
 ## Flow
@@ -40,7 +41,7 @@ graph TD
   Authorize -->|Allowed| Load["API reads and keeps the parsed file"]
   Controller --> Load
   Load --> Response["200 with runtime.commit, schema, uiHints"]
-  Tab["Console opens an Agent's Configuration tab"] --> Request
+  Tab["Console opens an Agent's Configuration tab or Create Agent"] --> Request
   Response --> Keep["Console keeps the parsed answer in memory"]
   Keep --> Form["Settings | JSON switch and the generated form"]
   Forbidden -->|As for any failed read| JsonOnly["Console shows the JSON view only"]
@@ -101,8 +102,8 @@ does not depend on the Namespace. The caller owns any use of the schema.
 
 `apps/controller/src/console/agents/configuration-settings.mts:configurationSchemaReader`
 
-The Agent page reads the route when it draws the Configuration tab. Each page
-sends one request at most.
+The Agent page reads the route when it draws the Configuration tab, and Create
+Agent reads it when it draws the form. Each page sends one request at most.
 `parseConfigurationSchema` accepts an answer that has `runtime.commit`, a
 `schema` with `properties`, and `uiHints`. The module keeps that answer until
 the browser reloads the Console, so a later page sends no request. The read
@@ -140,11 +141,20 @@ remove them. The form does not compare a value with the schema.
 
 `apps/controller/src/console/agents/configuration-settings.mts:editableConfigurationViews`
 
-The draft editor of the Agent page calls this function with its JSON editor. It
-returns the header row and the
+The draft editor of the Agent page and the **Configuration** tab of Create Agent
+call this function with their JSON editor. It returns the header row and the
 element that holds the form. An edit in the form writes the editor and sends its
 `input` event. The host calls `sync` after it writes the editor itself, for
-example for a safety toggle. The form then shows the new text. JSON that the form cannot read shows the JSON view.
+example for a safety toggle, a model selection, or **Reset template**. The form
+then shows the new text. JSON that the form cannot read shows the JSON view.
+
+Create Agent passes no heading, because its tab names the document. Its form
+element contains the view, so `outsideForms` gives each setting control an empty
+`form` attribute. The control then has no form owner: Enter changes the setting
+and does not submit Create Agent, and the form does not validate the control.
+Create Agent locks the view with the Configuration JSON. An error that Create
+Agent shows under the Configuration JSON reveals that field, which selects the
+JSON view.
 
 ## Debugging and Verification
 
@@ -160,16 +170,19 @@ example for a safety toggle. The form then shows the new text. JSON that the for
 - `node --test tests/browser/console-configuration-settings.test.ts` drives the
   Settings view in Chromium through the controller with in-memory state. It
   proves the switch, the search, a save of an edited setting, the kept unknown
-  keys, and the JSON view after a refused schema read. It does not prove that a
-  runtime accepts the saved document.
-- No **Settings | JSON** switch on the Configuration tab means that the schema
-  read failed. Check the `configuration-schema` request in the browser's network
+  keys, and the JSON view after a refused schema read. On Create Agent it
+  proves that Enter in a setting creates no Agent, that a created Agent has the
+  edited setting, and that a JSON error selects the JSON view. It does not
+  prove that a runtime accepts the saved document.
+- No **Settings | JSON** switch on either page means that the schema read
+  failed. Check the `configuration-schema` request in the browser's network
   panel.
 
 ## Related docs
 
 - [Agent configuration schema reference](../reference/configuration/runtime-schema.md)
 - [Agent editing flow](platform-console/agent-editing.md)
+- [Agent creation flow](platform-console/agent-creation.md)
 - [Configuration tab guide](../guides/console/configuration-plugins-and-files.md#configuration-tab)
 - [Configuration Driver flow](configuration-driver.md)
 - [Runtime image recipe](../../deploy/runtime/README.md)
@@ -181,6 +194,6 @@ example for a safety toggle. The form then shows the new text. JSON that the for
 
 ## Changelog
 
-- 2026-12-03 16:22: Move the schema read and the editor views into the Settings module (authoring-run/6c2894f0-967f-4b21-b69f-86f8c2886e18 - b6f05aa71a5d16fd12c3f14fb99c95dd40e474c8)
+- 2026-12-03 16:22: Move the schema read to the Settings module and add the views on Create Agent (authoring-run/6c2894f0-967f-4b21-b69f-86f8c2886e18 - b6f05aa71a5d16fd12c3f14fb99c95dd40e474c8)
 - 2026-11-20 16:23: Add the Console's schema read and the generated Settings view (authoring-run/64076689-4466-41c5-ace1-d4fca27ac058 - 3e88211d689e866a808ce92c43ae3636a4ff9d57)
 - 2026-11-20 14:18: Document schema generation, the staleness check, and the read route added with this change (authoring-run/5e465a02-4a1b-46a6-bc69-dca7d7862318 - 5bf2ae7fd703197701f311098d734a10ed4ab593)
