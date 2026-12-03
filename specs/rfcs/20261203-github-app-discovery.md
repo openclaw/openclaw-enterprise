@@ -56,9 +56,13 @@ explicit opt-in. Authorized operators can then read other accessible Workspace S
 The long-lived key enters OCC memory and gives OCC authority across the App.
 OCC keeps no second copy.
 
-With reveal disabled, stored discovery and deployments that require it fail.
-Registration and rotation with a supplied key, removal of saved access,
-configured Git and existing Provider renewal remain available.
+With reveal off, OCC cannot list accounts or repositories using the saved
+key. Deployments that need that check fail. Administrators can still supply a
+key to register or rotate it, and remove saved access. Providers can still renew.
+
+Operators who keep reveal off can continue using the existing file-based Git
+setup with IDs they supply at startup. Console-managed Git never falls back
+to those files when verification fails.
 
 ## When access changes
 
@@ -67,10 +71,10 @@ local grants. Incomplete checks block use. Agents can share a credential
 (Source) only for the same Namespace, Client, account, repositories and token
 permissions. OCC repeats the checks on reuse. Each Agent keeps its own request rules.
 
-A local reduction blocks new use on Save. OCC detects GitHub losses only when
-it checks during discovery, selection, deployment or activation. Either event
-triggers withdrawal for affected queued and running revisions. Eligible peers
-keep their grants. Existing access can continue until the Worker removes it.
+A local reduction blocks new use on Save. If GitHub removes access, OCC learns
+of it only when it lists choices, checks a selection, deploys or activates a
+revision. In either case OCC withdraws access from affected queued and running
+revisions. Other Agents that still qualify keep access. Existing access can continue until the Worker removes it.
 For urgent removal, revoke access at GitHub.
 
 ## Interface changes
@@ -104,5 +108,5 @@ its GitHub integration and built-in policy. Leave the public Repo Driver unchang
 - **AC-1.** Preview and cancellation grant nothing.
 - **AC-2.** Complete the example with separate administrator and editor identities.
 - **AC-3.** Block stale deployments and withdraw affected revisions automatically.
-- **AC-4.** Preserve eligible peers through rotation, renewal and retirement.
+- **AC-4.** Keep other authorized Agents working through rotation, renewal and retirement.
 - **AC-5.** Verify both custodians and the limits with reveal disabled.

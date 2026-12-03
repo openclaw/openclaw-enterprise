@@ -7,8 +7,9 @@ rfc: ../rfcs/20261203-github-app-discovery.md
 **RFC-20261203-github-app-discovery** · Planned · [Decision and acceptance criteria](../rfcs/20261203-github-app-discovery.md)
 
 This plan amends GitHub registration in [Credential Design 1.0](../rfcs/20261124-credential-design-1-0/index.md).
-Keep configured Git available for operators who supply policy at startup.
-Use one policy source for each Installation.
+It covers the new Console workflow. The existing [file-based setup](https://github.com/openclaw/openclaw-enterprise/pull/7870)
+lets operators keep OpenShell reveal off by supplying IDs and policy at startup.
+Test that setup separately. This plan adds no features to it and imports no grants.
 
 ## 1. Verify the App and register the key
 
@@ -68,8 +69,8 @@ Keep the discovery token checks separate from Agent token scope validation.
 
 ## 2. Approve access and select repositories
 
-Replace file policy for Source-backed Git. Remove both the registry and
-`repositoryNetworkPolicyCeiling` as startup requirements for this path, including Helm.
+For Console-managed Git, omit both the registry and `repositoryNetworkPolicyCeiling`
+at startup, including in Helm. Reject mixed policy settings.
 Keep Backend identity, trusted origin, duration, delivery and `sandboxNetworkPolicyCeiling`.
 Require fresh setup for incompatible state.
 Skip import, dual writes and migration shims. Never bypass custom policy or infer a grant.
@@ -116,10 +117,10 @@ and grants under lock. Reject conflicts. Repeat validation before Worker activat
 Retire unused preparations. Recheck current limits during OCC renewal and delivery,
 including Box. Keep Gateway renewal independent with the approved Provider URL.
 
-Never fall back to configured Git if live verification fails.
+If OCC cannot verify a Console selection, refuse it. Never consult file policy as a fallback.
 On reductions or confirmed loss, block new use and record withdrawal for affected queued
 and serving revisions. Reapproval cannot cancel pending withdrawal. Keep immutable evidence
-until the Worker confirms removal. Retain shared Sources for peers. Retry cleanup. Retire
+until the Worker confirms removal. Keep shared Sources for other authorized Agents. Retry cleanup. Retire
 unused automatic Sources after the deployment window and outstanding references clear.
 Delete manual Sources explicitly. An outage alone cannot prove loss.
 
@@ -153,15 +154,16 @@ failure cases from live evidence.
   again before activation. Save a local reduction with a running peer. Separately,
   remove access at GitHub and trigger discovery while the Gateway renews independently.
   Verify withdrawal for affected queued and running revisions without a manual Source
-  action. Verify the eligible peer still works and no forbidden request reaches GitHub.
+  action. Verify the other authorized Agent still works and no forbidden request reaches GitHub.
   Check running Box delivery separately with OCC custody after a route narrows.
 - **AC-4.** Share between readers. Isolate a writer. Rotate, renew past expiry, withdraw,
   reapprove and verify peer recovery and final retirement. Verify autonomous Gateway renewal.
 - **AC-5.** Check signer identity, authorization before reads, replacement during reveal,
   exact URLs, metadata-only scope, revocation and redaction. With reveal disabled on a real
-  Gateway, verify preview succeeds and stored-key discovery fails, including reuse and
-  activation. Check configured Git separately. Verify existing Provider
-  renewal still needs no reveal after discovery changes.
+  Gateway, verify preview with a supplied key succeeds. Listing repositories with
+  the saved key, reusing a Source for deployment and activating the revision must
+  fail when they need that check. Verify the existing file-based setup and Provider
+  renewal still work without reveal.
 
 Update Console stories, API, Driver references, affected cheat sheets, setup and Source
 flow with implementation. Capture both simulated UI and real workflow evidence.
