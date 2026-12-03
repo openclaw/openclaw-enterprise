@@ -8,6 +8,8 @@ This record preserves the dated changes to the credential source lifecycle flow.
 
 ## Changelog
 
+- 2026-12-02 07:55: Recheck repository recipients before confirming a matching Provider version. (authoring-run/cf4673f5-dba1-4778-958f-b213c7ce1f5b - 4b5083e2e4d136b5684ac039ef3d05aecf9344de)
+
 - 2026-12-02 06:10: Explain how OpenShell qualifies new HEAD grants and retains saved policies for withdrawal. (authoring-run/bc6302b3-6f51-4ff0-9182-c43c3f77f50d - 14b6616ff80d8b6b00fa84be14b4894014c6eb6d)
 
 - 2026-12-02 05:32: Recheck selected Drivers after the final Template read. (authoring-run/14ce22b9-3e18-450c-916c-c4604ab75839 - bfaa8b7b8ed6b4e5e476acaf098b5d472ede4f67)
@@ -19,6 +21,8 @@ This record preserves the dated changes to the credential source lifecycle flow.
 - 2026-12-02 01:03: Distinguish model Template approval from the OpenShell HEAD check for Plugin reads. (authoring-run/7a73c64c-33e4-4a1c-9a7f-66e264012154 - 838ec3f027c91a84615b33f7f358c2add3d2fec9)
 
 - 2026-12-01 19:46: Recheck public routes, recipients and versions during delivery. (authoring-run/215bced1-c355-48c1-993c-b9bf0b0257fc - fd5603e33e4e56df29ca4ebd944c0a7bbe650034)
+
+- 2026-12-01 19:44: Describe recipient checks and rotation during repair. (authoring-run/bbd52bc2-e9a6-42d1-a313-7aff087631bb - 31fc7480fd7f7a6d378938f41959ef417135a58e)
 
 - 2026-12-01 13:55: Document OpenShell and Strands Box direct Template delivery, `HEAD` deny rules, static env isolation, OAuth hot-reload, and renewal checks.
 

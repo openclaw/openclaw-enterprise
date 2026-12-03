@@ -360,7 +360,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       }
       return recipients;
     };
-    const recipients = await listAuthorizedRecipients();
+    await listAuthorizedRecipients();
     const result = await updateOccTokenServiceProviderCopy(input, async () => {
       await listAuthorizedRecipients();
     });
@@ -398,6 +398,8 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
         });
       }
     } else {
+      // A Sandbox can attach during credential resolution without changing the Provider version.
+      const recipients = await listAuthorizedRecipients();
       for (const { sandbox, sandboxId } of recipients) {
         targets.push({ sandboxId, sandboxName: sandbox.name });
       }
@@ -521,6 +523,15 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
         ) {
           throw new OpenShellCredentialDeliveryRefusedError();
         }
+      } else if (!update) {
+        // A recipient staged at the last inventory can be serving by the time we observe READY.
+        await this.authorizedDeliveryTarget(
+          input.namespace,
+          input.sourceRef,
+          input.name,
+          sandbox,
+          signal,
+        );
       }
     }
     if (!update) {
