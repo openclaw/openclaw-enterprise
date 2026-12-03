@@ -1225,6 +1225,162 @@ test("a running controller must match the scheduled platform and the verified ch
   );
 });
 
+test("initializer timings require one successful Pod controlled by the observed Job", async () => {
+  const uid = randomUUID();
+  const podUID: string = randomUUID();
+  const createdAt = "2026-03-01T01:00:00Z";
+  const startedAt = "2026-03-01T01:00:01Z";
+  const completedAt = "2026-03-01T01:00:09Z";
+  const complete = { type: "Complete", status: "True" };
+  const job = {
+    metadata: { uid, creationTimestamp: createdAt },
+    status: { startTime: startedAt, completionTime: completedAt, conditions: [complete] },
+  };
+  const observation = { uid, createdAt, startedAt, completedAt };
+  const owner = { apiVersion: "batch/v1", kind: "Job", uid, controller: true };
+  const times = {
+    "installation-check": {
+      startedAt: "2026-03-01T01:00:02Z",
+      finishedAt: "2026-03-01T01:00:03.123456789Z",
+    },
+    migration: {
+      startedAt: "2026-03-01T01:00:03.123456789Z",
+      finishedAt: "2026-03-01T01:00:03.123456789Z",
+    },
+    bootstrap: { startedAt: "2026-03-01T01:00:06Z", finishedAt: "2026-03-01T01:00:08Z" },
+  };
+  const terminated = (
+    name: keyof typeof times,
+    change: { exitCode?: number; finishedAt?: string } = {},
+  ) => ({
+    name,
+    restartCount: 0,
+    state: { terminated: { exitCode: 0, ...times[name], message: "private", ...change } },
+  });
+  const check = terminated("installation-check");
+  const migration = terminated("migration");
+  const bootstrap = terminated("bootstrap");
+  const metadata = { uid: podUID, ownerReferences: [owner], labels: { private: "private" } };
+  const status = {
+    phase: "Succeeded",
+    initContainerStatuses: [migration, check],
+    containerStatuses: [bootstrap],
+  };
+  const pod = { metadata, status };
+  let response: string | Error = JSON.stringify({ items: [pod] });
+  let reads = 0;
+  const inputs: Parameters<typeof rehearsalPlane>[0] = {
+    release,
+    namespace,
+    kubeconfig: "fixture",
+    context: "fixture",
+    localCluster: { node, nodeUID: "node-uid", runningConfigDigest: async () => undefined },
+    get: async () => assert.fail("unexpected resource read"),
+    kube: async (...args) => {
+      assert.deepEqual(args, ["get", `job/${release}-initialization`, "-o", "json"]);
+      return JSON.stringify(job);
+    },
+    run: async (command, args, options) => {
+      reads++;
+      assert.equal(command, "kubectl");
+      assert.deepEqual(args, [
+        "--kubeconfig=fixture",
+        "--context=fixture",
+        `--namespace=${namespace}`,
+        "get",
+        "pods",
+        "-l",
+        `batch.kubernetes.io/controller-uid=${uid}`,
+        "-o",
+        "json",
+      ]);
+      assert.deepEqual(options, {
+        protectedInput: true,
+        timeout: 5_000,
+        maxStdoutBytes: 1_048_576,
+      });
+      if (response instanceof Error) {
+        throw response;
+      }
+      return response;
+    },
+  };
+  const { getInitializer } = rehearsalPlane({ ...inputs, recordRehearsalDetails: true });
+  // Sign-in and an unfinished Job need only the required Job read.
+  assert.deepEqual(await rehearsalPlane(inputs).getInitializer(), { job, observation });
+  job.status.conditions = [];
+  assert.deepEqual(await getInitializer(), { job, observation });
+  job.status.conditions = [complete];
+  assert.equal(reads, 0);
+  assert.deepEqual(await getInitializer(), {
+    job,
+    observation: { ...observation, containerTimings: { podUID, ...times } },
+  });
+  assert.equal(reads, 1);
+
+  // Bad or unavailable timing evidence leaves the original Job and observation intact.
+  const failed = {
+    exitCode: 1,
+    signal: null,
+    timedOut: false,
+    interrupted: false,
+    spawned: true,
+    terminationFailed: false,
+  };
+  const withMetadata = (change: Partial<typeof metadata>) => [
+    { metadata: { ...metadata, ...change }, status },
+  ];
+  const withStatus = (change: Partial<typeof status>) => [
+    { metadata, status: { ...status, ...change } },
+  ];
+  for (const invalid of [
+    [],
+    [pod, pod],
+    withMetadata({ ownerReferences: [{ ...owner, uid: randomUUID() }] }),
+    withMetadata({ ownerReferences: [{ ...owner, controller: false }] }),
+    withMetadata({ ownerReferences: [owner, { ...owner, uid: randomUUID() }] }),
+    withMetadata({ uid: "private" }),
+    [{ metadata: { ...metadata, deletionTimestamp: completedAt }, status }],
+    withStatus({ phase: "Failed" }),
+    withStatus({ initContainerStatuses: [check, check] }),
+    withStatus({ containerStatuses: [] }),
+    withStatus({ containerStatuses: [{ ...bootstrap, restartCount: 1 }] }),
+    withStatus({ containerStatuses: [terminated("bootstrap", { exitCode: 1 })] }),
+    // A clock reversal within one container or between two sequential containers
+    // makes the interval unusable. Preserve equal bounds and sub-millisecond precision.
+    withStatus({
+      initContainerStatuses: [
+        check,
+        terminated("migration", { finishedAt: "2026-03-01T01:00:03.123456788Z" }),
+      ],
+    }),
+    withStatus({
+      initContainerStatuses: [
+        terminated("installation-check", { finishedAt: "2026-03-01T01:00:03.123456790Z" }),
+        migration,
+      ],
+    }),
+    withStatus({
+      initContainerStatuses: [
+        check,
+        terminated("migration", { finishedAt: "2026-02-30T01:00:00Z" }),
+      ],
+    }),
+    "{",
+    new FixtureCommandError("unavailable", failed),
+    new FixtureCommandError("timeout", {
+      ...failed,
+      timedOut: true,
+      timeoutCleanupConfirmed: true,
+    }),
+  ]) {
+    response = Array.isArray(invalid) ? JSON.stringify({ items: invalid }) : invalid;
+    assert.deepEqual(await getInitializer(), { job, observation });
+  }
+  response = new FixtureCommandError("interrupted", { ...failed, interrupted: true });
+  await assert.rejects(getInitializer(), (error) => error === response);
+});
+
 test("populated return observations bind Kubernetes times to the initializer and serving Pods", async () => {
   const image = {
     ...controller("a", "b", "c"),
