@@ -18,6 +18,7 @@ const directTemplateSources: readonly CredentialSourceResponse["data"][] = [
     name: "Reports API key",
     type: "static",
     connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000005",
+    directCapable: true,
     config: {},
     state: "ready",
     ref: {
@@ -33,6 +34,7 @@ const directTemplateSources: readonly CredentialSourceResponse["data"][] = [
     name: "Billing API OAuth",
     type: "oauth2-refresh-token",
     connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000003",
+    directCapable: true,
     consent: {
       kind: "connection_template",
       version: 1,
@@ -50,6 +52,23 @@ const directTemplateSources: readonly CredentialSourceResponse["data"][] = [
       kind: "credential_source",
       namespaceId: "ns_00000000-0000-4000-8000-000000000001",
       id: "cs_00000000-0000-4000-8000-000000000022",
+    },
+    createdAt: "2026-04-08T12:00:00Z",
+  },
+  {
+    // The API marks a Template it refuses for direct use; the picker omits this Source.
+    id: "cs_00000000-0000-4000-8000-000000000093",
+    namespaceId: "ns_00000000-0000-4000-8000-000000000001",
+    name: "Metrics API key (port 8443)",
+    type: "static",
+    connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000098",
+    directCapable: false,
+    config: {},
+    state: "ready",
+    ref: {
+      kind: "credential_source",
+      namespaceId: "ns_00000000-0000-4000-8000-000000000001",
+      id: "cs_00000000-0000-4000-8000-000000000093",
     },
     createdAt: "2026-04-08T12:00:00Z",
   },
@@ -794,6 +813,21 @@ export function credentialsScenarios({
       actions: [click("Add API credential")],
       description:
         "No ready template-associated Credential Sources exist in this Namespace. Adding a row displays the empty-inventory guidance while keeping validation intact.",
+    },
+    credentialsDirectIneligible: {
+      group: "Components/Credentials",
+      name: "Direct API credentials, no attachable Source",
+      path: `${draft}&tab=credentials`,
+      initialCredentialSources: directTemplateSources.filter(
+        (source) => "directCapable" in source && source.directCapable === false,
+      ),
+      actions: [click("Add API credential")],
+      description:
+        "The Namespace has one ready template-associated Credential Source, and the API marks its Template as not usable for a direct binding (directCapable: false). The picker leaves it out and says that none of the readable Sources can be attached directly.",
+      steps: [
+        "Read the status under the editor. Confirm it says that none of the ready template-associated Credential Sources readable in this Namespace can be attached directly, not that none exist.",
+        "Open the Credential Source picker in the new row. Confirm its only option is Choose a Credential Source and that Metrics API key (port 8443) is not offered.",
+      ],
     },
     credentialsDirectAttached: {
       group: "Components/Credentials",
