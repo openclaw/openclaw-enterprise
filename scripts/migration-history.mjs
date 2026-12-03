@@ -201,6 +201,12 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 107 && completedCount > 107) {
     return "preCredentialRequestHeaders";
   }
+  if (count === 108 && completedCount > 108) {
+    return "preOAuthSourcePublication";
+  }
+  if (count === 109 && completedCount > 109) {
+    return "preRuntimeAudit";
+  }
   if (count === completedCount) {
     return "completed";
   }

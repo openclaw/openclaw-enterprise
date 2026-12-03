@@ -22,12 +22,14 @@ AGENT_ID='agt_00000000-0000-4000-8000-000000000001'
 key="$(jq -er '.data.key' "$OCC_SERVICE_KEY_FILE")"
 [[ "$key" != *$'\r'* && "$key" != *$'\n'* ]]
 printf 'x-api-key: %s\n' "$key" |
-  curl --fail-with-body --silent --show-error --no-buffer \
+  curl -q --fail-with-body --silent --show-error --no-buffer \
     --header @- --header 'Content-Type: application/json' \
     --data '{"messages":[{"role":"user","content":"Reply with a short greeting."}],"stream":true}' \
     "$OCC_URL/agents/$AGENT_ID/chat"
 unset key
 ```
+
+Keep `-q` first so curl ignores its default configuration file, which can enable redirects.
 
 The response contains SSE events and ends with `data: [DONE]` on success. Omit
 `stream` to receive native completion JSON. The response has no OCC `data`

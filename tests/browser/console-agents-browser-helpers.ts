@@ -10,7 +10,7 @@ import {
   CredentialSourceSchema,
   type CredentialSourceWire,
 } from "../../packages/contracts/src/api/resources.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import type { PlatformStateStore } from "../../packages/occ/src/index.ts";
 import {
   deploymentErrorForWork,

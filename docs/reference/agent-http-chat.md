@@ -38,9 +38,9 @@ a dedicated Agent whose browser access is limited to the people allowed to read
 it.
 
 The Gateway owns history. This operation adds no transcript store, cross-revision
-history transfer, ordering guarantee, queue or idempotency key. Shared Agent
+history transfer, ordering guarantee, turn queue or idempotency key. Shared Agent
 workspace and tool permissions still apply. A retry can execute tools again.
-OCC never retries automatically.
+OCC never repeats a chat request automatically.
 
 ## Availability and failures
 
@@ -102,11 +102,37 @@ Clients must inspect error events; the terminator alone does not prove success.
 Dedicated Codex streaming remains subject to the
 [current qualification limit](../testing/agent-http-chat.md#current-pinned-runtime-qualification-limit).
 
-Admission audit must succeed before forwarding. Terminal records identify the
-request, principal, authentication method, Agent, Namespace, revision, timing,
-streaming mode and result. They exclude prompts, responses, credentials and raw
-conversation labels. A terminal audit failure is reported separately because
-execution cannot be undone.
+OCC writes HTTP chat audit records directly to PostgreSQL (`occ.audit_events`),
+subject to the 8 KiB JSON record limit and shared audit storage limit.
+
+| Record                                                                                                | When OCC writes it                                                                                          |
+| ----------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `openclaw.api.request.admitted`                                                                       | After authentication, before the handler starts. Control Plane audit must be on.                            |
+| `openclaw.api.request.result`                                                                         | When Control Plane audit is on and OCC prepares an API response, such as a refusal before forwarding.       |
+| `openclaw.agents.chat.admitted`                                                                       | After OCC checks permission and selects the revision, before forwarding. This applies with audit on or off. |
+| `openclaw.agents.chat.completed`, `openclaw.agents.chat.failed` or `openclaw.agents.chat.interrupted` | When the relay ends. This applies with audit on or off.                                                     |
+
+OCC must save the required admission records before forwarding the message.
+If PostgreSQL cannot save them, OCC returns `503` without forwarding the
+message. If OCC cannot check credentials, identity, or permission, it returns
+`503` (`PERMISSION_CHECK_UNAVAILABLE` on the audit record when recorded; a
+permission denial records outcome `denied`) and interrupts open requests at the
+next check.
+
+`openclaw.agents.chat.*` records identify the request, caller, authentication
+method, Agent, Namespace, revision, timing, streaming mode, result, and
+`messageCount` (submitted `messages` entries). A result can include
+`completionIdHash`, a SHA-256 hash of the completion ID returned by the
+Gateway. These records exclude message text, response text, credentials, and
+raw conversation labels. If writing a terminal record fails, OCC logs
+`http.audit_append_failed`; it cannot undo the turn.
+
+The [Agent audit API](../guides/topics/audit-log.md#read-an-agents-audit-events)
+returns these records as `http_chat`. Their request ID connects admission and
+result. The API adds `turnId` only when `completionIdHash` matches one recorded
+session and turn for the same Agent and revision during the request. Missing or
+ambiguous evidence leaves the link absent; delayed runtime records can delay
+the link.
 
 See the [operator procedure](../guides/agent-http-chat.md),
 [Compute contract](drivers/compute.md), [source flow](../flows/agent-http-chat.md)

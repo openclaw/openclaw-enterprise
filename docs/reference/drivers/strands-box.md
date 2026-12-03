@@ -7,6 +7,12 @@ the worker connect to Strands Agent Pods on TCP 18791 in its routed namespaces
 and read individual ReplicaSets to check Pod ownership. The provider creates
 tenant resources and uses the installation's DNS peer and Gateway route.
 
+Use the matching chart and controller. Together they reject a Box installation
+if either `strandsBox.workerReadiness` or `gatewayRouting.enabled` is off. An
+older chart omits the check signal and an older controller ignores it. The
+hook checks before its own migration. For a separate migration, run the
+coordinated upgrade preflight first.
+
 For a dedicated Codex Agent, add the supervisor route below to
 `drivers.compute.configuration.network`. Without it, the worker refuses
 to prepare the revision.
@@ -159,20 +165,21 @@ deletion steps.
 
 ## Stock launcher preview
 
-Build and verify the matching image with [Build the stock Strands Box companion](../../guides/integrations/build-strands-box-companion.md).
+Use a separate, operator-controlled installation. The launcher accepts one
+Kubernetes namespace and rejects others (`SANDBOX_HARNESS_UNSUPPORTED`).
+In managed Source mode, `agentGrants` allows **one Agent per installation**,
+even if Agents share a Source.
 
-Use a separate, operator-controlled installation for this preview. The stock
-launcher binds one Kubernetes namespace and refuses revisions in any other
-namespace (`SANDBOX_HARNESS_UNSUPPORTED`).
-
-The Worker must be running to create a managed tenant. During setup, restrict
-access to the operator, block deployments and leave the RuntimeClass exemption off.
+[Build and verify the companion](../../guides/integrations/build-strands-box-companion.md).
+Run the Worker to create a managed tenant. During setup, allow only operator
+access, block deployments and keep the RuntimeClass exemption off.
 
 [Install](../../guides/deploy/production-installation.md) with the stock settings
-below. For `stockLauncher.namespace`, pick an unused name outside `oce-`, distinct
-from the control-plane namespace. Never create or adopt it. Omit `agentGrants`,
-the GitHub Backend, `repository` and its ceiling. Allow only `api.openai.com:443`.
-This selects dedicated-key mode. For managed Sources, select the `occ` TokenService now.
+below. For `stockLauncher.namespace`, choose an unused name outside `oce-`
+that differs from the control-plane namespace. Never create or adopt it.
+Start in dedicated-key mode. Omit `agentGrants`, the GitHub Backend,
+`repository` and its ceiling. Allow only `api.openai.com:443`.
+For managed Sources, select the `occ` TokenService now.
 
 1. Find the exact Kubernetes namespace name.
    - For an OCE-managed Namespace, [look up the generated Kubernetes namespace

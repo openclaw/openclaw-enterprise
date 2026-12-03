@@ -62,7 +62,11 @@ const server = net.createServer((peer) => {
         }
         if (projection.account !== undefined) {
           if (projection.environment !== "CODEX_ACCESS_TOKEN") throw new Error();
-          environment.OCE_CODEX_CHATGPT_ACCOUNT = JSON.stringify(projection.account);
+          // Codex reads CODEX_ACCESS_TOKEN. A native Provider stores the placeholder
+          // under the Source-specific key, which the bootstrap must verify before use.
+          environment.OCE_CODEX_CHATGPT_ACCOUNT = JSON.stringify({
+            ...projection.account, runtimeEnvironment: projection.runtimeEnvironment,
+          });
         }
       }
       if (Object.keys(pluginAliases).length > 0) {
