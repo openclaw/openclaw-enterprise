@@ -1,6 +1,6 @@
 ---
 name: github-repository-rest
-description: Use this skill to read failed GitHub Actions jobs or open issues and pull requests when the deployed Repository grant permits the operation. Use gh api for publication. Also covers authorized legacy issue reads.
+description: Read this skill first to open a GitHub pull request or draft PR, create an issue, or read a failed Actions job when the deployed Repository grant permits it. Use gh api for publication. Also covers authorized legacy issue reads.
 ---
 
 ## Use the managed credential
@@ -62,7 +62,9 @@ printf '%s\n' "$reply" | node -e '
   const [headers, body] = require("node:fs").readFileSync(0, "utf8").split(/\r?\n\r?\n/);
   if (!/^HTTP\/\S+ 201(?:\s|$)/.test(headers)) process.exit(1);
   const [n, url] = JSON.parse(body);
-  if (!Number.isSafeInteger(n) || n <= 0 || url !== "https://github.com/" + process.argv[1] + "/issues/" + n) process.exit(1);
+  const match = typeof url === "string" && /^https:\/\/github\.com\/([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)\/issues\/([1-9][0-9]*)$/.exec(url);
+  if (!Number.isSafeInteger(n) || n <= 0 || !match ||
+      match[1].toLowerCase() !== process.argv[1].toLowerCase() || match[2] !== String(n)) process.exit(1);
   console.log(url);
 ' "$repo" 2>/dev/null
 ```

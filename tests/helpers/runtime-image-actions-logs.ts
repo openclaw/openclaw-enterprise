@@ -57,6 +57,7 @@ const storage = "productionresultssa14.blob.core.windows.net";
 const prefix = "/repositories/76/actions";
 const calls: string[] = [];
 let body = "";
+let issueUrl = "";
 execFileSync(
   "openssl",
   [
@@ -82,6 +83,19 @@ const origin = createSecureServer(
   { key: readFileSync(key), cert: readFileSync(cert) },
   (req, res) => {
     const path = new URL(req.url!, "https://fixture.invalid").pathname;
+    if (req.method === "POST") {
+      assert.equal(req.headers.host, "api.github.com");
+      assert.equal(req.url, "/repositories/76/issues");
+      assert.equal(
+        ["token " + marker, "Bearer " + marker].includes(req.headers.authorization ?? ""),
+        true,
+      );
+      calls.push("create issue");
+      res
+        .writeHead(201, { "content-type": "application/json" })
+        .end(JSON.stringify({ number: 7, html_url: issueUrl }));
+      return;
+    }
     assert.equal(req.method, "GET");
     if (req.headers.host === storage) {
       assert.equal(path, "/log");
@@ -209,6 +223,53 @@ async function read(vars: NodeJS.ProcessEnv, expected: string[]) {
   return result;
 }
 try {
+  // Run the installed recipe. GitHub preserves case even when the admitted slug is lowercase.
+  const skill = readFileSync("/usr/local/lib/oce/skills/github-repository-rest/SKILL.md", "utf8");
+  const recipe = skill.match(
+    /## Open an issue with a managed GitHub App Source.*?```sh\n([^`]+)```/s,
+  );
+  assert.ok(recipe);
+  const payload = join(root, "issue.json");
+  writeFileSync(payload, JSON.stringify({ title: "Fixture" }));
+  for (const [url, accepted] of [
+    ["https://github.com/Fixture/Repo/issues/7", true],
+    ["https://github.com/fixture/repo/issues/7", true],
+    ["https://github.com/Other/Repo/issues/7", false],
+    ["https://github.com/Fixture/Other/issues/7", false],
+    ["http://github.com/Fixture/Repo/issues/7", false],
+    ["https://github.com/Fixture/Repo/issues/7?x", false],
+    ["https://example.invalid/Fixture/Repo/issues/7", false],
+    ["https://github.com/Fixture/Repo/issues/8", false],
+  ] as const) {
+    issueUrl = url;
+    calls.length = 0;
+    const result: { status: number; stdout: string } = await run(
+      "/bin/sh",
+      ["-eu", "-c", recipe[1]!],
+      {
+        cwd: root,
+        timeout: 20000,
+        env: {
+          HOME: root,
+          PATH: "/usr/local/bin:/usr/bin:/bin",
+          GH_TELEMETRY: "disabled",
+          HTTPS_PROXY: "http://127.0.0.1:" + port,
+          SSL_CERT_FILE: cert,
+          marker,
+          repository_id: "76",
+          repo: "fixture/repo",
+          payload,
+        },
+      },
+    ).then(
+      ({ stdout }) => ({ status: 0, stdout }),
+      (error: { code: number; stdout: string }) => ({ status: error.code, stdout: error.stdout }),
+    );
+    // A 201 may already have created the issue, even when the receipt is unusable.
+    assert.deepEqual(calls, ["create issue"]);
+    assert.equal(result.status, accepted ? 0 : 1, url);
+    assert.equal(result.stdout, accepted ? url + "\n" : "");
+  }
   const good = { GITHUB_TOKEN: marker };
   const full = ["runs", "jobs", "logs", "storage"];
   for (const env of [
