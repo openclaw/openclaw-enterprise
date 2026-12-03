@@ -399,7 +399,7 @@ function deploymentErrorMessage(code: string, agentId: string): string {
     case "SANDBOX_POD_LABELS_NOT_PERMITTED":
       return "The Sandbox gateway refuses this revision's Harness Pod labels. Ask an admin to allow them in the gateway configuration, then deploy again.";
     case "SANDBOX_POLICY_REJECTED":
-      return "The Sandbox gateway rejected this revision's policy as invalid or unsafe, so the controller did not retry. Check the worker logs for the validation category, fix the sandbox policy, and deploy again.";
+      return "The Sandbox gateway rejected this revision's Sandbox policy, so the controller did not retry. Ask an administrator to correct the Sandbox policy, then deploy again.";
     case "CREDENTIAL_SOURCE_ENVIRONMENT_CONFLICT":
       return "Two credential sources the Agent binds use the same environment variable. Bind only one source per variable, for example one openai source and bearer-token sources with distinct env_var values, then deploy again.";
     case "GATEWAY_CREDENTIAL_DELIVERY_REFUSED":

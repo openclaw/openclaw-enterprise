@@ -197,7 +197,7 @@ export async function assertGatewayPolicyRefusal(fixture: RefusalFixture): Promi
       error: {
         code: "SANDBOX_POLICY_REJECTED",
         message:
-          "The Sandbox gateway rejected this revision's policy as invalid or unsafe, so the controller did not retry. Check the worker logs for the validation category, fix the sandbox policy, and deploy again.",
+          "The Sandbox gateway rejected this revision's Sandbox policy, so the controller did not retry. Ask an administrator to correct the Sandbox policy, then deploy again.",
       },
     },
   });

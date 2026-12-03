@@ -360,12 +360,12 @@ permanent. The worker records the setup refusal code. Restore gateway identity
 and Workspace access before retrying. Diagnostics include the method, gRPC
 status and validation category, and omit provider text and request values.
 
-### CreateSandbox admission failures
+### CreateSandbox and UpdateConfig admission failures
 
 For `CreateSandbox` and `UpdateConfig`, `worker.completed` reports `grpcStatus` and
 `validationCategory` without resource names or supplier text.
 
-- **3, `POLICY_SAFETY` / `POLICY_MIDDLEWARE_VALIDATION`**: Permanent policy refusal (`SANDBOX_POLICY_REJECTED` on create, `SANDBOX_POLICY_PROVIDER_FAILED` on live apply), not retried. Fix the sandbox policy or grants before retrying.
+- **3, `POLICY_SAFETY` / `POLICY_MIDDLEWARE_VALIDATION`**: Permanent policy refusal (`SANDBOX_POLICY_REJECTED` on create, `SANDBOX_POLICY_PROVIDER_FAILED` on live apply), not retried. Correct the rejected Sandbox policy before deploying or applying again.
 - **9, `CALLER_DRIVER_CONFIG_DISABLED`** — Legacy mounts require `allow_driver_config`.
 - **9, `PVC_ADMISSION_LABELS`**: Check admission labels on the namespaced PersistentVolumeClaim.
 - **9, `CLASS_ADMISSION_LABELS`**: Check RuntimeClass or PriorityClass admission labels. For either refusal, use an approved resource or obtain owner approval before relabeling.

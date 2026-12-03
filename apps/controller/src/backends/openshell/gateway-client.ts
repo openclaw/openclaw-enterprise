@@ -854,8 +854,8 @@ function policyRejectionCategory(
   ) {
     return undefined;
   }
-  // Pinned supplier 246bac67400487c03595f7d883dd2b5256f4baf0:
-  // grpc/validation.rs and middleware.rs wrap policy errors with these exact
+  // Pinned OpenShell v0.1.11: crates/openshell-server/src/grpc/validation.rs and
+  // crates/openshell-server/src/middleware.rs wrap policy errors with these exact
   // prefixes. Do not normalize text or match embedded prefixes: other validation stays unknown.
   if (details.startsWith(POLICY_SAFETY_DETAILS_PREFIX)) {
     return "POLICY_SAFETY";
