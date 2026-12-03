@@ -33,6 +33,7 @@ import {
   assertInjectedMigrationRollback,
   discardRetiredGatewaySourcesAcrossCutover,
 } from "../helpers/credential-source-owner-upgrade.ts";
+import { withPool } from "../helpers/postgres-database.mjs";
 import { assertOAuthTemplateUpgrade } from "../helpers/oauth-template-upgrade.ts";
 import { request, startController } from "../helpers/postgres-platform-state.ts";
 import {
@@ -3650,20 +3651,18 @@ test(
             await insert(current, 4);
             const { PostgresPlatformState } =
               await import("../../packages/occ/src/state/postgres-state.ts");
-            const application = new URL(db.migrationUrl);
-            application.username = "occ_app";
-            application.password = "occ-app-local";
-            const pool = new pg.Pool({ connectionString: application.toString(), max: 1 });
-            try {
-              const state = new PostgresPlatformState(pool);
-              const revisions = await state.read((view) =>
-                view.revisions.listRevisions(namespaceId, original.agent_id),
-              );
-              const saved = revisions.find((revision) => revision.revision === 4);
-              assert.deepEqual(saved?.credentialDeployment, current.credential_deployment);
-            } finally {
-              await pool.end();
-            }
+            await withPool(
+              db.applicationUrl,
+              async (pool) => {
+                const state = new PostgresPlatformState(pool);
+                const revisions = await state.read((view) =>
+                  view.revisions.listRevisions(namespaceId, original.agent_id),
+                );
+                const saved = revisions.find((revision) => revision.revision === 4);
+                assert.deepEqual(saved?.credentialDeployment, current.credential_deployment);
+              },
+              { max: 1 },
+            );
             return;
           }
           if (history === "preAgentDeploymentSubjects") {
