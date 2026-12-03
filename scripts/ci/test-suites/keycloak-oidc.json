@@ -26,7 +26,11 @@
         "a higher-priority Keycloak realm key changes the signing kid and the next sign-in succeeds without a controller restart",
         "unattached carol is refused after Keycloak sign-in, audited and given no account",
         "Console sign-out ends alice's OCE session, one click signs her in again while her Keycloak session lives, and disabling her keeps that session but refuses her next sign-in",
-        "real Keycloak enrollment enforces groups and email policy without inventing verification"
+        "real Keycloak enrollment enforces groups and email policy without inventing verification",
+        "two Keycloak realms sign in the same admin-attached user for permitted Agent chat while denying sibling Agents and admin access",
+        "separate Keycloak realms enforce independent enrollment policies and refuse cross-realm email collisions",
+        "cross-provider authorization callbacks, receipts, and unknown provider keys fail closed with real Keycloak",
+        "Keycloak provider secret rotation and provider removal isolate sessions and preserve sibling provider and recovery sign-in"
       ]
     },
     {

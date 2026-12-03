@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { after } from "node:test";
+import { randomBytes } from "node:crypto";
+import { after, type TestContext } from "node:test";
 import {
   Agent,
   buildConnector,
@@ -50,9 +51,42 @@ if (keycloakHostPort !== 443) {
 type RealmAdmin = { username: string; password: string };
 type RealmRow = Record<string, unknown> & { id: string };
 
+export interface KeycloakTestRealm {
+  readonly realm: string;
+  readonly issuer: string;
+  readonly authorizationUrl: string;
+  readonly tokenUrl: string;
+  readonly jwksUrl: string;
+}
+
 function isRealmRow(value: unknown): value is RealmRow {
   const id = asRecord(value)?.id;
   return typeof id === "string" && id.length > 0;
+}
+
+function realmFromIssuer(issuer: string): string {
+  const match = /^\/realms\/([^/]+)\/?$/.exec(new URL(issuer).pathname);
+  return match?.[1] ? decodeURIComponent(match[1]) : "oce";
+}
+
+async function keycloakAdminToken(base: string, admin: RealmAdmin): Promise<string> {
+  const token = await fetch(`${base}/realms/master/protocol/openid-connect/token`, {
+    method: "POST",
+    body: new URLSearchParams({
+      grant_type: "password",
+      client_id: "admin-cli",
+      username: admin.username,
+      password: admin.password,
+    }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  assert.equal(token.status, 200, "the lane administrator signs in to Keycloak");
+  const accessToken = asRecord(await token.json())?.access_token;
+  assert.ok(
+    typeof accessToken === "string" && accessToken.length > 0,
+    "invalid Keycloak admin token",
+  );
+  return accessToken;
 }
 
 /** Read a Keycloak collection at the call site, retaining the complete rows for fixture updates. */
@@ -70,25 +104,12 @@ export async function keycloakRealmAdmin(
   method: "GET" | "POST" | "PUT" | "DELETE",
   path: string,
   body?: object,
+  realm?: string,
 ): Promise<unknown> {
   const base = new URL(issuer).origin;
-  const token = await fetch(`${base}/realms/master/protocol/openid-connect/token`, {
-    method: "POST",
-    body: new URLSearchParams({
-      grant_type: "password",
-      client_id: "admin-cli",
-      username: admin.username,
-      password: admin.password,
-    }),
-    signal: AbortSignal.timeout(10_000),
-  });
-  assert.equal(token.status, 200, "the lane administrator signs in to Keycloak");
-  const accessToken = asRecord(await token.json())?.access_token;
-  assert.ok(
-    typeof accessToken === "string" && accessToken.length > 0,
-    "invalid Keycloak admin token",
-  );
-  const response = await fetch(`${base}/admin/realms/oce${path}`, {
+  const targetRealm = realm ?? realmFromIssuer(issuer);
+  const accessToken = await keycloakAdminToken(base, admin);
+  const response = await fetch(`${base}/admin/realms/${encodeURIComponent(targetRealm)}${path}`, {
     method,
     headers: {
       authorization: `Bearer ${accessToken}`,
@@ -99,10 +120,73 @@ export async function keycloakRealmAdmin(
   });
   if (!response.ok) {
     assert.fail(
-      `Keycloak ${method} ${path} answered HTTP ${response.status}: ${await response.text()}`,
+      `Keycloak ${method} ${targetRealm}${path} answered HTTP ${response.status}: ${await response.text()}`,
     );
   }
   return response.status === 200 ? response.json() : response;
+}
+
+/**
+ * Creates a disposable enabled Keycloak realm and removes it when the test finishes.
+ * The returned endpoints use the lane's canonical HTTPS host and path layout.
+ */
+export async function createKeycloakTestRealm(
+  t: Pick<TestContext, "after">,
+  issuer: string,
+  admin: RealmAdmin,
+  realmName = `oce-partner-${randomBytes(6).toString("hex")}`,
+): Promise<KeycloakTestRealm> {
+  assert.match(realmName, /^[a-zA-Z0-9_-]+$/, "disposable Keycloak realm name must be safe");
+  assert.ok(
+    realmName !== "master" && realmName !== "oce",
+    "disposable Keycloak realm must not overwrite master or oce",
+  );
+  const base = new URL(issuer).origin;
+  const accessToken = await keycloakAdminToken(base, admin);
+  const created = await fetch(`${base}/admin/realms`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${accessToken}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      realm: realmName,
+      enabled: true,
+      sslRequired: "external",
+      registrationAllowed: false,
+      resetPasswordAllowed: false,
+      rememberMe: false,
+      loginWithEmailAllowed: false,
+      duplicateEmailsAllowed: false,
+    }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!created.ok) {
+    assert.fail(
+      `Keycloak POST /admin/realms (${realmName}) answered HTTP ${created.status}: ${await created.text()}`,
+    );
+  }
+  t.after(async () => {
+    const token = await keycloakAdminToken(base, admin);
+    const removed = await fetch(`${base}/admin/realms/${encodeURIComponent(realmName)}`, {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!removed.ok && removed.status !== 404) {
+      assert.fail(
+        `Keycloak DELETE /admin/realms/${realmName} answered HTTP ${removed.status}: ${await removed.text()}`,
+      );
+    }
+  });
+  const realmIssuer = `${base}/realms/${realmName}`;
+  return {
+    realm: realmName,
+    issuer: realmIssuer,
+    authorizationUrl: `${realmIssuer}/protocol/openid-connect/auth`,
+    tokenUrl: `${realmIssuer}/protocol/openid-connect/token`,
+    jwksUrl: `${realmIssuer}/protocol/openid-connect/certs`,
+  };
 }
 
 /** Regenerate one real client's secret, then verify its previous secret no longer authenticates. */
@@ -112,13 +196,28 @@ export async function rotateKeycloakClientSecret(
   clientId: string,
   previousSecret: string,
   tokenUrl: string,
+  realm?: string,
 ): Promise<string> {
   const [client] = keycloakRealmRows(
-    await keycloakRealmAdmin(issuer, admin, "GET", `/clients?clientId=${clientId}`),
+    await keycloakRealmAdmin(
+      issuer,
+      admin,
+      "GET",
+      `/clients?clientId=${clientId}`,
+      undefined,
+      realm,
+    ),
   );
   assert.ok(client, "expected the Keycloak client to rotate");
   const next = asRecord(
-    await keycloakRealmAdmin(issuer, admin, "POST", `/clients/${client.id}/client-secret`),
+    await keycloakRealmAdmin(
+      issuer,
+      admin,
+      "POST",
+      `/clients/${client.id}/client-secret`,
+      undefined,
+      realm,
+    ),
   )?.value;
   assert.ok(typeof next === "string" && next.length > 0 && next !== previousSecret);
   const rejected = await fetch(tokenUrl, {

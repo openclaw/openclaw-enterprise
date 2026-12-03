@@ -1041,3 +1041,341 @@ for (const [field, chartField, controlPlane, values] of resourceNames) {
     ),
   );
 }
+
+test(
+  "multi-provider OIDC settings get the same verdict from preflight and the chart",
+  { skip: helmSkip },
+  async () => {
+    const providerConfig = (host: string, secretName: string, extra: TestInput = {}) => ({
+      issuer: `https://${host}/`,
+      authorizationUrl: `https://${host}/authorize`,
+      tokenUrl: `https://${host}/token`,
+      jwksUrl: `https://${host}/jwks`,
+      secretName,
+      ...extra,
+    });
+    const twoProviders = (
+      corpExtra: TestInput = {},
+      partnerExtra: TestInput = {},
+    ): Record<string, TestInput> => ({
+      corp: providerConfig("corp.sso.example.com", "occ-oidc-corp", {
+        displayName: "Corp SSO",
+        tokenAuth: "client_secret_basic",
+        legacyCallback: true,
+        ...corpExtra,
+      }),
+      partner: providerConfig("partner.sso.example.com", "occ-oidc-partner", partnerExtra),
+    });
+    const nineProviders = Object.fromEntries(
+      Array.from({ length: 9 }, (_, index) => {
+        const key = `p${index + 1}`;
+        return [key, providerConfig(`${key}.sso.example.com`, `occ-oidc-${key}`)];
+      }),
+    );
+    const missingSecretPartner = {
+      issuer: "https://partner.sso.example.com/",
+      authorizationUrl: "https://partner.sso.example.com/authorize",
+      tokenUrl: "https://partner.sso.example.com/token",
+      jwksUrl: "https://partner.sso.example.com/jwks",
+    };
+
+    const validManifests = await assertParity({
+      label: "valid 2-provider OIDC (corp legacyCallback + partner)",
+      controlPlane: {
+        google: undefined,
+        oidc: { providers: twoProviders() },
+      },
+      values: {
+        auth: {
+          google: { enabled: false },
+          oidc: { enabled: true, providers: twoProviders() },
+        },
+      },
+      accepted: true,
+    });
+    assert.match(validManifests, /name: OCC_AUTH_OIDC_PROVIDERS\n\s+value: "corp,partner"/);
+    assert.match(validManifests, /name: OCC_AUTH_OIDC_CORP_LEGACY_CALLBACK\n\s+value: "true"/);
+    assert.match(validManifests, /name: OCC_AUTH_OIDC_CORP_DISPLAY_NAME\n\s+value: "Corp SSO"/);
+    assert.match(
+      validManifests,
+      /name: OCC_AUTH_OIDC_PARTNER_ISSUER\n\s+value: "https:\/\/partner\.sso\.example\.com\/"/,
+    );
+
+    const allNamedProviders = twoProviders({ legacyCallback: false });
+    const hostOnlyManifests = await assertParity({
+      label: "named-only OIDC accepts host-only-exchange without Google",
+      controlPlane: {
+        google: undefined,
+        oidc: { providers: allNamedProviders },
+        agentNativeAdminSessionMode: "host-only-exchange",
+      },
+      values: {
+        auth: {
+          google: { enabled: false },
+          oidc: { enabled: true, providers: allNamedProviders },
+        },
+        agentNativeAdmin: { enabled: true, sessionMode: "host-only-exchange" },
+      },
+      accepted: true,
+    });
+    assert.match(
+      hostOnlyManifests,
+      /name: OCC_AGENT_NATIVE_ADMIN_SESSION_MODE\n\s+value: "host-only-exchange"/,
+    );
+
+    const cases: ParityCase[] = [
+      {
+        label: "Google display label allowed on named OIDC when Google is disabled",
+        controlPlane: {
+          google: undefined,
+          oidc: { providers: twoProviders({}, { displayName: "Google" }) },
+        },
+        values: {
+          auth: {
+            google: { enabled: false },
+            oidc: { enabled: true, providers: twoProviders({}, { displayName: "Google" }) },
+          },
+        },
+        accepted: true,
+      },
+      {
+        label: "mixing top-level issuer with providers",
+        controlPlane: {
+          google: undefined,
+          oidc: { issuer: oidcEndpoints.issuer, providers: twoProviders() },
+        },
+        values: {
+          auth: {
+            google: { enabled: false },
+            oidc: { enabled: true, issuer: oidcEndpoints.issuer, providers: twoProviders() },
+          },
+        },
+        accepted: false,
+        rendererError:
+          /controlPlane\.oidc\.issuer cannot be combined with controlPlane\.oidc\.providers/,
+        chartError: /auth\.oidc\.issuer cannot be combined with auth\.oidc\.providers/,
+      },
+      {
+        label: "more than 8 providers",
+        controlPlane: {
+          google: undefined,
+          oidc: { providers: nineProviders },
+        },
+        values: {
+          auth: {
+            google: { enabled: false },
+            oidc: { enabled: true, providers: nineProviders },
+          },
+        },
+        accepted: false,
+        rendererError: /controlPlane\.oidc\.providers must define 1 to 8 providers/,
+        chartError: /auth\.oidc\.providers supports at most 8 providers/,
+      },
+      {
+        label: "two providers with legacyCallback: true",
+        controlPlane: {
+          google: undefined,
+          oidc: { providers: twoProviders({}, { legacyCallback: true }) },
+        },
+        values: {
+          auth: {
+            google: { enabled: false },
+            oidc: { enabled: true, providers: twoProviders({}, { legacyCallback: true }) },
+          },
+        },
+        accepted: false,
+        rendererError:
+          /at most one provider in controlPlane\.oidc\.providers may set legacyCallback: true/,
+        chartError: /at most one provider in auth\.oidc\.providers may set legacyCallback: true/,
+      },
+      {
+        label: "missing secretName on named provider",
+        controlPlane: {
+          google: undefined,
+          oidc: { providers: { corp: twoProviders().corp, partner: missingSecretPartner } },
+        },
+        values: {
+          auth: {
+            google: { enabled: false },
+            oidc: {
+              enabled: true,
+              providers: { corp: twoProviders().corp, partner: missingSecretPartner },
+            },
+          },
+        },
+        accepted: false,
+        rendererError: /controlPlane\.oidc\.providers\.partner\.secretName/,
+        chartError:
+          /auth\.oidc\.providers\.partner requires a dedicated operator-created Secret name/,
+      },
+      {
+        label: "duplicate secretName across named providers",
+        controlPlane: {
+          google: undefined,
+          oidc: { providers: twoProviders({}, { secretName: "occ-oidc-corp" }) },
+        },
+        values: {
+          auth: {
+            google: { enabled: false },
+            oidc: { enabled: true, providers: twoProviders({}, { secretName: "occ-oidc-corp" }) },
+          },
+        },
+        accepted: false,
+        rendererError:
+          /controlPlane\.oidc\.providers\.partner\.secretName must name a dedicated Secret/,
+        chartError: /auth\.oidc\.providers\.partner\.secretName must name a dedicated Secret/,
+      },
+      {
+        label: "named provider secretName colliding with database CA Secret",
+        controlPlane: {
+          google: undefined,
+          databaseCa: { secretName: "occ-db-ca" },
+          oidc: { providers: twoProviders({}, { secretName: "occ-db-ca" }) },
+        },
+        values: {
+          database: { caSecretName: "occ-db-ca" },
+          auth: {
+            google: { enabled: false },
+            oidc: { enabled: true, providers: twoProviders({}, { secretName: "occ-db-ca" }) },
+          },
+        },
+        accepted: false,
+        rendererError:
+          /controlPlane\.oidc\.providers\.partner\.secretName must name a dedicated Secret/,
+        chartError: /auth\.oidc\.providers\.partner\.secretName must name a dedicated Secret/,
+      },
+      {
+        label: "named provider secretName colliding with Google Secret",
+        controlPlane: {
+          google: {},
+          oidc: { providers: twoProviders({}, { secretName: "occ-google-login" }) },
+        },
+        values: {
+          auth: {
+            google: { enabled: true },
+            oidc: {
+              enabled: true,
+              providers: twoProviders({}, { secretName: "occ-google-login" }),
+            },
+          },
+        },
+        accepted: false,
+        rendererError:
+          /controlPlane\.oidc\.providers\.partner\.secretName must name a dedicated Secret/,
+        chartError: /auth\.oidc\.providers\.partner\.secretName must name a dedicated Secret/,
+      },
+      {
+        label: "blank whitespace displayName on named provider",
+        controlPlane: {
+          google: undefined,
+          oidc: { providers: twoProviders({}, { displayName: "   " }) },
+        },
+        values: {
+          auth: {
+            google: { enabled: false },
+            oidc: { enabled: true, providers: twoProviders({}, { displayName: "   " }) },
+          },
+        },
+        accepted: false,
+        rendererError: /controlPlane\.oidc\.providers\.partner\.displayName/,
+        chartError:
+          /auth\.oidc\.providers\.partner\.displayName must be 1 to 40 printable characters/,
+      },
+      {
+        label: "Unicode case-folded duplicate labels",
+        controlPlane: {
+          google: undefined,
+          oidc: {
+            providers: twoProviders({ displayName: "Équipe" }, { displayName: "équipe" }),
+          },
+        },
+        values: {
+          auth: {
+            google: { enabled: false },
+            oidc: {
+              enabled: true,
+              providers: twoProviders({ displayName: "Équipe" }, { displayName: "équipe" }),
+            },
+          },
+        },
+        accepted: false,
+        rendererError:
+          /display label \\"équipe\\" conflicts with another configured sign-in provider label \\"Équipe\\"/,
+        chartError:
+          /display label "équipe" conflicts with another configured sign-in provider label "Équipe"/,
+      },
+      {
+        label: "Google label collision on named provider when Google is enabled",
+        controlPlane: {
+          google: {},
+          oidc: { providers: twoProviders({}, { displayName: "google" }) },
+        },
+        values: {
+          auth: {
+            google: { enabled: true },
+            oidc: { enabled: true, providers: twoProviders({}, { displayName: "google" }) },
+          },
+        },
+        accepted: false,
+        rendererError:
+          /display label \\"google\\" conflicts with another configured sign-in provider label \\"Google\\"/,
+        chartError:
+          /display label "google" conflicts with another configured sign-in provider label "Google"/,
+      },
+      {
+        label: "Google label collision on single OIDC when Google is enabled",
+        controlPlane: {
+          google: {},
+          oidc: { ...oidcEndpoints, displayName: "Google" },
+        },
+        values: {
+          auth: {
+            google: { enabled: true },
+            oidc: { enabled: true, ...oidcEndpoints, displayName: "Google" },
+          },
+        },
+        accepted: false,
+        rendererError:
+          /display label \\"Google\\" conflicts with another configured sign-in provider label \\"Google\\"/,
+        chartError:
+          /display label "Google" conflicts with another configured sign-in provider label "Google"/,
+      },
+      {
+        label: "unknown per-provider field",
+        controlPlane: {
+          google: undefined,
+          oidc: { providers: twoProviders({ extraField: "x" }) },
+        },
+        values: {
+          auth: {
+            google: { enabled: false },
+            oidc: { enabled: true, providers: twoProviders({ extraField: "x" }) },
+          },
+        },
+        accepted: false,
+        rendererError: /controlPlane\.oidc\.providers\.corp\.extraField/,
+        chartError:
+          /auth\.oidc\.providers\.corp\.extraField is not a supported OIDC provider setting/,
+      },
+      {
+        label: "host-only-exchange refused when Google is enabled with named OIDC",
+        controlPlane: {
+          google: {},
+          oidc: { providers: allNamedProviders },
+          agentNativeAdminSessionMode: "host-only-exchange",
+        },
+        values: {
+          auth: {
+            google: { enabled: true },
+            oidc: { enabled: true, providers: allNamedProviders },
+          },
+          agentNativeAdmin: { enabled: false, sessionMode: "host-only-exchange" },
+        },
+        accepted: false,
+        rendererError: /host-only-exchange requires OIDC sign-in without Google/,
+        chartError: /host-only-exchange requires guarded OIDC sign-in without Google/,
+      },
+    ];
+    await each(cases, assertParity);
+  },
+);

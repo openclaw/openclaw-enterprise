@@ -284,6 +284,7 @@ test(
     const separatelyAuditedOperations = new Set([
       "completeGoogleSignIn",
       "completeOidcSignIn",
+      "completeNamedOidcSignIn",
       "getAgentDeploymentRuntimeLogs",
     ]);
     const routeRefusals = new Map<
