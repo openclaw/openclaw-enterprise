@@ -57,7 +57,7 @@ import {
   waitForIdleFetches,
   waitForSettledFetches,
 } from "./console-fetch-accounting.ts";
-
+import { refocusHeld } from "./console-refocus-helpers.ts";
 import { createNativeConsoleFixture, nativeBrowserSupported } from "./console-native-ingress.ts";
 import { createRuntimeAuthFixture } from "./console-agents-runtime-auth-fixture.ts";
 import {
@@ -2810,6 +2810,69 @@ export function registerSharingCredentialsAndChannelsCases(
 
     liftRestriction(fixture.policy, withdrawn);
     await revisitAfterGrant();
+
+    // Pause the Console's read after Chromium parses the real chat response. Fetch accounting
+    // binds this reader before handing the response to the app, so the read stays pending.
+    const statusURL = fixture.origin + statusPath;
+    const beforeStatus = await settledFetches(page, statusPath);
+    const beforeReads = pathRequests(requests, "GET", statusPath).length;
+    const held = await page.evaluateHandle((target) => {
+      const read: (this: Response) => Promise<unknown> = Response.prototype.json;
+      const { promise, resolve } = Promise.withResolvers<void>();
+      const gate = { parsed: undefined as unknown, release: resolve };
+      Response.prototype.json = function (this: Response) {
+        if (this.url !== target) {
+          return read.call(this);
+        }
+        Response.prototype.json = read;
+        return read.call(this).then(async (value) => {
+          gate.parsed = value;
+          await promise;
+          return value;
+        });
+      };
+      return gate;
+    }, statusURL);
+    const refresh = page.getByRole("button", { name: "Refresh", exact: true });
+    const delivered = responseTo(page, "GET", statusURL);
+    await refresh.click();
+    const response = await delivered;
+    assert.equal(response.status(), 200);
+    assert.equal(response.url(), statusURL);
+    await page.waitForFunction((gate) => gate.parsed !== undefined, held);
+    const parsed = record(await held.evaluate((gate) => gate.parsed));
+    assert.deepEqual(parsed, await response.json());
+    assert.equal(text(record(parsed.meta).requestId), response.headers()["x-request-id"]);
+    const granted = responseData(parsed);
+    assert.equal(granted.status, "available");
+    assert.equal(granted.mode, "chat");
+    assert.ok(text(granted.url));
+    await waitForEnabled(refresh);
+    const launch = page.locator(".agent-ui-launch");
+    const mounted = await launch.elementHandle();
+    const revoked = restrict(fixture.policy, "operate", "agent", scope);
+    const rechecked = responseTo(page, "GET", permissionURL);
+    await refocusHeld(t, page);
+    const checked = await rechecked;
+    assert.equal(checked.status(), 200);
+    const permissions = responseData(await checked.json());
+    assert.equal(permissions.operate, false);
+    assert.equal(permissions.administer, false);
+    assert.equal(await launch.getAttribute("inert"), "");
+    assert.equal(await launch.getAttribute("href"), null);
+    assert.equal(await settledFetches(page, statusPath), beforeStatus);
+    await held.evaluate((gate) => gate.release());
+    await waitForSettledFetches(page, statusPath, beforeStatus + 1);
+    await waitForIdleFetches(page);
+    await settlePageRequests(page);
+    assert.equal(pathRequests(requests, "GET", statusPath).length, beforeReads + 1);
+    assert.equal(await mounted.evaluate((node) => node.isConnected), true);
+    assert.equal(await launch.getAttribute("href"), null);
+    assert.equal(await launch.isVisible(), false);
+    await expectNativeAdminHidden(page);
+    liftRestriction(fixture.policy, revoked);
+    await revisitAfterGrant();
+
     const finishGranted = await startRetry();
     const retry = await finishGranted();
     assert.equal(retry.status(), 200);

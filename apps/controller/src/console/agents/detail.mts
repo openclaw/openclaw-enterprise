@@ -5752,8 +5752,7 @@ export async function renderAgentDetail(
         applyDraftAccess();
         deletion.applyDelete(permissions?.delete, reread);
         applyOperateAnswer(permissions?.operate, reread);
-        nativeAdmin.launch.inert =
-          permissions?.administer === false && permissions.operate === false;
+        nativeAdmin.applyPermissions(permissions);
         const redrawnTab = mountedTab;
         if (
           channelsTab &&
