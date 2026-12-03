@@ -2836,8 +2836,9 @@ test(
     });
     // Queued deployment work protects the Source even before the first activation.
     async function sweepReaders(expectedStatus: number) {
+      // PostgreSQL now() can be a fraction of a millisecond ahead of the sweep's cutoff.
       const reserved = await pool.query(
-        "UPDATE occ.credential_sources SET git_cleanup_after=now() WHERE id=$1 AND git_cleanup_after IS NOT NULL",
+        "UPDATE occ.credential_sources SET git_cleanup_after='epoch' WHERE id=$1 AND git_cleanup_after IS NOT NULL",
         [readers[0]],
       );
       assert.equal(reserved.rowCount, 1);

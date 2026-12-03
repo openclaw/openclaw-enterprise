@@ -334,11 +334,12 @@ test(
     );
     assert.equal(reveal.mock.callCount(), 0);
     const name = openShellProviderName(pending.id);
+    // Make the deadline unambiguously past, even if the next sweep starts in this millisecond.
     const due = async () =>
       assert.equal(
         (
           await pool.query(
-            "UPDATE occ.credential_sources SET git_cleanup_after=now() WHERE namespace_id=$1 AND git_cleanup_after IS NOT NULL",
+            "UPDATE occ.credential_sources SET git_cleanup_after='epoch' WHERE namespace_id=$1 AND git_cleanup_after IS NOT NULL",
             [namespaceId],
           )
         ).rowCount,
