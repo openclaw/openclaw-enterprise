@@ -1625,7 +1625,8 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       operation.operationId !== "listAgentAutomationRuns" &&
       operation.operationId !== "deleteAgentAutomation" &&
       operation.operationId !== "recoverAgentFirstDeployment" &&
-      operation !== connectionCallbackOperation
+      operation.operationId !== "completeNamespaceConnection" &&
+      operation.operationId !== "completeNamespaceConnectionAtCallback"
     ) {
       throw failure(
         400,
@@ -3681,7 +3682,6 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       },
       nativeAdmin.resolveReturn,
     );
-    const connectionCallbackAudit = requestAuditHooks(connectionCallbackOperation);
     const callback = createConnectionCallback({
       publicOrigin: connectionOrigin,
       withCurrentSession: (request, work) => {
@@ -3719,6 +3719,12 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     });
     const callbackLimit = new RequestRateLimiter(60, 5);
     for (const [path, schema] of connectionCallbackRoutes) {
+      const callbackOperation = {
+        ...connectionCallbackOperation,
+        operationId: schema.operationId,
+        path,
+      };
+      const connectionCallbackAudit = requestAuditHooks(callbackOperation);
       routes.get<RouteGenericInterface, { rateLimit: RequestRateLimiter }>(
         path,
         {
@@ -3740,10 +3746,9 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
                 "Too many OAuth callback requests. Wait before retrying.",
               );
             }
-            await admit(request, connectionCallbackOperation);
+            await admit(request, callbackOperation);
           },
-          preHandler: async (request) =>
-            resolveAuditedIdentity(request, connectionCallbackOperation),
+          preHandler: async (request) => resolveAuditedIdentity(request, callbackOperation),
         },
         callback,
       );
