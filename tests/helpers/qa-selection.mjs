@@ -23,6 +23,7 @@ const scenarioPresets = {
   "git-push-denied": ["Codex"],
   slack: ["Codex"],
   "gateway-startup-credentials": ["Codex"],
+  "vault-gateway-startup-credentials": ["Codex"],
 };
 
 // One selection contract serves local execution and hosted credential setup.
@@ -40,6 +41,7 @@ export function selectQaMatrix(env = process.env) {
   const defaultScenarios = allScenarios.filter(
     (name) =>
       ![
+        "vault-gateway-startup-credentials",
         "native-restart",
         "channel-egress-upgrade",
         "namespace-lifecycle",
@@ -99,7 +101,8 @@ export function selectQaMatrix(env = process.env) {
   const applies = (scenario, installation, preset) =>
     scenarioPresets[scenario].includes(preset) &&
     (scenario !== "agent-audit" || installation === "compose") &&
-    (scenario !== "gateway-startup-credentials" || installation === "kubernetes");
+    (!["gateway-startup-credentials", "vault-gateway-startup-credentials"].includes(scenario) ||
+      installation === "kubernetes");
   for (const name of scenarios) {
     assert.ok(
       input === "all" ||

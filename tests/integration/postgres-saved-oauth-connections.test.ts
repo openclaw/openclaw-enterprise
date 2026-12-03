@@ -12,6 +12,8 @@ import {
 import { betterAuthIssuer } from "../../apps/controller/src/auth/index.ts";
 import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import { scheduleTokenServiceMaintenance } from "../../apps/controller/src/composition/token-service.ts";
+import { VaultPrivateSecretStore } from "../../apps/controller/src/drivers/secret/vault.ts";
+import type { VaultPrivateStoreConfiguration } from "../../apps/controller/src/drivers/secret/vault-configuration.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
 import { managedCliInstalls } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
@@ -615,7 +617,6 @@ test(
       ...createTestSecretDriver(),
       capability: "secret" as const,
     };
-    const privateStore = secretDriver.privateSecrets;
     const serverUrl = "https://api.connections.test/mcp";
     let discoveredResource = serverUrl;
     const { app, createApp, controller, state, principal, inject, pool, adminAccount } =
@@ -645,6 +646,19 @@ test(
           provisionAuthAccount: (...args: Parameters<typeof provision>) => provision(...args),
         },
       });
+    // The same real Keycloak lifecycle can qualify Vault custody without changing the public Secret fixture.
+    const vaultConfigurationFile = process.env.OCC_TEST_VAULT_CONFIGURATION_FILE;
+    if (vaultConfigurationFile) {
+      const configuration: VaultPrivateStoreConfiguration = JSON.parse(
+        await readFile(vaultConfigurationFile, "utf8"),
+      );
+      secretDriver.privateSecrets = await VaultPrivateSecretStore.create(
+        configuration,
+        state,
+        secretDriver.id,
+      );
+    }
+    const privateStore = secretDriver.privateSecrets;
     const resolveClient = controller.resolveConnectionClient.bind(controller);
     const storeIdentity = randomUUID();
     await privateStore.create(
@@ -1569,7 +1583,7 @@ test(
     );
     await assert.rejects(
       privateStore.withValue(privateRef, async () => true),
-      /Secret does not exist/,
+      vaultConfigurationFile ? DependencyUnavailableError : { message: /Secret does not exist/ },
     );
     // A second issuer becomes eligible after the first browser obtained its code. Even after the
     // template changes, callbacks from both usable versions could still be in flight.

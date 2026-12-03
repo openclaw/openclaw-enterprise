@@ -17,7 +17,7 @@ value through the selected Secret Driver.
 Trusted Installation YAML requires the bundled Kubernetes implementation,
 including when Compute is SSH; delivery to SSH hosts is unsupported. Default
 Compose without Installation YAML selects no Secret Driver. See
-[Driver selection](selection.md) and the [Kubernetes implementation](kubernetes-secret.md).
+[Driver selection](selection.md) and the [Kubernetes implementation](kubernetes-secret.md). OCC TokenService can independently select [Vault private custody](vault-private-store.md); this does not change public Secret storage.
 
 ## Interface
 
@@ -52,7 +52,7 @@ optional `expiresAt`. Read each value from the authoritative store without
 caching it. Kubernetes verifies the stored UID and returns the object's
 `resourceVersion` as the version.
 
-The optional `privateSecrets` store holds [TokenService Sources](../credential-sources.md) and [credential client secrets](../connection-templates.md). OCC supplies the Installation ID and an opaque address for the resource and its owner. The Driver creates, replaces, reads and deletes that value. Compare-and-swap fences OAuth grant replacement. An absent value counts as deleted, so the Worker can finish an interrupted retirement. Namespace Secret APIs and workload projections cannot access this material.
+The optional `privateSecrets` store holds [TokenService Sources](../credential-sources.md) and [credential client secrets](../connection-templates.md). OCC supplies the Installation ID and an opaque address for the resource and its owner. The Driver creates, replaces, reads and deletes that value. Compare-and-swap fences OAuth grant replacement. Kubernetes treats an absent value as deleted. Vault requires its committed receipt and a matching retirement marker; uncertain writes need [manual recovery](../../guides/vault-private-store.md#investigate-refused-or-uncertain-operations). Namespace Secret APIs and workload projections cannot access this material.
 
 ## IAM
 
@@ -150,7 +150,8 @@ model API keys go only to the Harness that executes the model.
 ## Implementations
 
 - [Kubernetes Secret Driver](kubernetes-secret.md): backend configuration,
-  Kubernetes permissions, operator procedures, and diagnostics.
+  Kubernetes permissions, operator procedures, and diagnostics. It can expose
+  [Vault KV v2](vault-private-store.md) as its private store.
 
 ## Related
 

@@ -182,6 +182,9 @@ deployment after renewal. For Template grants, OCC checks that the original
 Client still allows the token URL pinned at consent. Later Template edits or
 metadata changes cannot redirect renewal. OCC requires HTTPS, pins addresses
 and rejects redirects. MCP requires every resolved address to be public.
+The renewal owner uses an independent five-minute lifetime for custody reads
+and conditional writes so Vault can still save a replacement grant if the
+initiating caller disconnects after the issuer rotates it.
 
 TokenService records the next renewal and any narrower scopes. When delivery
 notifications are configured, it signals each new access token version before
@@ -261,6 +264,7 @@ Built-in Codex device login uses no Connection Template. See the [Credential sou
 - 2026-12-02 09:50: Trace private Client receipts, Worker retries and Namespace teardown. (authoring-run/a6dbdebd-0031-42ac-9f47-54dc40162d1d - 81550dd77eb887931d09ffeef4ba81d0965b437c)
 
 - 2026-12-02 09:27: Use Static Template and `mode: static` for credentials that an operator supplies. (authoring-run/ebdb9166-ab24-4ed8-985c-14955ce8f653 - 0817674ef5fb62ca19731f4908a84bf5d394abef)
+- 2026-12-01 20:11: Preserve the independent OAuth renewal lifetime through private Vault custody. (authoring-run/23d3a0b4-8420-4888-81da-1f9856a75266 - 1a2fb2002e499d676499fc70734660b225f93896)
 
 - 2026-11-26 07:39: Trace cleanup evidence in the Credential Client module. (authoring-run/c14b7752-dc1d-449e-9cee-f248859972e8 - c539b52fcf87521d5d18b5bf7ae513c330a1d07c)
 

@@ -31,7 +31,7 @@ Compose/Kubernetes installations. Results gate neither merge nor publication.
 
 Maintainers label reviewed same-repository PRs. Dependabot authors and triggers
 are ineligible. Narrow labels combine. `full-qa` selects `console-secrets` on Codex,
-`agent-audit` on Compose, `gateway-startup-credentials` on Kubernetes with Codex, and
+`agent-audit` on Compose, Gateway startup credentials with Kubernetes and Vault custody on Kubernetes with Codex, and
 `http-chat` in both presets and placements. Compose checks native redeployment
 and required Kubernetes workers.
 
@@ -65,6 +65,7 @@ and kubeconfig. Setup checks OpenClaw's Google Workspace and Codex's Linear.
 | `console-secrets`                      | Yes (Codex)         | OpenClaw, Codex | Create and manage Console Secrets referenced by Agent drafts; Namespace deletion refusal identifies the deployed Agent and links its cleanup controls.                           |
 | `agent-audit`                          | Yes (Compose)       | Codex           | Exact Agent grant; links to the deployed Agent's queue, claim and result records; record for a successful Agent read.                                                            |
 | `gateway-startup-credentials`          | Yes (Kubernetes)    | Codex           | Reject deployers without `operate` on the Source. Grant the Agent use of that Source. Deliver its value to the native Gateway in a revision Secret. Stop removes the Secret.     |
+| `vault-gateway-startup-credentials`    | Yes (Kubernetes)    | Codex           | [Vault custody](../vault.md#real-agent-delivery), Gateway isolation, replacement on redeploy, and cleanup through the regular Agent workflow.                                    |
 | `git-write`                            | No                  | Codex           | Clone, edit, commit, push to the run's granted branch, dispose credentials.                                                                                                      |
 | `git-push-denied`                      | No                  | Codex           | Reject pushes to every other branch; dispose credentials.                                                                                                                        |
 | `slack`                                | No                  | Codex           | Threaded reply and new root message.                                                                                                                                             |

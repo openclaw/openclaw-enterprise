@@ -18,6 +18,7 @@ import {
   scheduleTokenServiceMaintenance,
   gatewayStartupSourceDelivery,
 } from "./token-service.ts";
+import { initializeSecretDriver } from "../drivers/secret/setup.ts";
 import { installSelectedSandboxDrivers } from "./sandbox-drivers.ts";
 import { validatePersistedNativeIAMState } from "@openclaw-enterprise/iam";
 import {
@@ -249,6 +250,7 @@ export async function composeProduction(
     controller.selectDriver("iam", driverId);
     controller.registerDriver(computeDriver);
     controller.selectDriver("compute", computeDriver.id);
+    await initializeSecretDriver(secretDriver, state);
     controller.registerDriver(secretDriver);
     controller.selectDriver("secret", secretDriver.id);
     controller.installChannelDrivers(

@@ -118,6 +118,14 @@ true
 {{- if hasKey .Values "integrations" -}}{{- fail "integrations is retired; configure ChatGPT packaging under backend.chatgpt" -}}{{- end -}}
 {{- if hasKey .Values "workspaceFiles" -}}{{- fail "workspaceFiles is retired; configure private Envoy Gateway routing under gatewayRouting" -}}{{- end -}}
 {{- if or (not (kindIs "map" .Values.controlPlaneAudit)) (not (kindIs "bool" .Values.controlPlaneAudit.enabled)) -}}{{- fail "controlPlaneAudit.enabled must be a boolean" -}}{{- end -}}
+{{- if or (not (kindIs "map" .Values.vaultPrivateStore)) (not (kindIs "bool" .Values.vaultPrivateStore.enabled)) -}}{{- fail "vaultPrivateStore.enabled must be a boolean" -}}{{- end -}}
+{{- if .Values.vaultPrivateStore.enabled -}}
+{{- include "openclaw.requireString" (dict "label" "vaultPrivateStore.audience" "value" .Values.vaultPrivateStore.audience) -}}
+{{- if or (eq (len .Values.vaultPrivateStore.audience) 0) (gt (len .Values.vaultPrivateStore.audience) 256) -}}{{- fail "vaultPrivateStore.audience must be 1 to 256 characters" -}}{{- end -}}
+{{- if .Values.vaultPrivateStore.caConfigMapName -}}
+{{- include "openclaw.validateResourceName" (dict "label" "vaultPrivateStore.caConfigMapName" "value" .Values.vaultPrivateStore.caConfigMapName) -}}
+{{- end -}}
+{{- end -}}
 {{- range $name, $image := .Values.images -}}
 {{- include "openclaw.validateImageReference" (dict "label" (printf "images.%s" $name) "image" $image) -}}
 {{- end -}}
@@ -469,6 +477,12 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- end -}}
 {{- if and .Values.auth.oidc .Values.auth.oidc.enabled .Values.auth.oidc.caSecretName -}}
 {{- $reservedCaMounts = append $reservedCaMounts "/etc/openclaw/api-extra-ca" -}}
+{{- end -}}
+{{- if .Values.vaultPrivateStore.enabled -}}
+{{- $reservedCaMounts = append $reservedCaMounts "/var/run/secrets/vault" -}}
+{{- if .Values.vaultPrivateStore.caConfigMapName -}}
+{{- $reservedCaMounts = append $reservedCaMounts "/etc/openclaw/vault" -}}
+{{- end -}}
 {{- end -}}
 {{- /* Linux kubelet makes relative mounts absolute; the runtime resolves dot segments, trailing slashes and image symlinks. Compare destinations without changing the emitted operator path. */ -}}
 {{- $caDestination := include "openclaw.runtimeMountDestination" .Values.database.caMountPath -}}

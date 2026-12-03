@@ -33,6 +33,8 @@ workflow triggers and failure consequences.
 <a id="tests-in-each-workflow"></a>
 <a id="github-actions"></a>
 
+The Kubernetes/Codex advisory matrix includes [Vault-backed Gateway credentials](vault.md#real-agent-delivery). The focused `vault-token-service` lane verifies custody against operator-provided disposable Vault and Kubernetes authentication.
+
 ## Checks
 
 ### What blocks merge or release?

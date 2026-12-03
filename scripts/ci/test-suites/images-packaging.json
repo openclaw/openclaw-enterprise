@@ -134,7 +134,8 @@
         "private Envoy Gateway routing preserves explicit hostnames and external CA trust",
         "Collector exporter ports preserve decimal meaning in Kubernetes YAML",
         "protected OpenShell Git installs without a repository broker and refuses the retired trial",
-        "Helm supplies protected Git custody for a separately installed Credential Proxy"
+        "Helm supplies protected Git custody for a separately installed Credential Proxy",
+        "Vault login identity mounts only in API and Worker containers"
       ]
     },
     {

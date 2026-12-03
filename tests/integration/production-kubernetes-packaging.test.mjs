@@ -79,6 +79,72 @@ import {
 
 const execute = promisify(execFile);
 
+test("Vault login identity mounts only in API and Worker containers", async () => {
+  const manifests = await resources(
+    (
+      await renderProductionChart({
+        "vaultPrivateStore.enabled": true,
+        "vaultPrivateStore.audience": "vault-test",
+        "vaultPrivateStore.caConfigMapName": "vault-ca",
+      })
+    ).stdout,
+  );
+  const deployments = manifests.filter((resource) => resource.kind === "Deployment");
+  for (const component of ["api", "worker"]) {
+    const deployment = deployments.find(
+      (resource) => resource.metadata.name === `openclaw-enterprise-${component}`,
+    );
+    assert.ok(deployment);
+    const pod = deployment.spec.template.spec;
+    const token = pod.volumes.find(({ name }) => name === "vault-identity");
+    assert.deepEqual(token.projected.sources, [
+      { serviceAccountToken: { path: "token", audience: "vault-test", expirationSeconds: 3600 } },
+    ]);
+    assert.equal(pod.volumes.find(({ name }) => name === "vault-ca").configMap.name, "vault-ca");
+    const containers = [...(pod.initContainers ?? []), ...pod.containers];
+    for (const container of containers) {
+      const privateMounts = (container.volumeMounts ?? []).filter(({ name }) =>
+        ["vault-identity", "vault-ca"].includes(name),
+      );
+      assert.equal(privateMounts.length, container.name === component ? 2 : 0);
+      assert.ok(privateMounts.every(({ readOnly }) => readOnly));
+    }
+  }
+  const defaults = await resources((await renderProductionChart()).stdout);
+  assert.ok(
+    defaults
+      .filter((resource) => resource.kind === "Deployment")
+      .every(
+        (resource) =>
+          !(resource.spec.template.spec.volumes ?? []).some(
+            ({ name }) => name === "vault-identity",
+          ),
+      ),
+  );
+  await assert.rejects(
+    renderProductionChart({}, { strings: { "vaultPrivateStore.enabled": "false" } }),
+    /vaultPrivateStore\.enabled must be a boolean/,
+  );
+  await assert.rejects(
+    renderProductionChart({
+      "vaultPrivateStore.enabled": true,
+      "vaultPrivateStore.audience": "vault-test",
+      "vaultPrivateStore.caConfigMapName": "Invalid_ConfigMap",
+    }),
+    /vaultPrivateStore\.caConfigMapName must be a Kubernetes resource name/,
+  );
+  await assert.rejects(
+    renderProductionChart({
+      "vaultPrivateStore.enabled": true,
+      "vaultPrivateStore.audience": "vault-test",
+      "vaultPrivateStore.caConfigMapName": "vault-ca",
+      "database.caSecretName": "postgres-ca",
+      "database.caMountPath": "/etc/openclaw/vault",
+    }),
+    /database\.caMountPath must be distinct/,
+  );
+});
+
 test("the single audit switch configures private Gateway HTTPS and scopes audit Secrets", async () => {
   const cases = [
     { audit: false, routing: true, exporter: true },

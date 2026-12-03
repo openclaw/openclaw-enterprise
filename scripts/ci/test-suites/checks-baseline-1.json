@@ -561,7 +561,8 @@
     {
       "path": "tests/integration/configuration-startup.test.mjs",
       "expectedTests": [
-        "closed Installation observes only its operator-bound Namespace, including Secret and Configuration custody"
+        "closed Installation observes only its operator-bound Namespace, including Secret and Configuration custody",
+        "Secret Driver private store selection preserves public Kubernetes Secrets and redacts Vault authentication"
       ]
     },
     {

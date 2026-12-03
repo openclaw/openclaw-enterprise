@@ -501,7 +501,14 @@ test(
       },
       compareAndSwap: (ref, expected, value) => privateStore.compareAndSwap(ref, expected, value),
       withValue: (ref, use) => privateStore.withValue(ref, use),
-      delete: (ref) => privateStore.delete(ref),
+      delete: async (ref) => {
+        if (controlledStoreFailure !== undefined) {
+          const failure = controlledStoreFailure;
+          controlledStoreFailure = undefined;
+          throw failure;
+        }
+        await privateStore.delete(ref);
+      },
     };
     const storeIdentity = randomUUID();
     const instanceId = await controller.activateTokenServiceInstance(

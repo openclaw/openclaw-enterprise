@@ -42,6 +42,8 @@ import type { AgentAuditSelection } from "../ports/agent-audit.ts";
 import { RepositoryTransactionLifetime } from "../ports/transaction.ts";
 import { bindRepository } from "../ports/repository-factory.ts";
 import { bindPlatformUnitOfWork } from "../ports/platform-unit-of-work.ts";
+import type { PrivateSecretReceiptRepository } from "../ports/private-secret-receipts.ts";
+import { postgresPrivateSecretReceipts } from "./postgres-private-secret-receipts.ts";
 import { createPlatformReadView } from "../ports/platform-read-view.ts";
 import { postgresOAuthCredentials } from "./postgres-oauth-credentials.ts";
 import { postgresAuthenticationStates } from "./postgres-authentication-states.ts";
@@ -2683,6 +2685,26 @@ export class PostgresPlatformState implements PlatformStateStore {
 
   async read<T>(work: (state: PlatformReadView) => Promise<T>): Promise<T> {
     return this.execute({ mode: "read", work });
+  }
+
+  async withPrivateSecretReceipts<T>(
+    write: boolean,
+    work: (receipts: PrivateSecretReceiptRepository) => Promise<T>,
+  ): Promise<T> {
+    const run = (context: TransactionContext) =>
+      context.lifetime.run(async () => {
+        if (write && context.readOnly) {
+          throw new ScopeViolationError("Private custody cannot change in a read transaction.");
+        }
+        return work(postgresPrivateSecretReceipts(context.client, write));
+      });
+    const current = this.currentTransaction.getStore();
+    if (current) {
+      return run(current);
+    }
+    return write
+      ? this.execute({ mode: "write", work: async (_unit, context) => run(context) })
+      : this.execute({ mode: "read-context", work: run });
   }
 
   async transact<T>(

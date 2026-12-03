@@ -68,6 +68,23 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       volumes:
+        {{- if $.Values.vaultPrivateStore.enabled }}
+        - name: vault-identity
+          projected:
+            defaultMode: 288
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  audience: {{ required "vaultPrivateStore.audience is required" $.Values.vaultPrivateStore.audience | quote }}
+                  expirationSeconds: 3600
+        {{- if $.Values.vaultPrivateStore.caConfigMapName }}
+        - name: vault-ca
+          configMap:
+            name: {{ $.Values.vaultPrivateStore.caConfigMapName | quote }}
+            items:
+              - {key: ca.crt, path: ca.crt}
+        {{- end }}
+        {{- end }}
         {{- if and $openShellAudit (eq $component "api") }}
         - name: openshell-audit
           secret:
@@ -504,6 +521,16 @@ spec:
               value: {{ include "openclaw.positiveSafeInteger" (dict "name" "worker.convergenceTimeoutMs" "value" $.Values.worker.convergenceTimeoutMs) | quote }}
             {{- end }}
           volumeMounts:
+            {{- if $.Values.vaultPrivateStore.enabled }}
+            - name: vault-identity
+              mountPath: /var/run/secrets/vault
+              readOnly: true
+            {{- if $.Values.vaultPrivateStore.caConfigMapName }}
+            - name: vault-ca
+              mountPath: /etc/openclaw/vault
+              readOnly: true
+            {{- end }}
+            {{- end }}
             {{- if $.Values.backend.openshell.clientSecretName }}
             - name: openshell-client
               mountPath: /etc/openclaw/openshell

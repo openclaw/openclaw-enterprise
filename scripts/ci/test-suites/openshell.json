@@ -45,7 +45,7 @@
         "OCC_TEST_OPENSHELL_HELM_CHART",
         "OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART"
       ],
-      "optionalEnv": ["OCC_TEST_OPENSHELL_MODEL_BASE_URL"]
+      "optionalEnv": ["OCC_TEST_OPENSHELL_MODEL_BASE_URL", "OCC_TEST_VAULT_CONFIGURATION_FILE"]
     },
     {
       "path": "tests/integration/openshell-optional-plugin-withdrawal-real.test.ts",
@@ -66,6 +66,11 @@
         "OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART",
         "OCC_TEST_GATEWAY_CA_CERT_PATH",
         "OCC_TEST_GATEWAY_CA_KEY_PATH"
+      ],
+      "optionalEnv": [
+        "OCC_TEST_VAULT_CONFIGURATION_FILE",
+        "OCC_TEST_SLACK_MCP_TOKEN_FILE",
+        "OCC_TEST_SLACK_CHANNEL_ID"
       ]
     },
     {

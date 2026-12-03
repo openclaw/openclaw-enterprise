@@ -369,3 +369,9 @@ openshellGit:
 # Closed OpenShell canary only: operator-owned Namespace, no initialization Job.
 # Bind the existing OCE Namespace ID and independently observed Kubernetes UID.
 preprovisionedNamespace: {}
+
+# Mount private-store authentication only in API and Worker containers.
+vaultPrivateStore:
+  enabled: false
+  audience: vault
+  caConfigMapName: ""

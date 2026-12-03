@@ -27,6 +27,7 @@ import {
 } from "@openclaw-enterprise/occ";
 import type { FastifyInstance } from "fastify";
 
+import { withIndependentComputeAbortSignal } from "../drivers/compute/operation-context.ts";
 import { OAuthAccountTokens } from "../backends/token-service/oauth-connection.ts";
 import { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/openshell/driver.ts";
 import {
@@ -205,6 +206,7 @@ export async function installTokenServiceDriver(
             }
           },
       role,
+      withIndependentComputeAbortSignal,
     ),
     options.githubAppIssuerOptions,
     drivers.repositoryRegistry === undefined

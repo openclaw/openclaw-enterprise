@@ -210,6 +210,13 @@ Tracks the Token Service secret reference, the published access token version an
 - `scheduled_version`
 - `next_refresh_at`
 
+### `private_secret_receipts`
+
+Acknowledges the external private-store version committed with its credential owner. Retained retirement markers keep retry evidence. See [Vault custody](../drivers/vault-private-store.md#storage-and-retirement).
+
+- `store_id`, `owner_id` (hashed custody domain and private owner address)
+- `created_at` (exact backend key creation time), `version` (committed KV version)
+
 ### `token_service_instances`
 
 Binds an Installation to its selected TokenService Driver and private-store identity.
