@@ -1248,6 +1248,10 @@ test("direct API credential and Harness Authentication saves serialize and never
     fixture,
     detailUrl(fixture, namespace.id, agent.id, "draft", "credentials").toString(),
   );
+  const requests = apiRequests(page, fixture.origin);
+  // A competing save would first reread the Agent; that GET is its first request, so its absence
+  // proves the guard without waiting for a PATCH that comes after two reads.
+  const agentReads = () => pathRequests(requests, "GET", agentPath).length;
 
   let patchCount = 0;
   let holdPatch = false;
@@ -1294,11 +1298,12 @@ test("direct API credential and Harness Authentication saves serialize and never
   const authForm = page.locator("form:has(#harness-auth-method)");
   assert.equal(await authForm.evaluate((node) => (node as HTMLElement).inert), true);
   // Attempt a competing programmatic submit on Harness Authentication while direct save is in flight.
+  const readsBeforeAuthSubmit = agentReads();
   await authForm.evaluate((node) => {
     node.dispatchEvent(new Event("submit", { cancelable: true }));
   });
-  // Yield briefly to confirm no second PATCH is started.
   await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 100)));
+  assert.equal(agentReads(), readsBeforeAuthSubmit);
   assert.equal(patchCount, 1);
 
   releasePatch();
@@ -1360,10 +1365,12 @@ test("direct API credential and Harness Authentication saves serialize and never
 
   const directForm = page.locator("section.direct-credentials-card form");
   assert.equal(await directForm.evaluate((node) => (node as HTMLElement).inert), true);
+  const readsBeforeDirectSubmit = agentReads();
   await directForm.evaluate((node) => {
     node.dispatchEvent(new Event("submit", { cancelable: true }));
   });
   await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 100)));
+  assert.equal(agentReads(), readsBeforeDirectSubmit);
   assert.equal(patchCount, countBeforeAuth + 1);
 
   releasePatch();
@@ -1553,4 +1560,102 @@ test("a direct API credential save names every Source whose grant failed and say
     { sourceId: reportsSource.id, environment: "REPORTS_TOKEN" },
     { sourceId: archiveSource.id, environment: "ARCHIVE_TOKEN" },
   ]);
+});
+
+test("a direct API credential save with an unknown outcome holds the page until Reload", async (t) => {
+  const {
+    fixture,
+    namespace,
+    createStaticTemplate,
+    enrollTemplateSource,
+    enrollOpenAiModelSource,
+  } = await createDirectSourceFixture(t, "Direct save unknown outcome");
+  const reportsTemplateId = await createStaticTemplate("Reports API", "reports.example.test");
+  const reportsSource = await enrollTemplateSource("Reports API key", reportsTemplateId);
+  const modelSource = await enrollOpenAiModelSource("OpenAI model key");
+  const agent = await fixture.createAgent(
+    namespace.id,
+    "Unknown Outcome Agent",
+    nativeValues("direct-unknown-outcome", { harnessId: "codex" }),
+    {
+      executionMode: "dedicated",
+      harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+      credentialSources: [
+        { sourceId: modelSource.id },
+        { sourceId: reportsSource.id, environment: "REPORTS_TOKEN" },
+      ],
+    },
+  );
+  const agentPath = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const { page } = await newPage(t, fixture);
+  await login(
+    page,
+    fixture,
+    detailUrl(fixture, namespace.id, agent.id, "draft", "credentials").toString(),
+  );
+  const directCard = page.locator("section.direct-credentials-card");
+  const save = directCard.getByRole("button", { name: "Save direct API credentials", exact: true });
+  const variable = directCard.getByLabel("Environment variable", { exact: true });
+  await variable.fill("REPORTS_KEY");
+
+  // The PATCH reaches the server but its answer is lost: the save may or may not have applied.
+  await page.route(`${fixture.origin}${agentPath}`, async (route) => {
+    if (route.request().method() !== "PATCH") {
+      await route.continue();
+      return;
+    }
+    await route.fulfill(apiErrorResponse(502, "BAD_GATEWAY", "Upstream unavailable."));
+  });
+  await save.click();
+  await page
+    .getByText("Direct API credentials may have been saved. Reload this draft before deploying.", {
+      exact: true,
+    })
+    .waitFor();
+  await page.waitForFunction(
+    () =>
+      (document.querySelector("form:has(#harness-auth-method)") as HTMLElement | null)?.inert ===
+      true,
+  );
+  assert.equal(
+    await page
+      .locator("section.direct-credentials-card form")
+      .evaluate((node) => (node as HTMLElement).inert),
+    false,
+  );
+  assert.equal(
+    await save.evaluate(
+      (node) =>
+        (node as HTMLButtonElement).disabled || node.getAttribute("aria-disabled") === "true",
+    ),
+    true,
+  );
+  assert.equal(await variable.isDisabled(), true);
+  await page.unroute(`${fixture.origin}${agentPath}`);
+
+  // Reload direct API credentials shows the server's list and releases the page.
+  await directCard
+    .getByRole("button", { name: "Reload direct API credentials", exact: true })
+    .click();
+  await page.waitForFunction(
+    () => !(document.querySelector("form:has(#harness-auth-method)") as HTMLElement | null)?.inert,
+  );
+  const reloaded = page
+    .locator("section.direct-credentials-card")
+    .getByLabel("Environment variable", { exact: true });
+  await page.waitForFunction(() => {
+    const input = document.querySelector(
+      "section.direct-credentials-card .direct-credential-row input.code-input",
+    ) as HTMLInputElement | null;
+    return input !== null && !input.disabled && input.value === "REPORTS_TOKEN";
+  });
+  assert.equal(await reloaded.inputValue(), "REPORTS_TOKEN");
+  assert.equal(
+    await page
+      .getByText("Direct API credentials may have been saved. Reload this draft before deploying.", {
+        exact: true,
+      })
+      .count(),
+    0,
+  );
 });
