@@ -4549,6 +4549,7 @@ function agentRuntimeEntrypoint({
   explicitProxy = false,
   nativeGit = false,
   directCredentialShellEnv = false,
+  holdProbeDirectoryFailure = false,
 } = {}): string {
   const processFailed = patRecovery ? "!cleanExit" : "result.status !== 0 || result.error";
   let httpsArguments = "";
@@ -4557,6 +4558,20 @@ function agentRuntimeEntrypoint({
   } else if (accountHttps) {
     httpsArguments = nativeHttpsProviderArguments("chatgptAuthTokens");
   }
+  // Provider-owned Sandbox commands and saved repository comparison inputs retain their bytes.
+  const allocateDirectory = String.raw`mkdtempSync(temporaryDirectory.replace(/\/+$/u, "") + "/codex-auth-probe-")`;
+  const removeDirectory = "rmSync(directory, { recursive: true, force: true });";
+  const probeDirectoryAllocation = holdProbeDirectoryFailure
+    ? `  let directory;
+  try {
+    directory = ${allocateDirectory};`
+    : `  const directory = ${allocateDirectory};
+  try {`;
+  const probeDirectoryCleanup = holdProbeDirectoryFailure
+    ? `    if (directory !== undefined) {
+      ${removeDirectory}
+    }`
+    : `    ${removeDirectory}`;
   return String.raw`
 const { createHash } = require("node:crypto");
 const { mkdirSync, mkdtempSync, rmSync } = require("node:fs");
@@ -4971,8 +4986,7 @@ function probeCodexAuthentication(timeout) {
     signal: ["SIGKILL", "SIGTERM", "SIGINT"].includes(result?.signal) ? result.signal : null,
   });
   const temporaryDirectory = process.env.TMPDIR || "/tmp";
-  const directory = mkdtempSync(temporaryDirectory.replace(/\/+$/u, "") + "/codex-auth-probe-");
-  try {
+${probeDirectoryAllocation}
     const selectedModel = process.env.OPENCLAW_HARNESS_MODEL;
     if (typeof selectedModel !== "string" || !/^(openai|codex)\/.+/.test(selectedModel)) return finish("UNAVAILABLE");
     const modelId = selectedModel.slice(selectedModel.indexOf("/") + 1);
@@ -5115,7 +5129,7 @@ ${
   } catch {
     return finish(probeFailure("WRAPPER_ERROR"));
   } finally {
-    rmSync(directory, { recursive: true, force: true });
+${probeDirectoryCleanup}
   }
 }
 
@@ -5314,7 +5328,10 @@ export const AGENT_RUNTIME_ENTRYPOINT = agentRuntimeEntrypoint();
 export const PROTECTED_CODEX_RUNTIME_ENTRYPOINT = agentRuntimeEntrypoint({ protected: true });
 // Compute owns these mutable Pod/process launches. Provider-owned immutable
 // Sandbox commands keep their existing bytes and provider readiness contract.
-export const COMPUTE_AGENT_RUNTIME_ENTRYPOINT = agentRuntimeEntrypoint({ computeOwned: true });
+export const COMPUTE_AGENT_RUNTIME_ENTRYPOINT = agentRuntimeEntrypoint({
+  computeOwned: true,
+  holdProbeDirectoryFailure: true,
+});
 export const COMPUTE_PROTECTED_CODEX_RUNTIME_ENTRYPOINT = agentRuntimeEntrypoint({
   computeOwned: true,
   protected: true,
@@ -5996,13 +6013,21 @@ export const PROTECTED_CODEX_WITH_NODE_ENTRYPOINT = agentWithNodeEntrypoint(
   protectedProviderCodexArguments,
 );
 export const COMPUTE_AGENT_WITH_NODE_ENTRYPOINT = agentWithNodeEntrypoint(
-  nodeProgramArguments(agentRuntimeEntrypoint({ withNode: true, computeOwned: true })),
+  nodeProgramArguments(
+    agentRuntimeEntrypoint({ withNode: true, computeOwned: true, holdProbeDirectoryFailure: true }),
+  ),
 );
 export const COMPUTE_PROTECTED_CODEX_WITH_NODE_ENTRYPOINT = agentWithNodeEntrypoint(
   nodeProgramArguments(
     agentRuntimeEntrypoint({ withNode: true, computeOwned: true, protected: true }),
   ),
 );
+export const LEGACY_COMPUTE_CODEX_ENTRYPOINTS = Object.freeze({
+  harnessEntrypoint: agentRuntimeEntrypoint({ computeOwned: true }),
+  harnessWithNodeEntrypoint: agentWithNodeEntrypoint(
+    nodeProgramArguments(agentRuntimeEntrypoint({ withNode: true, computeOwned: true })),
+  ),
+});
 
 let patEntrypoint: string | undefined;
 const explicitProxyLaunches = new Map<string, string>();
