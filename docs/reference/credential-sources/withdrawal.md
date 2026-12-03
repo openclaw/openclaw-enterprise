@@ -51,7 +51,8 @@ also support live per-binding withdrawal (including alongside an active `reposit
 without stopping the Agent. With OCC custody, a static rotation or OAuth renewal rechecks each recipient Agent's live
 `servicePrincipalId` `credential_source:operate` grant on the pushed Source, consent state, and withdrawal state before
 resolving the token and again just before updating the Provider. A grant lost on another Source does not block it. Withdrawal after that last check
-can race with delivery.
+can race with delivery. With [OpenShell custody](openshell.md#direct-bindings), the Gateway renews the
+Source's own Provider without that recheck, so access continues until the binding is withdrawn.
 
 For other supported delivery paths, the Worker detaches the Source from the version's Sandbox. The
 Worker records `revoked` only after the selected delivery owner confirms revocation. While confirmation
