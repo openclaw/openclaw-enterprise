@@ -872,9 +872,19 @@ export async function verifyNativeGitAgent(
     return;
   }
   assert.ok(tcpProbe);
-  await runInHarness(
+  // A TLS failure or timeout can also make Git exit 128. Require the Supervisor
+  // to deny discovery for the omitted repository during this Harness execution.
+  await expectNativeDecisions(
     reader,
-    `${read} >/dev/null && ! git ls-remote --exit-code https://github.com/${deniedName}.git HEAD >/dev/null 2>&1 || exit 1`,
+    [(line) => discoveryDenied(line, "git-upload-pack", deniedName)],
+    () =>
+      runInHarness(
+        reader,
+        [
+          `${read} >/dev/null`,
+          `code=0; git ls-remote --exit-code https://github.com/${deniedName}.git HEAD >/dev/null 2>&1 || code=$?; test "$code" -eq 128`,
+        ].join("\n"),
+      ),
   );
   await tcpProbe.verify((script) => runInHarness(reader, script));
   // Write only to the disposable repository explicitly named for this run.
