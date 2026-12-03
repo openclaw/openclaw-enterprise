@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { asRecord } from "../../packages/utils/src/index.ts";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import {
@@ -15,6 +15,9 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
+import { runtimeSelectionPreload } from "./ci-prepare-k3d-buildkit-cases.ts";
+import { interceptFixtureDocker } from "./ci-prepare-k3d-docker-fixture.ts";
+import { bashString } from "../helpers/fixture-command-server.ts";
 import { connect, createServer } from "node:net";
 import { availableParallelism } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -288,6 +291,8 @@ test("model preparation notices follow completed CLI phases", async (t) => {
   assert.deepEqual(modelPreparationNotices(prepared.stderr), [
     ["k3d-cluster-preparation", "success"],
     ["postgres-start", "success"],
+    ["gateway-image-registration", "success"],
+    ["agent-image-registration", "success"],
     ["runtime-image-preparation", "failure"],
   ]);
   assert.deepEqual(modelImageRoleNotices(prepared.stderr), []);
@@ -2658,10 +2663,327 @@ if (args[0] === "pull") {
     }
   });
 
+  const scheduledK3dArtifactEnv = {
+    GITHUB_ACTIONS: "true",
+    GITHUB_REPOSITORY: "openclaw/openclaw-enterprise",
+    GITHUB_REF: "refs/heads/main",
+    GITHUB_REF_TYPE: "branch",
+    GITHUB_EVENT_NAME: "schedule",
+    GITHUB_RUN_ATTEMPT: "1",
+    GITHUB_JOB: "k3d-model",
+    GITHUB_WORKFLOW_REF:
+      "openclaw/openclaw-enterprise/.github/workflows/full-integration.yml@refs/heads/main",
+  };
+
+  async function writeRuntimeArtifactFixture(
+    directory: string,
+    {
+      sourceSha,
+      runId,
+      producerAttempt,
+    }: { sourceSha: string; runId: string; producerAttempt: string },
+  ) {
+    const layout = join(directory, "layout");
+    const blobs = join(layout, "blobs", "sha256");
+    const hash = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
+    await mkdir(blobs, { recursive: true });
+    const writeBlob = async (value: unknown, mediaType: string) => {
+      const bytes = Buffer.from(JSON.stringify(value));
+      const digest = hash(bytes);
+      await writeFile(join(blobs, digest), bytes);
+      return { digest: `sha256:${digest}`, size: bytes.length, mediaType };
+    };
+    const architecture = process.arch === "x64" ? "amd64" : process.arch;
+    const platform = { os: "linux", architecture };
+    const config = await writeBlob(
+      {
+        ...platform,
+        rootfs: { type: "layers", diff_ids: [] },
+        config: { Labels: { "org.opencontainers.image.revision": sourceSha } },
+      },
+      "application/vnd.oci.image.config.v1+json",
+    );
+    const mediaType = "application/vnd.oci.image.manifest.v1+json";
+    const manifest = await writeBlob(
+      { schemaVersion: 2, mediaType, config, layers: [] },
+      mediaType,
+    );
+    const index = JSON.stringify({ schemaVersion: 2, manifests: [{ ...manifest, platform }] });
+    await writeFile(join(layout, "index.json"), index);
+    await writeFile(join(layout, "oci-layout"), '{"imageLayoutVersion":"1.0.0"}');
+    const archive = join(directory, "runtime.tar");
+    const tar = spawnSync(
+      "tar",
+      ["--format=ustar", "-cf", archive, "-C", layout, "index.json", "oci-layout", "blobs"],
+      { encoding: "utf8" },
+    );
+    assert.equal(tar.status, 0, tar.error?.message ?? tar.stderr);
+    const archiveSha256 = hash(await readFile(archive));
+    await writeFile(
+      join(directory, "receipt.json"),
+      JSON.stringify({
+        version: 1,
+        sourceSha,
+        runId,
+        producerAttempt,
+        platform: `linux/${architecture}`,
+        indexDigest: `sha256:${hash(index)}`,
+        platformManifestDigest: manifest.digest,
+        configDigest: config.digest,
+        archiveSha256,
+      }),
+    );
+    return { archiveSha256, configDigest: config.digest };
+  }
+
+  for (const scenario of [
+    "loaded",
+    "fallback",
+    "collision",
+    "late-collision",
+    "late-wrong-tag",
+    "partial",
+    "corrupt",
+    "changed-image",
+    "changed-export",
+    "changed-cri",
+    "deadline",
+  ] as const) {
+    test(`scheduled k3d runtime preparation: ${scenario}`, async (t) => {
+      const revision = spawnSync("git", ["rev-parse", "HEAD"], {
+        cwd: repositoryRoot,
+        encoding: "utf8",
+      });
+      assert.equal(revision.status, 0, revision.stderr);
+      const sourceSha = revision.stdout.trim();
+      const runId = "123456";
+      const producerAttempt = "1";
+      const directory = await fixture(t);
+      const artifact =
+        scenario === "fallback"
+          ? undefined
+          : await writeRuntimeArtifactFixture(directory, {
+              sourceSha,
+              runId,
+              producerAttempt,
+            });
+      if (scenario === "corrupt") {
+        await appendFile(join(directory, "runtime.tar"), "corrupt");
+      }
+      const commands = await fixtureImageCommands(t, "artifact-import", "k3d-model", {
+        ...scheduledK3dArtifactEnv,
+        GITHUB_SHA: sourceSha,
+        GITHUB_RUN_ID: runId,
+        NODE_BASE_IMAGE: packagingNodeBaseImage,
+        OPENAI_API_KEY: "synthetic-model-key",
+        OCC_TEST_OPENAI_MODEL: "synthetic-model",
+        ...(scenario === "deadline" ? { CI_RUNNER_DEADLINE_MS: String(Date.now() - 1) } : {}),
+        NODE_OPTIONS: `--import=${await runtimeSelectionPreload(t)}`,
+        OCC_TEST_KUBERNETES_CODEX_VERSION: "0.164.0",
+        ...(!artifact
+          ? {}
+          : {
+              OCC_CI_RUNTIME_ARTIFACT_DIRECTORY: directory,
+              OCC_CI_RUNTIME_ARTIFACT_SHA256: artifact.archiveSha256,
+              OCC_CI_RUNTIME_ARTIFACT_SOURCE_SHA: sourceSha,
+              OCC_CI_RUNTIME_ARTIFACT_RUN_ID: runId,
+              OCC_CI_RUNTIME_ARTIFACT_ATTEMPT: producerAttempt,
+            }),
+      });
+      const bin = join(dirname(commands.statePath), "bin");
+      await symlink("/usr/bin/git", join(bin, "git"));
+      const wrongId = "sha256:" + "e".repeat(64);
+      if (artifact) {
+        await writeFile(
+          join(bin, "skopeo"),
+          `#!${process.execPath}
+import assert from "node:assert/strict";
+import { existsSync, writeFileSync } from "node:fs";
+const [, , action, input, output] = process.argv;
+if (action === "copy") {
+  assert.ok(existsSync(input.slice("oci:".length)));
+  const tagStart = output.indexOf(":localhost/");
+  assert.ok(output.startsWith("docker-archive:") && tagStart > "docker-archive:".length);
+  writeFileSync(output.slice("docker-archive:".length, tagStart), output.slice(tagStart + 1) + "\\n" + ${JSON.stringify(scenario === "changed-export" ? wrongId : artifact.configDigest)});
+} else {
+  assert.equal(action, "inspect");
+  assert.equal(input, "--raw");
+  assert.ok(existsSync(output.slice("docker-archive:".length)));
+  console.log(JSON.stringify({ config: { digest: ${JSON.stringify(artifact.configDigest)} } }));
+}
+`,
+          { mode: 0o700 },
+        );
+      }
+      const partialTag = join(directory, "partial-tag");
+      let loads = 0;
+      let verified = false;
+      let removals = 0;
+      const runtimeTag = (name?: string) => name?.endsWith("/runtime:local");
+      await interceptFixtureDocker(t, commands, async (args) => {
+        const [kind, action, target, name] = args;
+        if (
+          scenario === "changed-cri" &&
+          kind === "exec" &&
+          action?.endsWith("-server-0") &&
+          target === "crictl" &&
+          name === "inspecti" &&
+          args[4]?.includes("/runtime@")
+        ) {
+          return `echo ${bashString(JSON.stringify({ status: { id: wrongId, repoDigests: [args[4]], pinned: true } }))} && exit 0 || exit 1`;
+        }
+        if (kind !== "image") {
+          return;
+        }
+        if (action === "inspect" && runtimeTag(target) && artifact) {
+          if (loads === 0) {
+            if (scenario === "collision") {
+              return "exit 0";
+            }
+            if (
+              (scenario === "late-collision" || scenario === "late-wrong-tag") &&
+              (await commands.readState()).resources.some(
+                (entry) =>
+                  entry.kind === "image-tag" && entry.name === target && entry.status === "planned",
+              )
+            ) {
+              if (scenario === "late-wrong-tag") {
+                // Absence of a different tag cannot authorize loading into the planned tag.
+                const message = `Error response from daemon: No such image: ${target}-other`;
+                return `echo ${bashString(message)} >&2 && exit 1`;
+              }
+              return "exit 0";
+            }
+            return;
+          }
+          if (!verified) {
+            verified = true;
+            const id =
+              scenario === "changed-image" ? artifact.configDigest : "sha256:" + "b".repeat(64);
+            const inspection = {
+              Id: id,
+              Descriptor: { digest: id },
+              Os: "linux",
+              Architecture: process.arch === "x64" ? "amd64" : process.arch,
+              RootFS: { Layers: [] },
+              Config: { Labels: { "org.opencontainers.image.revision": sourceSha } },
+            };
+            return `echo ${bashString(JSON.stringify([inspection]))} && exit 0 || exit 1`;
+          }
+        }
+        if (action === "load") {
+          loads++;
+          assert.equal(target, "--input");
+          assert.ok(name);
+          const [tag] = (await readFile(name, "utf8")).split("\n");
+          assert.ok(tag);
+          const state = await commands.readState();
+          assert.ok(
+            state.resources.some(
+              (entry) =>
+                entry.kind === "image-tag" &&
+                entry.name === tag &&
+                entry.status === "planned" &&
+                entry.owner === state.prefix,
+            ),
+          );
+          if (scenario === "partial") {
+            await writeFile(partialTag, tag);
+            return "exit 73";
+          }
+        }
+        if (action === "rm" && runtimeTag(name)) {
+          removals++;
+          if (scenario === "partial") {
+            assert.equal(await readFile(partialTag, "utf8"), name);
+            await rm(partialTag);
+            return "exit 0";
+          }
+        }
+        return;
+      });
+      const prepared = await commands.prepare();
+      const errors = {
+        collision: /Runtime artifact tag already exists/,
+        "late-collision": /Runtime artifact tag already exists/,
+        "late-wrong-tag": /No such image: localhost\/.*\/runtime:local-other/,
+        partial: /docker\.mjs failed with exit 73/,
+        corrupt: /Runtime archive checksum mismatch/,
+        "changed-image": /registered k3d runtime differs from the verified artifact image/,
+        "changed-export": /imported manifest does not match the selected native config/,
+        "changed-cri": /imported CRI image does not match the selected native config on .*server-0/,
+        deadline: /No time remains to import the runtime artifact/,
+      };
+      const success = scenario === "loaded" || scenario === "fallback";
+      assert.equal(prepared.status, success ? 0 : 1, prepared.stderr);
+      if (!success) {
+        assertStderrMatch(prepared.stderr, errors[scenario]);
+        if (scenario === "late-wrong-tag") {
+          await assert.rejects(() => stat(commands.githubEnv), { code: "ENOENT" });
+        }
+      }
+      const registered =
+        success ||
+        scenario === "changed-image" ||
+        scenario === "changed-export" ||
+        scenario === "changed-cri";
+      assert.equal(loads, (registered && artifact) || scenario === "partial" ? 1 : 0);
+      const builds = (await commands.commands()).filter(
+        ({ args }) => args[0] === "build" || (args[0] === "buildx" && args[1] === "build"),
+      );
+      assert.equal(
+        builds.filter(({ args }) => args.includes("-f")).length,
+        scenario === "fallback" ? 1 : 0,
+      );
+      assert.equal(
+        builds.filter(({ args }) => args.includes("--target")).length,
+        registered ? 1 : 0,
+      );
+      const state = await commands.readState();
+      const tags = state.resources.filter(
+        (entry) => entry.kind === "image-tag" && runtimeTag(entry.name),
+      );
+      assert.deepEqual(
+        tags.map((tag) => tag.status),
+        registered ? ["ready"] : scenario === "partial" ? ["planned"] : [],
+      );
+      if (success) {
+        const registeredImage = state.resources.find(
+          (entry) =>
+            entry.kind === "k3d-image" &&
+            entry.status === "ready" &&
+            entry.sourceImage === tags[0]?.name,
+        );
+        assert.ok(registeredImage && typeof registeredImage.reference === "string");
+        assert.match(registeredImage.reference, /^localhost\/.+@sha256:[a-f0-9]{64}$/);
+        assert.ok(state.env);
+        const published = (await readFile(commands.githubEnv, "utf8")).split("\n");
+        for (const role of [
+          "OCC_TEST_KUBERNETES_GATEWAY_IMAGE",
+          "OCC_TEST_KUBERNETES_AGENT_IMAGE",
+          "OCC_TEST_KUBERNETES_RUNTIME_IMAGE",
+        ]) {
+          assert.equal(state.env[role], registeredImage.reference);
+          assert.ok(published.includes(`${role}=${registeredImage.reference}`));
+        }
+        const hostId = "sha256:" + "b".repeat(64);
+        assert.equal(state.env.OCC_DOCKER_RUNTIME_IMAGE, hostId);
+        assert.ok(published.includes(`OCC_DOCKER_RUNTIME_IMAGE=${hostId}`));
+        assert.equal(prepared.stderr.includes("stage=runtime-artifact-load "), Boolean(artifact));
+      }
+      await commands.cleanupSuccessfully();
+      await commands.cleanupSuccessfully();
+      assert.equal(removals, tags.length);
+      await assert.rejects(() => stat(partialTag), { code: "ENOENT" });
+      await assert.rejects(() => stat(commands.statePath), { code: "ENOENT" });
+    });
+  }
+
   test("Kubernetes runtime consumers reject a foreign artifact without a source-build fallback", async (t) => {
-    for (const lane of ["gateway-routing", "production-tui"]) {
+    for (const lane of ["gateway-routing", "k3d-model", "production-tui"]) {
       const commands = await fixtureImageCommands(t, "artifact-import", lane, {
         GITHUB_ACTIONS: "true",
+        ...(lane === "k3d-model" ? scheduledK3dArtifactEnv : {}),
         NODE_BASE_IMAGE: packagingNodeBaseImage,
         OPENAI_API_KEY: "synthetic-model-key",
         OCC_TEST_OPENAI_MODEL: "synthetic-model",
@@ -2683,7 +3005,9 @@ if (args[0] === "pull") {
       );
       assert.equal(prepared.status, 1, lane);
       assertStderrMatch(prepared.stderr, /Runtime artifact source differs from checkout/, lane);
-      assert.deepEqual(modelPreparationNotices(prepared.stderr), []);
+      if (lane !== "k3d-model") {
+        assert.deepEqual(modelPreparationNotices(prepared.stderr), []);
+      }
       const calls = await commands.commands();
       assert.equal(
         calls.some(
@@ -2694,10 +3018,11 @@ if (args[0] === "pull") {
         false,
       );
       const state = await commands.readState();
-      assert.ok(
+      assert.equal(
         state.resources.some(
           ({ kind, name }) => kind === "image-tag" && name?.endsWith("/runtime:local"),
         ),
+        lane !== "k3d-model",
       );
       await assert.rejects(() => stat(commands.githubEnv), { code: "ENOENT" });
       await commands.cleanupSuccessfully();
@@ -2726,6 +3051,13 @@ if (args[0] === "pull") {
         ],
       ),
       ...[
+        "OCC_TEST_KUBERNETES_GATEWAY_IMAGE",
+        "OCC_TEST_KUBERNETES_AGENT_IMAGE",
+        "OCC_TEST_PRODUCTION_CONTROLLER_IMAGE",
+        "OCC_TEST_KUBERNETES_RUNTIME_IMAGE",
+        "OCC_TEST_KUBERNETES_CODEX_IMAGE",
+      ].map((variable) => ["k3d-model", undefined, variable]),
+      ...[
         "OCC_TEST_PRODUCTION_UPGRADE_CONTROLLER_IMAGE",
         "OCC_TEST_PRODUCTION_UPGRADE_RUNTIME_IMAGE",
       ].map((variable) => [
@@ -2734,13 +3066,21 @@ if (args[0] === "pull") {
         variable,
       ]),
     ]) {
-      assert.ok(lane && file);
+      assert.ok(lane);
       const statePath = join(root, `${lane}.json`);
       const result = await spawnResult(
         process.execPath,
-        [preparePath, "--lane", lane, "--state", statePath, "--selected-file", file],
+        [
+          preparePath,
+          "--lane",
+          lane,
+          "--state",
+          statePath,
+          ...(file ? ["--selected-file", file] : []),
+        ],
         {
           env: {
+            ...(lane === "k3d-model" ? scheduledK3dArtifactEnv : {}),
             HOME: root,
             PATH: root,
             RUNNER_TEMP: root,
@@ -2763,7 +3103,7 @@ if (args[0] === "pull") {
         result.stderr,
         variable
           ? /A runtime artifact cannot be combined with selected Gateway or TUI upgrade images/
-          : /Runtime artifacts are supported only by Docker Model Runtime, Gateway Routing, Production TUI and the ordinary image lanes/,
+          : /Runtime artifacts are supported only by Docker Model Runtime, Gateway Routing, k3d Model Runtime, Production TUI and the ordinary image lanes/,
         lane,
       );
       await assert.rejects(() => stat(statePath), { code: "ENOENT" });

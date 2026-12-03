@@ -22,6 +22,7 @@ import { openclawBuildArguments, readOpenclawSource } from "../lib/openclaw-sour
 import { isOpenShellLane } from "./openshell-full-integration.ts";
 import {
   assertRuntimeArtifactTagAvailable,
+  assertScheduledK3d,
   loadRuntimeArtifact,
   runtimeArtifactSelection,
 } from "./runtime-artifact.ts";
@@ -231,6 +232,9 @@ async function timedPreparation<Result>(
           "k3d-cluster-preparation",
           "image-build-or-reuse",
           "runtime-image-preparation",
+          "runtime-artifact-load",
+          "gateway-image-registration",
+          "agent-image-registration",
           "gateway-routing",
         ].includes(phase)
       ) {
@@ -526,6 +530,8 @@ function repositoryCredentialsImageJournal(
   };
 }
 
+type LoadedRuntime = { hostImageId: string; configDigest: string };
+
 async function buildRuntimeImages(
   statePath: string,
   state: CiState,
@@ -596,7 +602,8 @@ async function buildRuntimeImages(
     }
   };
   const importDeadlineMs =
-    runtimeArtifact && ["docker-model", "gateway-routing", "production-tui"].includes(state.lane)
+    runtimeArtifact &&
+    ["docker-model", "gateway-routing", "k3d-model", "production-tui"].includes(state.lane)
       ? imageBuildDeadlineMs()
       : undefined;
   const importBudgetMs = importDeadlineMs === undefined ? undefined : importDeadlineMs - Date.now();
@@ -636,6 +643,7 @@ async function buildRuntimeImages(
     resource?: JournalResource;
   };
   const builds: Build[] = [];
+  let loadedRuntime: LoadedRuntime | undefined;
   if (controller) {
     const tag = `${tagBase}/controller:local`;
     builds.push({
@@ -668,12 +676,43 @@ async function buildRuntimeImages(
     };
     if (runtimeArtifact) {
       assertRuntimeArtifactTagAvailable(tag, importDeadlineMs);
-      const resource = addResource(state, "image-tag", { name: tag, owner: state.prefix });
-      resources.push(resource);
-      await writeState(statePath, state);
-      const loaded = await loadRuntimeArtifact({ ...runtimeArtifact, tag }, importDeadlineMs);
+      const scheduledK3d = state.lane === "k3d-model";
+      let resource: JournalResource | undefined;
+      const recordTag = () => addResource(state, "image-tag", { name: tag });
+      if (!scheduledK3d) {
+        resource = recordTag();
+        await writeState(statePath, state);
+      }
+      // A scheduled import must finish verification and conversion before claiming the tag.
+      const beforeLoad = async () => {
+        const entry = recordTag();
+        resource = entry;
+        const disarm = async () => {
+          state.resources = state.resources.filter((item) => item !== entry);
+          await writeState(statePath, state);
+        };
+        try {
+          await writeState(statePath, state);
+        } catch (error) {
+          await disarm();
+          throw error;
+        }
+        return disarm;
+      };
+      const loaded = await timedK3dModelPreparation(state.lane, "runtime-artifact-load", () =>
+        loadRuntimeArtifact(
+          { ...runtimeArtifact, tag },
+          importDeadlineMs,
+          scheduledK3d ? beforeLoad : undefined,
+        ),
+      );
       try {
+        if (!resource) {
+          throw new Error("Runtime image load has no journal entry.");
+        }
+        resources.push(resource);
         await markResourceReady(statePath, state, resource);
+        loadedRuntime = { hostImageId: loaded.reference, configDigest: loaded.configDigest };
         Object.assign(env, runtimeEnv);
       } finally {
         await loaded.cleanup();
@@ -753,7 +792,7 @@ async function buildRuntimeImages(
   for (const entry of builds) {
     Object.assign(env, entry.env);
   }
-  return { env, resourceIds: resources.map((resource) => resource.id) };
+  return { env, resourceIds: resources.map((resource) => resource.id), loadedRuntime };
 }
 
 // Restore current-source image layers only. Local Setup still owns its cluster,
@@ -923,7 +962,7 @@ const { ensureK3dCluster, k3dStage, prepareSlackHelmPluginStatusProxy } = create
   lanesWithoutK3sAddons,
   defaultK3sImage,
 });
-const { registerImageInK3d } = createK3dImageAdmission(
+const { registerImageInK3d, assertImportedConfig } = createK3dImageAdmission(
   preparationJournal,
   nodeImages,
   fixtureLanes,
@@ -1132,6 +1171,7 @@ async function prepareK3dRuntimeImages(
     runtimeArtifact,
   }: K3dRuntimeOptions = {},
 ) {
+  let loadedRuntime: LoadedRuntime | undefined;
   const needsController = buildController && !process.env.OCC_TEST_PRODUCTION_CONTROLLER_IMAGE;
   const needsRuntime =
     buildRuntime &&
@@ -1165,6 +1205,9 @@ async function prepareK3dRuntimeImages(
       }),
     );
     Object.assign(env, built.env);
+    if (state.lane === "k3d-model") {
+      loadedRuntime = built.loadedRuntime;
+    }
     if (needsRuntime) {
       env.OCC_TEST_KUBERNETES_GATEWAY_IMAGE = built.env.OCC_TEST_KUBERNETES_RUNTIME_IMAGE!;
       env.OCC_TEST_KUBERNETES_AGENT_IMAGE = built.env.OCC_TEST_KUBERNETES_RUNTIME_IMAGE!;
@@ -1177,9 +1220,30 @@ async function prepareK3dRuntimeImages(
       env.OCC_TEST_KUBERNETES_AGENT_IMAGE ?? process.env.OCC_TEST_KUBERNETES_AGENT_IMAGE,
   };
   requireEnv(Object.keys(inputs), inputs);
+  let verifiedReference: string | undefined;
   progress(state.lane, "Importing the gateway and Codex runtime images into k3d.");
   for (const [name, value] of Object.entries(inputs)) {
-    const image = await registerImageInK3d(statePath, state, cluster, value!, name);
+    const phase =
+      name === "OCC_TEST_KUBERNETES_GATEWAY_IMAGE"
+        ? "gateway-image-registration"
+        : "agent-image-registration";
+    const image = await timedK3dModelPreparation(state.lane, phase, () =>
+      registerImageInK3d(statePath, state, cluster, value!, name),
+    );
+    if (loadedRuntime) {
+      if (
+        image.hostImageId !== loadedRuntime.hostImageId ||
+        (verifiedReference && verifiedReference !== image.reference)
+      ) {
+        throw new Error("The registered k3d runtime differs from the verified artifact image.");
+      }
+      // The exported tag can change after Docker reports its ID. Bind the actual node
+      // manifest and CRI config once for the digest shared by both roles.
+      if (!verifiedReference) {
+        await assertImportedConfig(cluster, image.reference, loadedRuntime.configDigest, name);
+        verifiedReference = image.reference;
+      }
+    }
     env[name] = image.reference;
     await retainRuntimeProvenance(statePath, state, cluster, image, name);
     if (name === "OCC_TEST_KUBERNETES_GATEWAY_IMAGE") {
@@ -1460,6 +1524,7 @@ async function prepareLane({
       ![
         "docker-model",
         "gateway-routing",
+        "k3d-model",
         "production-tui",
         "images-packaging",
         "images-runtime-startup",
@@ -1468,11 +1533,27 @@ async function prepareLane({
       ].includes(name)
     ) {
       throw new Error(
-        "Runtime artifacts are supported only by Docker Model Runtime, Gateway Routing, Production TUI and the ordinary image lanes.",
+        "Runtime artifacts are supported only by Docker Model Runtime, Gateway Routing, k3d Model Runtime, Production TUI and the ordinary image lanes.",
       );
     }
     const conflictingImages = [];
-    if (name === "gateway-routing") {
+    if (name === "k3d-model") {
+      assertScheduledK3d("k3d-model");
+      if (
+        relativeFile !== undefined ||
+        runtimeArtifact.producerAttempt !== process.env.GITHUB_RUN_ATTEMPT
+      ) {
+        throw new Error(
+          "k3d runtime artifacts require the entire lane and the current workflow attempt.",
+        );
+      }
+      conflictingImages.push(
+        "OCC_TEST_PRODUCTION_CONTROLLER_IMAGE",
+        "OCC_TEST_KUBERNETES_RUNTIME_IMAGE",
+        "OCC_TEST_KUBERNETES_CODEX_IMAGE",
+      );
+    }
+    if (name === "gateway-routing" || name === "k3d-model") {
       conflictingImages.push(
         "OCC_TEST_KUBERNETES_GATEWAY_IMAGE",
         "OCC_TEST_KUBERNETES_AGENT_IMAGE",

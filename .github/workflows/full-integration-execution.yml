@@ -40,6 +40,10 @@ jobs:
       run_all: ${{ steps.select.outputs.run_all }}
       selected_lane: ${{ steps.select.outputs.selected_lane }}
       tested_sha: ${{ steps.source.outputs.sha }}
+      scheduled_k3d: >-
+        ${{ github.event_name == 'schedule' && !inputs.source_sha &&
+            github.workflow_ref == 'openclaw/openclaw-enterprise/.github/workflows/full-integration.yml@refs/heads/main' &&
+            steps.select.outputs.selected_lane == 'all' && steps.select.outputs.run_all == 'true' }}
       matrix: ${{ steps.fresh-plan.outputs.matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -368,10 +372,109 @@ jobs:
           runtime-artifact-attempt: ${{ needs.runtime-artifact.result == 'success' && needs.runtime-artifact.outputs.producer-attempt || '' }}
 
   k3d-model:
-    name: k3d Model Runtime
+    name: >-
+      ${{ needs.preflight.outputs.scheduled_k3d == 'true' &&
+          needs.gateway-image-selection.outputs.use-runtime-artifact == 'true' &&
+          'k3d Model Runtime' || 'k3d Model Runtime (scheduled artifact route)' }}
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    needs: [preflight, gateway-image-selection, runtime-artifact]
+    if: >-
+      ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' &&
+          github.ref == 'refs/heads/main' && github.ref_type == 'branch' &&
+          github.run_attempt == '1' && needs.preflight.result == 'success' &&
+          github.event_name == 'schedule' && needs.preflight.outputs.scheduled_k3d == 'true' &&
+          needs.gateway-image-selection.result == 'success' &&
+          needs.gateway-image-selection.outputs.use-runtime-artifact == 'true' }}
+    timeout-minutes: 120
+    environment: integration-main
+    env:
+      CI_RUNNER_TEST_TIMEOUT_MS: "5400000"
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      OCC_TEST_OPENAI_MODEL: ${{ vars.OCC_TEST_OPENAI_MODEL }}
+      OCC_TEST_KUBERNETES_GATEWAY_IMAGE: ${{ !inputs.source_sha && vars.OCC_TEST_KUBERNETES_GATEWAY_IMAGE || '' }}
+      OCC_TEST_KUBERNETES_AGENT_IMAGE: ${{ !inputs.source_sha && vars.OCC_TEST_KUBERNETES_AGENT_IMAGE || '' }}
+      NODE_BASE_IMAGE: ${{ vars.NODE_BASE_IMAGE }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Verify scheduled runtime selection
+        env:
+          IMAGE_SELECTION: ${{ toJSON(needs.gateway-image-selection.outputs) }}
+          RUNTIME_PRODUCER: ${{ toJSON(needs.runtime-artifact) }}
+        run: node scripts/ci/runtime-artifact.ts verify-k3d
+      - uses: ./.github/actions/run-ci-lane
+        with:
+          lane: k3d-model
+          profile: full
+          node-version: ${{ env.NODE_VERSION }}
+          artifact-prefix: full-results
+          job-timeout-minutes: 120
+          runtime-artifact-id: ${{ needs.runtime-artifact.outputs.artifact-id }}
+          runtime-artifact-sha256: ${{ needs.runtime-artifact.outputs.archive-sha256 }}
+          runtime-artifact-source-sha: ${{ needs.runtime-artifact.outputs.source-sha }}
+          runtime-artifact-run-id: ${{ needs.runtime-artifact.outputs.run-id }}
+          runtime-artifact-attempt: ${{ needs.runtime-artifact.outputs.producer-attempt }}
+
+  k3d-model-overrides:
+    name: >-
+      ${{ needs.preflight.outputs.scheduled_k3d == 'true' &&
+          needs.gateway-image-selection.outputs.use-runtime-artifact == 'false' &&
+          'k3d Model Runtime' || 'k3d Model Runtime (scheduled override route)' }}
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    needs: [preflight, gateway-image-selection]
+    if: >-
+      ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' &&
+          github.ref == 'refs/heads/main' && github.ref_type == 'branch' &&
+          github.run_attempt == '1' && needs.preflight.result == 'success' &&
+          github.event_name == 'schedule' && needs.preflight.outputs.scheduled_k3d == 'true' &&
+          needs.gateway-image-selection.result == 'success' &&
+          needs.gateway-image-selection.outputs.use-runtime-artifact == 'false' }}
+    timeout-minutes: 120
+    environment: integration-main
+    env:
+      CI_RUNNER_TEST_TIMEOUT_MS: "5400000"
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      OCC_TEST_OPENAI_MODEL: ${{ vars.OCC_TEST_OPENAI_MODEL }}
+      OCC_TEST_KUBERNETES_GATEWAY_IMAGE: ${{ !inputs.source_sha && vars.OCC_TEST_KUBERNETES_GATEWAY_IMAGE || '' }}
+      OCC_TEST_KUBERNETES_AGENT_IMAGE: ${{ !inputs.source_sha && vars.OCC_TEST_KUBERNETES_AGENT_IMAGE || '' }}
+      NODE_BASE_IMAGE: ${{ vars.NODE_BASE_IMAGE }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Verify scheduled image overrides
+        env:
+          IMAGE_SELECTION: ${{ toJSON(needs.gateway-image-selection.outputs) }}
+        run: node scripts/ci/runtime-artifact.ts verify-k3d
+      - uses: ./.github/actions/run-ci-lane
+        with:
+          lane: k3d-model
+          profile: full
+          node-version: ${{ env.NODE_VERSION }}
+          artifact-prefix: full-results
+          job-timeout-minutes: 120
+
+  k3d-model-manual:
+    name: >-
+      ${{ github.event_name == 'workflow_dispatch' &&
+          (needs.preflight.outputs.selected_lane == 'all' || needs.preflight.outputs.selected_lane == 'k3d-model') &&
+          'k3d Model Runtime' || 'k3d Model Runtime (manual route)' }}
     runs-on: blacksmith-8vcpu-ubuntu-2404
     needs: preflight
-    if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.ref == 'refs/heads/main' && github.ref_type == 'branch' && github.run_attempt == '1' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.preflight.result == 'success' && (needs.preflight.outputs.selected_lane == 'all' || needs.preflight.outputs.selected_lane == 'k3d-model') }}
+    if: >-
+      ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' &&
+          github.ref == 'refs/heads/main' && github.ref_type == 'branch' &&
+          github.run_attempt == '1' && needs.preflight.result == 'success' &&
+          github.event_name == 'workflow_dispatch' && (needs.preflight.outputs.selected_lane == 'all' || needs.preflight.outputs.selected_lane == 'k3d-model') }}
     timeout-minutes: 120
     environment: integration-main
     env:
@@ -875,6 +978,8 @@ jobs:
       - runtime-image-fixture
       - docker-model
       - k3d-model
+      - k3d-model-overrides
+      - k3d-model-manual
       - gateway-routing
       - production-tui
       - slack
@@ -955,6 +1060,16 @@ jobs:
             if (lane === "all" || lane === name) {
               out[name] = needs[name] ?? { result: "missing" };
             }
+          }
+          if (lane === "all" || lane === "k3d-model") {
+            const routes = ["k3d-model", "k3d-model-overrides", "k3d-model-manual"];
+            const selector = needs["gateway-image-selection"];
+            const mode = selector?.result === "success" && selector.outputs?.["use-runtime-artifact"];
+            const scheduled = new Map([["true", "k3d-model"], ["false", "k3d-model-overrides"]]);
+            const selected = process.env.GITHUB_EVENT_NAME === "schedule" ? scheduled.get(mode) : "k3d-model-manual";
+            const unexpected = routes.some(job => job !== selected && needs[job]?.result !== "skipped");
+            // Ambiguous ownership must never count as an exercised test failure.
+            out["k3d-model"] = !selected || unexpected ? { result: "missing" } : needs[selected] ?? { result: "missing" };
           }
           if (lane === "all" || lane === "openshell") {
             out.openshell = { ...out.openshell, lanes: ["openshell-policy", "openshell-installers"] };
