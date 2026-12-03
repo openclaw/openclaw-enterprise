@@ -19,6 +19,7 @@ import type { createFixtureFetch } from "../preview-rules.mts";
 import type { servePluginDiscovery } from "../plugin-discovery-fixture.mts";
 import { click } from "../create-agent-form-data.mts";
 import {
+  calendarPlugin,
   pluginCapabilities,
   pluginDiscovery,
   pluginSelections,
@@ -335,6 +336,18 @@ export function createAgentDetailScenarios({
       details: { [slackPluginId]: { ...slackEntry, tools: [slackTool, slackSendTool] } },
     },
   } satisfies Partial<AgentDetailScenario>;
+  const pluginsWhileLoading = {
+    ...slackMcpBase,
+    path: draft,
+    credentialSources: [],
+    pluginDiscovery: {
+      ...slackMcpBase.pluginDiscovery,
+      pages: {
+        initial: { plugins: [googleWorkspaceEntry, slackEntry], nextCursor: null },
+      },
+    },
+    rules: [{ suffix: "/plugins/capabilities", method: "GET", delayMs: 10_000, once: true }],
+  } satisfies Partial<AgentDetailScenario>;
   const accountConsent = {
     ...slackMcpBase,
     oauthCatalog: "plugin-consent",
@@ -506,6 +519,10 @@ export function createAgentDetailScenarios({
         steps: [
           "Review the selected version and saved draft settings.",
           "Check the new-version notice has an even, neutral border without a blue stripe. Its message stays visible when Configuration opens for editing, including at phone width.",
+          "Edit Configuration. Make the draft long enough to scroll and select a word with Shift+Left. Use the keyboard to choose v1, then Draft. Tab from the heading to Configuration JSON and type X. It appears before the word.",
+          "Reset and repeat, but use Open draft in the v1 page header. Tab from the heading to the editor. X still inserts before the word.",
+          "Reset and repeat, but return from v1 with Edit current Configuration. The editor has focus and the caret is visible. Type X and check that the word stays intact.",
+          "Reset Open draft, select v1, then choose Edit current Configuration. Check that the New version notice and focused editor are visible when both fit.",
           "Turn off Gateway managed mode and confirm the current version still requests it on.",
           "Return to the draft, edit and save Configuration, then deploy the new version.",
           "Inspect the admitted version and its deployment activity.",
@@ -722,15 +739,19 @@ export function createAgentDetailScenarios({
         deployed: true,
         revisionHistory: 8,
         revisionPageSize: 3,
-        // Each older page takes 1.5 s, so its loading state can be seen.
-        rules: [{ suffix: "/revisions", queryParam: "cursor", delayMs: 1500 }],
+        // Leave time to return to the picker and highlight a version before the page arrives.
+        rules: [{ suffix: "/revisions", queryParam: "cursor", delayMs: 5000 }],
         description:
           "The version picker loads history one page at a time, newest first. Browsing does not deploy or roll back.",
         steps: [
           "Open Viewing version and check Draft, v8, v7, and v6. Selected for service identifies the service target.",
-          "Choose Load older versions. During the 1.5-second read the button keeps focus and ignores repeat activation.",
+          "Choose Load older versions. During the five-second read the button keeps focus and ignores repeat activation.",
           "When v5, v4, and v3 load, the button keeps focus. Load the final page; focus returns to Viewing version without changing the viewed version.",
           "Choose v6, then Open draft. Neither action changes the version selected for service.",
+          "Reload the story on Draft. Press Enter on Load older versions. During the five-second read, press Shift+Tab to return to Viewing version, then Alt+ArrowDown and ArrowDown to highlight v8.",
+          "Wait for v5, v4, and v3 to load. The menu stays open with v8 highlighted, and Configuration still shows Draft.",
+          "Press ArrowUp to highlight Draft, then Escape to close the menu without changing the viewed version.",
+          "Reset the story and highlight v8 again while the older versions load. Once they appear, press Enter to view v8.",
         ],
         gap: "The fixture uses three versions per page; the API default is 50.",
       },
@@ -1000,6 +1021,7 @@ export function createAgentDetailScenarios({
           "Change a draft setting. Focus Save Configuration and press Enter; “Checking Configuration…” takes focus while Save is disabled.",
           "If you stay in the editor, focus returns to Edit Configuration with “Configuration saved.” as its description.",
           "Edit and save once more. Move focus to the Agents link before the save finishes; focus stays on the link.",
+          "Edit and save again. While saving, press Shift+Tab until the model key link has focus (twice with the default keyboard settings). Check that it keeps focus after the save, then press Enter. Storybook requests the key’s Credentials page in a new tab. Use a signed-in Console to check the dialog itself.",
           "Visit Plugins, then Channels, then Configuration. Edit and save a setting, then use browser Back while the save is in progress. Configuration stays open to show the result.",
           "After “Configuration saved.”, use Back once to return to Channels. Forward returns to Configuration without saving again.",
         ],
@@ -1503,17 +1525,8 @@ export function createAgentDetailScenarios({
         gap: "The saved ChatGPT login, catalog responses, and Agent are simulated. This verifies Console recovery without installing a plugin or running an Agent.",
       },
       pluginsSearchWhileLoading: {
-        ...slackMcpBase,
+        ...pluginsWhileLoading,
         name: "Keep the plugin search while the catalog loads",
-        path: draft,
-        credentialSources: [],
-        pluginDiscovery: {
-          ...slackMcpBase.pluginDiscovery,
-          pages: {
-            initial: { plugins: [googleWorkspaceEntry, slackEntry], nextCursor: null },
-          },
-        },
-        rules: [{ suffix: "/plugins/capabilities", method: "GET", delayMs: 10_000, once: true }],
         description:
           "Type a search before the catalog is available, then close the picker. When you reopen it, the results match what you typed.",
         steps: [
@@ -1521,6 +1534,38 @@ export function createAgentDetailScenarios({
           "Wait about 10 seconds for the catalog check to finish, then reopen Configure plugins. Search plugins still shows Workspace, and the only result is Google Workspace.",
         ],
         gap: "The Agent, capabilities, and searchable catalog are simulated.",
+      },
+      pluginsConfiguredWhileLoading: {
+        ...pluginsWhileLoading,
+        name: "Keep configured plugins in view while the catalog loads",
+        agentPlugins: { [googleWorkspaceEntry.id]: { enabled: false } },
+        description:
+          "Filter or open a saved plugin while the catalog check is pending. The catalog can add its display name without moving you away from Configured.",
+        steps: [
+          "Select Plugins and open Configure plugins before the catalog check finishes. In Filter configured plugins, type goo. When Google Workspace appears, type gle. The field still contains google and Configured stays selected.",
+          "Reset the story and open the same picker. Open occ-plugin:google@1.0.0 without typing. Its details stay open when the heading changes to Google Workspace.",
+          "Reset and repeat either action, then choose Done and reopen the picker before the check finishes. The configured filter or details stay visible when the catalog arrives.",
+          "Reset and open the picker without interacting. It switches to Available when the catalog arrives. Reset again and choose Available explicitly to confirm that choice still works.",
+        ],
+        gap: "The saved Agent, capabilities, and catalog are simulated. This story does not save plugin selections.",
+      },
+      pluginsAvailableWhileLoading: {
+        group: "Pages/Agent detail",
+        name: "Choose Available while the curated catalog loads",
+        path: draft,
+        auth: null,
+        pluginDiscoveryCredential: "none",
+        pluginCapabilities,
+        pluginDiscovery,
+        agentPlugins: { [calendarPlugin.id]: { enabled: false } },
+        rules: pluginsWhileLoading.rules,
+        description:
+          "The saved Codex Agent has Calendar disabled. Choosing Available during the catalog check still loads the first page.",
+        steps: [
+          "Select Plugins, open Configure plugins, and choose Available before the check finishes.",
+          "Wait about 10 seconds. Calendar appears without selecting Load plugins.",
+        ],
+        gap: "The saved Agent, capabilities, and catalog are simulated. This story does not contact a provider or verify access to Calendar.",
       },
       slackMcpTools: {
         ...slackMcpBase,
@@ -1605,7 +1650,7 @@ export function createAgentDetailScenarios({
         name: "No eligible OAuth Client for a Plugin Template",
         rules: [{ suffix: "/connections/oauth-clients", method: "GET", data: [] }],
         description:
-          "The selected Template has no compatible Client. The dialog explains the missing registration and cannot start consent.",
+          "The selected Template has no compatible Client. An Installation administrator can open the Template to copy its callback URL and register a Client.",
         gap: "Client eligibility is simulated; this does not prove Namespace authorization or TokenService custody.",
       },
       pluginAccountConsentClientsLoading: {
@@ -1683,8 +1728,8 @@ export function createAgentDetailScenarios({
           click("Connect account"),
         ],
         description:
-          "An Installation administrator sees the unverified Google starter and can edit it instead of creating a duplicate. Consent remains unavailable until a verified version and eligible client exist.",
-        gap: "Template verification and permission responses are simulated. This does not contact Google, register an OAuth client, or start consent.",
+          "An Installation administrator can review and save the existing Google starter. Sign-in needs a saved template and an eligible client.",
+        gap: "Template and permission responses are simulated. This does not contact Google, register an OAuth client, or start consent.",
       },
       slackMcpSavedToolsUnavailable: {
         ...slackMcpBase,
@@ -2732,6 +2777,7 @@ export function createAgentDetailScenarios({
           "The recovery banner names the model configured for v7 and leads with Open Configuration draft so the operator can correct the model and deploy the same Agent.",
         steps: [
           "Open v7 Logs and confirm the failed version, then go Back. Select Open Configuration draft. The Configuration tab scrolls into view and receives focus. No deployment starts.",
+          "Edit Configuration. Select a word backward with Shift+Left, revisit v7 and choose Open Configuration draft. Tab from the Configuration tab to the editor. X inserts before the word.",
           "From the draft, open Channels, then Repositories. Select example/application without saving, then follow Open Configuration draft in the recovery card.",
           "Focus returns to Repositories with your selection intact and a reminder to save or cancel. Choose Cancel, then go Back once to Channels and Forward to Repositories.",
           "At phone width, the failure, both recovery links, and selected version are still near the top.",
@@ -3297,7 +3343,9 @@ export function createAgentDetailScenarios({
           "Check the local date, time, and UTC offset in each timestamp. From 320px up, each timestamp stays on one line; below about 400px it takes a line of its own, with the level beside the origin under it. When the Logs card is narrower than 662px (at 1000px and below, and from 1101px to about 1280px, where the card sits beside the version list), the message moves under the time, level, and origin instead of shrinking.",
           "Turn off Previous instance and scroll to the newest row. Select Follow and wait until the output fills the pane. Enter runtime.startup_phase in Filter, then clear Filter. Check that Following stays on and the next line appears at the bottom.",
           "With Following on, scroll up in the log. Check that the hint says updates are paused and the line you are reading stays in place. Scroll to the bottom to resume. Scroll up again, focus the log and press End to resume. Repeat at 320px and check that the full hint is readable.",
+          "At the bottom, drag across a word and hold until new lines arrive. The word should stay under the pointer. Release without scrolling away. Follow should catch up on the next poll.",
           "Select Following to stop. At 390px, check that the controls remain usable, each log level stays on one line, and long messages wrap without horizontal scrolling.",
+          "At 1440 px and 390 px, wheel to the bottom of the page outside the log pane. Click Filter and type runtime.startup_phase. Add a letter that matches no line. Check that the pointer stays over Filter and the match count stays visible. Clear Filter with the keyboard.",
         ],
         gap: "Runtime records and refreshes are simulated UI evidence; source reads, filtering, and following require real backend verification.",
       },

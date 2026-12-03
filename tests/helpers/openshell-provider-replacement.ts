@@ -16,11 +16,11 @@ import {
   GrpcOpenShellGatewayClient,
   type OpenShellGatewayClientOptions,
   type OpenShellSandboxResponse,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import {
   openShellProviderName,
   openShellWorkspaceName,
-} from "../../apps/controller/src/backends/openshell.ts";
+} from "../../apps/controller/src/backends/openshell/backend.ts";
 import { isRecord, parseJson } from "./egress-observation-values.ts";
 import { protectedText } from "./qa-secrets.ts";
 import { validateExplicitK3dLoopbackContext } from "./kubernetes-real.ts";

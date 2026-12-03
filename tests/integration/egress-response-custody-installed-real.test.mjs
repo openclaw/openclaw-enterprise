@@ -1,6 +1,6 @@
 import test from "node:test";
 
-import { startCustodyRepositoryOrigin } from "../fixtures/egress-custody-repository-origin.mjs";
+import { startCustodyRepositoryOrigin } from "../fixtures/egress-custody-repository-origin.ts";
 import { verifyCredentialFreeReadAndWithdrawal } from "../helpers/egress-credential-free-installed.mjs";
 import { admitRepositoryAgent } from "../helpers/egress-custody-installed-agent.mjs";
 import { registerCleanupAndStartProvider } from "../helpers/egress-installed-agent.mjs";
@@ -22,7 +22,10 @@ test(
     const progress = { stage: "input-preflight" };
     const safeError = (error) => {
       // Subprocess diagnostics can carry response or proof bytes.
-      const at = error.stack?.match(/egress-[\w.-]+\.mjs:\d+:\d+/)?.[0] ?? "external-operation";
+      const at =
+        error.stack?.match(
+          /egress-(?:[\w.-]+\.mjs|custody-(?:origin-wire|repository-origin)\.ts):\d+:\d+/,
+        )?.[0] ?? "external-operation";
       return Error(
         "Installed custody failed at " +
           progress.stage +

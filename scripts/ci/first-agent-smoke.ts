@@ -15,15 +15,19 @@
 // Agents' logs through `occ agent logs`, stops and starts each once, and checks
 // that every reported status matches the cluster and a real model turn.
 import assert from "node:assert/strict";
-import { createHash, randomUUID } from "node:crypto";
+import { randomBytes, randomUUID, scryptSync } from "node:crypto";
 import { appendFile, readFile, realpath, statfs } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { defaultAgentModel } from "../../apps/controller/src/console/agents/starter-model.mts";
 
 import { proveControlledChannelProxy } from "./first-agent-smoke/channel-proxy.ts";
 import { buildImages, writeReleaseSelection } from "./first-agent-smoke/images.ts";
 import { createStepRecorder, log, workDirectory } from "./first-agent-smoke/process.ts";
 import {
+  apiProcess,
+  expectNoRuntimeAuditGrant,
+  expectPersistedRuntimeAudit,
   clusterName,
   routeModelProvider,
   startLocalSetup,
@@ -32,7 +36,11 @@ import {
   type SmokeStack,
 } from "./first-agent-smoke/setup.ts";
 import {
-  chatTurn,
+  allowAgentAuditRead,
+  checkLinkedChat,
+  checkHttpTurnAudit,
+  chatCodexWithAudit,
+  assertAgentTurnAudit,
   checkCodexWorkspaceFile,
   createCodexAgent,
   deployAgentRevision,
@@ -42,8 +50,8 @@ import {
   stopAgent,
 } from "./first-agent-smoke/agents.ts";
 import {
+  configureSmokeInstallation,
   diagnostics,
-  enablePublicReader,
   proveRetirement,
   publicReadTurn,
   type RetirementNotices,
@@ -74,6 +82,7 @@ export {
   createApi,
   kubectl,
   routeModelProvider,
+  setLocalSetupAudit,
   startLocalSetup,
   watchCluster,
 } from "./first-agent-smoke/setup.ts";
@@ -96,8 +105,10 @@ async function smoke() {
     }
   }
   const modelDirectory = process.env.OCC_FIRST_AGENT_SMOKE_MODEL_DIRECTORY;
+  const adminPassword = randomUUID();
   const environment: NodeJS.ProcessEnv & { OCC_DEVELOPMENT_STATE_DIRECTORY: string } = {
     ...process.env,
+    OPENCLAW_DEV_PASSWORD: adminPassword,
     OCC_DEVELOPMENT_COMPUTE_DRIVER: "kubernetes",
     OCC_DEVELOPMENT_CONTROL_PLANE: "kubernetes",
     OCC_DEVELOPMENT_SANDBOX_DRIVER: "none",
@@ -106,19 +117,39 @@ async function smoke() {
     OCC_DEVELOPMENT_KUBERNETES_CLUSTER: clusterName,
     OCC_DEVELOPMENT_STARTUP_TIMEOUT_SECONDS: "900",
   };
+  delete environment.OCC_DEVELOPMENT_SIGN_IN;
   delete environment.OPENAI_API_KEY;
   const modelCredentials = {
     embedded: `sk-oce-smoke-${randomUUID()}`,
     codex: `sk-oce-smoke-${randomUUID()}`,
     "reader-control": `sk-oce-smoke-${randomUUID()}`,
   };
-  const credentialDigests = Object.fromEntries(
+  const credentialSalt = randomBytes(16);
+  const credentialHashes = Object.fromEntries(
     Object.entries(modelCredentials).map(([label, value]) => [
       label,
-      createHash("sha256").update(value).digest("hex"),
+      scryptSync(value, credentialSalt, 32).toString("hex"),
     ]),
   );
   let diagnosticStack: (LocalSetup & Partial<SmokeStack>) | undefined;
+  // Run every audit check to completion so each appears in the timing report.
+  async function settleAll(
+    operations: readonly (() => Promise<void>)[],
+    { sequential = false } = {},
+  ) {
+    const results: PromiseSettledResult<void>[] = [];
+    if (sequential) {
+      for (const operation of operations) {
+        results.push(...(await Promise.allSettled([operation()])));
+      }
+    } else {
+      results.push(...(await Promise.allSettled(operations.map((operation) => operation()))));
+    }
+    const errors = results.filter((result) => result.status === "rejected");
+    if (errors.length > 0) {
+      throw new Error(errors.map(({ reason }) => String(reason)).join("\n"));
+    }
+  }
   try {
     const installed = await smokeStep("local-setup", () => startLocalSetup(environment));
     diagnosticStack = installed;
@@ -129,25 +160,81 @@ async function smoke() {
     const initialized = Object.assign(setup, { namespaceId });
     assert.ok(initialized.namespaceId, "Local Setup created no default Namespace");
     const stack = initialized as SmokeStack;
-    const [reader] = await Promise.all([
-      smokeStep("install-reader", () => enablePublicReader(stack)),
-      smokeStep("route-model", () =>
-        routeModelProvider(
-          stack,
-          modelDirectory,
-          process.env.OCC_FIRST_AGENT_SMOKE_PROVIDER_IMAGE ||
-            process.env.OCC_KUBERNETES_RUNTIME_IMAGE,
-          { credentialDigests, slackStandIn: true },
-        ),
+    // Routing restarts CoreDNS. The reader's Helm upgrade needs DNS to reach PostgreSQL.
+    await smokeStep("route-model", () =>
+      routeModelProvider(
+        stack,
+        modelDirectory,
+        process.env.OCC_FIRST_AGENT_SMOKE_PROVIDER_IMAGE ||
+          process.env.OCC_KUBERNETES_RUNTIME_IMAGE,
+        {
+          credentialLabels: { salt: credentialSalt.toString("hex"), hashes: credentialHashes },
+          slackStandIn: true,
+        },
       ),
-    ]);
+    );
+    const reader = await smokeStep("install-reader", async () => {
+      const installedReader = await configureSmokeInstallation(stack);
+      // Gateway audit ingestion is available only on the chart's private listener.
+      const ordinaryAudit = await fetch(new URL("/internal/runtime-audit", stack.origin), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+        redirect: "error",
+        signal: AbortSignal.timeout(30_000),
+      });
+      await ordinaryAudit.body?.cancel();
+      assert.equal(ordinaryAudit.status, 404, "the ordinary API listener exposes audit ingestion");
+      return installedReader;
+    });
+    // Both Codex revisions must enroll after the serving API has started.
+    const servingApi = await apiProcess(stack);
     const [embedded, codex, control] = await initialAdmissions({
       embedded: () => runFirstAgent(stack, modelCredentials.embedded),
       codex: () => createCodexAgent(stack, reader, "codex", modelCredentials.codex),
       control: () =>
         createCodexAgent(stack, reader, "reader-control", modelCredentials["reader-control"]),
     });
-    await smokeStep("codex-chat", () => chatTurn(stack, codex.agent, codex.revisionId));
+    const codexReader = await allowAgentAuditRead(stack, codex.agent, adminPassword);
+    const embeddedReader = await allowAgentAuditRead(stack, embedded.agent, adminPassword);
+    const readCodexAudit = codexReader.readAudit;
+    const readEmbeddedAudit = embeddedReader.readAudit;
+    let linkedEventId: string | undefined;
+    // Both readers modify IAM grants in this Namespace. A concurrent grant can block
+    // the other reader's audit requests, so finish each check before starting the next.
+    const initialAuditChecks = [
+      () =>
+        smokeStep("codex-chat", async () => {
+          const first = await checkLinkedChat(
+            stack,
+            codex.agent,
+            codex.revisionId,
+            codexReader,
+            "codex",
+          );
+          linkedEventId = first.turn.id;
+          await checkHttpTurnAudit(stack, codex.agent, codex.revisionId, codexReader, "codex");
+          await expectPersistedRuntimeAudit(stack, codex.revisionId, await readCodexAudit());
+        }),
+      () =>
+        smokeStep("embedded-audit", async () => {
+          await assertAgentTurnAudit(readEmbeddedAudit, {
+            label: embedded.agent.label,
+            revisionId: embedded.revisionId,
+            runtimeSource: "openclaw",
+            model: defaultAgentModel,
+          });
+          await checkLinkedChat(
+            stack,
+            embedded.agent,
+            embedded.revisionId,
+            embeddedReader,
+            "openclaw",
+          );
+          await expectPersistedRuntimeAudit(stack, embedded.revisionId, await readEmbeddedAudit());
+        }),
+    ];
+    await settleAll(initialAuditChecks, { sequential: true });
     await smokeStep("public-read", () => publicReadTurn(stack, codex, reader));
     const retiredRevision = await smokeStep("reader-retirement", () =>
       proveRetirement(stack, codex, control, reader, proofResults, retirementNotices),
@@ -163,9 +250,12 @@ async function smoke() {
     await step("write and read Codex workspace before stop", () =>
       checkCodexWorkspaceFile(stack, codex.agent, workspaceBeforeStop, { write: true }),
     );
-    await smokeStep("stop-agents", () =>
-      Promise.all([stopAgent(stack, embedded.agent), stopAgent(stack, codex.agent)]),
-    );
+    await smokeStep("stop-agents", async () => {
+      await Promise.all([stopAgent(stack, embedded.agent), stopAgent(stack, codex.agent)]);
+      for (const revisionId of [embedded.revisionId, codex.revisionId, retiredRevision]) {
+        await expectNoRuntimeAuditGrant(stack, revisionId);
+      }
+    });
     const [embeddedRevision, codexRevision] = await smokeStep("start-agents", () =>
       Promise.all([deployAgent(stack, embedded.agent), deployAgentRevision(stack, codex.agent)]),
     );
@@ -180,13 +270,37 @@ async function smoke() {
       checkCodexWorkspaceFile(stack, codex.agent, workspaceAfterStart, { write: true }),
     );
     await smokeStep("chat-after-start", () =>
-      Promise.all([
-        chatTurn(stack, embedded.agent, embeddedRevision),
-        chatTurn(stack, codex.agent, codexRevision, "codex-after-stop"),
+      settleAll([
+        async () => {
+          await checkHttpTurnAudit(
+            stack,
+            embedded.agent,
+            embeddedRevision,
+            embeddedReader,
+            "embedded-openclaw",
+          );
+          await expectPersistedRuntimeAudit(stack, embeddedRevision, await readEmbeddedAudit());
+        },
+        async () => {
+          await chatCodexWithAudit(
+            stack,
+            codex.agent,
+            codexRevision,
+            readCodexAudit,
+            "codex-after-stop",
+          );
+          if (linkedEventId) {
+            // A serving replacement must never supply history for its predecessor's audit event.
+            await assert.rejects(codexReader.readMessage(linkedEventId), /HTTP 404$/);
+          }
+          await expectPersistedRuntimeAudit(stack, codexRevision.id, await readCodexAudit());
+        },
       ]),
     );
+    assert.deepEqual(await apiProcess(stack), servingApi, "the API restarted during enrollment");
     assert.ok(modelDirectory, "First Agent smoke has no controlled provider directory");
     const controlWorkspace = `<!-- First Agent Smoke channel proxy control ${randomUUID()} -->\n`;
+    const controlWorkspaceDuringMove = `<!-- First Agent Smoke during peer move ${randomUUID()} -->\n`;
     await step("write and read the control Agent's workspace before channel setup", () =>
       checkCodexWorkspaceFile(stack, control.agent, controlWorkspace, { write: true }),
     );
@@ -194,7 +308,11 @@ async function smoke() {
       smokeStep,
       stack,
       { agent: codex.agent, savedEdit: workspaceAfterStart },
-      { agent: control.agent, savedEdit: controlWorkspace },
+      {
+        agent: control.agent,
+        savedEdit: controlWorkspace,
+        replacementEdit: controlWorkspaceDuringMove,
+      },
     );
     await smokeStep("controlled-channel-proxy", async () => {
       await proveControlledChannelProxy(

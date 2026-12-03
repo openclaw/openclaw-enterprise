@@ -23,9 +23,9 @@ import {
 import { AGENT_RUNTIME_ENTRYPOINT } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import {
   strandsBoxResources,
-  strandsBoxStaticNetworkPolicy,
-} from "../../apps/controller/src/drivers/sandbox/strands-box-resources.ts";
-import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box.ts";
+  strandsBoxResourceInputs,
+} from "../../apps/controller/src/drivers/sandbox/strands-box/resources.ts";
+import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
 import test from "node:test";
 import {
   checkProviderEndpointRequirements,
@@ -181,7 +181,7 @@ test("the Box provisioner receives the private hook launcher and requires namesp
     "workload-hash",
     digest("test-transport", 64),
     undefined,
-    strandsBoxStaticNetworkPolicy(context, options, labels, dns, routing),
+    strandsBoxResourceInputs(context, options, labels, dns, routing),
     [],
   ).find(({ kind }) => kind === "Deployment");
   const initializer = workload.spec.template.spec.initContainers.find(

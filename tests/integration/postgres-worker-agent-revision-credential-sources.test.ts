@@ -31,20 +31,20 @@ import {
   MANAGED_BY_LABEL,
   createOpenShellBackend,
   openShellProviderName,
-} from "../../apps/controller/src/backends/openshell.ts";
+} from "../../apps/controller/src/backends/openshell/backend.ts";
 import { BUILTIN_CODEX_OAUTH_PRESET } from "../../apps/controller/src/backends/token-service/codex-oauth-preset.ts";
 import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
-import { OpenShellCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/openshell.ts";
-import { prepareOccTokenServiceProviderCopy } from "../../apps/controller/src/drivers/credential-proxy/openshell-pushed-provider.ts";
-import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell-codex-artifacts.ts";
+import { OpenShellCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/openshell/driver.ts";
+import { prepareOccTokenServiceProviderCopy } from "../../apps/controller/src/drivers/credential-proxy/openshell/pushed-provider.ts";
+import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import type {
   OpenShellGatewayClient,
   OpenShellProviderCreateRequest,
   OpenShellProviderResponse,
   OpenShellSandboxProviderStatus,
   OpenShellStoredProviderProfile,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { createFastifyApp } from "../../apps/controller/src/index.ts";
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
 import { authenticatedHeaders, signInToControllerApp } from "../helpers/auth-session.ts";
@@ -52,7 +52,8 @@ import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-cli
 import { createPostgresControllerAuth } from "../helpers/password-hasher.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import type { RevisionFixture } from "../helpers/postgres-worker-refused-candidate.ts";
-import { requiresPostgres } from "../helpers/postgres-backend-state.mjs";
+import { requiresPostgres } from "../helpers/postgres-database.mjs";
+import { redirectProviderFetch, startProviderServer } from "../helpers/provider-http-transport.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { jsonLineDestination } from "../helpers/json-lines.ts";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
@@ -1635,8 +1636,6 @@ async function stagedCredentialScenario(
     ports: [{ from: 443, to: 443 }],
   };
   const installation = buildSandboxInstallation();
-  Reflect.deleteProperty(installation.drivers, "credential_gateway");
-  Reflect.deleteProperty(installation.backend[0]!.drivers, "credential_gateway");
   Object.assign(installation.drivers, { token_service: { id: "occ", configuration: {} } });
   installation.drivers.compute.id = fixture.compute.id;
   const baseline = installation.drivers.sandbox.configuration.policy.networkPolicies[0]!;
@@ -2156,36 +2155,58 @@ cases.revisionTest(
   },
 );
 
-cases.revisionTest(
-  "a terminal Credential Proxy failure permanently fails Work with its exact code",
-  async (fixture, context) => {
-    const code = "NATIVE_CREDENTIAL_DEPLOYMENT_REFUSED";
-    let preparations = 0;
-    let activations = 0;
-    const { controller, owner, namespaceId, actorId, currentAgent } =
-      await stagedCredentialScenario(fixture, context, (compute) => ({
-        ...compute,
-        async prepareRevision() {
-          preparations += 1;
-          throw new CredentialDeploymentFailedError(code);
-        },
-        async activateRevision() {
-          activations += 1;
-        },
-      }));
-    const revision = await controller.deployAgent(
-      actorId,
-      { namespaceId, agentId: owner.id },
-      resolveApprovedHarness,
-    );
-    const work = { id: revision.id, idempotencyKey: `agent_revision:${revision.id}:reconcile` };
-    await fixture.work(work, "failed_permanent");
-    assert.equal((await fixture.workResult(work)).rows[0]?.reason_code, code);
-    assert.equal(preparations, 1);
-    assert.equal(activations, 0);
-    assert.equal((await currentAgent())?.activeRevisionId, undefined);
-  },
-);
+for (const stage of ["preparation", "activation"] as const) {
+  cases.revisionTest(
+    `the Worker reports an OAuth reconnect requirement during ${stage}`,
+    async (fixture, context) => {
+      const code = "OAUTH_RECONNECT_REQUIRED";
+      const calls: string[] = [];
+      const { controller, owner, namespaceId, actorId, currentAgent } =
+        await stagedCredentialScenario(
+          fixture,
+          context,
+          (compute) => ({
+            ...compute,
+            activationOrder: "afterCommit",
+            async prepareRevision(revision, revisionContext) {
+              calls.push("prepare");
+              if (stage === "preparation") {
+                throw new CredentialDeploymentFailedError(code);
+              }
+              return compute.prepareRevision(revision, revisionContext);
+            },
+            async activateRevision() {
+              calls.push("activate");
+              throw new CredentialDeploymentFailedError(code);
+            },
+          }),
+          "builtin_codex",
+        );
+      const revision = await controller.deployAgent(
+        actorId,
+        { namespaceId, agentId: owner.id },
+        resolveApprovedHarness,
+      );
+      const work = { id: revision.id, idempotencyKey: `agent_revision:${revision.id}:reconcile` };
+      await fixture.work(work, "failed_permanent");
+      const status = await controller.getDeploymentStatus(
+        actorId,
+        namespaceId,
+        owner.id,
+        revision.id,
+      );
+      assert.equal(status.status, "failed");
+      assert.ok(status.error);
+      assert.equal(status.error.code, code);
+      assert.match(status.error.message, /^Reconnect required\./);
+      assert.deepEqual(calls, stage === "preparation" ? ["prepare"] : ["prepare", "activate"]);
+      assert.equal(
+        (await currentAgent())?.activeRevisionId,
+        stage === "preparation" ? undefined : revision.id,
+      );
+    },
+  );
+}
 
 cases.revisionTest(
   "manual Agent push fully preflights deployed Source authority and recovers a stale serving copy",
@@ -2351,14 +2372,16 @@ cases.revisionTest(
       // The controlled issuer and supervisor let it persist without a live readiness receipt.
       const expiry = { exp: Math.floor(Date.now() / 1_000) + 3_600 };
       const replacement = `e30.${Buffer.from(JSON.stringify(expiry)).toString("base64url")}.${randomUUID()}`;
-      const issuer = context.mock.method(
-        globalThis,
-        "fetch",
-        async (...[url, request]: Parameters<typeof fetch>) => {
-          assert.equal(String(url), BUILTIN_CODEX_OAUTH_PRESET.tokenUrl);
-          assert.equal(request?.method, "POST");
-          return Response.json({ access_token: replacement, refresh_token: randomUUID() });
-        },
+      const issuer = await startProviderServer(context, (request, response) => {
+        assert.equal(request.method, "POST");
+        request.resume();
+        response.setHeader("content-type", "application/json");
+        response.end(JSON.stringify({ access_token: replacement, refresh_token: randomUUID() }));
+      });
+      redirectProviderFetch(
+        context,
+        new Set([BUILTIN_CODEX_OAUTH_PRESET.tokenUrl]),
+        `http://127.0.0.1:${issuer.port}`,
       );
       const schedule = () =>
         fixture.state.read((view) =>
@@ -2391,7 +2414,7 @@ cases.revisionTest(
       const observedSchedule = await schedule();
       assert.equal(observedSchedule?.due, false);
       assert.equal(observedSchedule?.scheduledVersion, committed.version);
-      assert.equal(issuer.mock.callCount(), 1);
+      assert.deepEqual(issuer.requests, ["/oauth/token"]);
       assert.equal(gateway.updates.length, 1);
       assert.equal(gateway.provider()?.resourceVersion, providerVersion);
       assert.equal(gateway.status()?.receipt?.kind, "PROVIDER_MUTATION_KIND_OBSERVE");
@@ -2609,7 +2632,7 @@ cases.revisionTest(
         bindingRef: "model",
         sourceRef: source.ref,
         consumer: { kind: "model", providerId: "openai" },
-        projection: { environment: "OPENAI_API_KEY", presentation: "bearer" },
+        projection: { environment: "OPENAI_API_KEY" },
       },
     ]);
     assert.deepEqual(deliveries, [

@@ -1,9 +1,9 @@
 // Runtime image workspace node and native worker smoke tests, split from
-// runtime-image-startup-probe.test.mjs and runtime-image-startup.test.ts so CI
+// runtime-image-startup-probe.test.ts and runtime-image-startup.test.ts so CI
 // can run them beside runtime-image-startup.test.ts: workspace node enrollment
 // and reconnect, descendant reaping across workspace node and Codex restarts,
 // and the inactive Slack approver startup check on both production launchers.
-// Ephemeral native worker reconnect is in runtime-image-startup-probe.test.mjs.
+// Ephemeral native worker reconnect is in runtime-image-startup-probe.test.ts.
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
@@ -775,7 +775,7 @@ ${AGENT_WITH_NODE_ENTRYPOINT}`;
         "apps/controller/src/drivers/compute/openclaw-config-issues.ts",
         "apps/controller/src/drivers/compute/runtime-startup.ts",
         "apps/controller/src/drivers/plugin/runtime-translator.ts",
-        "apps/controller/src/drivers/sandbox/openshell-plugin-runtime.ts",
+        "apps/controller/src/drivers/sandbox/openshell/plugin-runtime.ts",
         "packages/contracts/src/runtime-failure.ts",
         "tests/conformance/workspace-node-supervisor-cases.ts",
       ];

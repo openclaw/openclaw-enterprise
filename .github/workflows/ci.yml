@@ -137,14 +137,10 @@ jobs:
       # length. Part 3 also runs the CPU-contended model probe case beside
       # them; it waits out the 110 s probe cap at 500m on any runner and sets
       # part 3's length (it was a job of its own, Image Model Probes).
-      # Runner labels expose their named CPU capacity. k3d keeps Blacksmith's
-      # kernel for NetworkPolicy checks. Checks and Conformance 1, PostgreSQL
-      # Platform, and Images and Packaging use 8 CPUs alongside Checks and
-      # Conformance 2, PostgreSQL Application, and the runtime image startup
-      # lanes (which retain 8 CPUs / 30.4 GiB for their measured 15-20 GiB
-      # peaks). Browser lanes use 8 CPUs with their existing eight-file
-      # concurrency. The k3d and Logging Collector lanes use 4 CPUs to avoid
-      # 2-CPU runner starvation. The test runner caps files to available CPUs.
+      # The test runner caps parallel files to available CPUs. Keep 8 CPUs
+      # for the browser lanes' eight-file concurrency and the runtime image
+      # startup lanes' 15–20 GiB memory peaks. k3d needs Blacksmith's kernel
+      # for NetworkPolicy. k3d and Logging Collector starve on two CPUs.
       - id: matrix
         name: Build lane matrix
         env:
@@ -152,7 +148,7 @@ jobs:
           SELECT_LANES: ${{ steps.select.outputs.lanes }}
           LANE_TABLE: |
             [
-              {"lane": "checks-baseline-1", "title": "Checks and Conformance 1", "profile": "baseline", "timeout": 25, "runner": "blacksmith-8vcpu-ubuntu-2404"},
+              {"lane": "checks-baseline-1", "title": "Checks and Conformance 1", "profile": "baseline", "timeout": 25, "runner": "blacksmith-4vcpu-ubuntu-2404"},
               {"lane": "checks-baseline-2", "title": "Checks and Conformance 2", "profile": "baseline", "timeout": 25, "runner": "blacksmith-8vcpu-ubuntu-2404"},
               {"lane": "checks-browser", "title": "Console Browser", "profile": "baseline", "timeout": 25, "runner": "blacksmith-8vcpu-ubuntu-2404"},
               {"lane": "checks-browser-2", "title": "Console Browser 2", "profile": "baseline", "timeout": 25, "runner": "blacksmith-8vcpu-ubuntu-2404"},
@@ -469,7 +465,8 @@ jobs:
       - uses: ./.github/actions/run-ci-lane
         with:
           lane: ${{ matrix.lane }}
-          profile: ${{ matrix.profile }}
+          # Startup 3 needs the images profile's Buildx setup only when building from source.
+          profile: ${{ matrix.lane == 'images-runtime-startup-3' && needs.runtime-artifact.outputs.artifact-id != '' && 'docker-only' || matrix.profile }}
           node-version: ${{ env.NODE_VERSION }}
           artifact-prefix: ci-results
           job-timeout-minutes: ${{ matrix.timeout }}

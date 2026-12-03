@@ -193,14 +193,15 @@ function gatewayConfiguration(): OpenShellBackendConfiguration {
 // OpenShell can hide an existing Sandbox with NOT_FOUND. Prove Workspace membership
 // and repeat the authenticated read before confirming that the Sandbox is gone.
 async function verifySandboxDeleted(tenant: string, sandbox: string): Promise<void> {
-  const { OpenShellGateway } = await import("/app/apps/controller/src/backends/openshell.ts");
+  const { OpenShellGateway } =
+    await import("/app/apps/controller/src/backends/openshell/backend.ts");
   const gateway = new OpenShellGateway(gatewayConfiguration());
   try {
     const client = gateway.clientForNamespace(tenant);
     const signal = AbortSignal.timeout(15_000);
     const read = () => client.getSandbox({ workspace: tenant, name: sandbox }, signal);
     const { confirmSandboxAbsent } =
-      await import("/app/apps/controller/src/drivers/sandbox/openshell-gateway-errors.ts");
+      await import("/app/apps/controller/src/backends/openshell/gateway-errors.ts");
     const old =
       (await read()) ??
       (await confirmSandboxAbsent(

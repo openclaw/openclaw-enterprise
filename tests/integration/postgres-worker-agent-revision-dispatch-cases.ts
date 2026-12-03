@@ -17,7 +17,7 @@ import {
   type OpenClawController,
 } from "../../packages/occ/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
-import { requiresPostgres } from "../helpers/postgres-backend-state.mjs";
+import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import type {
   RevisionFixture,
   WorkIdentity,
@@ -757,16 +757,28 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
       if (active) {
         await fixture.start(initial ? computeSupportingRepositoryPolicy(compute) : compute);
         if (overdue) {
-          const original = await waitFor("original activation is pending", () =>
-            queue.findWorkAttempt(older.idempotencyKey, "REVISION_FINALIZATION_INCOMPLETE"),
-          );
-          assert.ok(original);
+          // After deferral, park the original before stopping the Worker so a
+          // concurrent reclaim cannot strand a live lease.
+          await waitFor("the original to defer and release its claim", async () => {
+            const original = await queue.findWorkAttempt(
+              older.idempotencyKey,
+              "REVISION_FINALIZATION_INCOMPLETE",
+            );
+            if (!original) {
+              return;
+            }
+            const parked = await fixture.observerPool.query(
+              `UPDATE occ.controller_work SET available_at = clock_timestamp() + interval '1 hour'
+               WHERE idempotency_key = $1 AND state = 'queued' AND claim_token IS NULL`,
+              [older.idempotencyKey],
+            );
+            return parked.rowCount === 1 ? true : undefined;
+          });
         } else {
           await fixture.work(older, "succeeded");
         }
         await fixture.stop();
-      }
-      if (!active || overdue) {
+      } else {
         await fixture.observerPool.query(
           "UPDATE occ.controller_work SET available_at = clock_timestamp() + interval '1 hour' WHERE idempotency_key = $1",
           [older.idempotencyKey],

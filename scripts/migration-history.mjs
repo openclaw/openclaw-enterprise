@@ -177,6 +177,39 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 99 && completedCount > 99) {
     return "preNativeGitHubPullRequestPublication";
   }
+  if (count === 100 && completedCount > 100) {
+    return "preAgentDeploymentSubjects";
+  }
+  if (count === 101 && completedCount > 101) {
+    return "preNamespacePluginReleases";
+  }
+  if (count === 102 && completedCount > 102) {
+    return "preStrandsBoxAgentGitHubPr";
+  }
+  if (count === 103 && completedCount > 103) {
+    return "preNamespaceParticipantsRan";
+  }
+  if (count === 104 && completedCount > 104) {
+    return "preNarrowGitHubTokenScopes";
+  }
+  if (count === 105 && completedCount > 105) {
+    return "preCredentialClientReceipts";
+  }
+  if (count === 106 && completedCount > 106) {
+    return "preOAuthClientTokenUrls";
+  }
+  if (count === 107 && completedCount > 107) {
+    return "preCredentialRequestHeaders";
+  }
+  if (count === 108 && completedCount > 108) {
+    return "preOAuthSourcePublication";
+  }
+  if (count === 109 && completedCount > 109) {
+    return "preRuntimeAudit";
+  }
+  if (count === 110 && completedCount > 110) {
+    return "preDirectTemplateCredentialSources";
+  }
   if (count === completedCount) {
     return "completed";
   }

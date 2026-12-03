@@ -1,4 +1,7 @@
-import type { CredentialSourceReference } from "@openclaw-enterprise/contracts";
+import type {
+  CredentialSourceReference,
+  CredentialSourceState,
+} from "@openclaw-enterprise/contracts";
 import { responseFields } from "./api-client.mjs";
 
 export type CredentialSourceSummary = {
@@ -6,12 +9,13 @@ export type CredentialSourceSummary = {
   namespaceId: string;
   name: string;
   type: "static" | "oauth2-refresh-token" | "github-app-installation";
-  state: "ready" | "deleting";
+  state: CredentialSourceState;
   createdAt: string;
   ref: CredentialSourceReference;
   connectionTemplateId?: string;
   modelPreset?: "openai" | "codex-pat";
   oauthConsentKind?: "builtin_codex" | "connection_template";
+  reconnectRequired?: true;
 };
 
 /** Keep only the public fields the Console needs, and require the exact Namespace identity. */
@@ -31,7 +35,9 @@ export function readCredentialSourceMetadata(
       data.type !== "oauth2-refresh-token" &&
       data.type !== "github-app-installation") ||
     Object.hasOwn(data, "ownerCapability") ||
-    (data.state !== "ready" && data.state !== "deleting") ||
+    (data.state !== "ready" &&
+      data.state !== "deleting" &&
+      !(data.type === "oauth2-refresh-token" && data.state === "registering")) ||
     typeof data.createdAt !== "string" ||
     !data.createdAt ||
     ref.kind !== "credential_source" ||
@@ -46,12 +52,18 @@ export function readCredentialSourceMetadata(
   const preset = data.type === "static" ? responseFields(data.config).provider_preset : undefined;
   const consentKind =
     data.type === "oauth2-refresh-token" ? responseFields(data.consent).kind : undefined;
+  const refresh = responseFields(responseFields(data.status).refresh);
+  const reconnectRequired =
+    data.type === "oauth2-refresh-token" &&
+    data.state === "ready" &&
+    refresh.recoveryAction === "reauthorize";
   return {
     id: data.id,
     namespaceId,
     name: data.name,
     type: data.type,
     state: data.state,
+    ...(reconnectRequired ? { reconnectRequired: true as const } : {}),
     createdAt: data.createdAt,
     ref: { kind: "credential_source", namespaceId, id: data.id },
     ...(typeof data.connectionTemplateId === "string"

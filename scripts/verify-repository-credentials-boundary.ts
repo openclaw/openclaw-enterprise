@@ -175,6 +175,7 @@ const reviewedImports: ReviewedModules = {
       "BrowserAuthorizationError",
       "CredentialDeliveryFailedError",
       "ResourceStateConflictError",
+      "oauthConsentUpgradeRequired",
       "refreshPinnedOAuthGrant",
     ],
     "@openclaw-enterprise/utils": ["asRecord", "isNonEmptyString"],
@@ -188,11 +189,7 @@ const reviewedImports: ReviewedModules = {
   // AES-GCM binds encrypted material to family and attempt; readiness selects no sealed bytes.
   "drivers/repo/github/access/prepared-postgres.ts": {
     // Reuse the platform transaction's metadata predicates; no new material or I/O authority.
-    "@openclaw-enterprise/occ": [
-      "preparedGitHubLive",
-      "readPreparedGitHubMetadata",
-      "preparedGitHubRejectedMaterialMatch",
-    ],
+    "@openclaw-enterprise/occ": ["preparedGitHubLive", "preparedGitHubRejectedMaterialMatch"],
     "node:crypto": ["createCipheriv", "createDecipheriv", "randomBytes", "randomUUID"],
     "node:util": ["isDeepStrictEqual"],
   },
