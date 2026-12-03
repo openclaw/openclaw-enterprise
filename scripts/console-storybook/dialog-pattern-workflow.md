@@ -100,6 +100,10 @@ before the 10-second check finishes. Leave the search empty. The first page shou
 list Calendar without another click. Reset the story and repeat without choosing a
 tab. The same page should appear. The catalog is simulated. Do not save selections.
 
+Reset and choose **Available** again. Press and hold **Configured** before Calendar
+appears. When Calendar appears, release without moving the pointer. **Configured**
+should be selected.
+
 ## Recover an unconfirmed template save
 
 Open **Pages / Credentials / Unconfirmed template save**. The preview edits Google OAuth and saves version 2, then omits the version from the response. Check that the warning and focused **Close** action are visible together, including at phone width. **Save new version** should be disabled. Press Enter to close the editor and confirm that the catalog shows one Google OAuth row at version 2.

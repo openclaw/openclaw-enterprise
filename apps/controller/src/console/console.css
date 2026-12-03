@@ -4294,9 +4294,6 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   margin-left: auto;
   font-size: var(--text-xs);
 }
-.plugin-dialog {
-  overflow: hidden;
-}
 .plugin-dialog[open] {
   display: flex;
   flex-direction: column;
@@ -4309,7 +4306,6 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 .plugin-dialog > p:empty {
   display: none;
 }
-.plugin-access-help,
 .plugin-setup-reminder {
   padding: var(--space-3) var(--space-4);
   background: var(--color-surface-2);
@@ -4320,23 +4316,29 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   flex-shrink: 0;
 }
 .plugin-access-help > .hint {
-  margin: 0;
-  font-size: var(--text-sm);
+  margin: 0 0 var(--space-1);
 }
 .plugin-access-details {
-  margin-top: var(--space-2);
-  font-size: var(--text-sm);
+  font-size: var(--text-md);
+  line-height: var(--text-md--line-height);
 }
 .plugin-access-details > summary {
   width: fit-content;
+  padding-block: var(--space-1);
   cursor: pointer;
   font-weight: var(--weight-medium);
 }
+@media (max-width: 520px) {
+  .plugin-access-details > summary {
+    min-height: var(--touch-min);
+    align-content: center;
+  }
+}
 .plugin-access-instructions {
-  max-height: min(12rem, 25dvh);
-  margin-top: var(--space-3);
+  /* Longer guidance can arrive while setup is open. Keep the tabs under the pointer. */
+  height: clamp(2lh, 20dvh, 5lh);
+  overflow-wrap: anywhere;
   overflow: auto;
-  overscroll-behavior: contain;
 }
 .plugin-access-instructions > .hint {
   margin-top: 0;
@@ -4362,7 +4364,8 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   grid-template-columns: minmax(15rem, 18rem) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   flex: 1;
-  min-height: 0;
+  /* Leave a usable scroller when the dialog must scroll on a short screen. */
+  min-height: 12rem;
   gap: var(--space-6);
 }
 .plugin-browser,
@@ -4370,11 +4373,11 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   min-width: 0;
   min-height: 0;
   overflow: auto;
-  overscroll-behavior: contain;
 }
 .plugin-browser {
   display: flex;
   flex-direction: column;
+  scrollbar-gutter: stable;
   gap: var(--space-3);
   /* Room for the focus ring of the search field and the buttons at the scroller's edge. */
   padding: var(--space-2) var(--space-4) var(--space-2) var(--space-2);
@@ -5212,12 +5215,6 @@ html:has(#create-agent-form) {
 }
 .plugin-external-links:empty {
   display: none;
-}
-.plugin-access-help > p {
-  margin: 0 0 var(--space-2);
-}
-.plugin-access-help {
-  flex-shrink: 0;
 }
 .plugin-list-row {
   position: relative;

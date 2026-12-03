@@ -1565,6 +1565,7 @@ export function createAgentDetailScenarios({
         steps: [
           "Select Plugins, open Configure plugins, and choose Available before the check finishes.",
           "Wait about 10 seconds. Calendar appears without selecting Load plugins.",
+          "Reset and choose Available again. Press and hold Configured before Calendar appears. When Calendar appears, release without moving the pointer. Configured should be selected.",
         ],
         gap: "The saved Agent, capabilities, and catalog are simulated. This story does not contact a provider or verify access to Calendar.",
       },

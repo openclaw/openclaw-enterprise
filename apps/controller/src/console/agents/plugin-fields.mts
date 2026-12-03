@@ -19,6 +19,7 @@ import {
   jsonObjectDiagnostic,
   mayReturnFocus,
   patchChildren,
+  replaceChildrenIfChanged,
   revealStatus,
   setHidden,
   setText,
@@ -452,6 +453,12 @@ export function createPluginFields({
     search.focus();
     loadOrWaitForCatalog();
   });
+  const setupSummary = element("summary", {}, "Access and credential setup");
+  const setupCheck = element(
+    "p",
+    { className: "hint" },
+    "Setup requirements depend on the plugins you select.",
+  );
   const setupInstructions = element("div", { className: "plugin-access-instructions" });
   const accessHelp = element(
     "div",
@@ -461,12 +468,7 @@ export function createPluginFields({
       { className: "hint" },
       "Catalog availability does not verify app connections or grant access. Configure credentials and app access before deployment.",
     ),
-    element(
-      "details",
-      { className: "plugin-access-details" },
-      element("summary", {}, "Access and credential setup"),
-      setupInstructions,
-    ),
+    element("details", { className: "plugin-access-details" }, setupSummary, setupInstructions),
   );
   const setupReminder = element("details", { className: "plugin-setup-reminder", hidden: true });
   dialog.append(
@@ -1452,12 +1454,15 @@ export function createPluginFields({
     configured.setAttribute("aria-pressed", String(configuredOnly));
     const count = values === null ? null : Object.keys(values).length;
     const setup = catalog?.setup;
-    accessHelp.hidden = !setup;
     // Keep the reminder in place while the draft is unreadable.
     if (!setup || count !== null) {
       setupReminder.hidden = !setup || count === 0;
     }
-    setupInstructions.replaceChildren(...(setup ? setupContent(setup) : []));
+    const hadSetupFocus = setupInstructions.contains(active);
+    replaceChildrenIfChanged(setupInstructions, setup ? setupContent(setup) : [setupCheck]);
+    if (hadSetupFocus && !setupInstructions.contains(active) && !focusRefusal) {
+      setupSummary.focus();
+    }
     setupReminder.replaceChildren(
       element("summary", {}, "Check plugin access and credentials before deployment"),
       ...(setup ? setupContent(setup) : []),
