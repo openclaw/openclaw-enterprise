@@ -232,6 +232,7 @@ export function registerAdvisoryCases(repo: string) {
     const keycloak = "qa-keycloak-installation";
     const model = "qa-openclaw-model-ui";
     const compose = "qa-openshell-compose";
+    const upstream = "qa-openshell-upstream";
     const input = join(root, "event.json");
     const output = join(root, "output");
     const summary = join(root, "summary");
@@ -265,6 +266,7 @@ export function registerAdvisoryCases(repo: string) {
     const keycloakOnly = { "local-installation": [keycloakFile] };
     const openshellFile = "tests/integration/local-first-agent-openshell-real.test.mjs";
     const openshell = [openshellFile];
+    const upstreamFile = "tests/integration/openshell-upstream-real.test.ts";
     const modelOnly = { qa: [qaRow("kubernetes", "OpenClaw", "model-ui", true)] };
     const keycloakModel = { ...keycloakOnly, ...modelOnly };
     const routingFile = "tests/integration/harness-topology-k3d-routing-real.test.mjs";
@@ -296,12 +298,14 @@ export function registerAdvisoryCases(repo: string) {
       [[keycloak], keycloakOnly],
       [[model], modelOnly],
       [[compose], { openshell }],
+      [[upstream], { openshell: [upstreamFile] }],
+      [[upstream, compose, "QA-OpenShell-Upstream"], { openshell: [openshellFile, upstreamFile] }],
       [[keycloak, model], keycloakModel],
       [[compose, model], { openshell, ...modelOnly }],
       [[compose, keycloak], { openshell, ...keycloakOnly }],
       [[compose, keycloak, model], { openshell, ...keycloakModel }],
       [["full-qa"], full],
-      [["full-qa", compose, keycloak, model], full],
+      [["full-qa", compose, upstream, keycloak, model], full],
       [[], scheduled, "schedule"],
       [[], full, "workflow_dispatch"],
       [[], full, "workflow_dispatch", ""],
@@ -320,7 +324,7 @@ export function registerAdvisoryCases(repo: string) {
       const isFull = name !== "pull_request" || labels.some((s) => s.toLowerCase() === "full-qa");
       const payload = event(labels, { testFile });
       const ctx = context(payload, name);
-      assert.equal(evaluate(eligibility.if, ctx), true);
+      assert.equal(evaluate(eligibility.if, ctx), true, labels.join(", "));
       const result = await run(payload, name);
       assert.equal(result.status, 0, result.stderr);
       const stepOutputs: Record<string, string> = {};
@@ -407,23 +411,33 @@ export function registerAdvisoryCases(repo: string) {
     // Admission and cancellation use the added label, while selection uses all current labels.
     const concurrencyGroup = asRecord(workflow.concurrency)?.group;
     assert.ok(typeof concurrencyGroup === "string", "Missing advisory concurrency group");
-    for (const label of [keycloak, model, compose, "full-qa", "unrelated"]) {
-      const payload = { ...event([keycloak, label]), action: "labeled", label: { name: label } };
-      const ctx = context(payload);
+    for (const label of [keycloak, model, compose, upstream, "full-qa", "unrelated"]) {
       const allowed = label !== "unrelated";
+      const labels = allowed ? [label] : [upstream, label];
+      const payload = { ...event(labels), action: "labeled", label: { name: label } };
+      const ctx = context(payload);
       assert.equal(evaluate(eligibility.if, ctx), allowed);
-      const group = concurrencyGroup.replace(/\$\{\{([\s\S]*?)\}\}/g, (_, expression) =>
+      const group: string = concurrencyGroup.replace(/\$\{\{([\s\S]*?)\}\}/g, (_, expression) =>
         String(evaluate(expression, ctx)),
       );
-      assert.match(group, allowed ? /pr-7/ : /run-123/);
+      assert.equal(
+        group,
+        allowed ? "qa-advisory-pull_request-pr-7" : "qa-advisory-pull_request-run-123",
+      );
     }
     const bot = "dependabot[bot]";
     const manual = context(event([], { testFile: routingFile }), "workflow_dispatch");
+    for (const label of [keycloak, upstream]) {
+      for (const ctx of [
+        context(event([label], { repo: "fork/oce" })),
+        context(event([label]), "pull_request", bot),
+        context(event([label], { author: bot })),
+      ]) {
+        assert.equal(evaluate(eligibility.if, ctx), false);
+      }
+    }
     for (const ctx of [
       context(event([])),
-      context(event([keycloak], { repo: "fork/oce" })),
-      context(event([keycloak]), "pull_request", bot),
-      context(event([keycloak], { author: bot })),
       { ...context(event([]), "push"), vars: { QA_ADVISORY_ON_PUSH: "false" } },
       context(event([], { testFile: routingFile }), "workflow_dispatch", bot),
       { ...manual, github: { ...manual.github, ref: "refs/heads/feature" } },
@@ -506,7 +520,7 @@ export function registerAdvisoryCases(repo: string) {
       "Wrong checkout SHA",
     );
     const mismatch = await assertRefused(
-      run(event([model], { baseSha: head })),
+      run(event([upstream], { baseSha: head })),
       "Wrong event base",
     );
     assert.ok(
@@ -524,6 +538,7 @@ export function registerAdvisoryCases(repo: string) {
     const notKeycloak = (path: string) => !path.includes("keycloak");
     for (const [lane, labels, keep, reason] of [
       ["openshell", ["full-qa"], () => false, "Empty OpenShell manifest"],
+      ["openshell", [upstream], (path: string) => path !== upstreamFile, "Missing upstream file"],
       ["dev-up-k3d", ["full-qa"], () => false, "Empty local installation manifest"],
       ["dev-up-k3d", [keycloak], notKeycloak, "Missing fixed file"],
     ] as const) {
