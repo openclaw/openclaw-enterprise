@@ -511,6 +511,7 @@ COPY --from=openclaw-runtime-assets /out/ /opt/oce/runtime/
 COPY --chmod=0444 deploy/runtime/openshell-bootstrap.cjs /opt/oce/runtime/openshell-bootstrap.cjs
 COPY --chmod=0444 deploy/runtime/openshell-worker.gitconfig /usr/local/lib/oce/openshell-worker.gitconfig
 COPY --chmod=0555 deploy/runtime/openshell-git-credential.cjs /usr/local/lib/oce/openshell-git-credential.cjs
+COPY --chmod=0555 deploy/runtime/openshell-direct-credentials.cjs /usr/local/lib/oce/openshell-direct-credentials.cjs
 # OpenShell selects the workload UID. Its private child directory stays on the workload filesystem.
 # The nonroot Gateway must be able to load the policy even after a restrictive checkout umask.
 RUN install -d -m 1777 -o root -g root /opt/oce/managed \
@@ -576,6 +577,7 @@ USER node
 RUN cd /usr/local/lib/oce && test ! -w . \
     && test -r openshell-worker.gitconfig && test ! -w openshell-worker.gitconfig \
     && test -x openshell-git-credential.cjs && test ! -w openshell-git-credential.cjs \
+    && test -x openshell-direct-credentials.cjs && test ! -w openshell-direct-credentials.cjs \
     && cd platform-plugins/oce-managed-mcp-policy && test ! -w . \
     && for file in openclaw.plugin.json package.json index.mjs; do test -r "$file" && test ! -w "$file" || exit 1; done \
     && cd /app/oce-plugins/oce-runtime-audit && test ! -w . \
