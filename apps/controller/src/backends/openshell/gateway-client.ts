@@ -188,7 +188,10 @@ export function openShellProfileEndpoint(endpoint: OpenShellProviderProfileEndpo
 
 export const OAUTH2_REFRESH_TOKEN_STRATEGY =
   "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_OAUTH2_REFRESH_TOKEN";
-export type OpenShellRefreshStrategy = typeof OAUTH2_REFRESH_TOKEN_STRATEGY;
+export const GITHUB_APP_INSTALLATION_STRATEGY =
+  "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_GITHUB_APP_INSTALLATION";
+export type OpenShellRefreshStrategy =
+  typeof OAUTH2_REFRESH_TOKEN_STRATEGY | typeof GITHUB_APP_INSTALLATION_STRATEGY;
 
 /** Gateway-owned refresh for one profile credential; the token endpoint lives only here. */
 export interface OpenShellProfileCredentialRefresh {

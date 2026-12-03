@@ -3713,7 +3713,9 @@ export class OpenShellSandboxDriver implements SandboxDriver {
       ({ bindingRef, environment, placeholder, account }) => {
         const binding = bindings.find((candidate) => candidate.bindingRef === bindingRef)!;
         const runtimeEnvironment =
-          this.nativeSourceOwner && placeholder.kind === "runtime"
+          this.nativeSourceOwner &&
+          binding.consumer.kind !== "repository" &&
+          placeholder.kind === "runtime"
             ? openShellSourceCredentialEnvironment(binding.sourceRef.id)
             : undefined;
         if (runtimeEnvironment !== undefined && projectionEnvironments.has(runtimeEnvironment)) {
@@ -5811,6 +5813,7 @@ export class OpenShellSandboxDriver implements SandboxDriver {
         context.revision,
         baseline,
         narrowOpenShellRepositoryRoutes(context.revision, routes),
+        this.nativeSourceOwner,
       ).combined;
     }
     const status = await client.getPolicyStatus(request, context.signal);

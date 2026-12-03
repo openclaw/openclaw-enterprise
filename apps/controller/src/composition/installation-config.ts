@@ -1337,16 +1337,22 @@ async function composeInstallationConfiguration(
   );
   const sshCompute = computePackage === undefined && computeSelection.id === "compute-ssh";
   const kubernetesCompute = computePackage === undefined && !sshCompute;
-  const strandsBoxAgentGrants =
-    sandboxSelection?.id === "strands-box-sandbox" && sandboxSelection.package === undefined
+  // Select the delivery route before loading a Sandbox package. TokenService validation
+  // below enforces development mode and the matching Backend for OpenShell custody.
+  const tokenServiceId = asRecord(drivers.token_service)?.id;
+  const stagedOpenShellGit =
+    openShellBackend !== undefined &&
+    sandboxSelection?.id !== "strands-box-sandbox" &&
+    (tokenServiceId === "occ" || tokenServiceId === "openshell");
+  const boxLauncher =
+    sandboxSelection?.id === "strands-box-sandbox"
       ? asRecord(asRecord(sandboxSelection.configuration)?.kubernetes)?.stockLauncher
       : undefined;
-  const strandsBoxRepositoryStaged =
-    asRecord(
-      Array.isArray(asRecord(strandsBoxAgentGrants)?.agentGrants)
-        ? (asRecord(strandsBoxAgentGrants)?.agentGrants as unknown[])[0]
-        : undefined,
-    )?.allowRepositoryAccess === true;
+  const boxGrants = asRecord(boxLauncher)?.agentGrants;
+  const stagedStrandsBoxGit =
+    tokenServiceId === "occ" &&
+    Array.isArray(boxGrants) &&
+    asRecord(boxGrants[0])?.allowRepositoryAccess === true;
   const repositoryDeliveryMode = selectGitHubRepositoryDelivery(repositoryConfiguration, {
     externalProxy: packageProxyId !== undefined,
     bundledProxy: proxySelection !== undefined,
@@ -1355,13 +1361,11 @@ async function composeInstallationConfiguration(
     openShellBackend: openShellBackend !== undefined,
     kubernetes: kubernetesCompute,
     stagedTokenService:
-      asRecord(drivers.token_service)?.id === "occ" &&
       kubernetesCompute &&
       sandboxSelection !== undefined &&
       sandboxSelection.package === undefined &&
       options.createSandboxDriver === undefined &&
-      ((openShellBackend !== undefined && sandboxSelection.id !== "strands-box-sandbox") ||
-        strandsBoxRepositoryStaged),
+      (stagedOpenShellGit || stagedStrandsBoxGit),
   });
   const repositoryNetworkPolicyCeiling = loadRepositoryNetworkPolicyCeiling(
     configuration.repositoryNetworkPolicyCeiling,
@@ -1707,6 +1711,14 @@ async function composeInstallationConfiguration(
         { backend: repositoryBackend, selection: repoSelection },
         { allowNameOnlyNativeRepositories: repositoryDeliveryMode === "token-service" },
       );
+      if (
+        tokenServiceId === "openshell" &&
+        policy.repositoryRegistry.repositories.some((entry) => !entry.repositoryId)
+      ) {
+        throw new Error(
+          "OpenShell requires the full repository name and numeric repositoryId for each GitHub registry entry.",
+        );
+      }
       repositoryRuntime = Object.freeze({
         ...policy,
         authorityIdentity: githubRepositoryAuthorityIdentity(

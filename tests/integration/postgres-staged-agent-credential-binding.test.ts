@@ -3428,7 +3428,7 @@ test(
           assert.equal(refused.statusCode, 409);
           const { code, message } = refused.json().error;
           assert.ok(code === "RESOURCE_CONFLICT");
-          assert.ok(message === "The TokenService cannot complete this source operation.");
+          assert.ok(message === "Stop the approved Agent before replacing this static credential.");
           assert.equal(core.calls.replaceNamespacedSecret, writes);
         };
         if (replacement) {
