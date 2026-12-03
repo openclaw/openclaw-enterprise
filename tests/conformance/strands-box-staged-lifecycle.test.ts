@@ -2583,11 +2583,7 @@ test("staged Box verifies a direct OAuth Source against its grant store through 
   assert.equal((await live.status()).state, "ready");
   await live.renew(new Date(Date.now() + 1_800_000).toISOString());
   assert.equal((await live.status()).state, "pending");
-  await live.box.proxy.notifyCredentialUpdated(
-    { sourceRef: live.oauthRef },
-    live.token,
-    t.signal,
-  );
+  await live.box.proxy.notifyCredentialUpdated({ sourceRef: live.oauthRef }, live.token, t.signal);
   assert.equal((await live.status()).state, "ready");
 
   // A renewal that never reaches the Pod fails the revision once the Pod's token expires.
