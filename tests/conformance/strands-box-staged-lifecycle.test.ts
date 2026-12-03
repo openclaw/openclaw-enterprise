@@ -1170,9 +1170,13 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
   const deadline = Date.parse(sourceExpiry);
   let now = deadline - 1;
   let expireAtDispatch = false;
+  let deliveryPending = false;
   t.mock.method(Date, "now", () => now);
   proxy.bindProjectionVerifier(async (source, projected) => ({
     version: currentVersions[source.sourceRef.id] === projected.version ? "current" : "changed",
+    ...(source.sourceRef.id === repoSourceId && projected.version !== repoVer
+      ? { gitDelivery: { version: repoVer, pending: deliveryPending } }
+      : {}),
     ...(source.sourceRef.id === repoSourceId && projected.version === repoVer
       ? { expiresAt: sourceExpiry }
       : {}),
@@ -1413,6 +1417,57 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
   configMap.data!["workload.json"] = originalWorkloadJson;
   assert.equal((await proxy.getDeploymentStatus(context, expected)).state, "ready");
 
+  // A manual delivery retry can resolve the old Git token before a rotation finishes,
+  // then resume after the rotation has already delivered the new token.
+  const sourceRef = multiDeployment.bindings[1]!.sourceRef;
+  const savedRefresh = resources.get(refreshKey)!;
+  const savedVersion = repoVer;
+  const renewalExpiry: string = updatedRefresh.tokens[repoSourceId].expiresAt;
+  resources.delete(refreshKey);
+  for (const stage of ["create", "patch"]) {
+    const older = {
+      credential: "ghs_older_github_token_1234",
+      version: randomUUID(),
+      expiresAt: new Date(Date.parse(renewalExpiry) + 1).toISOString(),
+    };
+    const newer = {
+      credential: "ghs_newer_github_token_5678",
+      version: randomUUID(),
+      expiresAt: renewalExpiry,
+    };
+    currentVersions[repoSourceId] = older.version;
+    const resolveCurrent = async () => {
+      if (currentVersions[repoSourceId] === older.version) {
+        // Finish the competing rotation while this resolver holds the previous material.
+        repoVer = newer.version;
+        currentVersions[repoSourceId] = repoVer;
+        await proxy.notifyCredentialUpdated(
+          { sourceRef, version: newer.version },
+          async () => newer,
+          context.signal,
+        );
+        return older;
+      }
+      return newer;
+    };
+    await proxy.notifyCredentialUpdated({ sourceRef }, resolveCurrent, context.signal);
+    const winner = resources.get(refreshKey) as V1Secret;
+    const { tokens } = JSON.parse(
+      Buffer.from(winner.data!["tokens.json"]!, "base64").toString("utf8"),
+    );
+    assert.deepEqual(
+      tokens[repoSourceId],
+      { version: newer.version, value: newer.credential, expiresAt: newer.expiresAt },
+      `A late ${stage} must not restore the older Git token`,
+    );
+    assert.equal((await proxy.getDeploymentStatus(context, expected)).state, "ready");
+  }
+
+  // Resume the multi-Source checks with the exact Secret and custody from before this race.
+  resources.set(refreshKey, savedRefresh);
+  repoVer = savedVersion;
+  currentVersions[repoSourceId] = savedVersion;
+
   // Static Source update STILL requires runtime retirement and never calls resolve.
   await assert.rejects(
     proxy.notifyCredentialUpdated(
@@ -1423,13 +1478,83 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
     { code: "CREDENTIAL_WITHDRAWAL_REQUIRES_RUNTIME_RETIREMENT" },
   );
 
-  // A held launcher (released: false) must not treat an unprojected refresh version as ready.
+  const changed = { state: "failed", code: "CREDENTIAL_SOURCE_VERSION_CHANGED" };
+  const status = () => proxy.getDeploymentStatus(context, expected);
+  // Even a current refresh cannot satisfy an unreleased launcher.
   receipt = { ...report, released: false };
-  assert.deepEqual(await proxy.getDeploymentStatus(context, expected), {
-    state: "failed",
-    code: "CREDENTIAL_SOURCE_VERSION_CHANGED",
-  });
+  assert.deepEqual(await status(), changed);
   receipt = { ...report, released: true };
+
+  // An acknowledged refresh must match custody, even when the actual expiry has passed.
+  const refresh = resources.get(refreshKey) as V1Secret;
+  const encoded = refresh.data!["tokens.json"]!;
+  const expiry = Date.parse(sourceExpiry);
+  updatedRefresh.tokens[repoSourceId].expiresAt = new Date(expiry + 60_000).toISOString();
+  refresh.data!["tokens.json"] = Buffer.from(JSON.stringify(updatedRefresh)).toString("base64");
+  assert.deepEqual(await status(), changed);
+  refresh.data!["tokens.json"] = encoded;
+  now = expiry;
+  assert.deepEqual(await status(), { state: "ready" });
+  assert.equal(resources.get(releaseKey), release);
+  now = deadline;
+
+  // The observer's GET captures the old Secret. Delivery and acknowledgement finish
+  // before that snapshot returns, so the second custody check sees no pending bit.
+  for (const timing of ["mint during read", "already pending"]) {
+    const previous = resources.get(refreshKey) as V1Secret;
+    const mint = () => {
+      repoVer = randomUUID();
+      currentVersions[repoSourceId] = repoVer;
+      deliveryPending = true;
+    };
+    if (timing === "already pending") {
+      mint();
+      // Neither an unreleased launcher nor a changed static model can defer failure.
+      receipt = { ...report, released: false };
+      assert.deepEqual(await status(), changed);
+      receipt = { ...report, released: true };
+      currentVersions[sourceId] = randomUUID();
+      assert.deepEqual(await status(), changed);
+      currentVersions[sourceId] = modelVer;
+    }
+    const credential = randomUUID();
+    const deliver = () =>
+      proxy.notifyCredentialUpdated(
+        { sourceRef: multiDeployment.bindings[1]!.sourceRef },
+        async () => ({ credential, version: repoVer, expiresAt: sourceExpiry }),
+        context.signal,
+      );
+    onRefreshRead = async () => {
+      onRefreshRead = undefined; // The writer's own CAS read must see the live Secret.
+      if (timing === "mint during read") {
+        mint();
+      }
+      await deliver();
+      // A different recipient can still be waiting on this Source.
+      assert.deepEqual(await status(), { state: "ready" });
+      deliveryPending = false;
+    };
+    assert.deepEqual(await status(), { state: "pending" }, timing);
+    assert.equal(onRefreshRead, undefined);
+    assert.equal(deliveryPending, false);
+    const live = resources.get(refreshKey) as V1Secret;
+    const entry = JSON.parse(Buffer.from(live.data!["tokens.json"]!, "base64").toString("utf8"))
+      .tokens[repoSourceId];
+    assert.ok(
+      entry.version === repoVer && entry.value === credential && entry.expiresAt === sourceExpiry,
+    );
+    assert.deepEqual(await status(), { state: "ready" });
+    assert.equal(resources.get(releaseKey), release);
+
+    if (timing === "already pending") {
+      // The same stale bytes in a fresh, stable, acknowledged sample are terminal.
+      const drifted = { ...live, data: previous.data };
+      patch(drifted);
+      assert.deepEqual(await status(), changed);
+      await deliver();
+      assert.deepEqual(await status(), { state: "ready" });
+    }
+  }
 
   // A stopped, withdrawn, or IAM-revoked target refuses renewal before resolve().
   renewalAllowed = false;
