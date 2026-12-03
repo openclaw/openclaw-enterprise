@@ -145,6 +145,7 @@ D14 removes the executable from every OpenShell credential route. For those rout
 - "The exact Codex executable" in [Codex device login](20261124-credential-design-1-0/codex-device-login.md#renewal-and-delivery) and "on the selected executable" in the [TokenService cutover contract](20261124-credential-design-1-0/tokenservice-cutover-contract.md#source-lifecycle).
 - The executable restriction and the selected-executable artifact consumer in [hosted plugin requests](20261124-credential-design-1-0/hosted-plugin-requests.md#proposed-decision).
 - Injection that matches the executable in [Installation credential ownership](20261124-credential-design-1-0/installation-credential-ownership.md#prepare-an-agent-revision).
+- The Installation ceiling check on the request derived for a credential route, in [Installation credential ownership](20261124-credential-design-1-0/installation-credential-ownership.md#prepare-an-agent-revision) and [hosted plugin requests](20261124-credential-design-1-0/hosted-plugin-requests.md#proposed-decision). The Template, or the fixed model preset, approves the host. The ceiling still bounds network grants without a credential. This is in effect for direct routes (#8042) and proposed for the model route (#8046).
 
 Still tied to an executable: network grants without a credential, Plugin and managed MCP routes, pull request creation, the repository metadata request and the Codex artifact rules.
 
@@ -162,9 +163,9 @@ Run through the Agent API with Fastify, PostgreSQL, TokenService and a controlle
 ## Delivery and verification
 
 - Upgrade: stop old API and Worker instances, migrate, then upgrade API, Worker and companion together before saving a binding or a Template with `methods`. A release before this one refuses the migrated database, so a rollback must restore data as well as binaries.
-- Landed: [#7767](https://github.com/openclaw/openclaw-enterprise/pull/7767) contracts, [#7769](https://github.com/openclaw/openclaw-enterprise/pull/7769) admission, [#7770](https://github.com/openclaw/openclaw-enterprise/pull/7770) Sandbox Drivers, [#7861](https://github.com/openclaw/openclaw-enterprise/pull/7861) Console, [#8000](https://github.com/openclaw/openclaw-enterprise/pull/8000) delivery fixes (D13, Box OAuth renewal), [#7999](https://github.com/openclaw/openclaw-enterprise/pull/7999) Console fixes.
+- Landed: [#7767](https://github.com/openclaw/openclaw-enterprise/pull/7767) contracts, [#7769](https://github.com/openclaw/openclaw-enterprise/pull/7769) admission, [#7770](https://github.com/openclaw/openclaw-enterprise/pull/7770) Sandbox Drivers, [#7861](https://github.com/openclaw/openclaw-enterprise/pull/7861) Console, [#8000](https://github.com/openclaw/openclaw-enterprise/pull/8000) delivery fixes (D13, Box OAuth renewal), [#7999](https://github.com/openclaw/openclaw-enterprise/pull/7999) Console fixes, [#8042](https://github.com/openclaw/openclaw-enterprise/pull/8042) direct routes for any executable without a saved network rule (D14).
 - Open: [#7995](https://github.com/openclaw/openclaw-enterprise/pull/7995) the Dedicated OpenClaw tool reader (D12).
-- Open drafts for D14: [#8042](https://github.com/openclaw/openclaw-enterprise/pull/8042) renders direct routes for any executable and drops the saved network rule requirement; [#8047](https://github.com/openclaw/openclaw-enterprise/pull/8047) does the same for repository Git routes and [#8046](https://github.com/openclaw/openclaw-enterprise/pull/8046) for the model credential route.
+- Open drafts for D14: [#8047](https://github.com/openclaw/openclaw-enterprise/pull/8047) renders repository Git routes for any executable and [#8046](https://github.com/openclaw/openclaw-enterprise/pull/8046) the model credential route.
 - Not yet qualified: live OpenShell; installed Box on ARM64 and AMD64.
 
 ## Unresolved questions
