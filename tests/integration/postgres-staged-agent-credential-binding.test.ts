@@ -1498,6 +1498,19 @@ test(
     const ambiguousGrant = { ...grant, id: "alternate-model-egress", binary: "/usr/bin/other" };
     const codexGrant = { ...grant, id: "codex-model-egress", binary: OPEN_SHELL_CODEX_BINARIES[0] };
     const wildcardGrant = { ...codexGrant, id: "wildcard-model-egress", host: "*.openai.com" };
+    // A saved rule at the port range limit, with the model port inside its first range.
+    const rangedGrant = {
+      ...grant,
+      id: "ranged-model-egress",
+      binary: "/usr/bin/ranged",
+      ports: [
+        { from: 400, to: 500 },
+        ...Array.from({ length: 15 }, (_, index) => ({
+          from: 1001 + 2 * index,
+          to: 1001 + 2 * index,
+        })),
+      ],
+    };
     const slack = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.0");
     assert.ok(slack);
     const slackGrant = {
@@ -1536,6 +1549,7 @@ test(
         customCodexGrant,
         customCodexV2Grant,
         customOpenClawGrant,
+        { ...rangedGrant, ports: [{ from: 1, to: 65535 }] },
       ],
       runtime: { nativeWorkerSupport: "custom-image" },
     };
@@ -2434,6 +2448,36 @@ test(
       codexRevision?.credentialDeployment?.injectionPolicies[0]?.allowedRequests.map(
         ({ presentation: _presentation, ...match }) => match,
       ),
+    );
+
+    // Taking the model port out of a saved rule at the range limit splits one range in two.
+    // The other ports stay reachable in a second request instead of failing admission.
+    const rangedAgent = await createDedicatedAgent(`Native Codex ranged ${randomUUID()}`, {
+      configurationId: codexConfiguration.id,
+    });
+    await setNetworkingAdditions(rangedAgent.id, [rangedGrant], 1, true);
+    const rangedAdmitted = await request(
+      "POST",
+      `${base}/agents/${rangedAgent.id}/deploy`,
+      {},
+      202,
+    );
+    const rangedRevision = await nativeController.transact((unit) =>
+      unit.revisions.findRevision(namespaceId, rangedAgent.id, rangedAdmitted.id),
+    );
+    const residualPorts = [
+      { from: 400, to: 442 },
+      { from: 444, to: 500 },
+      ...rangedGrant.ports.slice(1),
+    ];
+    assert.deepEqual(
+      rangedRevision?.credentialDeployment?.networkAccessPolicy.allowed.filter(
+        ({ requestPolicy }) => requestPolicy === undefined,
+      ),
+      [
+        { binary: rangedGrant.binary, host: rangedGrant.host, ports: residualPorts.slice(0, 16) },
+        { binary: rangedGrant.binary, host: rangedGrant.host, ports: residualPorts.slice(16) },
+      ],
     );
 
     const searchableCodexAgent = await createDedicatedAgent(`Native Codex search ${randomUUID()}`, {

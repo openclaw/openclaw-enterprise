@@ -290,6 +290,9 @@ export interface DeploymentAdmissionDependencies {
   readonly workRecorder: Pick<ControllerWorkRecorder, "record">;
 }
 
+// The port range limit of a saved network rule and of a deployment request.
+const MAX_REQUEST_PORT_RANGES = 16;
+
 function stripPortFromRanges(
   ports: readonly { readonly from: number; readonly to: number }[],
   port: number,
@@ -836,7 +839,17 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       for (const port of replacedL4Ports.get(host) ?? []) {
         remaining = stripPortFromRanges(remaining, port);
       }
-      return remaining.length > 0 ? [{ binary, host, ports: remaining }] : [];
+      // Taking a port out of a range splits it, so a saved rule at the range limit can need a
+      // second request to keep its other ports.
+      const requests: DeploymentRequestMatch[] = [];
+      for (let index = 0; index < remaining.length; index += MAX_REQUEST_PORT_RANGES) {
+        requests.push({
+          binary,
+          host,
+          ports: remaining.slice(index, index + MAX_REQUEST_PORT_RANGES),
+        });
+      }
+      return requests;
     });
     const network: DeploymentRequestMatch[] = [...baseNetwork, ...extraNetwork];
     const allowedNetwork = dedupeMatches(repository ? [...network, ...repositoryNetwork] : network);
