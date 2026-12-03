@@ -12,6 +12,10 @@ k3d and images, not OCE services.
 K3s requires the `cpuset` cgroup controller, which systemd does not delegate to
 a rootless session. On Podman, run as root or use a rootful Podman machine;
 native rootless Podman cannot start this profile even with `cpuset` delegated.
+This profile starts through `./scripts/dev-up`, which selects its own Podman
+endpoint. The separate k3d test and demo lanes use `./scripts/k3d`; on a
+Podman-only Linux host, see the
+[system Podman socket](local-kubernetes-podman.md) for those lanes.
 On macOS:
 
 ```bash
@@ -134,7 +138,7 @@ export OCC_DEVELOPMENT_SANDBOX_DRIVER=openshell
 ./scripts/dev-up
 ```
 
-The CLI creates one k3d cluster with pinned OpenShell `v0.1.9`, Agent Sandbox,
+The CLI creates one k3d cluster with pinned OpenShell `v0.1.11`, Agent Sandbox,
 cert-manager, and Envoy Gateway assets. PostgreSQL, the central OpenShell Gateway,
 and OCE run in `oce-system`; Agent Sandbox runs in `agent-sandbox-system`.
 Tenant Workspaces, Sandboxes, and Agent Pods use OCC-owned `oce-*` Namespaces.
@@ -250,13 +254,10 @@ to the k3d node's Pod bridge address, enabling plugin status and diagnostics and
 letting a dedicated Codex Gateway start once on a first deploy. The two-minute
 bridge-route wait also bounds each container-engine lookup.
 
-The OpenShell profile declares an `openshell` Backend for the Gateway
-endpoint and selects both the OpenShell Sandbox and the
-[OpenShell Credential Gateway](../../reference/drivers/openshell-credential-gateway.md),
-bound to the runtime image's native Codex executable. Agents in this profile
-must authenticate through a [credential source](../../reference/credential-sources.md);
-to register a key and bind it to an Agent, follow
-[Use a credential source on the local OpenShell profile](openshell-credential-sources.md).
+For Credential Design 1.0, configure the OpenShell Backend and Sandbox without
+the retired Gateway or Refresh Driver selections. Select TokenService and native
+Credential Proxy delivery, then [register and bind a Source](deploy-first-agent.md#1-select-or-register-the-model-credential).
+See [credential implementation status](../../reference/credential-sources.md#implementation-status).
 
 The profile supports [managed Codex plugins](../../reference/agent-plugins.md).
 

@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { posix } from "node:path";
 import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
 import {
+  importedMcpInstall,
   managedMcpInstalls,
   managedMcpRequests,
   type ManagedCliInstall,
-  type ManagedMcpInstall,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import {
+  canonicalPluginPackageContent,
   normalizeSecretBindings,
   type AgentRevision,
   type ComputeRevisionContext,
@@ -28,7 +30,7 @@ import {
   runOpenClawRuntimeHelper,
   workspaceNodeBinding,
   WORKSPACE_NODE_BINDING_PATH,
-} from "../helpers/plugin-runtime.mjs";
+} from "../helpers/plugin-runtime.ts";
 import { tenant } from "../helpers/kubernetes-routed-scenarios.mjs";
 import {
   nativeHarnessResource,
@@ -42,6 +44,7 @@ import {
   templateContainer,
 } from "./kubernetes-workspace-node-delivery-cases.ts";
 
+type ManagedMcpInstall = (typeof managedMcpInstalls)[number];
 type ManagedInstall = ManagedCliInstall | ManagedMcpInstall;
 type StagedRevisionFields = Pick<
   AgentRevision,
@@ -72,6 +75,7 @@ function releaseSettings(install: ManagedInstall) {
 }
 
 export async function checkManagedReleaseDelivery(createFixture: CreateFixture) {
+  await checkImportedSelection(createFixture);
   for (const enabled of [true, false]) {
     await checkSelection(createFixture, managedGoogleInstall, { enabled });
   }
@@ -105,7 +109,7 @@ export async function checkManagedReleaseDelivery(createFixture: CreateFixture) 
 
 function stagedManagedRelease(
   sandbox: SandboxDriver,
-  install: ManagedMcpInstall,
+  install: ManagedMcpInstall | ReturnType<typeof importedMcpInstall>,
   toolNames: readonly string[],
 ): {
   context: ComputeRevisionContext;
@@ -147,18 +151,18 @@ function stagedManagedRelease(
     bindingRef: "model",
     sourceRef: sourceRef(modelSourceId),
     consumer: { kind: "model", providerId: "openai" },
-    projection: { environment: "OPENAI_API_KEY", presentation: "bearer" },
+    projection: { environment: "OPENAI_API_KEY" },
   };
   const plugin: DeploymentCredentialBinding = {
     bindingRef: "plugin",
     sourceRef: sourceRef(pluginSourceId),
     consumer: {
       kind: "plugin",
-      pluginId: install.id,
+      pluginId: install.importedPluginId ?? install.id,
       requirement: install.slotId,
       connection: "default",
     },
-    projection: { environment: install.credentialEnvironment, presentation: "bearer" },
+    projection: { environment: install.credentialEnvironment },
   };
   const modelRoute: DeploymentRequestMatch = {
     binary: "/usr/local/bin/node",
@@ -192,7 +196,7 @@ function stagedManagedRelease(
     {
       ...custody,
       id: pluginSourceId,
-      name: "Slack account",
+      name: "MCP account",
       type: "oauth2-refresh-token",
       connectionTemplateId: pluginTemplate.id,
       consent: {
@@ -236,8 +240,17 @@ function stagedManagedRelease(
         networkAccessPolicy: { allowed: [modelRoute, ...pluginRoutes] },
         bindings,
         injectionPolicies: [
-          { bindingRef: model.bindingRef, allowedRequests: [modelRoute] },
-          { bindingRef: plugin.bindingRef, allowedRequests: pluginRoutes },
+          {
+            bindingRef: model.bindingRef,
+            allowedRequests: [{ ...modelRoute, presentation: { header: "authorization" } }],
+          },
+          {
+            bindingRef: plugin.bindingRef,
+            allowedRequests: pluginRoutes.map((request) => ({
+              ...request,
+              presentation: { header: "authorization" },
+            })),
+          },
         ],
       },
     },
@@ -258,19 +271,10 @@ function stagedManagedRelease(
   };
 }
 
-async function checkSelection(
-  createFixture: CreateFixture,
-  install: ManagedInstall,
-  selection: PluginDesiredSelection,
-  toolNames?: readonly string[],
-) {
-  const includesGoogle = install.kind === "mcp";
-  const selections: PluginDesiredState = {
-    ...(includesGoogle && { [managedGoogleInstall.id]: { enabled: true } }),
-    [install.id]: selection,
-  };
-  let worker: HarnessWorkloadRequirements | undefined;
-  const sandbox: SandboxDriver = {
+function managedSandbox(
+  onWorker: (requirements: HarnessWorkloadRequirements) => void,
+): SandboxDriver {
+  return {
     ...nativeSandboxIdentity(),
     networkPolicy: { wildcards: false, portRanges: false, live: false },
     admitNetworkPolicy() {
@@ -281,7 +285,7 @@ async function checkSelection(
       return undefined;
     },
     async provisionHarness(context) {
-      worker = context.requirements;
+      onWorker(context.requirements);
       return nativeHarnessResource(context);
     },
     async provisionStagedHarness({ revision }) {
@@ -293,7 +297,7 @@ async function checkSelection(
       };
     },
     async prepareStagedHarness(context) {
-      worker = context.requirements;
+      onWorker(context.requirements);
     },
     async activateStagedHarness() {
       assert.fail("Preparation must not start the Harness");
@@ -310,6 +314,117 @@ async function checkSelection(
       return { state: "starting" };
     },
   };
+}
+
+async function checkImportedSelection(createFixture: CreateFixture) {
+  const server = { name: "inventory", url: "https://inventory.example.test:8443/api/mcp" };
+  const content = {
+    format: "claude" as const,
+    name: "Inventory",
+    skills: [],
+    mcpServers: [server],
+    unsupported: [],
+  };
+  const digest = createHash("sha256").update(canonicalPluginPackageContent(content)).digest("hex");
+  const release = { ...content, digest, archiveSha256: "b".repeat(64) };
+  const pin = { name: release.name, digest, mcpServers: release.mcpServers };
+  const install = importedMcpInstall(pin, server);
+  const id = install.importedPluginId;
+  const tools = ["inventory_read", "inventory_update"];
+  const selection = {
+    enabled: true,
+    driverPolicy: {
+      releaseSha256: digest,
+      servers: {
+        [server.name]: {
+          sourceId: pluginSourceId,
+          toolNames: tools,
+          tools: { inventory_update: { approval: "all_actions" } },
+        },
+      },
+    },
+  };
+  let worker: HarnessWorkloadRequirements | undefined;
+  const sandbox = managedSandbox((requirements) => {
+    worker = requirements;
+  });
+  const staged = stagedManagedRelease(sandbox, install, tools);
+  const fixture = createFixture({
+    sandboxDriver: sandbox,
+    context: { ...staged.context, loadImportedPluginReleases: async () => ({ [id]: release }) },
+    credentialDeliveryRegistration: staged.credentialDeliveryRegistration,
+    revision: {
+      ...nativeSandboxRevision(sandbox.id),
+      ...staged.revision,
+      plugins: {
+        driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
+        plugins: { [id]: selection },
+        importedReleases: { [id]: pin },
+      },
+    },
+  });
+  await fixture.prepare();
+  fixture.markReady(fixture.gatewayName);
+  await fixture.prepare();
+  assert.ok(worker, "expected the staged worker to receive the imported MCP selection");
+  const workerEnv = worker.environment.find(({ name }) => name === "OPENCLAW_MANAGED_PLUGIN_JSON");
+  assert.ok(workerEnv && "value" in workerEnv && workerEnv.value);
+  const [runtimeServer] = JSON.parse(workerEnv.value);
+  assert.deepEqual(runtimeServer, {
+    kind: "imported-mcp",
+    releaseSha256: digest,
+    server: server.name,
+    manifestName: server.name,
+    url: server.url,
+    environment: install.credentialEnvironment,
+    toolNames: tools,
+  });
+  const { pod, container } = templateContainer(
+    renderedRecord(fixture.read("Deployment", fixture.gatewayName).spec, "Gateway spec").template,
+  );
+  const env = containerEnv(container);
+  const managed = env.find(({ name }) => name === "OPENCLAW_MANAGED_PLUGIN_JSON")?.value;
+  assert.ok(typeof managed === "string");
+  const [mountedPath, manifest] = mountedRuntime(fixture, pod, container);
+  const files: [string, string][] = [
+    [mountedPath, manifest],
+    ["/run/oce/imported-plugins/release.json", JSON.stringify({ ids: [id], hasSkills: false })],
+  ];
+  for (const name of ["openclaw.plugin.json", "package.json", "index.mjs"]) {
+    const file = new URL(`../../deploy/runtime/managed-mcp-policy/${name}`, import.meta.url);
+    files.push([policyRoot + "/" + name, await readFile(file, "utf8")]);
+  }
+  // The launcher needs the imported server descriptor and the platform policy only.
+  // There is no bundled catalog directory for this server.
+  const launched = await runOpenClawRuntimeHelper(undefined, [], {
+    workspaceNodeId: "inventory-worker",
+    files,
+    env: {
+      OPENCLAW_MANAGED_PLUGIN_JSON: managed,
+      OPENCLAW_PLUGIN_RUNTIME_MANIFEST: mountedPath,
+    },
+  });
+  assert.deepEqual(policyConfiguration(launchedConfiguration(launched.files)), {
+    nodeId: "inventory-worker",
+    servers: { oce_mcp_inventory: { inventory_read: "allow", inventory_update: "ask" } },
+  });
+}
+
+async function checkSelection(
+  createFixture: CreateFixture,
+  install: ManagedInstall,
+  selection: PluginDesiredSelection,
+  toolNames?: readonly string[],
+) {
+  const includesGoogle = install.kind === "mcp";
+  const selections: PluginDesiredState = {
+    ...(includesGoogle && { [managedGoogleInstall.id]: { enabled: true } }),
+    [install.id]: selection,
+  };
+  let worker: HarnessWorkloadRequirements | undefined;
+  const sandbox = managedSandbox((requirements) => {
+    worker = requirements;
+  });
   const staged =
     install.kind === "mcp" && selection.driverPolicy !== undefined
       ? stagedManagedRelease(sandbox, install, toolNames ?? [])

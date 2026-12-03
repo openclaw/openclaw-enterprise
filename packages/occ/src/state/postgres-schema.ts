@@ -2,6 +2,7 @@ import type { CredentialPolicyReductionState } from "../ports/credential-policy-
 import type { PredecessorReplacement } from "../ports/agent-reads.ts";
 import type {
   InitialWorkspaceFiles,
+  InspectedPluginPackage,
   ProtectedEgressSource,
   EgressInstallation,
   AgentDesiredRuntimeState,
@@ -59,6 +60,8 @@ const identifierPatterns = {
   agent: "^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
   revision: "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
   secret: "^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+  deviceAuthorizationSession:
+    "^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
   credentialSource: "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
   audit: "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
 } as const;
@@ -116,6 +119,7 @@ export const namespaces = occSchema.table(
     status: text("status").notNull().default("provisioning"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    participantsRan: boolean("participants_ran").notNull().default(false),
   },
   (table) => [
     uniqueIndex("namespaces_existing_namespace_unique")
@@ -141,6 +145,25 @@ export const namespaces = occSchema.table(
     check(
       "namespaces_tombstone_valid",
       sql`${table.deletedAt} IS NULL OR (${table.status} = 'deleting' AND ${table.deletedAt} >= ${table.createdAt})`,
+    ),
+  ],
+);
+
+export const pluginReleases = occSchema.table(
+  "plugin_releases",
+  {
+    namespaceId: text("namespace_id")
+      .notNull()
+      .references(() => namespaces.id),
+    digest: text("digest").notNull(),
+    actorId: text("actor_id").notNull(),
+    document: jsonb("document").$type<InspectedPluginPackage>().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.namespaceId, table.digest] }),
+    check(
+      "plugin_releases_digest_valid",
+      sql`${table.digest} ~ '^[a-f0-9]{64}$' AND ${table.document} @> jsonb_build_object('digest', ${table.digest})`,
     ),
   ],
 );
@@ -640,7 +663,7 @@ export const credentialSources = occSchema.table(
       .onUpdate("restrict"),
     check(
       "credential_sources_owner_capability_valid",
-      sql`CASE WHEN ${table.ownerCapability}='token_service' THEN ${table.driverId} IS NULL AND ${table.egress} IS NULL AND ${table.tokenServiceInstanceId} IS NOT NULL AND ${table.type} IN ('static','oauth2-refresh-token','github-app-installation') AND ${table.state} IN ('ready','deleting') ELSE ${table.driverId} IS NOT NULL AND ${table.tokenServiceInstanceId} IS NULL AND ${table.connectionTemplateId} IS NULL AND ${table.ownerCapability}='credential_proxy' AND ${table.egress} IS NOT NULL END IS TRUE`,
+      sql`CASE WHEN ${table.ownerCapability}='token_service' THEN ${table.driverId} IS NULL AND ${table.egress} IS NULL AND ${table.tokenServiceInstanceId} IS NOT NULL AND ${table.type} IN ('static','oauth2-refresh-token','github-app-installation') AND (${table.type}='oauth2-refresh-token' OR ${table.state} IN ('ready','deleting')) ELSE ${table.driverId} IS NOT NULL AND ${table.tokenServiceInstanceId} IS NULL AND ${table.connectionTemplateId} IS NULL AND ${table.ownerCapability}='credential_proxy' AND ${table.egress} IS NOT NULL END IS TRUE`,
     ),
     check(
       "credential_sources_backend_ref_valid",
@@ -948,7 +971,7 @@ export const agentRevisions = occSchema.table(
         AND (${table.admittedSpec}
           - 'configuration_id' - 'configuration_kind' - 'configuration_generation'
           - 'draft_spec' - 'harness' - 'compute' - 'sandbox_driver_id' - 'sandbox_policy'
-          - 'secret_driver_id' - 'secret_bindings' - 'harness_auth' - 'credential_sources' - 'plugins'
+          - 'secret_driver_id' - 'secret_bindings' - 'gateway_token_service_instance_id' - 'harness_auth' - 'credential_sources' - 'plugins'
           - 'plugin_approvers' - 'repository_credentials' - 'egress_plan' - 'execution_admission' - 'credential_deployment') = '{}'::jsonb
     AND jsonb_typeof(${table.admittedSpec}->'configuration_id') = 'string'
         AND (${table.admittedSpec}->>'configuration_id') ~ ${identifierPatterns.configuration}
@@ -1027,6 +1050,15 @@ export const agentRevisions = occSchema.table(
           NOT (${table.admittedSpec} ? 'credential_sources')
           OR occ.credential_source_snapshots_are_valid(${table.admittedSpec}->'credential_sources')
         )`.inlineParams(),
+    ),
+    check(
+      "agent_revisions_gateway_token_service_owner",
+      sql`CASE WHEN COALESCE(jsonb_path_exists(${table.admittedSpec}->'secret_bindings',
+        '$.* ? (@.source.kind == "credential_source")'), false)
+      THEN jsonb_typeof(${table.admittedSpec}->'gateway_token_service_instance_id') = 'string'
+        AND ${table.admittedSpec}->>'gateway_token_service_instance_id'
+          ~ '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+      ELSE NOT (${table.admittedSpec} ? 'gateway_token_service_instance_id') END IS TRUE`,
     ),
   ],
 );
@@ -1388,7 +1420,7 @@ export const iamRestrictions = occSchema.table(
   (table) => [
     check(
       "iam_restrictions_action_valid",
-      sql`${table.action} IN ('create', 'read', 'update', 'delete', 'deploy', 'operate', 'administer', 'read_logs', 'manage_policy', 'read_audit')`,
+      sql`${table.action} IN ('create', 'read', 'update', 'delete', 'deploy', 'operate', 'administer', 'read_logs', 'manage_policy', 'read_audit', 'publish_plugins', 'read_audit_content')`,
     ),
     check(
       "iam_restrictions_resource_kind_valid",
@@ -1399,6 +1431,77 @@ export const iamRestrictions = occSchema.table(
       "iam_restrictions_resource_id_normalized",
       sql`${table.resourceId} IS NULL OR (${table.resourceId} = btrim(${table.resourceId}) AND char_length(${table.resourceId}) BETWEEN 1 AND 200)`,
     ),
+  ],
+);
+
+export const gatewayRuntimeAuditGrants = occSchema.table(
+  "gateway_runtime_audit_grants",
+  {
+    tokenDigest: text("token_digest").primaryKey(),
+    namespaceId: text("namespace_id").notNull(),
+    agentId: text("agent_id").notNull(),
+    revisionId: text("revision_id").notNull(),
+    runtimeSource: text("runtime_source").notNull(),
+  },
+  (table) => [
+    check(
+      "gateway_runtime_audit_grants_token_digest_check",
+      sql`${table.tokenDigest} ~ '^[a-f0-9]{64}$'`,
+    ),
+    check(
+      "gateway_runtime_audit_grants_runtime_source_check",
+      sql`${table.runtimeSource} IN ('openclaw', 'codex')`,
+    ),
+    unique("gateway_runtime_audit_grants_revision_unique").on(
+      table.namespaceId,
+      table.agentId,
+      table.revisionId,
+    ),
+    foreignKey({
+      name: "gateway_runtime_audit_grants_revision_owner",
+      columns: [table.namespaceId, table.agentId, table.revisionId],
+      foreignColumns: [agentRevisions.namespaceId, agentRevisions.agentId, agentRevisions.id],
+    })
+      .onDelete("cascade")
+      .onUpdate("restrict"),
+  ],
+);
+
+export const gatewayRuntimeAuditReplayVerifiers = occSchema.table(
+  "gateway_runtime_audit_replay_verifiers",
+  {
+    replayVerifier: text("replay_verifier").primaryKey(),
+    tokenDigest: text("token_digest").notNull().unique(),
+    namespaceId: text("namespace_id").notNull(),
+    agentId: text("agent_id").notNull(),
+    revisionId: text("revision_id").notNull(),
+    runtimeSource: text("runtime_source").notNull(),
+    endpoint: text("endpoint").notNull(),
+  },
+  (table) => [
+    check(
+      "gateway_runtime_audit_replay_verifiers_replay_verifier_check",
+      sql`${table.replayVerifier} ~ '^[A-Za-z0-9_-]{43}$'`,
+    ),
+    check(
+      "gateway_runtime_audit_replay_verifiers_token_digest_check",
+      sql`${table.tokenDigest} ~ '^[a-f0-9]{64}$'`,
+    ),
+    check(
+      "gateway_runtime_audit_replay_verifiers_runtime_source_check",
+      sql`${table.runtimeSource} IN ('openclaw', 'codex')`,
+    ),
+    check(
+      "gateway_runtime_audit_replay_verifiers_endpoint_check",
+      sql`octet_length(${table.endpoint}) <= 2048 AND ${table.endpoint} ~ '^https://[^/?#@[:space:]]+/internal/runtime-audit$'`,
+    ),
+    foreignKey({
+      name: "gateway_runtime_audit_replay_verifiers_revision_owner",
+      columns: [table.namespaceId, table.agentId, table.revisionId],
+      foreignColumns: [agentRevisions.namespaceId, agentRevisions.agentId, agentRevisions.id],
+    })
+      .onDelete("cascade")
+      .onUpdate("restrict"),
   ],
 );
 
@@ -1439,6 +1542,41 @@ export const auditEvents = occSchema.table(
               AND ${table.details}->>'attemptId' IS NOT NULL)))`,
       ),
     check("audit_events_id_format", sql`${table.id} ~ ${identifierPatterns.audit}`),
+    index("audit_events_agent_runtime_page_idx")
+      .on(table.namespaceId, table.resourceId, table.occurredAt.desc(), table.id.desc())
+      .where(sql`${table.resourceKind} = 'agent' AND ${table.kind} = 'runtime_activity'`),
+    index("audit_events_agent_lifecycle_page_idx")
+      .on(
+        table.namespaceId,
+        table.resourceKind,
+        table.resourceId,
+        table.occurredAt.desc(),
+        table.id.desc(),
+      )
+      .where(
+        sql`${table.kind} = 'mutation' AND (
+          (${table.resourceKind} = 'agent' AND (
+            (${table.outcome} = 'success' AND ${table.action} IN (
+              'openclaw.agents.create',
+              'openclaw.agents.update',
+              'openclaw.agents.stop',
+              'openclaw.agents.lifecycle.stop',
+              'openclaw.agents.provision.checkpoint'
+            ))
+            OR (${table.outcome} = 'failure' AND ${table.action} = 'openclaw.agents.provision.failure')
+          ))
+          OR (${table.resourceKind} = 'agent_revision' AND ${table.outcome} = 'success' AND ${table.action} IN (
+            'openclaw.agents.deploy',
+            'openclaw.agents.lifecycle.activate',
+            'openclaw.agents.lifecycle.supersede'
+          ))
+        )`,
+      ),
+    index("audit_events_agent_http_chat_page_idx")
+      .on(table.namespaceId, table.resourceId, table.occurredAt.desc(), table.id.desc())
+      .where(
+        sql`${table.resourceKind} = 'agent' AND ${table.kind} = 'mutation' AND ${table.action} IN ('openclaw.agents.chat.admitted','openclaw.agents.chat.completed','openclaw.agents.chat.failed','openclaw.agents.chat.interrupted')`,
+      ),
     check("audit_events_outcome_valid", sql`${table.outcome} IN ('success', 'denied', 'failure')`),
     check(
       "audit_events_details_object",
@@ -2579,15 +2717,17 @@ export const oauthClients = occSchema.table(
       onDelete: "restrict",
       onUpdate: "restrict",
     }),
+    allowedTokenUrls: text("allowed_token_urls").array().notNull().default([]),
     issuer: collatedText("issuer"),
     displayName: text("display_name").notNull(),
     clientId: collatedText("client_id"),
     cleanupAfter: timestamp("cleanup_after", { withTimezone: true }),
+    registrationState: text("registration_state").notNull().default("published"),
+    registrationRef: jsonb("registration_ref").$type<Readonly<Record<string, string>>>(),
+    backendRef: jsonb("backend_ref").$type<Readonly<Record<string, string>>>(),
     tokenEndpointAuthMethod: text("token_endpoint_auth_method").$type<
       import("@openclaw-enterprise/contracts").OAuthClientAuthMethod
     >(),
-    tokenUrl: text("token_url"),
-    revocationUrl: text("revocation_url"),
     appId: text("app_id"),
     tokenServiceInstanceId: text("token_service_instance_id").references(
       () => tokenServiceInstances.id,
@@ -2597,15 +2737,21 @@ export const oauthClients = occSchema.table(
   },
   (table) => [
     check(
+      "oauth_clients_allowed_token_urls_shape",
+      sql`(${table.kind}='oauth2' OR cardinality(${table.allowedTokenUrls})=0)
+        AND (cardinality(${table.allowedTokenUrls})=0 OR
+          (array_ndims(${table.allowedTokenUrls})=1 AND array_position(${table.allowedTokenUrls},NULL) IS NULL))`,
+    ),
+    check(
       "oauth_clients_kind_shape",
       sql`CASE WHEN ${table.kind}='oauth2' THEN
-          ${table.issuer} IS NOT NULL AND ${table.clientId} IS NOT NULL AND ${table.tokenUrl} IS NOT NULL
+          ${table.issuer} IS NOT NULL AND ${table.clientId} IS NOT NULL
           AND ${table.tokenEndpointAuthMethod} IN ('none','client_secret_basic','client_secret_post')
           AND ${table.appId} IS NULL
           AND ((${table.tokenEndpointAuthMethod}='none')=(${table.tokenServiceInstanceId} IS NULL))
         WHEN ${table.kind}='github-app' THEN
           ${table.issuer} IS NULL AND ${table.clientId} IS NULL
-          AND ${table.tokenUrl} IS NULL AND ${table.revocationUrl} IS NULL AND ${table.tokenEndpointAuthMethod} IS NULL
+          AND ${table.tokenEndpointAuthMethod} IS NULL
           AND CASE WHEN ${table.appId} ~ '^[1-9][0-9]{0,15}$' THEN ${table.appId}::numeric <= 9007199254740991 ELSE false END
           AND ${table.tokenServiceInstanceId} IS NOT NULL
         ELSE false END IS TRUE`,
@@ -2618,14 +2764,6 @@ export const oauthClients = occSchema.table(
       sql`length(${table.displayName}) BETWEEN 1 AND 200 AND ${table.displayName} = btrim(${table.displayName})`,
     ),
     check(
-      "oauth_clients_token_url_check",
-      sql`${table.tokenUrl} ~ '^https://[^/?#@[:space:]]+([/?][^#[:space:]]*)?$'`,
-    ),
-    check(
-      "oauth_clients_revocation_url_check",
-      sql`${table.revocationUrl} ~ '^https://[^/?#@[:space:]]+([/?][^#[:space:]]*)?$'`,
-    ),
-    check(
       "oauth_clients_id_format",
       sql`${table.id} ~ '^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'`,
     ),
@@ -2636,6 +2774,22 @@ export const oauthClients = occSchema.table(
     check(
       "oauth_clients_cleanup_confidential",
       sql`${table.cleanupAfter} IS NULL OR ${table.tokenServiceInstanceId} IS NOT NULL`,
+    ),
+    check(
+      "oauth_clients_registration_state",
+      sql`${table.registrationState} IN ('reserved', 'failed', 'teardown', 'published')
+        AND (${table.registrationState} = 'published' OR ${table.cleanupAfter} IS NOT NULL)
+        AND (${table.registrationState} <> 'teardown' OR (${table.namespaceId} IS NOT NULL AND ${table.registrationRef} IS NOT NULL))
+        AND (${table.registrationRef} IS NULL OR ${table.tokenServiceInstanceId} IS NOT NULL)
+        AND (${table.backendRef} IS NULL OR (${table.registrationRef} IS NOT NULL AND ${table.registrationState} <> 'reserved'))
+        AND (${table.registrationState} <> 'published' OR ${table.registrationRef} IS NULL OR ${table.backendRef} IS NOT NULL)`,
+    ),
+    ...[table.registrationRef, table.backendRef].map((ref) =>
+      check(
+        `oauth_clients_${ref.name}`,
+        sql`${ref} IS NULL OR (jsonb_typeof(${ref}) = 'object' AND ${ref} <> '{}'::jsonb
+          AND NOT jsonb_path_exists(${ref}, '$.* ? (@.type() != "string" || @ == "")'))`,
+      ),
     ),
     check(
       "oauth_clients_client_id_valid",
@@ -2727,6 +2881,7 @@ export const oauthConnectionTemplateVersions = occSchema.table(
       jsonb("observed_metadata").$type<
         import("@openclaw-enterprise/contracts").McpAuthorizationMetadata
       >(),
+    callbackPath: collatedText("callback_path"),
     authorizationUrl: collatedText("authorization_url").notNull(),
     tokenUrl: collatedText("token_url").notNull(),
     scopes: text("scopes").array().notNull(),
@@ -2764,6 +2919,21 @@ export const oauthConnectionTemplateVersions = occSchema.table(
     check(
       "oauth_connection_template_versions_destinations_valid",
       sql`occ.valid_connection_destinations(${table.destinations})`,
+    ),
+    index("oauth_template_callback_idx").on(table.callbackPath),
+    check(
+      "oauth_template_callback_shape",
+      sql`${table.callbackPath} IS NULL OR (
+        (${table.callbackPath}='/oauth/callback' OR ${table.callbackPath} ~ '^/oauth/callback/[a-zA-Z0-9_-]{22}$')
+        AND (${table.mode}='manual' OR (
+          ${table.mode}='mcp_discovery'
+          AND jsonb_typeof(${table.observedMetadata}->'resource')='string'
+          AND jsonb_typeof(${table.observedMetadata}->'serverUrl')='string'
+          AND ${table.observedMetadata} @> jsonb_build_object('issuer',${table.issuer},'authorizationUrl',${table.authorizationUrl},'tokenUrl',${table.tokenUrl})
+          AND coalesce(${table.observedMetadata}->'authorizationResponseIssParameterSupported','false'::jsonb)
+            = to_jsonb(${table.callbackPath}='/oauth/callback')
+        ))
+      ) IS TRUE`,
     ),
     check(
       "oauth_connection_template_versions_discovery",
@@ -2855,10 +3025,10 @@ export const authenticationStates = occSchema.table(
       AND ${table.phase} IS NULL AND ${table.nextPollAt} IS NULL AND ${table.encryptedChallenge} IS NULL
       AND ${table.privateState} IS NULL AND ${table.version} IS NULL
       AND jsonb_typeof(${table.binding}) = 'object'
-      AND ${table.binding} ?& ARRAY['pkceVerifier','selectedScopes','issuerRequired','sessionId','redirectUri']
-      AND ${table.binding} - ARRAY['pkceVerifier','selectedScopes','issuerRequired','sessionId','redirectUri'] = '{}'::jsonb
+      AND ${table.binding} ?& ARRAY['pkceVerifier','selectedScopes','sessionId','redirectUri']
+      AND ${table.binding} - ARRAY['pkceVerifier','selectedScopes','sessionId','redirectUri'] = '{}'::jsonb
       AND jsonb_typeof(${table.binding}->'pkceVerifier') = 'string' AND jsonb_typeof(${table.binding}->'sessionId') = 'string'
-      AND jsonb_typeof(${table.binding}->'redirectUri') = 'string' AND jsonb_typeof(${table.binding}->'issuerRequired') = 'boolean'
+      AND jsonb_typeof(${table.binding}->'redirectUri') = 'string'
       AND jsonb_typeof(${table.binding}->'selectedScopes') = 'array'
       AND NOT jsonb_path_exists(${table.binding}, '$.selectedScopes[*] ? (@.type() != "string")')
     ) IS TRUE)`,
@@ -2875,7 +3045,7 @@ export const authenticationStates = occSchema.table(
     check(
       "authentication_states_device_shape",
       sql`${table.kind} <> 'device_authorization' OR ((
-      ${table.id} ~ ${identifierPatterns.secret}
+      ${table.id} ~ ${identifierPatterns.deviceAuthorizationSession}
       AND ${table.connectionTemplateId} IS NULL
       AND ${table.connectionTemplateVersion} IS NULL AND ${table.createdAt} IS NULL AND ${table.version} > 0
       AND jsonb_typeof(${table.binding}) = 'object'

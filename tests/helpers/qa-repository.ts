@@ -1,7 +1,7 @@
 import { GATEWAY_STOP_TIMEOUT_MS } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import { nodeProgramArguments } from "../../apps/controller/src/drivers/compute/node-program.ts";
 import { cleanupRepositoryJourney } from "./repository-remote-cleanup.ts";
-import { captureChild } from "./child-processes.ts";
+import { captureChild, type CaptureChildTextOptions } from "./child-processes.ts";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { lookup } from "node:dns/promises";
@@ -13,7 +13,7 @@ import {
   REPOSITORY_CONTROL_SOCKET,
 } from "../../scripts/lib/prepared-repository-installation.ts";
 import { verifyNativeRepositoryJourney } from "./repository-native-journey.mjs";
-import type { deployQaAgentAndWait } from "./qa-installation.mjs";
+import type { deployQaAgentAndWait } from "./qa-agent-deployment.ts";
 import { createGitHubAppRepositoryObserver } from "./github-app-observer.ts";
 import {
   createRepositoryObserver,
@@ -201,8 +201,9 @@ function captureQaChild(
   program: string,
   args: string[],
   options: { env?: NodeJS.ProcessEnv | undefined; timeout: number },
-) {
-  return captureChild(program, args, options);
+): ReturnType<typeof captureChild> {
+  const captureOptions: CaptureChildTextOptions = { encoding: "utf8", ...options };
+  return captureChild(program, args, captureOptions);
 }
 
 function errorMessage(error: unknown): string {

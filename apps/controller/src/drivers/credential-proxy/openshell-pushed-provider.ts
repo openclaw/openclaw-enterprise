@@ -33,6 +33,7 @@ import {
 import { statusCode } from "../sandbox/openshell-gateway-errors.ts";
 import {
   openShellCredentialProviderName,
+  openShellHostedPluginMethodLimits,
   openShellNetworksOverlappingCredentialPath,
   openShellProjectedCredentialProviderName,
   type OpenShellCredentialRoute,
@@ -80,9 +81,6 @@ function profileFor(binding: DeploymentCredentialBinding): OpenShellProviderProf
     (binding.consumer.kind !== "model" &&
       binding.consumer.kind !== "plugin" &&
       binding.consumer.kind !== "repository") ||
-    (binding.consumer.kind === "repository"
-      ? binding.projection.presentation !== "github_repository"
-      : binding.projection.presentation !== "bearer") ||
     !/^[A-Za-z_][A-Za-z0-9_]*$/.test(binding.projection.environment)
   ) {
     refuse();
@@ -332,11 +330,14 @@ export async function prepareOccTokenServiceProviderCopy(input: {
   let resolved: ResolvedCredential;
   try {
     resolved = await input.resolveCredential();
-  } catch {
+  } catch (error) {
     signal.throwIfAborted();
+    if (error instanceof ActivationPendingError && error.code === "CREDENTIAL_ACTIVATION_PENDING") {
+      throw error;
+    }
     refuse();
   }
-  if (!resolved.credential || !resolved.version) {
+  if (!resolved.credential || /[\0\r\n]/.test(resolved.credential) || !resolved.version) {
     refuse();
   }
   signal.throwIfAborted();
@@ -390,7 +391,7 @@ export async function updateOccTokenServiceProviderCopy(input: {
 }): Promise<
   | {
       readonly provider: OpenShellPushedProvider;
-      readonly update: OpenShellProviderResponse;
+      readonly update?: OpenShellProviderResponse;
     }
   | undefined
 > {
@@ -426,20 +427,24 @@ export async function updateOccTokenServiceProviderCopy(input: {
   }
   const profileVersion = checkProfile(stored, profileForSource(sourceRef, environment, name));
   const current = checkProvider(existing, sourceRef, name, workspace, owner.id, profileVersion);
-  if (!client.updateProviderCredentialsConditionally) {
-    refuse();
-  }
   const resolved = await input.resolveCredential();
   signal.throwIfAborted();
   if (
     !resolved.credential ||
+    /[\0\r\n]/.test(resolved.credential) ||
     !resolved.version ||
     (input.version !== undefined && input.version !== resolved.version)
   ) {
     refuse();
   }
-  // A prior update may have persisted this Source version before its targets were ready.
-  // Reissuing the conditional delivery obtains fresh receipts for their serving state.
+  // A versioned retry can observe the persisted copy without invalidating its serving generation.
+  // A versionless notification is an explicit delivery repair and still writes the credential.
+  if (input.version === current.sourceVersion) {
+    return { provider: current };
+  }
+  if (!client.updateProviderCredentialsConditionally) {
+    refuse();
+  }
   const updated = await client.updateProviderCredentialsConditionally(
     {
       workspace,
@@ -564,6 +569,7 @@ export function openShellPushedPolicyMatches(
             ...(route.protocol === "mcp" ? { mcp: route.mcp } : {}),
             enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
             rules: route.rules,
+            ...openShellHostedPluginMethodLimits(route),
             credential_binding: { provider: route.provider },
             provider_credentialed: true,
           },

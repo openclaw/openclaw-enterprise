@@ -1,5 +1,6 @@
 /// <reference lib="es2025.regexp" />
 
+import { responseTo } from "./console-action-helpers.ts";
 import { waitForLiveControls } from "./console-agents-ui-test-support.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -15,7 +16,7 @@ import {
   type AgentRevision,
   type Permission,
 } from "../../packages/contracts/src/index.ts";
-import { proxyErrorResponse } from "../helpers/api-error.mjs";
+import { proxyErrorResponse } from "../helpers/api-error-response.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
 import {
   deploymentStatusResponse,
@@ -49,7 +50,7 @@ import {
   callerDenied,
   RESOURCE_NOT_FOUND,
   WORKSPACE_API_UNREACHABLE,
-  WORKSPACE_UNREACHABLE,
+  WORKSPACE_READ_FAILED,
   tooManyRequestsIn,
 } from "../helpers/refusal-text.mjs";
 import { importConsoleModule } from "../helpers/console-browser-module.ts";
@@ -177,6 +178,26 @@ test("live workspace drafts survive navigation, stay Agent-scoped, and clear on 
     .getByRole("combobox", { name: "Workspace file", exact: true })
     .selectOption("AGENTS.md");
   assert.equal(await file.inputValue(), draft);
+  // The closed phone picker can clip the state even when its option has the full text.
+  await page.setViewportSize({ width: 320, height: 800 });
+  const panel = page.getByRole("tabpanel", { name: "Instructions · AGENTS.md", exact: true });
+  const unsaved = panel.getByText("Unsaved", { exact: true });
+  assert.equal(await unsaved.isVisible(), true, "Show the reselected file's unsaved state");
+  const label = await panel.getByText("AGENTS.md", { exact: true }).boundingBox();
+  const badge = await unsaved.boundingBox();
+  assert.ok(label && badge);
+  assert.ok(badge.x >= label.x + label.width && badge.y < label.y + label.height);
+  assert.ok(
+    await unsaved.evaluate(
+      (node) =>
+        node.scrollWidth <= node.clientWidth &&
+        node.getBoundingClientRect().right <= document.documentElement.clientWidth,
+    ),
+    "The full word Unsaved fits beside the filename",
+  );
+  await file.fill(originalText);
+  assert.equal(await unsaved.isVisible(), false);
+  await file.fill(draft);
   await page.setViewportSize({ width: 1200, height: 800 });
   await page.getByRole("tab", { name: "Configuration", exact: true }).click();
   await page.getByRole("tab", { name: "Workspace files", exact: true }).click();
@@ -894,10 +915,38 @@ test("a Workspace reread keeps the caret and scroll of a focused, unedited edito
   await waitForSettledFetches(page, filePath("SOUL.md"), 2);
   assert.deepEqual(await editorState(), { ...shown, focused: true });
 
-  // The next key replaces the selection where the reader left it, and the editor stays put.
+  // Centre the editor before measuring so the first key needn't scroll the page to the caret.
+  const soulTab = page.getByRole("tab", { name: /SOUL\.md/ });
+  await soulTab.waitFor();
+  await soul.evaluate((node) => node.scrollIntoView({ block: "center", behavior: "instant" }));
+  const unsaved = page
+    .getByRole("tab")
+    .getByText("Unsaved", { exact: true })
+    .filter({ visible: true });
+  assert.equal(await unsaved.count(), 0);
+  const position = async () => {
+    const { focused, scrollTop } = await editorState();
+    return {
+      focused,
+      scrollTop,
+      editorTop: await soul.evaluate((node) => node.getBoundingClientRect().top),
+      tabTop: await soulTab.evaluate((node) => node.getBoundingClientRect().top),
+    };
+  };
+  const clean = await position();
+  assert.equal(clean.focused, true);
+  assert.equal(clean.scrollTop, shown.scrollTop);
+
+  // The first unsaved file and the last badge disappearing on undo must both leave the editor in place.
   await page.keyboard.type("Q");
+  await soulTab.getByText("Unsaved", { exact: true }).waitFor();
   assert.equal(await soul.inputValue(), `${after.slice(0, start)}Q${after.slice(start + 4)}`);
-  assert.equal((await editorState()).scrollTop, shown.scrollTop);
+  assert.deepEqual(await position(), clean, "The first unsaved edit moved the editor");
+
+  await page.keyboard.press("ControlOrMeta+z");
+  await unsaved.waitFor({ state: "hidden" });
+  assert.equal(await soul.inputValue(), after);
+  assert.deepEqual(await position(), clean, "Undoing the last unsaved edit moved the editor");
 });
 
 test("a Workspace version change during a Reload or Save rereads the file once it settles", async (t) => {
@@ -1049,13 +1098,12 @@ async function unreachableWorkspace(t: TestContext, marker: string) {
     retry: notice.getByRole("button", { name: "Retry", exact: true }),
     reload: (name: string) =>
       page.getByRole("button", { name: `Reload ${name}`, exact: true }).click(),
-    // The request ID that a file shows under its editor, after the reason that the gateway did
-    // not answer.
+    // The request ID shown after the failed read message under this editor.
     async requestId(name: string) {
       const text = await form(name)
-        .getByText(WORKSPACE_UNREACHABLE, { exact: false })
+        .getByText(WORKSPACE_READ_FAILED, { exact: false })
         .textContent();
-      const id = text?.slice(WORKSPACE_UNREACHABLE.length) ?? "";
+      const id = text?.slice(WORKSPACE_READ_FAILED.length) ?? "";
       assert.match(id, /^ Request ID: req_[0-9a-f-]{36}$/, `${name} request ID`);
       return id;
     },
@@ -1073,9 +1121,8 @@ async function unreachableWorkspace(t: TestContext, marker: string) {
   };
 }
 
-// A read that nothing answered keeps its reason and request ID under its file. One notice above
-// the files names those files, with one Retry that repeats their reads, and none of them is
-// marked Needs attention. A refusal about one file stays with that file.
+// Each failed read keeps its message and request ID under its editor. One notice names the
+// files that Retry will read again. Only the file with its own refusal shows Needs attention.
 test("an unreachable Workspace gateway shows one notice whose Retry rereads the files", async (t) => {
   const { fixture, gateway, page, filePath, section, notice, form, retry, reload, url, ...files } =
     await unreachableWorkspace(t, "gateway");
@@ -1087,7 +1134,9 @@ test("an unreachable Workspace gateway shows one notice whose Retry rereads the 
     { times: 1 },
   );
   await login(page, fixture, url);
-  const attention = section.getByText("Needs attention", { exact: true });
+  const attention = section
+    .getByRole("tablist", { name: "Workspace file" })
+    .getByText("Needs attention", { exact: true });
   const user = page.getByRole("tab", { name: /USER\.md/ });
   const limited = form("USER.md").getByText(tooManyRequestsIn(30), { exact: false });
   const hasFocus = (locator: Locator) =>
@@ -1120,17 +1169,24 @@ test("an unreachable Workspace gateway shows one notice whose Retry rereads the 
   await files.settled({ "AGENTS.md": 3, "SOUL.md": 3, "IDENTITY.md": 3, "USER.md": 1 });
   await waitForWorkspaceEditors(page, ["AGENTS.md", "SOUL.md", "IDENTITY.md"]);
   assert.equal(await notice.textContent(), "");
-  assert.equal(await section.getByText(WORKSPACE_UNREACHABLE, { exact: false }).count(), 0);
+  assert.equal(await section.getByText(WORKSPACE_READ_FAILED, { exact: false }).count(), 0);
   assert.equal(await hasFocus(page.getByRole("tab", { name: /AGENTS\.md/ })), true);
   assert.equal(await attention.count(), 1);
   assert.equal(await limited.count(), 1);
 
-  // A later Reload that nothing answers brings the notice back for that file alone. At phone
-  // width the tabs are not shown, so focus moves to the Workspace file picker instead.
+  // A failed Reload names this file and its own request without guessing why the read failed.
   gateway.down = true;
+  const reply = responseTo(page, "GET", fixture.origin + filePath("AGENTS.md"));
   await reload("AGENTS.md");
+  const response = await reply;
+  assert.equal(response.status(), 503);
   await files.settled({ "AGENTS.md": 4 });
   await oneNotice("AGENTS.md could not be read. Retry reads it again.", ["AGENTS.md"]);
+  assert.equal(
+    await files.requestId("AGENTS.md"),
+    ` Request ID: ${await response.headerValue("x-request-id")}`,
+  );
+  // At phone width, focus moves to the Workspace file picker instead of a tab.
   await page.setViewportSize({ width: 390, height: 844 });
   gateway.down = false;
   await retry.focus();
@@ -1211,7 +1267,7 @@ test("the Workspace notice's Retry leaves a file with an unknown save for its ow
   await files.settled({ "USER.md": 2 });
   // The selected file shows the reason with the ID of its own request. The notice names only
   // the file that Retry reads again.
-  const reason = (name: string) => form(name).getByText(WORKSPACE_UNREACHABLE, { exact: false });
+  const reason = (name: string) => form(name).getByText(WORKSPACE_READ_FAILED, { exact: false });
   await reason("USER.md").waitFor();
   const userId = await files.requestId("USER.md");
   await chooseWorkspaceFile(page, "SOUL.md");
@@ -1356,7 +1412,7 @@ test("explicit missing-file readback settles an uncertain workspace create witho
   administrator.permissions = permissions;
   unavailable = true;
   await reload.click();
-  await form.getByText(WORKSPACE_UNREACHABLE, { exact: false }).waitFor();
+  await form.getByText(WORKSPACE_READ_FAILED, { exact: false }).waitFor();
   assert.equal(await editor.isDisabled(), true);
   assert.equal(await save.isDisabled(), true);
   assert.equal(writeRequests().length, 1);
@@ -1425,7 +1481,7 @@ test("explicit missing-file readback settles an uncertain workspace create witho
   assert.equal(await save.isDisabled(), true);
   assert.equal(await readFile(join(root, "USER.md"), "utf8"), "# Deliberate replacement create\n");
   await reload.click();
-  await form.getByText(WORKSPACE_UNREACHABLE, { exact: false }).waitFor();
+  await form.getByText(WORKSPACE_READ_FAILED, { exact: false }).waitFor();
   assert.equal(await save.isDisabled(), true);
   await reload.click();
   await form.getByText("USER.md loaded.", { exact: true }).waitFor({ state: "attached" });

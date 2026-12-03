@@ -35,7 +35,7 @@ import type {
   NamespaceWire,
   SecretListResponse,
 } from "../../packages/contracts/src/api/resources.ts";
-import { apiErrorResponse, proxyErrorResponse } from "../helpers/api-error.mjs";
+import { apiErrorResponse, proxyErrorResponse } from "../helpers/api-error-response.ts";
 import {
   CONSOLE_NAMESPACE_NOT_READY,
   RESOURCE_NOT_FOUND,
@@ -53,7 +53,7 @@ import { liftRestriction, restrict } from "../helpers/iam-grants.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 import { consoleStorage } from "../helpers/console-storage.ts";
-import { createTestSecretDriver } from "../helpers/secret-driver.mjs";
+import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import {
   accessibleDescription,
   apiRequests,
@@ -62,8 +62,10 @@ import {
   fileBrowser,
   hasFocus,
   holdRequests,
+  inViewport,
   login,
   newPage,
+  nextFrames,
   pathRequests,
   settledView,
 } from "./console-agents-browser-helpers.ts";
@@ -79,7 +81,6 @@ const secretsUrl = (namespace: Namespace) => `/console/secrets?namespace=${names
 const secretPath = (namespace: Namespace) => `/namespaces/${namespace.id}/secrets`;
 const dialog = (page: Page, name: string) => page.getByRole("dialog", { name, exact: true });
 const SECRET_REFERENCED = "This Secret is referenced.";
-
 async function expectSecretFocusInView(control: Locator, stop: string) {
   const { focused, outlined, clearance } = await control.evaluate((node) => {
     const dialog = node.closest("dialog");
@@ -158,19 +159,25 @@ async function clientConsoleFixture(
   return fixture;
 }
 
-test("Credentials opens Secrets and lets an Installation administrator manage shared templates", async (t) => {
-  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Template editors");
-  const { page } = await newPage(t, fixture, { browser });
+test("Credentials opens the unified inventory and lets an Installation administrator manage shared templates", async (t) => {
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Template editors", {
+    publicOrigin: true,
+  });
+  const { page } = await newPage(t, fixture, {
+    browser,
+    context: { permissions: ["clipboard-read", "clipboard-write"] },
+  });
   await login(page, fixture, "/console/settings");
   await page.getByRole("heading", { name: "Signed-in account" }).waitFor();
   assert.equal(await page.getByRole("button", { name: "Create connection template" }).count(), 0);
   await page.getByRole("link", { name: "Credentials", exact: true }).click();
   const sections = page.getByRole("navigation", { name: "Credential sections" });
   await sections
-    .getByRole("link", { name: "Secrets", exact: true })
+    .getByRole("link", { name: "Credentials", exact: true })
     .and(page.locator('[aria-current="page"]'))
     .waitFor();
   await sections.getByRole("link", { name: "Connection templates" }).click();
+  await page.getByText("https://accounts.google.com · Setup required", { exact: true }).waitFor();
   const editGoogle = page.getByRole("button", { name: "Edit Google OAuth", exact: true });
   await editGoogle.click();
   const googleEditor = dialog(page, "Edit connection template");
@@ -178,6 +185,8 @@ test("Credentials opens Secrets and lets an Installation administrator manage sh
     await googleEditor.getByLabel("Template availability").locator("option:checked").textContent(),
     "Installation-wide",
   );
+  assert.equal(await googleEditor.getByLabel("Callback URL", { exact: true }).count(), 0);
+  assert.equal(await googleEditor.getByLabel("Use shared callback URL").isChecked(), false);
   // Edit the installed template in place. Saving must not append another Google template.
   const summary = googleEditor.locator("summary").filter({ hasText: /^API destinations \(26\)$/ });
   const table = googleEditor.getByRole("table", { name: "HTTPS destinations" });
@@ -214,12 +223,45 @@ test("Credentials opens Secrets and lets an Installation administrator manage sh
     ),
   );
   assert.equal(template.current.oauthClientId, undefined);
+  assert.equal(template.current.configured, true);
+  assert.equal(template.current.useSharedCallback, false);
+  const callback = template.current.redirectUri;
+  assert.equal(new URL(callback).origin, fixture.origin);
+  assert.match(new URL(callback).pathname, /^\/oauth\/callback\/[A-Za-z0-9_-]{22}$/);
   assert.equal(template.current.version, 2);
   await page.getByText("Saved Google OAuth, version 2.", { exact: true }).waitFor();
   const googleRow = page.getByRole("row").filter({
     has: page.getByRole("rowheader", { name: "Google OAuth", exact: true }),
   });
   await googleRow.getByRole("cell", { name: "2", exact: true }).waitFor();
+  await editGoogle.click();
+  const redirect = googleEditor.getByLabel("Callback URL", { exact: true });
+  assert.equal(await redirect.inputValue(), callback);
+  assert.equal(await redirect.isEditable(), false);
+  const copy = googleEditor.getByRole("button", { name: "Copy callback URL" });
+  await copy.click();
+  await googleEditor.getByRole("status").filter({ hasText: "Callback URL copied." }).waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), callback);
+  await page.evaluate(() =>
+    Object.defineProperty(navigator.clipboard, "writeText", {
+      value: () => Promise.reject(new Error("Clipboard unavailable")),
+    }),
+  );
+  await copy.click();
+  await googleEditor.getByRole("status").filter({ hasText: "Use your copy shortcut" }).waitFor();
+  assert.deepEqual(
+    await redirect.evaluate((input: HTMLTextAreaElement) => [
+      input.selectionStart,
+      input.selectionEnd,
+    ]),
+    [0, callback.length],
+  );
+  // A new token URL can change the callback. Never offer the previous URL for unsaved edits.
+  await googleEditor
+    .getByLabel("Token URL", { exact: true })
+    .fill("https://tokens.example.test/new");
+  assert.equal(await redirect.count(), 0);
+  await googleEditor.getByRole("button", { name: "Cancel" }).click();
   await page.getByRole("button", { name: "Create connection template" }).click();
   const editor = dialog(page, "Create connection template");
   const availability = editor.getByLabel("Template availability");
@@ -229,7 +271,7 @@ test("Credentials opens Secrets and lets an Installation administrator manage sh
   await editor.getByRole("button", { name: "Cancel" }).click();
   await page.goBack();
   await sections
-    .getByRole("link", { name: "Secrets", exact: true })
+    .getByRole("link", { name: "Credentials", exact: true })
     .and(page.locator('[aria-current="page"]'))
     .waitFor();
   // A bookmark naming an unavailable Namespace must not silently select the readable one.
@@ -241,7 +283,57 @@ test("Credentials opens Secrets and lets an Installation administrator manage sh
   assert.equal(await editor.getByLabel("Template availability").inputValue(), "");
 });
 
-test("an administrator manages static Bearer templates without OAuth client registration", async (t) => {
+test("a manual OAuth template shares its callback only when the administrator selects it", async (t) => {
+  const fixture = await clientConsoleFixture(t, { publicOrigin: true });
+  const namespace = await fixture.createNamespace("Callback setup", { ready: true });
+  const { page } = await newPage(t, fixture, { browser });
+  const issuer = "https://identity.example.test";
+  const prefill = new URLSearchParams({
+    namespace: namespace.id,
+    create: "1",
+    issuer,
+    tokenUrl: issuer + "/token",
+    useSharedCallback: "true",
+  });
+  await login(page, fixture, "/console/credentials/connection-templates?" + prefill);
+  const create = dialog(page, "Create connection template");
+  const toggle = page.getByRole("checkbox", { name: "Use shared callback URL" });
+  const callback = page.getByLabel("Callback URL", { exact: true });
+
+  // A link can suggest endpoints. Only the administrator can opt into a shared callback.
+  assert.equal(await create.getByLabel("Issuer URL", { exact: true }).inputValue(), issuer);
+  assert.equal(await create.getByLabel("Token URL").inputValue(), issuer + "/token");
+  assert.equal(await toggle.isChecked(), false);
+  await create.getByText(/every authorization response, including errors/).waitFor();
+  await create.getByLabel("Template name").fill("Directory OAuth");
+  await create.getByLabel("Authorization URL").fill(issuer + "/authorize");
+  await create.getByRole("textbox", { name: "Host", exact: true }).fill("directory.example.test");
+  await toggle.check();
+  const mode = create.getByLabel("OAuth configuration");
+  await mode.selectOption("mcp_discovery");
+  assert.equal(await toggle.isVisible(), false);
+  await mode.selectOption("manual");
+  assert.equal(await toggle.isChecked(), true);
+  await create.getByRole("button", { name: "Create template", exact: true }).click();
+
+  const edit = page.getByRole("button", { name: "Edit Directory OAuth" });
+  await edit.click();
+  assert.equal(await toggle.isChecked(), true);
+  assert.equal(await callback.inputValue(), fixture.origin + "/oauth/callback");
+
+  // A callback change must hide the old URL and pass the newly saved URL into registration.
+  await toggle.uncheck();
+  assert.equal(await callback.count(), 0);
+  await page.getByRole("button", { name: "Save changes and register OAuth client" }).click();
+  const registration = dialog(page, "Register credential client");
+  const updated = await registration.getByLabel("Callback URL", { exact: true }).inputValue();
+  assert.match(new URL(updated).pathname, /^\/oauth\/callback\/[A-Za-z0-9_-]{22}$/);
+  await registration.getByRole("button", { name: "Cancel" }).click();
+  assert.equal(await toggle.isChecked(), false);
+  assert.equal(await callback.inputValue(), updated);
+});
+
+test("an administrator manages Static Templates without OAuth client registration", async (t) => {
   const { fixture, namespace } = await createReadyConsoleNamespace(t, "Static template owners");
   const { page } = await newPage(t, fixture, { browser });
   await login(page, fixture, `/console/secrets?namespace=${namespace.id}`);
@@ -254,7 +346,7 @@ test("an administrator manages static Bearer templates without OAuth client regi
   const authentication = editor.getByLabel("Authentication method");
   // This is the missing production control on the previous OAuth-only editor.
   assert.equal(await authentication.count(), 1);
-  await authentication.selectOption({ label: "Static Bearer" });
+  await authentication.selectOption({ label: "Static Template" });
   await editor.getByLabel("Template name").fill("Reports API");
   const destinations = editor.getByRole("table", { name: "HTTP destinations" });
   await destinations.getByLabel("Method", { exact: true }).fill("REPORT-1");
@@ -266,7 +358,7 @@ test("an administrator manages static Bearer templates without OAuth client regi
   const created = await posted;
   assert.equal(created.status(), 201, await created.text());
   const template = (await created.json()).data;
-  assert.equal(template.current.mode, "static_bearer");
+  assert.equal(template.current.mode, "static");
   assert.deepEqual(template.current.destinations, [
     { method: "REPORT-1", host: "reports.example.test", port: 443, path: "/reports/**" },
   ]);
@@ -275,7 +367,7 @@ test("an administrator manages static Bearer templates without OAuth client regi
     page
       .getByRole("row")
       .filter({ has: page.getByRole("rowheader", { name: "Reports API", exact: true }) });
-  await row().getByRole("cell", { name: "Static Bearer", exact: true }).waitFor();
+  await row().getByRole("cell", { name: "Static Template", exact: true }).waitFor();
 
   // A rename preserves the template version; editing a destination advances it.
   await row().getByRole("button", { name: "Edit Reports API" }).click();
@@ -354,9 +446,9 @@ test("a template needs an explicit availability when the administrator has no Na
   await availability.selectOption({ label: "Installation-wide" });
   const policy = editor.getByLabel("OAuth scope limit");
   assert.equal(await policy.locator("option:checked").textContent(), "No template limit");
-  await policy.selectOption({ label: "Limit to approved scopes" });
+  await policy.selectOption({ label: "Limit to allowed scopes" });
   // Whitespace in a restricted allowlist can never turn into an unrestricted template.
-  const scopes = editor.getByLabel("Approved OAuth scopes");
+  const scopes = editor.getByLabel("Allowed OAuth scopes");
   await scopes.fill("   ");
   await save.click();
   assert.equal(await scopes.evaluate((el) => el === document.activeElement), true);
@@ -376,7 +468,17 @@ test("a template needs an explicit availability when the administrator has no Na
   const registration = dialog(page, "Register credential client");
   assert.equal(await registration.getByLabel("Availability").inputValue(), "installation");
   assert.equal(await registration.getByLabel("Issuer URL").inputValue(), template.current.issuer);
-  assert.equal(await registration.getByLabel("Token URL").inputValue(), template.current.tokenUrl);
+  assert.equal(await registration.getByLabel("Issuer URL").isEditable(), false);
+  const fixedUrl = registration.getByLabel("Template token URL");
+  assert.equal(await fixedUrl.inputValue(), template.current.tokenUrl);
+  assert.equal(await fixedUrl.isEditable(), false);
+  const additionalUrl = "https://identity.example.test/other/token";
+  await registration.getByLabel("Additional allowed token URLs").fill(additionalUrl);
+  assert.equal(
+    await registration.getByLabel("Callback URL", { exact: true }).inputValue(),
+    template.current.redirectUri,
+  );
+  assert.equal(await registration.getByLabel("Revocation URL").count(), 0);
   await registration.getByLabel("Client name").fill("Tools client");
   await registration.getByLabel("Client ID", { exact: true }).fill("tools-client");
   const publicMethod = registration.getByLabel("Token endpoint authentication method", {
@@ -393,7 +495,7 @@ test("a template needs an explicit availability when the administrator has no Na
     kind: "oauth2",
     displayName: "Tools client",
     issuer: template.current.issuer,
-    tokenUrl: template.current.tokenUrl,
+    allowedTokenUrls: [template.current.tokenUrl, additionalUrl],
     clientId: "tools-client",
     tokenEndpointAuthMethod: "none",
   });
@@ -406,8 +508,8 @@ test("a template needs an explicit availability when the administrator has no Na
   );
   const savedPolicy = editing.getByLabel("OAuth scope limit");
   assert.equal(await savedPolicy.locator("option:checked").textContent(), "No template limit");
-  await savedPolicy.selectOption({ label: "Limit to approved scopes" });
-  await editing.getByLabel("Approved OAuth scopes").fill("tools.read");
+  await savedPolicy.selectOption({ label: "Limit to allowed scopes" });
+  await editing.getByLabel("Allowed OAuth scopes").fill("tools.read");
   const updated = responseTo(
     page,
     "PATCH",
@@ -420,7 +522,7 @@ test("a template needs an explicit availability when the administrator has no Na
   await page.getByRole("button", { name: "Edit Company tools" }).click();
   const reopened = dialog(page, "Edit connection template");
   assert.equal(await reopened.getByLabel("OAuth scope limit").inputValue(), "restricted");
-  assert.equal(await reopened.getByLabel("Approved OAuth scopes").inputValue(), "tools.read");
+  assert.equal(await reopened.getByLabel("Allowed OAuth scopes").inputValue(), "tools.read");
 });
 
 test("an administrator registers independent OAuth clients with exact availability", async (t) => {
@@ -434,14 +536,12 @@ test("an administrator registers independent OAuth clients with exact availabili
   await page.getByRole("button", { name: "Register client" }).click();
   const form = dialog(page, "Register credential client");
   assert.equal(await form.getByLabel("Connection template").count(), 0);
-  assert.equal(
-    await form.getByLabel("Redirect URI").inputValue(),
-    fixture.origin + "/oauth/callback",
-  );
+  assert.equal(await form.getByLabel("Callback URL").count(), 0);
   await form.getByLabel("Availability").selectOption(namespace.id);
   await form.getByLabel("Client name").fill("Engineering directory");
   await form.getByLabel("Issuer URL").fill("https://identity.example.test");
-  await form.getByLabel("Token URL").fill("https://identity.example.test/token");
+  const urls = ["https://tokens.example.test/directory", "https://tokens.example.test/reports"];
+  await form.getByLabel("Allowed token URLs").fill(urls.join("\n"));
   await form.getByLabel("Client ID", { exact: true }).fill("engineering-directory");
   const privateValue = "browser-write-only-client-material";
   await form.getByLabel("Client secret", { exact: true }).fill(privateValue);
@@ -451,6 +551,7 @@ test("an administrator registers independent OAuth clients with exact availabili
   assert.equal(response.status(), 201, await response.text());
   const client = (await response.json()).data;
   assert.equal(client.kind, "oauth2");
+  assert.deepEqual(client.allowedTokenUrls, urls);
   assert.equal(client.namespaceId, namespace.id);
   assert.equal(Object.hasOwn(client, "clientSecret"), false);
   const row = page
@@ -458,7 +559,26 @@ test("an administrator registers independent OAuth clients with exact availabili
     .filter({ has: page.getByRole("rowheader", { name: "Engineering directory", exact: true }) });
   await row.getByRole("cell", { name: "OAuth 2.0", exact: true }).waitFor();
   await row.getByRole("cell", { name: "Namespace · OAuth client owners", exact: true }).waitFor();
+  await row.getByText("Allowed token URLs (2)").click();
+  for (const url of urls) {
+    await row.getByText(url, { exact: true }).waitFor();
+  }
   assert.equal((await page.locator("body").innerText()).includes(privateValue), false);
+
+  // A Client retained without allowed token URLs needs replacement. Rotation cannot enable it.
+  await page.route(
+    fixture.origin + "/credential-clients",
+    async (route) => {
+      const response = await route.fetch();
+      const payload = await response.json();
+      payload.data = [{ ...client, allowedTokenUrls: [] }];
+      await route.fulfill({ response, json: payload });
+    },
+    { times: 1 },
+  );
+  await page.reload();
+  await row.getByText(/This client has no allowed token URLs/).waitFor();
+  assert.equal(await row.getByRole("button", { name: /Rotate/ }).count(), 0);
 
   // Client availability is independent of Template storage and follows the selected Namespace.
   const selector = page.getByRole("combobox", { name: "Namespace", exact: true });
@@ -492,7 +612,7 @@ test("a Template neither assigns nor fences an independent credential client", a
       displayName: "Google app",
       clientId: "google-app",
       issuer: google.current.issuer,
-      tokenUrl: google.current.tokenUrl,
+      allowedTokenUrls: [google.current.tokenUrl],
       tokenEndpointAuthMethod: "none",
     },
   });
@@ -624,8 +744,13 @@ test("an administrator registers and rotates a verified GitHub App signing key",
   assert.equal((await page.locator("body").innerText()).includes("BEGIN PRIVATE KEY"), false);
 });
 
-for (const outcome of ["lost", "versionless"]) {
-  test(`a ${outcome} Template creation response does not start Client registration`, async (t) => {
+for (const outcome of [
+  "is lost",
+  "omits the version",
+  "changes the token URL",
+  "changes the callback policy",
+]) {
+  test(`Client registration stops if the Template response ${outcome}`, async (t) => {
     const { fixture, namespace } = await createReadyConsoleNamespace(t, "Registration recovery");
     const { page } = await newPage(t, fixture, { browser });
     await login(page, fixture, secretsUrl(namespace));
@@ -642,11 +767,19 @@ for (const outcome of ["lost", "versionless"]) {
       }
       const response = await route.fetch();
       assert.equal(response.status(), 201);
-      if (outcome === "lost") {
+      if (outcome === "is lost") {
         return route.abort("failed");
       }
-      const payload: { data: { current: { version?: number } } } = await response.json();
-      delete payload.data.current.version;
+      const payload: {
+        data: { current: { version?: number; tokenUrl: string; useSharedCallback: boolean } };
+      } = await response.json();
+      if (outcome === "omits the version") {
+        delete payload.data.current.version;
+      } else if (outcome === "changes the callback policy") {
+        payload.data.current.useSharedCallback = true;
+      } else {
+        payload.data.current.tokenUrl = "https://identity.example.test/other-token";
+      }
       await route.fulfill({ response, json: payload });
     });
     await editor.getByRole("button", { name: "Create template and register OAuth client" }).click();
@@ -710,6 +843,44 @@ test("refocusing a changed Secret library keeps the search and follows only read
   await selector.selectOption(namespace.id);
   await result.waitFor();
   assert.equal(await search.inputValue(), "modeL");
+});
+
+test("Escape reveals the focused Secret row after the list reflows", async (t) => {
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Reporting");
+  const query = "Reporting key";
+  const name = (index: number) =>
+    `${query} ${String(index).padStart(2, "0")} for the monthly reconciliation of customer invoices and archived payment exports`;
+  for (let i = 1; i <= 15; i += 1) {
+    await fixture.createSecret(namespace.id, name(i), "synthetic-reporting-value");
+  }
+  const { page } = await newPage(t, fixture, {
+    browser,
+    context: { viewport: { width: 1280, height: 720 } },
+  });
+  await login(page, fixture, secretsUrl(namespace));
+  const search = page.getByRole("searchbox", { name: "Search Secrets" });
+  await search.fill(query);
+  const target = name(8);
+  const trigger = page.getByRole("button", { name: target, exact: true, includeHidden: true });
+  const row = page.getByRole("listitem", { includeHidden: true }).filter({ has: trigger });
+  await trigger.focus();
+  assert.ok(await inViewport(row));
+  await page.keyboard.press("Enter");
+  const inspector = dialog(page, target);
+  await inspector.getByText("No current consumers were found.", { exact: true }).waitFor();
+
+  // Earlier names wrap while the inspector is open, pushing its row below the viewport.
+  await page.setViewportSize({ width: 390, height: 720 });
+  await nextFrames(page);
+  assert.ok(
+    await trigger.evaluate((node) => node.getBoundingClientRect().top >= globalThis.innerHeight),
+  );
+  await page.keyboard.press("Escape");
+  await inspector.waitFor({ state: "hidden" });
+  await nextFrames(page);
+  assert.ok(await hasFocus(trigger));
+  assert.ok(await inViewport(row), "the focused row is visible without further input");
+  assert.equal(await search.inputValue(), query);
 });
 
 test("console Secret creation, replacement, Agent consumers and cleanup use real API and IAM", async (t) => {

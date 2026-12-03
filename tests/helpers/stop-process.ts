@@ -4,12 +4,11 @@ import { once } from "node:events";
 // Sends `signal` (SIGTERM unless given) and waits for the child to exit, sending SIGKILL if
 // it is still running after `graceMs`. A child that has already exited returns at once.
 // Teardown uses it so no child outlives its test.
+type StopProcessOptions = Readonly<{ signal?: NodeJS.Signals; graceMs?: number }>;
+
 export async function stopProcess(
   child: ChildProcess,
-  {
-    signal = "SIGTERM",
-    graceMs = 2_000,
-  }: { signal?: NodeJS.Signals | number; graceMs?: number } = {},
+  { signal = "SIGTERM", graceMs = 2_000 }: StopProcessOptions = {},
 ): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null) {
     return;

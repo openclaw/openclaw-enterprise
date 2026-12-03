@@ -74,10 +74,14 @@ export class OpenShellGateway {
     return created;
   }
 
+  get hasOperatorCredentials(): boolean {
+    return !!(this.configuration.operatorTls || this.injectedClient?.revealSecret);
+  }
+
   /** Export uses a distinct operator identity without broadening ordinary RPC authority. */
   credentialClientForNamespace(
     namespace: string,
-  ): Pick<OpenShellGatewayClient, "getProviderCredential"> {
+  ): Pick<OpenShellGatewayClient, "getProviderCredential" | "revealSecret"> {
     if (this.injectedClient !== undefined) {
       return this.injectedClient;
     }
@@ -211,6 +215,16 @@ export function createOpenShellBackend(
   });
 }
 
+export function isOpenShellGatewayEligible(
+  backend: OpenShellBackendDefinition | undefined,
+): boolean {
+  const { endpoint, auth } = backend?.configuration ?? {};
+  return (
+    endpoint?.startsWith("https://") === true &&
+    (auth?.mode === "mtls" || auth?.mode === "bearerTokenFile")
+  );
+}
+
 /** Operator-mode Workspaces reuse the exact Kubernetes namespace name. */
 export function openShellWorkspaceName(namespace: Readonly<Namespace>): string {
   const name = namespace.name;
@@ -233,6 +247,11 @@ export const SOURCE_ID_LABEL = "openclaw.dev/credential-source-id";
 /** One OpenShell provider per OCC credential source, named without exposing the source ID. */
 export function openShellProviderName(sourceId: string): string {
   return `oce-cs-${sha256Hex(sourceId, 24)}`;
+}
+
+/** The native credential environment belongs to the Source, independent of its consumers. */
+export function openShellSourceCredentialEnvironment(sourceId: string): string {
+  return `OCE_SOURCE_${sha256Hex(sourceId, 24).toUpperCase()}`;
 }
 
 export function openShellOwnedBy(provider: OpenShellProviderResponse, sourceId: string): boolean {

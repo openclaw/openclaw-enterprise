@@ -13,7 +13,7 @@ import { text } from "node:stream/consumers";
 import test, { type TestContext } from "node:test";
 import { brotliDecompressSync, gunzipSync } from "node:zlib";
 
-import { assertApiError } from "../helpers/api-error.mjs";
+import { assertApiError } from "../helpers/api-error.ts";
 import {
   authorizationDenials,
   backendFixtures,
@@ -21,18 +21,19 @@ import {
   grantMember,
   memberRole,
 } from "../helpers/console-app.mjs";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { bindRole, grantRole, liftRestriction, restrict } from "../helpers/iam-grants.ts";
 import { DEDICATED_OPENCLAW_SUPPORT } from "../helpers/sandbox-driver.ts";
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
-import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.mjs";
+import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
 import { createRuntimeLogComputeDriver } from "../helpers/runtime-logs.ts";
 import {
   authenticatedHeaders,
   cookieHeaderFromSetCookie,
+  createAuthenticatedControllerRequest,
   setCookieHeaders,
-} from "../helpers/auth-session.mjs";
+} from "../helpers/auth-session.ts";
 
 import { Check } from "typebox/value";
 import { Type, type TSchema } from "typebox";
@@ -68,8 +69,10 @@ import {
   NamespaceCallerPermissionsResponse,
   NamespaceSecretPermissionsResponse,
   NamespaceListResponse,
+  NamespaceResponse,
   AgentListResponse,
   ConfigurationResponse,
+  CredentialSourceResponse,
   SecretDetailResponse,
   SecretListResponse,
   InstallationResponse,
@@ -123,6 +126,32 @@ function noSecretProviderFields(backend: unknown) {
   assert.equal(typeof backend.id, "string");
   assert.equal(backend.type, "chatgpt");
 }
+
+test("the authenticated injection fixture forwards the console origin and session", async (t) => {
+  const fixture = await createConsoleAppFixture(t);
+  await fixture.bootstrap();
+  const request = await createAuthenticatedControllerRequest(
+    fixture.app,
+    fixture.credentials,
+    fixture.origin,
+  );
+  const { status: createdStatus, ...created } = await request("POST", "/namespaces", {
+    name: "Injected session",
+  });
+  const createdEnvelope: unknown = created;
+  assert.equal(createdStatus, 201);
+  assert.ok(Check(NamespaceResponse, createdEnvelope));
+  assert.equal(createdEnvelope.data.name, "Injected session");
+  const { status: observedStatus, ...observed } = await request(
+    "GET",
+    `/namespaces/${createdEnvelope.data.id}`,
+  );
+  const observedEnvelope: unknown = observed;
+  assert.equal(observedStatus, 200);
+  assert.ok(Check(NamespaceResponse, observedEnvelope));
+  assert.equal(observedEnvelope.data.id, createdEnvelope.data.id);
+  assert.equal(observedEnvelope.data.name, createdEnvelope.data.name);
+});
 
 test("console Backend API returns only safe Installation-admin summaries", async (t) => {
   const fixture = await createConsoleAppFixture(t);
@@ -366,6 +395,7 @@ test("the Namespace Secret create answer matches what Secret creation checks", a
     agents: { create: true },
     secrets: { create: false },
     installation: { administer: false },
+    publishPlugins: false,
   });
   // A false answer is not an attempted operation: only the real POST is audited as denied.
   const denials = () => authorizationDenials(fixture.auditSink);
@@ -599,6 +629,7 @@ test("caller permission summaries report primary IAM decisions without authorizi
     agents: { create: true },
     secrets: { create: true },
     installation: { administer: true },
+    publishPlugins: true,
   });
 
   // Namespace read plus exact read and deploy on one Agent: only deploy is reported.
@@ -685,6 +716,7 @@ test("caller permission summaries report primary IAM decisions without authorizi
     agents: { create: false },
     secrets: { create: false },
     installation: { administer: false },
+    publishPlugins: false,
   });
   // A false flag is an answer, not an attempted operation, so nothing is audited as denied.
   const denials = () => authorizationDenials(fixture.auditSink);
@@ -2228,24 +2260,67 @@ async function setDesiredRepositoryPolicy(
   });
 }
 
-test("deployment delivers a Channel Secret only through the captured validator", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
+const slackBotTokenPath = "/channels/slack/botToken";
+
+async function enrollChannelSource(
+  fixture: Fixture,
+  state: PlatformStateStore,
+  secretDriver: ReturnType<typeof createTestSecretDriver>,
+  namespaceId: string,
+  value: string,
+) {
+  const controller = fixture.controller;
+  assert.ok(controller && secretDriver.privateSecrets);
+  const instance = await controller.activateTokenServiceInstance("channel-tokens", randomUUID());
+  const owner = new OCCTokenServiceDriver(
+    "channel-tokens",
+    controller.installation.id,
+    secretDriver.privateSecrets,
+    instance,
+    state,
+  );
+  controller.registerDriver(owner);
+  controller.selectDriver("token_service", owner.id);
+  const response = await fixture.request("POST", `/namespaces/${namespaceId}/credential-sources`, {
+    body: { name: "Channel credential", type: "static", secret: value },
+  });
+  assert.equal(response.status, 201, JSON.stringify(response.body));
+  return { owner, source: checkedResponse(fixture, response, CredentialSourceResponse, 201).data };
+}
+
+test("deployment delivers a Channel Source only through the captured validator", async (t) => {
+  const secretDriver = createTestSecretDriver();
+  let state: PlatformStateStore | undefined;
+  const fixture = await createConsoleAppFixture(t, {
+    secretDriver,
+    stateOwnedIAM: true,
+    gatewayStartupSourceDelivery: (compute: { id: string }, owner: unknown) =>
+      compute.id === "console-compute" && owner instanceof OCCTokenServiceDriver,
+    wrapState(current: PlatformStateStore) {
+      state = current;
+      return current;
+    },
+  });
   await fixture.bootstrap();
   const controller = fixture.controller;
   assert.ok(controller);
   const namespace = await fixture.createNamespace("Channel validator identity", { ready: true });
   const marker = `synthetic-channel-${randomUUID()}`;
-  const secret = await fixture.createSecret(namespace.id, "Channel credential", marker);
+  assert.ok(state);
+  const { source } = await enrollChannelSource(fixture, state, secretDriver, namespace.id, marker);
   const agent = await fixture.createAgent(
     namespace.id,
     "Channel validation Agent",
-    createHarnessConfiguration("openclaw", "gpt-4.1"),
-    { secretBindings: { CHANNEL_TOKEN: { source: secret.ref, delivery: { type: "env" } } } },
+    createHarnessConfiguration("codex", "gpt-4.1"),
+    {
+      executionMode: "dedicated",
+      secretBindings: { CHANNEL_TOKEN: { source: source.ref, delivery: { type: "env" } } },
+    },
   );
 
   const channel = new SlackChannelDriver(async () => assert.fail("Unexpected provider request"));
   const accepted = t.mock.fn(async (value: string) => {
-    assert.ok(value === marker, "the selected validator must receive the bound Secret");
+    assert.ok(value === marker, "the selected validator must receive the bound Source value");
   });
   const diverted = t.mock.fn(async () => {});
   async function validate(
@@ -2255,7 +2330,7 @@ test("deployment delivers a Channel Secret only through the captured validator",
   ) {
     assert.ok(this === channel, "the selected validator must keep its Driver receiver");
     channel.validateCredentials = validate;
-    await use("CHANNEL_TOKEN", "channel", accepted);
+    await use("CHANNEL_TOKEN", slackBotTokenPath, accepted);
   }
   Object.defineProperty(validate, "call", {
     async value(
@@ -2263,12 +2338,11 @@ test("deployment delivers a Channel Secret only through the captured validator",
       _values: Readonly<Record<string, unknown>>,
       use: ChannelCredentialReader,
     ) {
-      await use("CHANNEL_TOKEN", "channel", diverted);
+      await use("CHANNEL_TOKEN", slackBotTokenPath, diverted);
     },
   });
   channel.validateCredentials = validate;
-  controller.registerDriver(channel);
-  controller.selectDriver("channel", channel.id);
+  controller.installChannelDrivers([{ provider: "slack", driver: channel }]);
   const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
 
   const first = await fixture.request("POST", `${path}/deploy-first`, {
@@ -2278,16 +2352,26 @@ test("deployment delivers a Channel Secret only through the captured validator",
       expectedGeneration: 1,
     },
   });
-  assert.equal(first.status, 202);
+  assert.equal(first.status, 202, JSON.stringify(first.body));
+  const delegated = await state.read((view) => view.iamPolicy.listAccessBindings(namespace.id));
+  assert.ok(
+    delegated.some(
+      (binding) =>
+        binding.subjectId === agent.servicePrincipalId &&
+        binding.resourceKind === "credential_source" &&
+        binding.resourceId === source.id,
+    ),
+    "deployment must delegate the exact Source to the Agent principal",
+  );
   assert.equal(
     diverted.mock.callCount(),
     0,
-    "the validator's own call must never receive a Secret",
+    "the validator's own call must never receive the Source value",
   );
   assert.equal(accepted.mock.callCount(), 1);
 
   // After the capability's two method checks, snapshot lookup installs an alternate validator
-  // that restores the original before Secret handoff.
+  // that restores the original before Source handoff.
   const contractReads = [validate, validate];
   Object.defineProperty(channel, "validateCredentials", {
     configurable: true,
@@ -2301,14 +2385,14 @@ test("deployment delivers a Channel Secret only through the captured validator",
         writable: true,
         async value(_values: Readonly<Record<string, unknown>>, use: ChannelCredentialReader) {
           channel.validateCredentials = validate;
-          await use("CHANNEL_TOKEN", "channel", diverted);
+          await use("CHANNEL_TOKEN", slackBotTokenPath, diverted);
         },
       });
       return validate;
     },
   });
   const later = await fixture.request("POST", `${path}/deploy`);
-  assert.equal(diverted.mock.callCount(), 0, "the alternate callback must never receive a Secret");
+  assert.equal(diverted.mock.callCount(), 0, "the alternate callback must never receive the value");
   assert.equal(later.status, 202);
   assert.equal(accepted.mock.callCount(), 2);
 });
@@ -2376,6 +2460,7 @@ test("deploy checks repository policy authority and freezes the selected Sandbox
     ["configuration", "cfg"],
     ["sandbox_policy", "sbp"],
     ["secret", "sec"],
+    ["credential_source", "cs"],
   ]);
   const github = {
     id: "test-github",
@@ -2419,10 +2504,18 @@ test("deploy checks repository policy authority and freezes the selected Sandbox
     { sessionDurationSeconds: 600 },
   );
   const secretDriver = createTestSecretDriver({ id: "console-secret" });
+  let channelState: PlatformStateStore | undefined;
   const fixture = await createConsoleAppFixture(t, {
     sandboxDriver: sandbox,
     secretDriver,
+    stateOwnedIAM: true,
     nativeWorkerSupport: "custom-image",
+    gatewayStartupSourceDelivery: (selected: { id: string }, owner: unknown) =>
+      selected.id === "console-compute" && owner instanceof OCCTokenServiceDriver,
+    wrapState(current: PlatformStateStore) {
+      channelState = current;
+      return current;
+    },
     createId: (kind: ResourceKind) => {
       if (kind === "namespace") {
         return namespaceIds.shift() ?? assert.fail("unexpected Namespace creation");
@@ -2551,6 +2644,17 @@ test("deploy checks repository policy authority and freezes the selected Sandbox
   assert.deepEqual((await readPolicy(policyPath)).repositoryNetworkPolicyCeiling, []);
   invalidApproval.mock.restore();
 
+  type Reply = Awaited<ReturnType<Fixture["request"]>>;
+  type ErrorCode = ErrorResponse["error"]["code"];
+  const checkedRefusal = (reply: Reply, status: number, code: ErrorCode) => {
+    const { error } = checkedResponse(fixture, reply, ErrorResponse, status);
+    assert.equal(error.code, code);
+    return error;
+  };
+  const assertConflict = (reply: Reply, message: RegExp) => {
+    assert.match(checkedRefusal(reply, 409, "RESOURCE_CONFLICT").message, message);
+  };
+
   // A formerly valid saved policy can survive a change in Namespace approval.
   // Recheck it during deployment before persisting a revision or invoking the Driver.
   await setDesiredRepositoryPolicy(
@@ -2563,11 +2667,8 @@ test("deploy checks repository policy authority and freezes the selected Sandbox
     "POST",
     `/namespaces/${unapprovedNamespace.id}/agents/${unapprovedAgent.id}/deploy`,
   );
-  assertApiError(missingApproval, 409, "RESOURCE_CONFLICT");
-  assert.match(
-    JSON.stringify(missingApproval.body),
-    /Cannot verify Namespace repository network grants/,
-  );
+  const cannotVerifyGrants = /Cannot verify Namespace repository network grants/;
+  assertConflict(missingApproval, cannotVerifyGrants);
   assert.deepEqual(
     await controller.transact((unit) =>
       unit.revisions.listRevisions(unapprovedNamespace.id, unapprovedAgent.id),
@@ -2583,8 +2684,7 @@ test("deploy checks repository policy authority and freezes the selected Sandbox
     resourceId: desired.id,
   });
   const denied = await fixture.request("POST", `${path}/deploy`);
-  assertApiError(denied, 403, "FORBIDDEN");
-  assert.match(JSON.stringify(denied.body), /SandboxPolicy read/);
+  assert.match(checkedRefusal(denied, 403, "FORBIDDEN").message, /SandboxPolicy read/);
   assertSteps();
   assert.deepEqual(await readRevisions(), []);
   liftRestriction(fixture.policy, deniedRead);
@@ -2606,11 +2706,9 @@ test("deploy checks repository policy authority and freezes the selected Sandbox
       body: { revisionId: previous.revision.id, expectedVersion: legacyPolicy.version },
     },
   );
-  assertApiError(savedApply, 409, "RESOURCE_CONFLICT");
-  assert.match(
-    JSON.stringify(savedApply.body),
-    /confirm its workload has stopped\. Applying the saved policy requires a deployment that can enforce it\./,
-  );
+  const requiresDeployment =
+    /confirm its workload has stopped\. Applying the saved policy requires a deployment that can enforce it\./;
+  assertConflict(savedApply, requiresDeployment);
 
   const deployed = await fixture.deployAgent(namespace.id, agent.id);
   providerDefaults.repositoryAccess.state = "changed after admission";
@@ -2649,12 +2747,7 @@ test("deploy checks repository policy authority and freezes the selected Sandbox
   assert.deepEqual((await readPolicy(policyPath)).policy.repositoryNetworkPolicy, []);
   const approved = await setDesiredRepositoryPolicy(controller, namespace.id, agent.id, requested);
   // Omission keeps the desired list; both the desired and deployed lists are explicit here.
-  const activeApply = await apply(deployed.id, approved.version);
-  assertApiError(activeApply, 409, "RESOURCE_CONFLICT");
-  assert.match(
-    JSON.stringify(activeApply.body),
-    /confirm its workload has stopped\. Applying the saved policy requires a deployment that can enforce it\./,
-  );
+  assertConflict(await apply(deployed.id, approved.version), requiresDeployment);
   assert.deepEqual(
     await controller.transact((unit) => unit.sandboxPolicies.find(namespace.id, agent.id)),
     approved,
@@ -2699,52 +2792,51 @@ test("deploy checks repository policy authority and freezes the selected Sandbox
     freshAgent.id,
     requested,
   );
-  const deployFresh = (guarded = false) =>
-    guarded
-      ? fixture.request("POST", `${freshPath}/deploy-first`, {
+  type DeployRoute = "/deploy" | "/deploy-first";
+  const deployFresh = (route: DeployRoute) =>
+    route === "/deploy-first"
+      ? fixture.request("POST", freshPath + route, {
           body: {
             key: "repository-policy-review",
             expectedConfigurationId: freshAgent.configurationId,
             expectedGeneration: 1,
           },
         })
-      : fixture.request("POST", `${freshPath}/deploy`);
+      : fixture.request("POST", freshPath + route);
   const readFreshRevisions = () =>
     controller.transact((unit) => unit.revisions.listRevisions(namespace.id, freshAgent.id));
+  const assertFreshRefusalEffects = async (...expected: string[]) => {
+    assertSteps(...expected);
+    assert.deepEqual(await readFreshRevisions(), []);
+  };
   // The fresh Agent has no credentials yet, so successful admission must provision them.
   credentialStatus.mock.mockImplementation(async () => false);
   // Each revocation is independent. Read and ordinary deployment authority remain granted.
-  for (const [action, kind, resourceId, guarded, message] of [
-    ["manage_policy", "agent", freshAgent.id, false, /Agent manage_policy/],
-    ["update", "sandbox_policy", freshSaved.id, true, /SandboxPolicy update/],
+  for (const [action, kind, resourceId, route, message] of [
+    ["manage_policy", "agent", freshAgent.id, "/deploy", /Agent manage_policy/],
+    ["update", "sandbox_policy", freshSaved.id, "/deploy-first", /SandboxPolicy update/],
   ] as const) {
     const revocation = restrict(fixture.policy, action, kind, {
       namespaceId: namespace.id,
       resourceId,
     });
-    const refused = await deployFresh(guarded);
-    assertApiError(refused, 403, "FORBIDDEN");
-    assert.match(JSON.stringify(refused.body), message);
-    assertSteps();
-    assert.deepEqual(await readFreshRevisions(), []);
+    const refused = await deployFresh(route);
+    assert.match(checkedRefusal(refused, 403, "FORBIDDEN").message, message);
+    await assertFreshRefusalEffects();
     liftRestriction(fixture.policy, revocation);
   }
 
   // The supporting Sandbox admits the exact list, but Compute must also admit this topology.
   Object.assign(compute, { validateProtectedRepositoryNetworkPolicy: undefined });
-  const unsupportedCompute = await deployFresh();
-  assertApiError(unsupportedCompute, 409, "RESOURCE_CONFLICT");
-  assert.match(JSON.stringify(unsupportedCompute.body), /Compute Driver cannot enforce/);
-  assertSteps("admit Sandbox repository policy");
-  assert.deepEqual(await readFreshRevisions(), []);
+  const cannotEnforce = /Compute Driver cannot enforce/;
+  assertConflict(await deployFresh("/deploy"), cannotEnforce);
+  await assertFreshRefusalEffects("admit Sandbox repository policy");
 
   // The same Harness and grants now use another registered Sandbox. Its policy
   // admission succeeds, but Compute rejects the pairing asynchronously.
   Object.assign(compute, { validateProtectedRepositoryNetworkPolicy });
   controller.selectDriver("sandbox", alternateSandbox.id);
-  const incompatibleSandbox = await deployFresh(true);
-  assertApiError(incompatibleSandbox, 409, "RESOURCE_CONFLICT");
-  assert.match(JSON.stringify(incompatibleSandbox.body), /Compute Driver cannot enforce/);
+  assertConflict(await deployFresh("/deploy-first"), cannotEnforce);
   const refusedContext = validateProtectedRepositoryNetworkPolicy.mock.calls.at(-1)?.arguments[0];
   assert.equal(refusedContext?.sandboxDriverId, alternateSandbox.id);
   assert.equal(refusedContext?.sandboxPolicy?.driverId, alternateSandbox.id);
@@ -2753,19 +2845,15 @@ test("deploy checks repository policy authority and freezes the selected Sandbox
     refusedContext?.sandboxPolicy?.repositoryNetworkPolicy,
     acceptedContext?.sandboxPolicy?.repositoryNetworkPolicy,
   );
-  assertSteps(...policyChecks);
-  assert.deepEqual(await readFreshRevisions(), []);
+  await assertFreshRefusalEffects(...policyChecks);
 
   controller.selectDriver("sandbox", sandbox.id);
   admitRevision.mock.mockImplementationOnce(() => {
     deploymentSteps.push("admit revision");
     throw new ResourceStateConflictError("Compute refused the candidate revision.");
   });
-  const incompatibleRevision = await deployFresh(true);
-  assertApiError(incompatibleRevision, 409, "RESOURCE_CONFLICT");
-  assert.match(JSON.stringify(incompatibleRevision.body), /Compute refused the candidate revision/);
-  assertSteps(...policyChecks, "admit revision");
-  assert.deepEqual(await readFreshRevisions(), []);
+  assertConflict(await deployFresh("/deploy-first"), /Compute refused the candidate revision/);
+  await assertFreshRefusalEffects(...policyChecks, "admit revision");
 
   // Replace the approving Repo Driver while Compute is validating that exact policy.
   // The request must refuse before touching the fresh Agent's runtime credentials.
@@ -2773,14 +2861,9 @@ test("deploy checks repository policy authority and freezes the selected Sandbox
     await validatePolicy(context);
     controller.selectDriver("repo", replacementPolicy.id);
   });
-  const changedOwner = await deployFresh();
-  assertApiError(changedOwner, 409, "RESOURCE_CONFLICT");
-  assert.match(
-    JSON.stringify(changedOwner.body),
-    /Drivers changed during repository network policy admission/,
-  );
-  assertSteps(...policyChecks);
-  assert.deepEqual(await readFreshRevisions(), []);
+  const driversChanged = /Drivers changed during repository network policy admission/;
+  assertConflict(await deployFresh("/deploy"), driversChanged);
+  await assertFreshRefusalEffects(...policyChecks);
   controller.selectDriver("repo", namespacePolicy.id);
 
   // A Repo can revoke Namespace permission without changing its registration or method.
@@ -2797,8 +2880,7 @@ test("deploy checks repository policy authority and freezes the selected Sandbox
       await validatePolicy(context);
       namespaceAllowsGrant = false;
     });
-    const denied = await deployFresh();
-    assertApiError(denied, 409, "RESOURCE_CONFLICT");
+    checkedRefusal(await deployFresh("/deploy"), 409, "RESOURCE_CONFLICT");
     assertSteps(...policyChecks);
     assert.equal(credentialStatus.mock.callCount(), statusCalls);
     assert.equal(provisionCredentials.mock.callCount(), provisioningCalls);
@@ -2818,12 +2900,7 @@ test("deploy checks repository policy authority and freezes the selected Sandbox
         get: approvalGetter,
       });
     });
-    const changedMethod = await deployFresh(true);
-    assertApiError(changedMethod, 409, "RESOURCE_CONFLICT");
-    assert.match(
-      JSON.stringify(changedMethod.body),
-      /Drivers changed during repository network policy admission/,
-    );
+    assertConflict(await deployFresh("/deploy-first"), driversChanged);
     assertSteps(...policyChecks);
     assert.equal(approvalGetter.mock.callCount(), 0);
     assert.deepEqual(await readFreshRevisions(), []);
@@ -2856,15 +2933,13 @@ test("deploy checks repository policy authority and freezes the selected Sandbox
       t.after(() => {
         Reflect.deleteProperty(namespacePolicy, "repositoryNetworkPolicyAllows");
       });
-      const refused = await deployFresh(late);
-      assertSteps(...(late ? beforeProvisioning : []));
-      assert.deepEqual(await readFreshRevisions(), []);
+      const refused = await deployFresh(late ? "/deploy-first" : "/deploy");
+      await assertFreshRefusalEffects(...(late ? beforeProvisioning : []));
       assert.deepEqual(
         await controller.transact((unit) => unit.sandboxPolicies.find(namespace.id, freshAgent.id)),
         freshSaved,
       );
-      const { error } = checkedResponse(fixture, refused, ErrorResponse, 409);
-      assert.equal(error.code, "RESOURCE_CONFLICT");
+      const error = checkedRefusal(refused, 409, "RESOURCE_CONFLICT");
       assert.equal(
         error.message,
         late
@@ -2883,14 +2958,8 @@ test("deploy checks repository policy authority and freezes the selected Sandbox
       value: () => approve() as unknown as boolean,
     });
     try {
-      const refused = await deployFresh();
-      assertApiError(refused, 409, "RESOURCE_CONFLICT");
-      assert.match(
-        JSON.stringify(refused.body),
-        /Cannot verify Namespace repository network grants/,
-      );
-      assertSteps();
-      assert.deepEqual(await readFreshRevisions(), []);
+      assertConflict(await deployFresh("/deploy"), cannotVerifyGrants);
+      await assertFreshRefusalEffects();
     } finally {
       Reflect.deleteProperty(namespacePolicy, "repositoryNetworkPolicyAllows");
     }
@@ -2908,14 +2977,8 @@ test("deploy checks repository policy authority and freezes the selected Sandbox
       controller.selectDriver("sandbox", alternateSandbox.id);
       return configured;
     });
-    const changedSandbox = await deployFresh();
-    assertApiError(changedSandbox, 409, "RESOURCE_CONFLICT");
-    assert.match(
-      JSON.stringify(changedSandbox.body),
-      /Drivers changed during repository network policy admission/,
-    );
-    assertSteps(...expectedSteps);
-    assert.deepEqual(await readFreshRevisions(), []);
+    assertConflict(await deployFresh("/deploy"), driversChanged);
+    await assertFreshRefusalEffects(...expectedSteps);
     controller.selectDriver("sandbox", sandbox.id);
   }
 
@@ -2930,13 +2993,17 @@ test("deploy checks repository policy authority and freezes the selected Sandbox
   assert.deepEqual(freshRevisions[0]?.sandboxPolicy?.repositoryNetworkPolicy?.grants, requested);
 
   await t.test(
-    "Channel provider receives a bound Secret only after scoped policy admission",
+    "Channel provider receives a bound Source only after scoped policy admission",
     async (channelTest) => {
-      const token = await fixture.createSecret(
+      assert.ok(channelState);
+      const { owner, source: token } = await enrollChannelSource(
+        fixture,
+        channelState,
+        secretDriver,
         namespace.id,
-        "Channel credential",
         "synthetic-channel-value",
       );
+      const resolutions = channelTest.mock.method(owner, "resolveCredential");
       const createBoundAgent = (name: string) =>
         fixture.createAgent(namespace.id, name, createHarnessConfiguration("openclaw", "gpt-4.1"), {
           executionMode: "dedicated",
@@ -2959,29 +3026,28 @@ test("deploy checks repository policy authority and freezes the selected Sandbox
       const channelRefusals: unknown[] = [];
       channel.validateCredentials = async (_values, use) => {
         try {
-          await use("CHANNEL_TOKEN", "channel", provider);
+          await use("CHANNEL_TOKEN", slackBotTokenPath, provider);
         } catch (error) {
           channelRefusals.push(error);
           throw error;
         }
       };
-      controller.registerDriver(channel);
-      controller.selectDriver("channel", channel.id);
-      const deployBound = (guarded: boolean) =>
-        guarded
-          ? fixture.request("POST", boundPath + "/deploy-first", { body: intent })
-          : fixture.request("POST", boundPath + "/deploy");
+      controller.installChannelDrivers([{ provider: "slack", driver: channel }]);
+      const deployBound = (route: DeployRoute) =>
+        route === "/deploy-first"
+          ? fixture.request("POST", boundPath + route, { body: intent })
+          : fixture.request("POST", boundPath + route);
       const readIamGrants = () =>
         controller.transact(async (unit) => ({
           roles: await unit.iamPolicy.listRoles(namespace.id),
           bindings: await unit.iamPolicy.listAccessBindings(namespace.id),
         }));
       const beforeIam = await readIamGrants();
-      const expectRefusal = async (guarded: boolean, status: number, code: string) => {
+      const expectRefusal = async (route: DeployRoute, status: number, code: ErrorCode) => {
         const credentialStatusCalls = credentialStatus.mock.callCount();
         const provisionCalls = provisionCredentials.mock.callCount();
-        const reply = await deployBound(guarded);
-        assertApiError(reply, status, code);
+        const reply = await deployBound(route);
+        const error = checkedRefusal(reply, status, code);
         assert.equal(provider.mock.callCount(), 0);
         assert.equal(credentialStatus.mock.callCount(), credentialStatusCalls);
         assert.equal(provisionCredentials.mock.callCount(), provisionCalls);
@@ -2990,35 +3056,29 @@ test("deploy checks repository policy authority and freezes the selected Sandbox
           [],
         );
         assert.deepEqual(await readIamGrants(), beforeIam);
-        return reply;
+        return { reply, error };
       };
 
-      // Prove the error crossed the bound Secret reader after the Secret backend opened it.
+      // Prove the error crossed the bound Source reader after TokenService resolved it.
       // A failure in an earlier preflight could give the same HTTP response.
       const privateDiagnostic = "private gateway location hidden from deploy logs";
       const validateGatewaySettings = t.mock.fn(() => {});
       Object.assign(compute, { validateGatewaySettings });
       const warn = t.mock.method(fixture.app.log, "warn");
       try {
-        for (const guarded of [false, true]) {
-          const route = guarded ? "/deploy-first" : "/deploy";
+        for (const route of ["/deploy", "/deploy-first"] as const) {
           await channelTest.test(
-            `${route} preserves a sanitized bound Secret policy preview outage`,
+            `${route} preserves a sanitized bound Source policy preview outage`,
             async () => {
-              const previousSecretOperations = secretDriver.calls.length;
+              const previousResolutions = resolutions.mock.callCount();
               const previousRefusals = channelRefusals.length;
               const previousCalls = warn.mock.callCount();
               validateGatewaySettings.mock.mockImplementationOnce(() => {
                 throw new DependencyUnavailableError(privateDiagnostic);
               });
-              const reply = await expectRefusal(guarded, 503, "DEPENDENCY_UNAVAILABLE");
-              assert.deepEqual(
-                secretDriver.calls
-                  .slice(previousSecretOperations)
-                  .filter((call) => call.operation === "withValue")
-                  .map(({ secret }) => secret.id),
-                [token.id],
-              );
+              const { reply } = await expectRefusal(route, 503, "DEPENDENCY_UNAVAILABLE");
+              assert.equal(resolutions.mock.callCount(), previousResolutions + 1);
+              assert.deepEqual(resolutions.mock.calls.at(-1)?.arguments[0].sourceRef, token.ref);
               const refusals = channelRefusals.slice(previousRefusals);
               assert.equal(refusals.length, 1);
               const [refusal] = refusals;
@@ -3048,41 +3108,49 @@ test("deploy checks repository policy authority and freezes the selected Sandbox
       validateProtectedRepositoryNetworkPolicy.mock.mockImplementationOnce(async () => {
         throw new Error("unsupported topology");
       });
-      const incompatibleTopology = await expectRefusal(false, 409, "RESOURCE_CONFLICT");
-      assert.match(JSON.stringify(incompatibleTopology.body), /Compute Driver cannot enforce/);
+      const incompatibleTopology = await expectRefusal("/deploy", 409, "RESOURCE_CONFLICT");
+      assert.match(incompatibleTopology.error.message, cannotEnforce);
       admitRevision.mock.mockImplementationOnce(() => {
         throw new ResourceStateConflictError(privateDiagnostic);
       });
-      const unexpectedConflict = await expectRefusal(false, 409, "RESOURCE_CONFLICT");
-      assert.ok(!JSON.stringify(unexpectedConflict.body).includes(privateDiagnostic));
+      const unexpectedConflict = await expectRefusal("/deploy", 409, "RESOURCE_CONFLICT");
+      assert.ok(!JSON.stringify(unexpectedConflict.reply.body).includes(privateDiagnostic));
       Object.defineProperty(namespacePolicy, "repositoryNetworkPolicyAllows", {
         value: () => false,
         configurable: true,
       });
       try {
-        await expectRefusal(true, 409, "RESOURCE_CONFLICT");
+        await expectRefusal("/deploy-first", 409, "RESOURCE_CONFLICT");
       } finally {
         Reflect.deleteProperty(namespacePolicy, "repositoryNetworkPolicyAllows");
       }
-      const denied = restrict(fixture.policy, "operate", "secret", {
+      const denied = restrict(fixture.policy, "operate", "credential_source", {
         namespaceId: namespace.id,
         resourceId: token.id,
       });
       const legacyDenied = await fixture.request("POST", unscopedPath + "/deploy");
-      assertApiError(legacyDenied, 403, "FORBIDDEN");
-      await expectRefusal(true, 403, "FORBIDDEN");
+      checkedRefusal(legacyDenied, 403, "FORBIDDEN");
+      await expectRefusal("/deploy-first", 403, "FORBIDDEN");
       liftRestriction(fixture.policy, denied);
 
-      const first = await deployBound(true);
+      const first = await deployBound("/deploy-first");
       assert.equal(first.status, 202);
       assert.equal(provider.mock.callCount(), 1);
+      // Both inputs must survive admission in the same immutable revision; the public
+      // revision projection does not expose the protected Repository policy snapshot.
+      const admitted = await controller.transact((unit) =>
+        unit.revisions.findRevision(namespace.id, bound.id, first.data.revisionId),
+      );
+      assert.ok(admitted);
+      assert.deepEqual(admitted.sandboxPolicy?.repositoryNetworkPolicy?.grants, requested);
+      assert.deepEqual(admitted.secretBindings?.CHANNEL_TOKEN?.source, token.ref);
       // Receipt replay must bypass a later Channel outage and return the original result.
-      const refuseUse = restrict(fixture.policy, "operate", "secret", {
+      const refuseUse = restrict(fixture.policy, "operate", "credential_source", {
         namespaceId: namespace.id,
         resourceId: token.id,
       });
       try {
-        const replay = await deployBound(true);
+        const replay = await deployBound("/deploy-first");
         assert.equal(replay.status, 202);
         assert.deepEqual(replay.data, first.data);
         assert.equal(provider.mock.callCount(), 1);
@@ -3090,12 +3158,15 @@ test("deploy checks repository policy authority and freezes the selected Sandbox
         liftRestriction(fixture.policy, refuseUse);
       }
 
-      // The Channel provider may see the Secret. Its thrown error is never an admission error.
+      // The Channel provider may see the resolved value. Its error is never an admission error.
+      const providerDiagnostic = "private Channel provider request detail";
       provider.mock.mockImplementationOnce(async () => {
-        throw new DependencyUnavailableError("private Channel provider request detail");
+        throw new DependencyUnavailableError(providerDiagnostic);
       });
       const legacyFailure = await fixture.request("POST", unscopedPath + "/deploy");
-      assertApiError(legacyFailure, 503, "CHANNEL_CREDENTIAL_UNAVAILABLE");
+      const failure = checkedRefusal(legacyFailure, 503, "CHANNEL_CREDENTIAL_UNAVAILABLE");
+      assert.deepEqual(failure.details, [{ path: slackBotTokenPath, code: "INVALID_VALUE" }]);
+      assert.ok(!JSON.stringify(legacyFailure.body).includes(providerDiagnostic));
       assert.equal(provider.mock.callCount(), 2);
       assert.deepEqual(
         await controller.transact((unit) =>
@@ -3108,8 +3179,7 @@ test("deploy checks repository policy authority and freezes the selected Sandbox
       const legacyRevision = await fixture.deployAgent(namespace.id, unscoped.id);
       await setDesiredRepositoryPolicy(controller, namespace.id, unscoped.id, requested);
       const unscopedHistory = await fixture.request("POST", unscopedPath + "/deploy");
-      assertApiError(unscopedHistory, 409, "RESOURCE_CONFLICT");
-      assert.match(JSON.stringify(unscopedHistory.body), /Create a new Agent/);
+      assertConflict(unscopedHistory, /Create a new Agent/);
       assert.equal(provider.mock.callCount(), 3);
       const revisions = await controller.transact((unit) =>
         unit.revisions.listRevisions(namespace.id, unscoped.id),

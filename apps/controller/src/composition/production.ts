@@ -11,7 +11,12 @@ import {
   credentialSourceDeliveryBinding,
   installationControllerOptions,
 } from "./installation-config.ts";
-import { installTokenServiceDriver, scheduleTokenServiceMaintenance } from "./token-service.ts";
+import {
+  installTokenServiceDriver,
+  oauthIssuerForTokenService,
+  scheduleTokenServiceMaintenance,
+  gatewayStartupSourceDelivery,
+} from "./token-service.ts";
 import { installSelectedSandboxDrivers } from "./sandbox-drivers.ts";
 import { validatePersistedNativeIAMState } from "@openclaw-enterprise/iam";
 import {
@@ -30,7 +35,7 @@ import {
 } from "../auth/index.ts";
 import { createFastifyApp } from "../index.ts";
 import type { ConsoleTheme } from "../console-theme.ts";
-import { SlackChannelDriver } from "../drivers/channel/slack.ts";
+import { createChannelProviders } from "../drivers/channel/index.ts";
 import type { GitHubAppIssuerOptions } from "../drivers/token-service/github-app-issuer.ts";
 import type {
   InstallationRuntimeDrivers,
@@ -71,6 +76,7 @@ export interface ProductionConfig {
   readonly serviceAccountDriverFactory?: ServiceAccountDriverFactory;
   readonly workspaceFilesAccess?: ControllerWorkspaceFilesAccess;
   readonly gatewayApiKeyPath?: string;
+  readonly privateGatewayRuntimeAudit?: boolean;
   readonly nativeAdmin?: NativeAdminAccessConfig;
   /** Default: enabled. `false` makes both runtime routes answer 501. */
   readonly agentRuntimeLogsEnabled?: boolean;
@@ -140,7 +146,11 @@ export async function composeProduction(
 
   let exchange: Awaited<ReturnType<typeof installEgressAuthority>>;
   const close = (database: { close(): Promise<void> }) =>
-    closeResources(exchange, protectedDriver, database);
+    closeResources(
+      exchange,
+      protectedDriver ?? config.drivers.credentialDeliveryRegistration,
+      database,
+    );
   try {
     const state = new PostgresPlatformState(pool, {
       ...(auditEnabled ? { auditWriteTimeoutMs: CONTROL_PLANE_AUDIT_WRITE_TIMEOUT_MS } : {}),
@@ -203,18 +213,17 @@ export async function composeProduction(
     }
 
     phaseCompleted("computePreflight");
-    const channelDriver =
-      config.drivers.channelDrivers?.find(({ provider }) => provider === "slack")?.driver ??
-      new SlackChannelDriver(globalThis.fetch, undefined, { expectProxy: true });
     const controller = OpenClawController.forInstallation(
       persistedInstallation,
       {
+        oauthIssuer: oauthIssuerForTokenService(config.drivers),
         authenticationStateEncryptionSecret: config.authSecret,
         ...installationControllerOptions(
           config.drivers.installation,
           config.drivers.repositoryRegistry,
         ),
         credentialSourceDelivery: credentialSourceDeliveryBinding(config.drivers),
+        gatewayStartupSourceDelivery: gatewayStartupSourceDelivery(config.drivers),
         namespaceLifecycleBindings: config.drivers.namespaceLifecycleBindings,
         state,
         ...(auditEnabled ? { agentAuditState: postgresAgentAuditState(state) } : {}),
@@ -234,17 +243,16 @@ export async function composeProduction(
     controller.selectDriver("compute", computeDriver.id);
     controller.registerDriver(secretDriver);
     controller.selectDriver("secret", secretDriver.id);
-    controller.registerDriver(channelDriver);
-    controller.selectDriver("channel", channelDriver.id);
-    installSelectedSandboxDrivers(controller, config.drivers);
-    const tokenService = await installTokenServiceDriver(
-      controller,
-      config.drivers,
-      state,
-      dependencies.githubAppIssuerOptions === undefined
-        ? undefined
-        : { githubAppIssuerOptions: dependencies.githubAppIssuerOptions },
+    controller.installChannelDrivers(
+      config.drivers.channelDrivers ?? createChannelProviders(undefined, { expectProxy: true }),
     );
+    installSelectedSandboxDrivers(controller, config.drivers);
+    const tokenService = await installTokenServiceDriver(controller, config.drivers, state, {
+      ...(dependencies.githubAppIssuerOptions === undefined
+        ? {}
+        : { githubAppIssuerOptions: dependencies.githubAppIssuerOptions }),
+      ...(config.logger === undefined ? {} : { logger: config.logger }),
+    });
     controller.registerDriver(configurationDriver);
     controller.selectDriver("configuration", configurationDriver.id);
     config.serviceAccountDriverFactory?.(controller, state);
@@ -362,7 +370,11 @@ export async function composeProduction(
       resolveHarness: resolveApprovedProductionHarness,
       auditSink: state.auditSink,
       ...(auditEnabled
-        ? { durableRequestAuditSink: state.auditSink, agentAuditCursorSecret: config.authSecret }
+        ? {
+            durableRequestAuditSink: state.auditSink,
+            agentAuditCursorSecret: config.authSecret,
+            ...(config.privateGatewayRuntimeAudit ? { gatewayRuntimeAuditWriter: state } : {}),
+          }
         : {}),
       backendSummaries: backendSummariesFromDefinitions(installation.backend),
       ...(installation.observability === undefined

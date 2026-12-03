@@ -25,10 +25,13 @@ import {
 import {
   credentialsOAuthScenarios,
   credentialsScenarios,
-  credentialsRecoveryScenarios,
   credentialsThemeScenario,
 } from "./scenario-groups/credentials.mts";
-import { pluginsScenarios, pluginApproverScenarios } from "./scenario-groups/plugins.mts";
+import {
+  pluginsScenarios,
+  pluginApproverScenarios,
+  pluginImportScenarios,
+} from "./scenario-groups/plugins.mts";
 import { channelsScenarios } from "./scenario-groups/channels.mts";
 import {
   createAgentFormScenarios,
@@ -37,9 +40,9 @@ import {
 } from "./scenario-groups/create-agent.mts";
 import {
   allowEveryoneInSlackChannels,
+  addSlackBotSource,
   click,
   create,
-  createSlackBotSecret,
   presetSecretsPath,
   provisionableForm,
 } from "./create-agent-form-data.mts";
@@ -54,6 +57,7 @@ import {
 import { namespacesScenarios } from "./scenario-groups/namespaces.mts";
 import { secretsScenarios } from "./scenario-groups/secrets.mts";
 import { connectionTemplateScenarios } from "./scenario-groups/connection-templates.mts";
+import { credentialSourceScenarios } from "./scenario-groups/credential-sources.mts";
 import { settingsScenarios } from "./scenario-groups/settings.mts";
 import { signInScenarios } from "./scenario-groups/sign-in.mts";
 
@@ -263,8 +267,8 @@ const devdayCreateCheckpoint: StoryAction[] = [
   { selector: "#slack-channel-ids-search", value: "CDEMO123", key: "Enter" },
   { selector: "#slack-channel-access", value: "selected" },
   { selector: "#slack-allowed-user-ids-search", value: "UDEMO123", key: "Enter" },
-  { selector: "#slack-secret-slack-app-token", value: "sec_devday_slack_app_token" },
-  { selector: "#slack-secret-slack-bot-token", value: "sec_devday_slack_bot_token" },
+  { selector: "#slack-source-slack-app-token", value: "cs_00000000-0000-4000-8000-000000000041" },
+  { selector: "#slack-source-slack-bot-token", value: "cs_00000000-0000-4000-8000-000000000042" },
   click("Apply channel settings"),
   click("Create Agent"),
   { text: "devday claw" },
@@ -286,6 +290,11 @@ const agentDetailScenarios = createAgentDetailScenarios({
 const slackMcpTools = agentDetailScenarios.configuration.slackMcpTools;
 
 // Page failures use the HTTP boundary; isolated component previews receive their input state.
+const deploymentRefocusSteps = [
+  "Open the preview in its own tab. Tab to v1 · Completed under Latest deployment for Research assistant. On a phone, scroll until that link is near the top and the Agent name is above the screen.",
+  "Switch to another browser tab and return. Apricot assistant disappears. Press Enter while Reading deployment… has focus. You stay on the list. Wait without scrolling or moving focus.",
+];
+
 const authoredScenarios = {
   ...secretsScenarios({ presetSecretsPath, click }),
 
@@ -362,7 +371,7 @@ const authoredScenarios = {
       "Open an Agent from row padding or text. Name and version links, row actions, and text selection keep their existing behavior.",
     steps: [
       "Click padding in Execution mode or Created. The Agent detail opens. Use ← Agents and confirm focus returns to its name. Repeat at phone width.",
-      "Press Enter on the focused name to open the same Agent, then return.",
+      "Tab to an Agent name and press Enter. Use browser Back, Forward, and Back again. Each Back restores focus to the name. Press Enter to reopen the same Agent.",
       "Open a current-version or latest-deployment link and confirm its version is selected.",
       "Open Stop or Delete and cancel. The list stays visible. In Row restricted, disabled buttons and their icons do not open the Agent.",
       "Select part of an Agent ID with the mouse. Releasing the mouse keeps the selected text and list visible.",
@@ -435,7 +444,7 @@ const authoredScenarios = {
     steps: [
       "Wait for Looking for this Agent in your other Namespaces. Before the lookup finishes, choose ← Agents.",
       "Wait for the delayed read to finish. The Agents list stays open.",
-      "Use browser Back. Research assistant opens in Z history holder with version 6 and Deployment selected. Check This version’s deployment record.",
+      "Use browser Back. Research assistant opens in Z history holder with version 6 and Deployment selected. Check the v6 deployment record.",
       "Use Forward. The same Agents list returns. Reset story to repeat.",
     ],
   } satisfies LocalScenario,
@@ -459,7 +468,7 @@ const authoredScenarios = {
     steps: [
       "Open the preview in its own tab. Check Agent not in this Namespace, with A history default selected and no namespace parameter in the URL.",
       "Choose Switch Namespace. Focus moves to the Namespace selector. Leave A history default selected.",
-      "Choose Refresh in the Console. Research assistant opens in Z history holder, with version 6 and Deployment selected. Check This version’s deployment record.",
+      "Choose Refresh in the Console. Research assistant opens in Z history holder, with version 6 and Deployment selected. Check the v6 deployment record.",
     ],
   } satisfies LocalScenario,
   navigationSlowRecheck: {
@@ -713,6 +722,45 @@ const authoredScenarios = {
       "This caller's Delete was refused for a reason that is not a grant, and another person's deletion of the Agent started after the list loaded. A window refocus rebuilds the list: the row gains its Deleting badge, keeps the refusal and its note, and focus returns to Delete. The page scrolls only as far as needed to keep the icon and its note in view (finding 2976). Simulated API; no backend proof.",
     steps: [
       "At 390 px, scroll until the note Not deleted: see above sits at the bottom of the window, with Delete Research assistant focused. Switch to another window, then return. The row reads Deleting, and Delete and its note are both in view.",
+    ],
+  } satisfies LocalScenario,
+  agentsRefocusReplacement: {
+    group: "Pages/Agents",
+    name: "Refocus after a replacement deployment",
+    deployed: true,
+    deploymentOnListReread: "replacement",
+    rules: [
+      {
+        suffix: "/deployments/rev_00000000-0000-4000-8000-000000000002",
+        delayMs: 6000,
+        once: true,
+      },
+    ],
+    description:
+      "Another person removes the preceding Agent and deploys v2 of Research assistant while you are away. The simulated deployment read takes six seconds on return.",
+    steps: [
+      ...deploymentRefocusSteps,
+      "When v2 · Completed appears, check that the entire focus ring is visible on Research assistant. Press Enter to open the Agent.",
+    ],
+  } satisfies LocalScenario,
+  agentsRefocusSameDeployment: {
+    group: "Pages/Agents",
+    name: "Refocus on the same deployment",
+    deployed: true,
+    deploymentOnListReread: "same",
+    rules: [
+      {
+        suffix: "/deployments/rev_00000000-0000-4000-8000-000000000001",
+        skip: 1,
+        delayMs: 6000,
+        once: true,
+      },
+    ],
+    description:
+      "Another person removes the preceding Agent while you are away. The simulated read of the same deployment takes six seconds on return.",
+    steps: [
+      ...deploymentRefocusSteps,
+      "When v1 · Completed returns, check that its entire focus ring is visible under Latest deployment. Press Enter to open v1.",
     ],
   } satisfies LocalScenario,
   agentsNamespaceFocusDuringRefresh: {
@@ -1034,6 +1082,7 @@ const authoredScenarios = {
   } satisfies LocalScenario,
   ...namespacesScenarios,
   ...connectionTemplateScenarios,
+  ...credentialSourceScenarios,
   ...settingsScenarios,
   notFound: {
     group: "Pages/Navigation",
@@ -1146,6 +1195,7 @@ const authoredScenarios = {
     gap: "The saved Agent and deletion response are simulated.",
   } satisfies LocalScenario,
   ...pluginApproverScenarios(draft),
+  ...pluginImportScenarios(draft),
   ...agentDetailScenarios.versions,
   agentsLongName: {
     group: "Pages/Agents",
@@ -1459,21 +1509,19 @@ const authoredScenarios = {
     description:
       "The compact drawer keeps the document in place while its own contents scroll. API responses are simulated.",
     steps: [
-      "At 390×480, open navigation and press Page Down on the focused link. Wheel over the overlay: the Secrets page behind it stays in place.",
-      "Choose Namespaces, then use Back. The Secrets heading and search return in view.",
-      "Open navigation and press Escape. Scroll Secrets normally. Reopen navigation, widen past 760px, and check that desktop scrolling is available.",
+      "At 390×480, open navigation and press Page Down on the focused link. Wheel over the overlay: the Credentials page behind it stays in place.",
+      "Choose Namespaces, then use Back. The Credentials heading and Secret search return in view.",
+      "Open navigation and press Escape. Scroll Credentials normally. Reopen navigation, widen past 760px, and check that desktop scrolling is available.",
     ],
   } satisfies LocalScenario,
   ...channelsScenarios({
     click,
     draft,
     revision,
-    presetSecretsPath,
     reservedConfigurationWrite,
   }),
   ...credentialsScenarios({ draft, reservedConfigurationWrite }),
   ...agentDetailScenarios.saveAccess,
-  ...credentialsRecoveryScenarios({ draft }),
   nativeOperatorChat: {
     group: "Components/Native admin",
     name: "Operator chat",
@@ -1676,7 +1724,7 @@ const authoredScenarios = {
     ],
     description: "File edits, including empty text, survive tabs and pages until Save or Reload.",
     steps: [
-      "Choose User context and clear its text. Switch between Instructions and User context; check the Unsaved indicators and role descriptions. On a phone use Workspace file.",
+      "Choose User context and clear its text. Switch between Instructions and User context. Check the role descriptions and Unsaved indicators. On a phone, switch with Workspace file and look for Unsaved beside the filename above the editor.",
       "Switch to Configuration and back to Workspace files; the selected file and unsaved contents remain.",
       "Open Namespaces and return with Back. Instructions still contains the unsaved guidance, and AGENTS.md warns that it changed since editing started.",
       "Type Previous guidance in Instructions. Open Namespaces and return with Back again. Check that the warning stays visible and Save is enabled.",
@@ -1691,6 +1739,9 @@ const authoredScenarios = {
     deployed: true,
     description:
       "Choose Instructions (AGENTS.md), Personality (SOUL.md), Identity (IDENTITY.md), or User context (USER.md). Each file has a role description and its own Save and Reload. Changes apply to the live workspace.",
+    steps: [
+      "On desktop, wait for all four files to load. Type one character in Instructions and undo it. Unsaved appears and clears without moving the tabs or the editor.",
+    ],
   } satisfies LocalScenario,
   workspaceCleanCRLF: {
     group: "Components/Workspace",
@@ -1751,7 +1802,9 @@ const authoredScenarios = {
     agentPermissionSummary: { update: true, deploy: true, operate: false, delete: true },
     description:
       "The Agent permission answer denies operate: the files load read-only, and each Save stays in the Tab order, looks disabled and is described by the note naming Agent operate.",
-    steps: ["Tab to Save AGENTS.md and press Enter. Nothing is sent and the file is unchanged."],
+    steps: [
+      "Tab from Reload AGENTS.md to Save AGENTS.md. Save looks unavailable, but its focus ring is as clear as Reload’s. Press Enter. Nothing is sent and the file is unchanged.",
+    ],
     gap: "Simulated files and the first permission answer only. Operate answer on return covers a later grant and revocation while this editor stays mounted. The API still refuses the write.",
   } satisfies LocalScenario,
   workspaceOperateRestored: {
@@ -1842,10 +1895,10 @@ const authoredScenarios = {
   } satisfies LocalScenario,
   workspaceUnreachable: {
     group: "Components/Workspace",
-    name: "Gateway unreachable",
+    name: "File reads fail",
     path: `${revision}&tab=workspace`,
     deployed: true,
-    // The gateway answers no file's first read. Each read after that succeeds.
+    // Each file's first read fails. Later reads succeed.
     rules: ["AGENTS.md", "SOUL.md", "IDENTITY.md", "USER.md"].map((name) => ({
       suffix: `/workspace/files/${name}`,
       method: "GET",
@@ -1855,9 +1908,9 @@ const authoredScenarios = {
       once: true,
     })),
     description:
-      "The Agent's gateway answers none of the four file reads. One notice above the files names the four files, each file shows the reason under its editor, and no file is marked Needs attention.",
+      "The first read of each file fails. One notice lists the four files that Retry will read again.",
     steps: [
-      "Switch between the four files, or use Workspace file on a phone. Each editor is disabled with the reason and request ID under it, and no file has an indicator.",
+      "Switch between the four files, or use Workspace file on a phone. Each editor is disabled with the message and request ID under it, and no file has an indicator.",
       "Choose Retry. The notice goes, the four files load, and focus moves to the selected file.",
     ],
     gap: "Simulated files; no live Agent gateway. The browser test covers a Retry that fails again, a refusal for one file beside the notice, and a file with unsaved edits or an unknown save, which Retry does not read.",
@@ -2259,9 +2312,9 @@ const authoredScenarios = {
     ],
     gap: "This Storybook flow proves the UI request body and fixture readback path. It does not prove real gateway filesystem writes or serving health.",
   } satisfies LocalScenario,
-  createSlackSecretsFlow: {
+  createSlackSourcesFlow: {
     group: "Flows",
-    name: "Create with Slack Secrets",
+    name: "Create with Slack Credential Sources",
     path: create,
     emptyAgents: true,
     transport: false,
@@ -2272,19 +2325,23 @@ const authoredScenarios = {
       { selector: "#slack-dm-policy", value: "disabled" },
       { selector: "#slack-channel-ids-search", value: "CDEMO123", key: "Enter" },
       ...allowEveryoneInSlackChannels,
-      { selector: "#slack-secret-slack-app-token", value: "sec_demo_slack_app_token" },
-      ...createSlackBotSecret,
+      {
+        selector: "#slack-source-slack-app-token",
+        value: "cs_00000000-0000-4000-8000-000000000041",
+      },
+      ...addSlackBotSource,
+      click("Create credential"),
       click("Apply channel settings"),
     ],
     description:
-      "Guided create-form state with one existing simulated Slack Secret and one newly created simulated Secret staged into the Agent Configuration.",
+      "Guided create-form state with an existing app Source and a newly enrolled bot Source staged into the Agent Configuration.",
     steps: [
       "Start with default Preset and enter the Agent name.",
-      "Open Configure Slack, choose the existing Slack app Secret, create a new Slack bot Secret from the modal, and allow everyone in the selected channel.",
-      'Apply channel settings. The form receives channel JSON with users: ["*"] and Secret binding JSON while token values stay hidden.',
-      "Create the Agent to persist the Configuration and let the controller grant the Agent access to the staged Slack Secrets.",
+      "Open Configure Slack, select a saved app Source, and add a new bot credential. Confirm the bot token stays masked, create it, and allow everyone in the selected channel.",
+      "Apply channel settings. The form receives Channel JSON and Source references while credential values stay private.",
+      "Create the Agent to persist the Configuration. Deployment admission handles the Agent principal’s Source grant.",
     ],
-    gap: "The fixture proves the Console request workflow with simulated Secret metadata. Use a live Namespace and Slack app to prove real Secret propagation and Slack replies.",
+    gap: "The fixture shows the Console workflow with simulated Source metadata. It does not prove deployment, credential delivery, or Slack replies.",
   } satisfies LocalScenario,
   devdayCreateFlow: {
     group: "Flows",
@@ -2319,25 +2376,17 @@ const authoredScenarios = {
         id: "sec_devday_model_token",
         name: "DevDay Codex service account (simulated)",
       },
-      {
-        id: "sec_devday_slack_app_token",
-        name: "devday claw Slack app token (simulated)",
-      },
-      {
-        id: "sec_devday_slack_bot_token",
-        name: "devday claw Slack bot token (simulated)",
-      },
     ],
     nextStory: "devdayAdminFlow",
     description:
-      "DevDay create-flow rehearsal using real Console controls with fake service-account and Slack Secret data. Provisioning and deployment progress are simulated in the Storybook fixture.",
+      "DevDay create-flow rehearsal using real Console controls with simulated service-account and Slack Credential Source data. Provisioning and deployment progress are simulated in the Storybook fixture.",
     steps: [
       "Start on the Agents list with the already deployed oceclaw seed, then click Create Agent.",
       "The picker includes SWE Agent, Standard Codex, and Standard OpenClaw. Select SWE Agent and enter devday claw for its name.",
       "Keep the default gpt-6-astra model and click Use Preset. Choose the existing DevDay Codex service account (simulated) Secret, or explicitly create a new simulated Secret. No credential is preselected. Review AGENTS.md: its opening sentence now says You are devday claw. Workspace defaults remain editable.",
       "Open Configure plugins. The simulated curated catalog is available for every Preset and Secret choice in this Storybook flow; add Linear, set Linear default reviewer to Automatic review, and set Create issue approval to Ask for approval.",
       "Repository access offers openclaw/openclaw-enterprise and openclaw/openclaw. Select either or both with Contributor access, then turn off issue management to match the approved profiles.",
-      "Open Edit Slack. Confirm no channels are prefilled. Add the simulated channel CDEMO123. Allow simulated user UDEMO123, then bind the existing simulated DevDay Slack Secrets and apply settings.",
+      "Open Edit Slack. Confirm no channels are prefilled. Add the simulated channel CDEMO123. Allow simulated user UDEMO123, then select existing simulated Slack Credential Sources and apply settings.",
       "Create Agent and wait for provisioning to open Agent details. Inspect Deployment activity; it finishes simulated activation after a few seconds, or use Refresh deployment.",
       "Use ← Agents and open oceclaw in the same fixture to continue segment 2. The next-segment link starts an independent resettable fixture.",
     ],
@@ -2375,14 +2424,6 @@ const authoredScenarios = {
       {
         id: "sec_devday_model_token",
         name: "DevDay Codex service account (simulated)",
-      },
-      {
-        id: "sec_devday_slack_app_token",
-        name: "devday claw Slack app token (simulated)",
-      },
-      {
-        id: "sec_devday_slack_bot_token",
-        name: "devday claw Slack bot token (simulated)",
       },
     ],
     actions: devdayCreateCheckpoint,

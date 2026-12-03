@@ -33,6 +33,7 @@ Tracks platform Namespaces, their lifecycle status, and any existing Kubernetes 
 - `status`
 - `created_at`
 - `deleted_at`
+- `participants_ran`
 
 ### `agents`
 
@@ -77,6 +78,10 @@ See [per-Agent policies](../sandbox-policies.md).
 - `agent_id`
 - `version`
 - `document` (additions, pending/latest application, last confirmed live version)
+
+### `plugin_releases`
+
+Retains an immutable [imported plugin release](../agent-plugins.md#current-support). The primary key combines `namespace_id` and `digest`. The row records the publishing `actor_id` and the inspected `document`, including the skill files and hosted server definitions.
 
 ### `agent_revisions`
 
@@ -150,7 +155,7 @@ Stores Secret metadata and backend references; Secret values are kept by the sel
 
 ### `authentication_states`
 
-Stores OCC's transient [browser OAuth connection attempts](../../flows/connection-templates.md#3-authorize-the-account-in-the-browser) and [device login](../../flows/credential-source-refresh.md#device-authorization-and-configuration). The `kind` determines the required fields and lifecycle. Human sign-in attempts use `human_authentication_attempts` instead.
+Stores OCC's transient [browser OAuth connection attempts](../../flows/connection-templates.md#3-authorize-the-account-in-the-browser) and [device login](../../flows/credential-source-lifecycle.md#device-authorization-and-configuration). The `kind` determines the required fields and lifecycle. Human sign-in attempts use `human_authentication_attempts` instead.
 
 - Common: `kind`, `id`, `namespace_id`, `actor_id`, `expires_at`, `binding` (immutable workflow data)
 - `oauth_connection`: `connection_template_id`, `connection_template_version`, `created_at`; `binding` holds browser, PKCE, selected scopes, redirect, and issuer data. The immutable Template version identifies the OAuth client. No Source exists yet.
@@ -171,7 +176,7 @@ Stores the scope, authentication method, and current version of each Connection 
 
 ### `static_key_template_versions`
 
-Stores each immutable static Bearer template version, including the exact HTTP method, host, and port, plus the exact path or subtree for each allowed destination.
+Stores each immutable Static Template version, including the exact HTTP method, host, and port, plus the exact path or subtree for each allowed destination.
 
 - `template_id`, `version`, `destinations`, `created_at`
 
@@ -179,19 +184,21 @@ Stores each immutable static Bearer template version, including the exact HTTP m
 
 Pins the saved OAuth configuration and the HTTPS destinations that can receive the credential. A discovered version also retains the MCP metadata observed when the administrator saved it.
 
-- `template_id`, `version`, `oauth_client_id`, `mode`
+- `template_id`, `version`, `mode`
 - `issuer`, `authorization_url`, `token_url`, `revocation_url`
 - `scopes`, `authorization_parameters`, `observed_metadata`
+- `callback_path` (`/oauth/callback` for a shared callback, an endpoint-specific path for a distinct callback, or null for an unconfigured version)
 - `destinations` (exact host, port, and path for each allowed HTTPS destination)
 - `created_at`
 
 ### `oauth_clients`
 
-Identifies an independently managed OAuth client. A connection template version defines the approved credential destinations. OCC uses the registration ID to locate a confidential client’s private value on the owning Secret Driver. A cleanup deadline keeps an unpublished or deleted client hidden until private cleanup completes.
+Stores Installation- or Namespace-scoped OAuth2 and GitHub App Client metadata. The selected TokenService owns private Client material. A hidden registration reserves its Client ID during creation and cleanup. Drivers with external object identities also retain the original store and the private receipt.
 
-- `id`, `namespace_id`, `display_name`, `issuer`, `client_id`
-- `token_url`, `revocation_url`, `token_endpoint_auth_method`
-- `secret_driver_id`, `cleanup_after`, `created_at`
+- `id`, `kind`, `namespace_id`, `display_name`, `issuer`, `client_id`
+- `token_endpoint_auth_method`, `allowed_token_urls`
+- `app_id`, `token_service_instance_id`, `created_at`
+- `registration_state`, `cleanup_after`, `registration_ref`, `backend_ref`
 
 ### `connection_token_custody`
 
@@ -219,8 +226,8 @@ Stores the canonical static and OAuth Sources created by the selected TokenServi
 - `type`
 - `config`
 - `egress` (optional admitted source and versioned resolver references)
-- `owner_capability` (`credential_gateway`, `credential_proxy`, or `token_service`)
-- `driver_id` (Gateway and Proxy sources)
+- `owner_capability` (`credential_proxy` or `token_service`)
+- `driver_id` (Proxy Sources)
 - `token_service_instance_id` (selected TokenService owner)
 - `backend_ref` (optional private, nonsecret TokenService locator)
 - `connection_template_id` (optional immutable association)
@@ -340,7 +347,7 @@ Links each credential source secret field to the Namespace Secret that supplied 
 
 ### `credential_withdrawals`
 
-Records one credential source withdrawn from one Agent revision, until the gateway confirms revocation.
+Records a Source withdrawal from one Agent revision until detachment is confirmed.
 
 - `namespace_id`
 - `agent_id`
@@ -481,7 +488,10 @@ Defines native IAM rules that deny actions on a resource kind or specific resour
 
 Keeps an append-only record of bootstrap, changes to resources, and authorization denials.
 When Control Plane audit is enabled, it also records covered API requests,
-worker activity, and disclosures of Agent audit records. See the [audit guide](../../guides/topics/audit-log.md).
+worker activity, and disclosures of Agent audit records. It stores the session,
+turn, model call, HTTP model attempt, model response, and model error events that registered Gateways report.
+HTTP chat records include submitted message counts and observed completion ID hashes.
+See the [audit guide](../../guides/topics/audit-log.md).
 
 - `id`
 - `occurred_at`
@@ -493,6 +503,31 @@ worker activity, and disclosures of Agent audit records. See the [audit guide](.
 - `resource_id`
 - `outcome`
 - `details`
+
+### `gateway_runtime_audit_grants`
+
+Identifies the Agent revision and Harness for each Gateway audit credential.
+OCC stores the SHA-256 digest of the credential. When OCC deletes a revision,
+PostgreSQL deletes the matching grant.
+
+- `token_digest`
+- `namespace_id`
+- `agent_id`
+- `revision_id`
+- `runtime_source`
+
+### `gateway_runtime_audit_replay_verifiers`
+
+Keeps the public key and scope for signed records after a revision credential is revoked.
+Deleting the revision removes its verifier.
+
+- `replay_verifier`
+- `token_digest`
+- `namespace_id`
+- `agent_id`
+- `revision_id`
+- `runtime_source`
+- `endpoint`
 
 ### `controller_work`
 

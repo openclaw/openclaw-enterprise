@@ -23,7 +23,7 @@ import {
   createInstallationDriverConfiguration as installation,
 } from "../helpers/installation-driver-configuration.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
-import { FakeSecretCoreV1Api } from "../helpers/kubernetes-secret-core.mjs";
+import { FakeSecretCoreV1Api } from "../helpers/kubernetes-secret-core.ts";
 import { testPool } from "../helpers/postgres-database.mjs";
 import { fixtureAppId, startGitHubFixture } from "../fixtures/repository-credentials/github.ts";
 import { sharedRsaKeyPair } from "../fixtures/repository-credentials/shared-keys.ts";
@@ -180,19 +180,23 @@ test("TokenService startup keeps marker ownership with the selected private Secr
     namespaceId,
     id: `ccr_${randomUUID()}`,
     tokenServiceInstanceId: initialInstance,
-    tokenUrl: "https://issuer.example.org/token",
+    issuer: "https://issuer.example.org",
   };
   const firstClientSecret = randomUUID();
-  await owner.registerClientSecret(client, firstClientSecret, AbortSignal.timeout(5_000));
+  await owner.registerClientSecret(
+    { ...client, allowedTokenUrls: ["https://issuer.example.org/token"] },
+    firstClientSecret,
+    AbortSignal.timeout(5_000),
+  );
   assert.equal(
     await owner.resolveClientSecret(client, AbortSignal.timeout(5_000)),
     firstClientSecret,
   );
 
-  // TokenService custody is scoped to the exact selected owner, Namespace and approved endpoint.
+  // TokenService custody is scoped to the exact selected owner, Namespace and issuer.
   await assert.rejects(
     owner.resolveClientSecret(
-      { ...client, tokenUrl: "https://other.example.org/token" },
+      { ...client, issuer: "https://other.example.org" },
       AbortSignal.timeout(5_000),
     ),
     SecretBackendUnavailableError,
@@ -272,7 +276,7 @@ test("TokenService startup keeps marker ownership with the selected private Secr
   assert.equal(core.secrets.size, 2);
   assert.deepEqual(
     [...core.secrets.values()]
-      .map((secret) => secret.metadata.annotations["openclaw.dev/secret-driver-id"])
+      .map((secret) => secret.metadata.annotations?.["openclaw.dev/secret-driver-id"])
       .sort(),
     ["secret-a", "secret-b"],
   );

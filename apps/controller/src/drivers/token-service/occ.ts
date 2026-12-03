@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 
 import { isName, SecretValue } from "@openclaw-enterprise/contracts";
 import type {
@@ -19,6 +19,7 @@ import type {
   PrivateSecretRef,
   PrivateSecretStore,
   JSONSchema,
+  RepositoryNetworkPolicyCeiling,
   ResolvedCredential,
   SourceLifecycleConfig,
   SourceRefreshOperation,
@@ -36,7 +37,7 @@ import {
   ScopeViolationError,
   TokenServiceSourceInputError,
 } from "@openclaw-enterprise/occ";
-import type { PlatformStateStore } from "@openclaw-enterprise/occ";
+import type { PlatformReadView, PlatformStateStore } from "@openclaw-enterprise/occ";
 import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 
 import type { OAuthAccountTokens } from "../../backends/token-service/oauth-connection.ts";
@@ -59,6 +60,7 @@ import {
   admitGitHubAppSourceScope,
   decodeGitHubAppSourceCredential,
   isGitHubAppSourceScopeCurrent,
+  qualifyGitHubAppSourceScopeWithCeiling,
   resolveGitHubAppSourceCredential,
 } from "./github-app-source.ts";
 
@@ -69,6 +71,7 @@ const githubAppRenewalLeadMs = 45_000;
 
 interface GitHubAppEnrollment {
   readonly registry: GitHubRepositoryRegistry;
+  readonly repositoryNetworkPolicyCeiling: RepositoryNetworkPolicyCeiling;
 }
 
 function checkLifecycle(config: SourceLifecycleConfig): void {
@@ -96,7 +99,7 @@ function encodeCredential(value: string): {
   return { stored: encoded, version };
 }
 
-function decodeCredential(value: string): ResolvedCredential {
+function decodeCredential(value: string) {
   let record: Record<string, unknown> | undefined;
   try {
     record = asRecord(JSON.parse(value));
@@ -151,6 +154,21 @@ function sourceMaintenanceResult(
   };
 }
 
+type ProjectedCredential = { version: string; credential: string };
+type SourceProjectionCheck =
+  | {
+      version: "current" | "changed";
+      expiresAt?: string;
+      gitDelivery?: { version: string; pending: boolean };
+    }
+  | { conflict: string };
+
+type StaticUpdateGuard = (
+  ref: CredentialSourceReference,
+  agents: PlatformReadView["agents"],
+  signal: AbortSignal,
+) => Promise<void>;
+
 export class OCCTokenServiceDriver implements TokenServiceDriver {
   static readonly implementation = "occ/token-service";
   static readonly configurationSchema: JSONSchema = Object.freeze({
@@ -178,6 +196,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
   private readonly githubApp: GitHubAppEnrollment | undefined;
   private readonly githubAppIssuer: GitHubAppSourceIssuer;
   private readonly renewingGitSources = new Map<string, Promise<boolean>>();
+  private staticUpdateGuard?: StaticUpdateGuard;
   private readonly credentialProxy:
     Pick<CredentialProxyDriver, "notifyCredentialUpdated"> | undefined;
 
@@ -258,6 +277,8 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     const { id, kind, namespaceId, tokenServiceInstanceId } = client;
     const scope = namespaceId === undefined ? "installation" : "namespace";
     if (
+      client.registrationRef !== undefined ||
+      client.backendRef !== undefined ||
       tokenServiceInstanceId !== this.tokenServiceInstanceId ||
       !isNonEmptyString(id) ||
       (namespaceId !== undefined && !isNonEmptyString(namespaceId)) ||
@@ -270,19 +291,18 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     let authority: string;
     if (
       kind === "oauth2" &&
-      /^https:\/\/[^/?#@\s\\]+(?:[/?][^#\s\\]*)?$/.test(client.tokenUrl) &&
-      URL.canParse(client.tokenUrl)
+      /^https:\/\/[^/?#@\s\\]+(?:\/[^?#\s\\]*)?$/.test(client.issuer) &&
+      URL.canParse(client.issuer)
     ) {
       purpose = "oauth_client";
-      authority = client.tokenUrl;
+      authority = client.issuer;
     } else if (kind === "github-app" && parseGitHubNumericId(client.appId) !== undefined) {
       purpose = "github_app_client";
       authority = client.appId;
     } else {
       throw new ScopeViolationError("The client secret authority is invalid.");
     }
-    // Keep existing opaque addresses. OAuth Installations already use an explicit empty
-    // Namespace slot. A Namespace registration always includes its actual Namespace.
+    // A Namespace registration always includes its actual Namespace.
     const owner = kind === "github-app" && namespaceId === undefined ? [] : [namespaceId ?? null];
     return {
       installationId: this.installationId,
@@ -440,7 +460,11 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
       source.tokenServiceInstanceId !== this.tokenServiceInstanceId ||
       source.state !== "ready" ||
       this.githubApp === undefined ||
-      !isGitHubAppSourceScopeCurrent(source, this.githubApp.registry)
+      !isGitHubAppSourceScopeCurrent(
+        source,
+        this.githubApp.registry,
+        this.githubApp.repositoryNetworkPolicyCeiling,
+      )
     ) {
       throw new ResourceStateConflictError("The GitHub App Source scope is no longer approved.");
     }
@@ -467,7 +491,10 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     if (githubApp === undefined) {
       throw new ResourceStateConflictError("GitHub App Source enrollment is unavailable.");
     }
-    const scope = admitGitHubAppSourceScope(input, githubApp.registry);
+    const scope = qualifyGitHubAppSourceScopeWithCeiling(
+      admitGitHubAppSourceScope(input, githubApp.registry),
+      githubApp.repositoryNetworkPolicyCeiling,
+    );
     const client = await this.state.read(async ({ namespaces, credentialClients }) => {
       const namespace = await namespaces.findNamespace(ref.namespaceId);
       if (namespace?.status !== "ready") {
@@ -495,6 +522,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
       createdAt: new Date().toISOString(),
     };
     try {
+      this.assertCurrentGitHubAppRegistryScope(source);
       return await this.state.transact(async (state) => {
         const namespace = await state.namespaces.lockNamespace(ref.namespaceId);
         if (namespace?.status !== "ready") {
@@ -590,7 +618,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     let source: OAuthCredentialSource;
     if (input.consent.kind === "connection_template") {
       if (!input.connectionTemplateId) {
-        throw new ScopeViolationError("The OAuth Source requires its approved Template.");
+        throw new ScopeViolationError("The OAuth Source requires its Connection Template.");
       }
       source = {
         ...common,
@@ -601,6 +629,11 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
       source = { ...common, consent: { ...input.consent, ...scopes } };
     }
     return oauth.registerSource(this.oauthAccount(ref), source, input.grant, signal);
+  }
+
+  /** Bundled recipients with immutable projections require a stopped Agent before rotation. */
+  bindStaticUpdateGuard(check: StaticUpdateGuard) {
+    this.staticUpdateGuard = check;
   }
 
   async updateSource(
@@ -614,7 +647,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
       checkLifecycle(update.lifecycleConfig);
     }
     let version: string | undefined;
-    const updated = await this.state.transact(async ({ namespaces, credentialSources }) => {
+    const updated = await this.state.transact(async ({ namespaces, credentialSources, agents }) => {
       const namespace = await namespaces.lockNamespace(ref.namespaceId);
       if (namespace?.status !== "ready") {
         throw new ResourceStateConflictError("The credential source Namespace is not ready.");
@@ -626,6 +659,8 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
         throw new ResourceStateConflictError("Only a ready static Source can be updated.");
       }
       if (update.secret) {
+        // Admission locks this Namespace and Source before requesting execution.
+        await this.staticUpdateGuard?.(ref, agents, signal);
         const stored = encodeCredential(update.secret);
         await withComputeAbortSignal(signal, () =>
           this.store.update(this.storageRef(ref), stored.stored),
@@ -666,6 +701,114 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     } catch {
       throw new CredentialDeliveryFailedError();
     }
+  }
+
+  /** Confirm a projected Source version without returning credential material to its observer. */
+  async currentSourceVersion(
+    source: TokenServiceSourceInstance,
+    signal: AbortSignal,
+  ): Promise<string> {
+    signal.throwIfAborted();
+    const ref = this.ownedRef(source);
+    const found = this.ownedSource(
+      await this.state.read(({ credentialSources }) =>
+        credentialSources.findCredentialSource(ref.namespaceId, ref.id),
+      ),
+    );
+    if (found?.state !== "ready") {
+      throw new ResourceStateConflictError("The credential source is unavailable.");
+    }
+    if (found.type === "github-app-installation") {
+      await this.assertCurrentGitHubAppSourceScope(found);
+      return withComputeAbortSignal(signal, () =>
+        this.store.withValue(
+          this.storageRef(ref),
+          async (value) => decodeGitHubAppSourceCredential(value).version,
+        ),
+      );
+    }
+    return withComputeAbortSignal(signal, () =>
+      this.store.withValue(this.storageRef(ref), async (value) => decodeCredential(value).version),
+    );
+  }
+
+  /** Confirm a projected Source (static or GitHub App) without returning credential bytes. */
+  async verifySourceProjection(
+    source: TokenServiceSourceInstance,
+    projected: ProjectedCredential,
+    signal: AbortSignal,
+  ): Promise<SourceProjectionCheck> {
+    signal.throwIfAborted();
+    const ref = this.ownedRef(source);
+    const found = this.ownedSource(
+      await this.state.read(({ credentialSources }) =>
+        credentialSources.findCredentialSource(ref.namespaceId, ref.id),
+      ),
+    );
+    if (found?.state !== "ready") {
+      return { conflict: "The credential source is unavailable." };
+    }
+    if (found.type === "static") {
+      return this.verifyStaticProjection(source, projected, signal);
+    }
+    if (found.type === "github-app-installation") {
+      try {
+        await this.assertCurrentGitHubAppSourceScope(found);
+      } catch {
+        return { conflict: "The GitHub App credential source scope is unavailable." };
+      }
+      return withComputeAbortSignal(signal, () =>
+        this.store.withValue(this.storageRef(ref), async (value) => {
+          const { credential, version, expiresAt, deliveryPending } =
+            decodeGitHubAppSourceCredential(value);
+          if (projected.version !== version) {
+            return {
+              version: "changed" as const,
+              gitDelivery: { version, pending: deliveryPending === true },
+            };
+          }
+          const actual = Buffer.from(credential);
+          const candidate = Buffer.from(projected.credential);
+          if (actual.length !== candidate.length || !timingSafeEqual(actual, candidate)) {
+            return { conflict: "The projected GitHub credential does not match its Source." };
+          }
+          return { version: "current" as const, expiresAt };
+        }),
+      );
+    }
+    return { conflict: "The credential source type is unsupported for projection verification." };
+  }
+
+  /** Confirm an immutable projection without returning credential material to its observer. */
+  async verifyStaticProjection(
+    source: TokenServiceSourceInstance,
+    projected: ProjectedCredential,
+    signal: AbortSignal,
+  ): Promise<{ version: "current" | "changed" } | { conflict: string }> {
+    signal.throwIfAborted();
+    const ref = this.ownedRef(source);
+    const found = this.ownedSource(
+      await this.state.read(({ credentialSources }) =>
+        credentialSources.findCredentialSource(ref.namespaceId, ref.id),
+      ),
+    );
+    if (found?.state !== "ready" || found.type !== "static") {
+      return { conflict: "The static credential source is unavailable." };
+    }
+    return withComputeAbortSignal(signal, () =>
+      this.store.withValue(this.storageRef(ref), async (value) => {
+        const { credential, version } = decodeCredential(value);
+        if (projected.version !== version) {
+          return { version: "changed" as const };
+        }
+        const actual = Buffer.from(credential);
+        const candidate = Buffer.from(projected.credential);
+        if (actual.length !== candidate.length || !timingSafeEqual(actual, candidate)) {
+          return { conflict: "The projected static credential does not match its Source." };
+        }
+        return { version: "current" as const };
+      }),
+    );
   }
 
   async resolveCredential(

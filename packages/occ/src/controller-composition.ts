@@ -7,9 +7,14 @@ import {
   reconcileNamespaceLifecycle,
   type NamespaceLifecycleBinding,
   type NamespaceLifecycleEvidence,
+  type NamespaceLifecycleOptions,
 } from "./namespace-lifecycle.ts";
 import { createNamespaceOperations, type NamespaceOperations } from "./namespace-operations.ts";
-import { createConnectionAdministration } from "./connection-administration.ts";
+import {
+  createConnectionAdministration,
+  type OAuthIssuerOperations,
+} from "./connection-administration.ts";
+import { createCredentialClientAdministration } from "./credential-client-administration.ts";
 import { CONNECTION_OPERATION_TIMEOUT_MS, createOAuthConsent } from "./oauth-consent.ts";
 import { NativeIAMDriver } from "@openclaw-enterprise/iam";
 import {
@@ -20,6 +25,7 @@ import {
 import {
   createRepositoryPolicyOperations,
   type InstallationRepositoryAdmission,
+  type StagedRepositoryCredentialAdmission,
   type SupportsStagedRepositoryRecipient,
   validateRepositoryBrokerNetworkProxy,
 } from "./repository-policy.ts";
@@ -58,20 +64,18 @@ import {
 } from "./controller-resource-values.ts";
 import { AgentRuntimeObservations } from "./agent-runtime-observations.ts";
 import { createPluginDiscovery } from "./plugin-discovery.ts";
+import { createPluginReleases } from "./plugin-releases.ts";
 import { deviceAuthorizationCipher } from "./device-authorization.ts";
 import { createDeviceAuthorizationFlow } from "./device-authorization-flow.ts";
 import type {
   Agent,
   AgentRevision,
-  AdmittedRepositoryBinding,
   ComputeDriver,
   ConfigurationValidationOptions,
   CredentialProxyDriver,
   CredentialSourceReference,
   DeploymentPolicy,
-  DeploymentRequestMatch,
   HarnessAuthSnapshot,
-  GitHubAppInstallationCredentialSource,
   Installation,
   InstallationCapabilities,
   InstallationDeploymentInventory,
@@ -81,19 +85,23 @@ import type {
   LoggingLevel,
   OpenClawConfigurationDocument,
   PresetDraftDefinition,
-  RepositoryNetworkGrant,
   BackendDefinition,
   RevisionHarnessDescriptor,
   ResourceKind,
   SandboxDriver,
   SecretBindings,
+  TokenServiceDriver,
 } from "@openclaw-enterprise/contracts";
 import { isName, NAME_RULE, normalizeLoggingLevel } from "@openclaw-enterprise/contracts";
 import { immutableCopy, isNonEmptyString } from "@openclaw-enterprise/utils";
 import { createAgentQueries, type ActiveAgentRevisionSelection } from "./agent-queries.ts";
 import { createDeploymentChannelChecks } from "./deployment-channels.ts";
 import { createAgentDeploymentOperations } from "./agent-deployment-requests.ts";
-import type { ModelCredentialPreset } from "./agent-deployment-admission.ts";
+import type {
+  AgentModelGrant,
+  ModelCredentialPreset,
+  ModelCredentialPresetInput,
+} from "./agent-deployment-admission.ts";
 import type { DeployAgentInput } from "./deployment-authorization.ts";
 import { createAgentDraftOperations } from "./agent-drafts.ts";
 import { createAgentPluginValidation } from "./agent-plugin-validation.ts";
@@ -159,6 +167,7 @@ import { createConfigurationOperations } from "./configuration-operations.ts";
 import { createServiceAccountOperations } from "./service-account-operations.ts";
 
 export interface ControllerOptions {
+  readonly oauthIssuer?: OAuthIssuerOperations;
   /** Key material for sealed authentication-state payloads (device-login challenge and handle). */
   readonly authenticationStateEncryptionSecret?: string;
   readonly namespaceLifecycleBindings?: readonly NamespaceLifecycleBinding[] | undefined;
@@ -172,19 +181,18 @@ export interface ControllerOptions {
       ) => Promise<void>)
     | undefined;
   readonly preparedTokens?: TokenService | undefined;
+  /** Code-only qualification of the selected Gateway Source delivery composition. */
+  readonly gatewayStartupSourceDelivery?: (
+    compute: ComputeDriver,
+    owner: TokenServiceDriver,
+  ) => boolean;
   readonly modelCredentialSourcePresets?: InstallationCapabilities["modelCredentialSourcePresets"];
-  readonly modelCredentialPreset?: (input: {
-    readonly presetId: string;
-    readonly configuration: Readonly<Record<string, unknown>>;
-    readonly harness: RevisionHarnessDescriptor;
-  }) => ModelCredentialPreset | undefined;
+  readonly agentModelGrant?: AgentModelGrant;
+  readonly modelCredentialPreset?: (
+    input: ModelCredentialPresetInput,
+  ) => ModelCredentialPreset | undefined;
   /** Bundled composition verifies finite Git Source coverage against the current Repo registry. */
-  readonly repositoryCredentialAdmission?: (input: {
-    readonly namespaceId: string;
-    readonly source: Readonly<GitHubAppInstallationCredentialSource>;
-    readonly bindings: readonly AdmittedRepositoryBinding[];
-    readonly grants: readonly RepositoryNetworkGrant[];
-  }) => readonly DeploymentRequestMatch[] | undefined;
+  readonly repositoryCredentialAdmission?: StagedRepositoryCredentialAdmission;
   /** Qualify the exact selected native recipient without extending a Driver contract. */
   readonly supportsStagedRepositoryRecipient?: SupportsStagedRepositoryRecipient;
   /** Composition qualifies the selected implementations against the complete deployment policy. */
@@ -196,6 +204,7 @@ export interface ControllerOptions {
   readonly driverConfigurations?: readonly DriverConfigurationRegistration[];
   readonly stagedRepositoryCeiling?: import("./repository-policy.ts").StagedRepositoryCeiling;
   readonly prepareStagedRepositorySource?: import("./repository-policy.ts").PrepareStagedRepositorySource;
+  readonly resolveStagedRepositoryBinding?: import("./repository-credential-validation.ts").ResolveStagedRepositoryBinding;
   readonly repositoryNetworkPolicyCeiling?: RepositoryNetworkPolicyCeiling;
   readonly sandboxNetworkPolicyCeiling?: readonly SandboxNetworkGrant[];
   /** Installation configuration `iam`; `applyIAMConfiguration` writes it to IAM policy. */
@@ -243,7 +252,6 @@ interface ControllerDispatch
     Pick<NamespaceOperations, "getNamespace">,
     Pick<ReturnType<typeof createAgentQueries>, "getRevision">,
     Pick<ReturnType<typeof createSandboxPolicyOperations>, "getAgentSandboxPolicy">,
-    Pick<ReturnType<typeof createConnectionAdministration>, "withOAuthClientSecret">,
     Pick<CredentialSourceOperations, "createCredentialSource">,
     Pick<ManagedCredentialSources, "deleteCredentialSource">,
     Pick<ReturnType<typeof createConfigurationOperations>, "updateConfiguration"> {
@@ -267,6 +275,7 @@ interface ControllerDispatch
     target: "ready" | "deleted",
     signal: AbortSignal,
     record: (evidence: NamespaceLifecycleEvidence) => void | Promise<void>,
+    options?: NamespaceLifecycleOptions,
   ): Promise<NamespaceEnsureResult | NamespaceDeleteResult>;
 }
 function validatedInstallation(installation: Installation): Readonly<Installation> {
@@ -330,8 +339,7 @@ function createComputeConfigurationPolicy(
     }
   }
 
-  // On the bundled Kubernetes Compute, which delivers channel credentials only from bindings, the
-  // channel credential rule its deployment admission applies (finding 2319).
+  // Configuration writes and Kubernetes admission apply the same channel binding rule.
   function requireBundledChannelBindings(
     values: OpenClawConfigurationDocument,
     secretBindings: SecretBindings,
@@ -340,7 +348,9 @@ function createComputeConfigurationPolicy(
       requireChannelSecretBindings(
         values,
         enabledChannelEntries(values),
-        (name) => Object.hasOwn(secretBindings, name),
+        (name, requiresSource) =>
+          Object.hasOwn(secretBindings, name) &&
+          (!requiresSource || secretBindings[name]?.source.kind === "credential_source"),
         (setting, requirement) =>
           new ConfigurationHarnessError(configurationSettingMessage(setting, requirement)),
       );
@@ -485,6 +495,7 @@ function createCredentialServices({
   publicController,
   preparedTokens,
   credentialSourceDelivery,
+  oauthIssuer,
   deviceCipher,
   canUseNativeAuthorization,
 }: {
@@ -502,11 +513,11 @@ function createCredentialServices({
     | "transact"
     | "createCredentialSource"
     | "deleteCredentialSource"
-    | "withOAuthClientSecret"
     | "refreshTokenServiceSource"
   >;
   preparedTokens: TokenService | undefined;
   credentialSourceDelivery: ControllerOptions["credentialSourceDelivery"];
+  oauthIssuer: ControllerOptions["oauthIssuer"];
   deviceCipher: ReturnType<typeof deviceAuthorizationCipher> | undefined;
   canUseNativeAuthorization: boolean;
 }) {
@@ -561,9 +572,10 @@ function createCredentialServices({
       publicController.refreshTokenServiceSource(namespaceId, sourceId),
   });
   const deviceAuthorization = createDeviceAuthorizationFlow({
+    holdNamespaceAuthority: iamPolicy.holdNamespaceAuthority,
     installationId,
     cipher: deviceCipher,
-    nextSessionId: () => resourceValues.nextIdentifier("secret"),
+    nextSessionId: resourceValues.nextDeviceAuthorizationSessionId,
     timestamp: resourceValues.timestamp,
     transactions,
     authority,
@@ -619,6 +631,12 @@ function createCredentialServices({
     installationId,
     transactions,
     authority,
+    timestamp: resourceValues.timestamp,
+  });
+  const credentialClientAdministration = createCredentialClientAdministration({
+    installationId,
+    transactions,
+    authority,
     tokenServiceDriver: managedCredentialSources.ownedTokenServiceDriver,
     tokenServiceInstanceId: managedCredentialSources.currentTokenServiceInstanceId,
     tokenServiceTimeoutMs: CONNECTION_OPERATION_TIMEOUT_MS,
@@ -626,13 +644,15 @@ function createCredentialServices({
     timestamp: resourceValues.timestamp,
   });
   const oauthConsent = createOAuthConsent({
+    holdNamespaceAuthority: iamPolicy.holdNamespaceAuthority,
     read: transactions.read,
     transact: transactions.transact,
     authorize: authority.authorize,
     iamPolicyDriver: iamPolicy.iamPolicyDriver,
     selectedTokenServiceDriver: () => managedCredentialSources.ownedTokenServiceDriver(),
     currentTokenServiceInstanceId: managedCredentialSources.currentTokenServiceInstanceId,
-    withOAuthClientSecret: (client, use) => publicController.withOAuthClientSecret(client, use),
+    withOAuthClientSecret: credentialClientAdministration.withOAuthClientSecret,
+    oauthIssuer,
     timestamp: resourceValues.timestamp,
   });
   function createProxyAuthority(exchangeOwner: EgressExchangeOwner) {
@@ -668,6 +688,7 @@ function createCredentialServices({
   return {
     agentCredentialAccess,
     connectionAdministration,
+    credentialClientAdministration,
     createProxyAuthority,
     credentialSourceDrivers,
     credentialSourceOperations,
@@ -733,6 +754,8 @@ export function createControllerComposition(
     validateComputeConfiguration,
     requireBundledChannelBindings,
     ownedSecretDriver: secretOperations.ownedSecretDriver,
+    ownedTokenServiceDriver: (instanceId) =>
+      managedCredentialSources.ownedTokenServiceDriver(instanceId),
     nextIdentifier: resourceValues.nextIdentifier,
     timestamp: resourceValues.timestamp,
   });
@@ -747,6 +770,7 @@ export function createControllerComposition(
     publicController,
     preparedTokens,
     credentialSourceDelivery: options.credentialSourceDelivery,
+    oauthIssuer: options.oauthIssuer,
     deviceCipher,
     canUseNativeAuthorization: !authorization,
   });
@@ -763,7 +787,7 @@ export function createControllerComposition(
     tokenService: (instanceId) => managedCredentialSources.ownedTokenServiceDriver(instanceId),
     timeoutMs: CONNECTION_OPERATION_TIMEOUT_MS,
   });
-  const readAgentAuditEvents = createAgentAuditReader({
+  const agentAuditReader = createAgentAuditReader({
     installationId: admittedInstallation.id,
     platformState,
     auditState: options.agentAuditState,
@@ -827,8 +851,8 @@ export function createControllerComposition(
     iamPolicy,
     presets,
     record: workRecorder.record,
-    observeLifecycle: (namespace, target, signal, record) =>
-      publicController.observeNamespaceLifecycle(namespace, target, signal, record),
+    observeLifecycle: (namespace, target, signal, record, options) =>
+      publicController.observeNamespaceLifecycle(namespace, target, signal, record, options),
     selectedCompute,
     selectedIAMId: () => publicController.selectedDriver("iam").id,
     allocateNamespaceId: () => resourceValues.nextIdentifier("namespace"),
@@ -864,6 +888,7 @@ export function createControllerComposition(
     repositoryCredentialAdmission: options.repositoryCredentialAdmission,
     stagedRepositoryCeiling: options.stagedRepositoryCeiling,
     prepareStagedRepositorySource: options.prepareStagedRepositorySource,
+    resolveStagedRepositoryBinding: options.resolveStagedRepositoryBinding,
     validateDeploymentGitHubAppClient: managedCredentialSources.validateDeploymentGitHubAppClient,
     supportsStagedRepositoryRecipient: options.supportsStagedRepositoryRecipient,
     credentialSourceOwner: credentialSourceDrivers.credentialSourceOwner,
@@ -886,6 +911,7 @@ export function createControllerComposition(
     requestAuditId: currentRequestAuditId,
   });
   const agentPlugins = createAgentPluginValidation({
+    authority,
     pluginDriver: (harnessId, forConfiguration) =>
       drivers.pluginDriver(harnessId, forConfiguration),
     computeImplementation: () => selectedCompute().implementation,
@@ -901,6 +927,11 @@ export function createControllerComposition(
     modelPolicyAgent,
     pluginDriver: (harnessId) => drivers.pluginDriver(harnessId),
     validatePluginPlacement: agentPlugins.validatePluginPlacement,
+  });
+  const pluginReleases = createPluginReleases({
+    authority,
+    transactions,
+    pluginDriver: () => drivers.pluginDriver("openclaw"),
   });
   const modelCredentialSourcePresets = () =>
     drivers.hasSelection("credential_proxy_delivery") && drivers.hasSelection("token_service")
@@ -990,8 +1021,9 @@ export function createControllerComposition(
     getAgentSandboxPolicy: (principalId, namespaceId, agentId, facet) =>
       publicController.getAgentSandboxPolicy(principalId, namespaceId, agentId, facet),
     selectCompute: selectedCompute,
-    selectChannel: () => publicController.selectedDriver("channel"),
-    secretDriver: secretOperations.secretDriver,
+    channelDriver: (provider) => drivers.channelDriver(provider),
+    ownedTokenServiceDriver: (id) => managedCredentialSources.ownedTokenServiceDriver(id),
+    gatewayStartupSourceDelivery: options.gatewayStartupSourceDelivery,
   });
   const runtimeCredentials: AgentRuntimeCredentials = new AgentRuntimeCredentials({
     transactions,
@@ -1063,10 +1095,11 @@ export function createControllerComposition(
     transactions,
     authority,
     drivers,
-    selectedChannel: () => publicController.selectedDriver("channel"),
     configurationDriver: configurationOperations.selectedDriver,
     requireBundledChannelBindings,
-    ownedSecretDriver: secretOperations.ownedSecretDriver,
+    selectedCompute,
+    ownedTokenServiceDriver: (id) => managedCredentialSources.ownedTokenServiceDriver(id),
+    gatewayStartupSourceDelivery: options.gatewayStartupSourceDelivery,
   });
   const provisioningRequests = createProvisioningRequests({
     installationId: admittedInstallation.id,
@@ -1125,7 +1158,9 @@ export function createControllerComposition(
     backendId: (requested) => resolveAgentBackendId(backendMap, requested),
     configurationDriver: configurationOperations.selectedDriver,
     configuration: configurationOperations,
+    gatewayStartupSourceDelivery: options.gatewayStartupSourceDelivery,
     modelPolicyAgent,
+    agentModelGrant: options.agentModelGrant,
     modelCredentialPreset: options.modelCredentialPreset,
     supportsCredentialDeployment: options.supportsCredentialDeployment,
     sandboxNetworkPolicyCeiling,
@@ -1172,9 +1207,24 @@ export function createControllerComposition(
     target: "ready" | "deleted",
     signal: AbortSignal,
     record: (evidence: NamespaceLifecycleEvidence) => void | Promise<void>,
+    options?: NamespaceLifecycleOptions,
   ): Promise<NamespaceEnsureResult | NamespaceDeleteResult> {
     const { compute, participants } = drivers.namespaceLifecycle(selectedCompute);
-    return reconcileNamespaceLifecycle(compute, participants, namespace, target, signal, record);
+    return reconcileNamespaceLifecycle(
+      compute,
+      participants,
+      namespace,
+      target,
+      signal,
+      record,
+      options,
+      (mode) =>
+        credentials.credentialClientAdministration.recoverNamespaceClients(
+          namespace.id,
+          mode,
+          signal,
+        ),
+    );
   }
   function pendingOperations(): readonly Readonly<ReconciliationOperation>[] {
     if (platformState instanceof InMemoryPlatformState) {
@@ -1215,10 +1265,11 @@ export function createControllerComposition(
     observeNamespaceLifecycle,
     pendingOperations,
     pluginDiscovery,
+    pluginReleases,
     presets,
     provisioningRequests,
     provisioningWorker,
-    readAgentAuditEvents,
+    agentAuditReader,
     repositoryPolicy,
     runtimeCredentials,
     runtimeObservations,

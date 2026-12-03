@@ -7,7 +7,7 @@ import { createRequire } from "node:module";
 import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { composeConfiguration } from "../helpers/compose.ts";
 import { startDevUpInstallationServer } from "../helpers/dev-up-installation.ts";
-import { stopProcess } from "../helpers/stop-process.ts";
+import { stopProcess } from "../helpers/stop-process.mjs";
 import { waitUntil } from "../helpers/wait-for.ts";
 import {
   matchingInstallationId,
@@ -16,7 +16,7 @@ import {
   runDevDown,
   runDevUp,
 } from "../helpers/dev-up-commands.ts";
-import { createFixture, prepareLifecycleCommands, serviceKey } from "../helpers/dev-up.mjs";
+import { createFixture, prepareLifecycleCommands, serviceKey } from "../helpers/dev-up.ts";
 import { registerKubernetesRecoveryCases } from "./dev-up-kubernetes-recovery-cases.ts";
 import {
   registerFreshShellCustodyCases,

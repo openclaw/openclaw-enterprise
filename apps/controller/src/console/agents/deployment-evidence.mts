@@ -63,9 +63,9 @@ const RUNTIME_FAILURE_CAUSE_LABELS = {
 // Provider refusals the operator fixes at the provider account, not in the Configuration.
 const PROBE_STATUS_DETAIL_TEXT = {
   rate_limit:
-    "The model provider rejected the request: rate or usage limit reached (rate_limit). Wait for the provider's limit to reset or use an account with remaining quota, then deploy a new version.",
+    "The model provider rejected the request: rate or usage limit reached (rate_limit). Wait for the provider's limit to reset or use an account with remaining quota.",
   billing:
-    "The model provider rejected the request: billing or credit problem (billing). Check the provider account's plan and credits, then deploy a new version.",
+    "The model provider rejected the request: billing or credit problem (billing). Check the provider account's plan and credits.",
 };
 
 // A Codex check retried once, after a timeout or a reliability failure, holds its second
@@ -305,11 +305,14 @@ export function createDeploymentStatusPanel(
   context: DeploymentContext,
   path: string,
   revision: Pick<AgentRevisionSummaryWire, "id" | "revision">,
-  onAgentChange: (
-    agent: AgentReadWire,
-    revisions: Awaited<ReturnType<typeof readRevisionPage>>,
-    afterSuccess: boolean,
-  ) => void,
+  beginOverview: () => {
+    apply(
+      agent: AgentReadWire,
+      revisions: Awaited<ReturnType<typeof readRevisionPage>>,
+      afterSuccess: boolean,
+    ): boolean;
+    failed(): void;
+  },
   onStatusChange: (activity: DeploymentActivity) => void,
   // Only the first panel replaces a loading placeholder on an already visible page.
   pageShown = () => false,
@@ -335,6 +338,7 @@ export function createDeploymentStatusPanel(
     details,
     refresh,
   );
+  let openedForReplacement = false;
   let previousEvidence: string | undefined;
   // The settled facts of the last record read: its outcome once final, whether its cleanup is
   // pending or how it ended, and its warning count.
@@ -420,20 +424,19 @@ export function createDeploymentStatusPanel(
     loading = true;
     polling = poll;
     error = null;
-    if (refreshAgent) {
-      overviewUnavailable = false;
-      overviewError = null;
-    }
     render();
     try {
       const statusRead = Promise.allSettled([
         verifiedRecord ?? readDeployment(context, path, revision.id),
       ]);
-      const readOverview = () =>
-        Promise.allSettled([
+      async function readOverview() {
+        const handlers = beginOverview();
+        const results = await Promise.allSettled([
           context.request(path) as Promise<AgentReadWire>,
           readRevisionPage(context.request, path),
         ]);
+        return { ...handlers, results };
+      }
       // An Agent read started before activation can still select the predecessor.
       // Once success is known, the three reads can safely run together.
       const parallelOverview =
@@ -447,7 +450,7 @@ export function createDeploymentStatusPanel(
       }
       const expired = (result: PromiseSettledResult<unknown>) =>
         result.status === "rejected" && requestFailure(result.reason).status === 401;
-      if (expired(statusResult) || overview?.some(expired)) {
+      if (expired(statusResult) || overview?.results.some(expired)) {
         context.onExpired();
         return;
       }
@@ -484,7 +487,7 @@ export function createDeploymentStatusPanel(
           if (!context.isCurrent()) {
             return;
           }
-          if (overview.some(expired)) {
+          if (overview.results.some(expired)) {
             context.onExpired();
             return;
           }
@@ -492,7 +495,10 @@ export function createDeploymentStatusPanel(
             return;
           }
         }
-        const [agentResult, revisionsResult] = overview;
+        // A matching record may publish while the retry is held. Keep the previous
+        // overview result until both reads settle and can be applied together.
+        const [agentResult, revisionsResult] = overview.results;
+        overviewError = null;
         if (
           agentResult.status === "fulfilled" &&
           agentResult.value &&
@@ -500,7 +506,7 @@ export function createDeploymentStatusPanel(
           revisionsResult.value
         ) {
           try {
-            onAgentChange(
+            overviewUnavailable = !overview.apply(
               agentResult.value,
               revisionsResult.value,
               lastRecord?.status === "succeeded",
@@ -508,9 +514,11 @@ export function createDeploymentStatusPanel(
           } catch {
             // An overview that does not identify this Agent cannot invalidate its deployment record.
             overviewUnavailable = true;
+            overview.failed();
           }
         } else {
           overviewUnavailable = true;
+          overview.failed();
           overviewError =
             [agentResult, revisionsResult].find(
               (result): result is PromiseRejectedResult => result.status === "rejected",
@@ -547,7 +555,7 @@ export function createDeploymentStatusPanel(
     }
   }
 
-  function publish(poll: boolean, freshRecord = false) {
+  function publish(poll: boolean, { freshRecord = false } = {}) {
     // Automatically revealing evidence can push the next focused control off screen.
     // Keep it visible only if the reader could see it before the disclosure opened.
     const focused = document.activeElement;
@@ -695,9 +703,13 @@ export function createDeploymentStatusPanel(
           heightObserver?.disconnect();
           content.style.removeProperty("min-height");
         }
+        // A reader may have folded the loading row. Routine progress can
+        // stay folded, but a failure or a notice still needs to be seen.
+        const foldedPending =
+          openedForReplacement && !details.open && !error && deploymentPending(outcome);
         details.open = Boolean(
           previousEvidence !== undefined ||
-          (outcome !== "succeeded" && !late) ||
+          (outcome !== "succeeded" && !late && !foldedPending) ||
           overviewUnavailable ||
           cleanup ||
           warnings?.length ||
@@ -715,7 +727,7 @@ export function createDeploymentStatusPanel(
         { className: "muted" },
         `Most recent visible deployment · v${revision.revision}`,
       ),
-      ...(record
+      ...(record && (error || !overviewUnavailable)
         ? [
             element(
               "p",
@@ -802,6 +814,23 @@ export function createDeploymentStatusPanel(
   // It is not a user refresh of an unsuccessful read.
   return Object.assign(section, {
     invalidate,
+    showLoadingDetails(previousHeight: number) {
+      // Only the loading row holds the old panel's space. The first response
+      // replaces it, so the new record measures its own height.
+      openedForReplacement = true;
+      details.open = true;
+      const loading = element(
+        "div",
+        { className: "deployment-evidence-wait" },
+        element(
+          "p",
+          { className: "muted" },
+          `Reading deployment details for v${revision.revision}…`,
+        ),
+      );
+      loading.style.minHeight = `${Math.max(0, previousHeight - section.offsetHeight)}px`;
+      content.append(loading);
+    },
     // Called only for a fresh independent GET, never for a stale shared fallback.
     accept(next: Deployment) {
       if (!context.isCurrent() || next.deploymentId !== revision.id) {
@@ -816,7 +845,7 @@ export function createDeploymentStatusPanel(
         lastRecord = next;
         error = null;
         // Only a freshly accepted matching record may render during this read.
-        publish(true, true);
+        publish(true, { freshRecord: true });
         return;
       }
       if (!sameTerminal) {
@@ -843,7 +872,7 @@ export function createDeploymentStatusPanel(
 export function createVersionDeploymentEvidence(
   context: DeploymentContext,
   path: string,
-  revisionId: string,
+  revision: Pick<AgentRevisionSummaryWire, "id" | "revision">,
   {
     shared,
     operateAllowed,
@@ -876,7 +905,7 @@ export function createVersionDeploymentEvidence(
   const diagnostics = createVersionDiagnostics(
     context,
     path,
-    revisionId,
+    revision.id,
     () => status,
     operateAllowed,
     isCurrentVersion,
@@ -896,7 +925,7 @@ export function createVersionDeploymentEvidence(
     let fresh: Deployment | null = null;
     render();
     try {
-      const next = await readDeployment(context, path, revisionId);
+      const next = await readDeployment(context, path, revision.id);
       if (context.isCurrent() && started === generation) {
         status = next;
         fresh = next;
@@ -980,7 +1009,7 @@ export function createVersionDeploymentEvidence(
       element(
         "div",
         { className: "deployment-heading" },
-        element("h3", {}, "This version’s deployment record"),
+        element("h3", {}, status ? `v${revision.revision} deployment record` : "Deployment record"),
         button(loading ? "Refreshing…" : "Refresh record", () => void load(), {
           tone: "ghost",
           size: "sm",

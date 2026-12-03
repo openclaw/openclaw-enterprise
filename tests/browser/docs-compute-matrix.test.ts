@@ -16,7 +16,7 @@ import {
   waitForDocsPreview,
   writeComputeMatrixReadme,
 } from "../helpers/docs-site.ts";
-import { stopProcess } from "../helpers/stop-process.ts";
+import { stopProcess } from "../helpers/stop-process.mjs";
 
 test("docs preview filters the ComputeDriver matrix in a browser", async (t) => {
   const preview: {
@@ -66,11 +66,10 @@ test("docs preview filters the ComputeDriver matrix in a browser", async (t) => 
 
   preview.child = spawnDocsPreview(fixture);
   const origin = await waitForDocsPreview(preview.child);
+  const executablePath = process.env.OCC_TEST_BROWSER_EXECUTABLE;
   preview.browser = await chromium.launch({
     headless: true,
-    ...(process.env.OCC_TEST_BROWSER_EXECUTABLE
-      ? { executablePath: process.env.OCC_TEST_BROWSER_EXECUTABLE }
-      : {}),
+    ...(executablePath ? { executablePath, chromiumSandbox: true } : {}),
   });
   const page = await preview.browser.newPage();
   preview.diagnostics = await watchBrowserContext(t, page.context());

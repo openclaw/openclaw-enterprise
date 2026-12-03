@@ -21,7 +21,7 @@ import {
 } from "../../packages/contracts/src/index.ts";
 import type { OpenClawController } from "../../packages/occ/src/index.ts";
 import { createFixtureResponse } from "../helpers/console-fixture-response.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { authenticatedHeaders, signInWithEmailPassword } from "../helpers/auth-session.ts";
 import {
   createConsoleFixtureTransport,
@@ -30,14 +30,16 @@ import {
 import { jsonRequestInit } from "../helpers/inject-json.ts";
 import {
   createBootstrappedBackendState,
+  backendId,
+  startBackendlessDevelopmentServer,
+} from "../helpers/postgres-backend-state.ts";
+import {
   createBackendController,
   createBackendFixture,
-  backendId,
-  requiresPostgres,
-  startBackendlessDevelopmentServer,
-} from "../helpers/postgres-backend-state.mjs";
+} from "../helpers/postgres-backend-runtime.mjs";
+import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { reservePort } from "../helpers/available-port.ts";
-import { stopProcess } from "../helpers/stop-process.ts";
+import { stopProcess } from "../helpers/stop-process.mjs";
 
 type BackendFixture = Awaited<ReturnType<typeof createBackendFixture>>;
 type AuthSession = Awaited<ReturnType<typeof signInWithEmailPassword>>;

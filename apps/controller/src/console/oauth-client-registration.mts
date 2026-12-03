@@ -1,18 +1,11 @@
-import type {
-  ConnectionTemplate,
-  CredentialClient,
-  McpAuthorizationMetadata,
-  Namespace,
-  OAuthClient,
-  OAuthConnectionTemplateVersion,
-} from "@openclaw-enterprise/contracts";
+import type { CredentialClient, Namespace, OAuthClient } from "@openclaw-enterprise/contracts";
+import type { OAuthTemplate } from "./credential-consent.mjs";
 import { requestFailure } from "./api-client.mjs";
 import { button, element, field, validateFields } from "./dom.mjs";
 import type { ConsolePageContext } from "./page-context.mjs";
-import { secretValueProblem } from "./secrets.mjs";
+import { credentialValueProblem } from "./credential-value.mjs";
 
 type Context = Pick<ConsolePageContext, "request" | "isCurrent">;
-type ClientKind = CredentialClient["kind"];
 const option = (value: string, label: string) => element("option", { value }, label);
 const installation = "installation";
 const methods: readonly OAuthClient["tokenEndpointAuthMethod"][] = [
@@ -20,18 +13,6 @@ const methods: readonly OAuthClient["tokenEndpointAuthMethod"][] = [
   "client_secret_post",
   "none",
 ];
-
-export type OAuthTemplate = ConnectionTemplate & {
-  readonly current: OAuthConnectionTemplateVersion;
-};
-
-export function isOAuthTemplate(template: ConnectionTemplate): template is OAuthTemplate {
-  return template.current.mode === "manual" || template.current.mode === "mcp_discovery";
-}
-
-export function advertisedClientMethods(observed: McpAuthorizationMetadata | undefined) {
-  return observed?.tokenEndpointAuthMethods ?? ["client_secret_basic"];
-}
 
 export function availableInNamespace(value: { namespaceId?: string }, namespaceId: string | null) {
   return !value.namespaceId || value.namespaceId === namespaceId;
@@ -58,11 +39,64 @@ export function oauthFailure(cause: unknown, operation: string) {
   return "Could not confirm " + operation + ". Refresh the catalog before trying again.";
 }
 
-export async function oauthClients(context: Context) {
-  return (await context.request("/credential-clients", {
-    installationAdministration: "required",
-    includeMeta: true,
-  })) as { data: CredentialClient[]; meta?: { redirectUri?: string } };
+export function sameTokenUrls(saved: readonly string[], expected: readonly string[]) {
+  if (!Array.isArray(saved) || saved.length !== expected.length) {
+    return false;
+  }
+  const remaining = new Set(expected);
+  return saved.every((url) => remaining.delete(url));
+}
+
+// Long endpoints must remain readable and selectable on narrow screens.
+function fixedUrl(value: string) {
+  const control = element("textarea", {
+    readonly: true,
+    rows: 1,
+    spellcheck: false,
+    className: "oauth-fixed-url",
+  });
+  control.value = value;
+  return control;
+}
+
+/** Only the server can determine which callback belongs to a saved Template version. */
+export function oauthCallback(redirectUri: string | undefined) {
+  if (!redirectUri) {
+    return element(
+      "p",
+      { className: "hint" },
+      "Configure the Installation’s public origin to get this template’s callback URL.",
+    );
+  }
+  const url = fixedUrl(redirectUri);
+  const feedback = element("p", { className: "hint", role: "status", hidden: true });
+  const copy = button(
+    "Copy",
+    async () => {
+      try {
+        await navigator.clipboard.writeText(redirectUri);
+        feedback.textContent = "Callback URL copied.";
+      } catch {
+        if (!url.isConnected || !url.checkVisibility()) {
+          return;
+        }
+        url.focus();
+        url.select();
+        feedback.textContent = "Callback URL selected. Use your copy shortcut to copy it.";
+      }
+      feedback.hidden = false;
+    },
+    { tone: "secondary", size: "sm", "aria-label": "Copy callback URL" },
+  );
+  const row = field({
+    label: "Callback URL",
+    control: url,
+    className: "oauth-callback",
+    help: "Register this exact URL as a redirect URI with your OAuth provider.",
+  });
+  url.after(copy);
+  row.append(feedback);
+  return row;
 }
 
 /** GitHub provides the App signing key as a PEM file. Its contents are never shown in the Console. */
@@ -82,7 +116,7 @@ export async function readPrivateKey(control: HTMLInputElement) {
   if (!problem) {
     try {
       value = await file.text();
-      problem = secretValueProblem(value) || (!value ? "Choose a nonempty key file." : "");
+      problem = credentialValueProblem(value) || (!value ? "Choose a nonempty key file." : "");
     } catch {
       problem = "Could not read this key file. Choose it again.";
     }
@@ -95,16 +129,12 @@ export async function readPrivateKey(control: HTMLInputElement) {
   return value;
 }
 
-/** A Template can prefill OAuth settings; each registration owns its own scope and endpoints. */
 export function openCredentialClientRegistration(
   context: Context,
   options: {
     parent: HTMLElement;
     namespaces: readonly Namespace[];
-    currentNamespace: string | null;
     selected?: OAuthTemplate;
-    redirectUri?: string | undefined;
-    kind?: ClientKind;
     onClose: (created?: CredentialClient) => void;
   },
 ) {
@@ -114,16 +144,15 @@ export function openCredentialClientRegistration(
   });
   const form = element("form", { id: "credential-client-registration", novalidate: "" });
   const status = element("p", { className: "hint", role: "status" });
-  const kind = element(
-    "select",
-    { id: "credential-client-kind", required: true },
-    option("oauth2", "OAuth 2.0 client"),
-    option("github-app", "GitHub App"),
-  );
-  kind.value = options.kind ?? "oauth2";
-  const kindField = field({ label: "Client type", control: kind });
-  kindField.hidden = !!options.kind;
-  kind.disabled = !!options.kind;
+  const version = options.selected?.current;
+  const kind = version
+    ? undefined
+    : element(
+        "select",
+        { id: "credential-client-kind", required: true },
+        option("oauth2", "OAuth 2.0 client"),
+        option("github-app", "GitHub App"),
+      );
   const name = element("input", {
     id: "credential-client-name",
     required: true,
@@ -137,26 +166,21 @@ export function openCredentialClientRegistration(
     ...options.namespaces.map((item) => option(item.id, "Namespace · " + item.name)),
   );
   scope.value = options.selected?.namespaceId ?? installation;
-  const issuer = element("input", {
-    id: "credential-client-issuer",
-    type: "url",
-    required: true,
-    value: options.selected?.current.issuer ?? "",
-  });
-  const tokenUrl = element("input", {
-    id: "credential-client-token-url",
-    type: "url",
-    required: true,
-    value: options.selected?.current.tokenUrl ?? "",
-  });
-  const revocationUrl = element("input", {
-    type: "url",
-    value: options.selected?.current.revocationUrl ?? "",
+  const issuer = version
+    ? fixedUrl(version.issuer)
+    : element("input", { type: "url", required: true });
+  issuer.id = "credential-client-issuer";
+  const tokenUrls = element("textarea", {
+    id: "credential-client-token-urls",
+    required: !version,
+    rows: 2,
+    spellcheck: false,
+    "data-trim": "",
   });
   const clientId = element("input", { required: true, autocomplete: "off", maxLength: 256 });
   const allowedMethods =
-    options.selected?.current.mode === "mcp_discovery"
-      ? advertisedClientMethods(options.selected.current.observed)
+    version?.mode === "mcp_discovery"
+      ? (version.observed?.tokenEndpointAuthMethods ?? ["client_secret_basic"])
       : undefined;
   const availableMethods = methods.filter(
     (value) => !allowedMethods || allowedMethods.includes(value),
@@ -167,7 +191,7 @@ export function openCredentialClientRegistration(
     ...availableMethods.map((item) => option(item, item)),
   );
   if (
-    options.selected?.current.issuer === "https://accounts.google.com" &&
+    version?.issuer === "https://accounts.google.com" &&
     availableMethods.includes("client_secret_post")
   ) {
     method.value = "client_secret_post";
@@ -181,19 +205,24 @@ export function openCredentialClientRegistration(
   const oauthFields = element(
     "fieldset",
     { className: "connection-template-fields" },
+    version
+      ? oauthCallback(version.redirectUri)
+      : element(
+          "p",
+          { className: "hint" },
+          "Each connection template shows the callback URL to register with your provider.",
+        ),
     field({ label: "Issuer URL", control: issuer }),
-    field({ label: "Token URL", control: tokenUrl }),
-    field({ label: "Revocation URL (optional)", control: revocationUrl }),
-    field({
-      label: "Redirect URI",
-      control: element("input", {
-        readOnly: true,
-        value: options.redirectUri ?? "",
-        placeholder: "Public origin not configured",
+    version &&
+      field({
+        label: "Template token URL",
+        control: fixedUrl(version.tokenUrl),
+        help: "This client will allow the template’s exact token URL.",
       }),
-      help: options.redirectUri
-        ? "Register this URI with the provider before using its client."
-        : "Configure the Installation's public origin to obtain the callback URI.",
+    field({
+      label: version ? "Additional allowed token URLs (optional)" : "Allowed token URLs",
+      control: tokenUrls,
+      help: "Enter one exact HTTPS URL per line. This client can send credentials to any URL on the list. You cannot change the list after registration.",
     }),
     field({ label: "Client ID", control: clientId }),
     field({ label: "Token endpoint authentication method", control: method }),
@@ -221,7 +250,7 @@ export function openCredentialClientRegistration(
   const fields = element(
     "fieldset",
     { className: "connection-template-fields" },
-    kindField,
+    kind && field({ label: "Client type", control: kind }),
     field({ label: "Client name", control: name }),
     field({ label: "Availability", control: scope }),
     oauthFields,
@@ -245,7 +274,7 @@ export function openCredentialClientRegistration(
     }
   }
   function showKind() {
-    const github = kind.value === "github-app";
+    const github = kind?.value === "github-app";
     oauthFields.hidden = oauthFields.disabled = github;
     githubFields.hidden = githubFields.disabled = !github;
     secret.value = "";
@@ -257,7 +286,7 @@ export function openCredentialClientRegistration(
       : "";
   }
   method.addEventListener("change", showSecret);
-  kind.addEventListener("change", showKind);
+  kind?.addEventListener("change", showKind);
   showKind();
 
   form.addEventListener("submit", (event) => {
@@ -265,15 +294,23 @@ export function openCredentialClientRegistration(
     void submit();
   });
   async function submit() {
-    const github = kind.value === "github-app";
+    const github = kind?.value === "github-app";
     const controls = github
       ? [name, scope, appId, key]
-      : [name, scope, issuer, tokenUrl, revocationUrl, clientId, method, secret];
+      : [name, scope, issuer, tokenUrls, clientId, method, secret];
     if (pending || uncertain || !validateFields(controls)) {
       return;
     }
     const displayName = name.value.trim();
     const namespaceId = scope.value === installation ? undefined : scope.value;
+    const allowedTokenUrls = tokenUrls.value
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean);
+    if (version) {
+      allowedTokenUrls.unshift(version.tokenUrl);
+    }
+    const issuerUrl = version?.issuer ?? issuer.value.trim();
     pending = true;
     cancel.disabled = register.disabled = true;
     try {
@@ -287,9 +324,8 @@ export function openCredentialClientRegistration(
         : {
             ...client,
             kind: "oauth2",
-            issuer: issuer.value.trim(),
-            tokenUrl: tokenUrl.value.trim(),
-            ...(revocationUrl.value.trim() && { revocationUrl: revocationUrl.value.trim() }),
+            issuer: issuerUrl,
+            allowedTokenUrls,
             clientId: clientId.value.trim(),
             tokenEndpointAuthMethod: method.value,
             ...(method.value !== "none" && { clientSecret: secret.value }),
@@ -312,9 +348,8 @@ export function openCredentialClientRegistration(
         (github
           ? result.kind === "github-app" && result.appId === appId.value.trim()
           : result.kind === "oauth2" &&
-            result.issuer === issuer.value.trim() &&
-            result.tokenUrl === tokenUrl.value.trim() &&
-            result.revocationUrl === (revocationUrl.value.trim() || undefined) &&
+            result.issuer === issuerUrl &&
+            sameTokenUrls(result.allowedTokenUrls, allowedTokenUrls) &&
             result.clientId === clientId.value.trim() &&
             result.tokenEndpointAuthMethod === method.value);
       if (!confirmed) {
@@ -366,6 +401,5 @@ export function openCredentialClientRegistration(
   );
   options.parent.append(dialog);
   dialog.showModal();
-  (options.kind ? name : kind).focus();
-  return () => dialog.close();
+  (kind ?? name).focus();
 }

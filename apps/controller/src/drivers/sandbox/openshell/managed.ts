@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { bindingUsesHeader } from "@openclaw-enterprise/contracts";
 import type {
   AgentRevision,
   ComputeAgentBinding,
@@ -810,7 +811,7 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
       revision.credentialDeployment.bindings.some(
         (binding) =>
           binding.consumer.kind === "repository" &&
-          binding.projection.presentation === "github_repository" &&
+          bindingUsesHeader(revision.credentialDeployment, binding.bindingRef, "authorization") &&
           binding.sourceRef.namespaceId === revision.namespaceId,
       );
     if (
@@ -902,7 +903,10 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     if (revision.namespaceId !== context.namespace.id || revision.sandboxDriverId !== this.id) {
       throw new Error("Refusing managed cleanup outside its Namespace and Sandbox Driver.");
     }
-    if (revision.repositoryCredentials) {
+    if (
+      revision.repositoryCredentials &&
+      revision.repositoryCredentials.authorization !== "credential_source"
+    ) {
       await this.openShellGit!.withdrawConfirmed(revision.id);
     }
     const selector = { workspace, name: this.agentSandboxName(revision.agentId) };
@@ -949,7 +953,10 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     sandbox: OpenShellSandboxResponse | undefined,
   ): Promise<void> {
     const revision = context.revision!;
-    if (!revision.repositoryCredentials) {
+    if (
+      !revision.repositoryCredentials ||
+      revision.repositoryCredentials.authorization === "credential_source"
+    ) {
       return;
     }
     const workspace = workspaceName(context.namespace);

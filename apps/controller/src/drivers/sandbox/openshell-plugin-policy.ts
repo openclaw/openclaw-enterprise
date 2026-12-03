@@ -14,7 +14,7 @@ import {
   type GoogleRequestScope,
 } from "../plugin/google-workspace/operations.ts";
 import { managedPluginGuardVersion } from "../plugin/managed-request-policies.ts";
-import { wirePolicy } from "../egress-proxy/openshell-wire-policy.ts";
+import { wirePolicy } from "./openshell-middleware/openshell-wire-policy.ts";
 import {
   managedCredentialBinding,
   managedPluginMiddleware,
