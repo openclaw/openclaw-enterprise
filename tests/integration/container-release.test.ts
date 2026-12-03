@@ -1603,7 +1603,11 @@ type ExportFault = (typeof exportFaults)[number][0];
 
 test("native platform exports verify offline and assemble into a digest-bound archive", async (t) => {
   const directory = await temporaryDirectory(t, "container-platform-assembly-");
-  const retainedLayer = { content: "retained layer bytes" };
+  const layerContents = {
+    shared: { content: "retained layer bytes" },
+    amd64: { content: "amd64 layer bytes" },
+    arm64: { content: "arm64 layer bytes" },
+  };
   async function prepare(name: string, fault?: ExportFault, created = "2026-09-25T07:23:02Z") {
     const output = join(directory, name);
     const env = {
@@ -1631,13 +1635,15 @@ test("native platform exports verify offline and assemble into a digest-bound ar
         { os: "linux", architecture: fault === "platform" ? "amd64" : arch },
         "application/vnd.oci.image.config.v1+json",
       );
-      const layer = await blob(retainedLayer, "application/vnd.oci.image.layer.v1.tar");
+      const layerType = "application/vnd.oci.image.layer.v1.tar";
+      const sharedLayer = await blob(layerContents.shared, layerType);
+      const platformLayer = await blob(layerContents[arch], layerType);
       const manifest = await blob(
         {
           schemaVersion: 2,
           mediaType: "application/vnd.oci.image.manifest.v1+json",
           config,
-          layers: [layer],
+          layers: [sharedLayer, platformLayer],
         },
         "application/vnd.oci.image.manifest.v1+json",
       );
@@ -1684,8 +1690,8 @@ test("native platform exports verify offline and assemble into a digest-bound ar
       );
       if ((fault === "layer" || fault === "layer-size") && arch === "arm64") {
         await writeFile(
-          join(layout, "blobs/sha256", layer.digest.slice(7)),
-          fault === "layer-size" ? "short" : Buffer.alloc(layer.size),
+          join(layout, "blobs/sha256", sharedLayer.digest.slice(7)),
+          fault === "layer-size" ? "short" : Buffer.alloc(sharedLayer.size),
         );
       }
       return {
@@ -1865,10 +1871,13 @@ test("native platform exports verify offline and assemble into a digest-bound ar
   assert.equal(sealed.digest, digest);
   const readBlob = (hash: string) =>
     execFileSync("tar", ["-xOf", join(valid.output, "image.tar"), `blobs/sha256/${hash}`]);
-  // Both platforms share this layer. The seal checks their configs, but the archive
-  // must also contain the original layer bytes after the source layouts are removed.
-  const layerBytes = Buffer.from(JSON.stringify(retainedLayer));
-  assert.deepEqual(readBlob(createHash("sha256").update(layerBytes).digest("hex")), layerBytes);
+  // The seal checks manifests and configs. Read the shared layer and each platform's
+  // own layer from the archive to prove their bytes survived removal of the source layouts.
+  for (const layer of Object.values(layerContents)) {
+    const bytes = Buffer.from(JSON.stringify(layer));
+    const hash = createHash("sha256").update(bytes).digest("hex");
+    assert.deepEqual(readBlob(hash), bytes);
+  }
   const index = record(JSON.parse(readBlob(digest.slice(7)).toString("utf8")));
   assert.ok(Array.isArray(index.manifests));
   assert.deepEqual(
