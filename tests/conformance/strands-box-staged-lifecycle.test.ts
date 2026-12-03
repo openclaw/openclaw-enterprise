@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createServer } from "node:https";
 import test, { type TestContext } from "node:test";
@@ -1306,7 +1306,7 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
   assert.equal(resources.get(releaseKey), release);
   assert.equal(frames.length, 1);
   writeFileSync(releasePath, (release as V1ConfigMap).data!.release!, { mode: 0o600 });
-  const { env, rotating } = await pending;
+  const { env, credsd: rotating } = await pending;
   assert.equal(frames.length, 2);
   assert.ok(listener.consume(JSON.parse(frames[1]!)));
   const released = (await listener.status(() => ({ state: "starting" }))).staged;
@@ -1316,8 +1316,20 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
   const initial = { version: repoVer, value: repoToken, expiresAt: sourceExpiry };
   assert.ok(
     isDeepStrictEqual(rotating, [
-      { credential: "github_git", sourceId: repoSourceId, format: "github_basic", initial },
-      { credential: "github_api", sourceId: repoSourceId, format: "bearer", initial },
+      {
+        credential: "github_git",
+        sourceId: repoSourceId,
+        rotating: true,
+        format: "github_basic",
+        initial,
+      },
+      {
+        credential: "github_api",
+        sourceId: repoSourceId,
+        rotating: true,
+        format: "bearer",
+        initial,
+      },
     ]),
   );
   receipt = released;
