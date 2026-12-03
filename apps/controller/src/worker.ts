@@ -6829,7 +6829,9 @@ export class ControllerWorker {
         continue;
       }
       if (withdrawal?.state === "pending") {
-        throw new PendingCredentialWithdrawalError("The staged source is unavailable or withdrawn.");
+        throw new PendingCredentialWithdrawalError(
+          "The staged source is unavailable or withdrawn.",
+        );
       }
       if (
         withdrawal !== undefined ||
