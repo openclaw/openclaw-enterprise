@@ -256,8 +256,8 @@ export async function startWorkerHealthListener(
 
   const server = createServer(
     {
-      requestTimeout: 5_000,
-      headersTimeout: 5_000,
+      requestTimeout: 2_000,
+      headersTimeout: 2_000,
       connectionsCheckingInterval: 1_000,
       requireHostHeader: false,
     },
@@ -289,9 +289,9 @@ export async function startWorkerHealthListener(
             : "400 Bad Request";
     socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
   });
-  server.maxConnections = 16;
+  server.maxConnections = 64;
   server.keepAliveTimeout = 1_000;
-  server.setTimeout(5_000, (socket) => socket.destroy());
+  server.setTimeout(2_000, (socket) => socket.destroy());
 
   await new Promise<void>((resolve, reject) => {
     // The worker maps this message to WORKER_HEALTH_CONFIGURATION_INVALID; the address stays out of it.

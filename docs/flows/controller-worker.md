@@ -376,9 +376,9 @@ runtime on failure). So does a deployment whose predecessor stop yielded
 ## Debugging and Verification
 
 - `worker.started` names the Drivers. Ready `worker.health` confirms a work query.
-- `worker.startup-error` reports startup failures. Kubernetes probes hit the
+- `worker.startup-error` reports startup failures. Probes hit the
   [worker health listener](../../apps/controller/src/worker/health-listener.ts);
-  marker deployments use [production-healthcheck](../../scripts/production-healthcheck.ts).
+  markers use [production-healthcheck](../../scripts/production-healthcheck.ts).
 - For queued work, compare API and worker database and Installation settings.
   Check `worker.completed` and `worker.error`. Check IAM for `ACTOR_REVOKED` or
   `AUTHORIZATION_DENIED`. `DEPENDENCY_UNAVAILABLE` retries within

@@ -131,45 +131,21 @@ async function stageHistoricalWorkerChart(
   historical = replaceOnce(
     historical,
     `          ports:
-            {{- if and (eq $component "worker") $.Values.openshellGit.enabled }}
-            - name: openshell-git
-              containerPort: {{ $.Values.openshellGit.port }}
-            {{- end }}
-            {{- if $.Values.metrics.enabled }}
-            - name: metrics
-              containerPort: {{ $.Values.metrics.port }}
-            {{- end }}
-            {{- if eq $component "api" }}
-            - name: http
-              containerPort: {{ $.Values.api.port }}
-            {{- if $.Values.egressAuthority.enabled }}
-            - name: egress-tls
-              containerPort: {{ $.Values.egressAuthority.port }}
-            {{- end }}
-            {{- else }}
+            {{- if and (eq $component "worker") $.Values.openshellGit.enabled }}`,
+    `          {{- if or (eq $component "api") $.Values.metrics.enabled (and (eq $component "worker") $.Values.openshellGit.enabled) }}
+          ports:
+            {{- if and (eq $component "worker") $.Values.openshellGit.enabled }}`,
+    "worker ports block start",
+  );
+  historical = replaceOnce(
+    historical,
+    `            {{- else }}
             - name: health
               containerPort: {{ $.Values.worker.healthPort }}
             {{- end }}`,
-    `          {{- if or (eq $component "api") $.Values.metrics.enabled (and (eq $component "worker") $.Values.openshellGit.enabled) }}
-          ports:
-            {{- if and (eq $component "worker") $.Values.openshellGit.enabled }}
-            - name: openshell-git
-              containerPort: {{ $.Values.openshellGit.port }}
-            {{- end }}
-            {{- if $.Values.metrics.enabled }}
-            - name: metrics
-              containerPort: {{ $.Values.metrics.port }}
-            {{- end }}
-            {{- if eq $component "api" }}
-            - name: http
-              containerPort: {{ $.Values.api.port }}
-            {{- if $.Values.egressAuthority.enabled }}
-            - name: egress-tls
-              containerPort: {{ $.Values.egressAuthority.port }}
-            {{- end }}
-            {{- end }}
+    `            {{- end }}
           {{- end }}`,
-    "worker ports block",
+    "worker health port entry",
   );
   historical = replaceOnce(
     historical,

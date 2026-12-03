@@ -399,9 +399,15 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
     process.once("SIGINT", shutdown);
   } catch (error) {
     healthTracker?.markStopping();
-    await closeResources(healthListener, repositoryGitTransport, preparedRepositoryGit, receiptServer, {
-      close: closeMetrics,
-    }).catch(() => {});
+    await closeResources(
+      healthListener,
+      repositoryGitTransport,
+      preparedRepositoryGit,
+      receiptServer,
+      {
+        close: closeMetrics,
+      },
+    ).catch(() => {});
     if (cleanupReadinessPath !== undefined) {
       await unlink(cleanupReadinessPath).catch(() => {});
     }
