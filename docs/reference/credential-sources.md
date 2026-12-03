@@ -78,7 +78,7 @@ The caller needs `credential_source:create` on a ready Namespace. The response c
 
 ## Read and list sources
 
-Exact GET requires `credential_source:read` and returns all nonsecret metadata for that Source, even when TokenService cannot report refresh status. List requires Namespace `read` and includes only Sources the caller may read. A Source's saved `ready` state does not establish whether a particular deployment can use it.
+Exact GET requires `credential_source:read` and returns all nonsecret metadata for that Source, even when TokenService cannot report refresh status. List requires Namespace `read` and includes only Sources the caller may read. A saved `ready` state does not establish that a deployment can use the Source.
 
 OCC uses the recorded TokenService instance for Source status, replacement, refresh, and deletion.
 
@@ -88,9 +88,9 @@ Source can serve an Agent. If registration stops, OCC cleans up interrupted
 [GitHub registrations](credential-sources/openshell.md#github-app-custody).
 For OAuth, follow [account recovery](credential-sources/openshell.md#if-enrollment-stops).
 
-An associated Source reports `connectionTemplateId`. For Template-based OAuth, `OAuthCredentialSource.consent` records the original Template version, OAuth client, principal and scopes. A successful Codex device login creates a `builtin_codex` Source with trusted account metadata and the fixed issuer/client preset. It needs no Template. Both kinds expose only nonsecret metadata.
+An associated Source reports `connectionTemplateId`. For Template-based OAuth, `OAuthCredentialSource.consent` records the original Template version, OAuth client, principal and scopes. A successful Codex device login creates a `builtin_codex` Source with trusted account metadata and the fixed issuer/client preset. It needs no Template.
 
-In a list, each associated Source also reports `directCapable`, the result of list-time checks for a [direct binding](#bind-a-source-to-an-agent): the Source is `ready`, the selected TokenService instance owns it, and its Template (with active consent, for OAuth) qualifies. It is not an error contract for saving. Saving the Agent separately checks `operate` on each Source and validates each binding: for example, a Source that is not `ready` answers 404, and an unavailable TokenService owner answers 503.
+A listed associated Source also reports `directCapable`, the list-time result for a [direct binding](#bind-a-source-to-an-agent): the Source is `ready`, the selected TokenService instance owns it, and its Template (with active consent, for OAuth) qualifies. It is no error contract: saving separately checks `operate` and validates each binding.
 
 ## Bind a source to an Agent
 
