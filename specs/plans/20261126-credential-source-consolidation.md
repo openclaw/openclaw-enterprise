@@ -7,7 +7,7 @@ rfc: ../rfcs/20261126-credential-source-consolidation.md
 [Gateway and proxy delivery](https://github.com/openclaw/openclaw-enterprise/pull/7486)
 extends the existing dedicated Gateway path. Public Namespace Secrets still
 serve other callers. The [storage amendment](https://github.com/openclaw/openclaw-enterprise/pull/7939)
-changes how OCC TokenService uses Secret Driver independently.
+proposes a separate change to the Secret Driver contract.
 
 ## Qualify OpenShell-owned Gateway credentials
 

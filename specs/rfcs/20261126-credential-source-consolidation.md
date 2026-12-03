@@ -105,7 +105,7 @@ Use Source IAM and existing target permissions. Remove the public Secret IAM cat
 
 - **Channel:** Change `ChannelCredentialReader` from a Secret Driver callback to transient TokenService Source use. Recheck target, Source, and owner around provider I/O, outside the write transaction.
 - **Compute:** Keep Gateway startup delivery. For the upstream proxy, pin the Source ID and TokenService instance in the revision. Worker supplies `authorize(signal): Promise<void>` and `resolve(signal): Promise<{ value: string; version: string }>` in Compute's revision context. Compute authorizes before reuse and resolves only for Envoy. Remove `secretEnvironment` after its callers have replacements.
-- **Secret:** The [original proposal](https://github.com/openclaw/openclaw-enterprise/pull/7456) retained `SecretDriver.privateSecrets`. The [storage amendment and implementation](https://github.com/openclaw/openclaw-enterprise/pull/7939) address that choice separately. Keep the public methods until their callers switch and cleanup succeeds.
+- **Secret:** The [original proposal](https://github.com/openclaw/openclaw-enterprise/pull/7456) retained `SecretDriver.privateSecrets`. The [storage amendment](https://github.com/openclaw/openclaw-enterprise/pull/7939) proposes one top-level interface. Keep the public methods until their callers switch and cleanup succeeds.
 
 ## Delivery order
 
