@@ -22,7 +22,7 @@ Three constraints block that workflow today:
 
 1. **Missing issue access:** The shared `github-app-installation` path strips `issues` permissions, leaving only Git transport and eligible `POST /pulls`.
 2. **Adapter sprawl risk:** Adding public Repo Driver APIs per endpoint or duplicate GitHub Plugins complicates [#7482](https://github.com/openclaw/openclaw-enterprise/pull/7482).
-3. **Uneven sandbox enforcement:** OpenShell (`v0.1.11`) and Strands Box (`v0.3.3`) enforce different L7/TLS boundaries, and neither proxy can safely authorize `POST /graphql` bodies or `302` CI log redirects under a shared token.
+3. **Different request matching:** OpenShell and Strands Box match paths and queries differently. Neither proxy can authorize individual GraphQL review threads or safely forward a GitHub token across a CI log redirect.
 
 **Decision:** Repository access belongs to the Agent. Any process in an authorized Agent execution can use the repository operations granted to its revision. The runtime injects the credential without exposing it to the workload.
 
@@ -107,12 +107,12 @@ flowchart TB
 
 For `subject: "agent"`, the [Sandbox and Credential Proxy Drivers](../../docs/reference/drivers/credential-proxy.md) must both support Agent grants and bind the request to the execution of the authorized revision. A dedicated Sandbox or Pod can supply that identity if other executions cannot use its grants. The runtime need not identify which executable opened the socket. Existing binary-scoped rules and saved revisions keep their original scope.
 
-New REST operations still require workload HTTPS, verified upstream TLS, repository identity, and enforcement of the admitted host, method, path and query. The existing `POST /pulls` exceptions apply only to that operation.
+Use HTTPS from the Agent to the proxy and verify GitHub’s certificate upstream. Enforce the admitted repository, host, method, path and query. OpenShell v0.1.11 can also relay plaintext inside CONNECT on port 443, which can expose an injected credential in transit. The HTTPS workflow can ship with this documented limitation. [OpenShell #6138](https://github.com/ai-openshell/openshell/pull/6138) proposes a policy to require TLS on both hops.
 
 | Capability        | OpenShell `v0.1.11` (native)                                           | Strands Box `v0.3.3` (native)                                                                   | Optional sidecar / MCP prototype                          |
 | ----------------- | ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
 | **Subject**       | Current Driver requires binary grants and matches executable ancestry. | Agent grants (`subject: "agent"`) for supported operations.                                     | Authenticate the caller's Agent execution and revision.   |
-| **Upstream TLS**  | `tls: auto` relays port-443 plaintext (`enforcesTls: false` today).    | `context.input.intercepted` required; rejects plaintext credentials.                            | Owns GitHub TLS; local hop still needs caller auth.       |
+| **Transport**     | `tls: auto` accepts HTTPS and plaintext on port 443.                   | `context.input.intercepted` is required. Verify the transport on each hop independently.        | Owns GitHub TLS; local hop still needs caller auth.       |
 | **Path `{n}`**    | Segment-aware `/` globs allow enumerated `[1-9][0-9]*` `{n}` rules.    | Cedar `like` crosses `/` with no regex; exact paths work, `{n}`/`{sha}` cannot narrow natively. | Code validates exact repository, PR, SHA, and thread IDs. |
 | **Query params**  | Per-key matchers (`?service=git-upload-pack` vs `git-receive-pack`).   | Cedar omits `query`; cannot narrow `/info/refs` or list filters.                                | Code checks allowed query parameters directly.            |
 | **Custody**       | Gateway Provider rotates in place; path-keyed (no method split).       | Non-overlapping `[egress.*]` prefixes + `credsd://` mount; Pod Stop ends mid-TTL.               | Holds or fetches short-lived token; adds custody surface. |
@@ -170,23 +170,25 @@ One Repository selection and compatible Source back Git and scoped REST via the 
   - Deny the same request from an ungranted Agent, a revision of the same Agent without that grant, or an unidentified caller, even with the same `gh` binary. Denied calls never reach the target endpoint.
   - On live GitHub, create and read back an issue on B with a B-only App token. Try a parent in C (same installation, outside the token) and verify neither side gained a parent/child link.
   - With one token and effective Issues write on A and B, verify creation on both. Limit Issues on A to read, keeping both Git grants at Contributor. On the next deployment, neither POST is available through that token. Verify other eligible operations still work and renewal preserves the limits.
-  - Exercise `Read-only` vs `Contributor`, ungranted repositories, mixed scope, `parent_issue_id`, slug reuse, same-ID transfer, plaintext port 443, and wrong method/path/query. Verify renewal, revoked scope, lost protection, and peer survival on withdrawal.
+  - Exercise `Read-only` vs `Contributor`, ungranted repositories, mixed scope, `parent_issue_id`, slug reuse, same-ID transfer, and wrong method/path/query. Verify renewal, revoked scope, lost protection, and peer survival on withdrawal.
+  - The trusted gateway may fill in a header before deciding to deny a request. Verify the denied request never reaches the origin, including via redirects or retries, and the credential stays out of the workload, errors and logs.
+  - Verify TLS on both hops of the HTTPS request. Record plaintext behavior separately with synthetic credentials. Require rejection before advertising a TLS-only policy.
 - **AC-4 (G3):** In an isolated prototype with authenticated caller and real provider checks, list, reply to, and resolve a review thread; reject arbitrary GraphQL, foreign IDs, and unauthenticated callers while keeping native work usable on prototype failure.
 - **AC-5 (G3):** From a failing private PR check, identify the tested commit and failing assertion; deny other repositories, strip GitHub credentials from storage fetches, and omit signed URLs from diagnostics.
 
 ## Delivery and verification
 
-Deliver delegation and native REST first. Align the socket-opener criterion in [#7482](https://github.com/openclaw/openclaw-enterprise/pull/7482) with the Agent access tests in AC-3. Qualify OpenShell and Box independently of each other and the GraphQL/log prototype. AC-1–AC-5 remain unverified end to end.
+Deliver delegation and native REST first. Align the caller and transport checks in [#7482](https://github.com/openclaw/openclaw-enterprise/pull/7482) with AC-3. Qualify OpenShell and Box independently of each other and the GraphQL/log prototype. AC-1–AC-5 remain unverified end to end.
 
 <a id="alternatives-and-open-decisions"></a>
 
 ## Rationale and alternatives
 
-Public Repo Drivers couple core contracts to provider endpoints; duplicate Plugins split setup; proxying native Git/REST through OCC or a sidecar adds custody and availability overhead where native proxies suffice once TLS and path/query rules close.
+Public Repo Drivers couple core contracts to provider endpoints; duplicate Plugins split setup; proxying native Git/REST through OCC or a sidecar adds custody and availability overhead for operations the native proxies can already handle.
 
 ## Unresolved questions
 
-- **Runtime owners:** Which released Sandbox and Credential Proxy pairs enforce Agent identity, TLS, and the request limits for each new operation?
+- **Runtime owners:** Which released Sandbox and Credential Proxy pairs enforce Agent identity and the request limits for each new operation? Which can also require TLS?
 - **Prototype owners:** Which Pod caller-auth and custody model justifies promoting the GraphQL/redirect MCP prototype?
 
 ## References
