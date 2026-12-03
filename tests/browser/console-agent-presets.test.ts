@@ -1435,7 +1435,7 @@ test("Create Agent discovers hosted plugins through a saved TokenService Source"
     );
   }
   const boundary = setup.getByText(
-    "Catalog availability does not verify app connections or grant access. Configure credentials and app access before deployment.",
+    "The catalog does not verify app connections or grant access. Before deployment, configure any credentials and app access your plugins require.",
     { exact: true },
   );
   await boundary.waitFor();

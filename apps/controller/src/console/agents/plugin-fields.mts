@@ -466,7 +466,7 @@ export function createPluginFields({
     element(
       "p",
       { className: "hint" },
-      "Catalog availability does not verify app connections or grant access. Configure credentials and app access before deployment.",
+      "The catalog does not verify app connections or grant access. Before deployment, configure any credentials and app access your plugins require.",
     ),
     element("details", { className: "plugin-access-details" }, setupSummary, setupInstructions),
   );
