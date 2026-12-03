@@ -43,6 +43,8 @@ import {
 import { encodeReplacementRuntime } from "../../apps/controller/src/drivers/compute/kubernetes/replacement-runtime.ts";
 import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
 import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
+
+const SANDBOX_FIXTURE_ID = "11111111-1111-4111-8111-111111111111";
 import { workspaceNodePathFor } from "../../apps/controller/src/drivers/sandbox/openshell-workspace-node-policy.ts";
 import {
   admitRepositoryNetworkPolicy,
@@ -154,7 +156,7 @@ export async function verifyStagedModelPolicyObservation(
   let loaded: Record<string, unknown> = {};
   gateway.createSandbox = async (request) => {
     const sandbox = storedSandbox(request, {
-      id: "sandbox-fixture",
+      id: SANDBOX_FIXTURE_ID,
       resourceVersion: "1",
       phase: "SANDBOX_PHASE_READY",
     });
@@ -1035,7 +1037,7 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<Record<s
   const context = { ...fixture.context, revision, requirements: fixture.requirements };
   gateway.createSandbox = async (request) => {
     const sandbox = storedSandbox(request, {
-      id: "sandbox-fixture",
+      id: SANDBOX_FIXTURE_ID,
       resourceVersion: "1",
       serviceUrls: {},
     });
@@ -1323,7 +1325,7 @@ ${NATIVE_WORKER_ENTRYPOINT}
     });
     exited = once(supervisor, "exit");
     const record = storedSandbox(request, {
-      id: "sandbox-fixture",
+      id: SANDBOX_FIXTURE_ID,
       resourceVersion: "1",
       phase: "SANDBOX_PHASE_PROVISIONING",
       serviceUrls: {},
@@ -1646,7 +1648,7 @@ ${NATIVE_WORKER_ENTRYPOINT}
     true,
   );
   const target = await driver.provisionStagedHarness(context);
-  assert.equal(target.sandboxId, "sandbox-fixture");
+  assert.equal(target.sandboxId, SANDBOX_FIXTURE_ID);
   // The next worker may find the idle Sandbox if creation succeeded before Compute
   // recorded its identity. It must adopt that exact Sandbox before any Provider attachment.
   const recovered = await driver.provisionStagedHarness(context);
@@ -1670,6 +1672,45 @@ ${NATIVE_WORKER_ENTRYPOINT}
   );
   await driver.enrollStagedHarnessAudit(context, "sandbox-replaced");
   assert.deepEqual(audited, [target.sandboxId], "audit off or a replaced target binds nothing");
+  // Non-UUID live.id values (including uppercase UUIDs) must be refused before bind().
+  const savedSandbox = [...gateway.sandboxes.values()][0]!;
+  try {
+    for (const invalidId of ["sandbox-fixture", SANDBOX_FIXTURE_ID.toUpperCase()]) {
+      gateway.sandboxes.set(savedSandbox.name, { ...savedSandbox, id: invalidId });
+      await assert.rejects(
+        auditing.enrollStagedHarnessAudit(context, invalidId),
+        /OpenShell returned no revision-owned Sandbox ID for audit\./,
+      );
+    }
+  } finally {
+    gateway.sandboxes.set(savedSandbox.name, savedSandbox);
+  }
+  assert.deepEqual(audited, [target.sandboxId], "invalid Sandbox IDs must never bind");
+  // gRPC PERMISSION_DENIED during enrollment maps through gatewayIdentityRefusal.
+  const originalGetSandbox = gateway.getSandbox;
+  gateway.getSandbox = async () => {
+    throw Object.assign(new Error("7 PERMISSION_DENIED: denied"), {
+      code: 7,
+      details: "denied",
+    });
+  };
+  try {
+    await assert.rejects(
+      auditing.enrollStagedHarnessAudit(context, target.sandboxId),
+      (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.equal(error.name, "SandboxGatewayUnauthorizedError");
+        assert.equal((error as { transient?: unknown }).transient, false);
+        assert.match(
+          error.message,
+          /OpenShell refused the controller gateway identity in Workspace .*, so Sandbox .* cannot be enrolled for audit\./,
+        );
+        return true;
+      },
+    );
+  } finally {
+    gateway.getSandbox = originalGetSandbox;
+  }
   assert.equal(
     [...gateway.sandboxes.values()][0]!.annotations["openclaw.dev/configuration-id"],
     revision.configurationId,

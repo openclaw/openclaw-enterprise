@@ -8,25 +8,37 @@ import { run, waitFor, type RunOptions } from "../../scripts/ci/first-agent-smok
 import { kubectl, setLocalSetupAudit } from "../../scripts/ci/first-agent-smoke/setup.ts";
 
 export async function expectOpenShellDecision(
-  readAudit: () => Promise<AgentAuditPage>,
+  readAudit: (signal?: AbortSignal, cursor?: string) => Promise<AgentAuditPage>,
   revisionId: string,
   sandboxId: string,
 ) {
   await waitFor(
     "an OpenShell allow for the active Sandbox",
     async () => {
-      const done = (await readAudit()).events.some(
-        (event) =>
-          event.event === "runtime_activity" &&
-          event.action === "openclaw.runtime.policy.decided" &&
-          event.details.runtimeSource === "openshell" &&
-          event.details.policy === "network_policy" &&
-          event.details.agentRevisionId === revisionId &&
-          event.details.sandboxId === sandboxId &&
-          event.details.decision === "allow" &&
-          event.outcome === "success",
-      );
-      return { done };
+      let cursor: string | undefined;
+      for (let pageIndex = 0; pageIndex < 5; pageIndex += 1) {
+        const page = await readAudit(undefined, cursor);
+        if (
+          page.events.some(
+            (event) =>
+              event.event === "runtime_activity" &&
+              event.action === "openclaw.runtime.policy.decided" &&
+              event.details.runtimeSource === "openshell" &&
+              event.details.policy === "network_policy" &&
+              event.details.agentRevisionId === revisionId &&
+              event.details.sandboxId === sandboxId &&
+              event.details.decision === "allow" &&
+              event.outcome === "success",
+          )
+        ) {
+          return { done: true };
+        }
+        if (!page.nextCursor || page.nextCursor === cursor) {
+          break;
+        }
+        cursor = page.nextCursor;
+      }
+      return { done: false };
     },
     30_000,
   );
@@ -121,12 +133,44 @@ export async function enableOpenShellAudit(
   let chart = options.env?.OCC_DEVELOPMENT_OPENSHELL_HELM_CHART;
   if (!chart) {
     const directory = join(stack.directory, "openshell/chart");
-    const [archive] = (await readdir(directory)).filter((file) =>
-      /^helm-chart-.*\.tgz$/.test(file),
-    );
+    const files = (await readdir(directory)).sort();
+    const archive =
+      files.find((file) => /^openshell-(?!workspace-).*\.tgz$/.test(file)) ??
+      files.find((file) => /^helm-chart-.*\.tgz$/.test(file));
     assert.ok(archive, "expected the installer’s pinned OpenShell chart");
     chart = join(directory, archive);
   }
+  const helmScope = [
+    "--namespace",
+    namespace,
+    "--kubeconfig",
+    stack.kubeconfig,
+    "--kube-context",
+    stack.context,
+  ];
+  const existingRaw = (
+    await run("helm", ["get", "values", "openshell-gateway", ...helmScope, "-o", "json"], options)
+  ).stdout.trim();
+  const parsedExisting = existingRaw ? (JSON.parse(existingRaw) as unknown) : undefined;
+  const existingServer =
+    parsedExisting &&
+    typeof parsedExisting === "object" &&
+    !Array.isArray(parsedExisting) &&
+    "server" in parsedExisting &&
+    parsedExisting.server &&
+    typeof parsedExisting.server === "object" &&
+    !Array.isArray(parsedExisting.server)
+      ? (parsedExisting.server as Record<string, unknown>)
+      : {};
+  const withoutManaged = (items: unknown) =>
+    Array.isArray(items)
+      ? items.filter(
+          (entry): entry is Record<string, unknown> =>
+            typeof entry === "object" &&
+            entry !== null &&
+            (entry as { name?: unknown }).name !== name,
+        )
+      : [];
   const mountPath = "/run/secrets/openshell-audit";
   const values = {
     gatewayConfig: {
@@ -139,8 +183,14 @@ export async function enableOpenShellAudit(
       },
     },
     server: {
-      extraVolumes: [{ name, secret: { secretName: exporter } }],
-      extraVolumeMounts: [{ name, mountPath, readOnly: true }],
+      extraVolumes: [
+        ...withoutManaged(existingServer.extraVolumes),
+        { name, secret: { secretName: exporter } },
+      ],
+      extraVolumeMounts: [
+        ...withoutManaged(existingServer.extraVolumeMounts),
+        { name, mountPath, readOnly: true },
+      ],
     },
   };
   await run(
@@ -150,12 +200,7 @@ export async function enableOpenShellAudit(
       "openshell-gateway",
       chart,
       "--reuse-values",
-      "--namespace",
-      namespace,
-      "--kubeconfig",
-      stack.kubeconfig,
-      "--kube-context",
-      stack.context,
+      ...helmScope,
       "-f",
       "-",
       "--wait",

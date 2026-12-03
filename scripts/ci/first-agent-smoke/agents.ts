@@ -1068,8 +1068,30 @@ export async function allowAgentAuditRead(
   const base = `/namespaces/${stack.namespaceId}`;
   const api = await signInConsole(stack, reader);
   const path = `${base}/agents/${agent.id}/audit-events`;
-  const readAudit = async (signal?: AbortSignal) =>
-    (await api("GET", `${path}?limit=100`, undefined, { signal })) as AgentAuditPage;
+  const readAudit = async (signal?: AbortSignal, cursor?: string): Promise<AgentAuditPage> => {
+    if (cursor !== undefined) {
+      return (await api("GET", `${path}?cursor=${encodeURIComponent(cursor)}`, undefined, {
+        signal,
+      })) as AgentAuditPage;
+    }
+    const first = (await api("GET", `${path}?limit=100`, undefined, { signal })) as AgentAuditPage;
+    const events = [...first.events];
+    let nextCursor = first.nextCursor;
+    for (let pageIndex = 1; nextCursor && pageIndex < 5; pageIndex += 1) {
+      const next = (await api(
+        "GET",
+        `${path}?cursor=${encodeURIComponent(nextCursor)}`,
+        undefined,
+        { signal },
+      )) as AgentAuditPage;
+      events.push(...next.events);
+      if (next.nextCursor === nextCursor) {
+        break;
+      }
+      nextCursor = next.nextCursor;
+    }
+    return { ...first, events, nextCursor };
+  };
   const readMessage = (id: string) => api("GET", `${path}/${id}/message`);
   // The same human session gains access only after the direct Agent grant.
   await assert.rejects(readAudit(), /HTTP 403$/);
@@ -1314,11 +1336,21 @@ export async function assertAgentToolAudit(
             event.details.toolName === toolName,
         );
         if (expected === "admission-refused") {
+          const ran = events.some(
+            (event) =>
+              (event.action === "openclaw.runtime.tool_attempt.started" ||
+                event.action === "openclaw.runtime.tool_attempt.completed") &&
+              event.details.sessionId === sessionId &&
+              event.details.turnId === turnId &&
+              event.details.toolCallId === toolCallId,
+          );
           return (
             admitted === undefined &&
+            !ran &&
             events.some(
               (event) =>
                 event.action === "openclaw.runtime.policy.decided" &&
+                event.outcome === "denied" &&
                 event.details.policy === "gateway_tool_audit" &&
                 event.details.decision === "deny" &&
                 event.details.sessionId === sessionId &&
@@ -1438,6 +1470,11 @@ export async function proveEmbeddedFileToolAudit(
   agent: SmokeAgent,
   revisionId: string,
   { readAudit, readMessage }: AuditReader,
+  scenarios: readonly ("admitted-success" | "admitted-failure" | "admission-refused")[] = [
+    "admitted-success",
+    "admitted-failure",
+    "admission-refused",
+  ],
 ) {
   const gateway = await readyGateway(stack, agent.id, revisionId);
   // OpenClaw refuses to start another turn when an initialized workspace
@@ -1450,7 +1487,7 @@ export async function proveEmbeddedFileToolAudit(
     "Workspace for the installed audit test.",
     false,
   );
-  for (const scenario of ["admitted-success", "admitted-failure", "admission-refused"] as const) {
+  for (const scenario of scenarios) {
     const id = randomUUID();
     const nonce = `OCE_SMOKE_audit-read-${id}`;
     const file = `audit-probe-${id}.txt`;

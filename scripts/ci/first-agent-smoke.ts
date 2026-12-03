@@ -282,8 +282,8 @@ async function smoke() {
     await step("write and read Codex workspace after start", () =>
       checkCodexWorkspaceFile(stack, codex.agent, workspaceAfterStart, { write: true }),
     );
-    await smokeStep("chat-after-start", () =>
-      settleAll([
+    await smokeStep("chat-after-start", async () => {
+      await settleAll([
         async () => {
           await checkHttpTurnAudit(
             stack,
@@ -292,8 +292,13 @@ async function smoke() {
             embeddedReader,
             "embedded-openclaw",
           );
-          await proveEmbeddedFileToolAudit(stack, embedded.agent, embeddedRevision, embeddedReader);
-          await expectPersistedRuntimeAudit(stack, embeddedRevision, await readEmbeddedAudit());
+          await proveEmbeddedFileToolAudit(
+            stack,
+            embedded.agent,
+            embeddedRevision,
+            embeddedReader,
+            ["admitted-success", "admitted-failure"],
+          );
         },
         async () => {
           await chatCodexWithAudit(
@@ -309,8 +314,13 @@ async function smoke() {
           }
           await expectPersistedRuntimeAudit(stack, codexRevision.id, await readCodexAudit());
         },
-      ]),
-    );
+      ]);
+      // withRefusedToolAdmission alters occ.audit_events; run it only after Codex writes settle.
+      await proveEmbeddedFileToolAudit(stack, embedded.agent, embeddedRevision, embeddedReader, [
+        "admission-refused",
+      ]);
+      await expectPersistedRuntimeAudit(stack, embeddedRevision, await readEmbeddedAudit());
+    });
     assert.deepEqual(await apiProcess(stack), servingApi, "the API restarted during enrollment");
     assert.ok(modelDirectory, "First Agent smoke has no controlled provider directory");
     const controlWorkspace = `<!-- First Agent Smoke channel proxy control ${randomUUID()} -->\n`;

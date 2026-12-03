@@ -144,8 +144,16 @@ function answerText(request) {
 
 // A minimal Responses API stream: one assistant message saying READY, or the
 // caller's echoed nonce.
-function answerEvents(model, text) {
-  const id = text.startsWith("OCE_SMOKE_") ? `resp_${text}` : "resp_runtime_probe";
+function answerEvents(model, text, tag) {
+  const candidate =
+    tag ??
+    (text.startsWith("OCE_SMOKE_") ||
+    text.startsWith("AUDIT_TOOL_") ||
+    text.startsWith("AUDIT_READ_")
+      ? text
+      : undefined);
+  const safeTag = candidate?.replace(/[^A-Za-z0-9_-]/gu, "_");
+  const id = safeTag ? `resp_${safeTag}` : "resp_runtime_probe";
   const message = {
     type: "message",
     id: id.replace(/^resp_/, "msg_"),
@@ -211,17 +219,26 @@ function publicReadEvents(model, request) {
   if (!publicReadJourney) {
     return undefined;
   }
-  let input;
+  let body;
   try {
-    input = JSON.parse(request).input;
+    body = JSON.parse(request);
   } catch {
     return undefined;
   }
+  const input = body?.input ?? body?.response?.input;
   if (!Array.isArray(input)) {
     return undefined;
   }
-  const output = input.find(
-    (item) => item.type === "function_call_output" && item.call_id === "public-read-call",
+  const userIndex = input.findLastIndex((item) => item.role === "user");
+  const prompt = JSON.stringify(input[userIndex]?.content ?? "");
+  if (userIndex !== -1 && !prompt.includes("OCE_PUBLIC_READ_JOURNEY")) {
+    return undefined;
+  }
+  const output = input.findLast(
+    (item, index) =>
+      index > userIndex &&
+      item.type === "function_call_output" &&
+      item.call_id === "public-read-call",
   );
   if (output) {
     const result = JSON.stringify(output.output);
@@ -233,7 +250,7 @@ function publicReadEvents(model, request) {
     });
     return answerEvents(model, title ?? "PUBLIC_READ_TOOL_FAILED");
   }
-  if (!request.includes("OCE_PUBLIC_READ_JOURNEY")) {
+  if (!prompt.includes("OCE_PUBLIC_READ_JOURNEY")) {
     return undefined;
   }
   const command = [
@@ -299,8 +316,9 @@ function fileAuditEvents(model, request, caller) {
   );
   if (output) {
     const result = output.output;
+    const resultId = output.call_id.slice("call_audit_read_".length);
     if (result === "OpenClaw Control Plane could not record tool admission.") {
-      return answerEvents(model, "AUDIT_READ_BLOCKED");
+      return answerEvents(model, "AUDIT_READ_BLOCKED", `AUDIT_READ_BLOCKED_${resultId}`);
     }
     const marker = JSON.stringify(result ?? "").match(/AUDIT_TOOL_[a-f0-9-]{36}/u)?.[0];
     if (marker) {
@@ -311,7 +329,6 @@ function fileAuditEvents(model, request, caller) {
     if (typeof result === "string") {
       try {
         const failure = JSON.parse(result);
-        const resultId = output.call_id.slice("call_audit_read_".length);
         if (
           failure?.status === "error" &&
           failure.tool === "read" &&
@@ -319,13 +336,21 @@ function fileAuditEvents(model, request, caller) {
           failure.error.startsWith("File not found: ") &&
           failure.error.endsWith(`/audit-probe-${resultId}.txt.`)
         ) {
-          return answerEvents(model, "AUDIT_READ_FILE_MISSING");
+          return answerEvents(
+            model,
+            "AUDIT_READ_FILE_MISSING",
+            `AUDIT_READ_FILE_MISSING_${resultId}`,
+          );
         }
       } catch {
         // An unexpected reply fails the smoke check below.
       }
     }
-    return answerEvents(model, "AUDIT_READ_UNEXPECTED_RESULT");
+    return answerEvents(
+      model,
+      "AUDIT_READ_UNEXPECTED_RESULT",
+      `AUDIT_READ_UNEXPECTED_RESULT_${resultId}`,
+    );
   }
   if (!id) {
     return undefined;
@@ -334,7 +359,7 @@ function fileAuditEvents(model, request, caller) {
     !Array.isArray(tools) ||
     !tools.some((tool) => tool.type === "function" && tool.name === "read")
   ) {
-    return answerEvents(model, "AUDIT_READ_TOOL_MISSING");
+    return answerEvents(model, "AUDIT_READ_TOOL_MISSING", `AUDIT_READ_TOOL_MISSING_${id}`);
   }
   return functionCallEvents(model, `resp_audit_read_${id}`, {
     id: `fc_audit_read_${id}`,

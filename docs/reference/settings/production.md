@@ -135,8 +135,8 @@ audit listener's service identity and ports. Not an operator input.
 Changing `controlPlaneAudit.enabled` takes effect when Agents are deployed
 or redeployed. See
 [Agent runtime audit](../../guides/topics/audit-log.md#agent-runtime-activity).
-Gateway tool audit uses the Agent state volume for attempt IDs and review
-links. See [local storage limits and recovery](../../guides/topics/agent-runtime-audit.md#recover-local-tool-audit-state).
+Gateway runtime audit uses the Agent state volume for its delivery queue. See
+[local recovery](../../guides/topics/agent-runtime-audit.md#recover-local-tool-audit-state).
 For the `legacy` Sandbox integration, set `controlPlaneAudit.openShellExporterSecret`
 to receive [OpenShell network decisions](../../guides/topics/openshell-audit.md).
 When the OpenShell exporter is enabled, the API requires at least two PostgreSQL

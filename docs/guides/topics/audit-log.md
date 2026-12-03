@@ -112,16 +112,16 @@ chat continues when PostgreSQL cannot save a runtime event.
 
 #### Tools, approvals, and policy
 
-Use the [runtime audit guide](agent-runtime-audit.md#tools-approvals-and-policy)
+Use the [tool, approval, and send audit guide](agent-runtime-audit.md#tools-approvals-and-policy)
 to follow a tool request, policy decision, review, and attempt. To inspect
 permitted tool fields, [open the linked event](#open-the-message-for-a-turn).
 For network decisions, see [OpenShell audit](openshell-audit.md).
 
 ### Recover delayed runtime events
 
-The Gateway retries network errors and HTTP 401, 408, 429, and 5xx after
-15 seconds. HTTP 204 confirms delivery. Other responses hold the event for
-manual retry.
+The Gateway retries HTTP 429 using `Retry-After` (clamped to 1–15 seconds), and
+retries network errors and HTTP 401, 408, and 5xx after 15 seconds. HTTP 204
+confirms delivery. Other responses hold the event for manual retry.
 
 The Gateway refuses a new event if at least 256 events are pending for its
 revision, source, and endpoint, or at least 512 are pending for the Agent.
@@ -190,11 +190,15 @@ SELECT pg_total_relation_size('occ.audit_events') AS used_bytes,
 ```
 
 `accepts_new_events` checks the 100 % limit (`max_bytes`), whereas Gateway
-runtime audit stops at 90 % of `max_bytes`. When `accepts_new_events` is
-`false`, the API can block covered requests or tool dispatches and withhold
-audit pages. The worker stops claiming covered jobs and logs `worker.error`
-with `AUDIT_CAPACITY_EXCEEDED`. The [Gateway queue](#agent-runtime-activity)
-keeps buffering runtime events up to its limits. Preserve existing rows and monitor
+runtime audit stops at 90 % of `max_bytes` (`gateway_runtime_audit_headroom`).
+Synchronous tool admission writes (`tool_attempt.admitted` and managed MCP
+request, policy, and approval writes) hit that 90 % tier, so covered tool
+dispatches are blocked even while `accepts_new_events` is still `true`. When
+`accepts_new_events` is `false`, the API also blocks covered control-plane
+requests, repository and egress send receipts, and audit pages, and the worker
+stops claiming covered jobs and logs `worker.error` with
+`AUDIT_CAPACITY_EXCEEDED`. The [Gateway queue](#recover-delayed-runtime-events)
+keeps buffering asynchronous runtime events up to its limits. Preserve existing rows and monitor
 free disk space separately. A database administrator can provision space, raise
 `occ.control_plane_audit_max_bytes` on the database (positive integer in bytes,
 up to 16 digits), restart the API and worker, and re-run the query.
@@ -253,41 +257,44 @@ pages) and returns `503` without data if that write fails. While Control Plane
 audit is off, the list returns `501`; stored history is readable again when
 audit is on.
 
-### Open the message for a turn
+<a id="open-the-message-for-a-turn"></a>
+
+### Open a linked message or tool content
 
 Ask an Installation administrator to grant your human Principal both
 `read_audit` and `read_audit_content` directly on the Agent (one Role can
-contain both). `read_audit_content` grants access to linked user messages and selected tool
-fields, including chats started by other users.
+contain both). `read_audit_content` grants access to linked turn user messages
+and permitted `tool_content.linked` fields, including chats started by other
+users.
 
 1. List the Agent's audit events and find a turn with `details.messageLink: linked`
    or a `tool_content.linked` event. Other events return `404` without a `reason`.
-2. Request its text using the event's top-level `id`:
+2. Request its content using the event's top-level `id`:
 
 ```http
 GET /namespaces/{namespaceId}/agents/{agentId}/audit-events/{auditEventId}/message
 ```
 
 The [response](../../reference/api.md#get-namespacesnamespaceidagentsagentidauditeventsauditeventidmessage)
-returns the audit event in `data.event` and linked user text in
-`data.message.text`.
-OCC fetches the text from the Gateway on demand and stores only the message ID
-and disclosure record in PostgreSQL.
+returns the audit event in `data.event` and, for a turn event, linked user text
+in `data.message.text` (untruncated, up to 64 KiB). OCC fetches the record from
+the Gateway on demand and stores only the message ID and disclosure record in
+PostgreSQL.
 
-For a `tool_content.linked` event, the same request can return
-`data.message.arguments` for a supported file path or simple file command, or
-`data.message.classifierReason` for a linked review result. The event list omits
-file text, request bodies, and classifier text. A deleted message, inactive
-revision, duplicate call ID, or missing review ID can prevent the read. OCC
-omits unsupported arguments and withholds fields with credential labels or
-a run of at least 20 key or base64 characters that mixes uppercase letters,
-lowercase letters, and digits.
+For a `tool_content.linked` event, the same request returns
+`data.message.arguments` or `data.message.classifierReason`. The event list
+omits file text, request bodies, and classifier text. See
+[Linked tool content and filtering](agent-runtime-audit.md#linked-tool-content-and-filtering)
+for eligible fields, size caps, and secret-filter rules. A deleted message,
+inactive revision, duplicate call ID, conflicting or missing automatic verdict,
+or filtered field prevents the read; sibling text, stdout, or diff truncation in
+chat history does not block reading linked tool fields.
 
 Only calls named in chat history can link content. Dedicated Codex links shell
 commands and Guardian review reasons. Embedded and dedicated OpenClaw link
 arguments and exec review reasons for tools called directly by the model.
-Calls inside a Code Mode `exec` script are absent from chat history and have no
-content link.
+Calls inside a Code Mode `exec` script on a dedicated OpenClaw worker are absent
+from chat history and have no content link.
 
 Browser chat turns link across all three runtimes. OpenClaw HTTP chat links
 single-user-message requests with no earlier conversation entries (sending the
@@ -297,12 +304,12 @@ the completion. `messageLink` is `linked`, `input_hidden`, `input_blocked`,
 `steering_input`, `internal_input`, `multiple_inputs` (conflicting saved inputs),
 `invalid_reference`, or `unknown`.
 
-| Status | What to check                                                                                                                                                        |
-| ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `403`  | Check both direct grants on this Agent.                                                                                                                              |
-| `404`  | `revision_unavailable`: event's revision cannot serve the lookup. `message_unavailable`: history cannot return eligible text within 64 KiB. Neither proves deletion. |
-| `501`  | Installation must use Native IAM, PostgreSQL, and Control Plane audit with managed Gateway routing.                                                                  |
-| `503`  | Gateway lookup or disclosure commit failed. Retry later.                                                                                                             |
+| Status | What to check                                                                                                                                                                                   |
+| ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `403`  | Check both direct grants on this Agent.                                                                                                                                                         |
+| `404`  | `revision_unavailable`: event's revision cannot serve the lookup. `message_unavailable`: history cannot return eligible turn text (≤ 64 KiB) or permitted tool fields. Neither proves deletion. |
+| `501`  | Installation must use Native IAM, PostgreSQL, and Control Plane audit with managed Gateway routing.                                                                                             |
+| `503`  | Gateway lookup or disclosure commit failed. Retry later.                                                                                                                                        |
 
 ## Access and limitations
 

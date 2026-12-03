@@ -319,8 +319,21 @@
                     "label": "Credential Withdrawal"
                   },
                   {
-                    "page": "guides/topics/audit-log",
-                    "label": "Audit Log"
+                    "group": "Audit Log",
+                    "pages": [
+                      {
+                        "page": "guides/topics/audit-log",
+                        "label": "Overview"
+                      },
+                      {
+                        "page": "guides/topics/agent-runtime-audit",
+                        "label": "Tool, Approval, and Send Audit"
+                      },
+                      {
+                        "page": "guides/topics/openshell-audit",
+                        "label": "OpenShell Network Audit"
+                      }
+                    ]
                   }
                 ]
               },
@@ -365,8 +378,6 @@
               }
             ],
             "hidden": [
-              "guides/topics/openshell-audit",
-              "guides/topics/agent-runtime-audit",
               "reference/console/debug-fields",
               "reference/console/theming",
               "reference/console/agent-sharing",

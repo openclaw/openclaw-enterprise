@@ -51,6 +51,30 @@ OpenShell exports observations after enforcement. Acknowledgement follows the
 PostgreSQL commit. Identical retries return one record. A source outage or a
 full exporter queue can cause loss.
 
+## Interface changes
+
+- **`SandboxDriver.enrollStagedHarnessAudit?(context, sandboxId)`:** optional
+  hook on `SandboxDriver` (`packages/contracts/src/drivers/sandbox/index.ts`)
+  used during reconciliation to rebind a retained staged Sandbox—which
+  maintenance does not reprovision—to runtime audit (for example after audit is
+  re-enabled). It resolves without effect when audit is off.
+- **`occ.sandbox_runtime_audit_bindings`:** PostgreSQL table
+  (`migrations/0111_sandbox_audit.sql`) mapping `sandbox_id uuid PRIMARY KEY` to
+  `(namespace_id, agent_id, revision_id)` with a unique constraint on
+  `(namespace_id, agent_id, revision_id)` and a foreign key to
+  `occ.gateway_runtime_audit_grants(namespace_id, agent_id, revision_id) ON DELETE CASCADE ON UPDATE RESTRICT`.
+  `bindSandboxRuntimeAudit` and `unbindSandboxRuntimeAudit` serialize on
+  `occ.agents`, `registerGatewayRuntimeGrant` preserves any live binding across
+  Gateway Secret rotation, and `appendSandboxRuntimeAudit` locks the active
+  Agent and binding `FOR SHARE` before batch-inserting rows.
+- **`openshell_audit_headroom` trigger (75 % tier):** PostgreSQL `BEFORE INSERT`
+  trigger on `occ.audit_events` (`migrations/0111_sandbox_audit.sql`) that calls
+  `occ.guard_audit_append_headroom('75', 'openshell_audit_capacity')` when
+  `kind = 'runtime_activity'` and `details->>'runtimeSource' = 'openshell'`.
+  Refused batches return HTTP `503` (`AUDIT_HEADROOM_EXCEEDED`), keeping
+  headroom for Gateway runtime audit (90 %) and control-plane events and send
+  receipts (100 %).
+
 ## Verification
 
 Check a managed Sandbox through normal deployment, an actual network decision

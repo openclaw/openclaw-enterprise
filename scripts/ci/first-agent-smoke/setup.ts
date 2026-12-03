@@ -582,7 +582,7 @@ export async function withRefusedToolAdmission<T>(
       "statefulset/postgres",
       "-c",
       "postgres",
-      "--since=2m",
+      "--since=5m",
     ]);
     assert.ok(stdout.includes(constraint), "PostgreSQL did not receive the refused tool admission");
     return reply;

@@ -1,8 +1,9 @@
 # Record OpenShell network decisions
 
-Use this procedure with OpenShell 0.1.8 in the same Kubernetes cluster as
-OpenClaw Control Plane (OCC). The Sandbox Driver must use `integrationMode:
-legacy`, which gives each Agent revision a separate Sandbox ID. The exporter
+Use this procedure with OpenShell 0.1.8 or later (pinned release: `0.1.11`) in
+the same Kubernetes cluster as OpenClaw Control Plane (OCC). The Sandbox Driver
+must use `integrationMode: legacy`, which gives each Agent revision a separate
+Sandbox ID. The exporter
 uses this ID to identify the workload. In `service` mode, revisions share a
 Sandbox ID. OCC rejects exporter configuration in this mode because a delayed
 event could belong to the previous revision.
@@ -49,7 +50,8 @@ releases, manage Secrets, and configure workspace network policies.
 Allow DNS and TCP egress from supervisor Pods to the OCC API Pods on the API
 Pod `runtime-audit` target port (`10445`–`10448`, or named port `runtime-audit`).
 The Service exposes port `10445` for the exporter `endpoint`, while the API Pod
-target port can shift when `api.port` or `metrics.port` uses `10445`. The OCC
+target port can shift when `api.port`, `metrics.port`, or `egressAuthority.port`
+uses `10445`. The OCC
 chart accepts supervisor Pods with the labels
 `openshell.ai/managed-by=openshell` and `openshell.ai/boundary-role=supervisor`
 in namespaces labeled `openshell.ai/openclaw-workspace=true`. Restrict who
@@ -85,9 +87,13 @@ decision is one audit row, and nothing deletes audit rows. At 75 % of the limit
 OCC refuses new decisions with HTTP 503 and logs
 `openshell_audit.batch_rejected` with reason `AUDIT_HEADROOM_EXCEEDED`.
 OpenShell retries, then drops the batch and reports the loss. Gateway runtime
-events continue to 90 %, and repository and egress send records to the full
-limit, so Agents can still push and send. Increase the limit or free space to
-record decisions again.
+events stop at 90 % (`gateway_runtime_audit_headroom`). Past 90 %, embedded
+OpenClaw and dedicated Codex Agents (as well as Gateway-hosted and managed MCP
+tools on dedicated OpenClaw) cannot run gated tools because synchronous tool
+admission fails. Between 90 % and 100 %, only control-plane events, OCC
+repository and egress send receipt issuance, and unobserved dedicated OpenClaw
+worker Sandbox tools continue. Increase the limit or free space to record
+decisions again.
 
 OpenShell gives the exporter credential to each supervisor at launch. The
 credential authenticates the OpenShell deployment. A compromised supervisor
@@ -98,16 +104,19 @@ the OCC API and OpenShell Gateway, then deploy fresh Sandboxes.
 ## Verify delivery
 
 Deploy a new Agent revision and perform a tool call that opens a connection.
-Read the [Agent audit log](audit-log.md#agent-runtime-activity). Look for
+Read the [Agent audit log](audit-log.md#read-an-agents-audit-events). Look for
 `openclaw.runtime.policy.decided` with `network_policy`, `allow` or `deny`,
 and the Sandbox ID of the revision. Each row represents one supervisor
 decision. One tool call can open multiple connections. Background traffic
 can produce decisions outside a turn.
 
 OpenShell exports after enforcement. A full queue or an extended outage can
-lose decisions. Each API process handles one export at a time, using at most
-one database connection for exports. While busy it returns HTTP 503
-(`receiver_busy`). OpenShell retries refused batches and eventually drops them.
+lose decisions. Each API process handles one export at a time (up to 101 records
+and 2 MiB per uncompressed `application/x-protobuf` batch; other media types
+return HTTP 415), using at most one database connection for exports. While busy
+it returns HTTP 503 (`receiver_busy`); traffic above the receiver rate limit
+returns HTTP 429 (`RATE_LIMITED`). OpenShell retries refused batches and
+eventually drops them.
 OCC accepts records for an enrolled Sandbox while the revision has an active
 audit grant. The local OCC API logs include the Sandbox ID and count when
 available. To trace a loss to a Sandbox, read the local logs.

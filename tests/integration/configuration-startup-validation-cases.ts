@@ -12,6 +12,7 @@ import { ConfigurationValidationError } from "../../packages/contracts/src/index
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
 import { withEnvironment } from "../helpers/environment.ts";
 import { createInstallationDriverConfiguration as installation } from "../helpers/installation-driver-configuration.ts";
+import { buildSandboxInstallation } from "./sandbox-driver-installation-fixture.ts";
 
 type ValidationConfiguration = ReturnType<typeof installation> & {
   observability?: { url: string };
@@ -577,6 +578,22 @@ export function registerStartupDiagnosticsCases({
     assert.ok(
       corrected.observability.url === "http://192.168.1.1",
       "corrected configuration must preserve the observability URL",
+    );
+  });
+
+  test("refuses OpenShell service integration mode when OCC_CHART_OPENSHELL_AUDIT is enabled", async (t) => {
+    const configuration = buildSandboxInstallation();
+    configuration.drivers.sandbox.configuration.integrationMode = "service";
+    const path = await fixture(t, configuration as unknown as ValidationConfiguration);
+    await assert.rejects(
+      loadInstallationConfiguration({
+        mode: "production",
+        environment: {
+          OCC_CONFIG_PATH: path,
+          OCC_CHART_OPENSHELL_AUDIT: "true",
+        },
+      }),
+      /OpenShell network audit requires a separate Sandbox per revision \(integrationMode: legacy\)\./,
     );
   });
 }
