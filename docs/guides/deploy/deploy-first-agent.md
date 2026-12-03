@@ -212,9 +212,9 @@ jq -n --arg p "$principal" --arg r "$role" --arg s "$modelSource" \
 request POST "$base/agents/$agent/runtime-credentials" --data '{}' > "$RUN_DIR/transport"
 ```
 
-OCC derives the first-deployment network grants for Codex OAuth, Codex PAT,
-and OpenAI API keys without an Installation ceiling entry. Every process in the
-Sandbox can use them. See the exact requests for
+OCC derives the network requests for Codex OAuth, Codex PAT, and OpenAI API
+keys on every deployment, without an Installation ceiling entry. Every process in
+the Sandbox can use them, and a saved exact rule on one of their hosts and ports loses that port. See the exact requests for
 [Codex OAuth](../../reference/credential-sources.md#codex-account-model-requests),
 [Codex PAT](../../reference/credential-sources/managed-static.md#codex-pat),
 and [OpenAI API keys](../../reference/credential-sources/managed-static.md#openai-api-key).

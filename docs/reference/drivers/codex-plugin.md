@@ -68,7 +68,7 @@ When a dedicated Codex Agent selects an enabled hosted plugin, the Driver suppli
 | POST   | `apps/batch`                  | Read app metadata.                                               |
 | POST   | `mcp`                         | Discover and invoke hosted tools.                                |
 
-The Driver uses its recorded catalog to resolve each exact remote ID. With either discovery source, deployment refuses an unrecorded or unavailable selection when an enabled plugin needs these grants. A model-only Agent or an Agent with only disabled selections receives no plugin routes. OCC uses the executable admitted for the Agent's model PAT and checks the Installation ceiling. Package downloads use separate read-only artifact rules and receive no PAT. The shared MCP endpoint accepts requests for multiple apps. Codex enforces the selected app, tool, and approval settings during normal Agent turns.
+The Driver uses its recorded catalog to resolve each exact remote ID. With either discovery source, deployment refuses an unrecorded or unavailable selection when an enabled plugin needs these grants. A model-only Agent or an Agent with only disabled selections receives no plugin routes. On OpenShell, OCC admits them on the model PAT's route for every process in the Sandbox (`/**`), and the Installation ceiling does not gate them. Package downloads use separate read-only artifact rules and receive no PAT. The shared MCP endpoint accepts requests for multiple apps. Codex enforces the selected app, tool, and approval settings during normal Agent turns.
 
 ### Prepare and verify the runtime
 

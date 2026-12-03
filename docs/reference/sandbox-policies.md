@@ -96,9 +96,8 @@ make it exact or remove it. OpenShell also rejects IPv4 literals and path overla
 emits explicit `HEAD` `deny_rules` whenever `GET` is allowed without `HEAD`, and keeps
 `repository` routes on disjoint paths. Upgrading needs no action: an existing exact addition
 for a direct host keeps working and can be removed. The OpenShell compile accepts
-`binary: "/**"` on every credentialed route except Plugin routes; until model routes render it
-themselves, a model route gets it only when an Installation ceiling entry and a saved Agent
-rule both name `/**` for the model host. OCC does not check a Template host against the
+`binary: "/**"` on every credentialed route except Plugin routes, and admission renders model
+routes with it. OCC does not check a Template host against the
 Workspace node enrollment rule, the one rule it adds to a staged OpenShell Sandbox outside the
 Sandbox policy, so do not create a Template for the Installation's Workspace route host. Users cannot submit
 arbitrary provider policy YAML, alter defaults, share policies, or change their

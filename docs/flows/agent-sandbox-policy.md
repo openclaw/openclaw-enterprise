@@ -64,7 +64,7 @@ Installation ceiling and Sandbox wildcard and range support. Preview writes noth
 Validation names failed fields and checks. Stale or denied requests retain resource errors.
 `internal/occclient/transport.go:APIError.Error` prints up to 32 escaped details without Unicode controls.
 
-Model admission derives the preset or Template requests for every process
+On OpenShell, model admission derives the preset or Template requests for every process
 (`/**`); the Installation ceiling does not gate them. Revisions
 store separate network and injection policies. [Source status](../reference/credential-sources.md#implementation-status)
 
