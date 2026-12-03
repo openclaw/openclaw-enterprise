@@ -1640,6 +1640,7 @@ test("Console approves a discovered GitHub account and saves only assigned repos
 
   const { page: editor, agents } = await openRepositoryCreate(t, setup);
   // The administrator can assign the account without selecting any repository.
+  await editor.getByLabel("GitHub account and Client").selectOption("0");
   await editor.getByLabel(/Assign this account to the Agent/).check();
   const created = responseTo(editor, "POST", fixture.origin + agents);
   await editor.getByRole("button", { name: "Save Agent draft" }).click();
@@ -1708,10 +1709,65 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   await editor.getByText("Read-only admitted snapshot.").waitFor();
   await editor.getByText("acme/site · Read-only Git", { exact: true }).waitFor();
 
+  // Both repositories now permit pushes, but only payroll permits opening pull
+  // requests. One installation token cannot express those two Write grants.
+  const path = `/credential-clients/${clients[0].id}/github-app/installations/${fixtureInstallationId}/repositories`;
+  const policy = await fixture.request("GET", path + "?savedOnly=true");
+  const expanded = await fixture.request("PUT", path, {
+    body: {
+      version: policy.data.version,
+      changes: [
+        {
+          repositoryId: "73",
+          repository: "acme/site",
+          namespaces: [{ namespaceId, access: "write" }],
+        },
+        {
+          repositoryId: "74",
+          repository: "acme/payroll",
+          namespaces: [{ namespaceId, access: "write", apiLimits: { pull_requests: "write" } }],
+        },
+      ],
+    },
+  });
+  assert.equal(expanded.status, 200);
+  await memberPage.goto(draft);
+  // Reselect the site because the original review covered Read only.
+  await memberPage.getByRole("button", { name: "Remove acme/site" }).click();
+  await repositoryCheckbox(memberPage, "acme/site").check();
+  await repositoryCheckbox(memberPage, "acme/payroll").check();
+  const siteAccess = memberPage.getByLabel("GitHub access for acme/site");
+  const payrollAccess = memberPage.getByLabel("GitHub access for acme/payroll");
+  const save = memberPage.getByRole("button", { name: "Save repository access" });
+  await siteAccess.selectOption("write");
+  assert.equal(await save.isDisabled(), true);
+  await payrollAccess.selectOption("write");
+  await memberPage
+    .getByRole("alert")
+    .filter({ hasText: /opening pull requests/ })
+    .waitFor();
+  assert.equal(await save.isDisabled(), true);
+  await siteAccess.selectOption("read");
+  await payrollAccess.selectOption("read");
+  const both = responseTo(memberPage, "PATCH", fixture.origin + agents + "/" + agent.id);
+  await save.click();
+  const read = await both;
+  assert.equal(read.status(), 200, await read.text());
+  assert.deepEqual(
+    (await read.json()).data.repositoryAccess.repositories
+      .map(({ repository, access }: { repository: string; access: string }) => [repository, access])
+      .sort(),
+    [
+      ["acme/payroll", "read"],
+      ["acme/site", "read"],
+    ],
+  );
+
   // A name change must not silently approve a new path when the draft reopens.
   github.setRepositories([{ repositoryId: "73", repository: "acme/renamed" }]);
   await memberPage.goto(draft);
   await memberPage.getByRole("button", { name: "Remove acme/site" }).click();
+  await memberPage.getByRole("button", { name: "Remove acme/payroll" }).click();
   const removed = responseTo(memberPage, "PATCH", fixture.origin + agents + "/" + agent.id);
   await memberPage.getByRole("button", { name: "Save repository access" }).click();
   const update = await removed;
@@ -1732,6 +1788,36 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   // Stop GitHub. Remove the Namespace grant and account approval independently.
   githubServer.close();
   githubServer.closeAllConnections();
+
+  // Even the only available account is optional. A failed live check blocks
+  // a Git assignment, but clearing it lets the administrator save a model-only draft.
+  const { page: draftPage, requests } = await openRepositoryCreate(t, setup);
+  const account = draftPage.getByLabel("GitHub account and Client");
+  const saveDraft = draftPage.getByRole("button", { name: "Create Agent", exact: true });
+  await account.waitFor();
+  await waitForEnabled(saveDraft);
+  assert.deepEqual(
+    requests
+      .filter(({ path }) => path.startsWith(agents + "/repository-options"))
+      .map(({ path }) => path),
+    [agents + "/repository-options"],
+  );
+  await account.selectOption("0");
+  await draftPage.getByText(/Repository choices could not be loaded/).waitFor();
+  assert.equal(await saveDraft.isDisabled(), true);
+  await account.selectOption({ label: "No GitHub account" });
+  await openCreateTab(draftPage, "basics");
+  await draftPage.getByLabel("Agent name", { exact: true }).fill("Model only");
+  const modelOnly = responseTo(draftPage, "POST", fixture.origin + agents);
+  await saveDraft.click();
+  const result = await modelOnly;
+  assert.equal(result.status(), 201, await result.text());
+  const modelAgent = (await result.json()).data;
+  assert.equal(modelAgent.harnessAuth.method, "credential_source");
+  assert.equal(modelAgent.repositoryAccess.githubAppClientId, undefined);
+  assert.equal(modelAgent.repositoryAccess.githubInstallationId, undefined);
+  assert.deepEqual(modelAgent.repositoryAccess.repositories, []);
+
   await manage.click();
   await access.getByRole("button", { name: "Review saved access" }).click();
   await access.getByText(/GitHub was not checked/).waitFor();
@@ -1776,6 +1862,15 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   const shared = await register("Shared");
   const site = { repositoryId: "73", repository: "acme/site" };
   const payroll = { repositoryId: "74", repository: "acme/payroll" };
+  // Open a searchable account so a save must preserve the administrator's filter.
+  github.setRepositories([
+    site,
+    payroll,
+    ...[75, 76, 77, 78].map((id) => ({
+      repositoryId: String(id),
+      repository: "acme/project-" + id,
+    })),
+  ]);
   const read = async (path: string) =>
     (await fixture.request("GET", path + "?savedOnly=true")).data;
   // An existing Client grants Write on site. A separate administrator action
@@ -1792,11 +1887,14 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
 
   const { page } = await newPage(t, fixture);
   await login(page, fixture, "/console/credentials/credential-clients?namespace=" + namespaceId);
+  const requests = apiRequests(page, fixture.origin);
   await page.getByRole("button", { name: "Manage repositories for Shared" }).click();
   const access = page.getByRole("dialog", { name: "GitHub repository access" });
+  const search = access.getByLabel("Find a repository");
   const assign = access.getByLabel("Assign a Namespace");
   const engineering = access.getByLabel("Repository grants", { exact: true });
   const save = access.getByRole("button", { name: "Save repository access" });
+  await search.fill("site");
   await access.getByRole("button", { name: /acme\/site.*No access/ }).click();
   await assign.selectOption(namespaceId);
   await engineering.selectOption("read");
@@ -1807,16 +1905,29 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   await access.getByRole("button", { name: /acme\/site.*2 Namespaces/ }).click();
   await engineering.selectOption("none");
   await save.click();
+  await access.getByRole("button", { name: /acme\/site.*Operations/ }).waitFor();
+  assert.equal(await search.inputValue(), "site");
+  await search.clear();
   await access.getByRole("button", { name: /acme\/payroll/ }).click();
   await access.getByText(/Installation policy limits this repository to Read/).waitFor();
   await assign.selectOption(namespaceId);
+  await engineering.selectOption("read");
+  await save.click();
+  await access.getByRole("button", { name: /acme\/payroll.*Read/ }).click();
   assert.deepEqual(await engineering.locator("option").allTextContents(), ["No access", "Read"]);
+  await engineering.selectOption("none");
+  await save.click();
+  await access.getByRole("button", { name: /acme\/payroll.*No access/ }).waitFor();
+  // OCC checks GitHub on new grants. Returning to this list needs no second discovery.
+  assert.equal(pathRequests(requests, "GET", shared).length, 1);
 
   // The saved view lists this Client's grants. A limit alone gives it no access.
-  await access.getByRole("button", { name: "Back to repositories" }).click();
   await access.getByRole("button", { name: "Review saved access" }).click();
   await access.getByRole("button", { name: /acme\/site.*Operations.*Saved only/ }).waitFor();
   assert.equal(await access.getByRole("button", { name: /acme\/payroll/ }).count(), 0);
+  github.setRepositories([site, payroll, { repositoryId: "79", repository: "acme/docs" }]);
+  await access.getByRole("button", { name: "Check GitHub again" }).click();
+  await access.getByRole("button", { name: /acme\/docs.*No access/ }).waitFor();
   const restricted = { ...payroll, installationLimit: "read", namespaces: [] };
   assert.deepEqual((await read(scoped)).limits, [original, restricted]);
   assert.deepEqual((await read(shared)).limits, [

@@ -2185,11 +2185,10 @@ function openShellGitCase(mode: "configured" | "live") {
 
     // Another caller may create Sources but cannot operate the first caller's exact Git Source.
     // It must receive its own finite Source instead of reusing or gaining access to that Source.
-    const creatorRoleId = `role-${randomUUID()}`;
-    await pool.query("INSERT INTO occ.iam_roles (id,name,permissions) VALUES ($1,$2,$3::jsonb)", [
-      creatorRoleId,
+    const { id: creatorId, headers: creatorHeaders } = await namespaceMember(
+      { app, pool, inject, namespaceId },
       "Repository Source creator",
-      JSON.stringify([
+      [
         { action: "create", resourceKind: "credential_source" },
         { action: "deploy", resourceKind: "agent" },
         { action: "read", resourceKind: "agent" },
@@ -2199,22 +2198,7 @@ function openShellGitCase(mode: "configured" | "live") {
         { action: "read", resourceKind: "namespace" },
         { action: "read", resourceKind: "sandbox_policy" },
         { action: "update", resourceKind: "sandbox_policy" },
-      ]),
-    ]);
-    const creatorCredentials = {
-      email: `creator-${randomUUID()}@example.test`,
-      password: randomUUID(),
-    };
-    const creatorAccount = await inject("POST", "/api/auth/accounts", {
-      ...creatorCredentials,
-      name: "Repository Source creator",
-      roleId: creatorRoleId,
-    });
-    assert.equal(creatorAccount.statusCode, 201, creatorAccount.body);
-    const creatorId = creatorAccount.json().data.principalId;
-    await pool.query(
-      "INSERT INTO occ.iam_access_bindings (id,namespace_id,identity_subject_id,role_id) VALUES ($1,$2,$3,$4)",
-      [`binding-${randomUUID()}`, namespaceId, creatorId, creatorRoleId],
+      ],
     );
     const modelOperatorRole = await request("POST", `${base}/iam/roles`, {
       name: "Exact model Source operator",
@@ -2229,11 +2213,6 @@ function openShellGitCase(mode: "configured" | "live") {
       resourceId: modelSource.id,
     });
     assert.equal(modelOperator.statusCode, 201, modelOperator.body);
-    const creatorSession = await signInToControllerApp(app, creatorCredentials);
-    const creatorHeaders = {
-      host: new URL(creatorSession.origin).host,
-      ...authenticatedHeaders(creatorSession),
-    };
     const creatorRequest = (method: "GET" | "POST", url: string, payload?: object) =>
       app.inject({
         method,
@@ -4858,13 +4837,16 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       assert.equal(option.displayName, fixtureRepository);
       assert.equal(option.githubSelection.repository, fixtureRepository);
       assert.equal(option.githubSelection.access, "write");
+      assert.deepEqual(option.githubSelection.apiLimits, { pull_requests: "write" });
       assert.equal(option.githubAccess, undefined);
       const selected = {
         ...assigned,
         repositories: [
           {
             repositoryRef: option.repositoryRef,
-            ...option.githubSelection,
+            repository: option.githubSelection.repository,
+            review: option.githubSelection.review,
+            access: "write",
           },
         ],
       };

@@ -100,6 +100,12 @@ function repositoryDescription(value: string | undefined) {
     : null;
 }
 
+function optionDescription(entry: RepositoryOption) {
+  return entry.githubSelection?.apiLimits?.pull_requests === "write"
+    ? "Write also permits opening pull requests."
+    : entry.description;
+}
+
 function grantIdentity(name: string, description?: string) {
   return element(
     "span",
@@ -329,6 +335,7 @@ export function createRepositoryFields(
     }
   }
   const pair = element("select", { id: "github-installation" });
+  const savedAssignment = Boolean(initial.agentId && intent?.githubInstallationId);
   const account = element("p", { hidden: true });
   const keepPair = element("input", {
     type: "checkbox",
@@ -433,7 +440,7 @@ export function createRepositoryFields(
         (item) =>
           `${item.accountLogin} · ${item.clientName} · Installation ${item.githubInstallationId}`,
       );
-      if (index === 0 && installations.length === 1) {
+      if (savedAssignment && index === 0 && installations.length === 1) {
         pairField.hidden = true;
         account.hidden = false;
         account.textContent = "GitHub account · " + names[0];
@@ -443,10 +450,10 @@ export function createRepositoryFields(
       pair.replaceChildren(
         element(
           "option",
-          { value: "-1", disabled: true },
+          { value: "-1", disabled: savedAssignment },
           selectedInstallationId && index === -1
             ? "Saved installation unavailable"
-            : "Select a GitHub account",
+            : "No GitHub account",
         ),
         ...installations.map((item, i) =>
           element(
@@ -607,7 +614,12 @@ export function createRepositoryFields(
   function selectDefault(ref: string) {
     const limit = githubLimit(option(ref));
     if (limit && !grants.has(ref)) {
-      grants.set(ref, installations ? { ...limit, access: "read" } : limit);
+      grants.set(
+        ref,
+        limit.review
+          ? { repository: limit.repository, review: limit.review, access: "read" }
+          : limit,
+      );
     }
   }
   const effective = (ref: string) =>
@@ -1058,7 +1070,7 @@ export function createRepositoryFields(
           scoped() && !scopedName
             ? element("span", { className: "hint" }, "Requires profile access")
             : null,
-          repositoryDescription(entry.description),
+          repositoryDescription(optionDescription(entry)),
           showReference || readOnly
             ? element(
                 "span",
@@ -1234,7 +1246,7 @@ export function createRepositoryFields(
           element(
             "div",
             { className: "repository-grant" },
-            grantIdentity(label, available ? entry?.description : undefined),
+            grantIdentity(label, available && entry ? optionDescription(entry) : undefined),
             !available
               ? element(
                   "p",
@@ -1457,7 +1469,7 @@ export function createRepositoryFields(
     return (
       state.discovery === "ready" &&
       (state.selected.size > 0 || keepPair.checked) &&
-      !mixedAccess() &&
+      !permissionConflict() &&
       [...state.selected.keys()].every((ref) => !invalid(ref)) &&
       (!scoped() || validClient())
     );
@@ -1478,9 +1490,9 @@ export function createRepositoryFields(
       (installations ? pair : clientSelect).focus();
       return false;
     }
-    if (mixedAccess()) {
-      validation.textContent =
-        "Choose the same Git access for every repository in this Agent version.";
+    const conflict = permissionConflict();
+    if (conflict) {
+      validation.textContent = conflict;
       validation.hidden = false;
       section.focus();
       return false;
@@ -1551,6 +1563,7 @@ export function createRepositoryFields(
   async function load(clearSelections = false, forPair = false): Promise<{ kind: LoadResult }> {
     const generation = ++loadGeneration;
     state.discovery = "loading";
+    validation.hidden = true;
     // A new catalog must not inherit filters or pages whose controls may disappear.
     resetSearch();
     retry.hidden = true;
@@ -1593,15 +1606,7 @@ export function createRepositoryFields(
         installations = pairs as GitHubInstallation[];
         mode.value = "scoped";
         chooseDefault = false;
-        if (
-          !query &&
-          !selectedInstallationId &&
-          installations.length === 1 &&
-          !state.selected.size
-        ) {
-          selectedClientId = installations[0]!.githubAppClientId;
-          selectedInstallationId = installations[0]!.githubInstallationId;
-        }
+        // Only a retained or explicitly chosen account needs a live GitHub check.
         if (!query && installations.some(assigned)) {
           return load(clearSelections, true);
         }
@@ -1642,7 +1647,6 @@ export function createRepositoryFields(
       state.discovery = "ready";
       choices.setAttribute("aria-busy", "false");
       loadedAfterReset = clearSelections;
-      showReadyStatus();
       revealInvalidSelections();
       render();
       onChange(false);
@@ -1709,11 +1713,13 @@ export function createRepositoryFields(
       showSetupLink();
     } else {
       setStatusTone(status, "danger");
-      status.textContent =
-        `Repository choices could not be loaded. ${describeFailure(error)} ` +
-        (initial.agentId && intent?.githubInstallationId
-          ? "Remove saved selections to reduce access, or retry before granting access."
-          : `Retry repository choices before ${initial.agentId ? "saving repository access" : "creating an Agent"}.`);
+      let next = `Retry repository choices before ${initial.agentId ? "saving repository access" : "creating an Agent"}.`;
+      if (savedAssignment) {
+        next = "Remove saved selections to reduce access, or retry before granting access.";
+      } else if (selectedInstallationId) {
+        next = "Retry, or select No GitHub account to clear this draft’s repository choices.";
+      }
+      status.textContent = `Repository choices could not be loaded. ${describeFailure(error)} ${next}`;
     }
     retry.hidden = clearSelections || ["draft-only", "not-configured"].includes(state.discovery);
     revealInvalidSelections();
@@ -1727,37 +1733,59 @@ export function createRepositoryFields(
     };
   }
 
-  function mixedAccess() {
-    return (
-      !!installations &&
-      new Set([...state.selected.keys()].map((ref) => grants.get(ref)?.access)).size > 1
-    );
+  function permissionConflict() {
+    if (!installations || withdrawing()) {
+      return;
+    }
+    // One installation token covers the selection. Read never includes pull request creation.
+    const permissions = new Set<string>();
+    for (const ref of state.selected.keys()) {
+      const access = grants.get(ref)?.access;
+      if (access) {
+        const canPublish = option(ref)?.githubSelection?.apiLimits?.pull_requests === "write";
+        permissions.add(access === "write" && canPublish ? "publish" : access);
+      }
+    }
+    if (permissions.size > 1) {
+      return permissions.has("read")
+        ? "Choose the same Git access for every repository. You can select Read-only Git for all."
+        : "Write allows opening pull requests on only some selected repositories. Choose Read-only Git for all, or keep only repositories with matching permissions.";
+    }
   }
+
+  function accountStatus(accounts: GitHubInstallation[]) {
+    if (!accounts.length) {
+      return "No GitHub account is available. Ask an Installation administrator to assign access. You can continue without repositories.";
+    }
+    if (!selectedInstallationId) {
+      return "Choose a GitHub account to see permitted repositories.";
+    }
+    if (!accounts.some(assigned)) {
+      return "The saved GitHub account is unavailable. Remove its selections or ask an Installation administrator to review access.";
+    }
+    if (!state.options.length) {
+      return "No repositories are available for this account in this Namespace.";
+    }
+    return "Select repositories for this Agent. Each starts with Read-only Git. Deployment checks access again.";
+  }
+
   function showReadyStatus() {
     if (installations) {
-      status.textContent = !installations.length
-        ? "No GitHub account is available. Ask an Installation administrator to assign access. You can continue without repositories."
-        : !selectedInstallationId
-          ? "Choose a GitHub account to see permitted repositories."
-          : !installations.some(assigned)
-            ? "The saved GitHub account is unavailable. Remove its selections or ask an Installation administrator to review access."
-            : !state.options.length
-              ? "No repositories are available for this account in this Namespace."
-              : mixedAccess()
-                ? "Choose the same Git access for every repository. A GitHub installation token uses one permission level."
-                : "Select repositories for this Agent. Each starts with Read-only Git. Deployment checks access again.";
-      setStatusTone(status, mixedAccess() ? "danger" : null);
+      status.textContent = accountStatus(installations);
+      const conflict = permissionConflict();
+      validation.textContent = conflict ?? "";
+      validation.hidden = !conflict;
     } else if (!state.options.length) {
       const next = loadedAfterReset
         ? " Start a new draft to continue without repository access."
         : " You can continue without repository access.";
       status.textContent = `No approved repositories are available for this Namespace. Ask your Namespace operator about missing repositories.${next}`;
+    } else if (scoped()) {
+      status.textContent = "Select approved repositories and choose Git read or write access.";
     } else {
-      status.textContent = scoped()
-        ? "Select approved repositories and choose Git read or write access."
-        : loadedAfterReset
-          ? "Select current repositories and an authorization level to retry this Agent, or start a new draft."
-          : "Select repositories for this Agent. Leave all unselected to continue without repository access.";
+      status.textContent = loadedAfterReset
+        ? "Select current repositories and an authorization level to retry this Agent, or start a new draft."
+        : "Select repositories for this Agent. Leave all unselected to continue without repository access.";
     }
   }
 
@@ -1829,6 +1857,7 @@ export function createRepositoryFields(
     access: accessIntent,
     recordSuccessfulSave,
     validate,
+    permissionConflict,
     hasValidSelection,
     setDisabled,
     // Keep scoped intent for comparison with the refreshed catalog. Clearing it

@@ -1,7 +1,12 @@
 import { createHash } from "node:crypto";
 
 import type { GitHubAppEnrollment } from "../drivers/token-service/github-app-source.ts";
-import type { LiveRepositoryPolicy, PlatformReadView } from "@openclaw-enterprise/occ";
+import {
+  effectiveGitHubGrant,
+  type LiveRepositoryPolicy,
+  type LiveRepositorySelection,
+  type PlatformReadView,
+} from "@openclaw-enterprise/occ";
 
 import { StrandsBoxSandboxDriver } from "../drivers/sandbox/strands-box/driver.ts";
 import { GitHubRepositoryPolicy } from "../drivers/repo/github/policy.ts";
@@ -60,31 +65,23 @@ export function composeLiveRepositoryPolicy(
       installationId,
     );
     const limits = [];
-    const options = new Map<
-      string,
-      { repository: string; review: string; allowedAccess: "read" | "write"; publish: boolean }
-    >();
+    const options = new Map<string, LiveRepositorySelection>();
     const approved: GitHubRepositoryRegistration[] = [];
     for (const limit of repositories) {
-      const grant = limit.namespaces.find((entry) => entry.namespaceId === namespaceId);
-      if (!grant || limit.installationLimit === "none") {
+      const grant = effectiveGitHubGrant(limit, namespaceId);
+      if (!grant) {
         continue;
       }
       const repository = limit.repository.toLowerCase();
       const repositoryId = limit.repositoryId;
-      const access =
-        contents === "write" && grant.access === "write" && limit.installationLimit !== "read"
-          ? "write"
-          : "read";
-      const publish =
+      const access = contents === "write" ? grant.access : "read";
+      const apiLimits =
         access === "write" &&
         grant.apiLimits?.pull_requests === "write" &&
-        installation.permissions.pull_requests === "write";
-      const permissions = {
-        metadata: "read",
-        contents: access,
-        ...(publish && { pull_requests: "write" }),
-      };
+        installation.permissions.pull_requests === "write"
+          ? { pull_requests: "write" as const }
+          : undefined;
+      const permissions = { metadata: "read", contents: access, ...apiLimits };
       const review = createHash("sha256")
         .update(
           JSON.stringify([
@@ -101,12 +98,7 @@ export function composeLiveRepositoryPolicy(
           ]),
         )
         .digest("hex");
-      options.set(repositoryId, {
-        repository,
-        review,
-        allowedAccess: access,
-        publish,
-      });
+      options.set(repositoryId, { repository, access, review, ...(apiLimits && { apiLimits }) });
       // Even without an Installation cap the network ceiling lists only
       // repositories this Namespace was granted through the approved account.
       limits.push({ repository, access } as const);
@@ -120,7 +112,7 @@ export function composeLiveRepositoryPolicy(
             profiles: ["github-repository"],
             nativeGit: "v1",
             permissions,
-            ...(publish && { apiLimits: { pull_requests: "write" } }),
+            ...(apiLimits && { apiLimits }),
           },
         ],
       });

@@ -7,6 +7,7 @@ import {
   type GitHubAppDiscovery,
   type GitHubNamespaceAccess,
   type GitHubRepositoryDiscovery,
+  type GitHubRepositoryLimit,
   type TokenServiceDriver,
 } from "@openclaw-enterprise/contracts";
 import { githubAppInstance } from "./credential-client-instance.ts";
@@ -101,6 +102,21 @@ export function canGrant(installation: GitHubAppInstallation, grant: GitHubNames
   );
 }
 
+/** An Installation limit can narrow a Namespace grant, but can never supply one. */
+export function effectiveGitHubGrant(
+  limit: GitHubRepositoryLimit | undefined,
+  namespaceId: string,
+): GitHubNamespaceAccess | undefined {
+  if (!limit || limit.installationLimit === "none") {
+    return undefined;
+  }
+  const grant = limit.namespaces.find((entry) => entry.namespaceId === namespaceId);
+  if (grant && limit.installationLimit === "read") {
+    return { namespaceId, access: "read" };
+  }
+  return grant;
+}
+
 function sameAccount(left: GitHubAppInstallation, right: GitHubAppInstallation) {
   return (
     !right.suspended &&
@@ -156,15 +172,13 @@ export async function withdrawOutsidePolicy(
           (r) =>
             r.repositoryId === pin?.repositoryId && r.repository.toLowerCase() === grant.repository,
         );
-        const assignment = limit?.namespaces.find((n) => n.namespaceId === revision.namespaceId);
+        const assignment = effectiveGitHubGrant(limit, revision.namespaceId);
         return (
           !assignment ||
-          limit?.installationLimit === "none" ||
           (grant.access === "write" &&
-            (assignment.access !== "write" || limit?.installationLimit === "read")) ||
-          (grant.access === "write" &&
-            source.scope.permissions.pull_requests === "write" &&
-            !assignment.apiLimits)
+            (assignment.access !== "write" ||
+              (source.scope.permissions.pull_requests === "write" &&
+                assignment.apiLimits?.pull_requests !== "write")))
         );
       });
     },
@@ -385,7 +399,7 @@ export async function discoverGitHubRepositories(
   owner: (expected?: string) => TokenServiceDriver,
   signal: AbortSignal,
   actorId: string,
-): Promise<GitHubRepositoryDiscovery | Error> {
+): Promise<(GitHubRepositoryDiscovery & { paths: ReadonlyMap<string, string> }) | Error> {
   const { id } = client;
   const { driver, key, fixed } = await stored(state, client, owner);
   const approval = client.installations.find((i) => i.installationId === installationId);
@@ -438,7 +452,7 @@ export async function discoverGitHubRepositories(
   await withdrawRepositories(state, id, installationId, (ref, path) => paths.get(ref) !== path);
   const cancelled = signal.aborted;
   await auditDiscovery(state, actorId, id, cancelled, installationId);
-  return cancelled ? new GitHubDiscoveryUnavailableError("incomplete") : current;
+  return cancelled ? new GitHubDiscoveryUnavailableError("incomplete") : { ...current, paths };
 }
 
 async function withdrawRepositories(

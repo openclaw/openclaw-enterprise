@@ -1295,7 +1295,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       clientId: access.githubAppClientId!,
       appId: registration.appId,
       installationId: registration.installationId,
-      ...(live && { live: true as const, policyVersion: live.version }),
+      ...(live && { policyVersion: live.version }),
       permissions: registration.permissions,
       repositoryRefs: access.repositories.map(({ repositoryRef }) => repositoryRef),
       matches: (source) => registration.resolveGrants(source) !== undefined,

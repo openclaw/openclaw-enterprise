@@ -1926,10 +1926,11 @@ export const createAgentProvisioningScenarios = {
     credentialSourceTypes: modelCredentialSourceTypes,
     actions: [
       ...managedStaticForm.slice(0, -1),
+      { selector: "#github-installation", value: "0" },
       { selector: 'input[data-repository-ref="7101"]', click: true },
     ],
     description:
-      "The only assigned GitHub account appears directly. Engineering can select acme/site for Read-only Git. Unassigned repositories are absent.",
+      "The assigned account offers two repositories. Only Write on acme/docs permits opening pull requests. Select Write on both to see why they cannot share one token. Read-only Git works for both.",
   },
   createGitHubRepositoryGrants: {
     group: "Pages/Create Agent",

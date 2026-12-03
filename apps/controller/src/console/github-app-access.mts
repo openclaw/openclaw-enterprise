@@ -7,7 +7,7 @@ import type {
   GitHubRepositoryLimit,
   Namespace,
 } from "@openclaw-enterprise/contracts";
-import { INSTALLATION_ADMINISTRATION, requestFailure } from "./api-client.mjs";
+import { INSTALLATION_ADMINISTRATION, requestFailure, responseFields } from "./api-client.mjs";
 import { sameValue } from "./carry.mjs";
 import { button, element, field, setStatusTone } from "./dom.mjs";
 import type { ConsolePageContext } from "./page-context.mjs";
@@ -203,12 +203,7 @@ export function openGitHubAccess(
           () => void load(item, !savedOnly),
           namespaces,
           client.namespaceId,
-          (change) =>
-            void save(
-              url,
-              { version: data.version, changes: [change] },
-              () => void load(item, savedOnly, "Saved access for " + change.repository + "."),
-            ),
+          (body, done) => void save(url, body, done),
         );
       } else {
         const choices = installationChoices(
@@ -288,14 +283,16 @@ export function openGitHubAccess(
     }
     status.textContent = "Saving access…";
     setStatusTone(status, null);
-    let result: unknown;
     try {
-      result = await context.request(url, {
+      const result = await context.request(url, {
         ...INSTALLATION_ADMINISTRATION,
         method: "PUT",
         expectedStatus: 200,
         body,
       });
+      if (current()) {
+        done(result);
+      }
     } catch (cause) {
       const failure = requestFailure(cause);
       setStatusTone(status, "danger");
@@ -303,15 +300,11 @@ export function openGitHubAccess(
         (failure.serverMessage || "Could not confirm the change.") +
         " Reopen the list to check saved access before trying again.";
       status.focus();
-      return;
     } finally {
       pending = content.disabled = false;
       for (const action of actions.querySelectorAll("button")) {
         action.disabled = false;
       }
-    }
-    if (current()) {
-      done(result);
     }
   }
   dialog.addEventListener("cancel", (event) => {
@@ -352,8 +345,12 @@ function repositoryEditor(
   switchView: () => void,
   namespaces: readonly Namespace[],
   fixedNamespaceId: string | undefined,
-  save: (change: GitHubRepositoryChange) => void,
+  save: (
+    body: { version: string; changes: GitHubRepositoryChange[] },
+    done: (result: unknown) => void,
+  ) => void,
 ) {
+  let version = data.version;
   const limits = new Map(data.limits.map((item) => [item.repositoryId, item]));
   const saved = data.limits.filter((item) => item.namespaces.length);
   const savedOnly = data.repositories === undefined;
@@ -457,12 +454,15 @@ function repositoryEditor(
     const addField = field({ label: "Assign a Namespace", control: add });
     const changedName = !!previous?.namespaces.length && previous.repository !== item.repository;
     const confirmName = element("input", { type: "checkbox" });
-    const cancel = button("Back to repositories", () => {
+    function showList() {
       editor.hidden = true;
       editor.replaceChildren();
       browser.hidden = back.hidden = false;
       cancel.remove();
       submit.remove();
+    }
+    const cancel = button("Back to repositories", () => {
+      showList();
       row.focus();
     });
     function change(): GitHubRepositoryChange {
@@ -484,7 +484,27 @@ function repositoryEditor(
         namespaces: selected,
       };
     }
-    const submit = button("Save repository access", () => save(change()), { tone: "primary" });
+    function submitChange() {
+      const next = change();
+      save({ version, changes: [next] }, (result) => {
+        const updated = responseFields(result).version;
+        if (typeof updated !== "string" || !updated || updated === version) {
+          throw new Error("Missing updated repository policy version.");
+        }
+        version = updated;
+        // OCC accepts the exact Namespace grants or rejects the save. The independent
+        // Installation limit still applies, even when the last grant is removed.
+        limits.set(item.repositoryId, { ...previous, ...next });
+        if (offline && !next.namespaces.length) {
+          all.delete(item.repositoryId);
+        }
+        showList();
+        results();
+        status.textContent = "Saved access for " + next.repository + ".";
+        status.focus();
+      });
+    }
+    const submit = button("Save repository access", submitChange, { tone: "primary" });
     function update() {
       addField.hidden = !canAssign || add.options.length < 2;
       const next = change().namespaces;

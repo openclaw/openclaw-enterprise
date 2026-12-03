@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 
 import type {
+  GitHubNamespaceAccess,
   RepositoryAccess,
   RepositoryOption,
   RepositoryNetworkPolicyCeiling,
@@ -10,7 +11,11 @@ import type {
 import { immutableCopy } from "@openclaw-enterprise/utils";
 import { exactNamespace } from "./resource-scope.ts";
 import { validRepositoryAccess } from "./repository-credential-validation.ts";
-import { discoverGitHubRepositories, requireLiveClient } from "./github-discovery.ts";
+import {
+  discoverGitHubRepositories,
+  effectiveGitHubGrant,
+  requireLiveClient,
+} from "./github-discovery.ts";
 import { ResourceStateConflictError } from "./errors.ts";
 import type { PlatformStateStore } from "./ports/platform-state-store.ts";
 import type { PlatformReadView } from "./ports/platform-read-view.ts";
@@ -28,18 +33,19 @@ export interface GitHubAssignment {
   readonly githubInstallationId: string;
 }
 
-export interface LiveRepositoryOption {
+export interface LiveRepositorySelection extends Pick<
+  GitHubNamespaceAccess,
+  "access" | "apiLimits"
+> {
   readonly repository: string;
   readonly review: string;
-  readonly allowedAccess: "read" | "write";
-  readonly publish: boolean;
 }
 
 /** An immutable projection for one operation. Each evaluator closes over the same policy. */
 export interface LiveRepositoryPolicy {
   readonly version: string;
   readonly policy: InstallationRepositoryAdmission["policy"];
-  readonly options: ReadonlyMap<string, LiveRepositoryOption>;
+  readonly options: ReadonlyMap<string, LiveRepositorySelection>;
   readonly ceiling: RepositoryNetworkPolicyCeiling;
   readonly prepare: PrepareStagedRepositorySource;
   readonly projectCeiling: StagedRepositoryCeiling;
@@ -80,6 +86,13 @@ export function onlyRemovesRepositories(
   );
 }
 
+export function gitHubSelectionPermission(
+  selection: LiveRepositorySelection,
+  access = selection.access,
+) {
+  return access === "write" && selection.apiLimits?.pull_requests === "write" ? "publish" : access;
+}
+
 function verifySelection(access: RepositoryAccess, current: LiveRepositoryPolicy) {
   const permissions = new Set<string>();
   for (const item of access.repositories) {
@@ -89,11 +102,11 @@ function verifySelection(access: RepositoryAccess, current: LiveRepositoryPolicy
       !item.access ||
       option.review !== item.review ||
       option.repository !== item.repository ||
-      (item.access === "write" && option.allowedAccess !== "write")
+      (item.access === "write" && option.access !== "write")
     ) {
       staleRepositoryPolicy();
     }
-    permissions.add(item.access === "write" && option.publish ? "publish" : item.access);
+    permissions.add(gitHubSelectionPermission(option, item.access));
   }
   // One GitHub token covers the entire selection. A renamed peer could otherwise
   // take the path of the writable repository before OCC observes the rename.
@@ -133,12 +146,7 @@ export async function verifyGitHubMembership(
   if (discovered instanceof Error) {
     throw discovered;
   }
-  return new Map(
-    discovered.repositories.map(({ repositoryId, repository }) => [
-      repositoryId,
-      repository.toLowerCase(),
-    ]),
-  );
+  return discovered.paths;
 }
 
 export type RepositoryDraftReview = Readonly<{
@@ -148,11 +156,7 @@ export type RepositoryDraftReview = Readonly<{
 
 export interface RepositoryPicker {
   readonly options: readonly (RepositoryOption & {
-    readonly githubSelection?: {
-      readonly repository: string;
-      readonly access: "read" | "write";
-      readonly review: string;
-    };
+    readonly githubSelection?: LiveRepositorySelection;
   })[];
   readonly notConfigured?: true;
   readonly githubInstallations?: readonly (GitHubAssignment & {
@@ -358,13 +362,7 @@ export function createLiveRepositoryOperations(
             client.id,
             installation.installationId,
           );
-          if (
-            policy.repositories.some(
-              (repo) =>
-                repo.installationLimit !== "none" &&
-                repo.namespaces.some((grant) => grant.namespaceId === namespaceId),
-            )
-          ) {
+          if (policy.repositories.some((repo) => effectiveGitHubGrant(repo, namespaceId))) {
             pairs.push({
               ...pair,
               clientName: client.displayName,
@@ -398,19 +396,14 @@ export function createLiveRepositoryOperations(
       }
     };
     const current = await currentPolicy(principalId, namespaceId, pair, authorize);
-    const catalog = await current.policy.listCatalog({ namespaceId });
     // Editors need the exact selection they can save. The configured picker
     // separately controls disclosure of the underlying network policy.
-    const options = catalog.options.map(({ repositoryRef, displayName, allowedProfiles }) => {
-      const { repository, review, allowedAccess, publish } = current.options.get(repositoryRef)!;
-      return {
-        repositoryRef,
-        displayName,
-        allowedProfiles,
-        githubSelection: { repository, access: allowedAccess, review },
-        ...(publish && { description: "Write also permits opening pull requests." }),
-      };
-    });
+    const options = Array.from(current.options, ([repositoryRef, githubSelection]) => ({
+      repositoryRef,
+      displayName: githubSelection.repository,
+      allowedProfiles: ["github-repository"],
+      githubSelection,
+    })).sort((a, b) => a.repositoryRef.localeCompare(b.repositoryRef, "en"));
     return { options, githubInstallations };
   }
 

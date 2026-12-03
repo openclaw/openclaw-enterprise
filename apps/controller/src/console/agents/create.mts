@@ -3602,8 +3602,9 @@ function renderAgentForm(
           "Credential Sources require a ready Namespace. Saving the Agent is unavailable until then.";
       } else if (!modeUnavailable && repositories.scoped()) {
         if (!repositories.hasValidSelection()) {
-          nextStatus =
-            "Select a GitHub App Client and approved repository access before saving the Agent draft.";
+          nextStatus = repositories.permissionConflict()
+            ? "Resolve the permission mismatch in Repositories before saving the Agent draft."
+            : "Select a GitHub App Client and approved repository access before saving the Agent draft.";
         } else {
           nextStatus = repositories.bindings().length
             ? "Save the Agent and its GitHub access as a draft. OCE prepares the credential Source when you deploy."

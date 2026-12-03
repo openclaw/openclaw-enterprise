@@ -16,6 +16,12 @@ each Namespace Read or Write through that Client and GitHub account. Write
 can include pull request creation if the administrator explicitly allows it.
 Changing a grant here leaves other Clients alone.
 
+OCC reads the full GitHub list, including when it checks a selected repository
+at deployment. Each list can span at most 100 pages of 20 entries. If the App
+has more installations or an installation has more repositories, the affected
+check fails even when the requested entry appears on the first page. OCC never
+uses a partial list to approve access.
+
 Assign at most 1,000 repositories per Namespace for a Client and GitHub account.
 The administrator assigns one Client and GitHub installation to the Agent.
 An editor can select up to 16 eligible repositories by name. Use one Git access

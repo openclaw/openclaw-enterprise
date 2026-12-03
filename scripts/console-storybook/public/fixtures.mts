@@ -731,8 +731,19 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
                   allowedProfiles: ["github-repository"],
                   githubSelection: {
                     repository: "acme/site",
-                    access: "read",
+                    access: "write",
                     review: "a".repeat(64),
+                  },
+                },
+                {
+                  repositoryRef: "7102",
+                  displayName: "acme/docs",
+                  allowedProfiles: ["github-repository"],
+                  githubSelection: {
+                    repository: "acme/docs",
+                    access: "write",
+                    apiLimits: { pull_requests: "write" },
+                    review: "b".repeat(64),
                   },
                 },
               ]

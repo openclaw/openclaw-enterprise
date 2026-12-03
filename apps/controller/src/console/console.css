@@ -5167,7 +5167,7 @@ html:has(#create-agent-form) {
 }
 .repository-grant > .field {
   min-width: 0;
-  width: 10.5rem;
+  width: 12rem;
   margin: 0;
 }
 .repository-grant select {

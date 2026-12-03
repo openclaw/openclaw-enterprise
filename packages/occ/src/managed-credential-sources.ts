@@ -52,6 +52,7 @@ import {
   type RemovedAccessBinding,
 } from "./iam-policy-cleanup.ts";
 import {
+  gitHubSelectionPermission,
   verifyGitHubMembership,
   staleRepositoryPolicy,
   type LoadRepositoryPolicy,
@@ -287,7 +288,7 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
                 if (!option) {
                   staleRepositoryPolicy();
                 }
-                permissions.add(JSON.stringify([option.allowedAccess, option.publish]));
+                permissions.add(gitHubSelectionPermission(option));
                 reviewed.set(repositoryId, option.repository);
               }
               if (permissions.size !== 1) {
@@ -476,18 +477,18 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
       readonly installationId: string;
       readonly repositoryRefs: readonly string[];
       readonly permissions: Readonly<Record<string, string>>;
-      readonly live?: true;
       readonly policyVersion?: string;
       readonly matches: (source: Readonly<GitHubAppInstallationCredentialSource>) => boolean;
     },
   ): Promise<string> {
     const instanceId = currentTokenServiceInstanceId();
+    const installationId = input.policyVersion === undefined ? undefined : input.installationId;
     await validateDeploymentGitHubAppClient(
       namespaceId,
       input.clientId,
       input.appId,
       undefined,
-      input.live ? input.installationId : undefined,
+      installationId,
     );
     const eligibleSources = await dependencies.transactions.read(async (state) =>
       (await state.credentialSources.listCredentialSources(namespaceId)).filter(
@@ -539,7 +540,7 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
         type: "github-app-installation",
         clientId: input.clientId,
         name: `GitHub repository access ${crypto.randomUUID()}`,
-        ...(input.live && { installationId: input.installationId }),
+        ...(installationId !== undefined && { installationId }),
         repositoryRefs: input.repositoryRefs,
       },
       (resource, phase) => ({

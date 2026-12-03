@@ -117,16 +117,16 @@ graph TD
 
 ### 1. Project choices and resolve Namespace policy during Agent admission
 
-Without a registry, `packages/occ/src/github-administration.ts:createGitHubAdministration`
-checks Installation authority. TokenService verifies the supplied key before registration.
-`packages/occ/src/github-discovery.ts:discoverGitHubRepositories` checks the account.
-TokenService signs in OCC, lists repositories and revokes the temporary metadata token.
+Without a registry, `packages/occ/src/github-administration.ts:createGitHubAdministration` checks Installation authority.
+TokenService verifies the key and signs in OCC. When someone selects an account,
+`packages/occ/src/github-discovery.ts:discoverGitHubRepositories` verifies it, lists repositories and revokes the
+temporary token. The Console keeps the list after a grant save. Reopen to refresh.
 
 `apps/controller/src/composition/live-repository-policy.ts:composeLiveRepositoryPolicy`
 applies Namespace grants and [optional limits across Clients](../reference/repository-credentials/access-levels.md#optional-installation-limit-across-clients).
-After discovery, `packages/occ/src/agent-drafts.ts:prepareUpdateAgent` holds
-session and IAM authority through the save. Deployment rechecks IDs, names
-and permissions even on reuse.
+The picker and OCC require matching token permissions. After discovery,
+`packages/occ/src/agent-drafts.ts:prepareUpdateAgent` holds session and IAM authority through save.
+Deployment rechecks IDs, names and permissions even on reuse.
 On saved or observed loss, `packages/occ/src/github-withdrawal.ts:withdrawGitHubRepositoryAccess`
 records [withdrawal](../reference/credential-sources/withdrawal.md) for affected queued
 and active revisions. OpenShell renewal runs independently.
