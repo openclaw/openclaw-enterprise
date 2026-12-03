@@ -1,7 +1,9 @@
 import type {
   AgentRevision,
   ComputeRevisionContext,
+  CredentialProxyDriver,
   HarnessAuthSnapshot,
+  SandboxDriver,
 } from "../../packages/contracts/src/index.ts";
 import type { createKubernetesClientConfiguration } from "../../apps/controller/src/drivers/kubernetes/client.ts";
 import { workspaceSetupFixture } from "../helpers/kubernetes-workspace-setup.ts";
@@ -27,6 +29,7 @@ import {
 } from "../helpers/kubernetes-routed-scenarios.mjs";
 import {
   observedResource,
+  podTemplate,
   policyRules,
   renderedPolicies,
   resourceRecord,
@@ -37,6 +40,43 @@ type KubernetesSdk = Awaited<ReturnType<typeof createKubernetesClientConfigurati
 type Deployment = Awaited<
   ReturnType<InstanceType<KubernetesSdk["AppsV1Api"]>["readNamespacedDeployment"]>
 >;
+
+type StagedProxyCalls = Pick<
+  CredentialProxyDriver,
+  "deployProxy" | "getDeploymentStatus" | "removeDeployment"
+>;
+
+export function createStagedCredentialRegistration<
+  Sandbox extends Pick<SandboxDriver, "id" | "implementation">,
+>(
+  sandbox: Sandbox,
+  overrides: Partial<StagedProxyCalls> & {
+    configureDeployment(
+      ...args: Parameters<CredentialProxyDriver["configureDeployment"]>
+    ): Promise<void>;
+  },
+) {
+  const { id, implementation } = sandbox;
+  const proxy = {
+    id,
+    implementation,
+    capability: "credential_proxy_delivery" as const,
+    async deployProxy() {
+      return {};
+    },
+    async getDeploymentStatus(): ReturnType<CredentialProxyDriver["getDeploymentStatus"]> {
+      return { state: "ready" };
+    },
+    async removeDeployment() {},
+    ...overrides,
+  };
+  return {
+    ref: { id, implementation, configurationId: "a".repeat(64) },
+    require(capability: "sandbox" | "credential_proxy_delivery") {
+      return capability === "sandbox" ? sandbox : proxy;
+    },
+  };
+}
 
 export function checkExactAccountTokenEgress() {
   const driver = createKubernetesComputeDriver(
@@ -149,40 +189,30 @@ export async function checkCanonicalGatewayChannelSecret() {
       uid: source.metadata.uid,
     },
   };
-  assert.deepEqual(
-    await driver["deliverGatewaySecrets"](
+  function deliver(candidate = projection) {
+    return driver["deliverGatewaySecrets"](
       revision,
       { name: namespace, plane: "execution" },
       { name: target, plane: "execution" },
-      [projection],
-    ),
-    [projection],
-  );
+      [candidate],
+    );
+  }
+  assert.deepEqual(await deliver(), [projection]);
   assert.equal(records.length, 0, "direct references must not create copies");
+
   source.metadata.uid = "replaced-secret";
+  await assert.rejects(deliver(), /Gateway credential source is unavailable/);
+  assert.equal(records.length, 0, "a replaced source must not create a copy");
+
+  source.metadata.uid = projection.backendRef.uid;
   await assert.rejects(
-    driver["deliverGatewaySecrets"](
-      revision,
-      { name: namespace, plane: "execution" },
-      { name: target, plane: "execution" },
-      [projection],
-    ),
-    /Gateway credential source is unavailable/,
-  );
-  await assert.rejects(
-    driver["deliverGatewaySecrets"](
-      revision,
-      { name: namespace, plane: "execution" },
-      { name: target, plane: "execution" },
-      [
-        {
-          ...projection,
-          backendRef: { ...projection.backendRef, namespaceName: "another-tenant" },
-        },
-      ],
-    ),
+    deliver({
+      ...projection,
+      backendRef: { ...projection.backendRef, namespaceName: "another-tenant" },
+    }),
     /outside the admitted scope/,
   );
+  assert.equal(records.length, 0, "an out-of-scope source must not create a copy");
 }
 
 export async function checkGatewayCredentialAggregateLimit() {
@@ -241,31 +271,65 @@ export async function checkGatewayCredentialAggregateLimit() {
 export async function checkPodModelCredentialPlacement(embedded: boolean) {
   const { driver, revision, objects } = workspaceSetupFixture(embedded, false);
   await driver.prepareRevision(revision, { ...authContext(revision), secretEnvironment: [] });
+  assertModelCredentialPlacement(objects, embedded ? "gateway" : "agent");
+}
+
+function assertModelCredentialPlacement(
+  objects: CredentialWorkspace["objects"],
+  receiver: "gateway" | "agent",
+  modelEnvironment: "OPENAI_API_KEY" | "CODEX_ACCESS_TOKEN" = "OPENAI_API_KEY",
+  modelSecret?: ReturnType<typeof observedResource>["metadata"],
+) {
   const workloads = [...objects.values()].filter(({ kind }) => kind === "Deployment");
-  assert.equal(workloads.length, embedded ? 1 : 2);
+  assert.equal(workloads.length, receiver === "gateway" ? 1 : 2);
   let modelConsumers = 0;
   for (const workload of workloads) {
     const template = (workload.spec as Deployment["spec"])?.template;
-    assert.ok(template?.spec);
-    for (const container of template.spec.containers) {
-      for (const environment of container.env ?? []) {
-        const ref = environment.valueFrom?.secretKeyRef;
+    assert.ok(template?.spec, "each Deployment must have a Pod spec");
+    const pod = template.spec;
+    const namespace = workload.metadata.namespace;
+    for (const container of [...pod.containers, ...(pod.initContainers ?? [])]) {
+      for (const { name, value, valueFrom } of container.env ?? []) {
+        const ref = valueFrom?.secretKeyRef;
+        if (name === "OPENAI_API_KEY" || name === "CODEX_ACCESS_TOKEN") {
+          assert.equal(name, modelEnvironment, `unexpected model variable on ${container.name}`);
+          assert.ok(ref && value === undefined, `${name} must use a Secret reference`);
+          assert.ok(
+            container.name === receiver && pod.containers.includes(container),
+            `${name} must be on the ${receiver} container`,
+          );
+          assert.equal(
+            template.metadata?.labels?.["openclaw.dev/workload-role"],
+            receiver,
+            `${name} must be on the ${receiver} Pod`,
+          );
+          assert.ok(ref.key === modelEnvironment, `${name} must reference the method-specific key`);
+          modelConsumers += 1;
+        }
         if (!ref) {
           continue;
         }
-        const secret = objects.get(`Secret:${workload.metadata.namespace}:${ref.name}`);
-        assert.ok(secret, `${environment.name} must resolve in the Pod namespace`);
-        assert.ok(ref.key && secret.data?.[ref.key]);
-        if (environment.name === "OPENAI_API_KEY") {
-          const receiver = embedded ? "gateway" : "agent";
-          assert.equal(container.name, receiver);
-          assert.equal(template.metadata?.labels?.["openclaw.dev/workload-role"], receiver);
-          modelConsumers += 1;
+        const secret = objects.get(`Secret:${namespace}:${ref.name}`);
+        assert.ok(secret, `${name} must resolve in the Pod namespace`);
+        assert.ok(ref.key && secret.data?.[ref.key], `${name} must resolve a populated Secret key`);
+        if (modelSecret !== undefined) {
+          const referencesModel =
+            namespace === modelSecret.namespace &&
+            ref.name === modelSecret.name &&
+            ref.key === modelEnvironment;
+          const modelVariable = name === modelEnvironment;
+          assert.equal(
+            referencesModel,
+            modelVariable,
+            modelVariable
+              ? `${name} must reference the verified model Secret`
+              : `${name} must not alias ${modelEnvironment}`,
+          );
         }
       }
     }
   }
-  assert.equal(modelConsumers, 1);
+  assert.equal(modelConsumers, 1, `exactly one ${modelEnvironment} reference is required`);
 }
 
 type CredentialWorkspace = {
@@ -368,23 +432,19 @@ export async function checkDedicatedModelCredentialPreparation(method: ModelCred
   const gatewayNamespace = kubernetesNamespaceName(tenant.id);
   assert.equal(gatewayNamespace, namespace);
   const values = [...objects.values()];
-  const gateway = observedResource(
-    values.find(
-      ({ kind, metadata }) => kind === "Deployment" && metadata.name.startsWith("gateway-"),
-    ),
-    "Deployment",
-  );
-  const harness = observedResource(
-    values.find(
-      ({ kind, metadata }) => kind === "Deployment" && metadata.name.startsWith("agent-"),
-    ),
-    "Deployment",
-  );
-  const template = resourceRecord(
-    resourceRecord(gateway.spec, "Gateway Deployment spec").template,
-    "Gateway Pod template",
-  );
-  const gatewayPod = resourceRecord(template.spec, "Gateway Pod spec");
+  function findResource(kind: string, prefix: string, expectedNamespace?: string) {
+    const resource = values.find(
+      (item) =>
+        item.kind === kind &&
+        item.metadata.name.startsWith(prefix) &&
+        (expectedNamespace === undefined || item.metadata.namespace === expectedNamespace),
+    );
+    assert.ok(resource, `expected stored ${kind} with name starting with ${prefix}`);
+    return resource;
+  }
+  const gateway = findResource("Deployment", "gateway-");
+  const harness = findResource("Deployment", "agent-");
+  const gatewayPod = resourceRecord(podTemplate(gateway).spec, "Gateway Pod spec");
   const volumes = resourceRecords(gatewayPod.volumes, "Gateway volumes");
   const configurationVolume = volumes.find(({ name }) => name === "openclaw-configuration");
   const configurationName = asRecord(configurationVolume?.configMap)?.name;
@@ -425,16 +485,7 @@ export async function checkDedicatedModelCredentialPreparation(method: ModelCred
     env.APP_SERVER_URL?.value,
     `ws://agent-${digest(revision.agentId)}.${namespace}.svc:18790`,
   );
-  assert.equal(env.OPENAI_API_KEY, undefined);
-  const copied = observedResource(
-    values.find(
-      ({ kind, metadata }) =>
-        kind === "Secret" &&
-        metadata.namespace === gatewayNamespace &&
-        metadata.name.startsWith("transport-"),
-    ),
-    "Secret",
-  );
+  const copied = findResource("Secret", "transport-", gatewayNamespace);
   assert.ok(copied.data);
   assert.deepEqual(Object.keys(copied.data), ["app-server-token"]);
   assert.equal(
@@ -446,22 +497,18 @@ export async function checkDedicatedModelCredentialPreparation(method: ModelCred
     key: "value",
     optional: false,
   });
-  const material = observedResource(
-    values.find(
-      ({ kind, metadata }) =>
-        kind === "Secret" &&
-        metadata.namespace === namespace &&
-        metadata.name.startsWith("harness-secrets-"),
-    ),
-    "Secret",
-  );
+  const material = findResource("Secret", "harness-secrets-", namespace);
   assert.ok(material.data);
   assert.deepEqual(Object.keys(material.data).sort(), [modelEnvironment, "app-server-token"]);
   assert.equal(JSON.stringify(harness).includes("channel-source"), false);
   assert.equal(JSON.stringify(harness).includes("gateway-password"), false);
   const model = observedResource(objects.get(`Secret:${controlNamespace}:occ-model-key`), "Secret");
   assert.ok(model.data);
-  assert.equal(material.data[modelEnvironment], model.data.value);
+  assert.ok(
+    material.data[modelEnvironment] === model.data.value,
+    "projected model credential must match the canonical Secret",
+  );
+  assertModelCredentialPlacement(objects, "agent", modelEnvironment, material.metadata);
 
   // Replacing the canonical Secret invalidates the admitted UID before another Deployment write.
   const writesBefore = records.length;
@@ -475,20 +522,8 @@ export async function checkDedicatedModelCredentialPreparation(method: ModelCred
     false,
   );
 
-  const gatewayClaim = observedResource(
-    values.find(
-      ({ kind, metadata }) =>
-        kind === "PersistentVolumeClaim" && metadata.name.startsWith("gateway-state-"),
-    ),
-    "PersistentVolumeClaim",
-  );
-  const harnessClaim = observedResource(
-    values.find(
-      ({ kind, metadata }) =>
-        kind === "PersistentVolumeClaim" && metadata.name.startsWith("workspace-"),
-    ),
-    "PersistentVolumeClaim",
-  );
+  const gatewayClaim = findResource("PersistentVolumeClaim", "gateway-state-");
+  const harnessClaim = findResource("PersistentVolumeClaim", "workspace-");
   assert.equal(gatewayClaim.metadata.namespace, gatewayNamespace);
   assert.equal(harnessClaim.metadata.namespace, namespace);
   for (const record of records.filter((item) => item.kind !== "Secret")) {

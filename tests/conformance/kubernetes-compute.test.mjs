@@ -148,6 +148,7 @@ import {
   checkExactAccountTokenEgress,
   checkPodModelCredentialPlacement,
   checkStoppedRevisionCredentialCleanup,
+  createStagedCredentialRegistration,
 } from "./kubernetes-credential-delivery-cases.ts";
 import {
   checkDedicatedPredecessorPolicyRetirement,
@@ -347,90 +348,52 @@ test(
 );
 
 test("repository capability admits only configured Compute-owned native topologies", () => {
+  const repositoryCredentials = {
+    namespace: "repository-service",
+    podLabels: { app: "repository" },
+    port: 8443,
+  };
   const configured = options({
     runtime: { transportSecretPrefix: "transport", gatewayStorageClassName: "local-path" },
-    network: {
-      ...options().network,
-      repositoryCredentials: {
-        namespace: "repository-service",
-        podLabels: { app: "repository" },
-        port: 8443,
-      },
-    },
+    network: { ...options().network, repositoryCredentials },
   });
+  // Construct every driver outside the refusal assertions: only validation may reject.
   const driver = new KubernetesComputeDriver(configured);
-  const dualCluster = new KubernetesComputeDriver({
-    ...configured,
-    gatewayRouting: {
-      hostname: "gateway.example.test",
-      gatewayName: "gateway",
-      gatewayNamespace: "system",
-      envoyNamespace: "envoy",
-    },
-    network: Object.fromEntries(
-      Object.entries(configured.network).filter(([key]) => key !== "gatewayClients"),
-    ),
-    executionCluster: {
-      authentication: {
-        mode: "kubeconfig",
-        kubeconfigPath: "/fixture/execution",
-        context: "execution",
-      },
-      harnessRouting: {
-        hostname: "harness.example.test",
-        gatewayName: "harness",
-        gatewayNamespace: "system",
-        envoyNamespace: "envoy",
-      },
-      network: {
-        dns: configured.network.dns,
-        harnessEndpointCidrs: ["192.0.2.2/32"],
-        gatewayEndpointCidrs: ["192.0.2.1/32"],
-        pluginStatusProxySourceCidrs: ["192.0.2.2/32"],
-      },
-    },
+  const { runtime: _runtime, ...withoutRuntime } = configured;
+  const noRuntime = new KubernetesComputeDriver(withoutRuntime);
+  const noEndpoint = new KubernetesComputeDriver({ ...configured, network: options().network });
+  const withSandbox = new KubernetesComputeDriver(configured, {
+    sandboxDriver: { id: "sandbox", implementation: "sandbox", capability: "sandbox" },
   });
-  assert.throws(
-    () => dualCluster.validateRepositoryCredentialSupport(),
-    /not supported by the experimental two-cluster profile/,
-  );
+  const routed = twoClusterOptions();
+  const dualCluster = new KubernetesComputeDriver({
+    ...routed,
+    network: { ...routed.network, repositoryCredentials },
+  });
+  assert.throws(() => dualCluster.validateRepositoryCredentialSupport(), {
+    message:
+      "Repository credential delivery is not supported by the experimental two-cluster profile.",
+  });
+
+  const unsupported = {
+    message:
+      "Repository credentials require a configured Kubernetes runtime and credential endpoint without a SandboxDriver.",
+  };
   for (const [id, mode] of [
     ["openclaw", "embedded"],
     ["codex", "dedicated"],
   ]) {
     const harness = { id, mode, version: "1.0.0" };
-    assert.doesNotThrow(() => driver.validateRepositoryCredentials(harness));
+    driver.validateRepositoryCredentials(harness);
     assert.throws(
       () => driver.validateRepositoryCredentials(harness, "selected-sandbox"),
-      /without a SandboxDriver/,
-    );
-    // Each Driver misses one prerequisite: a runtime, the credential endpoint, or the
-    // absence of a SandboxDriver.
-    const { runtime: _runtime, ...withoutRuntime } = configured;
-    const unsupported = {
-      message:
-        "Repository credentials require a configured Kubernetes runtime and credential endpoint without a SandboxDriver.",
-    };
-    assert.throws(
-      () => new KubernetesComputeDriver(withoutRuntime).validateRepositoryCredentials(harness),
       unsupported,
     );
-    assert.throws(
-      () =>
-        new KubernetesComputeDriver({
-          ...configured,
-          network: options().network,
-        }).validateRepositoryCredentials(harness),
-      unsupported,
-    );
-    const sandboxDriver = { id: "sandbox", implementation: "sandbox", capability: "sandbox" };
-    assert.throws(
-      () =>
-        new KubernetesComputeDriver(configured, { sandboxDriver }).validateRepositoryCredentials(
-          harness,
-        ),
-      { code: "SANDBOX_REPOSITORY_RECIPIENT_UNVERIFIED" },
-    );
+    assert.throws(() => noRuntime.validateRepositoryCredentials(harness), unsupported);
+    assert.throws(() => noEndpoint.validateRepositoryCredentials(harness), unsupported);
+    assert.throws(() => withSandbox.validateRepositoryCredentials(harness), {
+      code: "SANDBOX_REPOSITORY_RECIPIENT_UNVERIFIED",
+    });
   }
   for (const [id, mode] of [
     ["codex", "embedded"],
@@ -981,31 +944,11 @@ async function verifyNativeCodexStartup(t, { sourceType, loginMode, providerPat 
       return { state: "starting" };
     },
   };
-  const proxy = {
-    id: sandbox.id,
-    implementation: sandbox.implementation,
-    capability: "credential_proxy_delivery",
-    async deployProxy() {
-      return {};
-    },
+  const owner = createStagedCredentialRegistration(sandbox, {
     async configureDeployment() {
       assert.fail("Worker configures the credential binding");
     },
-    async getDeploymentStatus() {
-      return { state: "ready" };
-    },
-    async removeDeployment() {},
-  };
-  const owner = {
-    ref: {
-      id: sandbox.id,
-      implementation: sandbox.implementation,
-      configurationId: "a".repeat(64),
-    },
-    require(capability) {
-      return capability === "sandbox" ? sandbox : proxy;
-    },
-  };
+  });
   const fixture = dedicatedFirstDeployFixture({
     sandboxDriver: sandbox,
     credentialDeliveryRegistration: owner,
@@ -1042,7 +985,7 @@ async function verifyNativeCodexStartup(t, { sourceType, loginMode, providerPat 
       },
       executionAdmission: { version: 8, mode: "standalone" },
       credentialDeployment: {
-        proxyDriverId: proxy.id,
+        proxyDriverId: owner.ref.id,
         driver: owner.ref,
         networkAccessPolicy: {
           allowed: grants.map(({ binary, host, ports }) => ({ binary, host, ports })),
@@ -1166,29 +1109,9 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
         requirements = context.requirements;
         throw captured;
       });
-      const proxy = {
-        id: sandbox.id,
-        implementation: sandbox.implementation,
-        capability: "credential_proxy_delivery",
-        async deployProxy() {
-          return {};
-        },
+      const registration = createStagedCredentialRegistration(sandbox, {
         async configureDeployment() {},
-        async getDeploymentStatus() {
-          return { state: "ready" };
-        },
-        async removeDeployment() {},
-      };
-      const registration = {
-        ref: {
-          id: sandbox.id,
-          implementation: sandbox.implementation,
-          configurationId: "a".repeat(64),
-        },
-        require(capability) {
-          return capability === "sandbox" ? sandbox : proxy;
-        },
-      };
+      });
       const auth = {
         method: "credential_source",
         sourceId: "cs_model",
@@ -1291,7 +1214,7 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
               repositoryNetworkPolicy: admitRepositoryNetworkPolicy(grants, grants),
             },
             credentialDeployment: {
-              proxyDriverId: proxy.id,
+              proxyDriverId: registration.ref.id,
               driver: registration.ref,
               bindings: [model, repository],
               networkAccessPolicy: { allowed: [modelRequest, ...repositoryRequests] },
@@ -1926,33 +1849,14 @@ test("staged Compute prepares mixed model and HTTP Plugin credential projections
       return { state: "starting" };
     },
   };
-  const proxy = {
-    id: sandbox.id,
-    implementation: sandbox.implementation,
-    capability: "credential_proxy_delivery",
-    async deployProxy() {
-      return {};
-    },
+  const registration = createStagedCredentialRegistration(sandbox, {
     async configureDeployment() {
       assert.fail("Worker owns credential configuration");
-    },
-    async getDeploymentStatus() {
-      return { state: "ready" };
     },
     async removeDeployment(_context, removal) {
       removals.push(removal);
     },
-  };
-  const registration = {
-    ref: {
-      id: sandbox.id,
-      implementation: sandbox.implementation,
-      configurationId: "a".repeat(64),
-    },
-    require(capability) {
-      return capability === "sandbox" ? sandbox : proxy;
-    },
-  };
+  });
   const harnessAuth = stagedAuth;
   const modelSource = {
     ...pluginSource,
@@ -2009,7 +1913,7 @@ test("staged Compute prepares mixed model and HTTP Plugin credential projections
       },
       executionAdmission: { version: 8, mode: "standalone" },
       credentialDeployment: {
-        proxyDriverId: proxy.id,
+        proxyDriverId: registration.ref.id,
         driver: registration.ref,
         networkAccessPolicy: {
           allowed: [
@@ -2078,19 +1982,18 @@ test("staged Compute prepares mixed model and HTTP Plugin credential projections
     driver.withdrawCredentialSource(revision, { ...pluginSource, namespaceId: "other" }, signal),
     { code: "CREDENTIAL_WITHDRAWAL_OWNERSHIP_CONFLICT" },
   );
+  assert.deepEqual(removals, []);
+  const removal = { targetRef: target, bindingRefs: [pluginBinding.bindingRef] };
   const withdrawn = { sourceId: pluginSource.id, state: "revoked" };
   assert.deepEqual(
     await driver.withdrawCredentialSource(revision, pluginSource, signal),
     withdrawn,
   );
+  assert.deepEqual(removals, [removal]);
   assert.deepEqual(
     await driver.withdrawCredentialSource(revision, pluginSource, signal, { recheck: true }),
     withdrawn,
   );
-  const removal = {
-    targetRef: target,
-    bindingRefs: [pluginBinding.bindingRef],
-  };
   assert.deepEqual(removals, [removal, removal]);
 
   // The trusted Worker omits the withdrawn optional binding on the next reconciliation.
@@ -2221,10 +2124,7 @@ test("staged Compute prepares an idle target, activates the Harness, and publish
       state.providerPod = undefined;
     },
   };
-  const proxyDriver = {
-    id: sandboxDriver.id,
-    implementation: sandboxDriver.implementation,
-    capability: "credential_proxy_delivery",
+  const selectedOwner = createStagedCredentialRegistration(sandboxDriver, {
     async deployProxy() {
       events.push("deploy-proxy");
       return {};
@@ -2254,17 +2154,7 @@ test("staged Compute prepares an idle target, activates the Harness, and publish
         throw boundRemovalFailure;
       }
     },
-  };
-  const selectedOwner = {
-    ref: {
-      id: sandboxDriver.id,
-      implementation: sandboxDriver.implementation,
-      configurationId: "a".repeat(64),
-    },
-    require(capability) {
-      return capability === "sandbox" ? sandboxDriver : proxyDriver;
-    },
-  };
+  });
   const context = {
     harnessAuth: auth,
     workspaceSetup: {
@@ -2293,7 +2183,7 @@ test("staged Compute prepares an idle target, activates the Harness, and publish
     },
     executionAdmission: { version: 8, mode: "standalone" },
     credentialDeployment: {
-      proxyDriverId: proxyDriver.id,
+      proxyDriverId: selectedOwner.ref.id,
       driver: selectedOwner.ref,
       networkAccessPolicy: {
         allowed: [{ binary: grant.binary, host: grant.host, ports: grant.ports }],
@@ -2441,6 +2331,7 @@ test("staged Compute prepares an idle target, activates the Harness, and publish
   workspaceRefused = true;
   assert.equal((await prepare()).runtimeFailure.code, "WORKSPACE_SETUP_REFUSED");
   workspaceRefused = false;
+  const prepareStart = events.length;
   const prepared = await prepare();
   assert.equal(prepared.preparedForCredentialActivation, true);
   assert.ok(events.includes("workspace-setup"), "the ready Sandbox must initialize its workspace");
@@ -2455,9 +2346,13 @@ test("staged Compute prepares an idle target, activates the Harness, and publish
   assert.ok(events.indexOf("network-status") < events.indexOf("apply-network"));
   assert.ok(events.indexOf("apply-network") < events.indexOf("proxy-ready"));
   assert.ok(events.indexOf("apply-network") < events.lastIndexOf("prepare-launch"));
-  assert.ok(events.indexOf("workspace-setup") < events.lastIndexOf("prepare-launch"));
-  assert.ok(events.lastIndexOf("network-status") < events.lastIndexOf("prepare-launch"));
-  assert.ok(events.lastIndexOf("proxy-status") < events.lastIndexOf("prepare-launch"));
+  const prepareEvents = events.slice(prepareStart);
+  const launch = prepareEvents.indexOf("prepare-launch");
+  for (const event of ["workspace-setup", "network-status", "proxy-status"]) {
+    const observed = prepareEvents.lastIndexOf(event);
+    assert.ok(observed >= 0, `successful preparation must record ${event}`);
+    assert.ok(observed < launch, `${event} must precede launch`);
+  }
   assert.equal(objects.has(key("HTTPRoute", gatewayName)), true);
   assert.equal(objects.has(key("HTTPRoute", chatName)), false);
   assert.equal(events.filter((event) => event === "provision-idle").length, 1);
@@ -2533,6 +2428,7 @@ test("staged Compute prepares an idle target, activates the Harness, and publish
   // retains only the target ID so a later ordinary Stop can retry the removal.
   const targetName = driver.credentialDeploymentTargetName(revision);
   boundRemovalFailure = new Error("bound Proxy removal failed");
+  const stopStart = events.length;
   await assert.rejects(
     withYieldingComputeStop(() => driver.stopRevision(revision)),
     /bound Proxy removal failed/,
@@ -2540,9 +2436,13 @@ test("staged Compute prepares an idle target, activates the Harness, and publish
   assert.equal(objects.has(key("HTTPRoute", gatewayName)), false);
   assert.deepEqual(removedTarget, targetRef);
   assert.equal(read("ConfigMap", targetName).data.sandboxId, targetRef.sandboxId);
-  assert.ok(events.lastIndexOf("sandbox-cleanup") < events.lastIndexOf("remove-bound"));
+  const cleanup = events.lastIndexOf("sandbox-cleanup");
+  assert.ok(cleanup >= stopStart, "this stop must clean up the Sandbox");
+  assert.ok(cleanup < events.indexOf("remove-bound", stopStart), "cleanup must precede removal");
   boundRemovalFailure = undefined;
+  removedTarget = undefined;
   await withYieldingComputeStop(() => driver.stopRevision(revision));
+  assert.deepEqual(removedTarget, targetRef);
   assert.equal(objects.has(key("ConfigMap", targetName)), false);
 });
 
