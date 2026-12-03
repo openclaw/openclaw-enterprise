@@ -48,11 +48,11 @@ still work for the callers below.
 
 ## What must happen before removal
 
-| Remove                                                        | Prerequisite                                                                                                                                                                                                                  |
-| ------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `readCredentialInput`                                         | Retire legacy egress in [#7413](https://github.com/openclaw/openclaw-enterprise/pull/7413). The legacy sender still needs the value and backend version together.                                                             |
-| `resolve`                                                     | Move Configuration and model credentials to Sources. Admission still verifies the Kubernetes object identity for direct Secret projection. Resolve the deferred Strands preview inputs before removing their projection path. |
-| Public inputs, creation receipt and Namespace Secret resource | Switch the remaining Console, API, provisioning and import callers. Settle queued work and retire revisions that use old bindings. Confirm cleanup before dropping records.                                                   |
+| Remove                                                        | Prerequisite                                                                                                                                                                                                                |
+| ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `readCredentialInput`                                         | Retire legacy egress in [#7413](https://github.com/openclaw/openclaw-enterprise/pull/7413). The legacy sender still needs the value and backend version together.                                                           |
+| `resolve`                                                     | Move Configuration and Harness model credentials to Sources. Admission still verifies the Kubernetes object for direct Secret projection. Settle the deferred Strands preview inputs before removing their projection path. |
+| Public inputs, creation receipt and Namespace Secret resource | Switch the remaining Console, API, provisioning and import callers. Settle queued work and retire revisions that use old bindings. Confirm cleanup before dropping records.                                                 |
 
 Users recreate old credentials as Sources. Keep ordinary Slack user and
 channel IDs in Configuration. Do not import old values. Use each public
