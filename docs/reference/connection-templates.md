@@ -187,10 +187,10 @@ Template, choose a compatible Client and sign in on the new tab. OCC lists
 Clients that match the issuer exactly, allow the Template's token URL and meet
 the availability, authentication and TokenService requirements.
 
-After a successful callback, TokenService creates the OAuth Source and stores
-the grant. OCC generates the Source name. Eligible Plugin selections can use
-the Source at Agent admission. For verified delivery paths, including Slack
-OAuth MCP, see the [current support limits](credential-sources.md#implementation-status).
+During the callback, TokenService creates the OAuth Source and stores the grant.
+OCC generates the Source name. If setup stops, check the [Source list](credential-sources.md#read-and-list-sources).
+Eligible Plugin selections can use a ready Source at Agent admission. See
+[current support limits](credential-sources.md#implementation-status) for verified delivery paths.
 
 To connect through the API, follow these steps.
 
@@ -207,7 +207,8 @@ To connect through the API, follow these steps.
    For MCP, send `selectedScopes` with every required scope and stay within
    any configured list. If there are no required or configured scopes, omit
    `selectedScopes` for provider defaults or specify your own. Open the returned
-   `authorizationUrl` in the same browser and approve the request.
+   `authorizationUrl` in the same browser and approve the request. The initial
+   response has no Source ID. OCC begins enrollment during the callback.
 3. After the redirect, find the OAuth Source with
    `GET /namespaces/{namespaceId}/credential-sources`. The list requires Namespace read and includes only Sources the caller can read. Use its ID with `GET /namespaces/{namespaceId}/credential-sources/{credentialSourceId}` to inspect all nonsecret OAuth metadata with exact Source read. The Source records the original consent version, client, principal, and requested and granted scopes. TokenService keeps the tokens private and uses the original consent settings for renewal.
 
