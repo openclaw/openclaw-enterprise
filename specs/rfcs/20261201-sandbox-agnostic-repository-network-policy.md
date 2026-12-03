@@ -48,21 +48,21 @@ A general GitHub proxy, arbitrary GraphQL passthrough, a new public Repo Driver,
 
 - **Admin delegation:** An Installation admin sets the Namespace GitHub App Client and per-repository ceilings. Delegation alone grants nothing; OCC rechecks it at deployment. Revocation blocks new use and runs withdrawal until retirement is verified.
 - **Member workflow:** A non-admin with Agent create/update/deploy permissions selects repositories and **Read-only** or **Contributor** (defaulting new selections to Contributor where allowed). The editor shows effective Git, issue, PR, and comment capabilities plus denials.
-- **Admission and Source reuse:** OCC verifies grants, ceilings, provider identity, and Source scope, pins the Template version on the saved binding, and reuses or creates an exact-scope Source without blanket Client/Source rights or cross-Agent authority sharing. Serving revisions keep existing renewal until redeploy; Worker rechecks authority before activation and renewal.
+- **Admission and Source reuse:** Building on landed exact-set Source reuse ([#7649](https://github.com/openclaw/openclaw-enterprise/pull/7649)) and v1 token permission narrowing ([#7648](https://github.com/openclaw/openclaw-enterprise/pull/7648)), OCC verifies grants, ceilings, provider identity, and Source scope, narrows permissions to effective REST grants, pins the Template version on the saved binding, and reuses or creates an exact-scope Source without blanket Client/Source rights or cross-Agent authority sharing. Serving revisions keep existing renewal until redeploy; Worker rechecks authority before activation and renewal.
 
 ### Built-in GitHub Connection Template routes
 
 Native Git and REST traffic flows directly from Workload through Sandbox and Credential Proxy via `gh api` or HTTPS. Paths are relative to `/repos/{owner}/{repo}`:
 
-| Task               | GitHub REST operation                            | Minimum effective access                                     |
-| ------------------ | ------------------------------------------------ | ------------------------------------------------------------ |
-| Metadata           | Existing `GET /repos/{o}/{r}`                    | Selected grant (public metadata baseline)                    |
-| Read issue         | `GET /issues/{n}`                                | Read-only + Issues read                                      |
-| Create issue       | `POST /issues`                                   | Contributor + Issues write across the token's repository set |
-| Read/post comments | `GET` or `POST /issues/{n}/comments`             | Read-only to read, Contributor to post (shared with PRs)     |
-| Open PR            | Existing `POST /pulls`                           | Contributor + `pull_requests:write` + full Source coverage   |
-| Read PR            | `GET /pulls/{n}`                                 | Read-only + PR read                                          |
-| CI runs / checks   | `GET /actions/runs`, `/commits/{sha}/check-runs` | Read-only + Actions/Checks read (logs `302` stay in G3)      |
+| Task               | GitHub REST operation                                                                                      | Minimum effective access                                         |
+| ------------------ | ---------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| Metadata           | Existing `GET /repos/{o}/{r}`                                                                              | Selected grant (public metadata baseline)                        |
+| Read issue         | `GET /issues/{n}`                                                                                          | Read-only + Issues read                                          |
+| Create issue       | `POST /issues`                                                                                             | Contributor + Issues write across the token's repository set     |
+| Read/post comments | `GET` or `POST /issues/{n}/comments`                                                                       | Read-only to read, Contributor to post (shared with PRs)         |
+| Open PR            | Existing `POST /pulls` (exact path via [#7783](https://github.com/openclaw/openclaw-enterprise/pull/7783)) | Contributor + `pull_requests:write` + full Source coverage       |
+| Read PR            | `GET /pulls/{n}`                                                                                           | Read-only + PR read                                              |
+| CI runs / checks   | `GET /actions/runs`, `/commits/{sha}/check-runs`, `/commits/{sha}/status`                                  | Read-only + Actions/Checks/Statuses read (logs `302` stay in G3) |
 
 Safety invariants:
 
@@ -109,24 +109,24 @@ For `subject: "agent"`, the [Sandbox and Credential Proxy Drivers](../../docs/re
 
 Use HTTPS from the Agent to the proxy and verify GitHub’s certificate upstream. Enforce the admitted repository, host, method, path and query. OpenShell v0.1.11 can also relay plaintext inside CONNECT on port 443, which can expose an injected credential in transit. The HTTPS workflow can ship with this documented limitation. [OpenShell #6138](https://github.com/ai-openshell/openshell/pull/6138) proposes a policy to require TLS on both hops.
 
-| Capability        | OpenShell `v0.1.11` (native)                                           | Strands Box `v0.3.3` (native)                                                                   | Optional sidecar / MCP prototype                          |
-| ----------------- | ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
-| **Subject**       | Current Driver requires binary grants and matches executable ancestry. | Agent grants (`subject: "agent"`) for supported operations.                                     | Authenticate the caller's Agent execution and revision.   |
-| **Transport**     | `tls: auto` accepts HTTPS and plaintext on port 443.                   | `context.input.intercepted` is required. Verify the transport on each hop independently.        | Owns GitHub TLS; local hop still needs caller auth.       |
-| **Path `{n}`**    | Segment-aware `/` globs allow enumerated `[1-9][0-9]*` `{n}` rules.    | Cedar `like` crosses `/` with no regex; exact paths work, `{n}`/`{sha}` cannot narrow natively. | Code validates exact repository, PR, SHA, and thread IDs. |
-| **Query params**  | Per-key matchers (`?service=git-upload-pack` vs `git-receive-pack`).   | Cedar omits `query`; cannot narrow `/info/refs` or list filters.                                | Code checks allowed query parameters directly.            |
-| **Custody**       | Gateway Provider rotates in place; path-keyed (no method split).       | Non-overlapping `[egress.*]` prefixes + `credsd://` mount; Pod Stop ends mid-TTL.               | Holds or fetches short-lived token; adds custody surface. |
-| **GraphQL & 302** | AST checks operation/root fields only; blind to global IDs/variables.  | Sees `body_bytes` only; cannot strip credentials across 302 redirects.                          | Pinned GraphQL + ID ownership check; tokenless 302s.      |
+| Capability        | OpenShell `v0.1.11` (native)                                                                                                                                   | Strands Box `v0.3.3` (native)                                                                                                                      | Optional sidecar / MCP prototype                          |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| **Subject**       | Current Driver requires binary grants and matches executable ancestry.                                                                                         | Agent grants (`subject: "agent"`) for supported operations.                                                                                        | Authenticate the caller's Agent execution and revision.   |
+| **Transport**     | `tls: auto` accepts HTTPS and plaintext on port 443.                                                                                                           | `context.input.intercepted` is required. Verify the transport on each hop independently.                                                           | Owns GitHub TLS; local hop still needs caller auth.       |
+| **Path `{n}`**    | Segment-aware `/` globs allow enumerated `[1-9][0-9]*` `{n}` rules; exact paths enforced ([#7783](https://github.com/openclaw/openclaw-enterprise/pull/7783)). | Exact paths work; Cedar `like` `*` crosses `/` and lacks `[0-9]`/regex, so even depth/`//`/`%2F` negations admit non-numeric siblings.             | Code validates exact repository, PR, SHA, and thread IDs. |
+| **Query params**  | Per-key matchers (`?service=git-upload-pack` vs `git-receive-pack`).                                                                                           | `l7.rs` strips `?query` before Cedar; cannot narrow `/info/refs` or list filters.                                                                  | Code checks allowed query parameters directly.            |
+| **Custody**       | Gateway/Workspace Providers rotate in place ([#7869](https://github.com/openclaw/openclaw-enterprise/pull/7869)); path-keyed (no method split).                | Non-overlapping `[egress.*]` prefixes (no method split or mid-path `*`); `credsd://` caches until `expires_at`, so Pod Stop ends mid-TTL.          | Holds or fetches short-lived token; adds custody surface. |
+| **GraphQL & 302** | AST checks operation/root fields only; blind to global IDs/variables.                                                                                          | Sees `body_bytes` only; cannot strip credentials across 302 redirects.                                                                             | Pinned GraphQL + ID ownership check; tokenless 302s.      |
 
 ### Strands Box native readiness and upstream asks
 
-The Box Driver already uses Agent grants for Git and eligible PR creation. Stock Box `v0.3.3` can match literal HTTP routes in Cedar and inject credentials by destination prefix. A route such as `GET /issues` still needs OCE admission, a compatible Source and runtime qualification. The remaining upstream requests are:
+On `main`, the grouped Box Driver ([#7980](https://github.com/openclaw/openclaw-enterprise/pull/7980)) uses `subject: "agent"` for Git (`github.com:443`) without `api.github.com:443` ([#7973](https://github.com/openclaw/openclaw-enterprise/pull/7973)), adds metadata reads and eligible `POST /pulls` when `api.github.com:443` is configured, delivers direct API Sources ([#7767](https://github.com/openclaw/openclaw-enterprise/pull/7767)–[#7861](https://github.com/openclaw/openclaw-enterprise/pull/7861)), and limits pending-withdrawal chat blocking to model Sources ([#7749](https://github.com/openclaw/openclaw-enterprise/pull/7749)). Stock Box `v0.3.3` matches literal Cedar routes and injects by prefix; routes such as `GET /issues` still need OCE admission, a compatible Source, and qualification. Upstream Box asks:
 
-1. **Segment-aware or regex `path` matching (P0):** Support single-segment globs or digit/regex classes on `http:request` so `{n}` and `{sha}` avoid sibling subtrees.
-2. **Query parameters in Cedar (P0):** Expose canonical query params in `NetworkRequestInput` to separate `git-upload-pack` from `git-receive-pack` and constrain list filters.
-3. **Method- and segment-scoped `[egress.*]` patterns (P1):** Allow `DestinationPattern` method filters and mid-path `*` without cross-method prefix collisions.
-4. **Per-request credential release/revocation (P1):** Add a post-Cedar `source://` external release hook with no cache so withdrawal revokes access without Pod Stop.
-5. **Header predicates in Cedar (P2):** Expose `Accept` and `Content-Type` on `http:request` to prevent unwanted media-type transforms.
+1. **Typed `path` matching and normalization (P0):** Cedar `like` `*` crosses `/` and `l7.rs` preserves `//`/`%2F` on direct routes; depth bounding needs brittle `!(like ".../*/*")`/`//`/`%2F` negations, and without `[0-9]`/regex `/issues/*` and `/pulls/*` still admit siblings (`/issues/comments`, `/issues/events`, `/pulls/comments`). Add typed single-segment matching (`{id:uint}`), `//` collapse, and `%2F`/`%5C` rejection.
+2. **Immediate revocation / uncached `credsd://` (P0):** `vault.rs:90-96` caches `credsd://` tokens until `expires_at` (refreshing in the final fifth, max 60s) and swallows `REAUTH_REQUIRED`/`CREDENTIAL_NOT_FOUND` on early refresh, keeping revoked tokens active until expiry and forcing Pod Stop. Add opt-in `cache = "none"` on `[egress.<name>.secret]` (per-request `credential/get`, fail closed `403`) plus immediate eviction on terminal `credsd` errors.
+3. **Query parameters in Cedar (P0):** `l7.rs` drops `?query` before `NetworkRequestInput`; expose canonical query params to separate `git-upload-pack` from `git-receive-pack` on `/info/refs` and constrain list filters.
+4. **Method- and segment-scoped `[egress.*]` destinations (P1):** `DestinationPattern` lacks method scoping and treats mid-path `*` literally; add optional `methods` and single-segment mid-path `*` allowing disjoint-method overlaps.
+5. **Header predicates in Cedar (P2):** Expose allowlisted headers (`Accept`, `Content-Type`) on `http:request` to constrain media-type transforms.
 
 ### Why GraphQL stays separate and the sidecar trade-off
 
@@ -143,7 +143,7 @@ Its cost is strict isolation: prototype failure must leave native Git/REST worki
 
 ### APIs
 
-Reuse Agent create/update/deploy repository grants; surface effective operations and denials in readback; pin Template version on saved bindings. Prototype adds no public API.
+Store optional per-repository `apiLimits` on `agent.repositoryAccess.repositories[]` (keeping Sandbox policy containment-only rather than extending `repositoryNetworkPolicy`), reuse Agent create/update/deploy endpoints, surface effective operations and denials in readback, and pin the Template version on saved bindings. Prototype adds no public API.
 
 ### IAM
 
@@ -184,7 +184,7 @@ Deliver delegation and native REST first. Align the caller and transport checks 
 
 ## Rationale and alternatives
 
-Public Repo Drivers couple core contracts to provider endpoints; duplicate Plugins split setup; proxying native Git/REST through OCC or a sidecar adds custody and availability overhead for operations the native proxies can already handle.
+Public Repo Drivers couple core contracts to provider endpoints; duplicate Plugins split setup; landed direct API Credential Sources (migration `0111`, `static`/`manual` OAuth Templates) serve generic disjoint REST routes but lack immutable repository ID pinning, Namespace ceilings, and short-lived per-repo GitHub App tokens; proxying native Git/REST through OCC or a sidecar adds custody and availability overhead for operations the native proxies can already handle.
 
 ## Unresolved questions
 
