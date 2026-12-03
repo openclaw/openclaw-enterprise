@@ -443,10 +443,13 @@ RUN --mount=type=bind,from=openclaw-source,source=/source/scripts,target=/verifi
     && node /verification/scripts/check-package-dist-imports.mjs /source \
     && rm /tmp/build-runtime-assets.ts /tmp/lib/openclaw-source.ts /tmp/openclaw-source.json
 
-FROM scratch AS managed-cli-installers
+FROM scratch AS runtime-build-inputs
 COPY deploy/runtime/google/install-gog.mts /install-gog.mts
 COPY deploy/runtime/jira/install-jira.mts /install-jira.mts
 COPY scripts/ci/download-pinned.sh /download-pinned.sh
+COPY scripts/lib/runtime-download-clients.ts /runtime-download-clients.ts
+COPY deploy/runtime/additional-download-clients.json /additional-download-clients.json
+COPY deploy/runtime/repository-credentials/github-repository-rest/SKILL.md /github-repository-rest-SKILL.md
 
 FROM node-runtime-base AS runtime
 
@@ -502,16 +505,16 @@ COPY apps/controller/plugins/oce-jira/ai.openclaw.oce/release.json /usr/local/li
 COPY apps/controller/plugins/oce-jira/config.yml /usr/local/lib/oce/plugins/jira/config.yml
 
 RUN --mount=type=secret,id=build-ca,required=false \
-    --mount=type=bind,from=managed-cli-installers,source=/install-gog.mts,target=/tmp/install-gog.mts \
-    --mount=type=bind,from=managed-cli-installers,source=/download-pinned.sh,target=/tmp/download-pinned.sh \
+    --mount=type=bind,from=runtime-build-inputs,source=/install-gog.mts,target=/tmp/install-gog.mts \
+    --mount=type=bind,from=runtime-build-inputs,source=/download-pinned.sh,target=/tmp/download-pinned.sh \
     set -eu; \
     if [ -f /run/secrets/build-ca ]; then export CURL_CA_BUNDLE=/run/secrets/build-ca; fi; \
     mkdir -p /usr/local/lib/oce/plugins/google/bin; \
     node /tmp/install-gog.mts /usr/local/lib/oce/plugins/google "linux-${TARGETARCH:-amd64}" /usr/local/lib/oce/plugins/google/bin /tmp/download-pinned.sh
 
 RUN --mount=type=secret,id=build-ca,required=false \
-    --mount=type=bind,from=managed-cli-installers,source=/install-jira.mts,target=/tmp/install-jira.mts \
-    --mount=type=bind,from=managed-cli-installers,source=/download-pinned.sh,target=/tmp/download-pinned.sh \
+    --mount=type=bind,from=runtime-build-inputs,source=/install-jira.mts,target=/tmp/install-jira.mts \
+    --mount=type=bind,from=runtime-build-inputs,source=/download-pinned.sh,target=/tmp/download-pinned.sh \
     set -eu; \
     if [ -f /run/secrets/build-ca ]; then export CURL_CA_BUNDLE=/run/secrets/build-ca; fi; \
     mkdir -p /usr/local/lib/oce/plugins/jira/bin; \
@@ -544,8 +547,8 @@ RUN mkdir -p node_modules/.bin \
 COPY scripts/build-runtime-assets.ts /tmp/build-runtime-assets.ts
 COPY scripts/lib/openclaw-source.ts /tmp/lib/openclaw-source.ts
 
-RUN --mount=type=bind,source=scripts/lib/runtime-download-clients.ts,target=/tmp/lib/runtime-download-clients.ts \
-    --mount=type=bind,source=deploy/runtime/additional-download-clients.json,target=/tmp/additional-download-clients.json \
+RUN --mount=type=bind,from=runtime-build-inputs,source=/runtime-download-clients.ts,target=/tmp/lib/runtime-download-clients.ts \
+    --mount=type=bind,from=runtime-build-inputs,source=/additional-download-clients.json,target=/tmp/additional-download-clients.json \
     mkdir -p node_modules/openclaw/dist/extensions ./plugin-skills /etc/openclaw /home/node/.codex/generated_images \
   && chown node:node /home/node/.codex /home/node/.codex/generated_images \
   && chmod 700 /home/node/.codex /home/node/.codex/generated_images \
@@ -576,7 +579,7 @@ RUN --mount=type=bind,source=scripts/lib/runtime-download-clients.ts,target=/tmp
   && node /tmp/build-runtime-assets.ts inventory /app/node_modules/openclaw /opt/oce/runtime /tmp/additional-download-clients.json \
   && rm /tmp/build-runtime-assets.ts /tmp/lib/openclaw-source.ts
 
-RUN --mount=type=bind,source=deploy/runtime/repository-credentials/github-repository-rest/SKILL.md,target=/tmp/github-repository-rest.md \
+RUN --mount=type=bind,from=runtime-build-inputs,source=/github-repository-rest-SKILL.md,target=/tmp/github-repository-rest.md \
     /usr/bin/git config --system --add include.path /run/oce/repository-credentials/gitconfig \
     && skill=/usr/local/lib/oce/skills/github-repository-rest \
     && install -D -m 0444 /tmp/github-repository-rest.md "$skill/SKILL.md" \
