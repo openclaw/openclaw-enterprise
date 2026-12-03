@@ -182,25 +182,25 @@ during failed or pending reads.
 
 ## Discover and configure plugins
 
-Stories simulate catalogs, Secret metadata, and policy. Verify installation,
-invocation access, enforcement, and live turns separately.
+Stories simulate catalogs, Secret metadata, and policy. Test installation,
+access, enforcement, and live turns separately.
 
 In **Pages/Agent detail → Plugin Account Consent**, check Template, OAuth Client,
 and scopes. **Start Failed** and **Start Delayed** cover starting and canceling
-consent. Signed-in tests cover selection changes during account checks.
+consent. Signed-in tests cover changing accounts during checks.
 
 In **Pages/Agent detail → Choose tools for a connected Slack account**, select
 an account and load tools. After the denial choose **Recheck access**. The
 button disappears. If it had focus, **Load plugins** gains focus. Reload
 plugins, reopen Slack, and load tools. Enable one, open **Tool policy**, and set
-**Require approval for** to **Every action**. Verify unsupported settings are
-disabled. Save and reopen to check persistence. Disabling the tool removes its
-approval setting. Gateway approval excludes direct credentialed scripts.
+**Require approval for** to **Every action**. Check unsupported settings stay
+disabled. Save and reopen to verify. Disabling the tool clears its approval.
+Gateway approval excludes direct credentialed scripts.
 
 In **Pages/Agent detail → Recover a Slack account after access is restored**,
-recheck access and reload plugins. Reopen Slack. With no eligible account, use
-**Recheck accounts** by keyboard. Focus returns to **Load plugins**. Reload
-plugins, reopen Slack, and load the restored account's tools.
+repeat the steps above through **Recheck access** and **Load plugins**. Reopen
+Slack. With no eligible account, use **Recheck accounts** by keyboard. Focus
+returns to **Load plugins**. Reload plugins, reopen Slack, and load tools.
 
 In **Create Agent / Discover plugins with a service account token**, expand
 **Access and credential setup** and inspect its links. Collapse it; at 390×844
