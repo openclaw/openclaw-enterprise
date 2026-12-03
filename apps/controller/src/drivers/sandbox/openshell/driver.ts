@@ -348,9 +348,13 @@ function namespaceRefusal(error: unknown): unknown {
       );
 }
 
-const NETWORK_TLS_MODES = Object.freeze({
+const NETWORK_TLS_MODES: Readonly<
+  Record<NonNullable<OpenShellNetworkEndpoint["tls"]>, string | undefined>
+> = Object.freeze({
   skip: "NETWORK_TLS_MODE_SKIP",
-  terminate: "NETWORK_TLS_MODE_TERMINATE",
+  // OpenShell rejects deprecated NETWORK_TLS_MODE_TERMINATE; omitting tls selects
+  // NETWORK_TLS_MODE_UNSPECIFIED (automatic TLS detection and termination).
+  terminate: undefined,
 });
 const NETWORK_ENFORCEMENT_MODES = Object.freeze({
   enforce: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
@@ -364,7 +368,7 @@ const NETWORK_ACCESS_PRESETS = Object.freeze({
 
 function optionalEnumValue(
   value: unknown,
-  values: Readonly<Record<string, string>>,
+  values: Readonly<Record<string, string | undefined>>,
   description: string,
 ): string | undefined {
   if (value === undefined) {
@@ -5373,10 +5377,13 @@ export class OpenShellSandboxDriver implements SandboxDriver {
     if (
       !Number.isSafeInteger(version) ||
       version < 1 ||
-      names.some(
-        (name) =>
-          this.options.policy.networkPolicies.filter((rule) => rule.name === name).length !== 1,
-      )
+      names.some((name) => {
+        const matches = this.options.policy.networkPolicies.filter((rule) => rule.name === name);
+        return (
+          matches.length !== 1 ||
+          matches[0]!.endpoints.some((endpoint) => endpoint.tls !== undefined)
+        );
+      })
     ) {
       throw new ConfigurationValidationError([
         {
