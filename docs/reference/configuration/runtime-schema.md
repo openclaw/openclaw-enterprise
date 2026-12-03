@@ -29,9 +29,9 @@ Read it one time for each session and keep it in memory.
 
 The Console reads this route to show the **Settings** view on the
 [Configuration tab](../../guides/console/configuration-plugins-and-files.md#configuration-tab)
-of an Agent. It uses the hint fields `label`, `help`, `order`, `advanced`,
+of an Agent and on the **Configuration** tab of Create Agent. It uses the hint fields `label`, `help`, `order`, `advanced`,
 `sensitive`, `placeholder`, and `docsUrl`. It does not check a value against the
-schema. When the read fails, the tab shows the native JSON only.
+schema. When the read fails, each tab shows the JSON only.
 
 ## Limits
 

@@ -6963,6 +6963,10 @@ html:has(#create-agent-form) {
   gap: var(--space-3);
   min-width: 0;
 }
+/* On Create Agent, Reset template follows the form as it follows the JSON field. */
+#create-panel-configuration .configuration-settings {
+  margin-bottom: var(--space-5);
+}
 /* Keys the schema does not have: no row shows them, so one danger line names them. */
 .configuration-unknown {
   display: flex;

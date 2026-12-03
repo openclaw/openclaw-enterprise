@@ -1990,9 +1990,10 @@ let preferredView: ConfigurationView = "json";
  * The Settings card's one header row: its heading, the settings search, and the Settings | JSON
  * switch. The switch keeps its place from the start, so the row does not grow when the schema
  * arrives; it shows, and can be used, once `offer` is called. `onSelect` shows a view's content
- * and returns false to keep the current view.
+ * and returns false to keep the current view. A host whose surroundings already name the
+ * document passes `heading` false.
  */
-function configurationHead(onSelect: (view: ConfigurationView) => boolean) {
+function configurationHead(onSelect: (view: ConfigurationView) => boolean, heading = true) {
   let shown: ConfigurationView = "json";
   const search = element("div", { className: "configuration-head-search", hidden: true });
   const buttons = {
@@ -2029,7 +2030,7 @@ function configurationHead(onSelect: (view: ConfigurationView) => boolean) {
     node: element(
       "div",
       { className: "configuration-head" },
-      element("h2", {}, "Settings"),
+      heading ? element("h2", {}, "Settings") : null,
       search,
       views,
     ),
@@ -2106,12 +2107,14 @@ export function editableConfigurationViews({
   editor,
   json,
   schema,
+  heading = true,
   isCurrent,
   onUnreadable,
 }: {
   editor: HTMLTextAreaElement;
   json: HTMLElement;
   schema: Promise<ConfigurationSchema | null>;
+  heading?: boolean;
   /** False once the host's page is gone, when a late schema is dropped. */
   isCurrent: () => boolean;
   /** The reader chose Settings while the JSON cannot be read: say so under the editor. */
@@ -2151,7 +2154,7 @@ export function editableConfigurationViews({
           schema: loaded.schema,
           uiHints: loaded.uiHints,
           value: parsed,
-          readOnly: editor.readOnly,
+          readOnly: editor.readOnly || editor.disabled,
           onChange(next) {
             shown = editor.value = JSON.stringify(next, null, 2);
             editor.dispatchEvent(new Event("input", { bubbles: true }));
@@ -2178,7 +2181,7 @@ export function editableConfigurationViews({
       onUnreadable();
     }
     return revealed;
-  });
+  }, heading);
   // A view the host chooses, not the reader: the choice is not remembered.
   function show(view: ConfigurationView) {
     if (reveal(view)) {
@@ -2186,7 +2189,10 @@ export function editableConfigurationViews({
     }
   }
   void schema.then((answer) => {
-    if (answer && isCurrent()) {
+    if (!answer) {
+      // Without a heading the row holds the switch alone, so it goes.
+      head.node.hidden = !heading;
+    } else if (isCurrent()) {
       loaded = answer;
       head.offer(answer.commit);
       show(preferredView);

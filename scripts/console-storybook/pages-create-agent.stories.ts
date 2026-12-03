@@ -41,6 +41,11 @@ export const CreateInvalidConfiguration = {
   ...story("createInvalidConfiguration"),
   name: "Invalid Configuration JSON",
 };
+export const CreateConfigurationSettings = story("createConfigurationSettings");
+export const CreateConfigurationSettingsMobile = {
+  ...story("createConfigurationSettings", { frameWidth: "390px" }),
+  name: "Configuration in the Settings view at 390px",
+};
 export const CreateInvalidPluginSelections = {
   ...story("createInvalidPluginSelections", { frameHeight: "480px" }),
   name: "Invalid Plugin selections JSON",

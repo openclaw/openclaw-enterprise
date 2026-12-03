@@ -76,6 +76,10 @@ import {
 } from "./secret-picker.mjs";
 import { createNetworkProxyFields, type NetworkProxyDraft } from "./network-proxy.mjs";
 import { workspaceFileProblem } from "./workspace.mjs";
+import {
+  configurationSchemaReader,
+  editableConfigurationViews,
+} from "./configuration-settings.mjs";
 import { namespaceNameProblem } from "../namespaces.mjs";
 import {
   createPresetFields,
@@ -1589,6 +1593,7 @@ function renderAgentForm(
     setModelFieldValue(configuration, currentTemplate());
     configurationError.clear();
     feedback.textContent = "";
+    configurationViews.sync();
     renderChannelEditor();
   });
   function pluginIdsValid(ids: unknown) {
@@ -2725,15 +2730,38 @@ function renderAgentForm(
     )).section,
   );
   const pluginsPanel = element("div", {}, pluginFields.section);
+  const configurationField = field(
+    "Configuration JSON",
+    configuration,
+    "Provider and model selections update this JSON. Supported Dedicated runtimes provision and deploy from this form unless you set GitHub access per repository. Embedded and unsupported runtimes save a draft for later deployment. Slack token Credential Sources can be selected in the channel editor.",
+    configurationError.node,
+  );
+  // The Agent page's Settings | JSON views, over this form's JSON. The tab names the document, so
+  // the header row has no heading.
+  const configurationViews = editableConfigurationViews({
+    editor: configuration,
+    json: configurationField,
+    schema: configurationSchemaReader(() =>
+      request(`${namespacePath(namespaceId)}/agents/configuration-schema`, {
+        revalidate: false,
+        rereadOnResume: true,
+      }),
+    )(),
+    heading: false,
+    isCurrent: () => context.isCurrent(),
+    onUnreadable: () =>
+      configurationError.show("Correct the Configuration JSON before you switch to Settings."),
+  });
+  const inSettingsView = (node: Node) =>
+    configurationViews.head.contains(node) || configurationViews.settings.contains(node);
+  // What reveals the JSON, an error under it for one, also shows the JSON view.
+  configurationField.addEventListener(REVEAL_FIELD, () => configurationViews.show("json"));
   const configurationPanel = element(
     "div",
     {},
-    field(
-      "Configuration JSON",
-      configuration,
-      "Provider and model selections update this JSON. Supported Dedicated runtimes provision and deploy from this form unless you set GitHub access per repository. Embedded and unsupported runtimes save a draft for later deployment. Slack token Credential Sources can be selected in the channel editor.",
-      configurationError.node,
-    ),
+    configurationViews.head,
+    configurationField,
+    configurationViews.settings,
     reset,
   );
   const workspacePanel = element("div", {}, workspaceSection);
@@ -2786,10 +2814,12 @@ function renderAgentForm(
     { capture: true },
   );
   // The Preset chooser keeps its own variables, draft and checks: the form's do not include it.
-  const inPresetChooser = (target: EventTarget | null) =>
-    target instanceof Node && presetSection.contains(target);
+  // Nor do they include a control of the Settings view: its search and Section select change
+  // nothing, and a setting it changes reaches the form as an input event of the JSON.
+  const outsideFormDraft = (target: EventTarget | null) =>
+    target instanceof Node && (presetSection.contains(target) || inSettingsView(target));
   form.addEventListener("input", (event) => {
-    if (inPresetChooser(event.target)) {
+    if (outsideFormDraft(event.target)) {
       return;
     }
     edited = true;
@@ -2814,7 +2844,7 @@ function renderAgentForm(
     }
   });
   form.addEventListener("change", (event) => {
-    if (!inPresetChooser(event.target)) {
+    if (!outsideFormDraft(event.target)) {
       edited = true;
     }
   });
@@ -2853,7 +2883,7 @@ function renderAgentForm(
   // Whether the reader changed this form itself, not only the Preset variables before it.
   let changedHere = false;
   const markTouched = (event: Event) => {
-    if (inPresetChooser(event.target)) {
+    if (outsideFormDraft(event.target)) {
       return;
     }
     touched ||= event.isTrusted;
@@ -3445,7 +3475,12 @@ function renderAgentForm(
     for (const node of form.querySelectorAll<
       HTMLInputElement | HTMLSelectElement | HTMLButtonElement | HTMLTextAreaElement
     >("button, input, select, textarea")) {
-      if (repositories?.section.contains(node) || presetSection.contains(node)) {
+      // The Settings view follows the Configuration JSON's lock below.
+      if (
+        repositories?.section.contains(node) ||
+        presetSection.contains(node) ||
+        inSettingsView(node)
+      ) {
         continue;
       }
       node.disabled = planLocked;
@@ -3463,6 +3498,9 @@ function renderAgentForm(
     ]) {
       node.disabled ||= Boolean(savedConfiguration);
     }
+    // Provider, model and template changes write the JSON; Settings shows what they wrote.
+    configurationViews.setReadOnly(configuration.disabled);
+    configurationViews.sync();
     for (const node of actions.querySelectorAll("button")) {
       node.disabled = pending;
     }

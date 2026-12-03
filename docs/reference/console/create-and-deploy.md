@@ -61,9 +61,9 @@ as the reason Dedicated OpenClaw is disabled.
    Configuration stores settings and Secret bindings. The Agent stores plugin selections.
    After creation, you can supply Slack credentials on the Agent's **Credentials** tab.
    See [Gateway channel proxy](../../guides/deploy/channel-egress.md#select-an-agent-proxy).
-7. Optionally edit **Plugins**, **Configuration**, or **Workspace files**. Presets prefill
+7. Optionally edit **Plugins**, **Workspace files**, or **Configuration** (JSON or [Settings](../../guides/console/configuration-plugins-and-files.md#change-a-setting-in-the-settings-view)). Presets prefill
    overrides. Omitted files use OpenClaw defaults. Clear a field to submit an empty file.
-   The browser submits LF newlines. See [initial contents](../agents.md#initial-contents-at-creation) for limits.
+   The browser submits LF newlines. [Limits](../agents.md#initial-contents-at-creation).
 8. Select **Create Agent** to submit Configuration, Secret references,
    Agent inputs, repositories, and workspace files for supported Dedicated provisioning.
    A field to correct selects its tab.
