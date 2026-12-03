@@ -194,6 +194,10 @@ The final file write and time after the last response are outside coverage.
 
 Timed phases show elapsed milliseconds. `OBSERVED` summarizes action duration,
 request counts, the longest successful-response gap and unprobed slots.
+It shows how many requests failed before the first successful sample and after
+the last. A positive count after the last success means the final sample failed.
+Both counts show `n/a` if no request succeeded and `unknown` if the counts are missing
+from a summary with successful requests.
 These samples cover the fixture’s HTTPS route only. A passing rehearsal
 allows failed requests. Gaps cannot establish exact downtime.
 
