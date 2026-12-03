@@ -165,17 +165,17 @@ confirms Pod and credential removal before settling withdrawal.
 
 ### Git renewal after release
 
-TokenService saves the replacement before the Proxy writes the refresh Secret.
-The Worker checks custody before and after reading it. Version, value and effective
-expiry must match. The local issuer checks the clock before serving the token.
+TokenService saves replacements before the Proxy updates the refresh Secret.
+Worker custody checks bracket the read and compare version, value and expiry.
+The local issuer checks expiry before use. Pending delivery or concurrent rotation
+allows retry next pass. Pending defers DNS refresh, retains the revision and
+grants no access. Persistent mismatches fail. Stop and withdrawal are unchanged.
 
-If delivery was pending or the version changed during the read, the Worker retries
-a stale version on the next pass. Pending delays DNS refresh without retiring the
-revision or granting access. Persistent mismatches fail. Stop and withdrawal are unchanged.
-
-A released OAuth Source has no Git delivery version. If custody's renewal push has not reached
-the Pod or was refused, the projection reads `pending` until the Pod's token expires, then fails
-with `CREDENTIAL_SOURCE_VERSION_CHANGED`.
+After launcher release, an unexpired OAuth token awaiting delivery is `pending`.
+At expiry the Proxy rereads the Secret once. Only a different, unexpired entry
+for that Source defers `CREDENTIAL_SOURCE_VERSION_CHANGED`. It stays `pending`
+until reverified next pass. An absent first Secret can be pending. An existing
+Secret without `tokens.json` fails.
 
 After release, [`credsd`](../../deploy/runtime/strands-box/stock-credsd.mjs)
 reads `-refresh` on each rotating token lookup. Git and draft requests share
