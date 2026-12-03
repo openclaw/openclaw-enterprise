@@ -10,6 +10,7 @@ import type pg from "pg";
 
 import { privateBootstrapDirectory } from "../helpers/bootstrap-installation.mjs";
 import { withPool } from "../helpers/postgres-database.mjs";
+import { waitUntil } from "../helpers/wait-for.ts";
 import { checkGuardFairness } from "./postgres-agent-audit-guard-fairness-case.ts";
 import { checkAuditIdentifiers } from "./postgres-agent-audit-identifiers-case.ts";
 import { checkReviewDelivery } from "./postgres-agent-audit-review-delivery-case.ts";
@@ -984,6 +985,26 @@ export async function checkToolAudit(
     "identicalOnRestart",
     "replay",
   ] as const;
+  const inspectLinks = async () =>
+    (
+      await input.pool.query<Stored>(
+        `SELECT id,action,details FROM occ.audit_events WHERE resource_id=$1
+         AND kind='runtime_activity' AND details->>'sessionId'=$2 AND action=$3`,
+        [input.codex.agentId, checkScope.sessionId, linked],
+      )
+    ).rows;
+  const historicalLinkCases = ["after", "same", "restart", "unsafe", "sevenNamesConflict"];
+  // These cases revoke a link that has already reached the reader. Suppressing
+  // a link still waiting to be sent is covered separately in checkReviewDelivery.
+  const waitForPublishedLink = (toolCallId: string) =>
+    waitUntil(
+      `a published denial link for ${toolCallId}`,
+      async () =>
+        (await inspectLinks()).some(
+          ({ details }) => details.toolCallId === toolCallId && details.reviewStatus === "denied",
+        ),
+      { timeoutMs: 8_000, intervalMs: 30 },
+    );
   for (const kind of cases) {
     const toolCallId = `ambiguity_${kind}`;
     const approvalId = randomUUID();
@@ -1081,6 +1102,9 @@ export async function checkToolAudit(
       // Even a legitimate name and a subsequent single result cannot make
       // an overflowing review trustworthy. Only another review is independent.
       if (kind.endsWith("Conflict")) {
+        if (kind === "sevenNamesConflict") {
+          await waitForPublishedLink(toolCallId);
+        }
         saved(randomUUID(), "denied");
       } else {
         saved(id, "denied");
@@ -1110,6 +1134,9 @@ export async function checkToolAudit(
       continue;
     }
     saved(id, kind === "wrong" ? "approved" : "denied");
+    if (historicalLinkCases.includes(kind)) {
+      await waitForPublishedLink(toolCallId);
+    }
     if (kind.startsWith("identical") || kind.startsWith("opposite")) {
       if (kind.endsWith("OnRestart")) {
         await restart();
@@ -1144,14 +1171,6 @@ export async function checkToolAudit(
 
   // The valid replay case is last on the signed connection. Its appearance
   // confirms that earlier conflicts reached the reader before we assert absence.
-  const inspectLinks = async () =>
-    (
-      await input.pool.query<Stored>(
-        `SELECT id,action,details FROM occ.audit_events WHERE resource_id=$1
-         AND kind='runtime_activity' AND details->>'sessionId'=$2 AND action=$3`,
-        [input.codex.agentId, checkScope.sessionId, linked],
-      )
-    ).rows;
   let seen = await inspectLinks();
   const bound = Date.now() + 8_000;
   while (
@@ -1163,7 +1182,7 @@ export async function checkToolAudit(
   }
   const surviving = seen.filter(({ details }) => details.toolCallId === "ambiguity_replay");
   assert.equal(surviving.length, 1, "the exact replay creates one usable link");
-  for (const kind of ["after", "same", "restart", "unsafe", "sevenNamesConflict"]) {
+  for (const kind of historicalLinkCases) {
     const affected = seen.filter(({ details }) => details.toolCallId === `ambiguity_${kind}`);
     assert.deepEqual(affected.map(({ details }) => details.reviewStatus).sort(), [
       "conflict",
