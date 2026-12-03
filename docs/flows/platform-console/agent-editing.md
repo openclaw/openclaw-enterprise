@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
 updated: 2026-12-03
-last_updated_session: authoring-run/61e3aebc-6430-4e52-853a-60647b5d584f
+last_updated_session: authoring-run/2843eebf-3600-483e-b02d-b052743946d5
 ---
 
 # Console Agent editing and runtime requests
@@ -157,7 +157,9 @@ An untouched picker can switch to **Available**. Choosing **Available** keeps
 an outstanding first-page load. Choosing **Configured** cancels it. Searches
 wait for the catalog. Closing keeps the query, though discovery can prefetch
 an empty query. On **Configured**, filters and open plugins survive name updates
-and reopening.
+and reopening. If the plugin name arrives while **Enable plugin** has focus,
+Space still toggles that checkbox in the draft. If you moved to **Back to plugins**,
+Space returns to the filter.
 
 `agents/plugins.mts:savePlugins` rereads the Agent before PATCH without locking it.
 If Agent, Namespace, Configuration, selections, or approvers differ from the editor
@@ -333,6 +335,8 @@ Moved to [Agent stop and deletion](agent-stop-and-deletion.md#8-confirm-deletion
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-03 09:57: Keep focus on the saved plugin checkbox when its name loads. (authoring-run/2843eebf-3600-483e-b02d-b052743946d5 - 15ce5c6f7227f1926d85cb358372ef2f9fd0e706)
 
 - 2026-12-03 08:19: Preserve pending plugin load. (authoring-run/61e3aebc-6430-4e52-853a-60647b5d584f - 5774ef656fc3eccc4e6da0278a9902f96c4ed930)
 
