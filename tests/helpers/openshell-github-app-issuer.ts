@@ -23,19 +23,15 @@ async function material(name: string) {
 export async function startOpenShellGitHubIssuer(t: TestContext, namespaceId: string) {
   const permissions = { contents: "write", metadata: "read", pull_requests: "write" };
   const other = "fixture/other";
-  let broader = false;
+
   let shortLived = false;
   const github = createGitHubProtocol({
     clock: { wallNow: Date.now },
     // The manually rotated grant becomes due during this test. The first and
     // scheduled grants remain valid for the usual hour.
-    tokenLifetimeMs: () => (shortLived ? 425_000 : 3_600_000),
-    tokenResponse: (packet) =>
-      broader
-        ? { ...packet, repositories: [...packet.repositories, { id: 74, full_name: other }] }
-        : packet,
+    tokenLifetimeMs: () => (shortLived ? 312_000 : 3_600_000),
     additionalRepositories: [{ repository: other, repositoryId: "74" }],
-    additionalPermissions: [permissions],
+    additionalPermissions: [permissions, { metadata: "read", contents: "read" }],
   });
   const ca = await material("CA_FILE");
   const apiOrigin = await listen(
@@ -113,9 +109,6 @@ export async function startOpenShellGitHubIssuer(t: TestContext, namespaceId: st
     issuerOptions: { apiOrigin, ca },
     github,
     verifyToken,
-    returnBroaderScope(value: boolean) {
-      broader = value;
-    },
     returnShortLivedToken(value: boolean) {
       shortLived = value;
     },

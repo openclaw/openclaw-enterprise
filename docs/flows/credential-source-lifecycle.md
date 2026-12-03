@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: 2026-12-03
-last_updated_session: authoring-run/10891fbc-d5e7-49c9-9674-5aebbfa004a2
+last_updated_session: authoring-run/1df9af31-ad00-4980-99f9-a98a64c3a53c
 ---
 
 # Credential source lifecycle flow
@@ -178,44 +178,28 @@ Delivery failure leaves committed material in custody. PATCH audits the update a
 
 #### Issue and renew a GitHub installation token
 
-Both Drivers check the Namespace, registry and Installation
-`repositoryNetworkPolicyCeiling`. A short repository name retains any owner
-specified by the ceiling. The [GitHub issuer](../../apps/controller/src/drivers/token-service/github-app-issuer.ts)
-requests a token by repository ID. If IDs are missing, it first checks the
-installation owner with a signed request, then requests by name. Both calls
-use HTTPS. OCC checks the returned owner, repository set, IDs, permissions
-and expiry. It saves verified IDs for renewal. On enrollment failure OCC tries
-to revoke the token unless the database commit is uncertain.
+At deployment OCC checks the Namespace registry, Installation ceiling and
+Agent grants. It reuses an authorized Source only for the same TokenService,
+Client, App, installation, repository set and token permissions. Read-only
+deployments request read access. Mixed selections need one permission map
+across all repositories. Each Sandbox enforces its revision's individual routes.
 
-Deployment skips Sources whose full scope exceeds the ceiling. It retires
-new Sources that fail to match the Agent's admitted grants.
+The Client authorizes exact installation access token URLs. Rotating its key
+preserves that list. The selected TokenService owns issuance and renewal.
 
-In the API, [`scheduleTokenServiceMaintenance`](../../apps/controller/src/composition/token-service.ts)
-scans ready GitHub Sources, pausing five seconds between scans.
+- The [OCC Driver](../../apps/controller/src/drivers/token-service/occ/driver.ts)
+  signs with the private store key. Its [issuer](../../apps/controller/src/drivers/token-service/github-app-issuer.ts)
+  checks the returned scope and expiry. The API renews within 45 seconds of
+  expiry and retries pending delivery. Proxy checks attached recipients.
+- The [OpenShell Driver](../../apps/controller/src/drivers/token-service/openshell/github-app.ts)
+  records Provider ownership, configures a Workspace Secret reference, repository
+  IDs and permissions, then confirms the first token before publication.
+  The Gateway signs and renews independently. It trusts GitHub to honor the scope.
 
-- [OCC](../../apps/controller/src/drivers/token-service/occ/driver.ts) releases
-  the database connection during enrollment, then saves under Namespace and
-  Client locks. Within 45 seconds of expiry it rechecks scope, renews under
-  the Source lock and notifies Proxy. Pending delivery survives API restarts.
-  The [OAuth scan](connection-templates.md#5-renew-the-grant) runs independently.
-  Shutdown drains both scans before closing PostgreSQL.
-- [OpenShell](../../apps/controller/src/drivers/token-service/openshell/github-app.ts)
-  stores the signing key in a Namespace Client's Workspace Secret. Only the
-  token goes into the Source's Provider. OCC renews 45 seconds before the
-  Gateway's five-minute minimum. It locks the Namespace, Source and Client,
-  verifies the original Secret and checks every attached Agent before
-  requesting a replacement and again before writing it.
-
-One failed [recipient check](../../apps/controller/src/composition/openshell-repository-recipients.ts)
-blocks the shared Provider update. Check current authorization, saved Git
-and publication requests, loaded policy and [withdrawals](../reference/credential-sources/withdrawal.md).
-After the conditional write, Proxy verifies serving receipts. Later scans
-retry confirmation without replacing a usable token.
-
-When retiring an existing GitHub Provider, OCC advances its version so an
-earlier write cannot replace the token during revocation. OCC revokes the
-current token or waits through expiry and clock skew before removing the Provider.
-Earlier tokens and tokens from interrupted requests can remain valid until expiry.
+OCC periodically retires deployment-created Git Sources after their last
+blocking reference clears. It retries incomplete removal and preserves manual
+Sources and shared Clients. Removing a native Provider stops future renewal.
+Issued tokens can remain valid until expiry.
 
 #### Retry delivery
 
@@ -225,7 +209,7 @@ For an Agent credential push, OCC selects unwithdrawn bindings from the active r
 
 A principal denial requests restored access and names only explicitly selected or readable Sources.
 
-OCC sends Proxy each authorized Source reference and TokenService-bound resolver. For OCC custody, Proxy retries the conditional update and verifies serving receipts, including stale targets at the same version. The update can affect other Agents using that Provider. With OpenShell custody, Proxy checks Provider metadata. For Git it also checks each attached Sandbox’s serving receipt. Verify the intended operation in the running Sandbox. OCC reports `succeeded`, `resolution_failed`, or `delivery_failed` per Source. See [verification scope](../reference/credential-sources.md#implementation-status).
+OCC sends Proxy each authorized Source reference and TokenService-bound resolver. For OCC custody, Proxy retries the conditional update and verifies serving receipts, including stale targets at the same version. The update can affect other Agents using that Provider. With OpenShell custody, Proxy checks Provider metadata. Verify the intended operation in the running Sandbox. OCC reports `succeeded`, `resolution_failed`, or `delivery_failed` per Source. See [verification scope](../reference/credential-sources.md#implementation-status).
 
 #### Retire the Source
 
@@ -256,6 +240,8 @@ For a failed retry result, check `credential.resolution_failed` or `credential.d
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-03 07:53: Trace deployment permissions, Gateway issuance and automatic Git Source retirement. (authoring-run/1df9af31-ad00-4980-99f9-a98a64c3a53c - a49aabc680728be16bcb703c534cad00a3a0b664)
 
 - 2026-12-03 06:13: Trace shared GitHub issuance and the OpenShell Provider update. (authoring-run/10891fbc-d5e7-49c9-9674-5aebbfa004a2 - a811b7df5651ce95a7d2f9b923ad598d36c77ae9)
 

@@ -97,10 +97,7 @@ export async function verifyNativeGitAgent(
   const runtimeImage = required(`${selection}_RUNTIME_IMAGE`);
   const clientId = required(`${selection}_GITHUB_APP_CLIENT_ID`);
   const allowedRef = required(`${selection}_ALLOWED_REPOSITORY_REF`);
-  const sharedSourceId =
-    (openClaw || publication) && !renewal
-      ? required(`${selection}_SHARED_GIT_SOURCE_ID`)
-      : undefined;
+  const sharedSourceId = publication ? required(`${selection}_SHARED_GIT_SOURCE_ID`) : undefined;
   const writableRepository =
     verifyWriteAccess || publication
       ? required(`${selection}_DISPOSABLE_WRITE_REPOSITORY`)
@@ -260,8 +257,11 @@ export async function verifyNativeGitAgent(
         poll,
       );
     }
+    // OCC can retire a deployment-created Source as soon as the Agent is gone.
     for (const sourceId of newGitSources) {
-      await (await request("DELETE", `${base}/credential-sources/${sourceId}`, 204)).body?.cancel();
+      await (
+        await request("DELETE", `${base}/credential-sources/${sourceId}`, [204, 404])
+      ).body?.cancel();
     }
     await (
       await request("DELETE", `${base}/configurations/${configuration.id}`, 204)
@@ -508,17 +508,9 @@ export async function verifyNativeGitAgent(
   );
   if (renewal) {
     assert.ok(newGitSources.has(gitSourceId));
-    assert.equal(gitSource.scope.repositories.length, 1);
-    assert.equal(gitSource.scope.permissions.contents, "read");
-    assert.ok(Object.values(gitSource.scope.permissions).every((access) => access === "read"));
-  } else if (openClaw) {
-    assert.equal(gitSource.id, sharedSourceId);
-  } else {
-    assert.ok(
-      gitSource.scope.permissions.contents === "write" ||
-        (publicMetadata && gitSource.scope.permissions.contents === "read"),
-    );
   }
+  assert.equal(gitSource.scope.repositories.length, 1);
+  assert.deepEqual(gitSource.scope.permissions, { metadata: "read", contents: "read" });
   const selectedRepository = gitSource.scope.repositories.find(
     ({ repository }) =>
       repository === allowed.repository || repository.split("/")[1] === allowed.repository,
@@ -545,14 +537,6 @@ export async function verifyNativeGitAgent(
       revision.repositoryCredentials.bindings[0]?.repositoryRef === allowedRef,
     "Only the selected Repository may enter the active revision.",
   );
-
-  if (openClaw && !renewal) {
-    assert.ok(
-      previous.has(gitSourceId) &&
-        gitSource.scope.repositories.some(({ repository }) => repository === deniedName),
-      "The existing shared Git Source must authorize both the selected and the omitted private repository.",
-    );
-  }
 
   const gitProvider = renewal
     ? openShellProviderName(gitSourceId)
@@ -899,14 +883,25 @@ export async function verifyNativeGitAgent(
     "The installed repository must match the disposable write target.",
   );
   const contributor = await deploy("write");
-  assert.equal(contributor.gitSourceId, gitSourceId);
+  assert.ok(contributor.gitSourceId);
+  assert.notEqual(contributor.gitSourceId, gitSourceId);
+  const writer = await data<CredentialSourceWire>(
+    "GET",
+    `${base}/credential-sources/${contributor.gitSourceId}`,
+    200,
+  );
+  assert.ok(writer.type === "github-app-installation");
+  assert.equal(writer.scope.permissions.contents, "write");
+  assert.deepEqual(writer.scope.repositories, gitSource.scope.repositories);
+  const writerProvider = openShellProjectedCredentialProviderName(
+    contributor.gitSourceId,
+    "GITHUB_TOKEN",
+  );
   assert.ok(
     Array.isArray(contributor.sandbox.spec?.providers) &&
-      contributor.sandbox.spec.providers.includes(gitProvider),
+      contributor.sandbox.spec.providers.includes(writerProvider) &&
+      !contributor.sandbox.spec.providers.includes(gitProvider),
   );
-  const version = (await gateway.getProvider(workspace, gitProvider, rpc()))?.config
-    .oce_source_version;
-  assert.ok(version);
   await verifyNativeGitPush({
     repository: allowedName,
     runReader: (script) =>
@@ -915,12 +910,6 @@ export async function verifyNativeGitAgent(
       ),
     runContributor: (script) => runInHarness(contributor, script),
   });
-  assert.equal(
-    (await gateway.getProvider(workspace, gitProvider, rpc()))?.config.oce_source_version,
-    version,
-    "Both pushes must use the same write-capable credential version.",
-  );
-
   await withdrawGit();
   await runInHarness(contributor, `${read} >/dev/null`);
   await verifyModel();

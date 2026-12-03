@@ -235,6 +235,37 @@ export function openCredentialClientRegistration(
     pattern: "[1-9][0-9]*",
     autocomplete: "off",
   });
+  const installations = element("textarea", {
+    id: "credential-client-installations",
+    required: true,
+    rows: 2,
+    placeholder: "12345",
+    spellcheck: false,
+    autocomplete: "off",
+  });
+  const preview = element("div", { className: "hint", "aria-live": "polite" });
+  function installationUrls() {
+    const ids = installations.value.split(/[\s,]+/).filter(Boolean);
+    const valid =
+      ids.length > 0 &&
+      ids.every((id) => /^[1-9]\d*$/.test(id) && Number.isSafeInteger(Number(id))) &&
+      new Set(ids).size === ids.length;
+    installations.setCustomValidity(valid ? "" : "Enter distinct numeric GitHub installation IDs.");
+    return valid
+      ? ids.map((id) => `https://api.github.com/app/installations/${id}/access_tokens`)
+      : [];
+  }
+  installations.addEventListener("input", () => {
+    const urls = installationUrls();
+    preview.replaceChildren(
+      ...(urls.length
+        ? [
+            element("strong", {}, "Allowed installation token URLs"),
+            ...urls.map((url) => element("div", {}, url)),
+          ]
+        : []),
+    );
+  });
   const key = privateKeyFile("client-app-private-key");
   const keyField = field({
     label: "Private key file",
@@ -245,6 +276,12 @@ export function openCredentialClientRegistration(
     "fieldset",
     { className: "connection-template-fields" },
     field({ label: "GitHub App ID", control: appId }),
+    field({
+      label: "GitHub installation IDs",
+      control: installations,
+      help: "Enter one installation ID per line. Each ID allows the signing key to request tokens for that installation. You cannot change this list after registration.",
+    }),
+    preview,
     keyField,
   );
   const fields = element(
@@ -296,8 +333,9 @@ export function openCredentialClientRegistration(
   async function submit() {
     const github = kind?.value === "github-app";
     const controls = github
-      ? [name, scope, appId, key]
+      ? [name, scope, appId, installations, key]
       : [name, scope, issuer, tokenUrls, clientId, method, secret];
+    const githubUrls = github ? installationUrls() : [];
     if (pending || uncertain || !validateFields(controls)) {
       return;
     }
@@ -320,7 +358,13 @@ export function openCredentialClientRegistration(
       }
       const client = { displayName, ...(namespaceId && { namespaceId }) };
       const registration = github
-        ? { ...client, kind: "github-app", appId: appId.value.trim(), privateKey }
+        ? {
+            ...client,
+            kind: "github-app",
+            appId: appId.value.trim(),
+            allowedTokenUrls: githubUrls,
+            privateKey,
+          }
         : {
             ...client,
             kind: "oauth2",
@@ -346,7 +390,9 @@ export function openCredentialClientRegistration(
         result.displayName === displayName &&
         result.namespaceId === namespaceId &&
         (github
-          ? result.kind === "github-app" && result.appId === appId.value.trim()
+          ? result.kind === "github-app" &&
+            result.appId === appId.value.trim() &&
+            sameTokenUrls(result.allowedTokenUrls, githubUrls)
           : result.kind === "oauth2" &&
             result.issuer === issuerUrl &&
             sameTokenUrls(result.allowedTokenUrls, allowedTokenUrls) &&

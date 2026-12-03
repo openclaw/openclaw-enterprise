@@ -51,7 +51,6 @@ const deliveryLabel = "openclaw.dev/credential-proxy-delivery";
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export interface OpenShellNativeProvider {
-  readonly repository?: { readonly namespace: Readonly<Namespace>; readonly expiresAt: string };
   readonly workspace: string;
   readonly workspaceId: string;
   readonly name: string;
@@ -81,9 +80,8 @@ export type ProviderEnrollment =
   | { readonly source: Omit<StaticCredentialSource, "createdAt">; readonly credential: string }
   | {
       readonly source: GitHubAppInstallationCredentialSource;
-      readonly workspaceId: string;
-      readonly credential: string;
-      readonly expiresAt: string;
+      readonly deployment: boolean;
+      readonly refreshFor: (workspace: string) => Promise<OpenShellProviderRefreshConfig>;
     }
   | {
       readonly source: OAuthCredentialSource;
@@ -91,12 +89,6 @@ export type ProviderEnrollment =
       readonly expiresAt: string;
       readonly refreshFor: (workspace: string) => Promise<OpenShellProviderRefreshConfig>;
     };
-
-type RevokeInstallation = (
-  expiresAt: string,
-  credential: () => Promise<string>,
-  signal: AbortSignal,
-) => Promise<void>;
 
 interface SourceWorkspace {
   readonly namespace: Readonly<Namespace>;
@@ -115,14 +107,6 @@ function credentialKey(source: SourceIdentity) {
   return source.type === "github-app-installation"
     ? "GITHUB_TOKEN"
     : openShellSourceCredentialEnvironment(source.id);
-}
-
-function installationExpiry(provider: OpenShellProviderResponse) {
-  const value = provider.credentialExpirationTimes?.GITHUB_TOKEN;
-  if (!value || !Number.isFinite(Date.parse(value))) {
-    ownershipConflict();
-  }
-  return value;
 }
 
 interface StoreOptions {
@@ -331,12 +315,11 @@ export class OpenShellProviderStore {
     saveIdentity: (backendRef: ProviderIdentity) => Promise<CredentialSource>,
     signal: AbortSignal,
   ) {
-    const { source, credential } = input;
+    const { source } = input;
     const { client, workspace, workspaceId } = await this.sourceWorkspace(
       namespace,
       source,
       signal,
-      "workspaceId" in input ? input.workspaceId : undefined,
     );
     let refresh: OpenShellProviderRefreshConfig | undefined;
     if ("refreshFor" in input) {
@@ -364,7 +347,7 @@ export class OpenShellProviderStore {
             name,
             type: name,
             labels: this.labels(source),
-            credentials: { [key]: credential },
+            credentials: "credential" in input ? { [key]: input.credential } : {},
             ...("expiresAt" in input && { credentialExpirationTimes: { [key]: input.expiresAt } }),
           },
           signal,
@@ -374,20 +357,6 @@ export class OpenShellProviderStore {
       );
       providerId = created.id;
       await this.sourceWorkspace(namespace, source, signal, workspaceId);
-      if (source.type !== "static") {
-        const current = this.ownedProvider(
-          await client.getProvider(workspace, name, signal),
-          source,
-          workspace,
-          providerId,
-        );
-        if (
-          "workspaceId" in input &&
-          Date.parse(installationExpiry(current)) !== Date.parse(input.expiresAt)
-        ) {
-          ownershipConflict();
-        }
-      }
       return await saveIdentity({
         workspace,
         workspaceId,
@@ -409,17 +378,14 @@ export class OpenShellProviderStore {
     purpose: "use" | "withdrawal" = "use",
   ) {
     const { namespace, source, workspaceId, providerId } = saved;
-    const {
-      client,
-      workspace,
-      namespace: placed,
-    } = purpose === "withdrawal"
-      ? await this.workspaceFor(namespace, signal, workspaceId, "withdrawal")
-      : await this.sourceWorkspace(namespace, source, signal, workspaceId);
+    const { client, workspace } =
+      purpose === "withdrawal"
+        ? await this.workspaceFor(namespace, signal, workspaceId, "withdrawal")
+        : await this.sourceWorkspace(namespace, source, signal, workspaceId);
     const name = openShellProviderName(source.id);
     const stored = await client.getProviderProfile(workspace, name, signal);
     const profile =
-      purpose === "withdrawal" || source.type === "oauth2-refresh-token"
+      purpose === "withdrawal" || source.type !== "static"
         ? this.ownedProfile(stored, source)
         : this.stableProfile(stored, source);
     const profileVersion = profile.resourceVersion;
@@ -427,9 +393,7 @@ export class OpenShellProviderStore {
       if (profileVersion !== source.backendRef?.profileVersion) {
         ownershipConflict();
       }
-      if (source.type === "oauth2-refresh-token") {
-        checkRenewableProfile(profile, credentialKey(source));
-      }
+      checkRenewableProfile(profile, credentialKey(source));
     }
     const current = this.ownedProvider(
       await client.getProvider(workspace, name, signal),
@@ -438,10 +402,6 @@ export class OpenShellProviderStore {
       providerId,
     );
     const provider: OpenShellNativeProvider = {
-      ...(source.type === "github-app-installation" &&
-        purpose !== "withdrawal" && {
-          repository: { namespace: placed, expiresAt: installationExpiry(current) },
-        }),
       workspace,
       workspaceId,
       name,
@@ -459,7 +419,6 @@ export class OpenShellProviderStore {
     current: OpenShellNativeProvider,
     credential: string,
     signal: AbortSignal,
-    expiresAt?: string,
   ) {
     if (!client.updateProviderCredentialsConditionally) {
       throw new DependencyUnavailableError("The Gateway cannot rotate this Provider.");
@@ -474,7 +433,6 @@ export class OpenShellProviderStore {
           type: current.name,
           labels: this.labels(source),
           credentials: { [key]: credential },
-          ...(expiresAt && { credentialExpirationTimes: { [key]: expiresAt } }),
         },
         current.resourceVersion,
         signal,
@@ -483,10 +441,7 @@ export class OpenShellProviderStore {
       current.workspace,
       current.id,
     );
-    if (
-      BigInt(updated.resourceVersion) <= BigInt(current.resourceVersion) ||
-      (expiresAt !== undefined && Date.parse(installationExpiry(updated)) !== Date.parse(expiresAt))
-    ) {
+    if (BigInt(updated.resourceVersion) <= BigInt(current.resourceVersion)) {
       ownershipConflict();
     }
     return updated.resourceVersion;
@@ -512,26 +467,10 @@ export class OpenShellProviderStore {
     return version;
   }
 
-  async installation(saved: StoredProvider, signal: AbortSignal) {
-    const { source } = saved;
-    const { client, provider } = await this.verifiedProvider(saved, signal);
-    if (source.type !== "github-app-installation" || !provider.repository) {
-      ownershipConflict();
-    }
-    // Bind the conditional write to the version checked before the GitHub exchange.
-    return {
-      namespace: provider.repository.namespace,
-      version: provider.resourceVersion,
-      expiresAt: provider.repository.expiresAt,
-      replace: (credential: string, expiresAt: string) =>
-        this.replaceCredential(source, client, provider, credential, signal, expiresAt),
-    };
-  }
-
   private async renewableProvider(saved: StoredProvider, signal: AbortSignal) {
     const { source } = saved;
-    if (source.type !== "oauth2-refresh-token") {
-      throw new ResourceStateConflictError("This Source has no native OAuth renewal.");
+    if (source.type === "static") {
+      throw new ResourceStateConflictError("This Source has no native renewal.");
     }
     const { client, provider, profile } = await this.verifiedProvider(saved, signal);
     requireRefreshSupport(client);
@@ -540,21 +479,18 @@ export class OpenShellProviderStore {
       provider,
       profile,
       source,
-      key: openShellSourceCredentialEnvironment(source.id),
+      key: credentialKey(source),
     };
   }
 
   async configureRenewal(
     saved: StoredProvider,
-    expiresAt: string,
-    refreshFor: (
-      source: OAuthCredentialSource,
-      workspace: string,
-    ) => Promise<OpenShellProviderRefreshConfig>,
+    expiresAt: string | undefined,
+    refreshFor: (workspace: string) => Promise<OpenShellProviderRefreshConfig>,
     signal: AbortSignal,
   ) {
-    const { client, provider, profile, source, key } = await this.renewableProvider(saved, signal);
-    const refresh = await refreshFor(source, provider.workspace);
+    const { client, provider, profile, key } = await this.renewableProvider(saved, signal);
+    const refresh = await refreshFor(provider.workspace);
     checkRenewableProfile(profile, key, refresh);
     const status = await client.configureProviderRefresh(
       {
@@ -564,17 +500,26 @@ export class OpenShellProviderStore {
         strategy: refresh.strategy,
         inputs: refresh.inputs,
         requestId: randomUUID(),
-        expirationTime: expiresAt,
+        ...(expiresAt && { expirationTime: expiresAt }),
       },
       signal,
     );
     if (
-      nativeRefreshStatus(status, provider, key).state !== "ready" ||
+      (expiresAt !== undefined && nativeRefreshStatus(status, provider, key).state !== "ready") ||
       !isDeepStrictEqual(status.workspaceSecretNames, refresh.inputs.workspaceSecretNames)
     ) {
       throw new ResourceStateConflictError(
         "The native Source has no confirmed credential or matching Client.",
       );
+    }
+    if (saved.source.type === "github-app-installation") {
+      // Configuration schedules the first mint. Require a usable token before publication.
+      if (nativeRefreshStatus(status, provider, key).state !== "ready") {
+        await this.forceRefresh(saved, signal);
+      }
+      if ((await this.getRefreshStatus(saved, signal)).state !== "ready") {
+        throw new ResourceStateConflictError("OpenShell could not issue the installation token.");
+      }
     }
   }
 
@@ -615,17 +560,8 @@ export class OpenShellProviderStore {
     if (purpose === "withdrawal") {
       return (await this.verifiedProvider(saved, signal, "withdrawal")).provider;
     }
-    if (saved.source.type !== "oauth2-refresh-token") {
-      const { provider } = await this.verifiedProvider(saved, signal);
-      // The Proxy decides whether an attached deployment can wait for GitHub renewal.
-      if (
-        purpose === "resolve" &&
-        provider.repository &&
-        Date.parse(provider.repository.expiresAt) <= Date.now()
-      ) {
-        throw new ResourceStateConflictError("The native Source has no usable credential.");
-      }
-      return provider;
+    if (saved.source.type === "static") {
+      return (await this.verifiedProvider(saved, signal)).provider;
     }
     const { provider, status } = await this.readRefreshStatus(saved, signal);
     if (status.state === "ready") {
@@ -633,12 +569,21 @@ export class OpenShellProviderStore {
     }
     if (purpose === "delivery") {
       // OpenShell stops automatic renewal when the account must reconnect.
+      if (
+        saved.source.type === "github-app-installation" &&
+        status.recoveryAction &&
+        status.recoveryAction !== "retry"
+      ) {
+        throw new ResourceStateConflictError(
+          "Check the GitHub installation, signing key and repository access.",
+        );
+      }
       if (status.recoveryAction === "reauthorize") {
         throw new CredentialDeploymentFailedError("OAUTH_RECONNECT_REQUIRED");
       }
       throw new ActivationPendingError(
         "CREDENTIAL_ACTIVATION_PENDING",
-        "Deployment is waiting for a usable OAuth credential.",
+        "Deployment is waiting for a usable credential.",
       );
     }
     throw new ResourceStateConflictError("The native Source has no usable credential.");
@@ -687,7 +632,7 @@ export class OpenShellProviderStore {
     }
   }
 
-  async remove(saved: StoredProvider, signal: AbortSignal, revoke: RevokeInstallation) {
+  async remove(saved: StoredProvider, signal: AbortSignal) {
     await this.removeNativeSource(
       saved.namespace,
       saved.source,
@@ -695,53 +640,6 @@ export class OpenShellProviderStore {
       saved.providerId,
       signal,
       saved.source.backendRef?.profileVersion,
-      saved.source.type === "github-app-installation" ? revoke : undefined,
-    );
-  }
-
-  private async retireInstallation(
-    placed: SourceWorkspace,
-    source: CredentialSource,
-    current: OpenShellProviderResponse & { readonly id: string },
-    revoke: RevokeInstallation,
-    signal: AbortSignal,
-  ) {
-    const { client, workspace } = placed;
-    if (!client.advanceProviderVersion) {
-      throw new DependencyUnavailableError("The Gateway cannot retire this Provider safely.");
-    }
-    // A timed-out conditional renewal may still be in flight. Advance the version before
-    // revoking so a late write either loses or forces retirement to restart with its token.
-    const retired = this.ownedProvider(
-      await client.advanceProviderVersion(workspace, current.name, current.resourceVersion, signal),
-      source,
-      workspace,
-      current.id,
-    );
-    const expiresAt = installationExpiry(current);
-    if (
-      BigInt(retired.resourceVersion) <= BigInt(current.resourceVersion) ||
-      Date.parse(installationExpiry(retired)) !== Date.parse(expiresAt)
-    ) {
-      ownershipConflict();
-    }
-    await revoke(
-      expiresAt,
-      async () => {
-        if (!(await client.hasNoWorkspaceMembers?.(workspace, signal))) {
-          ownershipConflict();
-        }
-        const operator = this.options.backend.client.credentialClientForNamespace(workspace);
-        const { value } = await operator.getProviderCredential(
-          workspace,
-          current.name,
-          "GITHUB_TOKEN",
-          signal,
-          "revoke",
-        );
-        return value;
-      },
-      signal,
     );
   }
 
@@ -752,7 +650,6 @@ export class OpenShellProviderStore {
     providerId: string | undefined,
     signal: AbortSignal,
     profileVersion: string | undefined,
-    revoke?: RevokeInstallation,
   ) {
     // OpenShell waits for Providers and profiles before it can finish deleting a Workspace.
     const originalName = saved.backendRef?.workspace;
@@ -774,10 +671,7 @@ export class OpenShellProviderStore {
       if (!providerId) {
         ownershipConflict();
       }
-      const owned = this.ownedProvider(current, saved, workspace, providerId);
-      if (revoke) {
-        await this.retireInstallation(placed, saved, owned, revoke, signal);
-      }
+      this.ownedProvider(current, saved, workspace, providerId);
       // Each Source owns the entire Provider. OpenShell deletes its refresh grants
       // and credential handles by Provider ID before removing the Provider.
       // TODO: Require the registered Provider ID on delete when OpenShell #5931 ships.

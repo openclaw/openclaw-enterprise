@@ -13845,6 +13845,17 @@
                           {
                             "additionalProperties": false,
                             "properties": {
+                              "allowedTokenUrls": {
+                                "description": "Exact GitHub installation access token URLs approved for this signing key.",
+                                "items": {
+                                  "maxLength": 2048,
+                                  "pattern": "^https://[^\\s/]",
+                                  "type": "string"
+                                },
+                                "minItems": 0,
+                                "type": "array",
+                                "uniqueItems": true
+                              },
                               "appId": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" },
                               "createdAt": { "type": "string" },
                               "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
@@ -13858,7 +13869,14 @@
                                 "type": "string"
                               }
                             },
-                            "required": ["kind", "id", "displayName", "appId", "createdAt"],
+                            "required": [
+                              "kind",
+                              "id",
+                              "displayName",
+                              "appId",
+                              "allowedTokenUrls",
+                              "createdAt"
+                            ],
                             "type": "object"
                           }
                         ]
@@ -14023,6 +14041,17 @@
                   {
                     "additionalProperties": false,
                     "properties": {
+                      "allowedTokenUrls": {
+                        "description": "Exact GitHub installation access token URLs approved for this signing key.",
+                        "items": {
+                          "maxLength": 2048,
+                          "pattern": "^https://[^\\s/]",
+                          "type": "string"
+                        },
+                        "minItems": 1,
+                        "type": "array",
+                        "uniqueItems": true
+                      },
                       "appId": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" },
                       "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
                       "kind": { "const": "github-app", "type": "string" },
@@ -14037,7 +14066,7 @@
                         "writeOnly": true
                       }
                     },
-                    "required": ["kind", "displayName", "appId", "privateKey"],
+                    "required": ["kind", "displayName", "appId", "allowedTokenUrls", "privateKey"],
                     "type": "object"
                   }
                 ]
@@ -14128,6 +14157,17 @@
                         {
                           "additionalProperties": false,
                           "properties": {
+                            "allowedTokenUrls": {
+                              "description": "Exact GitHub installation access token URLs approved for this signing key.",
+                              "items": {
+                                "maxLength": 2048,
+                                "pattern": "^https://[^\\s/]",
+                                "type": "string"
+                              },
+                              "minItems": 0,
+                              "type": "array",
+                              "uniqueItems": true
+                            },
                             "appId": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" },
                             "createdAt": { "type": "string" },
                             "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
@@ -14141,7 +14181,14 @@
                               "type": "string"
                             }
                           },
-                          "required": ["kind", "id", "displayName", "appId", "createdAt"],
+                          "required": [
+                            "kind",
+                            "id",
+                            "displayName",
+                            "appId",
+                            "allowedTokenUrls",
+                            "createdAt"
+                          ],
                           "type": "object"
                         }
                       ]
@@ -14502,6 +14549,17 @@
                         {
                           "additionalProperties": false,
                           "properties": {
+                            "allowedTokenUrls": {
+                              "description": "Exact GitHub installation access token URLs approved for this signing key.",
+                              "items": {
+                                "maxLength": 2048,
+                                "pattern": "^https://[^\\s/]",
+                                "type": "string"
+                              },
+                              "minItems": 0,
+                              "type": "array",
+                              "uniqueItems": true
+                            },
                             "appId": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" },
                             "createdAt": { "type": "string" },
                             "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
@@ -14515,7 +14573,14 @@
                               "type": "string"
                             }
                           },
-                          "required": ["kind", "id", "displayName", "appId", "createdAt"],
+                          "required": [
+                            "kind",
+                            "id",
+                            "displayName",
+                            "appId",
+                            "allowedTokenUrls",
+                            "createdAt"
+                          ],
                           "type": "object"
                         }
                       ]

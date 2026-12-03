@@ -671,6 +671,16 @@ test("an administrator registers and rotates a verified GitHub App signing key",
   await availability.selectOption(namespace.id);
   await form.getByLabel("Client name").fill("Repository App");
   await form.getByLabel("GitHub App ID").fill(String(Number(fixtureAppId) + 1));
+  const installations = form.getByLabel("GitHub installation IDs");
+  for (const invalid of ["*", "12345,12345", "0", "123/456"]) {
+    await installations.fill(invalid);
+    assert.equal(
+      await installations.evaluate((input: HTMLTextAreaElement) => input.validity.valid),
+      false,
+    );
+  }
+  await installations.fill("12345\n67890");
+  await form.getByText("https://api.github.com/app/installations/67890/access_tokens").waitFor();
   const privateKey = github.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
   await form.getByLabel("Private key file").setInputFiles({
     name: "app.pem",
@@ -706,6 +716,10 @@ test("an administrator registers and rotates a verified GitHub App signing key",
     { kind: "github-app", appId: fixtureAppId, namespaceId: namespace.id },
   );
   assert.equal(Object.hasOwn(client, "privateKey"), false);
+  assert.deepEqual(client.allowedTokenUrls, [
+    "https://api.github.com/app/installations/12345/access_tokens",
+    "https://api.github.com/app/installations/67890/access_tokens",
+  ]);
   const row = page
     .getByRole("row")
     .filter({ has: page.getByRole("rowheader", { name: "Repository App", exact: true }) });

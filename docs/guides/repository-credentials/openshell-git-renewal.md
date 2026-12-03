@@ -1,16 +1,14 @@
 # Verify Git token renewal
 
-Keep the API running for scheduled renewal. All Agents attached to a GitHub
-App Source share the installation token. Each request still needs a valid
-token and must match the revision's Repository grant. The grant survives
-token expiry.
+Agents with the same Source share an installation token. Each request must
+match the revision's repository grant, which survives token expiry.
 
 With [OpenShell custody](../../reference/credential-sources/openshell.md#github-app-custody),
-the API checks every attached Agent before updating the shared Provider and
-confirms delivery on subsequent scans. If an Agent loses access but remains
-attached, TokenService refuses delivery. Manual rotation returns HTTP 503.
+the Gateway signs and renews using the Workspace Secret and fixed repository
+IDs and permissions. With OCC custody, keep the API running for scheduled
+renewal. Check `git-source.maintenance-failed` and
+`git-source.delivery-recipient-warning` if delivery fails.
 
-Check `git-source.maintenance-failed` and `git-source.delivery-recipient-warning`.
 If the Installation ceiling or registry changed, stop or
 [withdraw](../../reference/credential-sources/withdrawal.md#withdraw-a-source-from-an-agent)
 the affected revision and deploy with the new grant.
@@ -43,7 +41,7 @@ request POST "$base/credential-sources/${gitSource:?}/rotate"
 ```
 
 Repeat both reads from the same active Agent. To verify **scheduled** renewal,
-let maintenance renew a due token without calling the rotation endpoint.
+let the selected TokenService renew a due token without calling the rotation endpoint.
 A successful read before the original token expires could still use that token.
 Check that the running Sandbox applied the new Provider version, or repeat
 the allowed read after the original token expires. The Source API omits the

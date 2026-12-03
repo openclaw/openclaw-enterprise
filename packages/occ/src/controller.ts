@@ -903,6 +903,10 @@ export class OpenClawController {
     );
   }
 
+  async cleanupDeploymentSources(): Promise<void> {
+    return this.composition.credentials.managedCredentialSources.cleanupDeploymentSources();
+  }
+
   async cleanupCredentialClients(): Promise<readonly ClientCleanupWarning[]> {
     return this.composition.credentials.credentialClientAdministration.cleanupCredentialClients();
   }

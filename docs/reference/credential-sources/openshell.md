@@ -9,7 +9,7 @@ OCC stores the Source metadata and the identities of the Gateway objects it owns
 | [Static Source](#static-sources)      | A generic key, an OpenAI API key or a Codex PAT                                |
 | [Template OAuth](#oauth-accounts)     | A manual Template and a confidential Namespace Client with a controlled issuer |
 | [Codex device login](#oauth-accounts) | Enrollment with the built-in preset. Live renewal remains unverified.          |
-| [GitHub App](#github-app-custody)     | A Namespace Client and short-lived repository tokens that OCC renews           |
+| [GitHub App](#github-app-custody)     | A Namespace Client and short-lived repository tokens that OpenShell renews     |
 
 Use OCC TokenService for public OAuth Clients and Templates that use MCP
 discovery. OCC currently checks that an MCP-discovered token endpoint
@@ -148,38 +148,40 @@ Secret for other accounts. Revoke the upstream grant separately at the issuer.
 1. [Configure repository access and register the App](../../guides/repository-credentials/openshell-git-push.md#1-configure-source-backed-repository-access)
    in the Agent's ready Namespace. Use a generated placement and give the API
    and Worker the [operator identity](#configure-the-installation).
-2. Supply the App ID and PEM signing key (at most 8,192 UTF-8 bytes, including
-   line breaks). OCC verifies the key with GitHub and stores it in one Workspace
-   Secret per Client. Only the short-lived installation token goes into the
-   Source's Provider. Rotating the key affects the next token request.
-3. **Keep the API running.** The API requests a replacement when the stored
-   token lifetime falls below about 5 minutes 45 seconds. This gives OCC time
-   to renew before the Gateway's five-minute minimum for ordinary reads.
+2. Enter the App ID and up to 16 approved installation IDs. Check the exact installation
+   access token URLs that the Console shows. Supply the PEM signing key (at most
+   8,192 UTF-8 bytes including line breaks). OCC verifies the App and saves the
+   key in one Workspace Secret restricted to those URLs. Rotation preserves the
+   list. Register a new Client to change it. Clients without approved URLs cannot
+   issue or renew tokens.
+3. In the registry, supply each full `owner/repository` and numeric `repositoryId`.
+   Get the ID with `gh api repos/OWNER/REPO --jq .id`. Check the pair carefully.
+   OpenShell requests the IDs and permissions OCC approved and trusts GitHub
+   to honor them. It does not independently compare the returned repository list.
 
-Agents that use the same Source share its Provider. OCC checks each attached
-Agent's access and loaded policy before requesting a token and again before
-updating the Provider. One failed check blocks the shared update. If an Agent
-has lost access, [withdraw its binding](withdrawal.md). OCC checks each
-attached Sandbox's serving receipt after the update and on later scans.
+At deployment OCC checks the registry, Installation ceiling and Agent grants.
+It reuses an authorized Source in the same Namespace and TokenService instance
+only for the same Client, App, installation, repository set and token permissions.
+Two readers can share. A writer needs a separate token. For a mixed selection,
+GitHub applies one permission map across all repositories. Each Sandbox still
+enforces its own read, write and pull request routes.
+
+OCC records the Provider before enabling renewal. OpenShell signs the App JWT,
+requests the initial token and renews it in that Provider using the current key.
+The key stays out of the Sandbox. Renewal continues while the OCC API is down.
 [Verify renewal](../../guides/repository-credentials/openshell-git-renewal.md)
-from a running Agent.
+from the running Agent.
 
-If renewal is due, a new deployment waits before attaching the Provider.
-If the token expires after attachment and the new revision cannot receive a
-replacement, OCC fails the deployment and schedules cleanup. Retry after
-the Worker detaches the failed revision and the API renews the token.
+**Changing access.** Withdraw obsolete bindings and deploy the revised selection.
+Changing the registry alone cannot revoke a running grant. OCC leaves a shared
+Provider's scope intact and selects or creates the matching Source.
 
-**Interrupted enrollment.** Check the [Source list](../credential-sources.md#read-and-list-sources)
-before trying again. If OCC committed the Source, a lost response can hide a
-successful enrollment. If the write failed, OCC tries to revoke the token and
-remove the objects it can identify. A leftover Provider cannot renew on its own.
-Confirm ownership before removing it and its profile.
-
-**Retirement.** Remove blocking references and
-[delete the Source](../credential-sources.md#delete-a-source). If the Provider
-still exists, OCC revokes its current token or waits for expiry plus clock skew.
-Retry deletion if OCC cannot confirm revocation. Earlier tokens and tokens
-issued during interrupted requests can remain valid until they expire.
+**Retirement.** The OCC API periodically checks deployment-created Sources after
+a five-minute admission window. It waits for the last reference and outstanding
+work to clear, then removes the Provider, renewal state and profile. It retries
+failed removals and recovers interrupted registrations. The shared Client remains.
+[Delete manually enrolled Sources](../credential-sources.md#delete-a-source)
+explicitly. Issued tokens may remain valid at GitHub until expiry.
 
 ## Workspace cleanup
 

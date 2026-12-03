@@ -155,6 +155,9 @@ export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}
   }
 
   return {
+    installationTokenUrl(installationId: string) {
+      return `${origin}/app/installations/${installationId}/access_tokens`;
+    },
     async verifySigningKey(appId: string, privateKey: string, signal: AbortSignal): Promise<void> {
       try {
         const reply = await request("GET", "/app", appJwt(appId, privateKey, now()), signal);

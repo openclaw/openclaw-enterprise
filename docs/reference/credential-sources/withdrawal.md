@@ -40,9 +40,14 @@ depends on who stores the credential.
 - With OCC custody, Proxy removes its delivery copy, including the Provider and
   profile.
 - With [OpenShell custody](openshell.md), the Provider holds the Source
-  credential. It and its profile remain until you delete the Source.
+  credential. Removing the Source deletes the Provider and its profile.
 
-For a shared GitHub App Source, a withdrawn Agent or one whose access has
+OCC automatically retires deployment-created GitHub Sources after the last
+reference clears. Manually enrolled Sources remain until you delete them.
+OpenShell renews independently while the Provider exists. Issued tokens can
+remain valid at GitHub until expiry.
+
+With OCC custody of a shared GitHub App Source, a withdrawn Agent or one whose access has
 narrowed can block delivery of renewed tokens to everyone while its Sandbox
 remains attached. This also applies to manual rotation. For example, changing
 the GitHub App Client can invalidate a saved binding.

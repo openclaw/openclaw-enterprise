@@ -35,7 +35,9 @@
       "path": "tests/integration/postgres-openshell-github-app.test.ts",
       "expectedTests": [
         "OpenShell mints and renews a finite GitHub installation token with a shared Workspace signing key",
-        "OpenShell rechecks recipient access after waiting for the Namespace lock",
+        "The signing key authorizes only named installations, including after rotation",
+        "OCC retries automatic retirement, preserving manual Sources and the shared signing key",
+        "OCC recovers an interrupted initial mint without publishing the Source",
         "OpenShell rejects unverified and replaced GitHub signing keys before publishing a Source"
       ]
     }

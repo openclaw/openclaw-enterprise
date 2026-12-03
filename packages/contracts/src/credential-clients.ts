@@ -21,6 +21,8 @@ export interface OAuthClient extends CredentialClientRegistration {
 export interface GitHubAppClient extends CredentialClientRegistration {
   readonly kind: "github-app";
   readonly appId: string;
+  /** Exact installation access token URLs authorized for this signing key. */
+  readonly allowedTokenUrls: readonly string[];
 }
 
 export type CredentialClient = OAuthClient | GitHubAppClient;

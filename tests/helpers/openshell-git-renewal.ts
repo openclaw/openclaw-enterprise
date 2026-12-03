@@ -56,7 +56,16 @@ export async function verifyOpenShellGitRenewal(
     assert.ok(provider?.id);
     assert.equal(provider.labels[SOURCE_ID_LABEL], sourceId);
     assert.equal(provider.labels["openclaw.dev/token-service"], "openshell");
-    const expiry = Date.parse(provider.credentialExpirationTimes?.GITHUB_TOKEN ?? "");
+    assert.ok(gateway.getProviderRefreshStatus);
+    const status = await gateway.getProviderRefreshStatus(
+      workspace,
+      providerName,
+      "GITHUB_TOKEN",
+      AbortSignal.timeout(20_000),
+    );
+    assert.equal(status?.providerId, provider.id);
+    assert.equal(status?.strategy, "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_GITHUB_APP_INSTALLATION");
+    const expiry = Date.parse(status?.expirationTime ?? "");
     assert.ok(expiry > Date.now(), "The native Provider must have a usable installation token.");
     return { provider, expiry };
   }
@@ -67,9 +76,8 @@ export async function verifyOpenShellGitRenewal(
   await readRepositories();
   await waitForAppliedProvider(gateway, workspace, sandbox, initial.provider);
 
-  // The Gateway stores the usable deadline, which subtracts one clock skew allowance.
-  // Wait for normal renewal and let the issuer clock confirm the original token expired.
-  const issuerExpiry = initial.expiry + providerClockSkewMs;
+  // Wait for the issuer clock to confirm that the original token has expired.
+  const issuerExpiry = initial.expiry;
   await delay(Math.max(0, issuerExpiry + providerClockSkewMs - Date.now()), undefined, { signal });
   assert.ok(
     (await requirePrivateRepository(repository)) > issuerExpiry,

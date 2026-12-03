@@ -31,7 +31,6 @@ import {
 } from "@openclaw-enterprise/contracts";
 import {
   CredentialDeliveryFailedError,
-  PostgresCommitOutcomeUnknownError,
   ResourceStateConflictError,
   ScopeViolationError,
   TokenServiceSourceInputError,
@@ -48,7 +47,6 @@ import {
 } from "../codex-device-authorization.ts";
 import type { GitHubAppEnrollment } from "../github-app-source.ts";
 import type { GitHubAppIssuerOptions } from "../github-app-issuer.ts";
-import { sourceMaintenanceResult } from "../source-maintenance.ts";
 import { buildOAuthSource, buildStaticSource } from "../source-metadata.ts";
 import { OpenShellGitHub } from "./github-app.ts";
 import {
@@ -79,15 +77,9 @@ export interface OpenShellTokenServiceOptions {
     ref: OAuthAccountRef,
     source?: Readonly<OAuthCredentialSource>,
   ) => Promise<OAuthConnectionClient>;
-  readonly checkGitRecipients?: (
-    namespace: Readonly<Namespace>,
-    ref: CredentialSourceReference,
-    transaction: PlatformUnitOfWork,
-    signal: AbortSignal,
-  ) => Promise<void>;
+  readonly credentialProxy?: Pick<CredentialProxyDriver, "notifyCredentialUpdated">;
   readonly githubApp?: GitHubAppEnrollment;
   readonly githubAppIssuerOptions?: GitHubAppIssuerOptions;
-  readonly credentialProxy?: Pick<CredentialProxyDriver, "notifyCredentialUpdated">;
 }
 
 function validateLifecycle(config: SourceLifecycleConfig): void {
@@ -173,7 +165,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
       workspaceFor: this.providers.workspaceFor.bind(this.providers),
       checkStore: this.providers.checkStore.bind(this.providers),
     });
-    this.github = new OpenShellGitHub(options, this.providers, this.clients);
+    this.github = new OpenShellGitHub(options, this.clients);
     if (
       !isNonEmptyString(options.tokenServiceInstanceId) ||
       options.backend.drivers.token_service !== this.id
@@ -342,7 +334,10 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     const saveIdentity = async (backendRef: ProviderIdentity) => {
       const record =
         source.type === "static" ? { ...source, createdAt: new Date().toISOString() } : source;
-      const saved = await tx.credentialSources.createCredentialSource({ ...record, backendRef });
+      const saved = await tx.credentialSources.createCredentialSource(
+        { ...record, backendRef },
+        "deployment" in input && input.deployment,
+      );
       return this.storedProvider(namespace, source.id, saved, source.state).source;
     };
     return this.providers.create(namespace, input, saveIdentity, signal);
@@ -385,19 +380,53 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     input: Extract<SourceRegistrationInput, { type: "github-app-installation" }>,
     signal: AbortSignal,
   ) {
-    let issued: string | undefined;
+    const source = this.github.source(ref, input);
+    const configure = (tx: PlatformUnitOfWork, workspace: string) =>
+      this.github.refresh(source, tx.credentialClients, workspace, signal);
+    // Commit ownership before enabling background minting. Interrupted registrations
+    // are discoverable by the same cleanup sweep as abandoned deployment Sources.
+    await this.options.state.transact(async (tx) => {
+      const namespace = await this.lockEnrollment(tx, input);
+      await this.registerSource(
+        tx,
+        namespace,
+        {
+          source,
+          deployment: input.deploymentPermissions !== undefined,
+          refreshFor: (workspace) => configure(tx, workspace),
+        },
+        signal,
+      );
+    });
     try {
       return await this.options.state.transact(async (tx) => {
-        const namespace = await this.lockEnrollment(tx, input);
-        const enrollment = await this.github.issue(tx, ref, input, signal);
-        issued = enrollment.credential;
-        return this.registerSource(tx, namespace, enrollment, signal);
+        const current = await this.lockSource(tx, ref, "registering");
+        await this.providers.configureRenewal(
+          current,
+          undefined,
+          (workspace) => configure(tx, workspace),
+          signal,
+        );
+        const published = await tx.credentialSources.markCredentialSourceReady(
+          ref.namespaceId,
+          ref.id,
+        );
+        return this.storedProvider(current.namespace, ref.id, published, "ready").source;
       });
     } catch (error) {
-      // A committed Source may already be serving the token if the commit reply was lost.
-      if (issued && !(error instanceof PostgresCommitOutcomeUnknownError)) {
-        await this.github.discard(issued);
-      }
+      // A lost commit response can hide successful publication. Only expedite
+      // cleanup of an unpublished registration. The durable timeout covers a crash.
+      await this.options.state
+        .transact(async (tx) => {
+          await tx.namespaces.lockNamespace(ref.namespaceId);
+          const store = tx.credentialSources;
+          const found = await store.lockCredentialSource(ref.namespaceId, ref.id);
+          if (found?.state === "registering") {
+            await store.deferGitSourceCleanup(ref.namespaceId, ref.id, new Date().toISOString());
+            await store.markCredentialSourceDeleting(ref.namespaceId, ref.id);
+          }
+        })
+        .catch(() => undefined);
       throw error;
     }
   }
@@ -446,7 +475,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
       await this.providers.configureRenewal(
         current,
         grant.expiresAt,
-        (account, workspace) => refreshFor(tx, account, workspace),
+        (workspace) => refreshFor(tx, source, workspace),
         signal,
       );
     });
@@ -596,71 +625,19 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     );
   }
 
-  async maintainGitSources(limit: number, afterId?: string) {
-    const sources = await this.options.state.read(({ credentialSources }) =>
-      credentialSources.scanReadyTokenServiceSourceIds(
-        "github-app-installation",
-        this.options.tokenServiceInstanceId,
-        limit,
-        afterId,
-      ),
-    );
-    const outcomes = await Promise.allSettled(
-      sources.map(({ namespaceId, id }) =>
-        this.refresh(
-          { kind: "credential_source", namespaceId, id },
-          AbortSignal.timeout(30_000),
-          "due",
-        ),
-      ),
-    );
-    return sourceMaintenanceResult(sources, limit, outcomes);
-  }
-
   async forceRefresh(
     source: TokenServiceSourceInstance<CredentialSourceReference>,
     signal: AbortSignal,
   ): Promise<SourceRefreshOperation> {
-    signal.throwIfAborted();
-    const operationId = await this.refresh(this.ownedRef(source), signal, "forced");
-    return { ...source, operationId };
-  }
-
-  private async refresh(
-    ref: CredentialSourceReference,
-    signal: AbortSignal,
-    mode: "forced" | "due",
-  ) {
-    const result = await this.options.state.transact(
-      async (tx) => {
-        const namespace = await tx.namespaces.lockNamespace(ref.namespaceId);
-        const found = await tx.credentialSources.lockCredentialSource(ref.namespaceId, ref.id);
-        if (namespace?.status !== "ready" || found?.state !== "ready") {
-          // A Source selected by the maintenance scan can retire before we take its lock.
-          if (mode === "due") {
-            return;
-          }
-          ownershipConflict();
-        }
-        const saved = this.storedProvider(namespace, ref.id, found, "ready");
-        if (saved.source.type === "github-app-installation") {
-          return { delivery: await this.github.renew(tx, ref, saved, signal, mode) };
-        }
-        if (mode === "due") {
-          ownershipConflict();
-        }
-        return { operationId: await this.providers.forceRefresh(saved, signal) };
-      },
-      {
-        // A withdrawal may commit while renewal waits for the Namespace lock. Both
-        // recipient checks must see that withdrawal even on stricter database defaults.
-        readCommitted: true,
-      },
-    );
-    if (result?.delivery) {
-      await this.github.confirmDelivery(ref, result.delivery, signal);
-    }
-    return result?.operationId ?? randomUUID();
+    const ref = this.ownedRef(source);
+    return this.options.state.transact(async (tx) => {
+      const saved = await this.lockSource(tx, ref, "ready");
+      if (saved.source.type === "github-app-installation") {
+        await this.github.assertScope(saved.source, tx.credentialClients);
+      }
+      const operationId = await this.providers.forceRefresh(saved, signal);
+      return { ...source, operationId };
+    });
   }
 
   async getRefreshStatus(
@@ -673,11 +650,6 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
       const saved = await this.lockSource(tx, ref, "ready");
       if (saved.source.type === "github-app-installation") {
         await this.github.assertScope(saved.source, tx.credentialClients);
-        const { expiresAt } = await this.providers.installation(saved, signal);
-        return {
-          state: Date.parse(expiresAt) > Date.now() ? "ready" : "failed",
-          expiresAt,
-        };
       }
       return this.providers.getRefreshStatus(saved, signal);
     });
@@ -706,7 +678,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
       ) {
         throw new ResourceStateConflictError("The credential source is still referenced.");
       }
-      await this.providers.remove(stored, signal, this.github.revoke.bind(this.github));
+      await this.providers.remove(stored, signal);
       signal.throwIfAborted();
       if (saved.type === "oauth2-refresh-token") {
         if (!saved.consent.revokedAt) {

@@ -3297,11 +3297,11 @@ async function repositoryDelivery(t: TestContext) {
   };
 }
 
-async function nativeRepositoryDelivery(t: TestContext, lifetimeMs = 3_600_000) {
+async function nativeRepositoryDelivery(t: TestContext) {
   const delivery = await repositoryDelivery(t);
   const { f, repository, optionalPlugin } = delivery;
   const proxy = f.createProxy("openshell/token-service");
-  const expiresAt = new Date(Date.now() + lifetimeMs).toISOString();
+
   // These Providers already belong to the Source owner.
   for (const binding of [repository, optionalPlugin]) {
     const name = openShellProviderName(binding.sourceRef.id);
@@ -3327,9 +3327,6 @@ async function nativeRepositoryDelivery(t: TestContext, lifetimeMs = 3_600_000) 
       id: metadata.id,
       workspace: namespace.name,
       workspaceId: "workspace-id",
-      ...(ref.id === repository.sourceRef.id && {
-        repository: { namespace, expiresAt },
-      }),
       resourceVersion: metadata.resource_version,
       profileVersion: "1",
     };
@@ -3338,62 +3335,12 @@ async function nativeRepositoryDelivery(t: TestContext, lifetimeMs = 3_600_000) 
   const initial = record(f.state.policyStatus.revision);
   initial.status = "POLICY_STATUS_LOADED";
   f.state.policyStatus.active_version = 1;
-  return { ...delivery, proxy, expiresAt };
+  return { ...delivery, proxy };
 }
 
-test("the OpenShell Proxy waits for Git renewal before attaching a token already due", async (t) => {
-  const { f, proxy, context, input } = await nativeRepositoryDelivery(t, 5 * 60_000 + 45_000);
-  await assert.rejects(proxy.configureDeployment(context, input), {
-    name: ActivationPendingError.name,
-    code: "CREDENTIAL_ACTIVATION_PENDING",
-  });
-  assert.equal(f.state.attaches.length, 0);
-});
-
-test("Git expiry after attachment fails a staging candidate but lets an active Agent wait for renewal", async (t) => {
-  const { f, proxy, repository, context, input, expiresAt } = await nativeRepositoryDelivery(t);
-  const now = Date.now();
-  t.mock.method(Date, "now", () => (f.state.attaches.length ? Date.parse(expiresAt) : now));
-  const configure = () => proxy.configureDeployment(context, input);
-  const status = () => proxy.getDeploymentStatus(context, configuration);
-
-  // The Gateway may already have accepted its configuration while OCC is still
-  // staging the revision. This recipient prevents renewal until the Worker stops it.
-  f.sandbox.status.configuration_activated = true;
-  proxy.bindSourceRevisionResolver(async () => {
-    throw new OpenShellCredentialDeliveryRefusedError();
-  });
-  const refused = new CredentialDeploymentFailedError("NATIVE_CREDENTIAL_DEPLOYMENT_REFUSED");
-  await assert.rejects(configure, refused);
-  assert.deepEqual(f.sandbox.spec.providers, [openShellProviderName(repository.sourceRef.id)]);
-  await assert.rejects(configure, refused);
-  assert.deepEqual(await status(), { state: "failed", code: refused.code });
-
-  // The same attachment on an authorized active revision can receive a renewed token.
-  proxy.bindSourceRevisionResolver(async () => ({
-    revision: context.revision,
-    activeBindingRefs: new Set([repository.bindingRef]),
-  }));
-  await assert.rejects(configure, {
-    name: ActivationPendingError.name,
-    code: "CREDENTIAL_ACTIVATION_PENDING",
-  });
-  assert.deepEqual(await status(), { state: "pending" });
-  assert.equal(f.state.attaches.length, 1);
-});
-
 test("the OpenShell Proxy binds Git and PR routes to the native GitHub Provider without reading a token", async (t) => {
-  const {
-    f,
-    proxy,
-    repository,
-    optionalPlugin,
-    pluginInjection,
-    context,
-    input,
-    resolutions,
-    baseline,
-  } = await nativeRepositoryDelivery(t);
+  const { f, proxy, repository, optionalPlugin, pluginInjection, context, input, resolutions } =
+    await nativeRepositoryDelivery(t);
   // Keep the plugin attached too, so composing the repository policy must preserve its native name.
   const configured = await proxy.configureDeployment(context, {
     ...input,
@@ -3435,60 +3382,6 @@ test("the OpenShell Proxy binds Git and PR routes to the native GitHub Provider 
       (endpoint) => record(endpoint.credential_binding).provider,
     ),
     [plugin],
-  );
-
-  // The live policy includes both attachments. Recheck the complete loaded
-  // policy before changing a shared Provider, then require actual serving proof.
-  const combined = structuredClone(f.sandbox.spec.policy!);
-  f.state.provider = f.state.additionalProviders.get(git)!;
-  const serving = f.observeServing();
-  const effective = structuredClone(combined);
-  for (const rule of Object.values(record(effective.network_policies))) {
-    for (const endpoint of record(rule).endpoints as Wire[]) {
-      if (endpoint.credential_binding) {
-        endpoint.provider_credentialed = true;
-      }
-    }
-  }
-  f.sandbox.spec.policy = structuredClone(baseline);
-  f.state.config!.policy = effective;
-  record(f.state.policyStatus!.revision).policy = combined;
-  const authorize = async () => ({
-    revision: context.revision,
-    activeBindingRefs: new Set([repository.bindingRef, optionalPlugin.bindingRef]),
-  });
-  proxy.bindSourceRevisionResolver(authorize);
-  const ref = repository.sourceRef;
-  const confirm = () =>
-    proxy.notifyCredentialUpdated(
-      { sourceRef: ref, version: "3" },
-      f.suppliedBinding.resolveCredential,
-      t.signal,
-    );
-  await proxy.checkNativeGitRecipients(namespace, ref, authorize, t.signal);
-  await confirm();
-  assert.equal(f.resolutions(), 0);
-  await assert.rejects(
-    proxy.checkNativeGitRecipients(
-      namespace,
-      ref,
-      async () => ({
-        revision: context.revision,
-        activeBindingRefs: new Set([optionalPlugin.bindingRef]),
-      }),
-      t.signal,
-    ),
-    OpenShellCredentialDeliveryRefusedError,
-  );
-  serving.observed.credentials_installed = false;
-  await assert.rejects(confirm, OpenShellCredentialDeliveryRefusedError);
-  const route = Object.values(record(effective.network_policies))
-    .flatMap((rule) => record(rule).endpoints as Wire[])
-    .find((endpoint) => endpoint.host === "github.com")!;
-  route.provider_credentialed = false;
-  await assert.rejects(
-    proxy.checkNativeGitRecipients(namespace, ref, authorize, t.signal),
-    OpenShellCredentialDeliveryRefusedError,
   );
 });
 

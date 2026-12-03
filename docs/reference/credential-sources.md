@@ -124,9 +124,9 @@ Send `POST /namespaces/:namespaceId/credential-sources/:credentialSourceId/rotat
 with `credential_source:update` on the exact Source. For OAuth, OCC TokenService
 renews the credential and pushes the replacement through Credential Proxy.
 With [OpenShell custody](credential-sources/openshell.md#oauth-accounts), the
-Gateway renews it in the Source's Provider. OCC renews
+Gateway renews it in the Source's Provider. The selected TokenService also renews
 [GitHub installation tokens](credential-sources/openshell.md#github-app-custody)
-with either Driver. Use `PATCH` to replace a static credential.
+automatically. Use `PATCH` to replace a static credential.
 
 If an OAuth Source reports `consent_upgrade_required`, [reconnect the account](connection-templates.md#reconnect-an-incompatible-grant). OCC stops renewing the incompatible grant. Updating the Template or retrying rotation cannot restore it.
 

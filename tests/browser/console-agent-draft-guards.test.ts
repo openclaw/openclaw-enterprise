@@ -1434,6 +1434,7 @@ test("Console saves, reopens, and edits GitHub repository access through Agent-s
     const result = await fixture.request("POST", "/credential-clients", {
       body: {
         kind: "github-app",
+        allowedTokenUrls: [`${apiOrigin}/app/installations/12345/access_tokens`],
         displayName,
         appId: fixtureAppId,
         privateKey,

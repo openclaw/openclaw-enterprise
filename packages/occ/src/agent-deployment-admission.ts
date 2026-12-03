@@ -1047,6 +1047,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       clientId: access.githubAppClientId!,
       appId: registration.appId,
       installationId: registration.installationId,
+      permissions: registration.permissions,
       repositoryRefs: access.repositories.map(({ repositoryRef }) => repositoryRef),
       matches: (source) => registration.resolveGrants(source) !== undefined,
     });

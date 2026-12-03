@@ -36,7 +36,12 @@ export type CreateCredentialClientInput = Pick<CredentialClient, "displayName" |
       > & {
         readonly clientSecret?: string;
       })
-    | { readonly kind: "github-app"; readonly appId: string; readonly privateKey: string }
+    | {
+        readonly kind: "github-app";
+        readonly appId: string;
+        readonly allowedTokenUrls: readonly string[];
+        readonly privateKey: string;
+      }
   );
 export type RotateCredentialClientInput =
   | { readonly kind: "oauth2"; readonly clientSecret: string }
@@ -138,10 +143,33 @@ export function createCredentialClientAdministration({
       if (!isNonEmptyString(input.privateKey)) {
         throw new ConnectionTemplateValidationError("privateKey", "Provide the App private key.");
       }
+      const urls = input.allowedTokenUrls;
+      if (
+        !Array.isArray(urls) ||
+        !urls.length ||
+        new Set(urls).size !== urls.length ||
+        urls.some((value) => {
+          const url = URL.parse(value);
+          const id = url?.pathname.match(/^\/app\/installations\/([1-9]\d*)\/access_tokens$/)?.[1];
+          return (
+            !url ||
+            url.protocol !== "https:" ||
+            !id ||
+            !Number.isSafeInteger(Number(id)) ||
+            value !== url.origin + url.pathname
+          );
+        })
+      ) {
+        throw new ConnectionTemplateValidationError(
+          "allowedTokenUrls",
+          "Supply distinct HTTPS installation access token URLs with numeric installation IDs.",
+        );
+      }
       client = {
         ...common,
         kind: "github-app",
         appId: input.appId,
+        allowedTokenUrls: [...urls],
       };
       material = input.privateKey;
     } else {

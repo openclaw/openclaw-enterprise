@@ -17,7 +17,6 @@ renews them. Code that depends on one store lives in that Driver's directory.
 | [`codex-device-authorization.ts`](codex-device-authorization.ts) | Starts and polls Codex device login. Once the caller rechecks authorization, the selected Driver's `createSource` stores the grant. |
 | [`github-app-issuer.ts`](github-app-issuer.ts)                   | Signs GitHub App requests and obtains installation tokens.                                                                          |
 | [`github-app-source.ts`](github-app-source.ts)                   | Checks repository access for GitHub App Sources and validates stored installation credentials.                                      |
-| [`source-maintenance.ts`](source-maintenance.ts)                 | Defines the GitHub renewal margin and reports scan progress and delivery failures for both Drivers.                                 |
 
 For example, both Drivers call `buildOAuthSource` after consent. OCC creates
 the Source in `ready`. OpenShell starts in `registering` so it can save the
@@ -25,6 +24,7 @@ Provider identity before enabling independent renewal. Each Driver decides
 when to persist the record and where to keep the tokens.
 
 The [Installation wiring](../../composition/token-service.ts) selects the Driver
-and supplies its dependencies. The API schedules GitHub App renewal for both
-Drivers. See [GitHub App custody](openshell/README.md#how-occ-renews-a-github-installation-token)
-for the checks before updating a shared OpenShell Provider.
+and supplies its dependencies. With OCC custody, the API renews GitHub installation
+tokens. With [OpenShell custody](openshell/README.md#how-openshell-renews-a-github-installation-token),
+the Gateway issues and renews them. OCC retires deployment-created Sources for
+both Drivers when their final references clear.

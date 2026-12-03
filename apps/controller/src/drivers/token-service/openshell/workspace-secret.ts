@@ -4,7 +4,6 @@ import type {
   CredentialClientSecretInstance,
   CredentialClientSecretRegistration,
   Namespace,
-  GitHubAppClientSecretInstance,
   OAuthClientSecretInstance,
 } from "@openclaw-enterprise/contracts";
 import {
@@ -115,10 +114,6 @@ function conflict(): never {
 
 /** Reject any URL the Gateway would change, collapse or refuse before reserving a write. */
 function checkedEndpoints(client: CredentialClientSecretRegistration) {
-  if (client.kind !== "oauth2") {
-    // App keys are used only by the checked GitHub issuer. They grant no Gateway renewal authority.
-    return [];
-  }
   const urls = [...client.allowedTokenUrls].sort();
   if (
     urls.length < 1 ||
@@ -320,7 +315,7 @@ export class OpenShellClientSecrets {
 
   /** The caller holds the Client row lock until the Gateway binds the Secret by ID. */
   async reference(
-    client: OAuthClientSecretInstance,
+    client: CredentialClientSecretInstance,
     workspace: string,
     endpoint: string,
     signal: AbortSignal,
@@ -360,17 +355,6 @@ export class OpenShellClientSecrets {
       conflict();
     }
     return this.readValue(client, signal);
-  }
-
-  async withSigningKey<T>(
-    client: GitHubAppClientSecretInstance,
-    signal: AbortSignal,
-    sign: (key: string) => Promise<T>,
-  ) {
-    if (client.kind !== "github-app") {
-      conflict();
-    }
-    return sign(await this.readValue(client, signal));
   }
 
   private async readValue(client: CredentialClientSecretInstance, signal: AbortSignal) {

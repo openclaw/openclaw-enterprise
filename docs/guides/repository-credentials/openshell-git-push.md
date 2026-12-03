@@ -38,8 +38,10 @@ with OpenShell custody remains unverified.
 ## 1. Configure Source-backed repository access
 
 Select the GitHub Backend with `repository.id` and
-`repository.configuration.sessionDurationSeconds`. Use the test repository's
-short name in the approved registry and grant its Namespace access. In the
+`repository.configuration.sessionDurationSeconds`. With OpenShell custody, set `repository` to
+`OWNER/REPO` and `repositoryId` to the numeric ID as a string in the approved
+registry. Run `gh api repos/OWNER/REPO --jq .id` to find it. OCC custody also
+supports short names. Grant the Namespace access. In the
 Namespace entry, use `github-repository` with `nativeGit: "v1"`, `contents: write`,
 and `metadata: read`. Set `access: write` in the
 [Installation ceiling](../../reference/repository-credentials/access-levels.md#tokenservice-registry-example).
@@ -55,8 +57,8 @@ registry ConfigMap. Set the Backend's `registryPath` to
 
 As Installation administrator, open **Credentials → Credential clients → Register
 client**. Select **GitHub App** and choose the Agent's Namespace. With OCC custody
-you can also choose **Installation-wide**. Enter the App ID and select its PEM signing
-key. TokenService verifies the key and keeps it private. Use **Rotate GitHub App
+you can also choose **Installation-wide**. Enter the App ID and installation IDs. Check the
+installation access token URLs, then select the PEM signing key. TokenService verifies the key and keeps it private. Use **Rotate GitHub App
 key** on the same Client to replace it later. Existing installation tokens keep
 their own expiry.
 

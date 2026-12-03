@@ -911,6 +911,7 @@ interface PlatformSnapshot {
   >;
   readonly authenticationStates: Map<string, AuthenticationState>;
   readonly secrets: Map<string, Readonly<Secret>>;
+  readonly gitCleanup: Map<string, number>;
   readonly credentialSources: Map<string, Readonly<CredentialSource>>;
   readonly credentialPolicyReductions: Map<string, CredentialPolicyReductionState>;
   readonly credentialWithdrawals: Map<string, Readonly<StoredCredentialWithdrawal>>;
@@ -1081,6 +1082,7 @@ function cloneSnapshot(snapshot: PlatformSnapshot): PlatformSnapshot {
     egressInstallations: copyStoredMap(snapshot.egressInstallations),
     credentialPolicyReductions: new Map(snapshot.credentialPolicyReductions),
     credentialWithdrawals: copyStoredMap(snapshot.credentialWithdrawals),
+    gitCleanup: new Map(snapshot.gitCleanup),
     credentialSources: copyStoredMap(snapshot.credentialSources),
     serviceAccounts: copyStoredMap(snapshot.serviceAccounts),
     agents: copyStoredMap(snapshot.agents),
@@ -1487,9 +1489,7 @@ function assertCredentialSource(source: CredentialSource): void {
           ) &&
           validGitHubAppSourceScope(source.scope))) &&
       typeof source.tokenServiceInstanceId === "string" &&
-      (source.type === "oauth2-refresh-token" ||
-        source.state === "ready" ||
-        source.state === "deleting");
+      (source.type !== "static" || source.state === "ready" || source.state === "deleting");
   if (
     !credentialSourceIdentifier.test(source.id) ||
     !namespaceIdentifier.test(source.namespaceId) ||
@@ -3063,7 +3063,40 @@ function repositories(
           .map(({ namespaceId, id }) => ({ namespaceId, id })),
       ),
     lockCredentialSource: findCredentialSource,
-    createCredentialSource: async (source) => {
+    listDueGitSources: async (instanceId, now, limit) =>
+      [...snapshot.credentialSources.values()]
+        .flatMap((source) => {
+          const { id, namespaceId } = source;
+          if (
+            source.ownerCapability !== "token_service" ||
+            source.type !== "github-app-installation" ||
+            source.tokenServiceInstanceId !== instanceId ||
+            snapshot.namespaces.get(namespaceId)?.status !== "ready"
+          ) {
+            return [];
+          }
+          const due =
+            snapshot.gitCleanup.get(agentKey(namespaceId, id)) ??
+            (source.state === "registering" ? Date.parse(source.createdAt) + 300_000 : Infinity);
+          return due <= Date.parse(now) ? [{ id, namespaceId, due }] : [];
+        })
+        .sort((a, b) => a.due - b.due || a.id.localeCompare(b.id))
+        .slice(0, limit),
+    deferGitSourceCleanup: async (namespaceId, id, next, dueBy) => {
+      const key = agentKey(namespaceId, id);
+      const current = snapshot.credentialSources.get(key);
+      const due =
+        snapshot.gitCleanup.get(key) ??
+        (current?.type === "github-app-installation" && current.state === "registering"
+          ? Date.parse(current.createdAt) + 300_000
+          : undefined);
+      if (due === undefined || (dueBy && due > Date.parse(dueBy))) {
+        return false;
+      }
+      snapshot.gitCleanup.set(key, Date.parse(next));
+      return true;
+    },
+    createCredentialSource: async (source, deployment = false) => {
       assertInitialized(snapshot);
       assertCredentialSource(source);
       if (source.ownerCapability === "token_service" && source.type === "oauth2-refresh-token") {
@@ -3202,6 +3235,9 @@ function repositories(
         throw new ResourceStateConflictError(CREDENTIAL_SOURCE_NAME_CONFLICT);
       }
       const saved = immutableCopy(source);
+      if (deployment) {
+        snapshot.gitCleanup.set(key, Date.now() + 300_000);
+      }
       snapshot.credentialSources.set(key, saved);
       return saved;
     },
@@ -3394,6 +3430,7 @@ function repositories(
         );
       }
       const key = agentKey(namespaceId, credentialSourceId);
+      snapshot.gitCleanup.delete(key);
       snapshot.credentialSources.delete(key);
       snapshot.connectionTokenCustody.delete(key);
       deleteResourceAccessBindings("credential_source", credentialSourceId);
@@ -4998,6 +5035,7 @@ export class InMemoryPlatformState implements PlatformStateStore {
     pluginReleases: new Map(),
     authenticationStates: new Map(),
     secrets: new Map(),
+    gitCleanup: new Map(),
     credentialSources: new Map(),
     credentialPolicyReductions: new Map(),
     credentialWithdrawals: new Map(),

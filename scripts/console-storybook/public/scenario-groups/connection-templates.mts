@@ -145,9 +145,10 @@ export const connectionTemplateScenarios = {
       click("Register client"),
       { selector: "#credential-client-kind", value: "github-app" },
     ],
-    description: "The App ID is immutable and the private key file contents are write-only.",
+    description:
+      "The App ID and approved installation access token URLs stay fixed. The key is write-only.",
     steps: [
-      "Choose Namespace · Engineering in Availability. Enter a sample name and App ID, select an inert .pem file, and register.",
+      "Choose Namespace · Engineering in Availability. Enter a sample name, App ID and installation IDs. Check the exact token URLs, select an inert .pem file, and register.",
       "Confirm the catalog shows Namespace · Engineering for the new GitHub App Client.",
     ],
   },
@@ -163,7 +164,7 @@ export const connectionTemplateScenarios = {
     description:
       "The simulated verifier refuses registration and leaves the form open for correction.",
     steps: [
-      "Enter a sample client name and App ID. Select an inert .pem file and choose Register client.",
+      "Enter a sample client name, App ID and installation ID. Select an inert .pem file and choose Register client.",
       "Read the verification message. The form stays open and clears the file before retry.",
     ],
   },
@@ -174,7 +175,7 @@ export const connectionTemplateScenarios = {
     oauthCatalog: "ready",
     actions: [{ selector: 'button[aria-label="Rotate Repository automation"]', click: true }],
     description:
-      "The administrator supplies a replacement key; the App ID and cached installation tokens remain unchanged.",
+      "Key rotation preserves the App ID, approved installation URLs and existing installation tokens.",
   },
   credentialsMemberAccess: {
     group: "Pages/Credentials",

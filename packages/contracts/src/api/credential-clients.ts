@@ -40,8 +40,20 @@ const createOAuthClient = Type.Object(
 );
 const appId = Type.String({ pattern: "^[1-9][0-9]{0,15}$" });
 const privateKey = Type.String({ minLength: 1, maxLength: 20000, writeOnly: true });
+const installationTokenUrls = (minItems: number) =>
+  Type.Array(HttpsUrl, {
+    minItems,
+    uniqueItems: true,
+    description: "Exact GitHub installation access token URLs approved for this signing key.",
+  });
 const createGitHubAppClient = Type.Object(
-  { kind: Type.Literal("github-app"), ...clientRegistration, appId, privateKey },
+  {
+    kind: Type.Literal("github-app"),
+    ...clientRegistration,
+    appId,
+    allowedTokenUrls: installationTokenUrls(1),
+    privateKey,
+  },
   strict,
 );
 export const CreateCredentialClientBody = Type.Union([createOAuthClient, createGitHubAppClient]);
@@ -70,6 +82,7 @@ const gitHubAppClientSchema = Type.Object(
     id: CredentialClientId,
     ...clientRegistration,
     appId,
+    allowedTokenUrls: installationTokenUrls(0),
     createdAt: Type.String(),
   },
   strict,

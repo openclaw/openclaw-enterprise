@@ -167,10 +167,30 @@ export function prepareOpenShellRepositorySource(
     if (requested.length !== bindings.length || requested.length !== access.repositories.length) {
       return undefined;
     }
+    // GitHub takes one permission map for the entire selection. The Sandbox
+    // continues to enforce each repository's individual read and write rules.
+    const write = requested.some(({ access }) => access === "write");
+    const publish = requested.some(
+      ({ repository, access }) =>
+        access === "write" &&
+        selected.scopedRest.some(
+          (rule) => rule.repository === repository.repository && rule.createPullRequests,
+        ),
+    );
+    const permissions = {
+      metadata: "read",
+      contents: write ? "write" : "read",
+      ...(write && selected.permissions.workflows === "write" && { workflows: "write" }),
+      ...(publish && { pull_requests: "write" }),
+    };
     return {
       appId: registry.appId,
       installationId: registry.githubInstallationId,
+      permissions,
       resolveGrants(source) {
+        if (!isDeepStrictEqual(source.scope.permissions, permissions)) {
+          return undefined;
+        }
         const verified = selectedSourceRepositories(registry, {
           namespaceId,
           source,

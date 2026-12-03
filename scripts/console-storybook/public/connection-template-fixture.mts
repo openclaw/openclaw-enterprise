@@ -187,6 +187,7 @@ export function createConnectionTemplateFixture(
           id: "ccr_00000000-0000-4000-8000-000000000008",
           displayName: "Repository automation",
           appId: "12345",
+          allowedTokenUrls: ["https://api.github.com/app/installations/67890/access_tokens"],
           createdAt,
         },
       ]
@@ -207,6 +208,7 @@ export function createConnectionTemplateFixture(
         id: "ccr_00000000-0000-4000-8000-000000000009",
         displayName: "Engineering repository App",
         appId: "12345",
+        allowedTokenUrls: ["https://api.github.com/app/installations/67890/access_tokens"],
         namespaceId,
         createdAt,
       },
@@ -215,6 +217,7 @@ export function createConnectionTemplateFixture(
         id: "ccr_00000000-0000-4000-8000-000000000010",
         displayName: "Research repository App",
         appId: "12345",
+        allowedTokenUrls: ["https://api.github.com/app/installations/67890/access_tokens"],
         namespaceId: "ns_00000000-0000-4000-8000-000000000002",
         createdAt,
       },
@@ -306,6 +309,7 @@ export function createConnectionTemplateFixture(
                 id: nextId("ccr"),
                 displayName: body.displayName,
                 appId: body.appId,
+                allowedTokenUrls: body.allowedTokenUrls,
                 ...(typeof body.namespaceId === "string" && { namespaceId: body.namespaceId }),
                 createdAt,
               }

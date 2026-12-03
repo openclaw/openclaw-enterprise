@@ -55,12 +55,13 @@ import {
 import {
   type GitHubAppEnrollment,
   admitGitHubAppSourceScope,
+  requireInstallationTokenUrl,
   decodeGitHubAppSourceCredential,
   isGitHubAppSourceScopeCurrent,
   qualifyGitHubAppSourceScopeWithCeiling,
   resolveGitHubAppSourceCredential,
 } from "../github-app-source.ts";
-import { githubAppRenewalLeadMs, sourceMaintenanceResult } from "../source-maintenance.ts";
+
 import { buildGitHubAppSource, buildOAuthSource, buildStaticSource } from "../source-metadata.ts";
 
 const maxSecretValueBytes: number = Reflect.get(SecretValue, "maxLength");
@@ -126,6 +127,27 @@ function encodeGitHubAppCredential(
     );
   }
   return { stored, version };
+}
+
+// Renew before the next ordinary maintenance sweep.
+const githubAppRenewalLeadMs = 45_000;
+
+function sourceMaintenanceResult(
+  sources: ReadonlyArray<{ readonly id: string }>,
+  limit: number,
+  outcomes: readonly PromiseSettledResult<unknown>[],
+) {
+  return {
+    cursor: sources.length === limit ? sources.at(-1)?.id : undefined,
+    failed: outcomes.some(
+      (outcome) =>
+        outcome.status === "rejected" && !(outcome.reason instanceof CredentialDeliveryFailedError),
+    ),
+    deliveryFailed: outcomes.some(
+      (outcome) =>
+        outcome.status === "rejected" && outcome.reason instanceof CredentialDeliveryFailedError,
+    ),
+  };
 }
 
 type ProjectedCredential = { version: string; credential: string };
@@ -461,6 +483,10 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
       return credentialClients.find(input.clientId);
     });
     this.assertGitHubAppClient(client, ref.namespaceId, scope.appId);
+    requireInstallationTokenUrl(
+      client.allowedTokenUrls,
+      this.githubAppIssuer.installationTokenUrl(scope.installationId),
+    );
     const signingKeyRef = this.clientSecretRef(client);
     const installationToken = await withComputeAbortSignal(signal, () =>
       this.store.withValue(signingKeyRef, (privateKey) =>
@@ -484,7 +510,10 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
           source.namespaceId,
           source.scope.appId,
         );
-        await state.credentialSources.createCredentialSource(source);
+        await state.credentialSources.createCredentialSource(
+          source,
+          input.deploymentPermissions !== undefined,
+        );
         const { stored } = encodeGitHubAppCredential(installationToken);
         await withComputeAbortSignal(signal, () => this.store.create(this.storageRef(ref), stored));
         signal.throwIfAborted();
@@ -906,6 +935,10 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
         }
         const client = await credentialClients.find(current.clientId);
         this.assertGitHubAppClient(client, current.namespaceId, current.scope.appId);
+        requireInstallationTokenUrl(
+          client.allowedTokenUrls,
+          this.githubAppIssuer.installationTokenUrl(current.scope.installationId),
+        );
         const signingKeyRef = this.clientSecretRef(client);
         const installationToken = await withComputeAbortSignal(signal, () =>
           this.store.withValue(signingKeyRef, (privateKey) =>

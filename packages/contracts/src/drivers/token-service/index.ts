@@ -41,9 +41,9 @@ export type CredentialClientSecretInstance =
   OAuthClientSecretInstance | GitHubAppClientSecretInstance;
 
 /** Endpoint approval belongs to registration and stays fixed when the secret rotates. */
-export type CredentialClientSecretRegistration =
-  | (OAuthClientSecretInstance & { readonly allowedTokenUrls: readonly string[] })
-  | GitHubAppClientSecretInstance;
+export type CredentialClientSecretRegistration = CredentialClientSecretInstance & {
+  readonly allowedTokenUrls: readonly string[];
+};
 
 /** A credential store instance retains its identity across ordinary restarts and redeployments. */
 export interface TokenServiceSourceInstance<
@@ -97,6 +97,8 @@ export type SourceRegistrationInput =
       readonly name: string;
       readonly clientId: string;
       readonly repositoryRefs: readonly string[];
+      /** Present only when deployment enrolls the Source. Constrain issuance and retire it after last use. */
+      readonly deploymentPermissions?: Readonly<Record<string, string>>;
     };
 
 export type SourceUpdate =

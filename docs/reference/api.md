@@ -2418,6 +2418,7 @@ Register an OAuth or GitHub App credential client
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
+| `allowedTokenUrls` | `array<string>` | Yes | min items: 1; unique items: true; Exact GitHub installation access token URLs approved for this signing key. |
 | `appId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
 | `displayName` | `string` | Yes | min length: 1; max length: 200 |
 | `kind` | `"github-app"` | Yes | — |

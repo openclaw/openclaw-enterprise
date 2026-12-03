@@ -186,7 +186,10 @@ export function openShellProfileEndpoint(endpoint: OpenShellProviderProfileEndpo
 
 export const OAUTH2_REFRESH_TOKEN_STRATEGY =
   "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_OAUTH2_REFRESH_TOKEN";
-export type OpenShellRefreshStrategy = typeof OAUTH2_REFRESH_TOKEN_STRATEGY;
+export const GITHUB_APP_INSTALLATION_STRATEGY =
+  "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_GITHUB_APP_INSTALLATION";
+export type OpenShellRefreshStrategy =
+  typeof OAUTH2_REFRESH_TOKEN_STRATEGY | typeof GITHUB_APP_INSTALLATION_STRATEGY;
 
 /** Gateway-owned refresh for one profile credential; the token endpoint lives only here. */
 export interface OpenShellProfileCredentialRefresh {
@@ -270,7 +273,6 @@ export interface OpenShellProviderCreateRequest {
 }
 
 export interface OpenShellProviderResponse {
-  readonly credentialExpirationTimes?: Readonly<Record<string, string>>;
   /** Update selection, not an exclusive-recipient precondition. */
   readonly targetReceipts?: readonly Record<string, unknown>[];
   readonly mutationId?: string;
@@ -685,13 +687,6 @@ export interface OpenShellGatewayClient
     signal: AbortSignal,
     canDispatch?: () => boolean,
   ): Promise<OpenShellProviderResponse>;
-  /** Fence in-flight conditional writes without replacing any credential or expiry. */
-  advanceProviderVersion?(
-    workspace: string,
-    name: string,
-    expectedResourceVersion: string,
-    signal: AbortSignal,
-  ): Promise<OpenShellProviderResponse>;
   /** Merges nonempty configuration into an existing provider with optimistic concurrency. */
   updateProviderConfig(
     workspace: string,
@@ -706,7 +701,6 @@ export interface OpenShellGatewayClient
     provider: string,
     credentialKey: string,
     signal: AbortSignal,
-    purpose?: "revoke",
   ): Promise<{ readonly value: string; readonly expirationTime?: string }>;
   /** Adds an existing Provider; the caller reads back membership before starting the Sandbox. */
   attachSandboxProvider(
@@ -1061,14 +1055,6 @@ function providerResponse(value: unknown, operation: string): OpenShellProviderR
   ) {
     throw new OpenShellGatewayFailure(`OpenShell ${operation} returned no stable provider.`);
   }
-  const expirations: Record<string, string> = {};
-  for (const [key, value] of Object.entries(asRecord(provider.credential_expiration_times) ?? {})) {
-    const expiration = timestampText(value);
-    if (!expiration) {
-      throw new OpenShellGatewayFailure("OpenShell returned an invalid credential expiry.");
-    }
-    expirations[key] = expiration;
-  }
   // Credential values are never copied out of gateway responses.
   return Object.freeze({
     name,
@@ -1078,7 +1064,6 @@ function providerResponse(value: unknown, operation: string): OpenShellProviderR
       ? { profileWorkspace: provider.profile_workspace }
       : {}),
     type: provider.type,
-    ...(Object.keys(expirations).length > 0 && { credentialExpirationTimes: expirations }),
     labels: stringMap(metadata?.labels, "provider labels"),
     config: stringMap(provider?.config, "provider config"),
     resourceVersion,
@@ -2753,28 +2738,9 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
     }
     // Empty string values deliberately request deletion under UpdateProvider's
     // patch contract; an empty map would leave all config unchanged.
-    return this.patchProvider(workspace, name, expectedResourceVersion, signal, config);
-  }
-
-  advanceProviderVersion(
-    workspace: string,
-    name: string,
-    expectedResourceVersion: string,
-    signal: AbortSignal,
-  ) {
-    return this.patchProvider(workspace, name, expectedResourceVersion, signal);
-  }
-
-  private async patchProvider(
-    workspace: string,
-    name: string,
-    expectedResourceVersion: string,
-    signal: AbortSignal,
-    config?: Readonly<Record<string, string>>,
-  ) {
     if (!/^[1-9]\d*$/u.test(expectedResourceVersion)) {
       throw new OpenShellGatewayFailure(
-        "OpenShell provider updates require a positive resource version.",
+        "OpenShell provider config updates require a positive resource version.",
       );
     }
     const response = await this.unary(
@@ -2785,7 +2751,7 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
             name: nonempty(name, "OpenShell provider name"),
             resource_version: expectedResourceVersion,
           },
-          ...(config && { config: { ...config } }),
+          config: { ...config },
         },
         workspace_scope: { workspace },
         request_id: randomUUID(),
@@ -2800,7 +2766,6 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
     provider: string,
     credentialKey: string,
     signal: AbortSignal,
-    purpose?: "revoke",
   ): Promise<{ readonly value: string; readonly expirationTime?: string }> {
     const response = await this.unary(
       "GetProviderCredentials",
@@ -2808,9 +2773,7 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
         workspace_scope: { workspace: nonempty(workspace, "OpenShell Workspace name") },
         name: nonempty(provider, "OpenShell provider name"),
         credential_keys: [nonempty(credentialKey, "OpenShell credential key")],
-        // Ordinary consumers need the Gateway's five-minute margin. Revocation
-        // can still invalidate a token in its last minutes of usable life.
-        ...(purpose === "revoke" && { minimum_remaining_lifetime: { seconds: 1, nanos: 0 } }),
+        // Omit minimum_remaining_lifetime to use the gateway's five-minute safety margin.
       },
       signal,
     );
@@ -3175,9 +3138,7 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
         workspace_scope: { workspace },
         name,
         value,
-        ...(allowedEndpoints.length > 0 && {
-          refresh_use: { allowed_endpoints: [...allowedEndpoints] },
-        }),
+        refresh_use: { allowed_endpoints: [...allowedEndpoints] },
         labels: { ...labels },
         request_id: randomUUID(),
       },

@@ -1662,6 +1662,14 @@ async function composeInstallationConfiguration(
         { backend: repositoryBackend, selection: repoSelection },
         { allowNameOnlyNativeRepositories: repositoryDeliveryMode === "token-service" },
       );
+      if (
+        tokenServiceId === "openshell" &&
+        policy.repositoryRegistry.repositories.some((entry) => !entry.repositoryId)
+      ) {
+        throw new Error(
+          "OpenShell requires the full repository name and numeric repositoryId for each GitHub registry entry.",
+        );
+      }
       repositoryRuntime = Object.freeze({
         ...policy,
         authorityIdentity: githubRepositoryAuthorityIdentity(

@@ -77,7 +77,23 @@ export interface CredentialSourceRepository extends CredentialSourceReadReposito
     namespaceId: string,
     credentialSourceId: string,
   ): Promise<Readonly<CredentialSource> | undefined>;
-  createCredentialSource(source: CredentialSource): Promise<Readonly<CredentialSource>>;
+  /** Deployment-owned Git Sources can be retired after their final reference clears. */
+  listDueGitSources(
+    instanceId: string,
+    now: string,
+    limit: number,
+  ): Promise<readonly { namespaceId: string; id: string }[]>;
+  /** Extend a deployment reservation, or claim a due check under the Namespace and Source locks. */
+  deferGitSourceCleanup(
+    namespaceId: string,
+    id: string,
+    next: string,
+    dueBy?: string,
+  ): Promise<boolean>;
+  createCredentialSource(
+    source: CredentialSource,
+    deployment?: boolean,
+  ): Promise<Readonly<CredentialSource>>;
   /**
    * Points each existing Secret input field at a replacement same-Namespace Secret. The field
    * set is fixed by the source type; only the referenced Secret IDs change.

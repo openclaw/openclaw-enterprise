@@ -198,11 +198,12 @@ Keep the App key there and retain the existing approval scope. The development
 
 ## Token Service lifecycle
 
-For native Git with a managed Source, the selected TokenService signs an App
-JWT with the registered Client key, verifies the installation token's exact
-scope and expiry, and updates the Source's private token custody. The API
-schedules renewal and the selected Credential Proxy delivers replacement
-versions. See [issuance and renewal](../flows/credential-source-lifecycle.md#issue-and-renew-a-github-installation-token).
+For native Git, OCC chooses an authorized Source with the same Client,
+installation, repository set and required permissions, or creates one.
+The OCC Driver verifies the returned scope and schedules renewal in the API.
+With OpenShell custody the Gateway signs, mints and renews independently
+using the saved repository IDs, permissions and Workspace Secret.
+See [issuance and renewal](../flows/credential-source-lifecycle.md#issue-and-renew-a-github-installation-token).
 
 Prepared and protected Git use finite repository sessions and keep their own
 Worker custody and recovery state.

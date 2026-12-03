@@ -276,7 +276,6 @@ export function registerStartupCredentialProxyCases({
   settled,
 }: StartupCredentialProxyFixtures): void {
   test("OpenShell TokenService loads Source-backed GitHub access with its paired Proxy in development", async (t) => {
-    // Only Source-backed delivery accepts a short repository name without a GitHub ID.
     const registryPath = await fixture(t, {
       version: 1,
       backendId: "github",
@@ -287,7 +286,8 @@ export function registerStartupCredentialProxyCases({
       repositories: [
         {
           repositoryRef: "project",
-          repository: "project",
+          repository: "example/project",
+          repositoryId: "123",
           namespaces: [
             {
               namespaceId: "ns_repository",
@@ -334,7 +334,8 @@ export function registerStartupCredentialProxyCases({
     const load = (mode: StartupMode) =>
       loadInstallationConfiguration({ mode, environment: { OCC_CONFIG_PATH: path } });
     const loaded = await load("development");
-    assert.equal(loaded?.repositoryRegistry?.repositories[0]?.repository, "project");
+    assert.equal(loaded?.repositoryRegistry?.repositories[0]?.repositoryId, "123");
+    assert.equal(loaded?.repositoryRegistry?.repositories[0]?.repository, "example/project");
     assert.ok(loaded?.openShellTokenServiceBackend?.client.hasOperatorCredentials);
     const proxy = loaded.credentialDeliveryRegistration?.require("credential_proxy_delivery");
     assert.ok(proxy instanceof OpenShellCredentialProxyDriver && proxy.nativeSourceOwner);

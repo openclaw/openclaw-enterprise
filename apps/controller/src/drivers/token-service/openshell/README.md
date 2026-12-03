@@ -6,15 +6,15 @@ one [Workspace Secret](workspace-secret.ts) that several Sources can share.
 Each Source has its own **Provider**. For the implementation, see
 [where to change the Driver](#where-to-change-the-driver).
 
-| OpenClaw Control Plane (OCC) resource | OpenShell storage                                                                          | What changes on rotation                                                                  |
-| ------------------------------------- | ------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------- |
-| Confidential OAuth Client             | One Workspace Secret per Client                                                            | OCC replaces the value and keeps the Secret ID and allowed token URLs.                    |
-| Public OAuth Client                   | No Workspace Secret                                                                        | There is no client secret to rotate.                                                      |
-| Static Source, such as an API key     | One Provider and profile per Source                                                        | OCC replaces the credential in that Provider.                                             |
-| OAuth account Source                  | One Provider per account, with a refresh grant and a reference to the shared Client Secret | The Gateway renews the account token.                                                     |
-| Built-in Codex device login           | One Provider and refresh grant per account, with no registered Client                      | The Gateway renews the account token.                                                     |
-| GitHub App Client                     | One Workspace Secret for the App signing key                                               | OCC verifies the new key with GitHub and uses it for subsequent tokens.                   |
-| GitHub installation Source            | One Provider per Source for the short-lived installation token                             | OCC checks each attached Agent, obtains a new token from GitHub and updates the Provider. |
+| OpenClaw Control Plane (OCC) resource | OpenShell storage                                                                          | What changes on rotation                                                                     |
+| ------------------------------------- | ------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
+| Confidential OAuth Client             | One Workspace Secret per Client                                                            | OCC replaces the value and keeps the Secret ID and allowed token URLs.                       |
+| Public OAuth Client                   | No Workspace Secret                                                                        | There is no client secret to rotate.                                                         |
+| Static Source, such as an API key     | One Provider and profile per Source                                                        | OCC replaces the credential in that Provider.                                                |
+| OAuth account Source                  | One Provider per account, with a refresh grant and a reference to the shared Client Secret | The Gateway renews the account token.                                                        |
+| Built-in Codex device login           | One Provider and refresh grant per account, with no registered Client                      | The Gateway renews the account token.                                                        |
+| GitHub App Client                     | One Workspace Secret for the App signing key                                               | OCC verifies the key. OpenShell uses it for subsequent tokens.                               |
+| GitHub installation Source            | One Provider per Source for the short-lived installation token                             | OpenShell signs with the shared key and renews for the saved repository IDs and permissions. |
 
 Template consent in this preview requires a manual Template and a confidential
 Namespace Client. Use OCC TokenService for public Clients and MCP-discovered
@@ -30,7 +30,7 @@ replaces it with the credential on permitted requests.
 OCC keeps the OAuth client secret and GitHub App signing key out of the Sandbox.
 
 The workload keeps the same placeholder when the credential value changes.
-OCC sets `stable_placeholder: true` for static credentials and GitHub tokens.
+OCC sets `stable_placeholder: true` for static credentials.
 [Gateway renewal](https://github.com/ai-openshell/openshell/blob/2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2/docs/how-it-works/providers/profiles.mdx#L1000-L1014)
 preserves the placeholder automatically. OpenShell rejects the flag when enabled
 on a credential it renews.
@@ -44,16 +44,15 @@ covers access requirements and interrupted deletion.
 ## Where to change the Driver
 
 The Driver coordinates OCC transactions. All three Source types share the
-Provider module. The Gateway renews OAuth tokens. OCC renews GitHub tokens
-because it must recheck each Agent’s repository access on every renewal.
+Provider module. The Gateway renews OAuth and GitHub installation tokens.
 
 | File                                         | Responsibility                                                                                                                                                                                                                                                                  |
 | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [`driver.ts`](driver.ts)                     | Implements the [TokenService Driver contract](../../../../../../packages/contracts/src/drivers/token-service/index.ts). Locks OCC records, coordinates enrollment, saves Source identities and notifies the Credential Proxy after rotation. Start here to trace a Driver call. |
 | [`provider.ts`](provider.ts)                 | Manages each Source's Provider and profile in the Gateway. Checks ownership, creates and updates credentials, configures renewal, reads status, checks readiness for delivery and removes the Provider and profile together.                                                    |
-| [`workspace-secret.ts`](workspace-secret.ts) | Manages OAuth client secrets and GitHub signing keys. Checks Secret identity and OAuth token URLs, rotates and removes secrets, and recovers interrupted writes.                                                                                                                |
+| [`workspace-secret.ts`](workspace-secret.ts) | Manages OAuth client secrets and GitHub signing keys. Checks Secret identity and approved token URLs, rotates and removes secrets, and recovers interrupted writes.                                                                                                             |
 | [`refresh.ts`](refresh.ts)                   | Translates between OCC and OpenShell. Checks which registrations the Gateway can renew, builds refresh inputs, validates the profile declaration and translates Gateway status. These helpers make no Gateway calls.                                                            |
-| [`github-app.ts`](github-app.ts)             | Enrolls GitHub installation Sources, renews tokens after checking attached Agents and retires the current token.                                                                                                                                                                |
+| [`github-app.ts`](github-app.ts)             | Checks the Client and registry and builds the installation refresh inputs.                                                                                                                                                                                                      |
 
 See the [TokenService file map](../README.md) for the code both Drivers share,
 including device login and Source metadata.
@@ -113,26 +112,19 @@ own refresh token and a reference to the shared Secret. Rotating the Client
 secret once covers both accounts. Removing Alice's Source removes her Provider
 and leaves Bob's Provider and the Client Secret in place.
 
-## How OCC renews a GitHub installation token
+## How OpenShell renews a GitHub installation token
 
-Suppose two Agents use the same GitHub Source. They share one Provider. An
-update to that Provider can reach both Sandboxes. The App's Workspace Secret
-has no allowed token URLs. Only OCC uses it to sign GitHub requests.
+The [GitHub App code](github-app.ts) configures one Provider per Source.
+OCC saves the Provider identity before granting access to the signing key.
+The Workspace Secret permits the exact installation access token URL.
 
-1. The [API](../../../composition/token-service.ts) schedules renewal.
-   The [GitHub App code](github-app.ts) checks the Source's repository grant,
-   the original Workspace and the registered Client.
-2. The [recipient checks](../../../composition/openshell-repository-recipients.ts)
-   must pass for **both** Agents. OCC checks the original Workspace and Secret
-   IDs and rejects a replacement under the same name. It reads the key and
-   requests a token for the saved repository IDs. The
-   [issuer](../github-app-issuer.ts) verifies the returned scope.
-3. OCC checks both recipients again before replacing `GITHUB_TOKEN` in the
-   same Provider. The write requires the expected Provider version. If either
-   Agent has lost access, OCC blocks the shared update.
-4. The Credential Proxy checks the serving receipt from each attached
-   Sandbox. Later scans repeat the check, so a lost acknowledgment can
-   recover without issuing another token.
+The Gateway uses `github_app_installation` to sign an App JWT and request
+`GITHUB_TOKEN` for the saved repository IDs and permissions. It handles the
+initial mint, manual rotation and automatic renewal. OCC publishes the Source
+after the first usable token. The Sandbox enforces each Agent's routes.
+
+OCC reuses authorized Sources with identical scope. It retires deployment-created
+Sources when no reference remains, keeping the Client for other Sources.
 
 See the [operator guide](../../../../../../docs/reference/credential-sources/openshell.md#github-app-custody)
 for setup, rotation and retirement.
