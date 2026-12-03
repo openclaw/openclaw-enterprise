@@ -1743,6 +1743,31 @@ const authoredScenarios = {
       "On desktop, wait for all four files to load. Type one character in Instructions and undo it. Unsaved appears and clears without moving the tabs or the editor.",
     ],
   } satisfies LocalScenario,
+  workspaceLateReload: {
+    group: "Components/Workspace",
+    name: "Late reload",
+    path: `${revision}&tab=workspace`,
+    deployed: true,
+    rules: [
+      {
+        suffix: "/workspace/files/AGENTS.md",
+        method: "GET",
+        skip: 1,
+        once: true,
+        delayMs: 12000,
+        status: 503,
+        code: "DEPENDENCY_UNAVAILABLE",
+        message: "Workspace access is unavailable.",
+      },
+    ],
+    description: "Keep typing in Personality when a delayed reload of Instructions fails.",
+    steps: [
+      "Choose Reset story. Wait for the text in Instructions (AGENTS.md) to load.",
+      "Choose Reload, switch to Personality (SOUL.md) and type a few words. On a phone, switch with Workspace file.",
+      "About 12 seconds after Reload, the simulated read fails. Keep typing without clicking again. The editor should stay in place and your next character should appear at the caret.",
+      "On shorter screens, scroll up to find the AGENTS.md error and Retry. Choose Retry. The error clears and Personality stays selected with your unsaved text.",
+    ],
+  } satisfies LocalScenario,
   workspaceCleanCRLF: {
     group: "Components/Workspace",
     name: "Unchanged Windows line endings",
