@@ -2,7 +2,11 @@ import { Type } from "typebox";
 import { Check } from "typebox/value";
 import type { ConnectionEndpoint, StaticKeyDestination } from "./connection-templates.ts";
 import type { ErrorDetail } from "./api/common.ts";
-import type { DeploymentRequestMatch, DeploymentRequestPolicy } from "./credential-deployment.ts";
+import type {
+  CredentialInjectionRule,
+  DeploymentRequestMatch,
+  DeploymentRequestPolicy,
+} from "./credential-deployment.ts";
 import { networkMatchDetails, SandboxNetworkGrantSchema, validDnsHost } from "./sandbox-policy.ts";
 import { validRequestPath } from "./request-path.ts";
 
@@ -287,6 +291,72 @@ export function validateMatches(
     }
   });
   return details;
+}
+
+const presentationSchema = Type.Object(
+  {
+    // RFC 9110 field-name is a nonempty ASCII token.
+    header: Type.String({ pattern: "^[A-Za-z0-9!#$%&'*+.^_`|~-]+$" }),
+  },
+  strict,
+);
+
+export function credentialHeader(presentation: unknown): string | undefined {
+  return Check(presentationSchema, presentation) ? presentation.header.toLowerCase() : undefined;
+}
+
+/** Network grants contain no authority to inject a credential. */
+export function injectionRequestMatch({
+  presentation: _presentation,
+  ...request
+}: CredentialInjectionRule): DeploymentRequestMatch {
+  return request;
+}
+
+export function validateInjectionRules(
+  rules: readonly CredentialInjectionRule[],
+  pointer: string,
+): ErrorDetail[] {
+  const headers: string[] = [];
+  for (const [index, rule] of rules.entries()) {
+    const header = credentialHeader(rule?.presentation);
+    if (!header) {
+      return [
+        {
+          path: `${pointer}/${index}/presentation`,
+          code: "INVALID_VALUE",
+          message: "Specify one valid HTTP header for credential substitution.",
+        },
+      ];
+    }
+    headers.push(header);
+  }
+  const details = validateMatches(rules.map(injectionRequestMatch), pointer);
+  if (details.length || new Set(headers).size < 2) {
+    return details;
+  }
+  for (const [index, rule] of rules.entries()) {
+    if (
+      rules
+        .slice(0, index)
+        .some(
+          (other, i) =>
+            headers[i] !== headers[index] &&
+            sameSubject(rule, other) &&
+            destinationsOverlap(rule, other) &&
+            !disjointRequests(rule.requestPolicy, other.requestPolicy),
+        )
+    ) {
+      return [
+        {
+          path: `${pointer}/${index}`,
+          code: "INVALID_VALUE",
+          message: "Overlapping requests for one binding must use the same credential header.",
+        },
+      ];
+    }
+  }
+  return [];
 }
 
 export function intersectPorts(a: PortRanges, b: PortRanges): PortRanges {

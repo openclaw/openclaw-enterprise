@@ -1,7 +1,9 @@
 import {
   importedPluginDigest,
+  bindingUsesHeader,
   isAllowedDirectCredentialEnvironment,
   isStandardHttpMethod,
+  validateInjectionRules,
   pathCovered,
   validRequestPath,
   type DeploymentCredentialBinding,
@@ -81,7 +83,7 @@ export function openShellBindingProviderName(
   nativeSourceOwner: boolean,
 ): string {
   if (nativeSourceOwner) {
-    if (binding.projection.presentation !== "bearer") {
+    if (binding.consumer.kind === "repository") {
       credentialPolicyFailure();
     }
     return openShellProviderName(binding.sourceRef.id);
@@ -344,9 +346,10 @@ export function compileOpenShellCredentialPolicy(
       (binding.consumer.kind === "credential_source" &&
         (binding.consumer.sourceId !== binding.sourceRef.id ||
           !isAllowedDirectCredentialEnvironment(environment))) ||
-      (binding.consumer.kind === "repository"
-        ? binding.projection.presentation !== "github_repository"
-        : binding.projection.presentation !== "bearer") ||
+      (binding.consumer.kind === "repository" && environment !== "GITHUB_TOKEN") ||
+      validateInjectionRules(requests, "").length !== 0 ||
+      // Both enrolled and pushed Providers currently have an Authorization-only profile.
+      !bindingUsesHeader(policy, binding.bindingRef, "authorization") ||
       !/^[A-Z][A-Z0-9_]*$/.test(environment) ||
       environments.has(environment)
     ) {

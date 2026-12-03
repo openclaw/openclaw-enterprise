@@ -90,6 +90,7 @@ export type {
   OAuthConnectionAccessToken,
   OAuthConnectionGrant,
   OAuthConnectionClient,
+  OAuthRefreshAttempt,
   OAuthConnectionRegistration,
   OAuthConnectionStatus,
   OAuthAccountRef,
@@ -186,6 +187,10 @@ export type {
   GitHubAppClient,
   CredentialClient,
   OAuthClientAuthMethod,
+} from "./credential-clients.ts";
+export type { ConnectionSession } from "./connections.ts";
+export { isOAuthScopeToken } from "./connections.ts";
+export type {
   McpAuthorizationMetadata,
   StandardHttpMethod,
   ConnectionEndpoint,
@@ -196,7 +201,6 @@ export type {
   ConnectionTemplateVersion,
   StaticKeyTemplateValues,
   OAuthConnectionTemplateVersion,
-  ConnectionSession,
 } from "./connection-templates.ts";
 export {
   ConnectionTemplateValidationError,
@@ -205,11 +209,11 @@ export {
   isDirectCredentialSourceRequest,
   isDirectTemplateDnsHost,
   isFlowOwnedOAuthParameter,
-  isOAuthScopeToken,
   isStandardHttpMethod,
   normalizeConnectionDestinations,
   normalizeStaticKeyDestinations,
   validateConnectionTemplateAuthorization,
+  validateOAuthUrl,
   validateConnectionTemplateDestinations,
 } from "./connection-templates.ts";
 export type { ComputePreparationFailureEvidence } from "./compute-preparation.ts";
@@ -647,17 +651,18 @@ interface TokenServiceCredentialSource {
   readonly tokenServiceInstanceId: string;
   /** Private, nonsecret reference interpreted by the selected TokenService. */
   readonly backendRef?: Readonly<Record<string, string>>;
-  readonly state: "ready" | "deleting";
   readonly createdAt: string;
 }
 
 export interface StaticCredentialSource extends TokenServiceCredentialSource {
+  readonly state: "ready" | "deleting";
   readonly type: "static";
   readonly connectionTemplateId?: string;
   readonly config: Readonly<Record<string, string>>;
 }
 
 interface OAuthCredentialSourceBase extends TokenServiceCredentialSource {
+  readonly state: CredentialSourceState;
   readonly type: "oauth2-refresh-token";
 }
 
@@ -676,6 +681,7 @@ export interface GitHubAppInstallationScope {
 }
 
 export interface GitHubAppInstallationCredentialSource extends TokenServiceCredentialSource {
+  readonly state: "ready" | "deleting";
   readonly type: "github-app-installation";
   readonly connectionTemplateId?: never;
   readonly clientId: string;
@@ -723,22 +729,23 @@ export type OAuthBuiltinCodexSourceConsentMetadata = OAuthBuiltinCodexSourceCons
 export type OAuthSourceConsentMetadata =
   OAuthTemplateSourceConsentMetadata | OAuthBuiltinCodexSourceConsentMetadata;
 
-interface CredentialSourceMetadataBase {
+interface CredentialSourceMetadataBase<Source extends CredentialSource> {
+  readonly type: Source["type"];
+  readonly state: Source["state"];
   readonly id: string;
   readonly namespaceId: string;
   readonly name: string;
-  readonly state: "ready" | "deleting";
   readonly createdAt: string;
   readonly ref: CredentialSourceReference;
 }
 
 export type CredentialSourceMetadata =
-  | (CredentialSourceMetadataBase & {
-      readonly type: "static";
+  | (CredentialSourceMetadataBase<StaticCredentialSource> & {
       readonly connectionTemplateId?: string;
       readonly config: Readonly<Record<string, string>>;
     })
-  | (CredentialSourceMetadataBase & { readonly type: "oauth2-refresh-token" } & (
+  | (CredentialSourceMetadataBase<OAuthCredentialSource> &
+      (
         | {
             readonly connectionTemplateId: string;
             readonly consent: OAuthTemplateSourceConsentMetadata;
@@ -748,8 +755,7 @@ export type CredentialSourceMetadata =
             readonly consent: OAuthBuiltinCodexSourceConsentMetadata;
           }
       ))
-  | (CredentialSourceMetadataBase & {
-      readonly type: "github-app-installation";
+  | (CredentialSourceMetadataBase<GitHubAppInstallationCredentialSource> & {
       readonly clientId: string;
       readonly scope: GitHubAppInstallationScope;
     });
@@ -811,7 +817,7 @@ export type CredentialSourceSnapshot = {
     }
   | {
       readonly tokenServiceInstanceId: string;
-      /** The approved Template version used to admit this Source for a Plugin. */
+      /** The Template version used to admit this Source for a Plugin. */
       readonly connectionTemplate?: { readonly id: string; readonly version: number };
       readonly credentialGatewayId?: never;
       readonly credentialProxyId?: never;
@@ -2032,6 +2038,7 @@ export type {
   OAuthClientSecretInstance,
   GitHubAppClientSecretInstance,
   CredentialClientSecretInstance,
+  CredentialClientSecretRegistration,
   TokenServiceSourceInstance,
   SourceLifecycleConfig,
   SourceRegistrationInput,
@@ -2045,7 +2052,12 @@ export type {
   TokenServiceDriver,
 } from "./drivers/token-service/index.ts";
 
-export { intersectCredentialRequests } from "./deployment-request-match.ts";
+export {
+  credentialHeader,
+  injectionRequestMatch,
+  intersectCredentialRequests,
+  validateInjectionRules,
+} from "./deployment-request-match.ts";
 
 export {
   credentialProxyRoutingDetails,
@@ -2063,9 +2075,10 @@ export type {
 export { pathCovered } from "./deployment-request-match.ts";
 export { validRequestPath } from "./request-path.ts";
 
-export { isNativeStagedRepositoryRevision } from "./credential-deployment.ts";
+export { bindingUsesHeader, isNativeStagedRepositoryRevision } from "./credential-deployment.ts";
 export type {
-  BearerCredentialProjection,
+  CredentialInjectionRule,
+  CredentialPresentation,
   CredentialProjection,
   DeploymentWorkloadRequirement,
   DeploymentRequestPolicy,

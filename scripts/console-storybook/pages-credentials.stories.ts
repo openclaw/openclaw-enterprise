@@ -5,7 +5,7 @@ export default { title: "Pages/Credentials" };
 export const CredentialSources = {
   ...story("credentialsSourceInventory", {
     instructions:
-      "Open Create Credential Source. If you Tab to Cancel while templates load, focus should stay there when the form appears. Press Enter to close the dialog.",
+      "Find Unfinished support login in the Registering state. Choose Disconnect and confirm that the row disappears. Open Create Credential Source. If you Tab to Cancel while templates load, focus should stay there when the form appears. Press Enter to close the dialog.",
   }),
   name: "Credentials",
 };
@@ -60,8 +60,10 @@ export const GoogleOAuthTemplate = story("credentialsGoogleTemplate");
 export const UnconfirmedTemplateSave = story("credentialsUnconfirmedTemplate");
 export const ManualOAuthTemplate = story("credentialsManualTemplate");
 export const ManualOAuthTemplateMethods = story("credentialsManualTemplateMethods");
+export const ManualSharedCallback = story("credentialsManualSharedCallback");
+export const McpWithoutIssuer = story("credentialsMcpWithoutIssuer");
 export const ChooseTemplateAvailability = story("credentialsTemplateWithoutNamespace");
-export const ApprovedScopeLimit = story("credentialsApprovedScopeLimit");
+export const AllowedScopeLimit = story("credentialsAllowedScopeLimit");
 export const DiscoveredMcpTemplate = story("credentialsMcpDiscovery");
 export const McpDiscoveryUnavailable = story("credentialsMcpDiscoveryError");
 export const OAuthClientCatalog = story("credentialsOAuthClientCatalog");
@@ -75,6 +77,7 @@ export const OAuthClientInUse = story("credentialsReferencedClient");
 export const RegisterOAuthClient = story("credentialsRegisterOAuthClient");
 export const RegisterGoogleOAuthClient = story("credentialsRegisterGoogleClient");
 export const RegisterMcpOAuthClient = story("credentialsRegisterFromMcp");
+export const MissingPublicOrigin = story("credentialsCallbackUnavailable");
 export const RegisterGitHubApp = story("credentialsRegisterGitHubApp");
 export const GitHubAppVerificationFailed = story("credentialsGitHubAppVerificationFailed");
 export const RotateGitHubAppKey = story("credentialsRotateGitHubApp");

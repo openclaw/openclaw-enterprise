@@ -234,11 +234,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       });
     }
     const provider = await this.readNativeSource(binding.sourceRef, context.signal, purpose);
-    if (
-      binding.projection.presentation !== "bearer" ||
-      provider.workspace !== target.workspace ||
-      provider.name !== this.providerName(binding)
-    ) {
+    if (provider.workspace !== target.workspace || provider.name !== this.providerName(binding)) {
       throw new OpenShellCredentialDeliveryRefusedError();
     }
     return provider;

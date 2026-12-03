@@ -2,6 +2,8 @@ import { isDeepStrictEqual } from "node:util";
 
 import {
   isCanonicalRepositoryGrantList,
+  injectionRequestMatch,
+  bindingUsesHeader,
   type AgentRevision,
   type DeploymentRequestMatch,
   type RepositoryNetworkGrant,
@@ -70,41 +72,39 @@ export function narrowOpenShellRepositoryRoutes(
   routes: readonly OpenShellCredentialRoute[],
 ): readonly OpenShellCredentialRoute[] {
   const deployment = revision.credentialDeployment;
-  const bindings =
-    deployment?.bindings.filter(({ consumer }) => consumer.kind === "repository") ?? [];
+  if (!deployment) {
+    return routes;
+  }
+  const bindings = deployment.bindings.filter(({ consumer }) => consumer.kind === "repository");
   if (bindings.length === 0) {
     return routes;
   }
   const binding = bindings[0]!;
   const grants = revision.sandboxPolicy?.repositoryNetworkPolicy?.grants;
-  const injection = deployment!.injectionPolicies.find(
+  const injection = deployment.injectionPolicies.find(
     ({ bindingRef }) => bindingRef === binding.bindingRef,
   );
   if (
     bindings.length !== 1 ||
     binding.bindingRef !== "repository" ||
-    binding.projection.presentation !== "github_repository" ||
+    !bindingUsesHeader(deployment, binding.bindingRef, "authorization") ||
     binding.projection.environment !== "GITHUB_TOKEN" ||
     !grants ||
     !injection
   ) {
     throw new Error("The admitted repository credential policy is unsupported.");
   }
+  const requests = injection.allowedRequests.map(injectionRequestMatch);
   // The Worker revalidates current Source authority. This boundary checks the frozen tuple.
   const publication = grants.flatMap(({ repository, access, apiLimits }) => {
     if (limitRepositoryApi(apiLimits, "pull_requests", true, access === "write") !== "write") {
       return [];
     }
     const request = githubPullRequestCreationRequest(repository);
-    return injection.allowedRequests.some((allowed) => isDeepStrictEqual(request, allowed))
-      ? [request]
-      : [];
+    return requests.some((allowed) => isDeepStrictEqual(request, allowed)) ? [request] : [];
   });
   if (
-    !isDeepStrictEqual(injection.allowedRequests, [
-      ...openShellRepositoryCredentialRequests(grants),
-      ...publication,
-    ])
+    !isDeepStrictEqual(requests, [...openShellRepositoryCredentialRequests(grants), ...publication])
   ) {
     throw new Error("The admitted repository credential policy is unsupported.");
   }

@@ -1,142 +1,64 @@
--- Direct template-associated Credential Sources on Agents:
--- 1) Allow optional uppercase placeholder `environment` on occ.agents.credential_sources.
--- 2) Allow optional standard HTTP `methods` with canonical request paths on manual OAuth templates.
--- 3) Admit `consumer: { kind: "credential_source", sourceId }` in standalone credential deployments.
-CREATE OR REPLACE FUNCTION occ.agent_credential_sources_are_valid(sources jsonb) RETURNS boolean
-LANGUAGE plpgsql
-IMMUTABLE
-SET search_path = pg_catalog, occ, pg_temp
-AS $$
+-- Fence old writers while replacing the CHECK function and moving each reviewed
+-- binding header to its requests. The migration runs in one transaction.
+LOCK TABLE occ.agent_revisions IN SHARE ROW EXCLUSIVE MODE;
+--> statement-breakpoint
+-- Reuse the network validator on each list after removing the injection-only field.
+-- Network grants keep their existing strict shape. A conflicting header is only
+-- possible for selectors of the same kind, since that validator rejects mixed overlaps.
+CREATE FUNCTION occ.credential_injection_rules_are_valid(rules jsonb) RETURNS boolean
+LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, occ, pg_temp AS $$
 DECLARE
-  entry jsonb;
-  ids text[] := ARRAY[]::text[];
-  environments text[] := ARRAY[]::text[];
+  requests jsonb;
 BEGIN
-  IF jsonb_typeof(sources) IS DISTINCT FROM 'array'
-    OR jsonb_array_length(sources) = 0
-    OR jsonb_array_length(sources) > 64 THEN
+  IF jsonb_typeof(rules) IS DISTINCT FROM 'array' THEN RETURN false; END IF;
+  IF jsonb_array_length(rules) = 0 THEN
     RETURN false;
   END IF;
-  FOR entry IN SELECT value FROM jsonb_array_elements(sources) LOOP
-    IF jsonb_typeof(entry) IS DISTINCT FROM 'object'
-      OR NOT (entry ? 'sourceId')
-      OR entry - 'sourceId' - 'environment' <> '{}'::jsonb
-      OR jsonb_typeof(entry->'sourceId') IS DISTINCT FROM 'string'
-      OR (entry->>'sourceId') !~ '^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
-      OR (entry->>'sourceId') = ANY(ids) THEN
-      RETURN false;
-    END IF;
-    ids := array_append(ids, entry->>'sourceId');
-    IF entry ? 'environment' THEN
-      IF jsonb_typeof(entry->'environment') IS DISTINCT FROM 'string'
-        OR char_length(entry->>'environment') NOT BETWEEN 1 AND 128
-        OR (entry->>'environment') !~ '^[A-Z][A-Z0-9_]*$'
-        OR (entry->>'environment') = ANY(environments) THEN
-        RETURN false;
-      END IF;
-      environments := array_append(environments, entry->>'environment');
-    END IF;
-  END LOOP;
-  RETURN true;
+  IF EXISTS (
+    SELECT 1 FROM jsonb_array_elements(rules) AS r(rule)
+    WHERE jsonb_typeof(rule) IS DISTINCT FROM 'object'
+      OR jsonb_typeof(rule #> '{presentation,header}') IS DISTINCT FROM 'string'
+      OR rule->'presentation' IS DISTINCT FROM jsonb_build_object('header', rule #> '{presentation,header}')
+      OR (rule #>> '{presentation,header}') COLLATE "C" !~ '^[a-z0-9!#$%&''*+.^_`|~-]+$'
+  ) THEN RETURN false; END IF;
+  SELECT jsonb_agg(rule - 'presentation') INTO requests FROM jsonb_array_elements(rules) AS r(rule);
+  IF NOT occ.deployment_request_matches_have_valid_shape(requests) THEN RETURN false; END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM jsonb_array_elements(rules) AS r(rule)
+    WHERE rule->'presentation' <> rules->0->'presentation'
+  ) THEN RETURN true; END IF;
+
+  -- Different headers must have disjoint callers, destinations, ports, or operations.
+  RETURN NOT EXISTS (
+    WITH entries AS (
+      SELECT rule->>'binary' AS binary, rule->>'host' AS host, rule->'ports' AS ports,
+             rule->'requestPolicy' AS operation, rule #>> '{requestPolicy,path}' AS path,
+             rule #>> '{presentation,header}' AS header
+      FROM jsonb_array_elements(rules) AS r(rule)
+    )
+    SELECT 1 FROM entries a JOIN entries b ON a.header < b.header
+    WHERE a.binary IS NOT DISTINCT FROM b.binary
+      AND (a.host = b.host
+        OR a.host = regexp_replace(b.host, '^[^.]+[.]', '*.')
+        OR b.host = regexp_replace(a.host, '^[^.]+[.]', '*.'))
+      AND (a.operation = b.operation OR a.operation IS NULL OR b.operation IS NULL
+        OR (a.operation->>'type' = 'http' AND a.operation->>'method' = b.operation->>'method'
+          AND ((right(a.path, 3) = '/**' AND (b.path = left(a.path, -3) OR starts_with(b.path, left(a.path, -2))))
+            OR (right(b.path, 3) = '/**' AND (a.path = left(b.path, -3) OR starts_with(a.path, left(b.path, -2)))))))
+      AND EXISTS (
+        SELECT 1 FROM jsonb_array_elements(a.ports) AS ap(port)
+        CROSS JOIN jsonb_array_elements(b.ports) AS bp(port)
+        WHERE (ap.port->>'from')::integer <= (bp.port->>'to')::integer
+          AND (bp.port->>'from')::integer <= (ap.port->>'to')::integer
+      )
+  );
 END;
 $$;
 --> statement-breakpoint
-CREATE FUNCTION occ.valid_connection_destinations(mode text, destinations jsonb) RETURNS boolean
-LANGUAGE plpgsql IMMUTABLE STRICT SET search_path = pg_catalog, pg_temp AS $$
-DECLARE
-  endpoint jsonb;
-  previous jsonb;
-  method_item jsonb;
-  seen_methods text[];
-  request_path text;
-  base_path text;
-  decoded_path text;
-  path_bytes bytea;
-  segment text;
-  normalized text;
-  path_index integer;
-BEGIN
-  IF mode NOT IN ('manual', 'mcp_discovery')
-    OR jsonb_typeof(destinations) <> 'array'
-    OR destinations = '[]'::jsonb THEN
-    RETURN false;
-  END IF;
-  FOR endpoint IN SELECT value FROM jsonb_array_elements(destinations) LOOP
-    IF jsonb_typeof(endpoint) <> 'object' THEN RETURN false; END IF;
-    IF NOT (endpoint ?& ARRAY['host','port','path'])
-      OR (mode = 'manual' AND endpoint - ARRAY['host','port','path','methods'] <> '{}'::jsonb)
-      OR (mode <> 'manual' AND endpoint - ARRAY['host','port','path'] <> '{}'::jsonb)
-      OR jsonb_typeof(endpoint->'host') <> 'string'
-      OR (endpoint->>'host') COLLATE "C" !~ '^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$'
-      OR length(endpoint->>'host') > 253
-      OR jsonb_typeof(endpoint->'port') <> 'number' OR endpoint->>'port' !~ '^[1-9][0-9]{0,4}$'
-      OR jsonb_typeof(endpoint->'path') <> 'string'
-      OR length(endpoint->>'path') > 512 OR (endpoint->>'path') COLLATE "C" !~ '^/[!-~]*$'
-      OR endpoint->>'path' ~ '[?#\\]'
-    THEN RETURN false; END IF;
-    IF endpoint ? 'methods' THEN
-      IF jsonb_typeof(endpoint->'methods') <> 'array'
-        OR jsonb_array_length(endpoint->'methods') NOT BETWEEN 1 AND 6 THEN
-        RETURN false;
-      END IF;
-      seen_methods := ARRAY[]::text[];
-      FOR method_item IN SELECT value FROM jsonb_array_elements(endpoint->'methods') LOOP
-        IF jsonb_typeof(method_item) <> 'string'
-          OR (method_item #>> '{}') NOT IN ('GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD')
-          OR (method_item #>> '{}') = ANY(seen_methods) THEN
-          RETURN false;
-        END IF;
-        seen_methods := array_append(seen_methods, method_item #>> '{}');
-      END LOOP;
-      request_path := endpoint->>'path';
-      IF strpos(request_path, '//') > 0 THEN RETURN false; END IF;
-      base_path := CASE WHEN right(request_path, 3) = '/**' THEN left(request_path, -3) ELSE request_path END;
-      IF base_path COLLATE "C" !~ '^([A-Za-z0-9._~!$&''()+,:=@/-]|%20|%[89A-F][0-9A-F])*$' THEN
-        RETURN false;
-      END IF;
-      path_bytes := ''::bytea;
-      path_index := 1;
-      WHILE path_index <= length(base_path) LOOP
-        IF substr(base_path, path_index, 1) = '%' THEN
-          path_bytes := path_bytes || decode(substr(base_path, path_index + 1, 2), 'hex');
-          path_index := path_index + 3;
-        ELSE
-          path_bytes := path_bytes || convert_to(substr(base_path, path_index, 1), 'UTF8');
-          path_index := path_index + 1;
-        END IF;
-      END LOOP;
-      BEGIN
-        decoded_path := convert_from(path_bytes, 'UTF8');
-      EXCEPTION WHEN character_not_in_repertoire OR untranslatable_character THEN
-        RETURN false;
-      END;
-      FOREACH segment IN ARRAY string_to_array(decoded_path, '/') LOOP
-        normalized := normalize(segment, NFKC);
-        IF normalized IN ('.', '..') OR normalized ~ '[%/?#;*[:cntrl:]]'
-          OR strpos(normalized, chr(92)) > 0 OR normalized COLLATE "C" ~ U&'[\0080-\009F]'
-        THEN RETURN false; END IF;
-      END LOOP;
-    END IF;
-    IF (endpoint->>'port')::integer > 65535 OR
-      ROW((previous->>'host') COLLATE "C", (previous->>'port')::integer, (previous->>'path') COLLATE "C") >=
-      ROW((endpoint->>'host') COLLATE "C", (endpoint->>'port')::integer, (endpoint->>'path') COLLATE "C")
-    THEN RETURN false; END IF;
-    previous := endpoint;
-  END LOOP;
-  RETURN true;
-END $$;
+REVOKE ALL ON FUNCTION occ.credential_injection_rules_are_valid(jsonb) FROM PUBLIC;
 --> statement-breakpoint
-REVOKE ALL ON FUNCTION occ.valid_connection_destinations(text, jsonb) FROM PUBLIC;
---> statement-breakpoint
-GRANT EXECUTE ON FUNCTION occ.valid_connection_destinations(text, jsonb) TO occ_app;
---> statement-breakpoint
-ALTER TABLE occ.oauth_connection_template_versions
-  DROP CONSTRAINT oauth_connection_template_versions_destinations_valid,
-  ADD CONSTRAINT oauth_connection_template_versions_destinations_valid CHECK (
-    occ.valid_connection_destinations(mode, destinations)
-  );
---> statement-breakpoint
-DROP FUNCTION occ.valid_connection_destinations(jsonb);
+GRANT EXECUTE ON FUNCTION occ.credential_injection_rules_are_valid(jsonb) TO occ_app;
 --> statement-breakpoint
 CREATE OR REPLACE FUNCTION occ.standalone_credential_deployment_is_valid(spec jsonb, owner_namespace text) RETURNS boolean
 LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, occ, pg_temp AS $$
@@ -199,8 +121,7 @@ BEGIN
       OR binding #>> '{sourceRef,namespaceId}' IS DISTINCT FROM owner_namespace
       OR jsonb_typeof(binding->'consumer') IS DISTINCT FROM 'object'
       OR jsonb_typeof(binding->'projection') IS DISTINCT FROM 'object'
-      OR NOT ((binding->'projection') ?& ARRAY['environment', 'presentation'])
-      OR (binding->'projection') - 'environment' - 'presentation' <> '{}'::jsonb
+      OR (binding->'projection') - 'environment' <> '{}'::jsonb
       OR jsonb_typeof(binding #> '{projection,environment}') IS DISTINCT FROM 'string'
       OR COALESCE(binding #>> '{projection,environment}', '') !~ '^[A-Za-z_][A-Za-z0-9_]*$'
       OR (binding #>> '{projection,environment}') = ANY(environments) THEN RETURN false; END IF;
@@ -218,8 +139,7 @@ BEGIN
         OR NOT ((binding->'consumer') ?& ARRAY['kind', 'providerId'])
         OR (binding->'consumer') - 'kind' - 'providerId' <> '{}'::jsonb
         OR jsonb_typeof(binding #> '{consumer,providerId}') IS DISTINCT FROM 'string'
-        OR COALESCE(btrim(binding #>> '{consumer,providerId}'), '') = ''
-        OR COALESCE(binding #>> '{projection,presentation}', '') NOT IN ('bearer', 'x-api-key') THEN RETURN false; END IF;
+        OR COALESCE(btrim(binding #>> '{consumer,providerId}'), '') = '' THEN RETURN false; END IF;
     ELSIF binding #>> '{consumer,kind}' = 'plugin' THEN
       IF snapshot->>'sourceType' NOT IN ('static', 'oauth2-refresh-token')
         OR NOT (snapshot ? 'connectionTemplate')
@@ -231,23 +151,8 @@ BEGIN
         OR COALESCE(btrim(binding #>> '{consumer,requirement}'), '') = ''
         OR jsonb_typeof(binding #> '{consumer,connection}') IS DISTINCT FROM 'string'
         OR COALESCE(btrim(binding #>> '{consumer,connection}'), '') = ''
-        OR spec #> ARRAY['plugins','plugins',binding #>> '{consumer,pluginId}','enabled'] IS DISTINCT FROM 'true'::jsonb
-        OR binding #>> '{projection,presentation}' IS DISTINCT FROM 'bearer' THEN RETURN false; END IF;
+        OR spec #> ARRAY['plugins','plugins',binding #>> '{consumer,pluginId}','enabled'] IS DISTINCT FROM 'true'::jsonb THEN RETURN false; END IF;
       consumer_key := jsonb_build_array(binding #>> '{consumer,pluginId}', binding #>> '{consumer,requirement}', binding #>> '{consumer,connection}')::text;
-      IF consumer_key = ANY(consumer_keys) THEN RETURN false; END IF;
-      consumer_keys := array_append(consumer_keys, consumer_key);
-    ELSIF binding #>> '{consumer,kind}' = 'credential_source' THEN
-      IF snapshot->>'sourceType' NOT IN ('static', 'oauth2-refresh-token')
-        OR NOT (snapshot ? 'connectionTemplate')
-        OR NOT ((binding->'consumer') ?& ARRAY['kind', 'sourceId'])
-        OR (binding->'consumer') - 'kind' - 'sourceId' <> '{}'::jsonb
-        OR jsonb_typeof(binding #> '{consumer,sourceId}') IS DISTINCT FROM 'string'
-        OR (binding #>> '{consumer,sourceId}') IS DISTINCT FROM (snapshot->>'sourceId')
-        OR (auth->>'method' = 'credential_source' AND snapshot->>'sourceId' = auth->>'sourceId')
-        OR binding #>> '{projection,presentation}' IS DISTINCT FROM 'bearer'
-        OR char_length(binding #>> '{projection,environment}') NOT BETWEEN 1 AND 128
-        OR (binding #>> '{projection,environment}') !~ '^[A-Z][A-Z0-9_]*$' THEN RETURN false; END IF;
-      consumer_key := jsonb_build_array('credential_source', binding #>> '{consumer,sourceId}')::text;
       IF consumer_key = ANY(consumer_keys) THEN RETURN false; END IF;
       consumer_keys := array_append(consumer_keys, consumer_key);
     ELSIF binding #>> '{consumer,kind}' = 'repository' THEN
@@ -255,7 +160,7 @@ BEGIN
       IF repository_bindings <> 1
         OR binding->>'bindingRef' IS DISTINCT FROM 'repository'
         OR binding->'consumer' IS DISTINCT FROM '{"kind":"repository"}'::jsonb
-        OR binding->'projection' IS DISTINCT FROM '{"environment":"GITHUB_TOKEN","presentation":"github_repository"}'::jsonb
+        OR binding->'projection' IS DISTINCT FROM '{"environment":"GITHUB_TOKEN"}'::jsonb
         OR snapshot->>'sourceType' IS DISTINCT FROM 'github-app-installation'
         OR snapshot->>'tokenServiceInstanceId' IS DISTINCT FROM auth->>'tokenServiceInstanceId'
         OR spec #>> '{harness,mode}' IS DISTINCT FROM 'dedicated'
@@ -280,20 +185,13 @@ BEGIN
       OR NOT (injection ?& ARRAY['bindingRef', 'allowedRequests'])
       OR injection - 'bindingRef' - 'allowedRequests' <> '{}'::jsonb
       OR jsonb_typeof(injection->'bindingRef') IS DISTINCT FROM 'string'
-      OR NOT occ.deployment_request_matches_have_valid_shape(injection->'allowedRequests')
-      OR jsonb_array_length(injection->'allowedRequests') = 0 THEN RETURN false; END IF;
+      OR NOT occ.credential_injection_rules_are_valid(injection->'allowedRequests') THEN RETURN false; END IF;
     FOR requested IN SELECT value FROM jsonb_array_elements(injection->'allowedRequests') LOOP
       IF binding #>> '{consumer,kind}' = 'plugin'
         AND NOT (requested ? 'requestPolicy') THEN RETURN false; END IF;
-      IF binding #>> '{consumer,kind}' = 'credential_source' AND (
-        length(requested->>'host') > 253
-        OR (requested->>'host') COLLATE "C" !~ '^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$'
-        OR requested->'ports' IS DISTINCT FROM '[{"from":443,"to":443}]'::jsonb
-        OR requested #>> '{requestPolicy,type}' IS DISTINCT FROM 'http'
-        OR COALESCE(requested #>> '{requestPolicy,method}', '') NOT IN ('GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD')
-      ) THEN RETURN false; END IF;
       IF binding #>> '{consumer,kind}' = 'repository' AND (
-        requested->'ports' IS DISTINCT FROM '[{"from":443,"to":443}]'::jsonb
+        requested #>> '{presentation,header}' IS DISTINCT FROM 'authorization'
+        OR requested->'ports' IS DISTINCT FROM '[{"from":443,"to":443}]'::jsonb
         OR requested #>> '{requestPolicy,type}' IS DISTINCT FROM 'http'
         OR NOT EXISTS (
           SELECT 1 FROM jsonb_array_elements(repository_grants) AS g(value)
@@ -312,7 +210,7 @@ BEGIN
               AND requested #>> '{requestPolicy,method}' = 'POST'
               AND requested #>> '{requestPolicy,path}' = '/repos/' || (value->>'repository') || '/pulls'
               AND EXISTS (SELECT 1 FROM jsonb_array_elements(policy #> '{networkAccessPolicy,allowed}') AS n(rule)
-                WHERE rule = requested)
+                WHERE rule = (requested - 'presentation'))
             ELSE false
           END
         )
@@ -374,3 +272,56 @@ BEGIN
   RETURN true;
 END;
 $$;
+
+--> statement-breakpoint
+-- As in 0083, only the migrator can change the representation of immutable
+-- revisions. Keep revision identity, order, network policy and every selector.
+-- Existing runtime profiles still apply their original scheme and Git checks.
+ALTER TABLE occ.agent_revisions DISABLE TRIGGER agent_revisions_are_immutable;
+--> statement-breakpoint
+DO $$
+DECLARE
+  revision record;
+  binding jsonb;
+  header text;
+  headers jsonb;
+  bindings jsonb;
+  injection jsonb;
+  policies jsonb;
+  requests jsonb;
+BEGIN
+  FOR revision IN
+    SELECT id, admitted_spec->'credential_deployment' AS deployment
+    FROM occ.agent_revisions WHERE admitted_spec ? 'credential_deployment'
+  LOOP
+    headers := '{}'::jsonb;
+    bindings := '[]'::jsonb;
+    FOR binding IN SELECT value FROM jsonb_array_elements(revision.deployment->'bindings') LOOP
+      CASE binding #>> '{projection,presentation}'
+        WHEN 'bearer', 'github_repository' THEN header := 'authorization';
+        WHEN 'x-api-key' THEN header := 'x-api-key';
+        ELSE RAISE EXCEPTION 'Unknown saved credential presentation' USING ERRCODE = '23514';
+      END CASE;
+      headers := headers || jsonb_build_object(binding->>'bindingRef', header);
+      bindings := bindings || (binding #- '{projection,presentation}');
+    END LOOP;
+
+    policies := '[]'::jsonb;
+    FOR injection IN SELECT value FROM jsonb_array_elements(revision.deployment->'injectionPolicies') LOOP
+      header := headers->>(injection->>'bindingRef');
+      -- The new CHECK rejects missing bindings or headers. Never default an unknown rule.
+      SELECT jsonb_agg(rule || jsonb_build_object('presentation', jsonb_build_object('header', header)) ORDER BY position)
+        INTO requests
+        FROM jsonb_array_elements(injection->'allowedRequests') WITH ORDINALITY AS r(rule, position);
+      policies := policies || jsonb_set(injection, '{allowedRequests}', requests);
+    END LOOP;
+
+    UPDATE occ.agent_revisions
+    SET admitted_spec = jsonb_set(admitted_spec, '{credential_deployment}',
+      revision.deployment || jsonb_build_object('bindings', bindings, 'injectionPolicies', policies))
+    WHERE id = revision.id;
+  END LOOP;
+END;
+$$;
+--> statement-breakpoint
+ALTER TABLE occ.agent_revisions ENABLE TRIGGER agent_revisions_are_immutable;

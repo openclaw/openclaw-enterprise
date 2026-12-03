@@ -35,6 +35,7 @@ const setTimeoutOriginal = setTimeout;
 globalThis.setTimeout = (fn, ms) => setTimeoutOriginal(fn, ms === 250 ? 0 : ms);
 let now = 0;
 Date.now = () => (now += 5_000);
+let parentPending = false;
 class Socket extends EventEmitter {
   static OPEN = 1;
   readyState = Socket.OPEN;
@@ -50,12 +51,16 @@ class Socket extends EventEmitter {
     if (id === undefined) return;
     const response = { id, result: {} };
     if (method === "thread/read") {
-      response.result.thread = params.threadId === "synthetic-parent" ? fixture.parent : fixture.child;
-      if (params.threadId === "synthetic-child" && fixture.pendingTurns?.length) {
-        response.result.thread = { ...fixture.child, turns: fixture.pendingTurns.shift() };
-      }
-      if (fault === "child-read" && params.threadId === "synthetic-child") {
-        response.error = { code: -1 };
+      if (params.threadId === "synthetic-parent") {
+        parentPending = Boolean(fixture.pendingParentTurns?.length);
+        response.result.thread = parentPending
+          ? { ...fixture.parent, turns: [fixture.pendingParentTurns.shift()] }
+          : fixture.parent;
+      } else {
+        response.result.thread = fixture.pendingTurns?.length
+          ? { ...fixture.child, turns: fixture.pendingTurns.shift() }
+          : fixture.child;
+        if (fault === "child-read" || parentPending) response.error = { code: -1 };
       }
     }
     queueMicrotask(() => this.emit("message", Buffer.from(JSON.stringify(response))));
@@ -107,15 +112,31 @@ function nativeHistory(prompt: string, task: string, answer: string) {
 
 function readSyntheticNativeChild(
   readEvidence: ReadEvidence,
-  fault?: Fault | "failed" | "interrupted" | "pending",
+  fault?: Fault | "failed" | "interrupted" | "pending" | "parent-pending" | "child-swap",
   onFailure?: (error: unknown) => void | Promise<void>,
 ): Promise<unknown> {
   const marker = `synthetic-correlation-${randomUUID()}`;
   const task = `Run the native shell task for ${marker}`;
   const prompt = `Spawn a native child with task ${JSON.stringify(task)}`;
+  const history = nativeHistory(prompt, task, randomUUID());
+  const pendingParentTurns: typeof history.parent.turns = [];
+  if (fault === "parent-pending" || fault === "child-swap") {
+    const [parentTurn] = history.parent.turns;
+    assert.ok(parentTurn);
+    const promptItems = parentTurn.items.slice(0, 1);
+    if (fault === "parent-pending") {
+      pendingParentTurns.push({ status: "inProgress", items: promptItems });
+    }
+    const agentThreadId = fault === "child-swap" ? "first-child" : history.child.id;
+    pendingParentTurns.push({
+      status: "inProgress",
+      items: [...promptItems, { type: "subAgentActivity", kind: "started", agentThreadId }],
+    });
+  }
   const fixture = {
-    ...nativeHistory(prompt, task, randomUUID()),
+    ...history,
     pendingTurns: fault === "pending" ? [[], [{ status: "inProgress", items: [] }]] : [],
+    pendingParentTurns,
   };
   if (fault === "failed" || fault === "interrupted") {
     fixture.child.turns = [{ status: fault, items: [] }];
@@ -167,6 +188,7 @@ test("native child query retains only an observed stage from its own failed exec
   for (const [fault, stage, replacement, frozen] of [
     ["connect", "connect"],
     ["child-read", "child-read"],
+    ["child-swap", "parent-read"],
     ["failed", "child-completion"],
     ["interrupted", "child-completion"],
     ["child-read", undefined, ""],
@@ -196,6 +218,9 @@ test("native child query retains only an observed stage from its own failed exec
         assert.equal(error.code, 1);
         assert.equal(error.signal, null);
         assert.ok(error.stderr.includes("Native child evidence"));
+        if (fault === "child-swap") {
+          assert.match(error.stderr, /"polls":2\b/);
+        }
         if (stage === "child-completion") {
           // A deadline expiry reports the same stage, but only after repeated reads.
           assert.match(error.stderr, /"polls":1\b/);
@@ -209,14 +234,16 @@ test("native child query retains only an observed stage from its own failed exec
     );
   }
 
-  // The same child may have no turn yet, then be in progress, before its answer appears.
-  const evidence = await readSyntheticNativeChild(readDedicatedNativeChildEvidence, "pending");
-  assert.ok(isRecord(evidence) && isRecord(evidence.observation));
-  assert.equal(evidence.parentThreadId, "synthetic-parent");
-  assert.equal(evidence.childThreadId, "synthetic-child");
-  assert.equal(evidence.observation.polls, 3);
-  assert.equal(evidence.observation.stage, "complete");
-  assert.equal(evidence.observation.commandMatched, true);
+  // The link or the child turn can appear late. Both must still refer to the same child.
+  for (const pending of ["parent-pending", "pending"] as const) {
+    const evidence = await readSyntheticNativeChild(readDedicatedNativeChildEvidence, pending);
+    assert.ok(isRecord(evidence) && isRecord(evidence.observation));
+    assert.equal(evidence.parentThreadId, "synthetic-parent");
+    assert.equal(evidence.childThreadId, "synthetic-child");
+    assert.equal(evidence.observation.polls, 3);
+    assert.equal(evidence.observation.stage, "complete");
+    assert.equal(evidence.observation.commandMatched, true);
+  }
 });
 
 test("dedicated native child relay binds the current HTTP answer to its generating turn", async (t) => {

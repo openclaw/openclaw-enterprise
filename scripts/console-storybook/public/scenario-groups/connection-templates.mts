@@ -2,6 +2,7 @@ import { click } from "../create-agent-form-data.mts";
 import type { StoryAction } from "../../story-action.mts";
 
 const editGoogle = { selector: '[aria-label="Edit Google OAuth"]', click: true } as const;
+const editMcp = { selector: '[aria-label="Edit Support MCP"]', click: true } as const;
 const openTemplate = [click("Create connection template")];
 const discoverMcp = [
   ...openTemplate,
@@ -24,13 +25,13 @@ export const connectionTemplateScenarios = {
     path: "/console/credentials/connection-templates?namespace=ns_00000000-0000-4000-8000-000000000001&edit=ctp_00000000-0000-4000-8000-000000000003",
     oauthCatalog: "ready",
     description:
-      "An Installation admin follows the Plugin slot link to edit the existing installation-wide Google OAuth Template and can register or select a client without creating a duplicate.",
+      "An Installation administrator follows the Plugin link to review and save the existing Google OAuth Template, then registers a Client from that Template.",
   },
   credentialsTemplateCatalog: {
     group: "Pages/Credentials",
     name: "Connection templates",
     steps: [
-      "Compare the authentication method, availability, issuer verification, and version for Google OAuth, Support MCP, and the Reporting API Static Template.",
+      "Compare the setup method, availability and version. Google OAuth still needs setup. Edit Support MCP to copy its callback URL.",
       "Open Edit on Reporting API to inspect its HTTP method, host, port, and exact path or subtree. Static templates do not have OAuth clients.",
       "Switch the Namespace in the header. Installation-wide templates remain available in every Namespace.",
     ],
@@ -68,6 +69,7 @@ export const connectionTemplateScenarios = {
     description: "The administrator sees Installation-wide and Engineering clients in one catalog.",
     steps: [
       "Compare the Availability cells for Repository automation and Engineering repository App.",
+      "Expand Allowed token URLs under Customer operations reporting. The two endpoints are read-only. Archived reports has no allowed token URLs and needs a new registration.",
       "Choose Register client. Switch between OAuth 2.0 and GitHub App and inspect each kind's write-only fields and shared Availability picker.",
     ],
   },
@@ -101,31 +103,38 @@ export const connectionTemplateScenarios = {
     oauthCatalog: "ready",
     actions: [click("Register client")],
     description:
-      "Register an OAuth client with its own scope, issuer, client ID, and authentication method, independently of a Template.",
+      "Register an OAuth client independently of a template. Enter one exact HTTPS token URL per line. You can review the list in the catalog after registration.",
   },
   credentialsRegisterGoogleClient: {
     group: "Pages/Credentials",
     name: "Register a Google OAuth client",
-    path: "/console/credentials/credential-clients",
+    path: "/console/credentials/connection-templates",
     oauthCatalog: "ready",
-    actions: [
-      click("Register client"),
-      { selector: "#credential-client-issuer", value: "https://accounts.google.com" },
-    ],
+    actions: [editGoogle, click("Save and register OAuth client")],
     description:
-      "The Client identifies the issuer and provider-issued registration. The authentication method controls whether a write-only secret is required.",
+      "Saving the Google starter supplies the callback, issuer and token URL. The preview uses a sample callback and never contacts Google.",
+    steps: [
+      "Copy the callback URL. In a real setup, register it as an authorized redirect URI with Google.",
+      "Check that the issuer and Template token URL are read-only. Add another allowed HTTPS URL. Use only sample values for the client ID and secret in this preview.",
+    ],
   },
   credentialsRegisterFromMcp: {
     group: "Pages/Credentials",
     name: "Register an MCP OAuth client",
-    path: "/console/credentials/credential-clients",
+    path: "/console/credentials/connection-templates",
     oauthCatalog: "ready",
-    actions: [
-      click("Register client"),
-      { selector: "#credential-client-issuer", value: "https://identity.example.com" },
-    ],
+    actions: [editMcp, click("Register a new OAuth client")],
     description:
-      "An MCP OAuth client can be registered before selecting it for consent against a compatible Template.",
+      "This server advertises issuer support. The saved template uses the shared callback. Review the token URL and choose one of the advertised authentication methods.",
+  },
+  credentialsCallbackUnavailable: {
+    group: "Pages/Credentials",
+    name: "Missing public origin",
+    path: "/console/credentials/connection-templates",
+    oauthCatalog: "missing-origin",
+    actions: [editMcp],
+    description:
+      "The saved template has no callback URL. Configure the public origin before connecting accounts.",
   },
   credentialsRegisterGitHubApp: {
     group: "Pages/Credentials",
@@ -182,7 +191,7 @@ export const connectionTemplateScenarios = {
     oauthCatalog: "ready",
     actions: [editGoogle],
     description:
-      "The Google starter is unverified. Edit and save a new version to simulate issuer verification before using it for consent. This preview includes sample Gmail, Calendar and Drive routes.",
+      "Review the sample Gmail, Calendar and Drive routes. Save the starter before using it for sign-in.",
   },
   credentialsUnconfirmedTemplate: {
     group: "Pages/Credentials",
@@ -204,7 +213,7 @@ export const connectionTemplateScenarios = {
     oauthCatalog: "ready",
     actions: openTemplate,
     description:
-      "Enter the authorization server and endpoints, then add each destination as a host, port, path, and optional HTTP methods (leave unchecked for Plugin-only). Saving simulates verification against issuer metadata. Client registration remains independent.",
+      "Enter the authorization server, endpoints and destinations (with optional HTTP methods; leave unchecked for Plugin-only). Leave Use shared callback URL off unless the provider returns the exact issuer in every authorization response. The preview uses a sample callback.",
   },
   credentialsManualTemplateMethods: {
     group: "Pages/Credentials",
@@ -231,6 +240,28 @@ export const connectionTemplateScenarios = {
       "Toggle GET and POST off to confirm Plugin-only mode, then check GET and POST again and save to verify the method summary in the catalog.",
     ],
   },
+  credentialsManualSharedCallback: {
+    group: "Pages/Credentials",
+    name: "Manual OAuth with a shared callback",
+    path: "/console/credentials/connection-templates",
+    oauthCatalog: "manual-shared",
+    actions: [{ selector: '[aria-label="Edit Support OAuth"]', click: true }],
+    description:
+      "This simulated provider returns the exact Issuer URL in iss on every authorization response, including errors.",
+    steps: [
+      "Clear Use shared callback URL. The old URL disappears until you save.",
+      "Save the new version and reopen Support OAuth. Copy the new callback URL and register it with the provider.",
+    ],
+  },
+  credentialsMcpWithoutIssuer: {
+    group: "Pages/Credentials",
+    name: "MCP without issuer responses",
+    path: "/console/credentials/connection-templates",
+    oauthCatalog: "mcp-without-iss",
+    actions: [editMcp],
+    description:
+      "This simulated MCP provider does not advertise iss support. Discovery selects a callback URL specific to its endpoints.",
+  },
   credentialsTemplateWithoutNamespace: {
     group: "Pages/Credentials",
     name: "Choose template availability",
@@ -241,16 +272,16 @@ export const connectionTemplateScenarios = {
     description:
       "An administrator without a current Namespace must choose availability before saving a template or registering its OAuth client.",
   },
-  credentialsApprovedScopeLimit: {
+  credentialsAllowedScopeLimit: {
     group: "Pages/Credentials",
-    name: "Limit to approved scopes",
+    name: "Limit to allowed scopes",
     path: "/console/credentials/connection-templates",
     oauthCatalog: "ready",
     actions: [
       ...openTemplate,
       { selector: "#connection-template-scope-limit", value: "restricted" },
     ],
-    description: "Select Limit to approved scopes to enter the OAuth scopes callers may request.",
+    description: "Select Limit to allowed scopes to enter the OAuth scopes callers may request.",
   },
   credentialsMcpDiscovery: {
     group: "Pages/Credentials",
@@ -259,7 +290,7 @@ export const connectionTemplateScenarios = {
     oauthCatalog: "ready",
     actions: discoverMcp,
     description:
-      "Review the observed server metadata. Choose the OAuth scopes and client before saving. Provider discovery and persistence are simulated.",
+      "Review the observed server metadata and choose a scope limit. Save the template before copying its callback URL. Discovery and persistence are simulated.",
   },
   credentialsMcpDiscoveryError: {
     group: "Pages/Credentials",
@@ -284,6 +315,9 @@ export const connectionTemplateScenarios = {
     emptyNamespaces?: true;
     oauthCatalog?:
       | "ready"
+      | "missing-origin"
+      | "manual-shared"
+      | "mcp-without-iss"
       | "error"
       | "unconfirmed-save"
       | "github-app-verification-failed"

@@ -1,11 +1,5 @@
 import { validRequestPath } from "./request-path.ts";
 
-/** RFC 6749 section 3.3 scope-token grammar shared by the API and token exchange. */
-export const oauthScopeTokenPattern = /^[\x21\x23-\x5b\x5d-\x7e]+$/u;
-export function isOAuthScopeToken(value: unknown): value is string {
-  return typeof value === "string" && value.length <= 512 && oauthScopeTokenPattern.test(value);
-}
-
 export const STANDARD_HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"] as const;
 export type StandardHttpMethod = (typeof STANDARD_HTTP_METHODS)[number];
 
@@ -13,7 +7,7 @@ export function isStandardHttpMethod(value: unknown): value is StandardHttpMetho
   return STANDARD_HTTP_METHODS.some((method) => method === value);
 }
 
-/** Where a connected credential may be sent; the Credential Gateway releases it nowhere else. */
+/** A destination that can receive a connected credential. */
 export interface ConnectionEndpoint {
   readonly host: string;
   readonly port: number;
@@ -29,31 +23,6 @@ export interface StaticKeyDestination extends Omit<ConnectionEndpoint, "methods"
 /** Uppercase HTTP token syntax, bounded for credential request policy. */
 export const staticKeyHttpMethodPattern = /^[!#$%&'*+.^_`|~0-9A-Z-]{1,16}$/;
 
-export type OAuthClientAuthMethod = "none" | "client_secret_basic" | "client_secret_post";
-
-interface CredentialClientRegistration {
-  readonly id: string;
-  readonly namespaceId?: string;
-  readonly displayName: string;
-  readonly createdAt: string;
-}
-
-/** An independent client registration for one OAuth issuer. */
-export interface OAuthClient extends CredentialClientRegistration {
-  readonly kind: "oauth2";
-  readonly issuer: string;
-  readonly clientId: string;
-  readonly tokenEndpointAuthMethod: OAuthClientAuthMethod;
-}
-
-/** The signing key is used only within the selected TokenService. */
-export interface GitHubAppClient extends CredentialClientRegistration {
-  readonly kind: "github-app";
-  readonly appId: string;
-}
-
-export type CredentialClient = OAuthClient | GitHubAppClient;
-
 /** Public metadata observed during MCP discovery. The administrator selects a subset. */
 export interface McpAuthorizationMetadata {
   readonly serverUrl: string;
@@ -66,6 +35,7 @@ export interface McpAuthorizationMetadata {
   readonly tokenUrl?: string;
   readonly revocationUrl?: string;
   readonly registrationUrl?: string;
+  readonly authorizationResponseIssParameterSupported?: boolean;
   readonly supportedScopes?: readonly string[];
   readonly tokenEndpointAuthMethods?: readonly string[];
 }
@@ -76,16 +46,16 @@ export interface ConnectionTemplateValues {
   readonly authorizationUrl: string;
   readonly tokenUrl: string;
   readonly revocationUrl?: string;
-  /** An empty list leaves scope selection to the account owner and provider. */
+  /** Fixed scopes for manual Templates or a selection limit for MCP. An empty list sets no limit. */
   readonly scopes: readonly string[];
   readonly authorizationParameters: Readonly<Record<string, string>>;
   readonly destinations: readonly ConnectionEndpoint[];
   readonly mcp?: { readonly serverUrl: string; readonly resource: string };
   readonly observed?: McpAuthorizationMetadata;
-  /** Present only after the issuer metadata verifies this immutable version's endpoints. */
-  readonly issuerVerification?: {
-    readonly tokenEndpointAuthMethods: readonly OAuthClientAuthMethod[];
-  };
+  /** Manual Templates choose the callback. MCP discovery derives it from issuer metadata. */
+  readonly useSharedCallback: boolean;
+  /** False when an administrator must save the settings before consent can start. */
+  readonly configured: boolean;
 }
 
 export interface StaticKeyTemplateValues {
@@ -101,6 +71,8 @@ export type ConnectionTemplateVersion =
       readonly createdAt: string;
     });
 export interface OAuthConnectionTemplateVersion extends ConnectionTemplateValues {
+  /** OCC supplies the callback for a configured Template when it has a public origin. */
+  readonly redirectUri?: string;
   readonly templateId: string;
   readonly version: number;
   readonly createdAt: string;
@@ -140,7 +112,36 @@ export class ConnectionTemplateValidationError extends Error {
   }
 }
 
-/** Validate immutable OAuth settings before OCC registers a client. */
+/** Compare the issuer exactly. A saved token URL must survive transport parsing unchanged. */
+export function validateOAuthUrl(
+  field: "issuer" | "authorizationUrl" | "tokenUrl" | "revocationUrl",
+  value: string,
+): void {
+  const parts =
+    typeof value === "string" && value.length <= 2048
+      ? /^https:\/\/[^/?#@\s\\]+(?:([/?])[^#\s\\]*)?$/.exec(value)
+      : null;
+  if (!parts || !URL.canParse(value) || (field === "issuer" && value.includes("?"))) {
+    throw new ConnectionTemplateValidationError(
+      field,
+      `${field} must be a valid HTTPS URL without userinfo or a fragment${field === "issuer" ? " or query." : "."}`,
+    );
+  }
+  const url = new URL(value);
+  if (
+    url.hostname.includes("*") ||
+    url.port === "0" ||
+    // Stored authorization URLs require a slash before any query.
+    (field === "authorizationUrl" && parts[1] === "?") ||
+    (field === "tokenUrl" && url.href !== value)
+  ) {
+    throw new ConnectionTemplateValidationError(
+      field,
+      "Use an exact HTTPS endpoint in its serialized URL form.",
+    );
+  }
+}
+
 export function validateConnectionTemplateAuthorization(
   values: Pick<
     ConnectionTemplateValues,
@@ -152,27 +153,23 @@ export function validateConnectionTemplateAuthorization(
     if (value === undefined) {
       continue;
     }
-    if (
-      !/^https:\/\/[^/?#@\s\\]+(?:[/?][^#\s\\]*)?$/.test(value) ||
-      !URL.canParse(value) ||
-      (field === "issuer" && value.includes("?"))
-    ) {
-      throw new ConnectionTemplateValidationError(
-        field,
-        `${field} must be a valid HTTPS URL without userinfo or a fragment${field === "issuer" ? " or query." : "."}`,
-      );
-    }
+    validateOAuthUrl(field, value);
   }
-  if ([...new URL(values.authorizationUrl).searchParams.keys()].some(isFlowOwnedOAuthParameter)) {
+  const endpointParameters = new URL(values.authorizationUrl).searchParams;
+  if ([...endpointParameters.keys()].some(isFlowOwnedOAuthParameter)) {
     throw new ConnectionTemplateValidationError(
       "authorizationUrl",
       "The authorization URL contains a parameter that the OAuth flow supplies.",
     );
   }
-  if (Object.keys(values.authorizationParameters).some(isFlowOwnedOAuthParameter)) {
+  if (
+    Object.keys(values.authorizationParameters).some(
+      (name) => isFlowOwnedOAuthParameter(name) || endpointParameters.has(name),
+    )
+  ) {
     throw new ConnectionTemplateValidationError(
       "authorizationParameters",
-      "The template cannot override a parameter that the OAuth flow supplies.",
+      "The template cannot override a parameter from the authorization URL or OAuth flow.",
     );
   }
 }
@@ -436,8 +433,10 @@ export function connectionValuesChanged(
     current.authorizationUrl !== next.authorizationUrl ||
     current.tokenUrl !== next.tokenUrl ||
     current.revocationUrl !== next.revocationUrl ||
-    current.issuerVerification?.tokenEndpointAuthMethods.join(",") !==
-      next.issuerVerification?.tokenEndpointAuthMethods.join(",") ||
+    current.configured !== next.configured ||
+    current.useSharedCallback !== next.useSharedCallback ||
+    current.observed?.tokenEndpointAuthMethods?.join(",") !==
+      next.observed?.tokenEndpointAuthMethods?.join(",") ||
     !sameDestinations(current.destinations, next.destinations) ||
     current.scopes.length !== next.scopes.length ||
     current.scopes.some((scope, index) => scope !== next.scopes[index]) ||
@@ -467,22 +466,4 @@ function sameParameters(
     leftKeys.length === rightKeys.length &&
     leftKeys.every((key, index) => key === rightKeys[index] && left[key] === right[key])
   );
-}
-
-/** A pending browser authorization, found by the SHA-256 of its `state` and consumed once. */
-export interface ConnectionSession {
-  readonly stateHash: string;
-  readonly namespaceId: string;
-  /** Server-private PKCE state, erased when the callback consumes the attempt. */
-  readonly pkceVerifier: string;
-  readonly selectedScopes: readonly string[];
-  readonly issuerRequired: boolean;
-  readonly sessionId: string;
-  readonly redirectUri: string;
-  readonly actorId: string;
-  readonly connectionTemplateId: string;
-  readonly connectionTemplateVersion: number;
-  readonly oauthClientId: string;
-  readonly createdAt: string;
-  readonly expiresAt: string;
 }

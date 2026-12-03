@@ -627,7 +627,17 @@ test("a held stock revision projects material only on its launcher and refuses m
   ]) {
     for (const override of [
       { networkAccessPolicy: { allowed: grants } },
-      { injectionPolicies: [{ bindingRef: "model", allowedRequests: grants }] },
+      {
+        injectionPolicies: [
+          {
+            bindingRef: "model",
+            allowedRequests: grants.map((request) => ({
+              ...request,
+              presentation: { header: "authorization" },
+            })),
+          },
+        ],
+      },
     ]) {
       const revision = { ...staged.revision, credentialDeployment: { ...deployment, ...override } };
       assert.throws(() => render({ ...staged, revision }, stagedOptions), refused);
@@ -904,13 +914,20 @@ test("staged Box with allowRepositoryAccess renders GitHub Git, PR API, gitconfi
         consumer: { kind: "repository" as const },
         projection: {
           environment: "GITHUB_TOKEN",
-          presentation: "github_repository" as const,
         },
       },
     ],
     injectionPolicies: [
       deployment.injectionPolicies[0]!,
-      { bindingRef: "repository", allowedRequests: [gitInfo, gitUpload, gitReceive, ghPrCreate] },
+      {
+        bindingRef: "repository",
+        allowedRequests: [
+          { ...gitInfo, presentation: { header: "authorization" } },
+          { ...gitUpload, presentation: { header: "authorization" } },
+          { ...gitReceive, presentation: { header: "authorization" } },
+          { ...ghPrCreate, presentation: { header: "authorization" } },
+        ],
+      },
     ],
     networkAccessPolicy: {
       allowed: [
@@ -1045,12 +1062,15 @@ test("staged Box with allowRepositoryAccess renders GitHub Git, PR API, gitconfi
           requirement: "api-key",
           connection: "default",
         },
-        projection: { environment: "VENDOR_API_KEY", presentation: "bearer" as const },
+        projection: { environment: "VENDOR_API_KEY" },
       },
     ],
     injectionPolicies: [
       ...repoDeployment.injectionPolicies,
-      { bindingRef: "plugin:vendor:api-key", allowedRequests: [vendorRequest] },
+      {
+        bindingRef: "plugin:vendor:api-key",
+        allowedRequests: [{ ...vendorRequest, presentation: { header: "authorization" } }],
+      },
     ],
     networkAccessPolicy: {
       allowed: [...repoDeployment.networkAccessPolicy.allowed, vendorRequest],
@@ -1206,31 +1226,23 @@ test("stock-credsd serves rotating tokens over Unix socket and reloads renewals 
   const socketPath = join(dir, "credsd.sock");
   const refreshPath = join(dir, "tokens.json");
   let nowMs = Date.parse("2026-12-01T00:00:00.000Z");
+  const initial = {
+    version: "v1",
+    value: "ghs_initialtoken1234567890",
+    expiresAt: "2026-12-01T01:00:00.000Z",
+  };
+  const renewed = {
+    version: "v2",
+    value: "ghs_renewedtoken0987654321",
+    expiresAt: "2026-12-01T02:00:00.000Z",
+  };
   const server = await startStockCredsd({
     socketPath,
     refreshPath,
     now: () => nowMs,
     credentials: [
-      {
-        credential: "github_git",
-        sourceId: "src-gh",
-        format: "github_basic",
-        initial: {
-          version: "v1",
-          value: "ghs_initialtoken1234567890",
-          expiresAt: "2026-12-01T01:00:00.000Z",
-        },
-      },
-      {
-        credential: "github_api",
-        sourceId: "src-gh",
-        format: "bearer",
-        initial: {
-          version: "v1",
-          value: "ghs_initialtoken1234567890",
-          expiresAt: "2026-12-01T01:00:00.000Z",
-        },
-      },
+      { credential: "github_git", sourceId: "src-gh", format: "github_basic", initial },
+      { credential: "github_api", sourceId: "src-gh", format: "bearer", initial },
       {
         credential: "api_0",
         sourceId: "src-stripe",
@@ -1245,6 +1257,18 @@ test("stock-credsd serves rotating tokens over Unix socket and reloads renewals 
   });
 
   const rpc = credsdClient(socketPath);
+  const get = (credential: string) => rpc({ method: "credential/get", params: { credential } });
+  const expectToken = async (credential: string, token: string, expiresAt: string) => {
+    assert.deepEqual((await get(credential)).result, {
+      material: { type: "access_token", token, token_type: "Bearer" },
+      expires_at: expiresAt,
+    });
+  };
+  const expired = {
+    jsonrpc: "2.0",
+    id: 1,
+    error: { code: -32000, message: "Credential expired", data: { code: "REAUTH_REQUIRED" } },
+  };
 
   try {
     assert.deepEqual((await rpc({ method: "system/health" })).result, { protocol: 1 });
@@ -1255,8 +1279,7 @@ test("stock-credsd serves rotating tokens over Unix socket and reloads renewals 
         { credential: "api_0", kind: "access_token" },
       ],
     });
-    const staticResult = (await rpc({ method: "credential/get", params: { credential: "api_0" } }))
-      .result as Record<string, unknown>;
+    const staticResult = (await get("api_0")).result as Record<string, unknown>;
     assert.deepEqual(staticResult, {
       material: {
         type: "access_token",
@@ -1265,28 +1288,8 @@ test("stock-credsd serves rotating tokens over Unix socket and reloads renewals 
       },
     });
     assert.equal(Object.hasOwn(staticResult, "expires_at"), false);
-    assert.deepEqual(
-      (await rpc({ method: "credential/get", params: { credential: "github_git" } })).result,
-      {
-        material: {
-          type: "access_token",
-          token: "x-access-token:ghs_initialtoken1234567890",
-          token_type: "Bearer",
-        },
-        expires_at: "2026-12-01T01:00:00.000Z",
-      },
-    );
-    assert.deepEqual(
-      (await rpc({ method: "credential/get", params: { credential: "github_api" } })).result,
-      {
-        material: {
-          type: "access_token",
-          token: "ghs_initialtoken1234567890",
-          token_type: "Bearer",
-        },
-        expires_at: "2026-12-01T01:00:00.000Z",
-      },
-    );
+    await expectToken("github_git", `x-access-token:${initial.value}`, initial.expiresAt);
+    await expectToken("github_api", initial.value, initial.expiresAt);
 
     // Renewed token written to tokens.json is immediately picked up for rotating credentials,
     // while static credentials ignore refreshPath and never expire.
@@ -1294,11 +1297,7 @@ test("stock-credsd serves rotating tokens over Unix socket and reloads renewals 
       refreshPath,
       JSON.stringify({
         tokens: {
-          "src-gh": {
-            version: "v2",
-            value: "ghs_renewedtoken0987654321",
-            expiresAt: "2026-12-01T02:00:00.000Z",
-          },
+          "src-gh": renewed,
           "src-stripe": {
             version: "v2",
             value: "sk_live_should_never_replace_static",
@@ -1307,39 +1306,32 @@ test("stock-credsd serves rotating tokens over Unix socket and reloads renewals 
         },
       }),
     );
-    assert.deepEqual(
-      (await rpc({ method: "credential/get", params: { credential: "github_git" } })).result,
-      {
-        material: {
-          type: "access_token",
-          token: "x-access-token:ghs_renewedtoken0987654321",
-          token_type: "Bearer",
-        },
-        expires_at: "2026-12-01T02:00:00.000Z",
-      },
-    );
+
+    // The first draft lookup after renewal must still work once the seed has expired.
+    nowMs = Date.parse(initial.expiresAt) + 1;
+    await expectToken("github_api", renewed.value, renewed.expiresAt);
+    await expectToken("github_git", `x-access-token:${renewed.value}`, renewed.expiresAt);
 
     // Unknown credential returns CREDENTIAL_NOT_FOUND.
-    const missing = await rpc({ method: "credential/get", params: { credential: "nope" } });
+    const missing = await get("nope");
     assert.equal(
       (missing.error as { data?: { code?: string } }).data?.code,
       "CREDENTIAL_NOT_FOUND",
     );
 
     // Expired rotating credential returns REAUTH_REQUIRED, while static credential stays fixed.
-    nowMs = Date.parse("2026-12-01T02:00:01.000Z");
-    const expired = await rpc({ method: "credential/get", params: { credential: "github_api" } });
-    assert.equal((expired.error as { data?: { code?: string } }).data?.code, "REAUTH_REQUIRED");
-    assert.deepEqual(
-      (await rpc({ method: "credential/get", params: { credential: "api_0" } })).result,
-      {
-        material: {
-          type: "access_token",
-          token: "sk_live_static_token_123456",
-          token_type: "Bearer",
-        },
+    nowMs = Date.parse(renewed.expiresAt);
+    assert.deepEqual(await get("github_git"), expired);
+    assert.deepEqual(await get("github_api"), expired);
+    nowMs += 1000;
+    assert.deepEqual(await get("github_api"), expired);
+    assert.deepEqual((await get("api_0")).result, {
+      material: {
+        type: "access_token",
+        token: "sk_live_static_token_123456",
+        token_type: "Bearer",
       },
-    );
+    });
 
     // Static entries with expiresAt are rejected.
     await assert.rejects(
@@ -1612,17 +1604,18 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http" as const, method: "POST" as const, path: "/graphql" },
   };
+  const authorization = { header: "authorization" as const };
   const staticDirectBinding = {
     bindingRef: `credential_source:${staticDirectId}`,
     sourceRef: { kind: "credential_source" as const, namespaceId, id: staticDirectId },
     consumer: { kind: "credential_source" as const, sourceId: staticDirectId },
-    projection: { environment: "STRIPE_API_KEY", presentation: "bearer" as const },
+    projection: { environment: "STRIPE_API_KEY" },
   };
   const oauthDirectBinding = {
     bindingRef: `credential_source:${oauthDirectId}`,
     sourceRef: { kind: "credential_source" as const, namespaceId, id: oauthDirectId },
     consumer: { kind: "credential_source" as const, sourceId: oauthDirectId },
-    projection: { environment: "LINEAR_TOKEN", presentation: "bearer" as const },
+    projection: { environment: "LINEAR_TOKEN" },
   };
 
   assert.equal(staged.revision.harnessAuth?.method, "credential_source");
@@ -1635,7 +1628,13 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
     bindings: [deployment.bindings[0]!, staticDirectBinding],
     injectionPolicies: [
       deployment.injectionPolicies[0]!,
-      { bindingRef: staticDirectBinding.bindingRef, allowedRequests: [stripeGet, stripePost] },
+      {
+        bindingRef: staticDirectBinding.bindingRef,
+        allowedRequests: [
+          { ...stripeGet, presentation: authorization },
+          { ...stripePost, presentation: authorization },
+        ],
+      },
     ],
     networkAccessPolicy: {
       allowed: [{ ...route, subject: "agent" as const }, stripeGet, stripePost],
@@ -1732,7 +1731,10 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
     bindings: [...staticOnlyDeployment.bindings, oauthDirectBinding],
     injectionPolicies: [
       ...staticOnlyDeployment.injectionPolicies,
-      { bindingRef: oauthDirectBinding.bindingRef, allowedRequests: [linearPost] },
+      {
+        bindingRef: oauthDirectBinding.bindingRef,
+        allowedRequests: [{ ...linearPost, presentation: authorization }],
+      },
     ],
     networkAccessPolicy: {
       allowed: [...staticOnlyDeployment.networkAccessPolicy.allowed, linearPost],
@@ -1799,7 +1801,7 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
     bindingRef: "credential_source:cs_conflict",
     sourceRef: { kind: "credential_source" as const, namespaceId, id: "cs_conflict" },
     consumer: { kind: "credential_source" as const, sourceId: "cs_conflict" },
-    projection: { environment: "STRIPE_CONFLICT_KEY", presentation: "bearer" as const },
+    projection: { environment: "STRIPE_CONFLICT_KEY" },
   };
   const stripeDelete = {
     subject: "agent" as const,
@@ -1814,7 +1816,10 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
         bindings: [...staticOnlyDeployment.bindings, conflictingMethodBinding],
         injectionPolicies: [
           ...staticOnlyDeployment.injectionPolicies,
-          { bindingRef: conflictingMethodBinding.bindingRef, allowedRequests: [stripeDelete] },
+          {
+            bindingRef: conflictingMethodBinding.bindingRef,
+            allowedRequests: [{ ...stripeDelete, presentation: authorization }],
+          },
         ],
         networkAccessPolicy: {
           allowed: [...staticOnlyDeployment.networkAccessPolicy.allowed, stripeDelete],
@@ -1842,7 +1847,10 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
           bindings: [...staticOnlyDeployment.bindings, conflictingMethodBinding],
           injectionPolicies: [
             ...staticOnlyDeployment.injectionPolicies,
-            { bindingRef: conflictingMethodBinding.bindingRef, allowedRequests: [sibling] },
+            {
+              bindingRef: conflictingMethodBinding.bindingRef,
+              allowedRequests: [{ ...sibling, presentation: authorization }],
+            },
           ],
           networkAccessPolicy: {
             allowed: [...staticOnlyDeployment.networkAccessPolicy.allowed, sibling],
@@ -1868,7 +1876,10 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
         bindings: [deployment.bindings[0]!, staticDirectBinding],
         injectionPolicies: [
           deployment.injectionPolicies[0]!,
-          { bindingRef: staticDirectBinding.bindingRef, allowedRequests: [openaiOverlap] },
+          {
+            bindingRef: staticDirectBinding.bindingRef,
+            allowedRequests: [{ ...openaiOverlap, presentation: authorization }],
+          },
         ],
         networkAccessPolicy: {
           allowed: [{ ...route, subject: "agent" as const }, openaiOverlap],
@@ -1889,7 +1900,7 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
     bindingRef: "repository",
     sourceRef: { kind: "credential_source" as const, namespaceId, id: "cs_repo_1" },
     consumer: { kind: "repository" as const },
-    projection: { environment: "GITHUB_TOKEN", presentation: "github_repository" as const },
+    projection: { environment: "GITHUB_TOKEN" },
   };
   for (const { access, publish } of [
     { access: "read", publish: false },
@@ -1921,8 +1932,17 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
             bindings: [deployment.bindings[0]!, repoBinding, staticDirectBinding],
             injectionPolicies: [
               deployment.injectionPolicies[0]!,
-              { bindingRef: "repository", allowedRequests: repoRequests },
-              { bindingRef: staticDirectBinding.bindingRef, allowedRequests: [direct] },
+              {
+                bindingRef: "repository",
+                allowedRequests: repoRequests.map((item) => ({
+                  ...item,
+                  presentation: authorization,
+                })),
+              },
+              {
+                bindingRef: staticDirectBinding.bindingRef,
+                allowedRequests: [{ ...direct, presentation: authorization }],
+              },
             ],
             networkAccessPolicy: {
               allowed: [
@@ -1955,7 +1975,7 @@ test("strands-box-model rejects duplicate sourceId entries in revision.credentia
       id: directSourceId,
     },
     consumer: { kind: "credential_source" as const, sourceId: directSourceId },
-    projection: { environment: "STRIPE_API_KEY", presentation: "bearer" as const },
+    projection: { environment: "STRIPE_API_KEY" },
   };
   const directRequest = {
     subject: "agent" as const,
@@ -1993,7 +2013,12 @@ test("strands-box-model rejects duplicate sourceId entries in revision.credentia
       bindings: [baseDeployment.bindings[0]!, directBinding],
       injectionPolicies: [
         baseDeployment.injectionPolicies[0]!,
-        { bindingRef: directBinding.bindingRef, allowedRequests: [directRequest] },
+        {
+          bindingRef: directBinding.bindingRef,
+          allowedRequests: [
+            { ...directRequest, presentation: { header: "authorization" as const } },
+          ],
+        },
       ],
       networkAccessPolicy: {
         allowed: [...baseDeployment.networkAccessPolicy.allowed, directRequest],

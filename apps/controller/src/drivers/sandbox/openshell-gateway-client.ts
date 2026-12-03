@@ -10,6 +10,7 @@ import {
   OpenShellProviderAlreadyExistsError,
   OpenShellRequestReplayRefusedError,
   OpenShellSandboxAlreadyExistsError,
+  OpenShellSecretCreateRefusedError,
   OpenShellWorkspaceAlreadyExistsError,
   REPLAY_REFUSAL_REASONS,
   openShellErrorReason,
@@ -54,6 +55,7 @@ export {
   OpenShellProviderAlreadyExistsError,
   OpenShellRequestReplayRefusedError,
   OpenShellSandboxAlreadyExistsError,
+  OpenShellSecretCreateRefusedError,
   OpenShellWorkspaceAlreadyExistsError,
 } from "./openshell-gateway-errors.ts";
 
@@ -180,6 +182,15 @@ export function openShellProfileEndpoint(endpoint: OpenShellProviderProfileEndpo
     enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
     ...(rules ? { rules } : { access }),
   };
+}
+
+export interface OpenShellWorkspaceSecret {
+  readonly name: string;
+  readonly id: string;
+  readonly workspace: string;
+  readonly labels: Readonly<Record<string, string>>;
+  readonly allowedEndpoints: readonly string[];
+  readonly resourceVersion: string;
 }
 
 /** The subset of an upstream ProviderProfile that OpenClaw Enterprise defines. */
@@ -381,8 +392,33 @@ export interface OpenShellPolicyStatus {
   readonly policy: Readonly<Record<string, unknown>>;
 }
 
+export interface OpenShellSecretClient {
+  createSecret(
+    workspace: string,
+    name: string,
+    value: string,
+    allowedEndpoints: readonly string[],
+    labels: Readonly<Record<string, string>>,
+    signal: AbortSignal,
+  ): Promise<OpenShellWorkspaceSecret>;
+  getSecret(
+    workspace: string,
+    name: string,
+    signal: AbortSignal,
+  ): Promise<OpenShellWorkspaceSecret | undefined>;
+  updateSecret(
+    workspace: string,
+    name: string,
+    value: string,
+    resourceVersion: string,
+    signal: AbortSignal,
+  ): Promise<OpenShellWorkspaceSecret>;
+  deleteSecret(workspace: string, name: string, signal: AbortSignal): Promise<void>;
+  revealSecret(workspace: string, name: string, signal: AbortSignal): Promise<string>;
+}
+
 export interface OpenShellGatewayClient
-  extends OpenShellSandboxLogReader, OpenShellSandboxObserver {
+  extends OpenShellSandboxLogReader, OpenShellSandboxObserver, Partial<OpenShellSecretClient> {
   getPolicyStatus?(
     request: OpenShellPolicyRequest,
     signal: AbortSignal,
@@ -429,6 +465,8 @@ export interface OpenShellGatewayClient
     sandbox: string,
     signal: AbortSignal,
   ): Promise<RecordValue>;
+  /** Checks explicit memberships at the time of the read. Platform Admins and operators can bypass membership. */
+  hasNoWorkspaceMembers?(workspace: string, signal: AbortSignal): Promise<boolean>;
   getWorkspace(name: string, signal: AbortSignal): Promise<OpenShellWorkspaceResponse | undefined>;
   createWorkspace(
     name: string,
@@ -624,6 +662,11 @@ type OpenShellMethod =
   | "UpdateConfig"
   | "GetDraftPolicy"
   | "GetProviderCredentials"
+  | "CreateSecret"
+  | "GetSecret"
+  | "UpdateSecret"
+  | "DeleteSecret"
+  | "RevealSecret"
   | "Health"
   | "GetGatewayInfo"
   | "GetSandboxPolicyStatus"
@@ -936,6 +979,30 @@ function providerResponse(value: unknown, operation: string): OpenShellProviderR
     config: stringMap(provider?.config, "provider config"),
     resourceVersion,
   });
+}
+
+function workspaceSecret(value: unknown): OpenShellWorkspaceSecret {
+  const secret = asRecord(value);
+  const metadata = asRecord(secret?.metadata);
+  const endpoints = asRecord(secret?.refresh_use)?.allowed_endpoints ?? [];
+  if (
+    !isNonEmptyString(metadata?.id) ||
+    !isNonEmptyString(metadata?.name) ||
+    !isNonEmptyString(metadata?.workspace) ||
+    !/^[1-9]\d*$/.test(String(metadata?.resource_version ?? "")) ||
+    !Array.isArray(endpoints) ||
+    !endpoints.every(isNonEmptyString)
+  ) {
+    throw new OpenShellGatewayFailure("OpenShell returned invalid Workspace Secret metadata.");
+  }
+  return {
+    id: metadata.id,
+    name: metadata.name,
+    workspace: metadata.workspace,
+    resourceVersion: String(metadata.resource_version),
+    labels: stringMap(metadata.labels, "Secret labels"),
+    allowedEndpoints: endpoints,
+  };
 }
 
 function profileMessage(profile: OpenShellProviderProfile): RecordValue {
@@ -1636,7 +1703,16 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
     return this.unary("GetGatewayInfo", {}, signal);
   }
 
-  /** A snapshot, never a lock against a later operator attachment. */
+  async hasNoWorkspaceMembers(workspace: string, signal: AbortSignal) {
+    const response = await this.unary(
+      "ListWorkspaceMembers",
+      { workspace_scope: { workspace }, page_size: 1 },
+      signal,
+    );
+    const members = response.members ?? [];
+    return !response.next_page_token && Array.isArray(members) && members.length === 0;
+  }
+
   async readExclusivePreviewWorkspace(
     workspace: string,
     sandboxId: string,
@@ -1644,16 +1720,7 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
     provider?: string,
   ) {
     const workspace_scope = { workspace: nonempty(workspace, "preview workspace") };
-    const members = await this.unary(
-      "ListWorkspaceMembers",
-      { workspace_scope, page_size: 1 },
-      signal,
-    );
-    if (
-      members.next_page_token ||
-      !Array.isArray(members.members ?? []) ||
-      (members.members as unknown[] | undefined)?.length
-    ) {
+    if (!(await this.hasNoWorkspaceMembers(workspace, signal))) {
       return false;
     }
     const { sandboxes, next_page_token } = await this.unary(
@@ -2854,6 +2921,89 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
     });
   }
 
+  async createSecret(
+    workspace: string,
+    name: string,
+    value: string,
+    allowedEndpoints: readonly string[],
+    labels: Readonly<Record<string, string>>,
+    signal: AbortSignal,
+  ) {
+    const response = await this.unary(
+      "CreateSecret",
+      {
+        workspace_scope: { workspace },
+        name,
+        value,
+        refresh_use: { allowed_endpoints: [...allowedEndpoints] },
+        labels: { ...labels },
+        request_id: randomUUID(),
+      },
+      signal,
+    );
+    return workspaceSecret(response.secret);
+  }
+
+  async getSecret(workspace: string, name: string, signal: AbortSignal) {
+    try {
+      const response = await this.unary(
+        "GetSecret",
+        { workspace_scope: { workspace }, name },
+        signal,
+      );
+      return workspaceSecret(response.secret);
+    } catch (error) {
+      if (await this.isStatus(error, "NOT_FOUND")) {
+        return undefined;
+      }
+      throw error;
+    }
+  }
+
+  async updateSecret(
+    workspace: string,
+    name: string,
+    value: string,
+    resourceVersion: string,
+    signal: AbortSignal,
+  ) {
+    const response = await this.unary(
+      "UpdateSecret",
+      {
+        workspace_scope: { workspace },
+        name,
+        value,
+        expected_resource_version: resourceVersion,
+        request_id: randomUUID(),
+      },
+      signal,
+    );
+    return workspaceSecret(response.secret);
+  }
+
+  async deleteSecret(workspace: string, name: string, signal: AbortSignal) {
+    const response = await this.unary(
+      "DeleteSecret",
+      { workspace_scope: { workspace }, name, allow_missing: true, request_id: randomUUID() },
+      signal,
+    );
+    if (!deletionConfirmed(response)) {
+      throw new OpenShellGatewayFailure("OpenShell DeleteSecret did not confirm deletion.");
+    }
+  }
+
+  async revealSecret(workspace: string, name: string, signal: AbortSignal) {
+    const response = await this.unary(
+      "RevealSecret",
+      { workspace_scope: { workspace }, name },
+      signal,
+    );
+    if (!isNonEmptyString(response.value)) {
+      throw new OpenShellGatewayFailure("OpenShell returned no Workspace Secret value.");
+    }
+    return response.value;
+  }
+
   close(): void {
     const current = this.client;
     this.client = undefined;
@@ -2893,6 +3043,9 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
     } catch (error) {
       // The guarded write has not reached gRPC. This includes a bearer read
       // that fails after the deadline and never reaches the abort check.
+      if (method === "CreateSecret") {
+        throw new OpenShellSecretCreateRefusedError();
+      }
       throw canDispatch === undefined ? error : unsent();
     }
     const { grpc, client, headers } = context;
@@ -2922,8 +3075,19 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
             if (error !== null) {
               const details = asRecord(error)?.details;
               const code = statusCode(error);
-              // Plaintext-read errors must not expose credential backend messages.
-              if (method === "GetProviderCredentials") {
+              // The pinned Gateway refuses this request before staging a value. Any
+              // other response, including a changed message, leaves the outcome unknown.
+              if (
+                method === "CreateSecret" &&
+                code === grpc.status.FAILED_PRECONDITION &&
+                details ===
+                  "workspace secrets are not enabled; set enable_workspace_secrets after every gateway supports them"
+              ) {
+                reject(new OpenShellSecretCreateRefusedError());
+                return;
+              }
+              // Never include server-supplied details from operations on private material.
+              if (method === "GetProviderCredentials" || method.endsWith("Secret")) {
                 reject(gatewayRequestFailure(method, error));
               } else if (
                 code === grpc.status.RESOURCE_EXHAUSTED &&

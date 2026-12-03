@@ -977,12 +977,19 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
         bindingRef: "repository",
         sourceRef: { kind: "credential_source" as const, namespaceId, id: repoSourceId },
         consumer: { kind: "repository" as const },
-        projection: { environment: "GITHUB_TOKEN", presentation: "github_repository" as const },
+        projection: { environment: "GITHUB_TOKEN" },
       },
     ],
     injectionPolicies: [
       deployment.injectionPolicies[0]!,
-      { bindingRef: "repository", allowedRequests: [gitInfo, gitUpload, ghPrCreate] },
+      {
+        bindingRef: "repository",
+        allowedRequests: [
+          { ...gitInfo, presentation: { header: "authorization" } },
+          { ...gitUpload, presentation: { header: "authorization" } },
+          { ...ghPrCreate, presentation: { header: "authorization" } },
+        ],
+      },
     ],
     networkAccessPolicy: {
       allowed: [{ ...route, subject: "agent" as const }, gitInfo, gitUpload, ghPrCreate],
@@ -1154,9 +1161,26 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
     [sourceId]: modelVer,
     [repoSourceId]: repoVer,
   };
+  let sourceExpiry = "2026-12-01T01:00:00.000Z";
+  const deadline = Date.parse(sourceExpiry);
+  let now = deadline - 1;
+  let expireAtDispatch = false;
+  let deliveryPending = false;
+  t.mock.method(Date, "now", () => now);
   proxy.bindProjectionVerifier(async (source, projected) => ({
     version: currentVersions[source.sourceRef.id] === projected.version ? "current" : "changed",
-    checkSelection: () => undefined,
+    ...(source.sourceRef.id === repoSourceId && projected.version !== repoVer
+      ? { gitDelivery: { version: repoVer, pending: deliveryPending } }
+      : {}),
+    ...(source.sourceRef.id === repoSourceId && projected.version === repoVer
+      ? { expiresAt: sourceExpiry }
+      : {}),
+    checkSelection: () => {
+      if (expireAtDispatch && source.sourceRef.id === repoSourceId) {
+        now = deadline;
+      }
+      return undefined;
+    },
   }));
 
   const { credentialProjections } = await proxy.configureDeployment(context, {
@@ -1175,7 +1199,7 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
         resolveCredential: async () => ({
           credential: "ghs_initial_github_token_1234",
           version: repoVer,
-          expiresAt: "2026-12-01T01:00:00.000Z",
+          expiresAt: sourceExpiry,
         }),
       },
     ],
@@ -1183,9 +1207,10 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
 
   const data = (resources.get("ConfigMap/" + name) as V1ConfigMap).data!;
   const materialSecret = resources.get("Secret/" + name + "-material") as V1Secret;
-  const materialPayload = JSON.parse(
-    Buffer.from(materialSecret.data!["material.json"]!, "base64").toString("utf8"),
-  );
+  const materialPayload: {
+    proofKey: string;
+    deliveries: { sourceId: string; expiresAt?: string }[];
+  } = JSON.parse(Buffer.from(materialSecret.data!["material.json"]!, "base64").toString("utf8"));
   const challenge = "c".repeat(64);
   const report = {
     challenge,
@@ -1201,11 +1226,52 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
   receipt = report;
   assert.equal((await proxy.getDeploymentStatus(context, expected)).state, "ready");
   await driver.prepareStagedHarness(context, credentialProjections);
+  const releaseKey = "ConfigMap/" + name + "-release";
+  const expired = { code: "CREDENTIAL_ACTIVATION_PENDING" };
+  // Even a matching held receipt cannot authorize a fresh release at or after
+  // the effective deadline, including a clock tick during the final owner check.
+  for (const instant of [deadline, deadline + 1]) {
+    now = instant;
+    await assert.rejects(driver.activateStagedHarness(context), expired);
+    assert.equal(resources.has(releaseKey), false);
+  }
+  now = deadline - 1;
+  expireAtDispatch = true;
+  await assert.rejects(driver.activateStagedHarness(context), expired);
+  assert.equal(resources.has(releaseKey), false);
+  expireAtDispatch = false;
+
+  // A forged later deadline with unchanged version and value is not authority.
+  now = deadline - 1;
+  const materialBytes = materialSecret.data!["material.json"]!;
+  const repo = materialPayload.deliveries.find((entry) => entry.sourceId === repoSourceId);
+  assert.ok(repo);
+  repo.expiresAt = new Date(deadline + 60_000).toISOString();
+  materialSecret.data!["material.json"] = Buffer.from(JSON.stringify(materialPayload)).toString(
+    "base64",
+  );
+  await assert.rejects(driver.activateStagedHarness(context), ResourceStateConflictError);
+  assert.equal(resources.has(releaseKey), false);
+  materialSecret.data!["material.json"] = materialBytes;
+
+  // The valid release was committed just before expiry, but its reply was lost.
+  // The same held launcher can recover that exact release after expiry.
+  const lost = t.mock.method(kubernetes, "create", (ref: KubernetesObject) => {
+    create(ref);
+    throw new Error("lost release reply");
+  });
+  await assert.rejects(driver.activateStagedHarness(context), /lost release reply/);
+  lost.mock.restore();
+  const release = resources.get(releaseKey);
+  assert.ok(release);
+  now = deadline;
   await driver.activateStagedHarness(context);
+  assert.equal(resources.get(releaseKey), release);
   receipt = { ...report, released: true };
   await driver.activateStagedHarness(context);
 
   // Rotating renewal fails closed if no renewalAuthorizer is bound.
+  sourceExpiry = "2026-12-01T02:00:00.000Z";
   repoVer = randomUUID();
   currentVersions[repoSourceId] = repoVer;
   await assert.rejects(
@@ -1268,7 +1334,7 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
       async () => ({
         credential: "ghs_renewed_github_token_5678",
         version: repoVer,
-        expiresAt: "2026-12-01T02:00:00.000Z",
+        expiresAt: sourceExpiry,
       }),
       context.signal,
     ),
@@ -1302,6 +1368,7 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
   assert.equal((await proxy.getDeploymentStatus(context, expected)).state, "ready");
 
   // Concurrent patch race: both read the same resourceVersion before either writes.
+  sourceExpiry = "2026-12-01T02:30:00.000Z";
   repoVer = randomUUID();
   secondRotatingVer = randomUUID();
   currentVersions[repoSourceId] = repoVer;
@@ -1312,7 +1379,7 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
       async () => ({
         credential: "ghs_renewed_github_token_9012",
         version: repoVer,
-        expiresAt: "2026-12-01T02:30:00.000Z",
+        expiresAt: sourceExpiry,
       }),
       context.signal,
     ),
@@ -1348,17 +1415,20 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
   // A manual delivery retry can resolve the old Git token before a rotation finishes,
   // then resume after the rotation has already delivered the new token.
   const sourceRef = multiDeployment.bindings[1]!.sourceRef;
+  const savedRefresh = resources.get(refreshKey)!;
+  const savedVersion = repoVer;
+  const renewalExpiry: string = updatedRefresh.tokens[repoSourceId].expiresAt;
   resources.delete(refreshKey);
   for (const stage of ["create", "patch"]) {
     const older = {
       credential: "ghs_older_github_token_1234",
       version: randomUUID(),
-      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      expiresAt: new Date(Date.parse(renewalExpiry) + 1).toISOString(),
     };
     const newer = {
       credential: "ghs_newer_github_token_5678",
       version: randomUUID(),
-      expiresAt: new Date(Date.now() + 1_800_000).toISOString(),
+      expiresAt: renewalExpiry,
     };
     currentVersions[repoSourceId] = older.version;
     const resolveCurrent = async () => {
@@ -1388,6 +1458,11 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
     assert.equal((await proxy.getDeploymentStatus(context, expected)).state, "ready");
   }
 
+  // Resume the multi-Source checks with the exact Secret and custody from before this race.
+  resources.set(refreshKey, savedRefresh);
+  repoVer = savedVersion;
+  currentVersions[repoSourceId] = savedVersion;
+
   // Static Source update STILL requires runtime retirement and never calls resolve.
   await assert.rejects(
     proxy.notifyCredentialUpdated(
@@ -1398,13 +1473,83 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
     { code: "CREDENTIAL_WITHDRAWAL_REQUIRES_RUNTIME_RETIREMENT" },
   );
 
-  // A held launcher (released: false) must not treat an unprojected refresh version as ready.
+  const changed = { state: "failed", code: "CREDENTIAL_SOURCE_VERSION_CHANGED" };
+  const status = () => proxy.getDeploymentStatus(context, expected);
+  // Even a current refresh cannot satisfy an unreleased launcher.
   receipt = { ...report, released: false };
-  assert.deepEqual(await proxy.getDeploymentStatus(context, expected), {
-    state: "failed",
-    code: "CREDENTIAL_SOURCE_VERSION_CHANGED",
-  });
+  assert.deepEqual(await status(), changed);
   receipt = { ...report, released: true };
+
+  // An acknowledged refresh must match custody, even when the actual expiry has passed.
+  const refresh = resources.get(refreshKey) as V1Secret;
+  const encoded = refresh.data!["tokens.json"]!;
+  const expiry = Date.parse(sourceExpiry);
+  updatedRefresh.tokens[repoSourceId].expiresAt = new Date(expiry + 60_000).toISOString();
+  refresh.data!["tokens.json"] = Buffer.from(JSON.stringify(updatedRefresh)).toString("base64");
+  assert.deepEqual(await status(), changed);
+  refresh.data!["tokens.json"] = encoded;
+  now = expiry;
+  assert.deepEqual(await status(), { state: "ready" });
+  assert.equal(resources.get(releaseKey), release);
+  now = deadline;
+
+  // The observer's GET captures the old Secret. Delivery and acknowledgement finish
+  // before that snapshot returns, so the second custody check sees no pending bit.
+  for (const timing of ["mint during read", "already pending"]) {
+    const previous = resources.get(refreshKey) as V1Secret;
+    const mint = () => {
+      repoVer = randomUUID();
+      currentVersions[repoSourceId] = repoVer;
+      deliveryPending = true;
+    };
+    if (timing === "already pending") {
+      mint();
+      // Neither an unreleased launcher nor a changed static model can defer failure.
+      receipt = { ...report, released: false };
+      assert.deepEqual(await status(), changed);
+      receipt = { ...report, released: true };
+      currentVersions[sourceId] = randomUUID();
+      assert.deepEqual(await status(), changed);
+      currentVersions[sourceId] = modelVer;
+    }
+    const credential = randomUUID();
+    const deliver = () =>
+      proxy.notifyCredentialUpdated(
+        { sourceRef: multiDeployment.bindings[1]!.sourceRef },
+        async () => ({ credential, version: repoVer, expiresAt: sourceExpiry }),
+        context.signal,
+      );
+    onRefreshRead = async () => {
+      onRefreshRead = undefined; // The writer's own CAS read must see the live Secret.
+      if (timing === "mint during read") {
+        mint();
+      }
+      await deliver();
+      // A different recipient can still be waiting on this Source.
+      assert.deepEqual(await status(), { state: "ready" });
+      deliveryPending = false;
+    };
+    assert.deepEqual(await status(), { state: "pending" }, timing);
+    assert.equal(onRefreshRead, undefined);
+    assert.equal(deliveryPending, false);
+    const live = resources.get(refreshKey) as V1Secret;
+    const entry = JSON.parse(Buffer.from(live.data!["tokens.json"]!, "base64").toString("utf8"))
+      .tokens[repoSourceId];
+    assert.ok(
+      entry.version === repoVer && entry.value === credential && entry.expiresAt === sourceExpiry,
+    );
+    assert.deepEqual(await status(), { state: "ready" });
+    assert.equal(resources.get(releaseKey), release);
+
+    if (timing === "already pending") {
+      // The same stale bytes in a fresh, stable, acknowledged sample are terminal.
+      const drifted = { ...live, data: previous.data };
+      patch(drifted);
+      assert.deepEqual(await status(), changed);
+      await deliver();
+      assert.deepEqual(await status(), { state: "ready" });
+    }
+  }
 
   // A stopped, withdrawn, or IAM-revoked target refuses renewal before resolve().
   renewalAllowed = false;
@@ -1540,12 +1685,18 @@ test("Strands Box staged repository revision skips OpenShell inspectedWorkspace 
           bindingRef: "repository",
           sourceRef: { kind: "credential_source" as const, namespaceId, id: repoSourceId },
           consumer: { kind: "repository" as const },
-          projection: { environment: "GITHUB_TOKEN", presentation: "github_repository" as const },
+          projection: { environment: "GITHUB_TOKEN" },
         },
       ],
       injectionPolicies: [
         deployment.injectionPolicies[0]!,
-        { bindingRef: "repository", allowedRequests: [gitInfo, gitUpload] },
+        {
+          bindingRef: "repository",
+          allowedRequests: [
+            { ...gitInfo, presentation: { header: "authorization" } },
+            { ...gitUpload, presentation: { header: "authorization" } },
+          ],
+        },
       ],
     },
     compute: { ...staged.revision.compute },
@@ -1635,11 +1786,12 @@ async function stagedDirectBox(t: TestContext, oauthCount: number) {
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http" as const, method: "POST" as const, path: "/graphql" },
   };
+  const authorization = { header: "authorization" as const };
   const staticDirectBinding = {
     bindingRef: `credential_source:${staticDirectId}`,
     sourceRef: { kind: "credential_source" as const, namespaceId, id: staticDirectId },
     consumer: { kind: "credential_source" as const, sourceId: staticDirectId },
-    projection: { environment: "STRIPE_API_KEY", presentation: "bearer" as const },
+    projection: { environment: "STRIPE_API_KEY" },
   };
   const oauth = Array.from({ length: oauthCount }, (_, i) => {
     const id = "cs_" + randomUUID();
@@ -1649,7 +1801,6 @@ async function stagedDirectBox(t: TestContext, oauthCount: number) {
       consumer: { kind: "credential_source" as const, sourceId: id },
       projection: {
         environment: i === 0 ? "LINEAR_TOKEN" : `LINEAR_TOKEN_${i}`,
-        presentation: "bearer" as const,
       },
     };
     const request = {
@@ -1670,10 +1821,13 @@ async function stagedDirectBox(t: TestContext, oauthCount: number) {
     ],
     injectionPolicies: [
       deployment.injectionPolicies[0]!,
-      { bindingRef: staticDirectBinding.bindingRef, allowedRequests: [stripeGet] },
+      {
+        bindingRef: staticDirectBinding.bindingRef,
+        allowedRequests: [{ ...stripeGet, presentation: authorization }],
+      },
       ...oauth.map(({ binding, request }) => ({
         bindingRef: binding.bindingRef,
-        allowedRequests: [request],
+        allowedRequests: [{ ...request, presentation: authorization }],
       })),
     ],
     networkAccessPolicy: {
@@ -2276,6 +2430,7 @@ test("Strands Box renewal authorizer denies direct OAuth renewal when a pending 
       kind: "oauth2",
       displayName: "Linear OAuth Client",
       issuer: "https://auth.linear.example",
+      allowedTokenUrls: ["https://auth.linear.example/token"],
       clientId: "linear-client",
       tokenEndpointAuthMethod: "none",
       createdAt: now,
@@ -2304,7 +2459,8 @@ test("Strands Box renewal authorizer denies direct OAuth renewal when a pending 
         scopes: ["read"],
         authorizationParameters: {},
         destinations: [{ host: "api.linear.app", port: 443, path: "/graphql", methods: ["POST"] }],
-        issuerVerification: { tokenEndpointAuthMethods: ["none"] },
+        configured: true,
+        useSharedCallback: false,
         createdAt: now,
       },
     });
@@ -2378,19 +2534,20 @@ test("Strands Box renewal authorizer denies direct OAuth renewal when a pending 
     { capabilities: { sandbox: grantDriver, credential_proxy_delivery: grantProxy } },
   );
 
+  const authorization = { header: "authorization" as const };
   const combinedBindings = [
     ...baseDeployment.bindings,
     {
       bindingRef: "repository",
       sourceRef: { kind: "credential_source" as const, namespaceId, id: githubSourceId },
       consumer: { kind: "repository" as const },
-      projection: { environment: "GITHUB_TOKEN", presentation: "github_repository" as const },
+      projection: { environment: "GITHUB_TOKEN" },
     },
     {
       bindingRef: `credential_source:${oauthSourceId}`,
       sourceRef: { kind: "credential_source" as const, namespaceId, id: oauthSourceId },
       consumer: { kind: "credential_source" as const, sourceId: oauthSourceId },
-      projection: { environment: "PARTNER_API_TOKEN", presentation: "bearer" as const },
+      projection: { environment: "PARTNER_API_TOKEN" },
     },
   ];
   const repoRequest = {
@@ -2439,8 +2596,14 @@ test("Strands Box renewal authorizer denies direct OAuth renewal when a pending 
       bindings: combinedBindings,
       injectionPolicies: [
         ...baseDeployment.injectionPolicies,
-        { bindingRef: "repository", allowedRequests: [repoRequest] },
-        { bindingRef: `credential_source:${oauthSourceId}`, allowedRequests: [oauthRequest] },
+        {
+          bindingRef: "repository",
+          allowedRequests: [{ ...repoRequest, presentation: authorization }],
+        },
+        {
+          bindingRef: `credential_source:${oauthSourceId}`,
+          allowedRequests: [{ ...oauthRequest, presentation: authorization }],
+        },
       ],
     },
     credentialSources: [
