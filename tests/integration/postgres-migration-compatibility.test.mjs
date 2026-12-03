@@ -7118,6 +7118,11 @@ test(
     const pool = new pg.Pool({ connectionString: application.toString(), max: 1 });
     try {
       const state = new PostgresPlatformState(pool);
+      // 0. Upgrading and editing in one step starts on Config B only: nothing verifies Config A's
+      // full digest, so a revision pinned to it stays refused instead of being silently accepted.
+      const oneStepOwner = makeOwner(canonicalA, fullB);
+      await state.syncDriverRegistrationAliases([oneStepOwner]);
+      assert.equal(oneStepOwner.matchesRef(legacyRefA), false);
       // 1. Upgrading on Config A persists the verified legacy -> canonical cutover alias.
       await state.syncDriverRegistrationAliases([ownerA]);
       // 2. Restarting on operationally edited Config B loads the verified alias from PostgreSQL.
