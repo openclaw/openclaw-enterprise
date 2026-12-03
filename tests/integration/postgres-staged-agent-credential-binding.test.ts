@@ -3328,6 +3328,7 @@ test(
             label: string,
           ) => {
             const compute = box.drivers.computeDriver;
+            assert.ok(compute instanceof KubernetesComputeDriver);
             const observe = t.mock.method(compute, "observeCredentialDeployment", async () => status);
             const prepare = t.mock.method(compute, "prepareRevision");
             const maintenanceKey = `agent_revision:${revision.id}:maintenance:withdrawal-${label}`;
