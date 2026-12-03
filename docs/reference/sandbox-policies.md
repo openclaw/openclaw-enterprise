@@ -66,13 +66,27 @@ bounds future network additions and pending applications. Startup seeds absent
 state once; Installation administrators manage saved rules through Settings or
 the owner API. It grants no access and does not revoke running access.
 
-For direct Template-associated Credential Sources, OpenShell requires exactly one
-matching executable grant for each Template destination on port 443. It rejects
-wildcard hosts, IPv4 literals, ambiguous executable matches and overlapping binding
-paths. It replaces the L4 grant with explicit HTTP rules and adds `HEAD`
-`deny_rules` when `GET` is allowed without `HEAD`. Repository routes can coexist
-on disjoint paths. See [direct Source bindings](credential-sources.md#bind-a-source-to-an-agent)
-for supported Sources, admission requirements and runtime limits.
+Direct Template-associated Credential Sources on OpenShell need no Agent addition
+or Installation ceiling entry. The Template approves each destination on port
+443; OCC renders HTTP rules with `binary: "/**"` for every process in the Sandbox.
+Each exact saved addition for that host loses port 443, regardless of executable.
+That port then carries only the Template routes and other admitted model,
+repository or Plugin HTTP routes. A wildcard addition covering the host on port
+443 blocks deployment; make it exact or remove it. Existing exact additions can
+remain or be removed.
+
+OpenShell rejects IPv4 literals and overlapping binding paths. It adds explicit
+`HEAD` `deny_rules` when `GET` is allowed without `HEAD`; repository routes can
+coexist on disjoint paths. The compiler accepts `binary: "/**"` on credentialed
+routes except Plugin routes. Model routes still require both a saved Agent rule
+and an Installation ceiling entry naming `/**` for that host. This does not
+let an executable rule authorize `subject: "agent"` on a whole-Agent Sandbox.
+See [direct Source bindings](credential-sources.md#bind-a-source-to-an-agent)
+for supported Sources and delivery limits.
+
+OCC does not check Template hosts against the Workspace enrollment rule, which
+it adds outside the Sandbox policy. Do not create a Template for the
+Installation's Workspace route host.
 
 ## Desired and applied versions
 

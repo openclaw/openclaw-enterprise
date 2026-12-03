@@ -8,6 +8,9 @@ The Installation stores one versioned network policy ceiling in PostgreSQL.
 Preview, save, application admission, and deployment admission use its current
 rules. Pending worker applications recheck them before provider effects. The
 ceiling grants no access by itself; an empty ceiling permits no additions.
+Direct Template credential routes use their separate
+[Source authority](../credential-sources.md#bind-a-source-to-an-agent); the
+ceiling does not select the executable for these routes.
 Changes do not revoke running access or replace Sandbox Driver defaults.
 
 `GET` and `PUT /installation/sandbox-network-policy-ceiling` require `administer`
@@ -39,7 +42,7 @@ rules or disables administrator edits. API replicas need no ceiling ownership
 lease or coordinated restart to change the saved rules. The retired
 `sandboxNetworkPolicyCeilingOverwriteOnStartup` setting is rejected.
 
-Each rule has `id`, an exact absolute `binary` path, a DNS `host`, and `ports`
+Each rule has `id`, an absolute `binary` path or glob, a DNS `host`, and `ports`
 containing inclusive `{from,to}` ranges. For example, this startup seed permits
 future requests for one service:
 
@@ -53,8 +56,9 @@ sandboxNetworkPolicyCeiling:
         to: 443
 ```
 
-The complete requested scope must fit the ceiling. Executable paths must match
-exactly; a symlink or alternate interpreter path is a different executable.
+The complete requested scope must fit the ceiling. The `binary` text must match
+exactly, including any glob. OpenShell uses `/**` for every executable path. A
+symlink or alternate interpreter path is a different value.
 `*.example.com` covers one DNS label, not the apex or deeper subdomains. A
 wildcard addition requires that exact wildcard in the ceiling. Port coverage may
 combine adjacent ceiling ranges; gaps remain unauthorized. Drivers reject

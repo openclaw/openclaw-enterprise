@@ -26,6 +26,10 @@ is paused, no work is pending, and nobody else is changing the goal. Type
 goal. If you already clicked **Resume**, check the outcome in the chat
 without sending the command.
 
+On OpenShell, a controller that predates credential routes for every process in
+the Sandbox cannot configure or withdraw a revision that names `/**`. Before
+rolling back to it, stop the Agents deployed after the upgrade.
+
 | Surface                                                | Disposition                                         | Upgrade behavior                                                                                                                                                                                                                                                                                                               | Required operator action                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | ------------------------------------------------------ | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Controller, worker, and Console assets                 | Replace                                             | The controller image owns all three.                                                                                                                                                                                                                                                                                           | Roll out API and worker together. Verify the embedded source commit and both observed image digests or IDs.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
@@ -84,3 +88,36 @@ Exit 0 means both declared versions meet the minimum. Record the output, check
 PostgreSQL compatibility separately and rehearse a return on isolated data.
 Verify that the recovery runtime reads a reply written by the candidate and
 can continue the same conversation.
+
+## Check a saved OpenShell policy
+
+An earlier controller can read a new Agent revision and still reject its
+credential policy when you withdraw access. Check the policy before switching
+back. Use an isolated [restore made after the last acknowledged write](upgrade-baseline.md#restore-the-retained-candidate-database).
+First require the return image's migration history check to pass.
+
+This check covers one active, standalone v8 OpenShell revision with a direct
+credential binding. Set the four IDs from the frozen inventory. Pin
+`CONTROLLER_IMAGE` by digest to the exact return image. Export
+`OCC_DATABASE_URL` privately for the restored database's application role, using
+password authentication. Give the container access only to the copy and supply
+its trusted database CA if required. From the checkout containing the check,
+mount just the script, readable by the image's normal user.
+
+```bash
+docker run --rm --read-only --env NODE_ENV=production --env OCC_DATABASE_URL \
+  --mount "type=bind,src=$PWD/scripts/check-openshell-return-policy.ts,dst=/app/scripts/check-openshell-return-policy.ts,readonly" \
+  "${CONTROLLER_IMAGE:?}" /app/scripts/check-openshell-return-policy.ts \
+  --installation-id "${INSTALLATION_ID:?}" --namespace-id "${NAMESPACE_ID:?}" \
+  --agent-id "${AGENT_ID:?}" --revision-id "${REVISION_ID:?}"
+```
+
+Require exit zero, `result: rendered`, and the expected IDs. The return image's
+Driver compiled the routes and rendered the saved policy against its saved
+defaults for both credential owners. Repeat for each applicable revision.
+A rejection, missing result, or inconclusive check leaves the return unverified.
+
+The check reads a snapshot. It does not contact a Sandbox. In the isolated
+rehearsal, still verify the loaded policy and observe each withdrawal complete.
+HTTP 202 means the controller accepted the request. The credential can remain
+attached while the withdrawal is pending.

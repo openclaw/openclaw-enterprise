@@ -1,7 +1,7 @@
 ---
 created: 2026-10-15
 updated: "2026-12-03"
-last_updated_session: "01a1cb1a-b03e-7380-9b34-1a7470a05f64"
+last_updated_session: "authoring-run/e1729b19-2f9a-4736-a729-ea3f5e35c163"
 ---
 
 # Agent sandbox policy flow
@@ -101,18 +101,20 @@ omitting records with Unicode control characters.
 
 `packages/occ/src/agent-deployment-admission.ts` reads the persisted ceiling
 inside deployment admission, while the shared ceiling lock is held.
-`admitCredentialPolicy` checks executable-scoped additions, automatic model routes,
-Plugin requests and direct Template Source requests against those rules. Model admission uses saved grants or
+`admitCredentialPolicy` checks executable-scoped additions, automatic model routes
+and Plugin requests against those rules. Model admission uses saved grants or
 exact preset requests for one approved executable. The [managed Strands Box Source](../reference/drivers/strands-box.md#use-a-managed-openai-source)
 uses separate exact Agent/Source authority for whole-Agent requests; executable
 rules cannot authorize that subject. Generated repository requests keep their
-separate repository ceiling and Namespace authority checks; the complete policy
-still requires Driver qualification. Direct Template Sources use the admitted
-Template destinations. On OpenShell, each destination requires one exact
-executable grant on port 443; admission replaces that L4 grant with HTTP rules
-and rejects overlapping binding paths. Whole-Agent Sandbox requests use their
-separate Driver-approved grants. Revisions store separate network and injection
-policies. See [Source status](../reference/credential-sources.md#implementation-status).
+separate repository ceiling and Namespace authority checks.
+
+Direct Template Sources use the admitted Template destinations. OpenShell renders
+`binary: "/**"` for every process, without an Agent addition or Installation
+ceiling entry. Admission removes port 443 from exact additions on those hosts,
+rejects covering wildcard additions and overlapping binding paths, and preserves
+other admitted HTTP routes. Whole-Agent Sandboxes use separate Driver-approved
+grants. The complete policy still requires Driver qualification. Revisions store
+separate network and injection policies. See [Source status](../reference/credential-sources.md#implementation-status).
 
 `packages/occ/src/sandbox-policy.ts:updateAgentSandboxPolicy` requires Agent
 `manage_policy` and SandboxPolicy `update`, holds the shared ceiling lock, then locks Namespace and Agent and reads the saved ceiling.
@@ -286,10 +288,12 @@ counters, controls and empty rows.
 
 ## Debugging and Verification
 
-- Inspect the desired policy and application with `occ agent policy get`.
-  `pending` or `failed` never establishes a successful retry.
-- Compare the application revision with the active Agent revision and inspect
-  attributable audit evidence before retrying a stale or unconfirmed request.
+- Before retrying, compare `occ agent policy get`, the active revision and its audit
+  records. Pending and failed applications remain unconfirmed.
+- Before a controller return, [check the saved OpenShell policy](../guides/deploy/upgrade-dispositions.md#check-a-saved-openshell-policy).
+  `scripts/check-openshell-return-policy.ts:run` reads the active revision on a
+  restored copy. It tests compilation and rendering in the return controller.
+  Verify effective policy and withdrawal separately.
 - [PostgreSQL admission integration](../../tests/integration/postgres-agent-sandbox-policy.test.mjs)
   exercises HTTP/IAM/storage, application-role refusal of pending application
   removal, and worker settlement. [Protected execution tests](../../tests/integration/static-egress.test.mjs)
@@ -297,11 +301,9 @@ counters, controls and empty rows.
   The [archived OpenShell scenario](https://github.com/openclaw/openclaw-enterprise/blob/bfe2cc4cac1ba1de94a471a0c24e1f47ef0247db/docs/testing/openshell-coverage.md#agent-network-policy)
   records the pre-cutover live enforcement checks.
 - [Console batch browser tests](../../tests/browser/console-policy-denials.test.ts)
-  cover selection across pages, stable Follow, deduplication, preservation of saved
-  rules, and ceiling rejection through real controller routes. They use in-memory
-  storage and test Drivers with simulated log input. A simulated failed-application
-  view covers explicit inspection and retry against the real API refusal; neither
-  case proves provider enforcement.
+  exercise pagination, Follow, deduplication, saved rules, ceiling rejection
+  and failed-application retry. They use real routes with simulated logs,
+  storage and Drivers. Verify enforcement at the provider.
 
 ## Related docs
 
@@ -313,6 +315,10 @@ counters, controls and empty rows.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-03 15:26: Retain saved ceiling authority while merging whole-Sandbox direct Source routes and controller-return verification. (authoring-run/e1729b19-2f9a-4736-a729-ea3f5e35c163 - 24e384ef379faaec98d43fbe8243fdeb02c97916)
+
+- 2026-12-03 19:38: Check retained OpenShell policies on return. (authoring-run/90ae7158-257c-416f-9617-c3d64a444480 - 81652bb359db300f0fbe213d94cbfcad501e5e39)
 
 - 2026-12-03 18:27: Trace permanent provider policy refusal and completion after commit while preserving saved-ceiling checks. (01a1cb1a-b03e-7380-9b34-1a7470a05f64 - 1cc1e7a617)
 
