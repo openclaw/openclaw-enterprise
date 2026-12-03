@@ -375,13 +375,31 @@ export function compileStockPolicy(
   );
 }
 
+type GitOperation = { method: "GET" | "POST"; path: string };
+
+/** Both callers validate the grant before rendering its Git smart-HTTP operations. */
+export function gitOperationsForGrant(
+  repository: string,
+  access: RepositoryNetworkGrant["access"],
+) {
+  const root = `/${repository}.git`;
+  const operations: GitOperation[] = [
+    { method: "GET", path: `${root}/info/refs` },
+    { method: "POST", path: `${root}/git-upload-pack` },
+  ];
+  if (access === "write") {
+    operations.push({ method: "POST", path: `${root}/git-receive-pack` });
+  }
+  return operations;
+}
+
 /** Render smart HTTP only after admitting a whole-Agent repository grant.
  * Both discovery services share a path. Only a write grant permits the push POST. */
 export function gitRoute(grants: readonly RepositoryNetworkGrant[], index = 0) {
   if (!isCanonicalRepositoryGrantList(grants)) {
     throw new Error("Git transport requires canonical repository grants");
   }
-  const operations: { method: "GET" | "POST"; path: string }[] = [];
+  const operations: GitOperation[] = [];
   for (const { repository, access, apiLimits } of grants) {
     if (
       (apiLimits?.issues !== undefined && apiLimits.issues !== "none") ||
@@ -389,14 +407,7 @@ export function gitRoute(grants: readonly RepositoryNetworkGrant[], index = 0) {
     ) {
       throw new Error("Git transport does not support API grants");
     }
-    const root = `/${repository}.git`;
-    operations.push(
-      { method: "GET", path: `${root}/info/refs` },
-      { method: "POST", path: `${root}/git-upload-pack` },
-    );
-    if (access === "write") {
-      operations.push({ method: "POST", path: `${root}/git-receive-pack` });
-    }
+    operations.push(...gitOperationsForGrant(repository, access));
   }
   const [first, ...rest] = operations;
   if (!first) {

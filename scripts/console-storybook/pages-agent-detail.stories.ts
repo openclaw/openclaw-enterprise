@@ -110,6 +110,7 @@ export const PluginAccountConsentStartDelayed = story("pluginAccountConsentStart
 export const PluginAccountTemplateNeedsClient = story("pluginAccountTemplateNeedsClient");
 export const PluginsPrefetchReturn = story("pluginsPrefetchReturn");
 export const PluginsSearchWhileLoading = story("pluginsSearchWhileLoading");
+export const PluginsConfiguredWhileLoading = story("pluginsConfiguredWhileLoading");
 export const PluginsUpdateDenied = story("pluginsUpdateDenied");
 export const DraftReader = story("draftReader");
 export const DraftSourcesOperateDenied = story("draftSourcesOperateDenied");

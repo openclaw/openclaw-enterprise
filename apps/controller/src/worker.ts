@@ -1,4 +1,3 @@
-import { oauthIssuerOperations } from "./connections/oauth-issuer.ts";
 import {
   injectionRequestMatch,
   isNativeStagedRepositoryRevision,
@@ -10,7 +9,8 @@ import {
 } from "./composition/strands-box-credential-admission.ts";
 import { admitOpenShellRepositoryCredentials } from "./composition/openshell-credential-admission.ts";
 import { StrandsBoxSandboxDriver } from "./drivers/sandbox/strands-box.ts";
-import { OCCTokenServiceDriver } from "./drivers/token-service/occ.ts";
+import { OpenShellTokenServiceDriver } from "./drivers/token-service/openshell/driver.ts";
+import { OCCTokenServiceDriver } from "./drivers/token-service/occ/driver.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { NamespaceLifecycleEvidence, PersistedNamespace } from "@openclaw-enterprise/occ";
 import {
@@ -150,6 +150,7 @@ import {
 import type { InstallationRuntimeDrivers } from "./composition/installation-config.ts";
 import {
   installTokenServiceDriver,
+  oauthIssuerForTokenService,
   gatewayStartupSourceDelivery,
 } from "./composition/token-service.ts";
 import { resolveApprovedHarness } from "./composition/production-harness.ts";
@@ -1687,7 +1688,7 @@ export class ControllerWorker {
     this.attachLifecycleDrivers(this.iam);
     const qualifyGatewayDelivery = gatewayStartupSourceDelivery(this.tokenServiceDrivers);
     const provisioningOptions = {
-      oauthIssuer: oauthIssuerOperations,
+      oauthIssuer: oauthIssuerForTokenService(this.tokenServiceDrivers),
       namespaceLifecycleBindings: this.namespaceLifecycleBindings,
       credentialSourceDelivery: credentialSourceDeliveryBinding(this.tokenServiceDrivers),
       gatewayStartupSourceDelivery: qualifyGatewayDelivery,
@@ -6794,10 +6795,13 @@ export class ControllerWorker {
       },
     }));
     try {
-      // A Proxy can reuse a Provider copy. Check OAuth custody before allowing that reuse;
-      // if the grant is expired, only the API can renew it and the next attempt can proceed.
+      // Native attachment checks the authoritative Provider without exporting a token.
+      // Other Proxies can reuse a copy, so first verify the OAuth grant is still usable.
       for (const binding of bindings) {
-        if (current.sources.get(binding.binding.sourceRef.id)?.type !== "oauth2-refresh-token") {
+        if (
+          current.owner instanceof OpenShellTokenServiceDriver ||
+          current.sources.get(binding.binding.sourceRef.id)?.type !== "oauth2-refresh-token"
+        ) {
           continue;
         }
         try {
@@ -7317,6 +7321,7 @@ export class ControllerWorker {
         await this.finalizeRevision(
           claim,
           error instanceof ActivationFailedError ||
+            error instanceof CredentialDeploymentFailedError ||
             error instanceof KubernetesSecretWriteForbiddenError
             ? { outcome: "permanent", code: error.code }
             : activationPendingResult(error),

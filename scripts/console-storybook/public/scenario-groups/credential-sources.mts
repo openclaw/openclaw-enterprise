@@ -52,6 +52,14 @@ const previewOAuthSource = {
   ref: { kind: "credential_source", namespaceId, id: oauthSourceId },
   createdAt: "2026-09-01T12:00:00.000Z",
 } satisfies OAuthSource;
+const registeringId = "cs_00000000-0000-4000-8000-000000000029";
+const registeringOAuthSource: OAuthSource = {
+  ...previewOAuthSource,
+  id: registeringId,
+  name: "Unfinished support login",
+  state: "registering",
+  ref: { kind: "credential_source", namespaceId, id: registeringId },
+};
 const previewInventory = [
   ...previewModelSources,
   previewTemplateSource,
@@ -117,9 +125,9 @@ export const credentialSourceScenarios = {
     name: "Credentials",
     path,
     oauthCatalog: "ready",
-    initialCredentialSources: previewInventory,
+    initialCredentialSources: [registeringOAuthSource, ...previewInventory],
     description:
-      "Inspect readable static, OAuth, and protected Proxy Sources. The OAuth account needs reconnection after an upgrade. Its owner can still disconnect it.",
+      "Inspect static, OAuth, and protected Proxy Sources. One OAuth registration is unfinished. Another account needs reconnection after an upgrade. Both can be disconnected.",
   },
   credentialsSourceEmpty: {
     group: "Pages/Credentials",

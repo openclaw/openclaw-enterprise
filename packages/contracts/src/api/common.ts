@@ -589,6 +589,7 @@ export const PermissionActionSchema = Type.Union([
   Type.Literal("manage_policy"),
   Type.Literal("read_audit"),
   Type.Literal("publish_plugins"),
+  Type.Literal("read_audit_content"),
 ]);
 
 export const ResourceKindSchema = Type.Union([
@@ -1213,6 +1214,22 @@ export const ErrorResponse = Type.Object(
           Type.Literal("RUNTIME_CREDENTIALS_CLUSTER_RBAC"),
         ]),
         message: Type.String({ minLength: 1, maxLength: 256 }),
+        reason: Type.Optional(
+          Type.Union(
+            [
+              Type.Literal("revision_unavailable", {
+                description: "The audit event's Agent revision cannot serve a message lookup.",
+              }),
+              Type.Literal("message_unavailable", {
+                description: "The linked message cannot be returned from chat history.",
+              }),
+            ],
+            {
+              description:
+                "A 404 on audit message lookup identifies whether the Agent revision or the linked message is unavailable.",
+            },
+          ),
+        ),
         details: Type.Optional(Type.Array(ErrorDetail, { maxItems: 32 })),
         remainingResources: Type.Optional(
           Type.Array(

@@ -1851,7 +1851,9 @@ test(
       [105, "preCredentialClientReceipts"],
       [106, "preOAuthClientTokenUrls"],
       [107, "preCredentialRequestHeaders"],
-      [108, "preLegacyProxySourceRetirement"],
+      [108, "preOAuthSourcePublication"],
+      [109, "preRuntimeAudit"],
+      [110, "preLegacyProxySourceRetirement"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -2328,6 +2330,87 @@ async function assertAgentSubjectUpgrade(spec, insert, upgrade) {
   await insert(spec, 4);
 }
 
+async function assertOAuthSourcePublicationUpgrade(db, namespaceId, upgrade) {
+  const instanceId = randomUUID();
+  const actor = `usr_${randomUUID()}`;
+  await db.app.query(
+    `INSERT INTO occ.token_service_instances(installation_id,id,driver_id,store_identity)
+     SELECT id,$1,'fixture-token-service','fixture-store' FROM occ.installation`,
+    [instanceId],
+  );
+  await db.app.query(
+    "INSERT INTO occ.iam_identities(id,kind,issuer,subject) VALUES($1,'principal','fixture',$1)",
+    [actor],
+  );
+  const insertOAuth = (id, state) =>
+    db.app.query(
+      `INSERT INTO occ.credential_sources
+       (id,namespace_id,name,type,config,owner_capability,state,created_at,token_service_instance_id,
+        oauth_owner_principal_id,oauth_provenance,oauth_account,oauth_requested_scopes,oauth_granted_scopes)
+       VALUES($1,$2,$1,'oauth2-refresh-token','{}','token_service',$3,now(),$4,
+              $5,'builtin_codex','{"accountId":"account","planType":"team","isFedramp":false}','{}','{}')`,
+      [id, namespaceId, state, instanceId, actor],
+    );
+  const refused = { code: "23514", constraint: "credential_sources_owner_capability_valid" };
+  const existing = `cs_${randomUUID()}`;
+  const publishing = `cs_${randomUUID()}`;
+  const interrupted = `cs_${randomUUID()}`;
+  await insertOAuth(existing, "ready");
+  await assert.rejects(insertOAuth(publishing, "registering"), refused);
+  await upgrade();
+
+  // Pending publication can complete or be retired. Neither path may reopen registration.
+  await insertOAuth(publishing, "registering");
+  await insertOAuth(interrupted, "registering");
+  const transition = (id, state) =>
+    db.app.query("UPDATE occ.credential_sources SET state=$2 WHERE id=$1", [id, state]);
+  await transition(publishing, "ready");
+  await transition(interrupted, "deleting");
+  for (const id of [existing, publishing, interrupted]) {
+    await assert.rejects(transition(id, "registering"), { code: "55000" });
+  }
+  await assert.rejects(transition(interrupted, "ready"), { code: "55000" });
+
+  await assert.rejects(
+    db.app.query(
+      `INSERT INTO occ.credential_sources
+       (id,namespace_id,name,type,config,owner_capability,state,created_at,token_service_instance_id)
+       VALUES($1,$2,'Static','static','{}','token_service','registering',now(),$3)`,
+      [`cs_${randomUUID()}`, namespaceId, instanceId],
+    ),
+    refused,
+  );
+  const clientId = `ccr_${randomUUID()}`;
+  await db.app.query(
+    `INSERT INTO occ.oauth_clients
+       (id,kind,namespace_id,display_name,app_id,token_service_instance_id,created_at)
+     VALUES($1,'github-app',$2,'GitHub App','12345',$3,now())`,
+    [clientId, namespaceId, instanceId],
+  );
+  await assert.rejects(
+    db.app.query(
+      `INSERT INTO occ.credential_sources
+       (id,namespace_id,name,type,config,owner_capability,state,created_at,
+        token_service_instance_id,github_app_client_id,github_app_scope)
+       VALUES($1,$2,'GitHub','github-app-installation','{}','token_service','registering',
+              now(),$3,$4,$5::jsonb)`,
+      [
+        `cs_${randomUUID()}`,
+        namespaceId,
+        instanceId,
+        clientId,
+        JSON.stringify({
+          appId: "12345",
+          installationId: "67890",
+          repositories: [{ repositoryId: "30001", repository: "acme/app" }],
+          permissions: { contents: "read", metadata: "read" },
+        }),
+      ],
+    ),
+    refused,
+  );
+}
+
 async function assertStrandsBoxAgentGitHubPrUpgrade(
   db,
   namespaceId,
@@ -2724,7 +2807,9 @@ test(
       [105, "preCredentialClientReceipts"],
       [106, "preOAuthClientTokenUrls"],
       [107, "preCredentialRequestHeaders"],
-      [108, "preLegacyProxySourceRetirement"],
+      [108, "preOAuthSourcePublication"],
+      [109, "preRuntimeAudit"],
+      [110, "preLegacyProxySourceRetirement"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -2832,6 +2917,15 @@ test(
           // 0072 requires settings on new rows; earlier prefixes retain their historical shape.
           harnessSettings: prefix >= 72,
         });
+        if (history === "preRuntimeAudit") {
+          // The audit migration replaces the action constraint. The existing
+          // publication deny must survive the upgrade and the data comparison below.
+          await db.app.query(
+            `INSERT INTO occ.iam_restrictions (id, namespace_id, action, resource_kind, resource_id)
+             VALUES ($1, $2, 'publish_plugins', 'namespace', $2)`,
+            [`restriction-${randomUUID()}`, namespaceId],
+          );
+        }
         // Main still accepts direct Agent Repository bindings. The cutover
         // preserves the selected profiles in the canonical editable access.
         const legacySelections = [
@@ -2886,6 +2980,16 @@ test(
             await assertUpgradedRevisionReadable(db);
           }
           assert.deepEqual(await canonicalData(db), upgradedCanonicalData(before));
+          if (history === "preRuntimeAudit") {
+            // Verify that the application can also deny access to the saved message.
+            const result = await db.app.query(
+              `INSERT INTO occ.iam_restrictions (id, namespace_id, action, resource_kind, resource_id)
+               SELECT $1, namespace_id, 'read_audit_content', 'agent', id
+               FROM occ.agents WHERE namespace_id = $2 RETURNING effect`,
+              [`restriction-${randomUUID()}`, namespaceId],
+            );
+            assert.deepEqual(result.rows, [{ effect: "deny" }]);
+          }
           // Upgrading an existing revision must never invent a recoverable first-deployment intent.
           const existingBindings = await db.app.query(
             "SELECT first_deployment_digest FROM occ.agent_revisions",
@@ -2894,7 +2998,9 @@ test(
           assert.ok(existingBindings.rows.every((row) => row.first_deployment_digest === null));
           await assertUpgradedAuthentication(db);
         };
-        if (!seedStandalone) {
+        if (history === "preOAuthSourcePublication") {
+          await assertOAuthSourcePublicationUpgrade(db, namespaceId, upgrade);
+        } else if (!seedStandalone) {
           await upgrade();
         }
         if (history === "preHumanAuthenticationResults") {
@@ -3990,7 +4096,7 @@ test(
 
     const receiptsBefore = await historyReceipts(db.migrator);
     // An installed release can run 0105 with active prepared Git. The combined
-    // upgrade must hold 0109 while that execution is still active.
+    // upgrade must hold 0111 while that execution is still active.
     assert.deepEqual(
       await runHistoryCommand(
         db,
@@ -4791,7 +4897,7 @@ test(
     );
 
     // Even after the 0095 blockers clear, a source-free protected execution must
-    // retire on the installed release before the 0109 upgrade can stop writers.
+    // retire on the installed release before the 0111 upgrade can stop writers.
     const protectedRevisionId = `rev_${randomUUID()}`;
     const driver = {
       id: "legacy-proxy",
@@ -5157,7 +5263,9 @@ test(
       [105, "preCredentialClientReceipts"],
       [106, "preOAuthClientTokenUrls"],
       [107, "preCredentialRequestHeaders"],
-      [108, "preLegacyProxySourceRetirement"],
+      [108, "preOAuthSourcePublication"],
+      [109, "preRuntimeAudit"],
+      [110, "preLegacyProxySourceRetirement"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -5311,7 +5419,9 @@ test(
       [105, "preCredentialClientReceipts"],
       [106, "preOAuthClientTokenUrls"],
       [107, "preCredentialRequestHeaders"],
-      [108, "preLegacyProxySourceRetirement"],
+      [108, "preOAuthSourcePublication"],
+      [109, "preRuntimeAudit"],
+      [110, "preLegacyProxySourceRetirement"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -5819,6 +5929,42 @@ async function assertLegacyProxySourceRetirement(context, db) {
 }
 
 test(
+  "The runtime audit migration locks IAM restrictions only after its audit index builds",
+  requiresHistoryPostgres,
+  async (context) => {
+    // Drizzle runs a release's migrations in one transaction while the old release serves.
+    // Each audit index build scans the whole audit table, so an exclusive IAM restriction
+    // lock taken before it would block policy reads for that long.
+    const fixture = await migrationHistoryFixture();
+    const db = await historyDatabase(context, fixture, "lock_order", { prefix: 109 });
+    const statements = (
+      await readFile(join(migrationsDirectory, "0110_runtime_audit.sql"), "utf8")
+    ).split("--> statement-breakpoint");
+    const exclusive = async () =>
+      (
+        await db.migrator.query(`SELECT 1 FROM pg_catalog.pg_locks
+          WHERE pid = pg_catalog.pg_backend_pid() AND mode = 'AccessExclusiveLock'
+            AND relation = 'occ.iam_restrictions'::regclass`)
+      ).rowCount;
+    let indexBuilds = 0;
+    await db.migrator.query("BEGIN");
+    try {
+      for (const statement of statements) {
+        if (/^\s*CREATE INDEX\b/m.test(statement)) {
+          indexBuilds += 1;
+          assert.equal(await exclusive(), 0, `IAM restrictions are locked before ${statement}`);
+        }
+        await db.migrator.query(statement);
+      }
+      assert.equal(await exclusive(), 1);
+    } finally {
+      await db.migrator.query("ROLLBACK");
+    }
+    assert.equal(indexBuilds, 3);
+  },
+);
+
+test(
   "Canonical migration rollback preserves receipts and retries through the other command",
   concurrentHistoryPostgres,
   async (context) => {
@@ -5896,7 +6042,9 @@ test(
       [105, "preCredentialClientReceipts"],
       [106, "preOAuthClientTokenUrls"],
       [107, "preCredentialRequestHeaders"],
-      [108, "preLegacyProxySourceRetirement"],
+      [108, "preOAuthSourcePublication"],
+      [109, "preRuntimeAudit"],
+      [110, "preLegacyProxySourceRetirement"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -5975,6 +6123,10 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
+        } else if (prefix === 109) {
+          // Abort the final IAM restriction change after the audit tables, grants and indexes exist.
+          failAt =
+            "IF to_regclass('occ.audit_events_agent_http_chat_page_idx') IS NULL THEN RETURN; END IF;";
         } else if (prefix === 107) {
           // Abort while restoring immutability after the rewrite.
           failAt = `IF EXISTS (

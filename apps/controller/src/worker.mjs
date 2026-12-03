@@ -167,17 +167,6 @@ try {
       throw markerRefusal("OCC_WORKER_READINESS_PATH", cause);
     }
   }
-  const drivers = await loadInstallationConfiguration({ mode, startupConfiguration });
-  credentialDeliveryRegistration = drivers?.credentialDeliveryRegistration;
-  let computeDriver;
-  if (drivers === undefined && mode === "development") {
-    const { createDevelopmentDockerComputeDriver } =
-      await import("./composition/development-postgres.ts");
-    computeDriver = createDevelopmentDockerComputeDriver();
-    if (typeof computeDriver.preflight === "function") {
-      await computeDriver.preflight();
-    }
-  }
   const databasePoolOptions = workerDatabasePoolOptions(databaseTimeoutMs);
   pool = await createPostgresPool(databaseUrl, {
     ...databasePoolOptions,
@@ -194,11 +183,31 @@ try {
         }
       : {}),
   });
+  const workerState = new PostgresPlatformState(pool);
+  const drivers = await loadInstallationConfiguration({
+    mode,
+    startupConfiguration,
+    gatewayRuntimeAudit: {
+      register: (grant, replay) => workerState.registerGatewayRuntimeGrant(grant, replay),
+      remove: (grant) => workerState.removeGatewayRuntimeGrant(grant),
+      exists: (grant) => workerState.hasGatewayRuntimeGrant(grant),
+    },
+  });
+  credentialDeliveryRegistration = drivers?.credentialDeliveryRegistration;
+  let computeDriver;
+  if (drivers === undefined && mode === "development") {
+    const { createDevelopmentDockerComputeDriver } =
+      await import("./composition/development-postgres.ts");
+    computeDriver = createDevelopmentDockerComputeDriver();
+    if (typeof computeDriver.preflight === "function") {
+      await computeDriver.preflight();
+    }
+  }
   const repositoryOwner = drivers?.repositoryOwner;
   if (repositoryOwner?.controlSocket !== undefined) {
     receiptServer = await startRepositoryReceiptServer({
       ...repositoryOwner,
-      state: new PostgresPlatformState(pool),
+      state: workerState,
     });
   }
   if (repositoryOwner && drivers.preparedRepositoryGit) {

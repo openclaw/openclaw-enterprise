@@ -1,20 +1,22 @@
 ---
 created: 2026-11-27
-updated: "2026-11-30 09:05"
-last_updated_session: "authoring-run/b502b841-6891-4eca-b62b-853a9d1f4b9c"
+updated: "2026-12-03 06:15"
+last_updated_session: "authoring-run/33ceeffc-4f01-49a0-a635-55fa5b21a600"
 ---
 
 # Local k3d launcher
 
 ## Overview
 
-The local launcher runs the repository's integration lanes on a developer
-host through the same preparation CI uses.
+The local launcher prepares a developer's Kubernetes environment through the
+same preparation path CI uses. It then runs the selected tests or starts a
+foreground demo.
 
 ## Entry Points
 
 - `scripts/k3d` (action dispatch)
 - `scripts/ci/prepare.ts:prepareFile` (preparation handoff)
+- `scripts/k3d-demo.ts:main` (foreground Codex demo and teardown)
 
 ## Flow
 
@@ -24,9 +26,17 @@ graph TD
   E --> P{"Linux Podman preflight"}
   P -->|refused| F["Print the host remediation"]
   P -->|passed| C["Export the socket environment"]
-  C --> R["scripts/ci/prepare.ts"]
+  C -->|copy| COPY{"One eligible demo with the requested password?"}
+  COPY -->|no| COPYERR["Report failure"]
+  COPY -->|yes| CLIP["Send the password to the clipboard command"]
+  CLIP -->|failed| COPYERR
+  C -->|demo or test| R["scripts/ci/prepare.ts"]
   R --> I["Image admission"]
-  I --> T["Run the selected test files"]
+  I -->|test or native OpenClaw demo| T["Run the selected test files"]
+  I -->|Codex demo| DEMO["Run the foreground demo"]
+  DEMO -->|signal or failure| CLEAN["Try state removal and each registered cleanup"]
+  CLEAN -->|any failure| ERR["Report failures and exit nonzero"]
+  CLEAN -->|success| OK["Report that the demo stopped"]
 ```
 
 ## Execution Trace
@@ -75,6 +85,12 @@ which build the k3d node containers; `down`, `info`, `get`, `copy` and
 removes temporary rootless delegation. macOS skips the preflight because
 podman-machine runs a rootful virtual machine.
 
+For `copy`, `scripts/k3d` reads each candidate demo file once. With no explicit
+selection, it requires one running demo that has the requested password.
+`--harness` or `OCC_K3D_STATE_DIR` selects one file directly. If selection
+fails, the launcher exits before starting the clipboard command. Otherwise, it
+sends the password through standard input and checks the command’s exit status.
+
 ### 3. Hand off to preparation and image admission
 
 The launcher invokes `scripts/ci/prepare.ts` with `OCC_DOCKER_BIN` bound
@@ -83,6 +99,19 @@ image-inspect failure as a cache miss only for the exact Docker and
 Podman diagnostics, including Podman 6's
 `Error: unable to inspect "<reference>": …: image not known` with exit
 code 125; every other failure stays loud.
+
+### 4. Stop the foreground Codex demo
+
+For the Codex demo, `scripts/k3d` writes a provisional process ID to the state
+file and starts `scripts/k3d-demo.ts:main`. The demo registers topology cleanup
+callbacks, checks a model turn, writes the connection details, and waits for
+SIGINT or SIGTERM.
+
+On a stop signal or failure, `main` removes its signal listeners, attempts to
+remove the state file, and awaits each registered cleanup in order. A failed
+removal or callback does not stop later callbacks. The command reports any
+demo and cleanup failures and exits nonzero. It reports successful shutdown
+only when the demo and teardown both succeed.
 
 ## Debugging and Verification
 
@@ -99,5 +128,7 @@ and teardown for both routes are documented in
 
 ## Changelog
 
+- 2026-12-03 06:15: Describe demo selection before copying a password. (authoring-run/33ceeffc-4f01-49a0-a635-55fa5b21a600 - 62072de9d4)
+- 2026-12-03 05:16: Trace foreground Codex demo shutdown and cleanup failures. (authoring-run/dc24cde5-70e1-4030-baa1-4b25bc74c56e - dc734b875d)
 - 2026-11-30 09:05: Record socket pinning and state endpoint binding. (authoring-run/c3f1a2d4-5e67-48b0-9a41-2c7d8e5f6a90 - f832fc7a23)
 - 2026-11-27 10:41: Trace the local launcher's engine selection, preflight and socket exports. (authoring-run/b502b841-6891-4eca-b62b-853a9d1f4b9c - 8b893b445)

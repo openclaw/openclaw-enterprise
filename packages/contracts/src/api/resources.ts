@@ -730,6 +730,12 @@ export const CredentialSourceStatusSchema = Type.Object(
   },
 );
 
+const CredentialSourceState = Type.Union([
+  Type.Literal("registering"),
+  Type.Literal("ready"),
+  Type.Literal("deleting"),
+]);
+
 const CredentialSourceCommon = {
   id: CredentialSourceId,
   namespaceId: NamespaceId,
@@ -814,6 +820,7 @@ export const OAuthCredentialSourceSchema = Type.Union([
   Type.Object(
     {
       ...CredentialSourceCommon,
+      state: CredentialSourceState,
       type: Type.Literal("oauth2-refresh-token"),
       connectionTemplateId: ConnectionTemplateId,
       consent: OAuthTemplateSourceConsentSchema,
@@ -823,6 +830,7 @@ export const OAuthCredentialSourceSchema = Type.Union([
   Type.Object(
     {
       ...CredentialSourceCommon,
+      state: CredentialSourceState,
       type: Type.Literal("oauth2-refresh-token"),
       consent: OAuthBuiltinCodexSourceConsentSchema,
     },
