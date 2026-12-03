@@ -3,9 +3,9 @@ import { spawnSync } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
-import { OpenShellGateway } from "../../apps/controller/src/backends/openshell.ts";
-import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
-import type { OpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/backend.ts";
+import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
+import type { OpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import type {
   AgentRevision,
   SandboxHarnessContext,

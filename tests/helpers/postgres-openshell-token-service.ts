@@ -3,14 +3,14 @@ import { randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
 
 import { createPostgresAuthAccountProvisioner } from "../../apps/controller/src/auth/index.ts";
-import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell.ts";
+import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
+import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { credentialSourceDeliveryBinding } from "../../apps/controller/src/composition/installation-config.ts";
 import {
   gatewayStartupSourceDelivery,
   installTokenServiceDriver,
   oauthIssuerForTokenService,
 } from "../../apps/controller/src/composition/token-service.ts";
-import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
 import { OpenShellTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/openshell/driver.ts";
 import type { ControllerOptions } from "../../packages/occ/src/index.ts";
 import { controllerIAMConfiguration, defaultUsersIAM } from "./default-users-iam.ts";

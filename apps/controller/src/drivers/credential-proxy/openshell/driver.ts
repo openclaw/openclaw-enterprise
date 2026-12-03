@@ -29,37 +29,40 @@ import {
   SandboxNetworkPolicyConflictError,
 } from "@openclaw-enterprise/occ";
 import { asRecord } from "@openclaw-enterprise/utils";
-import { failureAfterCleanup } from "../compute/cleanup-failure.ts";
-import type { OpenShellSandboxDriver } from "../sandbox/openshell.ts";
-import { OpenShellSandboxConfigurationFailure } from "../sandbox/openshell-sandbox-errors.ts";
+import { failureAfterCleanup } from "../../compute/cleanup-failure.ts";
+import type { OpenShellSandboxDriver } from "../../sandbox/openshell/driver.ts";
+import { OpenShellSandboxConfigurationFailure } from "../../sandbox/openshell/errors.ts";
 import {
   compileOpenShellCredentialPolicy,
   openShellBindingProviderName,
   openShellNetworksOverlappingCredentialPath,
   openShellProjectedCredentialProviderName,
   type OpenShellCredentialRoute,
-} from "../sandbox/openshell-credential-policy.ts";
+} from "../../sandbox/openshell/credential-policy.ts";
 import {
   openShellNetworkRouteMayOverlap,
   sameOpenShellPolicy,
-} from "../sandbox/openshell-policy.ts";
+} from "../../sandbox/openshell/policy.ts";
 import {
   narrowOpenShellRepositoryRoutes,
   openShellRepositoryDeploymentPolicy,
-} from "./openshell-repository-policy.ts";
-import { openShellWorkspaceName, type OpenShellGateway } from "../../backends/openshell.ts";
+} from "./repository-policy.ts";
+import {
+  openShellWorkspaceName,
+  type OpenShellGateway,
+} from "../../../backends/openshell/backend.ts";
 import type {
   OpenShellGatewayClient,
   OpenShellPolicyStatus,
   OpenShellSandboxResponse,
-} from "../sandbox/openshell-gateway-client.ts";
-import type { OpenShellNativeProvider } from "../token-service/openshell/driver.ts";
+} from "../../../backends/openshell/gateway-client.ts";
+import type { OpenShellNativeProvider } from "../../token-service/openshell/driver.ts";
 import {
   confirmSandboxAbsent,
   gatewayIdentityRefusal,
   OpenShellAdmissionLimitError,
   statusCode,
-} from "../sandbox/openshell-gateway-errors.ts";
+} from "../../../backends/openshell/gateway-errors.ts";
 import {
   assertOpenShellDeploymentConfiguration,
   assertOpenShellDeploymentContext,
@@ -75,7 +78,7 @@ import {
   readOpenShellPushedProvider,
   retireOccTokenServiceProviderCopy,
   updateOccTokenServiceProviderCopy,
-} from "./openshell-pushed-provider.ts";
+} from "./pushed-provider.ts";
 
 /** Attach the Provider for a credential binding to the paired OpenShell Sandbox. */
 export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {

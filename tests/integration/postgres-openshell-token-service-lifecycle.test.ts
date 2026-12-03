@@ -8,8 +8,8 @@ import {
   SOURCE_ID_LABEL,
   openShellBearerProfile,
   openShellProviderName,
-} from "../../apps/controller/src/backends/openshell.ts";
-import type { OpenShellStoredProviderProfile } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+} from "../../apps/controller/src/backends/openshell/backend.ts";
+import type { OpenShellStoredProviderProfile } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { createAuthenticatedControllerRequest } from "../helpers/auth-session.ts";
 import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
 import {

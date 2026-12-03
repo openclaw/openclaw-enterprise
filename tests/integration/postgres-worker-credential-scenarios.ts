@@ -9,7 +9,7 @@ import {
   gatewayStartupSourceDelivery,
   installTokenServiceDriver,
 } from "../../apps/controller/src/composition/token-service.ts";
-import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell-codex-artifacts.ts";
+import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import { createDedicatedDeployKubernetesFixture } from "../conformance/kubernetes-dedicated-deploy-fixture.ts";
 import { channelEgressOptions } from "../helpers/channel-egress.ts";
 import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";

@@ -4,7 +4,7 @@ import test from "node:test";
 import { Check } from "typebox/value";
 
 import { sandboxNamespaceLifecycleBinding } from "../../apps/controller/src/composition/namespace-lifecycle.ts";
-import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import { resolveApprovedHarness } from "../../apps/controller/src/composition/production-harness.ts";
 import { ErrorResponse } from "../../packages/contracts/src/api/common.ts";
 import { OpenClawController, type PlatformStateStore } from "../../packages/occ/src/index.ts";

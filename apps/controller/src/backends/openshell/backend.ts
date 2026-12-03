@@ -18,7 +18,7 @@ import {
   type OpenShellProviderResponse,
   type OpenShellStoredProviderProfile,
   type OpenShellWorkspaceResponse,
-} from "../drivers/sandbox/openshell-gateway-client.ts";
+} from "./gateway-client.ts";
 
 const PROFILE_DIGEST_ANNOTATION = "openclaw.dev/profile-digest";
 const DEFAULT_GATEWAY_PORT = 8080;
@@ -40,7 +40,7 @@ export interface OpenShellGatewaySelection {
 }
 
 /**
- * The authenticated OpenShell gateway shared by the Sandbox and Credential Gateway Drivers.
+ * The Sandbox, Credential Proxy and TokenService Drivers share this Gateway.
  * A bare Service name resolves in each Sandbox namespace, so clients are cached per endpoint.
  */
 export class OpenShellGateway {

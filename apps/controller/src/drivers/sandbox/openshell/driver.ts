@@ -3,57 +3,57 @@ import {
   isNativeStagedRepositoryRevision,
 } from "@openclaw-enterprise/contracts";
 import { admitsFrozenWorkspace } from "./repository-workspace.ts";
-import { stagedCredentialPolicies } from "./openshell-staged-credential-policy.ts";
+import { stagedCredentialPolicies } from "./staged-credential-policy.ts";
 import {
   narrowOpenShellRepositoryRoutes,
   openShellRepositoryDeploymentPolicy,
-} from "../credential-proxy/openshell-repository-policy.ts";
-import { OpenShellSandboxConfigurationFailure } from "./openshell-sandbox-errors.ts";
+} from "../../credential-proxy/openshell/repository-policy.ts";
+import { OpenShellSandboxConfigurationFailure } from "./errors.ts";
 import {
   compileOpenShellCredentialPolicy,
   credentialPolicyFailure,
   openShellBindingProviderName,
   openShellNetworksOverlappingCredentialPath,
-} from "./openshell-credential-policy.ts";
+} from "./credential-policy.ts";
 
-import { compileOpenShellBoundGitRule } from "./openshell-git-network-policy.ts";
+import { compileOpenShellBoundGitRule } from "./git-network-policy.ts";
 import { posix } from "node:path";
 import { randomUUID } from "node:crypto";
-import { OpenShellGatewayUnavailableError } from "./openshell-gateway-errors.ts";
+import { OpenShellGatewayUnavailableError } from "../../../backends/openshell/gateway-errors.ts";
 import {
   validateNamespaceGatewayResources,
   reconcileNamespaceGateway,
   managedGatewayNamespaceExists,
   ensureNamespaceGatewayIdentity,
   namespaceGatewayExists,
-} from "./openshell-namespace-gateway.ts";
+} from "./namespace-gateway.ts";
 import {
   managedCredentialAliasesEnvironment,
   managedCredentialEnvironment,
-} from "./openshell-plugin-runtime.ts";
+} from "./plugin-runtime.ts";
 import {
   STAGED_HARNESS_ACTIVATE,
   STAGED_HARNESS_PREPARE,
   stagedHarnessSupervisor,
-} from "./openshell-staged-harness.ts";
+} from "./staged-harness.ts";
 import {
   openShellRepositoryAccess,
   type OpenShellGitPolicyOverlap,
   type OpenShellGitRuntime,
-} from "../egress-proxy/openshell-git-runtime.ts";
+} from "../../egress-proxy/openshell-git-runtime.ts";
 import {
   isCoreNetworkPolicy,
   networkPolicySpecToJson,
   networkPolicyToSdk,
-} from "../kubernetes/network-policy.ts";
-import { podQuotaFull, podQuotaRefusal } from "../kubernetes/pod-quota.ts";
-import { unsentManifestFields } from "../kubernetes/manifest-fields.ts";
+} from "../../kubernetes/network-policy.ts";
+import { podQuotaFull, podQuotaRefusal } from "../../kubernetes/pod-quota.ts";
+import { unsentManifestFields } from "../../kubernetes/manifest-fields.ts";
 import {
   openShellEgressConfiguration,
   type OpenShellProxyOptions,
-} from "../egress-proxy/openshell.ts";
-import { deleteOpenShellPreparedGitProviders } from "../egress-proxy/openshell-prepared-git-provider.ts";
-import { openShellExpectedProviderRule } from "../egress-proxy/openshell-repository-policy-readback.ts";
+} from "../../egress-proxy/openshell.ts";
+import { deleteOpenShellPreparedGitProviders } from "../../egress-proxy/openshell-prepared-git-provider.ts";
+import { openShellExpectedProviderRule } from "../../egress-proxy/openshell-repository-policy-readback.ts";
 import {
   AgentId,
   ConfigurationValidationError,
@@ -69,35 +69,35 @@ import {
   openShellPluginPolicy,
   verifyPluginRequestGuard,
   verifyManagedPluginRegistration,
-} from "./openshell-plugin-policy.ts";
+} from "./plugin-policy.ts";
 import {
   assertNoManagedMcpRouteOverlap,
   managedMcpNetwork,
   openShellManagedMcpPolicies,
   verifyManagedMcpPolicy,
-} from "./openshell-managed-mcp-policy.ts";
+} from "./managed-mcp-policy.ts";
 import {
   managedCredentialBinding,
   managedMcpCredentialBinding,
   managedMcpInstalls,
   managedInstallsForReleases,
-} from "../plugin/managed-catalog.ts";
-import { managedGoogleInstall } from "../plugin/google-workspace/install.ts";
-import { openShellLogDecisions } from "./openshell-log-decisions.ts";
-import { qualifyOpenShellCodexArtifactRules } from "./openshell-codex-artifacts.ts";
+} from "../../plugin/managed-catalog.ts";
+import { managedGoogleInstall } from "../../plugin/google-workspace/install.ts";
+import { openShellLogDecisions } from "./log-decisions.ts";
+import { qualifyOpenShellCodexArtifactRules } from "./codex-artifacts.ts";
 import {
   inspectedWorkspaceNodeRoute,
   inspectedWorkspaceNodeTrustPrelude,
   workspaceNodeNetworkPolicy,
   workspaceNodePathFor,
-} from "./openshell-workspace-node-policy.ts";
+} from "./workspace-node-policy.ts";
 import {
   AGENT_POLICY_PREFIX,
   openShellAgentNetworkRules,
   openShellNetworkRouteMayOverlap,
   openShellPolicyCandidate,
   sameOpenShellPolicy,
-} from "./openshell-policy.ts";
+} from "./policy.ts";
 import type {
   SandboxNetworkGrant,
   SandboxNetworkPolicyScope,
@@ -177,7 +177,7 @@ import {
   openShellSourceCredentialEnvironment,
   openShellWorkspaceName,
   type OpenShellGateway,
-} from "../../backends/openshell.ts";
+} from "../../../backends/openshell/backend.ts";
 import {
   confirmSandboxAbsent,
   gatewayIdentityRefusal,
@@ -195,27 +195,27 @@ import {
   OpenShellSandboxAlreadyExistsError,
   OpenShellWorkspaceAlreadyExistsError,
   toProtobufStruct,
-} from "./openshell-gateway-client.ts";
-import { OpenShellServiceTransportError } from "./openshell-service-transport.ts";
-import { RUNTIME_WRAPPER_COMMAND } from "../compute/kubernetes/runtime-entrypoints.ts";
-import { harnessWorkspacePreparationScript } from "../compute/kubernetes/harness/workspace-preparation.ts";
+} from "../../../backends/openshell/gateway-client.ts";
+import { OpenShellServiceTransportError } from "../../../backends/openshell/service-transport.ts";
+import { RUNTIME_WRAPPER_COMMAND } from "../../compute/kubernetes/runtime-entrypoints.ts";
+import { harnessWorkspacePreparationScript } from "../../compute/kubernetes/harness/workspace-preparation.ts";
 import {
   compareResourceQuantities,
   isNonNegativeResourceQuantity,
-} from "../compute/kubernetes/resource-quantities.ts";
-import { nodeProgramArguments, prependNodeProgramArguments } from "../compute/node-program.ts";
+} from "../../compute/kubernetes/resource-quantities.ts";
+import { nodeProgramArguments, prependNodeProgramArguments } from "../../compute/node-program.ts";
 import {
   requireWorkspaceSetupConfiguration,
   WORKSPACE_SETUP_NATIVE_FAILED_EXIT_STATUS,
   WORKSPACE_SETUP_NATIVE_TIMEOUT_EXIT_STATUS,
   WORKSPACE_SETUP_REFUSED_EXIT_STATUS,
   WORKSPACE_SETUP_RUNTIME_WITH_VERIFY_EXISTING,
-} from "../compute/workspace-setup-runtime.ts";
+} from "../../compute/workspace-setup-runtime.ts";
 import {
   COMPUTE_RELEASE_PROFILE,
   HARNESS_EGRESS_ENROLLMENT_PATH,
   harnessEgressEnrollment,
-} from "../compute/egress-enrollment.ts";
+} from "../../compute/egress-enrollment.ts";
 
 type ConfigurationRecord = Readonly<Record<string, unknown>>;
 

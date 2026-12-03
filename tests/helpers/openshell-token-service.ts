@@ -6,7 +6,7 @@ import {
   MANAGED_BY_LABEL,
   openShellProviderName,
   type OpenShellGateway,
-} from "../../apps/controller/src/backends/openshell.ts";
+} from "../../apps/controller/src/backends/openshell/backend.ts";
 
 function required(name: string): string {
   const value = process.env[`OCC_TEST_OPENSHELL_TOKEN_SERVICE_${name}`];

@@ -27,7 +27,7 @@ import {
   openShellWorkspaceName,
   ownedOpenShellWorkspace,
   type OpenShellGateway,
-} from "../../../backends/openshell.ts";
+} from "../../../backends/openshell/backend.ts";
 import type {
   OpenShellGatewayClient,
   OpenShellProfileCredentialRefresh,
@@ -35,7 +35,7 @@ import type {
   OpenShellProviderRefreshConfig,
   OpenShellProviderResponse,
   OpenShellStoredProviderProfile,
-} from "../../sandbox/openshell-gateway-client.ts";
+} from "../../../backends/openshell/gateway-client.ts";
 
 import {
   checkRenewableProfile,
