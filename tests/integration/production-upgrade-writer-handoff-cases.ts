@@ -1557,20 +1557,53 @@ exec "$real_python" "$@"
     const running = JSON.stringify({ ...identity, status: "running" });
     assert.equal(await readFile(snapshot, "utf8"), running);
 
+    const setStatusResponse = async (stdout: string, exitCode?: number) => {
+      await writeFile(
+        join(f.directory, "state.json"),
+        JSON.stringify({
+          ...(await f.state()),
+          deploymentStatusResponses: { rev_new: { stdout, exitCode } },
+        }),
+      );
+    };
+
     // A successful CLI can also return an invalid state. Shell output capture
     // strips trailing newlines, so compare the state inside the JSON document.
-    await writeFile(
-      join(f.directory, "state.json"),
-      JSON.stringify({
-        ...(await f.state()),
-        deploymentStatusResponses: {
-          rev_new: { stdout: JSON.stringify({ ...identity, status: "succeeded\n" }) },
-        },
-      }),
-    );
+    await setStatusResponse(JSON.stringify({ ...identity, status: "succeeded\n" }));
     await assert.rejects(f.run("--resume"), /invalid deployment status/);
     assert.equal(await readFile(snapshot, "utf8"), running);
     assert.equal(existsSync(join(f.evidence, "completed")), false);
+
+    // A real CLI exit of 124 is still a command failure, even with valid output.
+    const succeeded = JSON.stringify({ ...identity, status: "succeeded" });
+    await setStatusResponse(succeeded, 124);
+    const failure = await expectUpgradeFailure(f.run("--resume"), "the CLI failure must propagate");
+    assert.equal(failure.code, 124);
+    assert.doesNotMatch(failure.stderr, /upgrade timeout/);
+    assert.equal(await readFile(snapshot, "utf8"), running);
+
+    // Every identity field must bind a successful status to the accepted deployment.
+    for (const key of ["namespaceId", "agentId", "deploymentId"] as const) {
+      for (const value of ["unexpected-identity", undefined]) {
+        await setStatusResponse(JSON.stringify({ ...identity, [key]: value, status: "succeeded" }));
+        const problem = value === undefined ? "missing" : "mismatched";
+        const invalid = await expectUpgradeFailure(
+          f.run("--resume"),
+          `expected ${problem} ${key} to fail`,
+        );
+        assert.equal(invalid.code, 1);
+        assert.match(invalid.stderr, /OCC returned an invalid deployment status for rev_new\./);
+        assert.doesNotMatch(invalid.stderr, /unexpected-identity/);
+        assert.equal(await readFile(snapshot, "utf8"), running);
+        assert.equal(existsSync(join(f.evidence, "completed")), false);
+      }
+    }
+
+    await setStatusResponse(succeeded);
+    await f.run("--resume");
+    assert.equal(await readFile(snapshot, "utf8"), succeeded);
+    assert.equal(existsSync(join(f.evidence, "completed")), true);
+    assert.equal((await f.state()).dispatches, 1);
   });
 
   registerAcceptedAgentDeployNoticeTest(fixture);
@@ -1645,9 +1678,157 @@ exec "$real_python" "$@"
     ]);
   });
 
-  // These cases each wait out a real upgrade timeout (3 s or 8 s) with their own fixture,
+  // These cases each wait out a real upgrade timeout with their own fixture,
   // so they run side by side instead of one after another.
   describe("OpenClaw Doctor at the upgrade timeout", { concurrency: true }, () => {
+    test("a stalled first status check leaves the deployment unconfirmed until resume", async (t) => {
+      const f = await fixture(t, { agent: true });
+      const occ = join(f.directory, "bin", "occ");
+      await rename(occ, occ + ".original");
+      // The first check writes OCC's successful reply but never exits before the deadline.
+      await writeFile(
+        occ,
+        `#!/usr/bin/env bash
+set -euo pipefail
+case " $* " in
+  *" agent deployment-status "*)
+    if [[ ! -e "$0.first" ]]; then
+      "$0.original" "$@" | tee "$0.first"
+      exec sleep 15
+    fi ;;
+esac
+exec "$0.original" "$@"
+`,
+        { mode: 0o700 },
+      );
+      const failure = await expectUpgradeFailure(
+        f.run("--timeout-seconds", "8"),
+        "the first status check must time out",
+      );
+      assert.equal(
+        field(JSON.parse(await readFile(occ + ".first", "utf8")), "status"),
+        "succeeded",
+      );
+      assert.equal(existsSync(join(f.evidence, "status/ns_test--agt_test--rev_new.json")), false);
+      assert.equal(existsSync(join(f.evidence, "completed")), false);
+      assert.match(
+        failure.stderr,
+        /Agent "agt_test" in Namespace "ns_test".*deployment "rev_new": no status confirmed this run, polling stopped here/,
+      );
+      assert.doesNotMatch(failure.stderr, /remained incomplete|Their last statuses are in/);
+      assert.equal((await f.state()).dispatches, 1);
+
+      await f.run("--resume");
+      assert.equal(existsSync(join(f.evidence, "completed")), true);
+      assert.equal((await f.state()).dispatches, 1);
+    });
+
+    test("the upgrade deadline interrupts a whole status command and stops the sweep", async (t) => {
+      const f = await fixture(t, {
+        inventoryNamespaces: [embeddedDoctorNamespace("agt_a", "agt_b")],
+      });
+      await f.failNext("deployment-status-running");
+      // The first sweep and poll interval consume at least five seconds. The
+      // second command's two reads fit a fresh 12 seconds, but not the remainder.
+      const occ = join(f.directory, "bin", "occ");
+      await rename(occ, occ + ".original");
+      await writeFile(
+        occ,
+        `#!/usr/bin/env bash
+set -eu
+log="$0.reads"
+case " $* " in
+  *" agent deployment-status agt_a "*)
+    if [[ -f "$log" ]]; then
+      echo deployment >>"$log"
+      sleep 1
+      echo metadata >>"$log"
+      sleep 8
+      echo finished >>"$log"
+    fi
+    echo a >>"$log" ;;
+  *" agent deployment-status agt_b "*) echo b >>"$log"; sleep 3 ;;
+esac
+exec "$0.original" "$@"
+`,
+        { mode: 0o700 },
+      );
+      const failure = await expectUpgradeFailure(
+        f.run("--timeout-seconds", "12"),
+        "the second sweep must stop during the metadata read",
+      );
+      assert.match(
+        failure.stderr,
+        /Agent "agt_a" in Namespace "ns_test".*deployment "rev_new": last confirmed status this run: running, polling stopped here/,
+      );
+      assert.deepEqual((await readFile(occ + ".reads", "utf8")).trim().split("\n"), [
+        "a",
+        "b",
+        "deployment",
+        "metadata",
+      ]);
+      const snapshot = join(f.evidence, "status/ns_test--agt_a--rev_new.json");
+      assert.equal(field(JSON.parse(await readFile(snapshot, "utf8")), "status"), "running");
+      assert.equal((await f.state()).dispatches, 2);
+      assert.equal(existsSync(join(f.evidence, "completed")), false);
+    });
+
+    test("the upgrade deadline interrupts the active revision read after a successful poll", async (t) => {
+      const f = await fixture(t, { agent: true });
+      const occ = join(f.directory, "bin", "occ");
+      await rename(occ, occ + ".original");
+      await writeFile(
+        occ,
+        `#!/usr/bin/env bash
+set -eu
+case " $* " in
+  *" agent deployment-status "*) sleep 5; touch "$0.polled" ;;
+  *" agent get "*)
+    if [[ -f "$0.polled" ]]; then
+      # The descendant holds the file lock until it exits. Killing only this
+      # wrapper leaves it able to record that it finished within a fresh budget.
+      python3 -I -S -c '
+import fcntl, sys, time
+with open(sys.argv[1], "w") as marker:
+    fcntl.flock(marker, fcntl.LOCK_EX)
+    marker.write("reading")
+    marker.flush()
+    time.sleep(9)
+    marker.write(" finished")
+' "$0.reading"
+    fi ;;
+esac
+exec "$0.original" "$@"
+`,
+        { mode: 0o700 },
+      );
+      const failure = await expectUpgradeFailure(
+        f.run("--timeout-seconds", "12"),
+        "the active revision read must share the same deadline",
+      );
+      assert.match(failure.stderr, /active revision for Agent agt_test in Namespace ns_test/);
+      assert.match(
+        failure.stderr,
+        /The timeout did not cancel deployment rev_new\. Check its status in OCC before running the original helper with --resume and the same evidence directory\./,
+      );
+      // Wait for the descendant to release its lock before checking the marker.
+      // This distinguishes group cleanup from observing the marker too soon.
+      await execute("python3", [
+        "-I",
+        "-S",
+        "-c",
+        `import fcntl, signal, sys
+with open(sys.argv[1]) as marker:
+    signal.alarm(2)
+    fcntl.flock(marker, fcntl.LOCK_EX)
+`,
+        occ + ".reading",
+      ]);
+      assert.equal(await readFile(occ + ".reading", "utf8"), "reading");
+      assert.equal((await f.state()).dispatches, 1);
+      assert.equal(existsSync(join(f.evidence, "completed")), false);
+    });
+
     // A memory timeout at one gateway starts no further Doctor but waits for the ones
     // already running: the evidence lock must outlast them, or a second upgrade could
     // start while a Doctor still runs in a serving gateway. Doctor's own exit status, not
@@ -1737,11 +1918,17 @@ exec "$real_python" "$@"
         const name = resume
           ? "name unavailable"
           : String.raw`saved name "Mail \"triage\"\nNight\u202eshift\u2028"`;
-        assert.deepEqual(failure.stderr.trimEnd().split("\n").slice(-3), [
-          "upgrade-production-images: 1 Agent deployments remained incomplete at the upgrade timeout:",
-          `  - Agent "agt_test" in Namespace "ns_test" (${name}): last status running, waiting for succeeded`,
-          `Their last statuses are in ${f.evidence}/status.`,
-        ]);
+        const [heading, detail, recovery] = failure.stderr.trimEnd().split("\n").slice(-3);
+        assert.equal(heading, "upgrade-production-images: Timed out checking Agent deployments:");
+        // The deadline can fall during a poll or between polls.
+        assert.equal(
+          detail?.replace(/, polling stopped here$/, ""),
+          `  - Agent "agt_test" in Namespace "ns_test" (${name}), deployment "rev_new": last confirmed status this run: running`,
+        );
+        assert.equal(
+          recovery,
+          "Deployments may continue. Check their status in OCC before running the original helper with --resume and the same evidence directory.",
+        );
         assert.equal(existsSync(join(f.evidence, "completed")), false);
       }
     });
