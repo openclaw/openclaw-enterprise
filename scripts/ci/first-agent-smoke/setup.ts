@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { appendFile, readFile, writeFile } from "node:fs/promises";
 import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
 import { join } from "node:path";
@@ -455,14 +456,19 @@ export async function setLocalSetupAudit(
   stack: Pick<LocalSetup, "directory" | "context" | "kubeconfig" | "state">,
   enabled: boolean,
   options?: RunOptions,
+  openShellExporterSecret?: string,
 ) {
   // Later Helm upgrades read this file. A command-line override alone lets
   // channel setup reset the audit switch and restart serving Gateways.
   const valuesPath = join(stack.directory, "helm-values.json");
   const values = JSON.parse(await readFile(valuesPath, "utf8")) as {
-    controlPlaneAudit?: { enabled: boolean };
+    controlPlaneAudit?: { enabled: boolean; openShellExporterSecret?: string };
   };
-  values.controlPlaneAudit = { ...values.controlPlaneAudit, enabled };
+  values.controlPlaneAudit = {
+    ...values.controlPlaneAudit,
+    enabled,
+    ...(openShellExporterSecret ? { openShellExporterSecret } : {}),
+  };
   await writeFile(valuesPath, JSON.stringify(values), { mode: 0o600 });
   await run(
     "helm",
@@ -554,6 +560,36 @@ function queryRevision(
 
 const runtimeRows = `FROM occ.audit_events
   WHERE kind = 'runtime_activity' AND details->>'agentRevisionId' = :'revision_id'`;
+
+export async function withRefusedToolAdmission<T>(
+  stack: InstalledAuditStack,
+  revisionId: string,
+  send: () => Promise<T>,
+) {
+  const constraint = `smoke_tool_${randomUUID().replaceAll("-", "")}`;
+  const query = (sql: string) => queryRevision(stack, revisionId, sql);
+  // Reject the admission for the real file read while allowing its request and turn records.
+  await query(`ALTER TABLE occ.audit_events ADD CONSTRAINT ${constraint} CHECK (NOT (
+    kind = 'runtime_activity' AND details->>'agentRevisionId' = :'revision_id'
+    AND action = 'openclaw.runtime.tool_attempt.admitted' AND details->>'toolName' = 'read'
+  )) NOT VALID;`);
+  try {
+    const reply = await send();
+    const { stdout } = await kubectl(stack, [
+      "logs",
+      "-n",
+      stack.state.platformNamespace,
+      "statefulset/postgres",
+      "-c",
+      "postgres",
+      "--since=5m",
+    ]);
+    assert.ok(stdout.includes(constraint), "PostgreSQL did not receive the refused tool admission");
+    return reply;
+  } finally {
+    await query(`ALTER TABLE occ.audit_events DROP CONSTRAINT ${constraint};`);
+  }
+}
 
 export async function expectPersistedRuntimeAudit(
   stack: InstalledAuditStack,

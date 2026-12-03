@@ -40,6 +40,16 @@ export function laneDeadlinePassed() {
   return deadline !== undefined && deadline - Date.now() < minStepMs;
 }
 
+// Complete mode must report back before the parent kills the phase. Stop waiting
+// at the first millisecond when a file can no longer start, leaving the normal
+// admission margin for capture, prepared cleanup and the terminal phase reply.
+export function watchStartDeadlineMs() {
+  const deadline = laneDeadlineMs();
+  return deadline !== undefined && process.env.OPENCLAW_CI_COMPLETE_PHASE === "1"
+    ? deadline - minStepMs + 1
+    : deadline;
+}
+
 export function laneDeadlineIssue(relativePath: string) {
   return issue(
     "lane-deadline",

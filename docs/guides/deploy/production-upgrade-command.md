@@ -17,6 +17,11 @@ from the [installation profile renderer](installation-profiles.md#render-files).
 Relative paths for the kubeconfig, rendered Installation, and CLI resolve from
 the profile directory. Relative expert paths resolve from the release checkout.
 
+If Strands Box uses separate Gateway and companion images, skip the
+`imagePublication` and `images.runtime` examples. Both select one runtime for
+both image fields. The published Gateway image lacks the Box companion files.
+Use the [separate image procedure](../integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair).
+
 For a published release, open the approved, successful
 [image publication run](published-images.md#check-publication-and-source)
 for the checkout commit on `main`. In the run's artifacts, select
@@ -118,6 +123,12 @@ paused until an authorized operator recovers and verifies any missing edits.
 Plan, apply, and preflight refuse changes to protected
 settings that they can detect in local files. Current cluster state and
 migration history remain unknown until the upgrade checks the cluster.
+
+If the baseline contains `slackProxy` or `api.channelDirectoryProxyUrl`, keep
+the installed values intact. Check whether the
+[one-off channel transition](one-off-upgrades.md#envoy-channel-egress) supports
+your installation. It excludes external proxies. If only the candidate contains
+either key, remove it from the candidate and run `plan` again.
 
 For `--controller-compatibility-results FILE`, use the PostgreSQL report for the
 **installed** controller and the candidate. `plan` and a new `apply` check the

@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
 
@@ -1117,9 +1118,17 @@ test("the same local candidate is explained by plan and apply without printing i
   const receipt = join(f.rendered, "compatibility.json");
   const password = randomBytes(24).toString("hex");
   const proxy = syntheticCredentialUrl({ username: "test", password, host: "proxy.example" });
+  await writeFile(
+    join(f.directory, f.input.kubeconfig),
+    JSON.stringify(kubeconfigFor(f.input.context, { "proxy-url": proxy })),
+  );
+  const helmCanary = randomBytes(24).toString("hex");
+  const auth = { baseUrl: `https://${helmCanary}.example.com` };
+  await writeFile(join(f.rendered, "values.yaml"), JSON.stringify({ auth }));
   const candidate = JSON.stringify({
+    auth,
     database: { upgradeMigration: "separate" },
-    api: { channelDirectoryProxyUrl: proxy },
+    api: {},
     installation: { secretName: "occ-staged" },
   });
   await writeFile(values, candidate, { mode: 0o600 });
@@ -1155,6 +1164,8 @@ test("the same local candidate is explained by plan and apply without printing i
   ];
   const plan = run("plan", f, options);
   const apply = run("apply", f, options, { automaticEvidence: true });
+  const output = plan.stdout + plan.stderr + apply.stdout + apply.stderr;
+  assert.ok(!output.includes(helmCanary));
   assert.equal(plan.status, 0, plan.stderr);
   assert.equal(apply.status, 2);
   assert.match(apply.stderr, /--auto-approve/);
@@ -1165,7 +1176,7 @@ test("the same local candidate is explained by plan and apply without printing i
     plan.stdout,
     /If apply reports a separate migration pause \(exit 3\), confirm both writers are stopped.*resume the original run/,
   );
-  assert.match(plan.stdout, /Helm values change: Slack directory proxy/);
+  assert.match(plan.stdout, /Helm values change: migration mode/);
   assert.match(plan.stdout, /Candidate Installation Secret: occ-staged/);
   assert.match(plan.stdout, /Installation change: Plugin Driver registration/);
   assert.match(plan.stdout, /overwrite values.yaml and submit a Helm upgrade/);
@@ -1185,7 +1196,6 @@ test("the same local candidate is explained by plan and apply without printing i
     /migrator must accept the upgraded history.*controller must be able to read later writes/,
   );
   assert.ok(plan.stdout.includes(f.input.images.controller));
-  const output = plan.stdout + plan.stderr + apply.stdout + apply.stderr;
   assert.doesNotMatch(output, /rejected the candidate migration history/);
   for (const withheld of [password, proxy, receiptCanary, receipt, releasedController]) {
     assert.ok(!output.includes(withheld));
@@ -1339,7 +1349,7 @@ test("the same local candidate is explained by plan and apply without printing i
 
   const privateValue = randomBytes(32).toString("hex");
   for (const [file, invalid, description] of [
-    [values, { deployment: { internalField: privateValue } }, "Helm values"],
+    [values, { auth, deployment: { internalField: privateValue } }, "Helm values"],
     [installation, { auth: { extra: true } }, "Installation"],
     [
       installation,
@@ -1379,6 +1389,139 @@ test("the same local candidate is explained by plan and apply without printing i
   assert.equal(invalid.status, 2);
   assert.match(invalid.stderr, /candidate Helm values must contain one readable YAML mapping/);
   assert.equal(invalid.stdout, "");
+});
+
+test("fresh image upgrades refuse retired channel settings before dispatch", async (t) => {
+  const f = await fixture(t);
+  await selectCheckout(f);
+  const baseline = join(f.rendered, "values.yaml");
+  const candidate = join(f.rendered, "candidate-values.yaml");
+  const before = (await readdir(f.directory)).sort();
+  const password = randomBytes(24).toString("hex");
+  const proxy = syntheticCredentialUrl({ username: "test", password, host: "proxy.example" });
+  const directoryKey = "api.channelDirectoryProxyUrl";
+
+  // An ordinary upgrade cannot transition an installed proxy, even by omitting it.
+  for (const [installed, proposed, source, key] of [
+    [{ api: { channelDirectoryProxyUrl: null } }, undefined, "baseline", directoryKey],
+    [{ api: { channelDirectoryProxyUrl: proxy } }, {}, "baseline", directoryKey],
+    [{ slackProxy: { enabled: false } }, undefined, "baseline", "slackProxy"],
+    [{}, { api: { channelDirectoryProxyUrl: "" } }, "candidate", directoryKey],
+    [{}, { api: { channelDirectoryProxyUrl: proxy } }, "candidate", directoryKey],
+    [{}, { slackProxy: null }, "candidate", "slackProxy"],
+  ] as const) {
+    await writeFile(baseline, JSON.stringify(installed));
+    const options = proposed === undefined ? [] : ["--", "--candidate-values", candidate];
+    if (proposed !== undefined) {
+      await writeFile(candidate, JSON.stringify(proposed), { mode: 0o600 });
+    }
+    for (const action of ["plan", "apply", "preflight"]) {
+      const result = run(action, f, options, {
+        automaticEvidence: true,
+        env: { OCC_URL: "http://127.0.0.1:9" },
+      });
+      const label = `${action} ${source} ${key}`;
+      assert.equal(result.status, 2, `${label} exit status`);
+      assert.ok(result.stdout === "", `${label} unexpected stdout`);
+      assert.ok(
+        result.stderr.includes(`${source} Helm values contain retired ${key}`),
+        `${label} missing refusal`,
+      );
+      assert.ok(
+        result.stderr.includes(
+          source === "baseline" ? "one-off-upgrades.md" : "Remove it from the candidate",
+        ),
+        `${label} missing recovery guidance`,
+      );
+      assert.ok(!result.stderr.includes(password), `${label} password in stderr`);
+      assert.ok(
+        (await readFile(baseline, "utf8")) === JSON.stringify(installed),
+        `${label} baseline changed`,
+      );
+      if (proposed !== undefined) {
+        assert.ok(
+          (await readFile(candidate, "utf8")) === JSON.stringify(proposed),
+          `${label} candidate changed`,
+        );
+      }
+      assert.ok(
+        isDeepStrictEqual((await readdir(f.directory)).sort(), before),
+        `${label} directory contents changed`,
+      );
+    }
+  }
+});
+
+test("fresh runtime selection preserves separate stock Box images", async (t) => {
+  const f = await fixture(t);
+  const selected = await selectCheckout(f, runtimeImage);
+  const baseline = join(f.rendered, "installation.yaml");
+  const agent = "registry.example/companion@sha256:" + "c".repeat(64);
+  const stock = {
+    id: "strands-box-sandbox",
+    configuration: { kubernetes: { stockLauncher: { namespace: "oce-0123456789abcde" } } },
+  };
+  const writeBaseline = (sandbox: object, gateway = runtimeImage) =>
+    writeFile(
+      baseline,
+      JSON.stringify({
+        drivers: { sandbox, compute: { configuration: { images: { gateway, agent } } } },
+      }),
+    );
+  await writeBaseline(stock);
+  const publication = ["controller", "runtime"].map((image) => ({
+    image,
+    destination: "ghcr.io/openclaw/openclaw-enterprise-" + image,
+    digest: "sha256:" + "d".repeat(64),
+    sourceSha: selected.sourceRevision,
+    tag: "sha-" + selected.sourceRevision,
+    runId: "1",
+    attempt: "1",
+  }));
+  await writeFile(join(f.directory, "publication.json"), JSON.stringify(publication));
+  const before = (await readdir(f.directory)).sort();
+  // Selecting even the current Gateway would overwrite the companion. A publication
+  // selects a runtime implicitly. Both must stop before approval or evidence allocation.
+  for (const profile of [
+    selected,
+    { ...selected, images: {}, imagePublication: "publication.json" },
+  ]) {
+    await writeFile(f.profile, JSON.stringify(profile));
+    for (const action of ["plan", "apply", "preflight"]) {
+      const result = run(action, f, [], { automaticEvidence: true });
+      assert.equal(result.status, 2, result.stdout + result.stderr);
+      assert.equal(result.stdout, "");
+      assert.match(result.stderr, /separate Gateway and Agent images/);
+      assert.match(result.stderr, /production-installation-changes.md/);
+    }
+  }
+  assert.deepEqual((await readdir(f.directory)).sort(), before);
+
+  // The same two image names are valid without the bundled stock launcher.
+  await writeFile(f.profile, JSON.stringify(selected));
+  for (const sandbox of [
+    { ...stock, id: "another-sandbox" },
+    { ...stock, package: "external-driver" },
+    { ...stock, configuration: { kubernetes: {} } },
+  ]) {
+    await writeBaseline(sandbox);
+    const result = run("plan", f);
+    assert.equal(result.status, 0, result.stderr);
+  }
+  await writeBaseline(stock, agent);
+  const single = run("plan", f);
+  assert.equal(single.status, 0, single.stderr);
+  await writeBaseline(stock);
+  // An interrupted run still needs its original recovery path, even if the local
+  // baseline still contains both images. Reach native validation without a cluster.
+  await mkdir(f.evidence, { mode: 0o700 });
+  await writeFile(join(f.evidence, "prepared"), "", { mode: 0o600 });
+  const resume = run("resume", f, ["--auto-approve"], { env: { OCC_URL: "http://127.0.0.1:9" } });
+  assert.match(resume.stderr, /OCC_URL must use HTTPS/);
+  await selectCheckout(f);
+  const controller = run("plan", f);
+  assert.equal(controller.status, 0, controller.stderr);
+  assert.match(controller.stdout, /Agents: keep current revisions/);
 });
 
 test("fresh upgrade operations refuse preprovisioned Namespace baselines before preview", async (t) => {

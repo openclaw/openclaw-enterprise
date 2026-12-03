@@ -133,6 +133,7 @@ type AgentDetailScenario = {
   unreadableAgentConfiguration?: "plugins";
   unreadableRevisionConfiguration?: "plugins";
   nativeAdmin?: "available";
+  nativeAdminMode?: "chat";
 };
 
 export function createAgentDetailScenarios({
@@ -1545,6 +1546,7 @@ export function createAgentDetailScenarios({
           "Select Plugins and open Configure plugins before the catalog check finishes. In Filter configured plugins, type goo. When Google Workspace appears, type gle. The field still contains google and Configured stays selected.",
           "Reset the story and open the same picker. Open occ-plugin:google@1.0.0 without typing. Its details stay open when the heading changes to Google Workspace.",
           "Reset and repeat either action, then choose Done and reopen the picker before the check finishes. The configured filter or details stay visible when the catalog arrives.",
+          "Reset, choose Configured, and open occ-plugin:google@1.0.0 before the check finishes. Tab to Enable plugin. When the heading changes to Google Workspace, the checkbox should still have focus. Press Space to check it.",
           "Reset and open the picker without interacting. It switches to Available when the catalog arrives. Reset again and choose Available explicitly to confirm that choice still works.",
         ],
         gap: "The saved Agent, capabilities, and catalog are simulated. This story does not save plugin selections.",
@@ -4253,6 +4255,37 @@ export function createAgentDetailScenarios({
           "Open the preview in its own tab. Use the keyboard to open Edit Slack, then Cancel. Check that focus returns to Edit Slack.",
           "Switch to another browser tab and return. Channels stays selected and receives focus. Read the access-check message and Refresh guidance. Edit Slack and Deploy new version are unavailable.",
           "Choose Refresh in the page header. Channels stays selected, the access-check message clears, and Edit Slack is available again.",
+        ],
+      },
+      nativeHeaderRefresh: {
+        group: "Pages/Agent detail",
+        name: "Restore chat with page Refresh",
+        path: revision,
+        deployed: true,
+        nativeAdmin: "available",
+        nativeAdminMode: "chat",
+        agentPermissionSummary: {
+          update: false,
+          deploy: false,
+          operate: true,
+          delete: false,
+          administer: false,
+          configurationRead: true,
+          configurationUpdate: false,
+          configurationSecretsOperate: false,
+          configurationSecretsOperateDeniedBindings: [],
+          agentSourcesOperate: false,
+          sandboxPolicyRead: false,
+          readLogs: false,
+        },
+        // The operator loses access between the initial check and Refresh access, then regains it.
+        rules: [{ suffix: "/native-admin", skip: 1, once: true, status: 403, code: "FORBIDDEN" }],
+        description:
+          "The operator can still read this Namespace and Agent when chat access is temporarily revoked. The preview simulates the permission and access responses.",
+        steps: [
+          "Find Open chat in the Agent header and the Agent browser access card.",
+          "Choose Refresh access in the card. The check is refused, so Open chat and the card disappear. The Agent stays open.",
+          "Access has now been restored. Choose Refresh in the page header. Open chat and the card return in this tab without opening chat.",
         ],
       },
       agentDetailLayout: {
