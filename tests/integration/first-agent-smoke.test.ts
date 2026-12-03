@@ -1667,6 +1667,102 @@ test("the Actions smoke command reports no retirement waits when image setup is 
   );
 });
 
+test("the smoke installer reads a complete saved image selection", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "first-agent-images-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const script = fileURLToPath(new URL("../../scripts/ci/first-agent-smoke.ts", import.meta.url));
+  const installer = await writeCommand(
+    directory,
+    "occ",
+    `import assert from "node:assert/strict";
+assert.deepEqual(process.argv.slice(2), ["dev", "up"]);
+console.log(JSON.stringify(Object.fromEntries(
+  JSON.parse(process.env.IMAGE_KEYS).map(key => [key, process.env[key]])
+)));
+console.error("INSTALLER_OBSERVED");
+process.exit(71);`,
+    { interpreter: process.execPath },
+  );
+  // Substitute the absolute checkout CLI without modifying the checkout's bin/occ.
+  const preload = `import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+const spawn = childProcess.spawn;
+childProcess.spawn = (command, args, options) =>
+  spawn(command.endsWith("/bin/occ") ? ${JSON.stringify(installer)} : command, args, options);
+syncBuiltinESMExports();`;
+  const image = (name: string, digest: string) =>
+    `127.0.0.1:15012/oce-smoke/${name}@sha256:${digest.repeat(64)}`;
+  const withoutOptional = {
+    OCC_DEVELOPMENT_CONTROLLER_IMAGE: image("controller", "2"),
+    OCC_KUBERNETES_RUNTIME_IMAGE: image("runtime", "3"),
+    OCC_FIRST_AGENT_SMOKE_MODEL_DIRECTORY: join(directory, "model"),
+  };
+  const missingProvider = {
+    ...withoutOptional,
+    OCC_DEVELOPMENT_IMAGE_REGISTRY_CONTAINER: "oce-smoke-s12-registry",
+    OCC_DEVELOPMENT_POSTGRES_IMAGE: image("postgres", "1"),
+  };
+  const saved = {
+    ...missingProvider,
+    OCC_FIRST_AGENT_SMOKE_PROVIDER_IMAGE: `oce-smoke-s12-model-provider:${"b".repeat(40)}`,
+  };
+  const stale = {
+    ...saved,
+    OCC_FIRST_AGENT_SMOKE_PROVIDER_IMAGE: `oce-smoke-s11-model-provider:${"a".repeat(40)}`,
+  };
+  const installerDefaults = {
+    OCC_FIRST_AGENT_SMOKE_MODEL_DIRECTORY: saved.OCC_FIRST_AGENT_SMOKE_MODEL_DIRECTORY,
+    OCC_FIRST_AGENT_SMOKE_PROVIDER_IMAGE: saved.OCC_FIRST_AGENT_SMOKE_PROVIDER_IMAGE,
+  };
+  const path = join(directory, "images.json");
+  for (const { label, file, inputs, expected } of [
+    { label: "stale provider", file: saved, inputs: stale, expected: saved },
+    { label: "missing provider", file: saved, inputs: missingProvider, expected: saved },
+    {
+      label: "optional fields absent in saved selection",
+      file: withoutOptional,
+      inputs: stale,
+      expected: withoutOptional,
+    },
+    { label: "environment only", file: undefined, inputs: stale, expected: stale },
+    {
+      label: "installer default images",
+      file: undefined,
+      inputs: installerDefaults,
+      expected: installerDefaults,
+    },
+  ]) {
+    if (file) {
+      await writeFile(path, JSON.stringify(file));
+    } else {
+      await rm(path, { force: true });
+    }
+    const child = spawnSync(
+      process.execPath,
+      ["--import", `data:text/javascript,${encodeURIComponent(preload)}`, script, "run"],
+      {
+        encoding: "utf8",
+        env: {
+          ...inputs,
+          IMAGE_KEYS: JSON.stringify(Object.keys(saved)),
+          OCC_FIRST_AGENT_SMOKE_DIRECTORY: directory,
+          PATH: directory,
+        },
+        timeout: 10_000,
+      },
+    );
+    assert.ifError(child.error);
+    assert.equal(child.status, 1);
+    assert.match(child.stderr, /dev up exited 71\nINSTALLER_OBSERVED/);
+    const selections = child.stdout.match(/^\[dev-up\] (\{.*\})$/gm) ?? [];
+    assert.deepEqual(
+      selections.map((line) => JSON.parse(line.slice("[dev-up] ".length))),
+      [expected],
+      label,
+    );
+  }
+});
+
 test("chat proof accepts the deterministic assistant answer", () => {
   for (const content of [chatNonce, ` \t${chatNonce}\r\n`]) {
     assertChatReply({ ...validChatReply, content }, chatNonce, "embedded");

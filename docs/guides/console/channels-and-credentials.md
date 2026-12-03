@@ -117,7 +117,7 @@ See [harness authentication](../../reference/harness-execution.md#harness-authen
 
 ### Direct API credentials
 
-Use **Direct API credentials** on Create Agent or the Agent **Credentials** tab to attach ready Template-associated Credential Sources in the same Namespace and assign each an uppercase placeholder environment variable name (for example `REPORTS_TOKEN`). The Agent sees a placeholder in that variable; the credential is added outside the Sandbox, on approved requests only. Client-side checks reject invalid syntax, duplicate Sources or variables, and reserved variable names before saving; the API also refuses names used by Configuration `secretBindings` or `env`, and Sources whose Template cannot be used directly (see [direct bindings](../../reference/credential-sources.md#bind-a-source-to-an-agent)).
+Use **Direct API credentials** on Create Agent or the Agent **Credentials** tab to attach ready Template-associated Credential Sources in the same Namespace and assign each an uppercase placeholder environment variable name (for example `REPORTS_TOKEN`). The Agent sees a placeholder in that variable; the credential is added outside the Sandbox, on approved requests only. Client-side checks reject invalid syntax, duplicate Sources or variables, and reserved variable names before saving; the API also refuses names used by Configuration `secretBindings` or `env`. The Source list offers only Sources whose Template can be used directly (see [direct bindings](../../reference/credential-sources.md#bind-a-source-to-an-agent)); an attached Source that no longer qualifies stays in its row.
 
 **Save direct API credentials** updates only direct `{ sourceId, environment }` entries, preserving existing model and repository bindings on `agent.credentialSources`. Unsaved edits stay intact when you save **Harness authentication**; choose **Reload direct API credentials** to discard them. Deploy the saved draft before expecting the runtime to use changes.
 
@@ -125,7 +125,7 @@ On an active deployed revision (and under **Active deployment direct API credent
 
 Limits:
 
-- Direct bindings need a Sandbox. OpenShell limits each binding to one exact executable; Strands Box gives it to the whole Agent.
+- Direct bindings need a Sandbox. On OpenShell and Strands Box every process in the Sandbox can use the binding on its Template's routes. You do not need a network rule for the host. On OpenShell, a saved wildcard network rule that covers a Template host on port 443 blocks deployment; make it exact or remove it.
 - Withdrawal applies to the deployed revision only. The next deploy attaches the Source again unless you remove it from the draft first.
 - The status does not update by itself; select **Refresh status**. If the Agent no longer serves that revision, the row shows **Not deployed**.
 - A request already sent cannot be recalled. To stop a leaked credential, also revoke it at the provider. See [withdrawal](../../reference/credential-sources/withdrawal.md).
