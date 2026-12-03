@@ -231,14 +231,19 @@ exceed those requested. TokenService renews using the original consent settings.
 **The same GitHub installation token.** Two Agents that only read `acme/site` can share a Source.
 An Agent that also pushes to that repository needs a separate token.
 
-The repository registry names one GitHub App and installation. The selected TokenService Driver
+**File-based setup.** The registry names one GitHub App and installation. The selected TokenService Driver
 exposes the App ID and exact installation token URL for Client registration. The administrator
 reviews both in the Console and supplies the signing key. OCC saves the configured URL on the
 Client. Rotation preserves that approval. Register a new Client if the installation changes.
 
+**[Proposed Console setup](../20261203-github-app-discovery.md).** OCC lists the App’s GitHub
+installations during registration and refreshes repositories on demand. An administrator can
+approve several installations for one Client. Each Agent revision uses one Client and one
+installation. All selected repositories must use the same permissions. The same sharing rules apply.
+
 At deployment, OCC selects the minimum token permissions for the approved operations. GitHub
-applies those permissions to every repository on the token. For example, an Agent can read one
-repository and write to another. Its Sandbox must still block pushes to the first repository.
+applies those permissions to every repository on the token. With file-based Git, an Agent can
+read one repository and write to another. Its Sandbox must still block pushes to the first repository.
 
 OCC can reuse a ready Source in the same Namespace and TokenService instance. The person or service
 deploying the Agent needs `operate` permission on that Source. The Client, App, installation,
@@ -364,7 +369,6 @@ Template edits to running Agents. This design keeps each revision’s approved r
   [hosted plugin request authority](hosted-plugin-requests.md),
   [PAT and ServiceAccount implementation](https://github.com/openclaw/openclaw-enterprise/pull/7224).
 - **Git.** [Shared GitHub App tokens and Agent repository access](github-app-template-policy.md),
-  [proposed App installation discovery and repository policy](../20261203-github-app-discovery.md),
   [grant lifetime](https://github.com/openclaw/openclaw-enterprise/blob/1284f025f8f951a4c03a97ba3dd1785ffff96fd5/specs/rfcs/20261124-credential-cutover-pat-and-native-git/index.md#lifetime-of-source-backed-repository-policy),
   [Dedicated OpenClaw Git](../20261124-credential-cutover-pat-and-native-git/index.md),
   [pull request creation](../20261126-native-github-pr-publication.md),
