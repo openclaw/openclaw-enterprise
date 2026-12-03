@@ -6,15 +6,15 @@ and the [OCC CLI](../cli.md#connect-to-your-installation).
 [Preprovisioned Namespace canaries](../../reference/drivers/kubernetes-compute/preprovisioned-namespace.md)
 lack the required chart-owned initializer.
 
-1. [Prepare the release](#prepare-the-release) and live baseline. Take [required backups](upgrade-checklist.md).
+1. Check [one-off upgrades](one-off-upgrades.md). [Prepare the release](#prepare-the-release) and live baseline. Take [required backups](upgrade-checklist.md).
 2. [Preflight](#rehearse-before-the-maintenance-window) and [compare manifests](upgrade-baseline.md#compare-the-candidate-with-the-installed-manifest).
 3. Plan traffic handoff and freeze writers. Apply the [control plane](#upgrade-the-control-plane)
    or [runtime](#upgrade-agent-runtimes) upgrade once with fresh evidence.
 4. [Verify](#verify-the-release) with a real workload.
 5. [Recover from a partial failure](#recover-from-a-partial-failure) before retrying.
 
-Use `--controller-image` for API and worker. Repository credentials also require
-`--broker-image`; restarting the broker can interrupt existing Agents.
+Select `--controller-image` for API and worker. Repository credentials require
+`--broker-image`. Broker restarts can interrupt Agents.
 `--runtime-image` updates Gateway and runtime images, redeploying running Agents
 concurrently. Allow capacity for overlapping versions. API and worker stop during
 migration and rollout.
@@ -27,9 +27,8 @@ Unset `HELM_KUBEAPISERVER`, `HELM_KUBECAFILE`, `HELM_KUBETLS_SERVER_NAME` and
 `HELM_KUBEINSECURE_SKIP_TLS_VERIFY` before starting or resuming.
 These override kubeconfig/context flags.
 
-For settings changes, [prepare reviewed candidate files](#include-reviewed-settings).
-For the experimental two-cluster profile, first
-[upgrade the execution chart](../../testing/kubernetes.md#upgrade-the-execution-chart).
+[Prepare settings changes](#include-reviewed-settings). For experimental
+two-cluster upgrades, [upgrade the execution chart](../../testing/kubernetes.md#upgrade-the-execution-chart) first.
 
 ## Prepare the release
 
@@ -245,7 +244,8 @@ acknowledged candidate write.
 
 ## Upgrade the control plane
 
-Review [credential upgrade preparation](production-upgrade-credentials.md).
+For Credential Gateway or Credential Refresh, [inventory credentials and pending
+work](production-upgrade-credentials.md) before shutdown, even if migration history matches.
 
 Before maintenance, [check for split-layout tenants](../../reference/drivers/kubernetes-compute.md#existing-split-layout-installations); shared-namespace releases refuse them.
 
@@ -311,42 +311,46 @@ scripts/upgrade-production-images "${target[@]}" \
 With repository credentials, also pass `--controller-image` (current
 digest) and `--broker-image` (selected digest). The worker and broker still restart.
 
-Check preflight warnings. The controller image checks saved Agent Configurations
-if it supports draft validation and the drafts fit in the temporary Secret.
-Otherwise, OCC checks them at deployment. Correct refused drafts or stop their
-Agents before retrying. Deployment checks Drivers, credentials, plugins and repositories.
+Preparation requires complete authorized inventory without pending deployments.
+Each running Agent needs a ready Namespace, readable active revision and Configuration.
+Staged credentials on the active revision or a TokenService Harness source on
+the draft block replacement.
 
-Before mutation, the command requires a complete authorized inventory with no
-deployment in progress. Every running Agent must have a readable selected version
-in a ready Namespace. A running Agent without one, usually a failed initial
-deployment, stops the command before any change; the refusal lists up to ten
-by ID, name and Namespace. Stop, delete or successfully deploy each, then start
-again with a new evidence directory.
+Preflight compares the full running set, even when empty. On older schemas it
+warns and skips comparison. If the Helm hook migrates that schema, the helper
+never repeats the comparison. Keep the maintenance freeze.
 
-The command writes the runtime digest to both Kubernetes Compute image fields,
-updates the mutable Installation Secret or selects its staged immutable successor,
-and runs Helm after quiescing OCC with the
-current controller image.
-The Installation checksum restarts API and worker to load the new configuration
-without changing their software version.
+- **Before shutdown**, review draft warnings. For blocked credentials, schedule
+  downtime, complete Agent Stop, upgrade with fresh evidence and deploy affected
+  Agents separately. For missing revisions, preflight lists up to ten Agents by
+  ID, name and Namespace. Stop, delete or deploy them successfully before retrying.
+- **On refusal during resume**, keep stopped writers offline.
+  [Reconcile the original attempt](#recover-from-a-partial-failure) and preserve
+  its evidence. After separate migration, verify both database targets.
+  `--migration-history-checked` requires comparison before the first Helm request.
 
-After OCC recovers, the command deploys every recorded running Agent, waits for
-durable success, confirms each new selected version, and requires its Pods to be
-`Running` and `Ready` on the requested runtime digest. If OCC refuses an
-Agent's deployment, the command names the Agent and the refusal; correct it and
-[resume](production-upgrade-recovery.md#correct-a-refused-agent-deployment).
-Stopped and deleting Agents remain untouched. An empty fleet updates the saved
-runtime selection without proving image startup.
+Deployment checks Drivers, credentials, plugins and repositories. Older images
+or oversized drafts can defer Configuration checks until deployment.
 
-OpenClaw runs startup-safe migrations and plugin convergence before each gateway
-becomes ready. This workflow replaces immutable images instead of running
-`openclaw update`, so the command then runs
-`openclaw doctor --lint --json --severity-min error` inside every replacement
-gateway, one at a time, each within `--timeout-seconds`. Doctor shares the
-gateway's memory limit, so it first waits for free gateway memory; this cannot
-reserve memory or guarantee no OOM kill. Doctor is read-only here; a reported
-error, or a gateway evicted, replaced, restarted, or not `Ready` after the last
-Doctor, fails the upgrade. Doctor output is saved under `status/*.doctor.*`; see
+The helper sets both Compute images, stops OCC, updates the mutable Installation
+Secret or selects its staged immutable successor, then runs Helm. The checksum
+restarts the API and Worker on the selected controller image.
+
+Each recorded Agent needs a successful deployment, new selected revision
+and `Running`, `Ready` Pods on the requested digest.
+For refusals, use the reported Agent and reason to
+[correct the problem and resume](production-upgrade-recovery.md#correct-a-refused-agent-deployment).
+Stopped and deleting Agents remain untouched. An empty fleet saves the selection
+without proving image startup.
+
+OpenClaw runs startup-safe migrations and converges plugins before gateway
+readiness. This workflow replaces immutable images without `openclaw update`.
+The helper runs read-only `openclaw doctor --lint --json --severity-min error`
+sequentially in replacement gateways, allowing `--timeout-seconds` each.
+Doctor shares the gateway memory limit. Waiting for free memory cannot prevent
+OOM kills. A reported error fails the upgrade. After the last check, eviction,
+replacement, restart or a gateway that is not Ready also fails the upgrade.
+Inspect `status/*.doctor.*` and follow
 [Doctor recovery](production-upgrade-recovery.md#correct-a-doctor-failure).
 Gateways run `doctor --fix` themselves only
 for [older state](../../reference/drivers/kubernetes-compute/storage-and-credentials.md#gateway-storage).
@@ -355,8 +359,7 @@ for [older state](../../reference/drivers/kubernetes-compute/storage-and-credent
 Upgraded runtime image; controller image remained unchanged and <count> running Agents selected new revisions.
 ```
 
-To release both images together, pass both options; one Helm release applies
-both before deploying the recorded fleet.
+Pass both image options for one Helm release before fleet deployment.
 
 ## Verify the release
 

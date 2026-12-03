@@ -1524,6 +1524,9 @@ run_preflight_jobs() {
         "$component" "$job" "$namespace" "$release" "$installation_secret" "$secret"
         "$selected_controller" "$timeout_seconds" "$evidence_dir/installation.json" "$preflight_input")
     fi
+    if [[ "$component" == api && -n "${replacement_targets:-}" ]]; then
+      builder+=("$replacement_targets")
+    fi
     node scripts/upgrade-startup-preflight.ts "${builder[@]}" >"$evidence_dir/preflight-$component-job.json" ||
       die "cannot build the $component startup preflight Job from the rendered chart; no ${writer_qualifier}OCC writer was stopped."
     delete_options=$(create_preflight "$component" "$evidence_dir/preflight-$component-job.json" \
@@ -1643,6 +1646,23 @@ run_preflight_jobs() {
             ! grep -qx agent-drafts-accepted "$evidence_dir/preflight-api.log"; then
             message="the api startup preflight succeeded without checking the Agent drafts; no ${writer_qualifier}OCC writer was stopped."
           fi
+          if [[ -z "$message" && "$component" == api && -n "${replacement_targets:-}" ]]; then
+            local replacement_result
+            replacement_result=$(grep -Ex 'agent-replacements-(checked|unavailable)' "$evidence_dir/preflight-api.log") || replacement_result=
+            case "$replacement_result" in
+              agent-replacements-checked) ;;
+              agent-replacements-unavailable)
+                if [[ -f "$upgrade_evidence_dir/database-migration-handoff.json" ]]; then
+                  message="the application database schema cannot verify runtime replacements after migration. Keep writers stopped. Preserve the evidence and reconcile the application and migration database targets before resuming."
+                else
+                  warn "the installed database schema predates the runtime replacement check. Keep Agent deployments and draft edits frozen."
+                fi
+                ;;
+              *)
+                message="the API preflight did not confirm the runtime replacement check. No ${writer_qualifier}OCC writer was stopped. Preserve the evidence and keep stopped writers offline."
+                ;;
+            esac
+          fi
           if [[ -z "$message" && "$component" == worker && -n "${channel_targets:-}" ]] &&
             grep -qx channel-direct-egress-guard-unavailable "$evidence_dir/preflight-worker.log"; then
             warn "the selected controller image cannot forecast the channel direct-egress guard before the upgrade. The Worker runs the guard during activation."
@@ -1660,7 +1680,7 @@ run_preflight_jobs() {
           refusal=$(grep -m 1 -E '^Kubernetes Compute startup preflight (refused the candidate release|could not complete):' \
             "$evidence_dir/preflight-$component.log" | cut -c 1-600 || true)
           draft_refusals=
-          if [[ "$component" == api && -n "$drafts" ]]; then
+          if [[ "$component" == api && ( -n "$drafts" || -n "${replacement_targets:-}" ) ]]; then
             draft_refusals=$(node scripts/upgrade-startup-preflight.ts refusals \
               "$evidence_dir/preflight-api.log") || draft_refusals=
           fi
@@ -1700,6 +1720,14 @@ run_preflight_jobs() {
             fi
           elif [[ "$component" == migration ]]; then
             message="the selected controller image could not confirm database migration compatibility. See preflight-migration.log and preflight-migration-status.json in $evidence_dir. No additional OCC writer was stopped; reconcile the database history, migrator access, or database connectivity before retrying."
+          # On resume the API checks replacements without draft validation. A partial
+          # refusal log must not tell the operator that the old writers are serving.
+          elif [[ "$component" == api && -n "${replacement_targets:-}" ]] &&
+            { [[ -z "$drafts" && -n "$draft_refusals" ]] ||
+              grep -Fxq 'Runtime replacement preflight failed.' "$evidence_dir/preflight-api.log"; }; then
+            message="Cannot replace the recorded Agent revisions. Compare running Agents, Namespace readiness, active revisions and Configuration generations with the saved selection. Check database access and inspect preflight-api.log.${draft_refusals:+
+$draft_refusals}
+No ${writer_qualifier}OCC writer was stopped. Preserve the evidence and keep stopped writers offline while you reconcile the database and Agent revisions."
           elif [[ -n "$draft_refusals" ]]; then
             message="the selected controller image refuses to deploy $(grep -c '^Agent draft refused: ' "$evidence_dir/preflight-api.log") recorded Agent draft(s):
 $draft_refusals
@@ -1791,6 +1819,12 @@ migration_mode() {
 # migration.
 preflight_startup() {
   local preflight_action=${1:-job} expected_migration=${2:-} attempt=. writer_qualifier=''
+  local replacement_targets=''
+  # An empty file records an empty selection. A newly running Agent must still block resume.
+  if [[ -n "$runtime_image" && ! -f "$upgrade_evidence_dir/helm-started" &&
+        ( ! -f "$upgrade_evidence_dir/database-migration-handoff.json" || "$migration_history_checked" == 1 ) ]]; then
+    replacement_targets=$targets
+  fi
   ((resume == 0)) || writer_qualifier='additional '
   [[ "$evidence_dir" == "$upgrade_evidence_dir" ]] || attempt=${evidence_dir##*/}
   local suffix secret delete_options
@@ -1878,6 +1912,7 @@ preflight_startup() {
 preflight_resume() {
   local evidence_dir
   evidence_dir=$(mktemp -d "$upgrade_evidence_dir/upgrade-preflight-resume.XXXXXXXX")
+  progress "Created resume directory ${evidence_dir##*/}"
   preflight_resources=()
   preflight_children=()
   preflight_consumer_unknown=0
@@ -2694,17 +2729,16 @@ Stop or delete each running Agent without an active revision (occ --namespace NA
     "${occ_json[@]}" --namespace "$namespace_id" configuration get "$configuration_id" </dev/null \
       >"$prefix.configuration.json" ||
       die "cannot read Configuration $configuration_id of Agent $agent_id in Namespace $namespace_id to check its draft; no cluster changes were made."
-    jq -ec --arg namespaceId "$namespace_id" --arg agentId "$agent_id" \
-      --arg configurationId "$configuration_id" --arg executionMode "$execution_mode" \
-      --slurpfile agent "$prefix.agent.json" '
+    jq -ec --arg configurationId "$configuration_id" --argjson target "$target" --slurpfile agent "$prefix.agent.json" '
       select(.id == $configurationId and (.values | type) == "object") |
-      {namespaceId: $namespaceId, agentId: $agentId, name: $agent[0].name,
-        configurationId: $configurationId, executionMode: $executionMode, values: .values}
+      $target + {name: $agent[0].name, configurationId: $configurationId, generation: .generation, values: .values}
     ' "$prefix.configuration.json" >>"$agent_drafts" ||
       die "OCC returned no values for Configuration $configuration_id of Agent $agent_id; no cluster changes were made."
   done <"$targets"
 
   if [[ -n "$runtime_image" ]]; then
+  # Freeze the Configuration identity with each revision, even if draft values do not fit.
+  jq -c 'del(.name, .values)' "$agent_drafts" >"$targets"
   current_gateway=$(yq -er '.drivers.compute.configuration.images.gateway' "$evidence_dir/before-installation.yaml")
   current_agent=$(yq -er '.drivers.compute.configuration.images.agent' "$evidence_dir/before-installation.yaml")
   [[ "$runtime_image" != "$current_gateway" || "$runtime_image" != "$current_agent" ]] ||

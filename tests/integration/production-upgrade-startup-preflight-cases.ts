@@ -2741,6 +2741,152 @@ exec "$0.fixture" "$@"
     await assertStoppedBeforeWriters(f);
   });
 
+  // The API Job evaluates current PostgreSQL metadata. The wire fixture supplies
+  // rows, not admission decisions. It does not exercise SQL or installed workloads.
+  const replacementAgent = {
+    id: "ins_test",
+    supported: "true",
+    namespaceId: "ns_test",
+    agentId: "agt_test",
+    name: "Mail triage",
+    baselineRevisionId: "rev_old",
+    executionMode: "embedded",
+    configurationId: "cfg_agt_test",
+    generation: "1",
+    version: "2",
+    owner: "",
+  };
+  for (const staged of [true, false]) {
+    test(
+      staged
+        ? "runtime preflight refuses a staged active revision after the Harness selection changes"
+        : "runtime resume rechecks the selected Harness source and recorded Configuration before shutdown",
+      async (t) => {
+        if (skipWithoutHelm(t, realHelm)) {
+          return;
+        }
+        const agent = { ...replacementAgent, version: staged ? "8" : "2" };
+        const f = await fixture(t, {
+          agent: true,
+          chart: { installation: (installation) => installation },
+          databaseAnswer: () => ({ rows: [agent] }),
+        });
+        if (staged) {
+          await assert.rejects(
+            f.run("--preflight-only"),
+            /Agent agt_test .*active revision uses staged credentials/,
+          );
+          await assertStoppedBeforeWriters(f);
+          return;
+        }
+        // Preparation succeeds. Refuse the Worker preview before either writer stops.
+        await f.failNext("nonzero-worker-patch-preview");
+        await assert.rejects(f.run(), /Server-side dry-run did not confirm zero replicas/);
+        agent.owner = "token_service";
+        await assert.rejects(
+          f.run("--resume"),
+          /Agent agt_test .*draft selects a TokenService Harness source/,
+        );
+        agent.owner = "";
+        agent.generation = "2";
+        await assert.rejects(f.run("--resume"), /Cannot replace the recorded Agent revisions/);
+        await assertStoppedBeforeWriters(f);
+      },
+    );
+  }
+
+  for (const populated of [true, false]) {
+    test(
+      populated
+        ? "runtime resume rechecks the recorded Configuration after a separate migration"
+        : "runtime resume verifies even an empty selection after a separate migration",
+      async (t) => {
+        if (skipWithoutHelm(t, realHelm)) {
+          return;
+        }
+        assert.ok(realHelm);
+        let supported = populated;
+        let running = populated ? [replacementAgent] : [];
+        const { f } = await separateMigrationFixture(
+          t,
+          (context, options) =>
+            fixture(context, {
+              ...options,
+              controllerOnly: false,
+              agent: populated,
+              databaseAnswer: (query) => ({
+                rows: query.includes("FROM occ.agents")
+                  ? running
+                  : [{ id: "ins_test", supported: String(supported) }],
+              }),
+              preflightResults: {
+                "--check-for-installation": {
+                  phase: "Succeeded",
+                  log: '{"event":"migration.checked-for-installation","history":"completed"}\n',
+                },
+              },
+            }),
+          realHelm,
+          repository,
+        );
+        await assert.rejects(f.run(), { code: 3, stderr: /separate database deployment/ });
+
+        const resume = ["--resume", "--migration-history-checked"];
+        const values = join(f.directory, "values.json");
+        const originalValues = await readFile(values, "utf8");
+        const stopped = await f.state();
+
+        // Each refusal must point to its own private log, even after an earlier failed resume.
+        async function expectRefusal(message: RegExp, apiLog: RegExp) {
+          const before = new Set(await readdir(f.evidence));
+          const failure = await runForFailure(f.run, ...resume);
+          assert.equal(failure.code, 1);
+          assert.match(failure.stderr, message);
+
+          const created = (await readdir(f.evidence)).filter(
+            (name) => name.startsWith("upgrade-preflight-resume.") && !before.has(name),
+          );
+          assert.equal(created.length, 1);
+          const [directory] = created;
+          assert.ok(directory);
+          const notice = /^Upgrade: Created resume directory (\S+)/gm;
+          const reported = Array.from(failure.stderr.matchAll(notice), (match) => match[1]);
+          assert.deepEqual(reported, [directory]);
+          assert.match(await f.readEvidence(directory, "preflight-api.log"), apiLog);
+        }
+
+        if (!supported) {
+          // An older application schema is possible before migration. After the
+          // handoff, the migrator's completed history cannot vouch for the API connection.
+          await expectRefusal(
+            /application database schema cannot verify/,
+            /^agent-replacements-unavailable$/m,
+          );
+          supported = true;
+        }
+
+        // A restored copy can share the Installation ID but change a draft or
+        // introduce the first running Agent since the selection was recorded.
+        running = populated ? [{ ...replacementAgent, generation: "2" }] : [replacementAgent];
+        await expectRefusal(
+          /Cannot replace the recorded Agent revisions.*keep stopped writers offline/s,
+          /^Runtime replacement preflight failed\.$/m,
+        );
+        const refused = await f.state();
+        assert.equal(refused.api, 0);
+        assert.equal(refused.worker, 0);
+        assert.equal(await readFile(values, "utf8"), originalValues);
+        assert.deepEqual(refused.secret, stopped.secret);
+        assert.equal(existsSync(join(f.evidence, "helm-started")), false);
+        assert.equal(refused.helmSubmissions ?? 0, 0);
+
+        running = populated ? [replacementAgent] : [];
+        await runWithInjectedFault(f, "reject-helm-submission", ...resume);
+        assert.equal((await f.state()).helmSubmissions, 1);
+      },
+    );
+  }
+
   // A draft saved before the selected release retired one of its settings: deploy admission
   // refuses it, so before finding 2809 the upgrade moved the controller and then stopped at the
   // fleet deploy with the Agents on the old runtime. The API preflight Pod runs the selected

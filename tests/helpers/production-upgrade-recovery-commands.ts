@@ -1929,6 +1929,7 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
           id,
           namespaceId: fileArg("--namespace"),
           kind: "agent",
+          generation: 1,
           values: optionalField(state.configurationValues, String(id)) ?? {},
         });
       } else if (args.includes("deploy")) {
