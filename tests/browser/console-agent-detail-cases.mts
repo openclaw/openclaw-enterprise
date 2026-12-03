@@ -13,17 +13,15 @@ import type {
   Permission,
   ResourceKind,
   Role,
-  ChannelDirectoryLookupInput,
-  ChannelDirectoryResult,
 } from "../../packages/contracts/src/index.ts";
 import type { ControllerWorkspaceFilesAccess } from "../../apps/controller/src/gateway/contracts.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
-import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.mjs";
+import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
 import { apiErrorResponse, proxyErrorResponse } from "../helpers/api-error-response.ts";
 import { createConsoleAppFixture, type fileConsoleApp } from "../helpers/console-app.mjs";
 import { authenticatedHeaders } from "../helpers/auth-session.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import {
   AGENT_READ,
   apiRequests,
@@ -50,6 +48,7 @@ import {
   waitForEnabled,
   waitForInputValue,
   statusTone,
+  versionChooser,
 } from "./console-agents-browser-helpers.ts";
 import {
   trackSettledFetches,
@@ -70,6 +69,7 @@ import {
   DEPENDENCY_UNAVAILABLE,
   GENERIC_DENIAL,
   MALFORMED_REQUEST,
+  READ_UNAVAILABLE,
   RESOURCE_CONFLICT,
   STOP_REPEAT_CONFIRMATION,
   STOPPED_NO_VERSION,
@@ -83,6 +83,13 @@ import {
 import { SANDBOX_POLICY_READ_DENIED, NAMESPACE_UNAVAILABLE } from "../helpers/refusal-access.ts";
 import { liftRestriction, restrict } from "../helpers/iam-grants.ts";
 import { importConsoleModule } from "../helpers/console-browser-module.ts";
+import { responseTo } from "./console-action-helpers.ts";
+import {
+  type DirectoryData,
+  type LookupBody,
+  directoryResponse,
+  lookupBody,
+} from "../helpers/console-channel-directory.ts";
 
 function deferred<T>() {
   let resolve: (value: T | PromiseLike<T>) => void = () =>
@@ -1205,10 +1212,13 @@ export function registerDeletionAndNavigationCases(detailApp: ReturnType<typeof 
     assert.equal(backResponses.get(fixture.origin + wrongPath), 404);
     assert.equal(backResponses.get(fixture.origin + path), 200);
     await page.getByRole("heading", { name: "History Agent", exact: true }).first().waitFor();
-    await page
+    const versionRecord = page
       .getByRole("tabpanel", { name: "Deployment", exact: true })
-      .getByRole("heading", { name: "This version’s deployment record", exact: true })
-      .waitFor();
+      .locator(".version-deployment-record");
+    // The snapshot is readable, but this fixture has no deployment work for the selected version.
+    await versionRecord.getByText(READ_UNAVAILABLE, { exact: true }).waitFor();
+    assert.equal(await versionChooser(page).inputValue(), revision.id);
+    await versionRecord.getByRole("heading", { name: "Deployment record", exact: true }).waitFor();
     assert.ok(
       pathRequests(requests.slice(backRequestStart), "GET", `${path}/revisions/${revision.id}`)
         .length > 0,
@@ -2550,30 +2560,6 @@ export function registerSharingCredentialsAndChannelsCases(
     });
   }
 
-  type DirectoryBody = Omit<ChannelDirectoryLookupInput, "token"> & {
-    sourceId: string;
-    configurationId?: string;
-    agentId?: string;
-  };
-
-  function assertDirectoryBody(value: unknown): asserts value is DirectoryBody {
-    const entry = record(value);
-    assert.equal(typeof entry.sourceId, "string");
-    assert.ok(entry.kind === "users" || entry.kind === "channels");
-    for (const field of ["query", "cursor", "configurationId", "agentId"]) {
-      assert.ok(entry[field] === undefined || typeof entry[field] === "string");
-    }
-    if (entry.ids !== undefined) {
-      assert.ok(Array.isArray(entry.ids));
-      assert.ok(entry.ids.every((id: unknown) => typeof id === "string"));
-    }
-  }
-
-  function directoryBody(value: unknown): DirectoryBody {
-    assertDirectoryBody(value);
-    return value;
-  }
-
   test("Agent sharing reconciles a truncated committed response without replaying writes", async (t) => {
     let loseAgentBindingResponse = true;
     const fixture = await createConsoleAppFixture(t, {
@@ -3566,7 +3552,9 @@ export function registerSharingCredentialsAndChannelsCases(
     );
     const { page } = await newPage(t, fixture);
     const requests = apiRequests(page, fixture.origin);
-    const directoryBodies: DirectoryBody[] = [];
+    const directoryPath = `/namespaces/${namespace.id}/channel-directory/lookup`;
+    const directoryUrl = fixture.origin + directoryPath;
+    const directoryBodies: LookupBody[] = [];
     const releaseDirectory = deferred<void>();
     const releaseChangedQuery = deferred<void>();
     t.after(() => {
@@ -3574,61 +3562,53 @@ export function registerSharingCredentialsAndChannelsCases(
       releaseChangedQuery.resolve();
     });
     // The browser test owns Console selection and saved API state; only provider directory data is simulated.
-    await page.route(
-      `${fixture.origin}/namespaces/${namespace.id}/channel-directory/lookup`,
-      async (route) => {
-        const body = directoryBody(route.request().postDataJSON());
-        const ids = body.ids;
-        directoryBodies.push(body);
-        if (body.query === "pending") {
-          await releaseDirectory.promise;
-        }
-        if (body.query === "pending-query") {
-          await releaseChangedQuery.promise;
-        }
-        let nextCursor;
-        let candidates: ChannelDirectoryResult["candidates"];
-        if (body.kind === "users") {
-          candidates = [{ id: "UTEST123", name: "alex", displayName: "Alex" }];
-        } else if (body.query === "GENERALX") {
-          if (!body.cursor) {
-            candidates = Array.from({ length: 7 }, (_, index) => ({
-              id: `CUPPER11${index + 1}`,
-              name: `GENERALX-first-${index + 1}`,
-            }));
-            nextCursor = "upper-next";
-          } else if (body.cursor === "upper-next") {
-            candidates = [];
-            nextCursor = "upper-final";
-          } else {
-            candidates = [{ id: "CUPPER123", name: "GENERALX" }];
-          }
+    await page.route(directoryUrl, async (route) => {
+      const body = lookupBody(route.request().postDataJSON());
+      const ids = body.ids;
+      directoryBodies.push(body);
+      if (body.query === "pending") {
+        await releaseDirectory.promise;
+      }
+      if (body.query === "pending-query") {
+        await releaseChangedQuery.promise;
+      }
+      let nextCursor: DirectoryData["nextCursor"];
+      let candidates: DirectoryData["candidates"];
+      if (body.kind === "users") {
+        candidates = [{ id: "UTEST123", name: "alex", displayName: "Alex" }];
+      } else if (body.query === "GENERALX") {
+        if (!body.cursor) {
+          candidates = Array.from({ length: 7 }, (_, index) => ({
+            id: `CUPPER11${index + 1}`,
+            name: `GENERALX-first-${index + 1}`,
+          }));
+          nextCursor = "upper-next";
+        } else if (body.cursor === "upper-next") {
+          candidates = [];
+          nextCursor = "upper-final";
         } else {
-          candidates = [
-            { id: "CEXIST123", name: "existing-room" },
-            { id: "CTEST456", name: "release-room" },
-            { id: "CGENERAL", name: "general" },
-            { id: "CUPPER123", name: "GENERALX" },
-          ];
+          candidates = [{ id: "CUPPER123", name: "GENERALX" }];
         }
-        await route.fulfill({
-          status: 200,
-          contentType: "application/json",
-          body: JSON.stringify({
-            data: {
-              workspaceId: "TTEST123",
-              workspaceName: "Test workspace",
-              candidates: ids
-                ? candidates.filter((candidate) => ids.includes(candidate.id))
-                : candidates,
-              complete: !nextCursor,
-              ...(nextCursor ? { nextCursor } : {}),
-            },
-            meta: { requestId: "req_test_slack_directory" },
-          }),
-        });
-      },
-    );
+      } else {
+        candidates = [
+          { id: "CEXIST123", name: "existing-room" },
+          { id: "CTEST456", name: "release-room" },
+          { id: "CGENERAL", name: "general" },
+          { id: "CUPPER123", name: "GENERALX" },
+        ];
+      }
+      await route.fulfill(
+        directoryResponse({
+          workspaceId: "TTEST123",
+          workspaceName: "Test workspace",
+          candidates: ids
+            ? candidates.filter((candidate) => ids.includes(candidate.id))
+            : candidates,
+          complete: !nextCursor,
+          ...(nextCursor ? { nextCursor } : {}),
+        }),
+      );
+    });
 
     const channelsUrl = detailUrl(fixture, namespace.id, agent.id, "draft", "channels");
     await login(page, fixture, channelsUrl);
@@ -3676,9 +3656,9 @@ export function registerSharingCredentialsAndChannelsCases(
     await channelSearch.press("Escape");
     const pendingDirectory = page.waitForRequest(
       (request) =>
-        request.url() === `${fixture.origin}/namespaces/${namespace.id}/channel-directory/lookup` &&
+        request.url() === directoryUrl &&
         request.method() === "POST" &&
-        directoryBody(request.postDataJSON()).query === "pending",
+        lookupBody(request.postDataJSON()).query === "pending",
       { timeout: 10_000 },
     );
     await channelSearch.press("ArrowDown");
@@ -3701,9 +3681,9 @@ export function registerSharingCredentialsAndChannelsCases(
     // Changing the query also aborts the exact held request, independently of dismissal.
     const changingQuery = page.waitForRequest(
       (request) =>
-        request.url() === `${fixture.origin}/namespaces/${namespace.id}/channel-directory/lookup` &&
+        request.url() === directoryUrl &&
         request.method() === "POST" &&
-        directoryBody(request.postDataJSON()).query === "pending-query",
+        lookupBody(request.postDataJSON()).query === "pending-query",
       { timeout: 10_000 },
     );
     await channelSearch.fill("pending-query");
@@ -3736,15 +3716,8 @@ export function registerSharingCredentialsAndChannelsCases(
     assert.equal(await channelSearch.evaluate((input) => input === document.activeElement), true);
     assert.equal(await channelSearch.inputValue(), "general");
     assert.equal(await channelSearch.getAttribute("aria-activedescendant"), null);
-    const directoryPath = `/namespaces/${namespace.id}/channel-directory/lookup`;
-    const directoryResponse = () =>
-      page.waitForResponse(
-        (response) =>
-          response.url() === `${fixture.origin}${directoryPath}` &&
-          response.request().method() === "POST",
-      );
     const beforeReopen = pathRequests(requests, "POST", directoryPath).length;
-    const reopened = directoryResponse();
+    const reopened = responseTo(page, "POST", directoryUrl);
     await channelSearch.press("ArrowDown");
     assert.equal((await reopened).status(), 200);
     await channelPicker.locator('[role="option"].active').waitFor();
@@ -3762,7 +3735,7 @@ export function registerSharingCredentialsAndChannelsCases(
     );
     assert.equal(pathRequests(requests, "POST", directoryPath).length, beforeReopen + 1);
     await channelSearch.press("Escape");
-    const clicked = directoryResponse();
+    const clicked = responseTo(page, "POST", directoryUrl);
     await channelSearch.click();
     assert.equal((await clicked).status(), 200);
     await channelPicker.getByRole("option", { name: /general.*CGENERAL/ }).waitFor();
@@ -3805,10 +3778,20 @@ export function registerSharingCredentialsAndChannelsCases(
     await channelPicker.getByRole("button", { name: "Next page" }).click();
     await channelPicker.getByRole("option", { name: /GENERALX.*CUPPER123/ }).click();
     assert.equal(await slackSelectionValue(channelSearch), "CEXIST123, CUPPER123");
-    assert.ok(directoryBodies.some((body) => body.ids?.[0] === "GENERALX"));
-    assert.ok(directoryBodies.some((body) => body.query === "GENERALX" && !body.ids));
-    assert.ok(
-      directoryBodies.some((body) => body.query === "GENERALX" && body.cursor === "upper-next"),
+    const channelLookup = {
+      provider: "slack",
+      sourceId: botSecret.id,
+      kind: "channels",
+      configurationId: agent.configurationId,
+    };
+    assert.deepEqual(
+      directoryBodies.filter((body) => body.ids?.includes("GENERALX") || body.query === "GENERALX"),
+      [
+        { ...channelLookup, ids: ["GENERALX"] },
+        { ...channelLookup, query: "GENERALX" },
+        { ...channelLookup, query: "GENERALX", cursor: "upper-next" },
+        { ...channelLookup, query: "GENERALX", cursor: "upper-final" },
+      ],
     );
     await channelPicker.getByRole("button", { name: "Remove CUPPER123", exact: true }).click();
     await channelSearch.fill("CTEST456");
@@ -3835,44 +3818,24 @@ export function registerSharingCredentialsAndChannelsCases(
     await channelDialog
       .getByText("Choose specific people or select Everyone in these channels.")
       .waitFor();
-    assert.equal(
-      pathRequests(
-        requests,
-        "PATCH",
-        `/namespaces/${namespace.id}/configurations/${agent.configurationId}`,
-      ).length,
-      0,
-    );
+    const configurationPath = `/namespaces/${namespace.id}/configurations/${agent.configurationId}`;
+    assert.equal(pathRequests(requests, "PATCH", configurationPath).length, 0);
     await channelDialog
       .getByLabel("Who can use the agent in these channels?")
       .selectOption("everyone");
     // Unselected search text is never part of the Configuration save.
     await channelSearch.fill("unselected search text");
-    const savedChannels = page.waitForResponse(
-      (response) =>
-        response
-          .url()
-          .endsWith(`/namespaces/${namespace.id}/configurations/${agent.configurationId}`) &&
-        response.request().method() === "PATCH",
-    );
+    const savedChannels = responseTo(page, "PATCH", fixture.origin + configurationPath);
     await channelDialog.getByRole("button", { name: "Save configuration" }).click();
     assert.equal((await savedChannels).status(), 200);
-    const configuration = await fixture.request(
-      "GET",
-      `/namespaces/${namespace.id}/configurations/${agent.configurationId}`,
-    );
+    const configuration = await fixture.request("GET", configurationPath);
     assert.deepEqual(Object.keys(record(slackSettings(configuration).channels)), [
       "CEXIST123",
       "CTEST456",
     ]);
-    assert.ok(
-      directoryBodies.some(
-        (body) =>
-          body.sourceId === botSecret.id &&
-          body.kind === "channels" &&
-          body.configurationId === agent.configurationId &&
-          body.ids?.[0] === "CTEST456",
-      ),
+    assert.deepEqual(
+      directoryBodies.find((body) => body.ids?.[0] === "CTEST456"),
+      { ...channelLookup, ids: ["CTEST456"] },
     );
     await page.getByRole("button", { name: "Edit Slack" }).click();
     await page
@@ -3929,56 +3892,40 @@ export function registerSharingCredentialsAndChannelsCases(
     await page.route(
       `${fixture.origin}/namespaces/${namespace.id}/channel-directory/lookup`,
       async (route) => {
-        const body = directoryBody(route.request().postDataJSON());
+        const body = lookupBody(route.request().postDataJSON());
         const ids = body.ids;
         const candidates =
           body.kind === "channels"
             ? [{ id: "CEXIST123", name: "existing-room" }]
             : [{ id: "UTEST123", name: "alex", displayName: "Alex" }];
-        await route.fulfill({
-          status: 200,
-          contentType: "application/json",
-          body: JSON.stringify({
-            data: {
-              workspaceId: "TTEST123",
-              candidates: ids
-                ? candidates.filter((candidate) => ids.includes(candidate.id))
-                : candidates,
-              complete: true,
-            },
-            meta: { requestId: "req_qualified_slack" },
+        await route.fulfill(
+          directoryResponse({
+            workspaceId: "TTEST123",
+            candidates: ids
+              ? candidates.filter((candidate) => ids.includes(candidate.id))
+              : candidates,
+            complete: true,
           }),
-        });
+        );
       },
     );
     const url = detailUrl(fixture, namespace.id, agent.id, "draft", "channels");
     await login(page, fixture, url);
     await page.getByRole("button", { name: "Edit Slack" }).click();
     const dialog = page.getByRole("dialog", { name: "Edit Slack" });
-    assert.deepEqual(
-      (
-        await slackSelectionValue(dialog.getByRole("combobox", { name: "Channels", exact: true }))
-      ).split(", "),
-      channelIds,
-    );
-    assert.deepEqual(
-      new Set(
-        (
-          await slackSelectionValue(
-            dialog.getByRole("combobox", { name: "Allowed people in these channels", exact: true }),
-          )
-        ).split(", "),
-      ),
-      new Set(channelUsers),
-    );
-    assert.deepEqual(
-      (
-        await slackSelectionValue(
-          dialog.getByRole("combobox", { name: "Allowed people in direct messages", exact: true }),
-        )
-      ).split(", "),
-      dmUsers,
-    );
+    async function expectSavedTargets() {
+      const selected = async (name: string) => {
+        const input = dialog.getByRole("combobox", { name, exact: true });
+        return (await slackSelectionValue(input)).split(", ");
+      };
+      assert.deepEqual(await selected("Channels"), channelIds);
+      assert.deepEqual(
+        new Set(await selected("Allowed people in these channels")),
+        new Set(channelUsers),
+      );
+      assert.deepEqual(await selected("Allowed people in direct messages"), dmUsers);
+    }
+    await expectSavedTargets();
     for (const [label, candidate] of [
       ["Channels", /existing-room.*CEXIST123/],
       ["Allowed people in these channels", /Alex.*UTEST123/],
@@ -3989,44 +3936,13 @@ export function registerSharingCredentialsAndChannelsCases(
       await search.locator("..").locator("..").getByRole("option", { name: candidate }).click();
     }
     assert.equal(await dialog.locator('.slack-directory-chip[data-value="CEXIST123"]').count(), 0);
-    assert.deepEqual(
-      (
-        await slackSelectionValue(dialog.getByRole("combobox", { name: "Channels", exact: true }))
-      ).split(", "),
-      channelIds,
-    );
-    assert.deepEqual(
-      new Set(
-        (
-          await slackSelectionValue(
-            dialog.getByRole("combobox", { name: "Allowed people in these channels", exact: true }),
-          )
-        ).split(", "),
-      ),
-      new Set(channelUsers),
-    );
-    assert.deepEqual(
-      (
-        await slackSelectionValue(
-          dialog.getByRole("combobox", { name: "Allowed people in direct messages", exact: true }),
-        )
-      ).split(", "),
-      dmUsers,
-    );
+    await expectSavedTargets();
     await dialog.getByLabel("Require a mention").uncheck();
-    const saved = page.waitForResponse(
-      (response) =>
-        response
-          .url()
-          .endsWith(`/namespaces/${namespace.id}/configurations/${agent.configurationId}`) &&
-        response.request().method() === "PATCH",
-    );
+    const configurationPath = `/namespaces/${namespace.id}/configurations/${agent.configurationId}`;
+    const saved = responseTo(page, "PATCH", fixture.origin + configurationPath);
     await dialog.getByRole("button", { name: "Save configuration" }).click();
     assert.equal((await saved).status(), 200);
-    const configuration = await fixture.request(
-      "GET",
-      `/namespaces/${namespace.id}/configurations/${agent.configurationId}`,
-    );
+    const configuration = await fixture.request("GET", configurationPath);
     const persisted = slackSettings(configuration);
     const persistedChannels = record(persisted.channels);
     assert.deepEqual(Object.keys(persistedChannels), channelIds);

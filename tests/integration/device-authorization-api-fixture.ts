@@ -67,8 +67,6 @@ export async function createFixture(
   let runtime: Awaited<ReturnType<typeof loadInstallationFile>> = undefined;
   if (native) {
     const configuration = buildSandboxInstallation();
-    Reflect.deleteProperty(configuration.drivers, "credential_gateway");
-    Reflect.deleteProperty(configuration.backend[0]?.drivers ?? {}, "credential_gateway");
     Object.assign(configuration.drivers, { token_service: { id: "occ", configuration: {} } });
     if (ceiling !== undefined) {
       Reflect.deleteProperty(configuration.drivers.compute.configuration.network, "gatewayClients");

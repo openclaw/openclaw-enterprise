@@ -1,6 +1,11 @@
 import { execFileSync } from "node:child_process";
 
-import { repository, validateCi, validateCompletedCiRun } from "./container-release/admission.ts";
+import {
+  isStandaloneImagePublisher,
+  repository,
+  validateCi,
+  validateCompletedCiRun,
+} from "./container-release/admission.ts";
 import { field, shaPattern } from "./container-release/metadata.ts";
 
 function readMetadata(endpoint: string, label: string): unknown {
@@ -38,7 +43,18 @@ function positiveInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }
 
-function requireMainTip(sourceSha: string) {
+function verifySource(sourceSha: string) {
+  if (isStandaloneImagePublisher(process.env)) {
+    const comparison = readMetadata(
+      `compare/${sourceSha}...main`,
+      "the selected commit in main history",
+    );
+    const status = field(comparison, "status");
+    if (status !== "ahead" && status !== "identical") {
+      throw new Error("Source must remain in main history.");
+    }
+    return;
+  }
   const ref = readMetadata("git/ref/heads/main", "the Enterprise main ref");
   const tip = field(field(ref, "object"), "sha");
   if (field(ref, "ref") !== "refs/heads/main" || typeof tip !== "string" || !shaPattern.test(tip)) {
@@ -129,7 +145,7 @@ function main() {
     );
   }
 
-  requireMainTip(sourceSha);
+  verifySource(sourceSha);
   const workflow = readMetadata("actions/workflows/ci.yml", "the CI workflow");
   if (!positiveInteger(field(workflow, "id"))) {
     throw new Error("Could not verify the workflow ID. Check the CI workflow in GitHub.");
@@ -173,7 +189,7 @@ function main() {
       `CI does not qualify this commit.${observedResults(workflow, run, current.run, jobs, sourceSha, id)} Inspect ${attemptUrl}`,
     );
   }
-  requireMainTip(sourceSha);
+  verifySource(sourceSha);
   process.stdout.write(`${JSON.stringify({ source_sha: sourceSha, ci_run_id: String(id) })}\n`);
 }
 

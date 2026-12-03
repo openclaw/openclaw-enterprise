@@ -55,17 +55,15 @@ fallbacks remain. This story simulates the API and does not deploy a runtime.
 ## Correct a model configuration draft
 
 Open **Pages → Create Agent → Enter another model ID** (`createModelManual`).
-Select a listed Codex model, then open **Advanced settings → Configuration JSON**.
-Change only `plugins.allow` to each of `"codex"`, `7`, `null`, and `["keep-plugin", 7]`.
-For each value, select **Choose a model from the list**. Check that the editor
-receives focus and describes how to correct `plugins.allow`. The raw JSON and
-manual model choice must remain unchanged. Change **Model ID** and leave the
-field: the editor must show the same error and retain both drafts.
+Follow the [story steps](public/scenario-groups/create-agent.mts) at 1440 and
+390 px without creating an Agent. With invalid `plugins.allow`, try switching
+to the list, then edit Model ID and press Tab. Both drafts should survive.
+Correct the JSON and retry.
 
-Correct the field to `[]` or `["keep-plugin"]`, or remove it. Retry the switch
-and select `gpt-6-sol`, then `gpt-6-luna`. Check the JSON primary model and confirm
-that whole plugin entries remain. Repeat at 1440 px and 390 px. Do not create an
-Agent. Capture the error and successful retry; this is simulated UI evidence only.
+Test Undo and Redo after changing the model, confirming **Reset template**,
+restoring the plugin and applying channel settings. Check that discarded edits
+stay gone and the Agent name survives. Canceling a reset or confirming one
+that changes nothing should preserve Undo and Redo history.
 
 ## Return to an offscreen Configuration selection
 
@@ -106,28 +104,56 @@ more. Focus should stay where you put it.
 Repeat this resize check in **Pages → Agent detail → Plugins Required Fields**.
 Enter a typo in **Plugin selections JSON** and press **Save plugin selections**.
 
-In **Pages → Agent detail → Plugins Draft**, set **Plugin selections JSON** to
-`{}`. Check that the summary reports zero. Open **Configure plugins** and
-check that **Configured** also reports zero. Choose **Done** and replace the
-draft with `[`. The summary should tell you which field to fix. Reopen the
-picker. **Configured** should explain the missing catalog credential without
-showing a count or inviting you to add a plugin. Choose **Done**, enter
-`{"sample":{"enabled":false}}`, and check that the summary and **Configured**
-both count the disabled plugin once.
+In **Pages → Agent detail → Plugins Tool Refusal**, start after the simulated
+save fails. Edit **Plugin selections JSON**. After each edit, check the summary
+and **Configure plugins → Configured**. Choose **Done** to return to JSON.
+
+- Enter `{}`. Both report zero.
+- Enter `[`. The summary identifies the field to fix. **Configured** explains
+  the missing catalog credential without a count or invitation to add a plugin.
+- Enter `{"sample":{"enabled":false}}`. Both count the disabled plugin once.
 
 On a saved Agent with a working catalog, repeat the invalid edit at 390 px.
 **Configured** should direct you to **Done** and the JSON editor. In **Available**,
 open a plugin. Check that it has no **Not selected** label. Use the keyboard to
 activate **Back to plugins**. Focus should return to **Search plugins**.
 
-On the same signed-in Agent, restore readable JSON and open a plugin whose tools
-are still loading. At 390 px, focus **Back to plugins** before the tool list
-arrives. When the tools appear, focus should remain on **Back to plugins**.
-Press Enter. The list should return with **Search plugins** focused. Open another
-plugin and move focus to **Done** while its tools load. Check that focus stays
-on **Done**.
+Restore valid JSON on that signed-in Agent. At 390 px, open a plugin and focus
+**Back to plugins** while tools load. Focus should stay there when they arrive.
+Press Enter to return to the list with **Search plugins** focused. Open another
+plugin and check that **Done** also keeps focus through loading.
+
+At 1440 and 390 px, open a plugin with a saved tool override on the signed-in Agent. Tab to
+**Tool policy** while the tool shows its ID. When its name appears, Enter
+should open that policy. Repeat, moving back to **Filter tools** with Shift+Tab.
+Focus should stay there.
+
+At both widths, open **Pages → Agent detail → Saved Tool Policy While
+Loading**. Reset or reload before each check. In **Calendar**, find
+`app_calendar/create_event` while tools load. Close without saving.
+
+- Tab from **Filter tools** past the summary to its checkbox. After loading,
+  Space should toggle only this override.
+- Tab from **Filter tools** to the summary. Press Enter and Tab past the checkbox
+  to Enable. The dropdown should keep focus and its value after loading.
+- In the tool policy, Tab to **Set reviewer for all tools**. Focus should stay
+  visible there when **Create event** appears. Enter should reach Calendar’s
+  default reviewer without changing the draft.
+- Press the summary outside the switch. Release in place after loading. Only
+  **Create event** should open.
+- Repeat, releasing over **Delete event**. Both should stay closed.
+- Hold the checkbox, follow it if it shifts, and release on it after loading.
+  Only **Create event** should toggle, once.
+- Repeat, releasing outside. Neither override should change.
+- Hold **Enable plugin** while loading. Release on it to disable **Calendar**.
+  Repeat, releasing outside. **Calendar** should stay enabled.
 
 In **Pages → Create Agent → Load plugin tools**, choose **Add Calendar**.
+Open **Tool policy** for **Create event**. Choose **Set reviewer for all tools**
+and check that focus moves to Calendar's default reviewer. Select **Human**.
+The tool's reviewer should now show **Human** and remain disabled. Switch the
+default back to **Inherit Harness reviewer**. The tool should show
+**Harness default**.
 Under **Plugin policies**, check that selectors on each row line up even when
 a label wraps. At 390 px, check that the fields stack in the same order.
 Tab to **Filter tools** and type `create`. Check that the field stays in place when

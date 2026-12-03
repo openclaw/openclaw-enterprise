@@ -89,6 +89,10 @@ export function driverHasCapabilityContract(driver: Driver): boolean {
         "getRefreshStatus",
         "removeSource",
       ].every((operation) => typeof candidate[operation] === "function") &&
+      ((candidate.prepareClientSecret === undefined &&
+        candidate.recoverClientSecret === undefined) ||
+        (typeof candidate.prepareClientSecret === "function" &&
+          typeof candidate.recoverClientSecret === "function")) &&
       validClientScopes(candidate.clientScopes)
     );
   }
@@ -212,6 +216,7 @@ export function driverHasCapabilityContract(driver: Driver): boolean {
   if (driver.capability === "channel") {
     return (
       typeof candidate.enableRouting === "function" &&
+      typeof candidate.directoryContextSchema === "function" &&
       typeof candidate.lookupDirectory === "function" &&
       (candidate.validateCredentials === undefined ||
         typeof candidate.validateCredentials === "function")

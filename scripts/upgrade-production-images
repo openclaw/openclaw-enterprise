@@ -1628,10 +1628,10 @@ run_preflight_jobs() {
               "$evidence_dir/preflight-migration.log" >/dev/null 2>&1 ||
               message="the selected controller image did not report a successful guarded database migration check; no ${writer_qualifier}OCC writer was stopped. Inspect preflight-migration.log in $evidence_dir and select an image that supports --check-for-installation."
           elif [[ "$component" == migration ]]; then
-            jq -Rse 'split("\n") | any(.[]; try (fromjson |
-              .event == "migration.checked" and (.history | type == "string")) catch false)' \
-              "$evidence_dir/preflight-$component.log" >/dev/null 2>&1 ||
-              message="the migration preflight succeeded without migration.checked; no additional OCC writer was stopped."
+            # Standalone checks validate installed history after cleanup.
+            ((migration_check_only)) || migration_history_result migration.checked \
+              "$evidence_dir/preflight-migration.log" inline >/dev/null 2>&1 ||
+              message="the migration preflight did not report a consistent migration.checked result; no additional OCC writer was stopped. Inspect preflight-migration.log in $evidence_dir."
           else
             grep -qx installation-startup-ready "$evidence_dir/preflight-$component.log" ||
               message="the $component startup preflight succeeded without its result line; no ${writer_qualifier}OCC writer was stopped."
@@ -1664,12 +1664,36 @@ run_preflight_jobs() {
             draft_refusals=$(node scripts/upgrade-startup-preflight.ts refusals \
               "$evidence_dir/preflight-api.log") || draft_refusals=
           fi
-          if [[ "$component" == migration && -n "${guarded_migration_id:-}" ]]; then
-            if [[ "$phase" == Failed && "$logs_status" == 0 ]] && jq -Rse '
+          local migration_failure=''
+          if [[ "$component" == migration && "$phase" == Failed && "$logs_status" == 0 ]]; then
+            migration_failure=$(jq -Rsr '
               [split("\n")[] | fromjson? | objects |
-                select(.event | strings | startswith("migration.")) | [.event, .code]]
-                == [["migration.failed", "MIGRATION_HISTORY_UNSUPPORTED"]]
-            ' "$evidence_dir/preflight-migration.log" >/dev/null 2>&1; then
+                select(.event | strings | startswith("migration.")) | [.event, .code]] |
+              if . == [["migration.failed", "MIGRATION_HISTORY_UNSUPPORTED"]] then "unsupported"
+              elif . == [["migration.failed", "MIGRATION_DEVICE_LOGIN_PENDING"]] then "login"
+              elif . == [["migration.failed", "MIGRATION_CREDENTIAL_CUTOVER_BLOCKED"]] then "cutover"
+              elif . == [["migration.failed", "MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED"]] then "oauth"
+              elif . == [["migration.failed", "MIGRATION_OAUTH_CONNECTIONS_PENDING"]] then "connections"
+              else empty end
+            ' "$evidence_dir/preflight-migration.log" 2>/dev/null) || migration_failure=''
+          fi
+          # A failed child can be observed before the Job reaches a terminal condition.
+          if [[ "$migration_failure" == login || "$migration_failure" == cutover || "$migration_failure" == oauth || "$migration_failure" == connections ]] && ! jq -e '
+            [.status.conditions[]? | select(.status == "True") | .type] |
+            any(. == "Failed") and all(. != "Complete" and . != "SuccessCriteriaMet")
+          ' "$evidence_dir/preflight-migration-job-status.json" >/dev/null 2>&1; then
+            migration_failure=''
+          fi
+          if [[ "$migration_failure" == connections ]]; then
+            message="retained OAuth consent or template-backed Sources block migration 0097 (MIGRATION_OAUTH_CONNECTIONS_PENDING). No ${writer_qualifier}OCC writer was stopped. Ask the credential owner to retire affected Sources on the installed release and confirm consent cleanup before retrying. Keep any stopped writers stopped."
+          elif [[ "$migration_failure" == oauth ]]; then
+            message="confidential OAuth Clients block migration 0097 (MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED). No ${writer_qualifier}OCC writer was stopped. Ask the Client owner to remove affected Clients on the installed release and confirm private-material cleanup before retrying. Keep any stopped writers stopped."
+          elif [[ "$migration_failure" == cutover ]]; then
+            message="unresolved credential cutover prerequisites block migration 0095 (MIGRATION_CREDENTIAL_CUTOVER_BLOCKED). No ${writer_qualifier}OCC writer was stopped. Retire active Credential Gateway delivery, settle pending work, revoke legacy ServiceAccount PATs, and resolve any retained OAuth custody or standalone Repository revisions on the installed release as in docs/guides/deploy/production-upgrade-credentials.md before retrying. See preflight-migration.log in $evidence_dir. Keep any stopped writers stopped."
+          elif [[ "$migration_failure" == login ]]; then
+            message="outstanding Codex device logins block the upgrade (MIGRATION_DEVICE_LOGIN_PENDING). No ${writer_qualifier}OCC writer was stopped. Cancel the logins if the old controller is available or wait for them to expire. Keep any stopped writers stopped."
+          elif [[ "$component" == migration && -n "${guarded_migration_id:-}" ]]; then
+            if [[ "$migration_failure" == unsupported ]]; then
               message="the selected controller image does not support the installed database history (MIGRATION_HISTORY_UNSUPPORTED). No ${writer_qualifier}OCC writer was stopped. Preserve the database and select an image verified against this history. See preflight-migration.log and preflight-migration-status.json in $evidence_dir."
             else
               message="the selected controller image failed the guarded database migration check for the expected Installation. See preflight-migration.log and preflight-migration-status.json in $evidence_dir. No ${writer_qualifier}OCC writer was stopped. Confirm that the image supports --check-for-installation and reconcile the migrator connection or database history before retrying."
@@ -2050,18 +2074,26 @@ rendered_helm_hooks() {
 
 migration_history_result() {
   # kubectl combines stdout with the migrator's stderr telemetry. Ignore only
-  # the stock telemetry record, then count result events before checking history.
-  jq -Rser --arg event "$1" '
+  # the expected stock telemetry. A failure contradicts any successful result.
+  jq -Rser --arg event "$1" --arg mode "${3:-installed}" '
     def stock_telemetry:
       keys == ["event", "service", "severity", "time"] and
       .service == "occ-migration" and .severity == "INFO" and
       (.time | type == "string" and
         test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z\\z"));
+    def result_event:
+      .event == "migration.checked" or .event == "migration.checked-for-installation" or
+      .event == "migration.completed";
     [split("\n")[] | (try fromjson catch empty) |
-      select(type == "object" and .event == $event) |
-      select(stock_telemetry | not)] |
-    select(length == 1) | .[0].history |
-    select(type == "string" and . != "empty" and test("\\A[A-Za-z][A-Za-z0-9]{0,79}\\z"))
+      objects | select(.event == "migration.failed" or
+        (result_event and (stock_telemetry | not)))] |
+    select(length == 1 and .[0].event == $event) | .[0].history |
+    # Inline preflight can report empty or a legacy name. Separate upgrades
+    # require the installed history identifier recorded in the handoff.
+    select(type == "string") |
+    if $mode == "inline" then select(test("\\S"))
+    else select(. != "empty" and test("\\A[A-Za-z][A-Za-z0-9]{0,79}\\z"))
+    end
   ' "$2"
 }
 
@@ -2374,8 +2406,9 @@ run_migration_stage() {
       local reason="the apply Job did not succeed with a valid migration result."
       # Report a recognized failure without copying arbitrary Job output to the terminal.
       if [[ "$terminal_phase" == Failed ]] && jq -Rse '
-        [split("\n")[] | fromjson? | objects | select(.event == "migration.failed") | .code]
-          == ["MIGRATION_DATABASE_BUSY"]
+        [split("\n")[] | fromjson? | objects |
+          select(.event | strings | startswith("migration.")) | [.event, .code]]
+          == [["migration.failed", "MIGRATION_DATABASE_BUSY"]]
       ' "$evidence_dir/preflight-migration.log" >/dev/null 2>&1; then
         reason="the apply Job reported a conflicting database lock (MIGRATION_DATABASE_BUSY). Check outstanding transactions."
       fi
@@ -3266,6 +3299,17 @@ if ((helm_complete == 0)); then
       fi
     done
   }
+  observe_stopped_writer() {
+    local component=$1 deployment="openclaw-enterprise-$1"
+    quiescence_remaining
+    "${kube[@]}" --request-timeout="${remaining_seconds}s" --namespace "$namespace" get "deployment/$deployment" --output json \
+      >"$evidence_dir/quiescence-$component-deployment.json" || return "$?"
+    jq -es --arg deployment "$deployment" --slurpfile observed "$evidence_dir/observed-$component-deployment.json" '
+      length == 1 and (.[0] |
+        .metadata.name == $deployment and .metadata.uid == $observed[0].metadata.uid and
+        .metadata.deletionTimestamp == null and .spec.replicas == 0)
+    ' "$evidence_dir/quiescence-$component-deployment.json" >/dev/null
+  }
   writer_stop_patch() {
     # Test and scale atomically: a replacement or concurrent edit must not be stopped.
     jq '[
@@ -3365,6 +3409,10 @@ if ((helm_complete == 0)); then
     if jq -e '.spec.replicas == 0' "$evidence_dir/observed-$component-deployment.json" >/dev/null; then
       continue
     fi
+    if [[ "$component" == worker ]]; then
+      observe_stopped_writer api ||
+        die "Could not confirm zero replicas for the original API Deployment. No Worker stop was requested by this attempt. Preserve the evidence and reconcile the API stop before resuming.${stop_recovery_note:+ $stop_recovery_note}"
+    fi
     deployment="openclaw-enterprise-$component"
     quiescence_remaining
     # Keep the submitted request and the observation it uses together on refusal.
@@ -3421,14 +3469,8 @@ PYTHON
     require_migration_handoff
   fi
   for component in api worker; do
-    quiescence_remaining
-    "${kube[@]}" --request-timeout="${remaining_seconds}s" --namespace "$namespace" get "deployment/openclaw-enterprise-$component" --output json \
-      >"$evidence_dir/quiescence-$component-deployment.json"
-    jq -e --slurpfile observed "$evidence_dir/observed-$component-deployment.json" '
-      .metadata.uid == $observed[0].metadata.uid and
-      .metadata.deletionTimestamp == null and .spec.replicas == 0
-    ' "$evidence_dir/quiescence-$component-deployment.json" >/dev/null ||
-      die "OCC identity or replicas changed during quiescence; migration was not started."
+    observe_stopped_writer "$component" ||
+      die "Could not confirm zero replicas for the original OCC $component Deployment after drain. This attempt stopped before migration or Helm submission. Preserve the evidence and reconcile writer status before resuming."
     if ((existing_handoff)); then
       require_migration_handoff_writer "$component" "$evidence_dir/quiescence-$component-deployment.json"
     fi
@@ -4266,6 +4308,9 @@ jq -e --arg recovered "$recovered_revision" --slurpfile submission "$evidence_di
   : >"$evidence_dir/completed"
 ) ||
   die "could not record upgrade completion; preserve the evidence and investigate before recovery."
+if [[ -n "$runtime_image" ]] && ((target_count > 0)); then
+  progress "Keep workspace writes paused until each edited file you read through the replacement Gateway matches your saved copy."
+fi
 if [[ "$channel_egress_enabled" == true ]]; then
   printf 'Upgrade and channel transition complete. See channel-agent-operations.json in the evidence directory for Agent deployment results.\n'
 elif [[ -n "$runtime_image" && -n "$controller_image" && "$controller_image" != "$current_controller" ]]; then

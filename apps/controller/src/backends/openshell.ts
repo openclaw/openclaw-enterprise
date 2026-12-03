@@ -74,10 +74,14 @@ export class OpenShellGateway {
     return created;
   }
 
+  get hasOperatorCredentials(): boolean {
+    return !!(this.configuration.operatorTls || this.injectedClient?.revealSecret);
+  }
+
   /** Export uses a distinct operator identity without broadening ordinary RPC authority. */
   credentialClientForNamespace(
     namespace: string,
-  ): Pick<OpenShellGatewayClient, "getProviderCredential"> {
+  ): Pick<OpenShellGatewayClient, "getProviderCredential" | "revealSecret"> {
     if (this.injectedClient !== undefined) {
       return this.injectedClient;
     }
@@ -209,6 +213,16 @@ export function createOpenShellBackend(
     client: new OpenShellGateway(definition.configuration, selection),
     drivers: Object.freeze({ ...definition.drivers }),
   });
+}
+
+export function isOpenShellGatewayEligible(
+  backend: OpenShellBackendDefinition | undefined,
+): boolean {
+  const { endpoint, auth } = backend?.configuration ?? {};
+  return (
+    endpoint?.startsWith("https://") === true &&
+    (auth?.mode === "mtls" || auth?.mode === "bearerTokenFile")
+  );
 }
 
 /** Operator-mode Workspaces reuse the exact Kubernetes namespace name. */

@@ -476,6 +476,7 @@ test(
         issuer,
         displayName: "Private real API client",
         clientId: randomUUID(),
+        allowedTokenUrls: [issuer + "/token"],
         tokenEndpointAuthMethod: "client_secret_basic" as const,
         clientSecret: "invented-noncredential-" + randomUUID(),
       };

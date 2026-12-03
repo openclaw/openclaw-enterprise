@@ -28,9 +28,9 @@ import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { fixtureOAuthIssuer } from "../helpers/oauth-issuer.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
-import { createTestSecretDriver } from "../helpers/secret-driver.mjs";
+import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { createPostgresControllerAuth } from "../helpers/password-hasher.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { changeAccount, fixtureOidcIssuer } from "../helpers/production-sign-in.mjs";
 
 const configurationLock = "occ:iam-configuration";
@@ -456,7 +456,7 @@ test(
     );
 
     async function connection(namespaceId: string) {
-      const template = data<{ id: string; current: { version: string } }>(
+      const template = data<{ id: string; current: { redirectUri: string } }>(
         await f.inject("POST", "/connection-templates", {
           namespaceId,
           displayName: "Durable authority fixture",
@@ -476,6 +476,7 @@ test(
           issuer,
           displayName: "Durable public fixture",
           clientId: "durable-" + randomUUID(),
+          allowedTokenUrls: [tokenUrl],
           tokenEndpointAuthMethod: "none",
         }),
         201,
@@ -496,7 +497,8 @@ test(
         complete: () =>
           f.request(
             "GET",
-            "/oauth/callback?" +
+            new URL(template.current.redirectUri).pathname +
+              "?" +
               new URLSearchParams({ state, iss: issuer, code: "fixture-" + randomUUID() }),
           ),
       };

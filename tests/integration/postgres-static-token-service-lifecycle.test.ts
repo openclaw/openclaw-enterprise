@@ -19,7 +19,7 @@ import {
   type UpdateManagedCredentialSourceInput,
 } from "../../packages/occ/src/index.ts";
 import { controllerIAMConfiguration, defaultUsersIAM } from "../helpers/default-users-iam.ts";
-import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.mjs";
+import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { databaseUrl, testPool } from "../helpers/postgres-database.mjs";
 import { fixtureOAuthIssuer } from "../helpers/oauth-issuer.ts";
@@ -668,6 +668,7 @@ test(
       displayName: "Public OAuth client",
       issuer: oauthEndpoints.issuer,
       clientId: randomUUID(),
+      allowedTokenUrls: [oauthEndpoints.tokenUrl],
       tokenEndpointAuthMethod: "none",
     });
     assert.equal(client.statusCode, 201, client.body);

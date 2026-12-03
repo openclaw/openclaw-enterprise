@@ -50,12 +50,13 @@ import { createOccLogger } from "../../apps/controller/src/logging.ts";
 import { authenticatedHeaders, signInToControllerApp } from "../helpers/auth-session.ts";
 import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
 import { createPostgresControllerAuth } from "../helpers/password-hasher.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import type { RevisionFixture } from "../helpers/postgres-worker-refused-candidate.ts";
-import { requiresPostgres } from "../helpers/postgres-backend-state.mjs";
+import { requiresPostgres } from "../helpers/postgres-database.mjs";
+import { redirectProviderFetch, startProviderServer } from "../helpers/provider-http-transport.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { jsonLineDestination } from "../helpers/json-lines.ts";
-import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.mjs";
+import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
 import type { FixtureDriver } from "../helpers/kubernetes-workspace-setup.ts";
 import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
@@ -235,8 +236,7 @@ async function slackChannelSourceFixture(fixture: RevisionFixture, context: Test
     effects.providerCalls += 1;
     return Response.json({ ok: true, bot_id: "B0123456789", team_id: "T0123456789" });
   }) satisfies typeof fetch);
-  controller.registerDriver(channel);
-  controller.selectDriver("channel", channel.id);
+  controller.installChannelDrivers([{ provider: "slack", driver: channel }]);
 
   const bot = await enroll(`xoxb-${randomUUID()}`);
   const app = await enroll(`xapp-${randomUUID()}`);
@@ -836,7 +836,9 @@ cases.revisionTest(
     });
     for (const secret of core.secrets.values()) {
       if (secret.metadata.namespace === namespace) {
-        transport.save({ kind: "Secret", ...secret });
+        const { name } = secret.metadata;
+        assert.ok(name);
+        transport.save({ kind: "Secret", ...secret, metadata: { ...secret.metadata, name } });
       }
     }
     const configuration = await controller.createConfiguration(fixture.actor.id, {
@@ -983,7 +985,9 @@ cases.revisionTest(
     });
     for (const secret of core.secrets.values()) {
       if (secret.metadata.namespace === namespace) {
-        transport.save({ kind: "Secret", ...secret });
+        const { name } = secret.metadata;
+        assert.ok(name);
+        transport.save({ kind: "Secret", ...secret, metadata: { ...secret.metadata, name } });
       }
     }
     // Each alias is legal; their combined decoded values exceed the one-Secret limit.
@@ -1045,7 +1049,9 @@ async function gatewaySourceCandidate(
   });
   for (const secret of core.secrets.values()) {
     if (secret.metadata.namespace === namespace) {
-      transport.save({ kind: "Secret", ...secret });
+      const { name } = secret.metadata;
+      assert.ok(name);
+      transport.save({ kind: "Secret", ...secret, metadata: { ...secret.metadata, name } });
     }
   }
   const configuration = await controller.createConfiguration(fixture.actor.id, {
@@ -1630,8 +1636,6 @@ async function stagedCredentialScenario(
     ports: [{ from: 443, to: 443 }],
   };
   const installation = buildSandboxInstallation();
-  Reflect.deleteProperty(installation.drivers, "credential_gateway");
-  Reflect.deleteProperty(installation.backend[0]!.drivers, "credential_gateway");
   Object.assign(installation.drivers, { token_service: { id: "occ", configuration: {} } });
   installation.drivers.compute.id = fixture.compute.id;
   const baseline = installation.drivers.sandbox.configuration.policy.networkPolicies[0]!;
@@ -2346,14 +2350,16 @@ cases.revisionTest(
       // The controlled issuer and supervisor let it persist without a live readiness receipt.
       const expiry = { exp: Math.floor(Date.now() / 1_000) + 3_600 };
       const replacement = `e30.${Buffer.from(JSON.stringify(expiry)).toString("base64url")}.${randomUUID()}`;
-      const issuer = context.mock.method(
-        globalThis,
-        "fetch",
-        async (...[url, request]: Parameters<typeof fetch>) => {
-          assert.equal(String(url), BUILTIN_CODEX_OAUTH_PRESET.tokenUrl);
-          assert.equal(request?.method, "POST");
-          return Response.json({ access_token: replacement, refresh_token: randomUUID() });
-        },
+      const issuer = await startProviderServer(context, (request, response) => {
+        assert.equal(request.method, "POST");
+        request.resume();
+        response.setHeader("content-type", "application/json");
+        response.end(JSON.stringify({ access_token: replacement, refresh_token: randomUUID() }));
+      });
+      redirectProviderFetch(
+        context,
+        new Set([BUILTIN_CODEX_OAUTH_PRESET.tokenUrl]),
+        `http://127.0.0.1:${issuer.port}`,
       );
       const schedule = () =>
         fixture.state.read((view) =>
@@ -2386,7 +2392,7 @@ cases.revisionTest(
       const observedSchedule = await schedule();
       assert.equal(observedSchedule?.due, false);
       assert.equal(observedSchedule?.scheduledVersion, committed.version);
-      assert.equal(issuer.mock.callCount(), 1);
+      assert.deepEqual(issuer.requests, ["/oauth/token"]);
       assert.equal(gateway.updates.length, 1);
       assert.equal(gateway.provider()?.resourceVersion, providerVersion);
       assert.equal(gateway.status()?.receipt?.kind, "PROVIDER_MUTATION_KIND_OBSERVE");
@@ -2604,7 +2610,7 @@ cases.revisionTest(
         bindingRef: "model",
         sourceRef: source.ref,
         consumer: { kind: "model", providerId: "openai" },
-        projection: { environment: "OPENAI_API_KEY", presentation: "bearer" },
+        projection: { environment: "OPENAI_API_KEY" },
       },
     ]);
     assert.deepEqual(deliveries, [

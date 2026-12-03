@@ -1,40 +1,17 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { writeFile } from "node:fs/promises";
-import { join } from "node:path";
 import test from "node:test";
 
-import { createPostgresAuthAccountProvisioner } from "../../apps/controller/src/auth/index.ts";
 import {
   MANAGED_BY,
   MANAGED_BY_LABEL,
   SOURCE_ID_LABEL,
-  createOpenShellBackend,
   openShellProviderName,
   openShellStaticBearerProfile,
 } from "../../apps/controller/src/backends/openshell.ts";
-import {
-  credentialSourceDeliveryBinding,
-  loadInstallationConfiguration,
-} from "../../apps/controller/src/composition/installation-config.ts";
-import { installTokenServiceDriver } from "../../apps/controller/src/composition/token-service.ts";
-import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import type { OpenShellStoredProviderProfile } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
-import { OpenShellTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/openshell.ts";
 import { createAuthenticatedControllerRequest } from "../helpers/auth-session.ts";
-import { controllerIAMConfiguration, defaultUsersIAM } from "../helpers/default-users-iam.ts";
-import { createCredentialProxyInstallationConfiguration } from "../helpers/installation-driver-configuration.ts";
-import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.mjs";
-import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
-import { databaseUrl } from "../helpers/postgres-database.mjs";
-import { createRuntimeLogComputeDriver } from "../helpers/runtime-logs.ts";
-import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
-
-function required(name: string): string {
-  const value = process.env[`OCC_TEST_OPENSHELL_TOKEN_SERVICE_${name}`];
-  assert.ok(value, `Missing OpenShell TokenService test input: ${name}`);
-  return value;
-}
+import { createPostgresOpenShellTokenService } from "../helpers/postgres-openshell-token-service.ts";
 
 function credentialEnvironment(profile: OpenShellStoredProviderProfile | undefined): string {
   const credentials = profile?.definition?.credentials;
@@ -54,154 +31,19 @@ test(
     timeout: 120_000,
   },
   async (t) => {
-    assert.ok(databaseUrl, "Prepare an owned PostgreSQL database before running this test.");
-    const database = new URL(databaseUrl);
-    assert.ok(
-      database.protocol === "postgresql:" &&
-        database.hostname === "127.0.0.1" &&
-        database.username === "occ_app" &&
-        database.pathname.startsWith("/openclaw_ci_"),
-      "Use an isolated loopback PostgreSQL database with the limited application role.",
-    );
-    const endpoint = new URL(required("GATEWAY_ENDPOINT"));
-    assert.equal(endpoint.protocol, "https:");
-    assert.ok(["127.0.0.1", "[::1]", "localhost"].includes(endpoint.hostname));
-
-    const ownerId = "openshell";
-    const installationFixture = createCredentialProxyInstallationConfiguration();
-    const { configuration, iam, compute, secret, sandbox } = installationFixture.drivers;
-    const directory = await temporaryDirectory(t, "oce-openshell-token-service-");
-    const startupPath = join(directory, "installation.yaml");
-    await writeFile(
-      startupPath,
-      JSON.stringify({
-        occ: installationFixture.occ,
-        presets: { includeDefaults: false },
-        drivers: {
-          configuration,
-          iam,
-          compute,
-          secret,
-          sandbox,
-          token_service: { id: ownerId, configuration: {} },
-        },
-        backend: [
-          {
-            type: "openshell",
-            id: "openshell-token-service-gateway",
-            drivers: { sandbox: sandbox.id, token_service: ownerId },
-            configuration: {
-              endpoint: endpoint.origin,
-              rootCertificatePath: required("CA_FILE"),
-              auth: {
-                mode: "mtls",
-                certificatePath: required("MANAGEMENT_CERT_FILE"),
-                privateKeyPath: required("MANAGEMENT_KEY_FILE"),
-              },
-            },
-          },
-        ],
-      }),
-      { mode: 0o600 },
-    );
-    const loaded = await loadInstallationConfiguration({
-      mode: "development",
-      environment: { OCC_CONFIG_PATH: startupPath },
-    });
-    assert.ok(loaded?.openShellTokenServiceBackend);
-    const backend = loaded.openShellTokenServiceBackend;
-    const gatewayDefinition = loaded.installation.backend.find(({ type }) => type === "openshell");
-    assert.ok(gatewayDefinition?.type === "openshell");
-    const verificationBackend = createOpenShellBackend({
-      ...gatewayDefinition,
-      configuration: {
-        ...gatewayDefinition.configuration,
-        operatorTls: {
-          certificatePath: required("OPERATOR_CERT_FILE"),
-          privateKeyPath: required("OPERATOR_KEY_FILE"),
-        },
-      },
-    });
-    t.after(() => verificationBackend.client.close());
-    const proxy = loaded.credentialDeliveryRegistration?.require("credential_proxy_delivery");
-    assert.ok(proxy);
-    // Resolve fixture-selected placement without allocating a Kubernetes Namespace or workload.
-    const drivers = {
-      ...loaded,
-      computeDriver: createRuntimeLogComputeDriver({
-        sandboxNamespaceName: kubernetesNamespaceName,
-      }),
-    };
-
-    const { app, controller, inject, pool, principal, state } = await createPostgresAgentApp(t, {
-      label: "openshell-token-service",
-      authSecret: "openshell-token-service-test-session-secret",
-      requestAudit: true,
-      controllerOptions: {
-        iamConfiguration: controllerIAMConfiguration(defaultUsersIAM()),
-        credentialSourceDelivery: credentialSourceDeliveryBinding(drivers),
-      },
-      appOptions: {
-        provisionAuthAccount: (
-          ...args: Parameters<ReturnType<typeof createPostgresAuthAccountProvisioner>>
-        ) => provision(...args),
-      },
-    });
-    const provision = createPostgresAuthAccountProvisioner({
+    const {
+      app,
+      inject,
+      pool,
       state,
-      installationId: controller.installation.id,
-    });
-    await controller.applyIAMConfiguration();
-    const { core: occSecretStorage, driver: fixtureSecretDriver } =
-      useInstallationSecretDriver(controller);
-
-    // The fixture creates the Workspace that the Kubernetes Sandbox Driver would provision.
-    // Source ownership and mutations use the production installer, HTTP handlers and Gateway.
-    const createdNamespace = await inject("POST", "/namespaces", {
-      name: "OpenShell custody proof",
-    });
-    assert.equal(createdNamespace.statusCode, 201, createdNamespace.body);
-    const namespaceId: string = createdNamespace.json().data.id;
-    const workspace = kubernetesNamespaceName(namespaceId);
-    await controller.handleNamespaceLifecycle(principal.id, namespaceId, "ready");
-    const client = backend.client.clientForNamespace(workspace);
-    const { id: workspaceId } = await client
-      .createWorkspace(
-        workspace,
-        { [MANAGED_BY_LABEL]: MANAGED_BY, "openclaw.dev/namespace-id": namespaceId },
-        t.signal,
-      )
-      .catch((error: unknown) => {
-        backend.client.close();
-        throw error;
-      });
-    assert.ok(workspaceId);
-    t.after(async () => {
-      try {
-        const signal = AbortSignal.timeout(15_000);
-        const current = await client.getWorkspace(workspace, signal);
-        if (current !== undefined) {
-          assert.equal(
-            current.id,
-            workspaceId,
-            "Cleanup owns only the Workspace created by this test.",
-          );
-          await client.deleteWorkspace(workspace, signal);
-          assert.equal(await client.getWorkspace(workspace, signal), undefined);
-        }
-      } finally {
-        backend.client.close();
-      }
-    });
-    controller.registerDriver(proxy);
-    controller.selectDriver("credential_proxy_delivery", proxy.id);
-    await installTokenServiceDriver(
-      controller,
-      { ...drivers, secretDriver: fixtureSecretDriver },
-      state,
-    );
-    const owner = controller.selectedDriver("token_service");
-    assert.ok(owner instanceof OpenShellTokenServiceDriver);
+      namespaceId,
+      workspace,
+      workspaceId,
+      client,
+      verifier,
+      owner,
+      occSecretStorage,
+    } = await createPostgresOpenShellTokenService(t);
 
     const original = randomUUID();
     const deniedValue = randomUUID();
@@ -209,14 +51,28 @@ test(
     // approaching it in JavaScript string length.
     const replacement = "é".repeat(4096);
     const oversized = `${replacement}x`;
+    const shortReplacement = "short-replacement-token";
+    const defaultInputErrorMessage =
+      "Static sources accept an approved provider_preset configuration. Supply one nonempty UTF-8 credential without NUL; its encoded value must fit the Secret storage limit.";
+    const lineBreakErrorMessage =
+      "Static credentials for this TokenService must not contain carriage returns (CR) or line feeds (LF).";
     const base = `/namespaces/${namespaceId}/credential-sources`;
     const profilesBefore = await client.listProviderProfiles(workspace, t.signal);
-    const rejectedCreate = await inject("POST", base, {
-      name: "Oversized OpenAI key",
-      type: "static",
-      config: { provider_preset: "openai" },
-      secret: oversized,
-    });
+    for (const [label, rejectedSecret, expectedMessage] of [
+      ["Oversized OpenAI key", oversized, defaultInputErrorMessage],
+      ["Trailing LF OpenAI key", `${original}\n`, lineBreakErrorMessage],
+      ["Trailing CR OpenAI key", `${original}\r`, lineBreakErrorMessage],
+    ]) {
+      const rejectedCreate = await inject("POST", base, {
+        name: label,
+        type: "static",
+        config: { provider_preset: "openai" },
+        secret: rejectedSecret,
+      });
+      assert.equal(rejectedCreate.statusCode, 400, rejectedCreate.body);
+      assert.equal(rejectedCreate.json().error.code, "INVALID_REQUEST");
+      assert.equal(rejectedCreate.json().error.message, expectedMessage);
+    }
     const profilesAfter = await client.listProviderProfiles(workspace, t.signal);
     assert.deepEqual(
       new Set(profilesAfter.map(({ id }) => id)),
@@ -224,8 +80,6 @@ test(
       "Rejected enrollment must leave no native Provider profile.",
     );
     assert.deepEqual(await client.listProviders(workspace, t.signal), []);
-    assert.equal(rejectedCreate.statusCode, 400, rejectedCreate.body);
-    assert.equal(rejectedCreate.json().error.code, "INVALID_REQUEST");
 
     const created = await inject("POST", base, {
       name: "Isolated OpenAI key",
@@ -273,7 +127,6 @@ test(
       /requires operatorTls/,
     );
     // The test verifier has its own operator identity. The application has only management access.
-    const verifier = verificationBackend.client.credentialClientForNamespace(workspace);
     const readNativeValue = async () =>
       (await verifier.getProviderCredential(workspace, name, nativeEnvironment, t.signal)).value;
     assert.ok(
@@ -331,9 +184,16 @@ test(
     );
     assert.deepEqual(denialAudit.rows, [{ kind: "authorization_denial", outcome: "denied" }]);
 
-    const rejectedUpdate = await inject("PATCH", sourcePath, { secret: oversized });
-    assert.equal(rejectedUpdate.statusCode, 400, rejectedUpdate.body);
-    assert.equal(rejectedUpdate.json().error.code, "INVALID_REQUEST");
+    for (const [rejectedSecret, expectedMessage] of [
+      [oversized, defaultInputErrorMessage],
+      [`${shortReplacement}\n`, lineBreakErrorMessage],
+      [`${shortReplacement}\r`, lineBreakErrorMessage],
+    ]) {
+      const rejectedUpdate = await inject("PATCH", sourcePath, { secret: rejectedSecret });
+      assert.equal(rejectedUpdate.statusCode, 400, rejectedUpdate.body);
+      assert.equal(rejectedUpdate.json().error.code, "INVALID_REQUEST");
+      assert.equal(rejectedUpdate.json().error.message, expectedMessage);
+    }
     assert.equal(
       (await client.getProvider(workspace, name, t.signal))?.resourceVersion,
       provider.resourceVersion,
@@ -387,7 +247,7 @@ test(
     const template = await inject("POST", "/connection-templates", {
       namespaceId,
       displayName: "Static Plugin credential",
-      mode: "static_bearer",
+      mode: "static",
       destinations: [{ method: "GET", host: "api.example.test", port: 443, path: "/v1/**" }],
     });
     assert.equal(template.statusCode, 201, template.body);
