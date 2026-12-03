@@ -75,12 +75,13 @@ interface AgentChatOptions {
   readonly reauthenticate: () => Promise<void>;
   readonly permissionCheckUnavailable: () => void;
   readonly auditFailure: (error: unknown) => void;
+  readonly abort?: AbortController;
 }
 
 /** The wire response belongs to OpenClaw; OCC owns admission and the lifetime of its relay. */
 export async function relayAgentChat(options: AgentChatOptions): Promise<void> {
   const { request, reply, controller, context, admission } = options;
-  const abort = new AbortController();
+  const abort = options.abort ?? new AbortController();
   let timedOut = false;
   let finished = false;
   let recheck: ReturnType<typeof setInterval> | undefined;
@@ -110,6 +111,10 @@ export async function relayAgentChat(options: AgentChatOptions): Promise<void> {
     abort.abort(failure(504, "GATEWAY_TIMEOUT", "The Agent request deadline expired."));
   }, 600_000);
   const cancelled = new Promise<never>((_, reject) => {
+    if (abort.signal.aborted) {
+      reject(abort.signal.reason);
+      return;
+    }
     abort.signal.addEventListener("abort", () => reject(abort.signal.reason), { once: true });
   });
   // The signal can fire before the first dependency returns; retain its rejection owner.
@@ -248,16 +253,19 @@ export async function relayAgentChat(options: AgentChatOptions): Promise<void> {
         }),
       );
     };
+    if (abort.signal.aborted) {
+      throw abort.signal.reason;
+    }
     try {
-      await current(audit("admitted"));
+      await audit("admitted");
     } catch (error) {
-      if (abort.signal.aborted) {
-        throw abort.signal.reason;
-      }
       options.auditFailure(error);
       throw dependencyUnavailable();
     }
     terminalAudit = () => audit(result);
+    if (abort.signal.aborted) {
+      throw abort.signal.reason;
+    }
     let inFlightCheck: Promise<void> | undefined;
     const verifyCurrentAdmission = (): Promise<void> => {
       if (inFlightCheck !== undefined) {

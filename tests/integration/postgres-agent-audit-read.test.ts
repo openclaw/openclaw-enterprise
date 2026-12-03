@@ -10,7 +10,7 @@ import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.ts";
 import { cookieHeaderFromSetCookie } from "../helpers/auth-session.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
-import { databaseUrl, withPool } from "../helpers/postgres-database.mjs";
+import { databaseUrl, disposableMigrationUrl, withPool } from "../helpers/postgres-database.mjs";
 import { grantAgentSecretOperate } from "../helpers/postgres-harness-auth.ts";
 import { waitUntil } from "../helpers/wait-for.ts";
 import { checkClassifierReads } from "./postgres-agent-audit-content-case.ts";
@@ -29,24 +29,12 @@ test(
   },
   async (t) => {
     // This test rejects audit writes and interrupts COMMIT on its own disposable database.
-    assert.ok(databaseUrl && migrationUrl);
-    const appUrl = new URL(databaseUrl);
-    const migratorUrl = new URL(migrationUrl);
-    assert.ok(
-      [appUrl, migratorUrl].every(
-        (url) =>
-          url.protocol === "postgresql:" &&
-          url.hostname === "127.0.0.1" &&
-          url.port !== "" &&
-          /^\/openclaw_ci_postgres_agent_audit_read_[a-f0-9]{12}$/.test(url.pathname) &&
-          url.search === "" &&
-          url.hash === "",
-      ) &&
-        appUrl.port === migratorUrl.port &&
-        appUrl.pathname === migratorUrl.pathname &&
-        appUrl.username === "occ_app" &&
-        migratorUrl.username === "occ_migrator",
+    const verifiedMigrationUrl = disposableMigrationUrl(
+      migrationUrl,
+      /^\/openclaw_ci_postgres_agent_audit_read_[a-f0-9]{12}$/,
+      "Both roles must use the same disposable Agent audit read database.",
     );
+    assert.ok(databaseUrl);
     const proxy = await commitAckProxy(databaseUrl, {
       transactionStatement: "SELECT occ.hold_agent_audit_policy($1)",
     });
@@ -187,7 +175,7 @@ test(
 
     const grantedAgain = await inject("POST", `${iamPath}/access-bindings`, binding);
     assert.equal(grantedAgain.statusCode, 201, grantedAgain.body);
-    await withPool(migrationUrl, async (migrator: pg.Pool) => {
+    await withPool(verifiedMigrationUrl, async (migrator: pg.Pool) => {
       await migrator.query(`ALTER TABLE occ.audit_events ADD CONSTRAINT reject_agent_disclosure
         CHECK (action <> 'openclaw.audit.agent.read') NOT VALID`);
       try {
@@ -327,7 +315,7 @@ test(
         app,
         pool,
         state,
-        migrationUrl,
+        migrationUrl: verifiedMigrationUrl,
         startCappedApp: async (maxBytes) => {
           const capped = await createPostgresAgentApp(child, {
             label: "agent-audit-headroom",
@@ -425,6 +413,11 @@ test(
         (await inject("GET", `${auditPath}?end=0000-01-01T00:00:00.000Z`)).statusCode,
         400,
       );
+      // Pre-epoch window ends cannot form a valid 24-hour range in PostgreSQL; the API must
+      // reject them as 400 INVALID_REQUEST rather than surfacing a 503 storage error.
+      const preEpochEnd = await inject("GET", `${auditPath}?end=0001-01-01T00:00:00.000Z`);
+      assert.equal(preEpochEnd.statusCode, 400, preEpochEnd.body);
+      assert.equal(preEpochEnd.json().error.code, "INVALID_REQUEST");
       // Advance only the application clock. A valid old-period cursor expires
       // 15 minutes after issue, even though its selected period ended yesterday.
       const now = Date.now();

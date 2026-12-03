@@ -15,6 +15,13 @@ import { immutableCopy } from "@openclaw-enterprise/utils";
 import { ResourceStateConflictError } from "./errors.ts";
 import type { PlatformReadView } from "./ports/platform-read-view.ts";
 
+/** The original grant predates the explicit callback and Client token URL settings. */
+export const oauthConsentUpgradeRequired = Object.freeze({
+  state: "failed",
+  failureCode: "consent_upgrade_required",
+  recoveryAction: "reauthorize",
+} as const);
+
 export function credentialSourceRef(
   source: Readonly<StoredCredentialSource>,
 ): CredentialSourceReference {
@@ -142,6 +149,9 @@ export async function oauthCredentialSourceMetadata(
   return Object.freeze({
     ...common,
     connectionTemplateId: source.connectionTemplateId,
+    ...(source.state === "ready" && !version.configured
+      ? { status: { state: "failed" as const, refresh: oauthConsentUpgradeRequired } }
+      : {}),
     consent: Object.freeze({
       ...source.consent,
       issuer: version.issuer,

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 
 import { runtimeAuditReference } from "./runtime-reference.ts";
+import { isoTimestamp } from "./util.mjs";
 
 const workerCommit = /^worker-commit-[A-Za-z0-9_-]{43}$/;
 const httpError = /^[45][0-9]{2}$/;
@@ -40,6 +41,10 @@ export function subscribeDedicatedCalls(emit) {
       return;
     }
     const { sessionId, runId, provider, model, modelCallId, stage, occurredAtMs } = event;
+    const occurredAt =
+      Number.isSafeInteger(occurredAtMs) && occurredAtMs >= 0 && occurredAtMs <= Date.now() + 60_000
+        ? isoTimestamp(occurredAtMs)
+        : undefined;
     if (
       // The sink hashes nonstandard session and run IDs just as it does for turns.
       typeof sessionId !== "string" ||
@@ -48,9 +53,7 @@ export function subscribeDedicatedCalls(emit) {
       !runId ||
       ![provider, model, modelCallId].every(exactReference) ||
       provider === "codex" ||
-      !Number.isSafeInteger(occurredAtMs) ||
-      occurredAtMs < 0 ||
-      occurredAtMs > Date.now() + 60_000
+      occurredAt === undefined
     ) {
       return;
     }
@@ -60,7 +63,7 @@ export function subscribeDedicatedCalls(emit) {
       modelCallId,
       provider,
       model,
-      occurredAt: new Date(occurredAtMs).toISOString(),
+      occurredAt,
     };
     let fields;
     let identity = modelCallId;
@@ -122,12 +125,13 @@ export function recordDedicatedModel(emit, { target, messageId, message, runId }
     !exactReference(message.provider) ||
     message.provider === "codex" ||
     !exactReference(message.model) ||
-    !Number.isSafeInteger(message.timestamp)
+    !Number.isSafeInteger(message.timestamp) ||
+    message.timestamp > Date.now() + 60_000
   ) {
     return;
   }
-  const timestamp = new Date(message.timestamp);
-  if (!Number.isFinite(timestamp.getTime()) || timestamp.getTime() > Date.now() + 60_000) {
+  const occurredAt = isoTimestamp(message.timestamp);
+  if (!occurredAt) {
     return;
   }
   const fields = {
@@ -135,13 +139,17 @@ export function recordDedicatedModel(emit, { target, messageId, message, runId }
     turnId,
     provider: message.provider,
     model: message.model,
-    occurredAt: timestamp.toISOString(),
+    occurredAt,
   };
   function record(action, details) {
     const eventId = stableId(action, sessionId, turnId, messageId);
     setImmediate(() => emit({ action, ...fields, ...details, eventId }));
   }
-  if (typeof message.responseId === "string" && message.responseId.length <= 512) {
+  if (
+    typeof message.responseId === "string" &&
+    message.responseId.length > 0 &&
+    message.responseId.length <= 512
+  ) {
     const responseIdHash = `sha256:${createHash("sha256")
       .update(message.responseId)
       .digest("hex")

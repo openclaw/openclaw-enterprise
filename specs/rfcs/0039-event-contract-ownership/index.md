@@ -8,7 +8,7 @@ author: kevinlin-openai
 
 - **ID:** RFC-0039
 - **Created:** 2026-11-06
-- **Last updated:** 2026-11-12
+- **Last updated:** 2026-12-01
 - **RFC PR:** [#4974](https://github.com/openclaw/openclaw-enterprise/pull/4974)
 - **Related:** [Platform audit](../0013-platform-audit/index.md), [production observability](../0012-production-observability.md), [platform design](../../../docs/design.md#implementation-status).
 - **Plan:** [Control-plane audit coverage](../../plans/0039-event-contract-ownership.md)
@@ -75,6 +75,76 @@ Each fact has one authoritative record. Link existing repository and egress
 receipts rather than creating a competing account of their effects. Correlation
 identifies related observations; it does not confer authority. Only an enforcer
 can assert its policy result.
+
+#### A reviewer is known, but the tool call is unknown
+
+The Gateway can sometimes verify who decided an approval and which turn
+requested it, yet cannot verify the tool call. For example, two tools may
+share a worker's turn credential. A call ID in a request cannot tell the
+Gateway which tool requested approval.
+
+The Helm chart leaves Control Plane audit off by default; while audit is off,
+neither mode emits approval records. When audit is enabled, the Installation
+operator chooses `controlPlaneAudit.approvalReporting`.
+
+| Setting               | When the enforcement owner can verify the call | When it can verify only the turn and the human decision |
+| --------------------- | ---------------------------------------------- | ------------------------------------------------------- |
+| `call-only` (default) | Record the call decision.                      | Omit the decision.                                      |
+| `include-turn`        | Record the same call decision once.            | Record `openclaw.runtime.turn_approval.resolved`.       |
+
+A turn record identifies the session, turn, approval, approval kind and
+authenticated reviewer. It contains the winning decision, its original
+time and a stable event ID. It has no tool, message, attempt or content
+link. It tells the reader who resolved that approval during the turn.
+It gives no authority over other calls and says nothing about execution.
+Omit it if the session, turn, approval, reviewer or winning settlement is
+uncertain. Public progress and caller-supplied IDs cannot fill in missing
+evidence.
+
+Bind the setting to the revision at admission. A revision without a saved
+choice uses `call-only`, even if the operator later enables `include-turn`.
+Reject unknown values and record policy changes. Apply the choice before
+queueing. Check it against the original registration on receipt and replay.
+Execution, admission and evidence access follow the same rules in both modes.
+
+**Turning audit off.** The listener and the Gateways stop separately. OCC
+shows each revision as pending until its auditing Gateway stops or is replaced
+without capture and its live grant is withdrawn. OCC surfaces failed
+maintenance. Maintenance can interrupt a turn. Before cutoff the old Gateway
+can still queue decisions and an in-flight append can commit. After cutoff,
+capture and delivery stay off. Disabling audit preserves committed history.
+Queued records can survive on the Agent volume, subject to capacity, storage
+and retention. The Gateway and queue status report delayed, held or lost
+evidence.
+
+**Turning audit back on.** Re-enrollment keeps the revision's saved choice.
+Send surviving records only to the original destination. Verify the original
+revision, source and signature, including after credential rotation on the
+same revision. Keep the body, event ID and time. Held records still require
+authorized release. Leave the post-cutoff disabled interval empty. Never repeat
+an approval or tool action to reconstruct evidence.
+
+**Enabling turn records.** Upgrade receivers and readers first. Before
+enrolling a revision in `include-turn`, require evidence for the selected
+Gateway image digest and runtime path. Both the managed runtime producer and
+the trusted winning-decision signal must work. If support is missing or
+unknown, refuse `include-turn` enrollment without silently falling back to
+`call-only`, preserve any currently serving revision and its existing
+registration, and leave an unenrolled Agent unregistered. After startup,
+check the running Gateway Pod's observed digest against that evidence before
+marking the revision ready. If the observed digest does not match, do not
+mark the revision ready or silently fall back to `call-only`, and preserve
+any currently serving revision and its existing registration. Tell the
+operator which revision, image and capability failed and how to deploy a
+qualified image or switch the Installation back to `call-only` before
+deploying. Retain read and replay support when switching back.
+
+Verify both modes with a duplicated decision, a substituted call ID and a
+reader without access. Disable audit with a queued decision, delay or fail
+maintenance, confirm the cutoff, then re-enable the same revision under
+the opposite default with a new credential. Check the original signature
+and the gap in capture. With upgraded receivers, test a retained unsupported
+image, a missing trusted signal and a qualified producer through the reader.
 
 ### 3. Reuse State and PostgreSQL
 

@@ -1,7 +1,17 @@
--- Keep runtime activity within the shared audit storage limit.
-CREATE TRIGGER runtime_audit_append_limits
+-- Keep runtime activity, message reads, and HTTP chat records within the shared
+-- audit storage limit. Named before *_headroom triggers so the limit runs first.
+CREATE TRIGGER audit_runtime_and_chat_append_limits
 BEFORE INSERT ON occ.audit_events FOR EACH ROW
-WHEN (NEW.kind = 'runtime_activity')
+WHEN (
+  NEW.kind = 'runtime_activity'
+  OR NEW.action IN (
+    'openclaw.audit.agent.message.read',
+    'openclaw.agents.chat.admitted',
+    'openclaw.agents.chat.completed',
+    'openclaw.agents.chat.failed',
+    'openclaw.agents.chat.interrupted'
+  )
+)
 EXECUTE FUNCTION occ.guard_control_plane_audit_append();
 --> statement-breakpoint
 CREATE FUNCTION occ.control_plane_audit_max_bytes() RETURNS bigint
@@ -100,22 +110,6 @@ GRANT SELECT, INSERT, DELETE ON occ.gateway_runtime_audit_grants TO occ_app;
 -- PostgreSQL requires UPDATE privilege on a column for the admission row lock.
 -- The trigger above rejects every update. Revocation deletes the matching row.
 GRANT UPDATE (runtime_source) ON occ.gateway_runtime_audit_grants TO occ_app;
---> statement-breakpoint
-CREATE TRIGGER audit_message_read_limits
-BEFORE INSERT ON occ.audit_events FOR EACH ROW
-WHEN (NEW.action = 'openclaw.audit.agent.message.read')
-EXECUTE FUNCTION occ.guard_control_plane_audit_append();
---> statement-breakpoint
-CREATE TRIGGER http_chat_audit_limits
-BEFORE INSERT ON occ.audit_events FOR EACH ROW
-WHEN (NEW.action IN (
-  'openclaw.api.request.received',
-  'openclaw.agents.chat.admitted',
-  'openclaw.agents.chat.completed',
-  'openclaw.agents.chat.failed',
-  'openclaw.agents.chat.interrupted'
-))
-EXECUTE FUNCTION occ.guard_control_plane_audit_append();
 --> statement-breakpoint
 CREATE TABLE occ.gateway_runtime_audit_replay_verifiers (
   replay_verifier text PRIMARY KEY CHECK (replay_verifier ~ '^[A-Za-z0-9_-]{43}$'),

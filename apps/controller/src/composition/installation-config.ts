@@ -51,6 +51,7 @@ import type {
 import type { OpenShellProxyOptions } from "../drivers/egress-proxy/openshell.ts";
 import type { EgressAuthorityConfiguration } from "./egress-authority.ts";
 import {
+  ChartListenerMismatchError,
   chartListeners,
   InstallationFieldError,
   type InstallationFieldDetail,
@@ -114,7 +115,6 @@ import {
   type OpenClawController,
   DriverConfigurationRegistry,
   type PostgresPlatformState,
-  type PostgresWorkQueue,
   type SkippedDefaultPreset,
 } from "@openclaw-enterprise/occ";
 
@@ -345,7 +345,6 @@ export interface InstallationRuntimeDrivers {
   readonly installation: InstallationStartupConfiguration;
   readonly computeDriver: ComputeDriver;
   readonly privateGatewayRuntimeAudit?: boolean;
-  readonly scheduleGatewayAuditMaintenance?: (queue: PostgresWorkQueue) => Promise<void>;
   readonly configurationDriver: ConfigurationDriver;
   readonly secretDriver: SecretDriver;
   readonly sandboxDriver?: SandboxDriver;
@@ -1758,6 +1757,13 @@ async function composeInstallationConfiguration(
       if (kubernetes.executionCluster || !kubernetes.gatewayRouting) {
         throw new Error("Strands Box requires a single cluster with Gateway routing.");
       }
+      const readiness = environment.OCC_CHART_STRANDS_BOX_WORKER_READINESS;
+      if (readiness !== undefined && readiness !== "enabled") {
+        throw new ChartListenerMismatchError(
+          "Strands Box requires Helm strandsBox.workerReadiness and gatewayRouting.enabled to be true so the worker can read ReplicaSets and reach TCP 18791.",
+          "drivers.sandbox.id",
+        );
+      }
       return {
         sandboxDriver: new boxPackage.StrandsBoxSandboxDriver(
           sandbox.configuration as unknown as StrandsBoxOptions,
@@ -1937,7 +1943,6 @@ async function composeInstallationConfiguration(
   );
   let computeDriver: ComputeDriver;
   let privateGatewayRuntimeAudit = false;
-  let scheduleGatewayAuditMaintenance: InstallationRuntimeDrivers["scheduleGatewayAuditMaintenance"];
   if (computePackage !== undefined) {
     computeDriver = createExternalDriver(computePackage.module, compute, "compute");
   } else if (sshCompute) {
@@ -1959,14 +1964,6 @@ async function composeInstallationConfiguration(
       ? chartRuntimeAudit(environment.OCC_CHART_RUNTIME_AUDIT)
       : undefined;
     privateGatewayRuntimeAudit = chartAudit !== undefined && kubernetes.runtime !== undefined;
-    if (options.gatewayRuntimeAudit && kubernetes.runtime) {
-      scheduleGatewayAuditMaintenance = (queue) =>
-        queue.scheduleGatewayAuditMaintenance({
-          compute,
-          enabled: privateGatewayRuntimeAudit,
-          includeEmbedded: kubernetes.executionCluster === undefined,
-        });
-    }
     const selection: NonNullable<ConstructorParameters<typeof KubernetesComputeDriver>[1]> = {
       id: compute.id,
       implementation: compute.implementation,
@@ -2042,7 +2039,6 @@ async function composeInstallationConfiguration(
     installation,
     computeDriver,
     ...(privateGatewayRuntimeAudit ? { privateGatewayRuntimeAudit } : {}),
-    ...(scheduleGatewayAuditMaintenance ? { scheduleGatewayAuditMaintenance } : {}),
     namespaceLifecycleBindings,
     configurationDriver,
     secretDriver,

@@ -41,6 +41,7 @@ export async function withPrivateGatewayClient<T>(
     edgeAuthHeaders: { "x-api-key": apiKey },
     onHelloOk: resolveHello,
     onConnectError: rejectHello,
+    onClose: (code, reason) => rejectHello(new Error(`gateway closed (${code}): ${reason}`)),
   });
   signal.addEventListener("abort", abort, { once: true });
   try {
@@ -52,7 +53,6 @@ export async function withPrivateGatewayClient<T>(
     return await operation(client, await hello);
   } finally {
     signal.removeEventListener("abort", abort);
-    client.stop();
     await client.stopAndWait({ timeoutMs: 1_000 }).catch(() => undefined);
   }
 }

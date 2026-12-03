@@ -1,5 +1,4 @@
 import { createPostgresReadinessCheck } from "./postgres-readiness.ts";
-import { oauthIssuerOperations } from "../connections/oauth-issuer.ts";
 import { closeResources } from "./close-resources.ts";
 import { installEgressAuthority } from "./egress-authority.ts";
 import {
@@ -8,6 +7,7 @@ import {
 } from "./installation-config.ts";
 import {
   installTokenServiceDriver,
+  oauthIssuerForTokenService,
   scheduleTokenServiceMaintenance,
   gatewayStartupSourceDelivery,
 } from "./token-service.ts";
@@ -196,7 +196,7 @@ export async function composePostgresDevelopment(
     const controller = OpenClawController.forInstallation(
       persistedInstallation,
       {
-        oauthIssuer: oauthIssuerOperations,
+        oauthIssuer: oauthIssuerForTokenService(drivers),
         authenticationStateEncryptionSecret: config.authSecret,
         ...installationControllerOptions(drivers?.installation, drivers?.repositoryRegistry),
         credentialSourceDelivery: credentialSourceDeliveryBinding(drivers),
@@ -383,9 +383,6 @@ export async function composePostgresDevelopment(
       await checkDatabaseReadiness();
       return { status: "ready" };
     });
-    app.addHook("onReady", async () =>
-      state.startHttpChatAuditDelivery(persistedInstallation, "development"),
-    );
     const stopTokenMaintenance = tokenService
       ? scheduleTokenServiceMaintenance(app, tokenService, config.logger)
       : undefined;

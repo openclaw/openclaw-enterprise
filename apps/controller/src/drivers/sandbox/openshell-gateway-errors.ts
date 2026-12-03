@@ -265,6 +265,13 @@ export function openShellErrorReason(error: unknown, expectedStatus: number): st
   return undefined;
 }
 
+/** Only a proven refusal before a write permits the caller to release its reservation. */
+export class OpenShellSecretCreateRefusedError extends Error {
+  constructor() {
+    super("OpenShell did not create the Workspace Secret.");
+  }
+}
+
 export class OpenShellProviderAlreadyExistsError extends Error {
   readonly providerName: string;
 

@@ -270,11 +270,6 @@ api:
     cidrs: []
     # generic only; ingress-nginx and aws always read x-forwarded-for.
     clientAddressHeader: ""
-  # StorageClass for the API's 1 Gi ReadWriteOnce claim openclaw-enterprise-http-chat-audit,
-  # which holds pending HTTP chat audit records. Every installation creates and mounts it,
-  # with Control Plane audit on or off. The class must honour the Pod's fsGroup. Empty uses
-  # the cluster's default StorageClass. Kubernetes refuses to change the class of a bound claim.
-  httpChatAuditStorageClassName: ""
 
 channelEgress:
   enabled: true

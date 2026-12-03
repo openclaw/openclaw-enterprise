@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { request } from "node:https";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -22,6 +22,7 @@ const totalCapacity = 2 * scopeCapacity;
 // events cannot use the capacity of new events. The oldest held event goes first.
 const heldCapacity = 64;
 const retryMs = 15_000;
+const closeFlushMs = 1500;
 const maxEventBytes = 4096;
 const maxUnboundReviewsPerCall = 8;
 // An attempt or review ID belongs to one OpenClaw run. The longest run timer
@@ -103,7 +104,11 @@ function checkedPath(directory, filename, existingOnly = false) {
   if (!existingOnly) {
     mkdirSync(directory, { mode: 0o700, recursive: true });
   }
-  const dir = lstatSync(directory);
+  let dir = lstatSync(directory);
+  if (!existingOnly && dir.isDirectory() && dir.uid === process.getuid() && (dir.mode & 0o077) !== 0) {
+    chmodSync(directory, 0o700);
+    dir = lstatSync(directory);
+  }
   if (!dir.isDirectory() || dir.uid !== process.getuid() || (dir.mode & 0o077) !== 0) {
     throw new Error("Invalid runtime audit queue directory.");
   }
@@ -722,9 +727,6 @@ export function createAuditSink(paths = defaultPaths) {
 
 export function createAuditDelivery(destination, ca, token, directory) {
   const { endpoint, source, scope, revisionId } = validateDestination(destination);
-  if (!/^[A-Za-z0-9_-]{43}$/.test(token)) {
-    throw new Error("Invalid runtime audit credential.");
-  }
   const signReplay = createRuntimeAuditReplaySigner(token);
   const currentVerifier = runtimeAuditReplayVerifier(token);
   const headers = {
@@ -791,6 +793,7 @@ export function createAuditDelivery(destination, ca, token, directory) {
     );
   }
   let sending = false;
+  let closing = false;
   let closed = false;
   let nativeAttempts;
   let nativeStorageFailed = false;
@@ -805,8 +808,11 @@ export function createAuditDelivery(destination, ca, token, directory) {
   let deliveryDelayed = false;
   let retryTimer;
   let globalRetryAt = 0;
+  let activeDrain;
+  let closePromise;
   const deferredScopes = new Map();
   const shutdown = new AbortController();
+  const admissionShutdown = new AbortController();
 
   function warnDelay() {
     if (!deliveryDelayed) {
@@ -819,11 +825,11 @@ export function createAuditDelivery(destination, ca, token, directory) {
     clearTimeout(retryTimer);
     retryTimer = undefined;
     const times = globalRetryAt > Date.now() ? [globalRetryAt] : [...deferredScopes.values()];
-    if (!closed && times.length) {
+    if (!closing && times.length) {
       retryTimer = setTimeout(
         () => {
           retryTimer = undefined;
-          void drain();
+          startDrain();
         },
         Math.max(0, Math.min(...times) - Date.now()),
       );
@@ -918,7 +924,7 @@ export function createAuditDelivery(destination, ca, token, directory) {
     }
     pendingReviews = true;
     transferReviews();
-    void drain();
+    startDrain();
   }
 
   function signedObservation(event, projectedReview = false) {
@@ -1041,14 +1047,7 @@ export function createAuditDelivery(destination, ca, token, directory) {
   }
 
   async function drain() {
-    if (sending || closed) {
-      return;
-    }
     const now = Date.now();
-    if (globalRetryAt > now) {
-      scheduleRetry();
-      return;
-    }
     globalRetryAt = 0;
     for (const [deferred, until] of deferredScopes) {
       if (until <= now) {
@@ -1057,24 +1056,28 @@ export function createAuditDelivery(destination, ca, token, directory) {
     }
     sending = true;
     try {
-      for (
-        let row = next.get(endpoint.href, JSON.stringify([...deferredScopes.keys()]));
-        row;
-        row = next.get(endpoint.href, JSON.stringify([...deferredScopes.keys()]))
-      ) {
-        const delivery = prepareDelivery(row);
-        if (delivery.invalid) {
-          holdRow(400, row);
-          continue;
+      while (!closed) {
+        const row = next.get(endpoint.href, JSON.stringify([...deferredScopes.keys()]));
+        if (!row) {
+          break;
         }
-        const signal = AbortSignal.any([shutdown.signal, AbortSignal.timeout(2000)]);
-        const status = await post(delivery.url, headers, ca, delivery.body, signal);
+        const delivery = prepareDelivery(row);
+        const status = delivery.invalid
+          ? 400
+          : await post(
+              delivery.url,
+              headers,
+              ca,
+              delivery.body,
+              AbortSignal.any([shutdown.signal, AbortSignal.timeout(2000)]),
+            );
         if (closed) {
           return;
         }
         if (status !== 204) {
-          if (status === 408 || status === 429 || status >= 500) {
+          if (status === 401 || status === 408 || status === 429 || status >= 500) {
             // A refusal for one old revision or credential must not stop delivery for another.
+            // Defer 401 so a lost-Secret Pod rollout or grant recovery can still deliver or replay.
             deferredScopes.set(`${row.scope}:${row.verifier}`, Date.now() + retryMs);
             warnDelay();
             continue;
@@ -1096,17 +1099,18 @@ export function createAuditDelivery(destination, ca, token, directory) {
       }
     } finally {
       sending = false;
+      activeDrain = undefined;
       scheduleRetry();
     }
   }
 
   function enqueueObservation(event) {
-    if (closed) {
+    if (closing) {
       return;
     }
     try {
       if (enqueueSigned(signedObservation(event))) {
-        void drain();
+        startDrain();
         return;
       }
     } catch {
@@ -1117,10 +1121,34 @@ export function createAuditDelivery(destination, ca, token, directory) {
     );
   }
 
+  function startDrain() {
+    if (sending || closing) {
+      return;
+    }
+    if (globalRetryAt > Date.now()) {
+      scheduleRetry();
+      return;
+    }
+    const run = drain();
+    if (sending) {
+      activeDrain = run;
+    }
+  }
+
+  function finishClose() {
+    closed = true;
+    shutdown.abort();
+    using stores = new DisposableStack();
+    stores.defer(() => db.close());
+    stores.defer(() => reviewGuard?.close());
+    stores.defer(() => reviewLinks?.close());
+    stores.defer(() => nativeAttempts?.close());
+  }
+
   // A separate operator process can release a held row while chat is idle.
   const checkPending = () => {
     transferReviews(true);
-    void drain();
+    startDrain();
   };
   const poll = setInterval(checkPending, retryMs);
   poll.unref();
@@ -1128,7 +1156,7 @@ export function createAuditDelivery(destination, ca, token, directory) {
   return {
     source,
     pendingReviewIds(callKey) {
-      if (closed) {
+      if (closing) {
         return [];
       }
       try {
@@ -1146,7 +1174,7 @@ export function createAuditDelivery(destination, ca, token, directory) {
       }
     },
     updateReview(key, fold, eventsFor, trusted) {
-      if (closed) {
+      if (closing) {
         return;
       }
       const hash = createHash("sha256").update(key).digest();
@@ -1180,14 +1208,14 @@ export function createAuditDelivery(destination, ca, token, directory) {
         if (added || pendingReviews) {
           pendingReviews = true;
           transferReviews();
-          void drain();
+          startDrain();
         }
       } catch {
         failReview(hash);
       }
     },
     recordNativeAttempt(key, name, phase) {
-      if (source !== "openclaw" || closed || nativeStorageFailed) {
+      if (source !== "openclaw" || closing || nativeStorageFailed) {
         return false;
       }
       try {
@@ -1209,14 +1237,14 @@ export function createAuditDelivery(destination, ca, token, directory) {
     async requireRecord(event, signal) {
       // An admission belongs to this waiting operation. Replaying it from the
       // observation queue cannot release work after the original caller ends.
-      if (closed) {
+      if (closing) {
         throw new Error("Runtime audit delivery is closed.");
       }
       const body = encode(event);
       if (Buffer.byteLength(body) > maxEventBytes) {
         throw new Error("Runtime audit event is too large.");
       }
-      const signals = [shutdown.signal, AbortSignal.timeout(2000)];
+      const signals = [admissionShutdown.signal, AbortSignal.timeout(2000)];
       if (signal) {
         signals.push(signal);
       }
@@ -1229,16 +1257,35 @@ export function createAuditDelivery(destination, ca, token, directory) {
       }
     },
     close() {
-      if (!closed) {
-        closed = true;
-        clearInterval(poll);
-        clearTimeout(retryTimer);
-        shutdown.abort();
-        nativeAttempts?.close();
-        reviewLinks?.close();
-        reviewGuard?.close();
-        db.close();
+      if (closePromise) {
+        return closePromise;
       }
+      closing = true;
+      // Stop waiting admissions immediately while queued observations get a bounded flush.
+      admissionShutdown.abort();
+      clearInterval(poll);
+      clearTimeout(retryTimer);
+      retryTimer = undefined;
+      const pending = activeDrain;
+      if (!pending) {
+        finishClose();
+        closePromise = Promise.resolve();
+        return closePromise;
+      }
+      closePromise = (async () => {
+        const timeout = setTimeout(() => {
+          closed = true;
+          shutdown.abort();
+        }, closeFlushMs);
+        timeout.unref();
+        try {
+          await pending;
+        } finally {
+          clearTimeout(timeout);
+          finishClose();
+        }
+      })();
+      return closePromise;
     },
   };
 }
@@ -1269,30 +1316,46 @@ function manageQueue([command, eventId, ...extra]) {
       db.prepare("UPDATE observations SET held_status = NULL WHERE rowid = ?").run(rows[0].rowid);
       db.exec("COMMIT");
     } catch (error) {
-      db.exec("ROLLBACK");
+      if (db.isTransaction) {
+        db.exec("ROLLBACK");
+      }
       throw error;
     }
     return;
   }
   db.exec("BEGIN");
-  const counts = db
-    .prepare(
-      `
-    SELECT count(*) FILTER (WHERE scope = ? AND held_status IS NULL) AS pending,
-           count(*) FILTER (WHERE scope <> ?) AS otherScope FROM observations
-  `,
-    )
-    .get(scope, scope);
-  const held = db
-    .prepare(
-      `
-    SELECT json_extract(body, '$.eventId') AS eventId, held_status AS status
-    FROM observations WHERE held_status IS NOT NULL ORDER BY rowid
-  `,
-    )
-    .all();
-  const droppedHeld = db.prepare("SELECT count FROM dropped_held WHERE id = 1").get()?.count ?? 0;
-  db.exec("COMMIT");
+  let counts;
+  let held;
+  let droppedHeld = 0;
+  try {
+    counts = db
+      .prepare(
+        `
+      SELECT count(*) FILTER (WHERE scope = ? AND held_status IS NULL) AS pending,
+             count(*) FILTER (WHERE scope <> ?) AS otherScope FROM observations
+    `,
+      )
+      .get(scope, scope);
+    held = db
+      .prepare(
+        `
+      SELECT json_extract(body, '$.eventId') AS eventId, held_status AS status
+      FROM observations WHERE held_status IS NOT NULL ORDER BY rowid
+    `,
+      )
+      .all();
+    if (
+      db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'dropped_held'").get()
+    ) {
+      droppedHeld = db.prepare("SELECT count FROM dropped_held WHERE id = 1").get()?.count ?? 0;
+    }
+    db.exec("COMMIT");
+  } catch (error) {
+    if (db.isTransaction) {
+      db.exec("ROLLBACK");
+    }
+    throw error;
+  }
   process.stdout.write(JSON.stringify({ ...counts, held, droppedHeld }) + "\n");
 }
 

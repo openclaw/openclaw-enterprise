@@ -162,16 +162,11 @@ export async function createBackendFixture(context) {
     );
     worker = createControllerWorker({
       pool: workerPool,
-      drivers: {
-        ...drivers,
-        ...(options.scheduleGatewayAuditMaintenance === undefined
-          ? {}
-          : { scheduleGatewayAuditMaintenance: options.scheduleGatewayAuditMaintenance }),
-      },
+      drivers,
       pollIntervalMs: 15,
       leaseDurationMs: 30_000,
       maxAttempts: 5,
-      emit: options.emit ?? (() => {}),
+      emit: () => {},
     });
     return { worker, calls };
   }

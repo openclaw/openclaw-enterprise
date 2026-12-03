@@ -1,5 +1,7 @@
-import { oauthIssuerOperations } from "./connections/oauth-issuer.ts";
-import { isNativeStagedRepositoryRevision } from "@openclaw-enterprise/contracts";
+import {
+  injectionRequestMatch,
+  isNativeStagedRepositoryRevision,
+} from "@openclaw-enterprise/contracts";
 import {
   admitStrandsBoxRepositoryCredentials,
   strandsBoxAgentModelGrant,
@@ -153,6 +155,7 @@ import {
 import type { InstallationRuntimeDrivers } from "./composition/installation-config.ts";
 import {
   installTokenServiceDriver,
+  oauthIssuerForTokenService,
   gatewayStartupSourceDelivery,
 } from "./composition/token-service.ts";
 import { resolveApprovedHarness } from "./composition/production-harness.ts";
@@ -171,7 +174,10 @@ import {
   withYieldingComputeStop,
 } from "./drivers/compute/operation-context.ts";
 import type { OccMetrics, WorkKind, WorkOutcome } from "./metrics/index.ts";
-import { captureChannelDurations } from "./drivers/compute/channel-preparation-timing.ts";
+import {
+  captureChannelDurations,
+  capturePredecessorStop,
+} from "./drivers/compute/channel-preparation-timing.ts";
 import { DeploymentTimings } from "./worker/deployment-timing.ts";
 import { HarnessExposureSweep } from "./worker/harness-exposure-sweep.ts";
 import {
@@ -1407,8 +1413,7 @@ export class ControllerWorker {
   private connectionRevocationCursor: string | undefined;
   private connectionRevocationScanAfter = 0;
   private authenticationStateCleanup: Promise<void> | undefined;
-  private nextPeriodicSweep = 0;
-  private readonly scheduleGatewayAuditMaintenance: InstallationRuntimeDrivers["scheduleGatewayAuditMaintenance"];
+  private nextClientCleanup = 0;
   private readonly proxyDriver: LegacyEgressProxyDriver | undefined;
   private readonly protectedDriver: InstalledDriver | undefined;
   private readonly credentialDeliveryRegistration: InstalledDriver | undefined;
@@ -1545,7 +1550,6 @@ export class ControllerWorker {
       throw new Error("A before-commit Compute Driver must implement activateRevision.");
     }
     this.compute = computeDriver;
-    this.scheduleGatewayAuditMaintenance = drivers?.scheduleGatewayAuditMaintenance;
     this.namespaceLifecycleBindings = drivers?.namespaceLifecycleBindings;
     const selectedSecretDriver = drivers?.secretDriver;
     this.secretDriver = selectedSecretDriver;
@@ -1717,7 +1721,7 @@ export class ControllerWorker {
     this.attachLifecycleDrivers(this.iam);
     const qualifyGatewayDelivery = gatewayStartupSourceDelivery(this.tokenServiceDrivers);
     const provisioningOptions = {
-      oauthIssuer: oauthIssuerOperations,
+      oauthIssuer: oauthIssuerForTokenService(this.tokenServiceDrivers),
       namespaceLifecycleBindings: this.namespaceLifecycleBindings,
       credentialSourceDelivery: credentialSourceDeliveryBinding(this.tokenServiceDrivers),
       gatewayStartupSourceDelivery: qualifyGatewayDelivery,
@@ -1857,14 +1861,12 @@ export class ControllerWorker {
           this.claimedPassesSinceSweep = 0;
           await this.harnessExposureSweep.step();
           await this.sweepConnectionRevocation();
-          if (Date.now() >= this.nextPeriodicSweep) {
-            this.nextPeriodicSweep = Date.now() + 30_000;
-            try {
-              await this.scheduleGatewayAuditMaintenance?.(this.queue);
-            } catch {
-              this.emit({ event: "worker.error", code: "GATEWAY_AUDIT_MAINTENANCE_FAILED" });
+          if (Date.now() >= this.nextClientCleanup) {
+            this.nextClientCleanup = Date.now() + 30_000;
+            const warnings = await this.provisioningController?.cleanupCredentialClients();
+            for (const warning of warnings ?? []) {
+              this.emit({ event: "worker.credential-client-cleanup.warning", ...warning });
             }
-            await this.provisioningController?.cleanupCredentialClients();
           }
         }
         if (this.stopping) {
@@ -2562,12 +2564,16 @@ export class ControllerWorker {
         // The transaction already released this claim and refunded its attempt.
         throw new WorkClaimLostError();
       }
+      let replacementCandidateId: string | undefined;
       if (
         stopResult?.phase === "stopping" &&
         stopResult.predecessorRevisionId === previous.id &&
         stopResult.candidateRevisionId === claim.revisionId
       ) {
         this.deployTimings.recordPredecessorStopping(claim.idempotencyKey, stopResult.stoppingAt);
+        if (candidate?.id === stopResult.candidateRevisionId) {
+          replacementCandidateId = candidate.id;
+        }
       }
       await this.closeRevisionCredentials(claim, previous);
       if (drain === "wait") {
@@ -2575,7 +2581,9 @@ export class ControllerWorker {
         await this.retireRevisionCredentials(claim, previous);
       } else {
         try {
-          await this.stopYieldingDrain(claim, previous);
+          await capturePredecessorStop(replacementCandidateId, previous.id, () =>
+            this.stopYieldingDrain(claim, previous),
+          );
         } catch (error) {
           throw error instanceof ComputeStopYieldedError
             ? new PredecessorStopYieldedError(error)
@@ -3497,9 +3505,11 @@ export class ControllerWorker {
             // participant holds effects outside the backing namespace.
             await this.recordParticipantsRan(claim, evidence);
           },
-          claim.namespaceTarget === "deleted" && plan.skipParticipantCleanup
-            ? { skipParticipantCleanup: true }
-            : undefined,
+          {
+            skipParticipantCleanup: plan.skipParticipantCleanup,
+            onClientCleanupWarning: (warning) =>
+              this.emit({ event: "worker.credential-client-cleanup.warning", ...warning }),
+          },
         );
       const observed = await captureNamespaceHint(observe);
       const { observation } = observed;
@@ -6869,12 +6879,16 @@ export class ControllerWorker {
       const isRepositoryRequest = (request: DeploymentRequestMatch) =>
         isGit(request) || frozen.some((saved) => isDeepStrictEqual(saved, request));
       const approved = matches?.filter(isRepositoryRequest);
-      const network = policy.networkAccessPolicy.allowed.filter(isRepositoryRequest);
+      const requestedNetwork = frozen.map(injectionRequestMatch);
+      const network = policy.networkAccessPolicy.allowed.filter(
+        (request) =>
+          isGit(request) || requestedNetwork.some((saved) => isDeepStrictEqual(saved, request)),
+      );
       if (
         injections.length !== 1 ||
         !matches?.some(isGit) ||
         !isDeepStrictEqual(frozen, approved) ||
-        !isDeepStrictEqual(network, frozen)
+        !isDeepStrictEqual(network, requestedNetwork)
       ) {
         throw new DependencyUnavailableError("The staged Repository policy is no longer approved.");
       }

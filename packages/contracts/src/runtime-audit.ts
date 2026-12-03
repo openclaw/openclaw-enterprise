@@ -4,11 +4,12 @@ import { Check } from "typebox/value";
 import { RevisionId } from "./api/common.ts";
 
 const source = Type.Enum(["openclaw", "codex"]);
-const reference = Type.String({
+export const RuntimeAuditReference = Type.String({
   minLength: 1,
   maxLength: 256,
   pattern: "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
 });
+const reference = RuntimeAuditReference;
 const session = { sessionId: reference, nativeSessionId: Type.Optional(reference) };
 const turn = {
   sessionId: reference,

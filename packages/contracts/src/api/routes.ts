@@ -43,15 +43,17 @@ import {
   ConnectionTemplateParams,
   ConnectionTemplateResponse,
   CreateConnectionTemplateBody,
-  RotateCredentialClientBody,
-  CredentialClientParams,
-  CreateCredentialClientBody,
-  CredentialClientListResponse,
-  CredentialClientResponse,
   DiscoverTemplateBody,
   DiscoverTemplateResponse,
   UpdateConnectionTemplateBody,
 } from "./connection-templates.ts";
+import {
+  CreateCredentialClientBody,
+  CredentialClientListResponse,
+  CredentialClientParams,
+  CredentialClientResponse,
+  RotateCredentialClientBody,
+} from "./credential-clients.ts";
 
 import {
   AgentParams,

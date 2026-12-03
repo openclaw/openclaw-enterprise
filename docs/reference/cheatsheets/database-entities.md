@@ -186,17 +186,19 @@ Pins the saved OAuth configuration and the HTTPS destinations that can receive t
 
 - `template_id`, `version`, `mode`
 - `issuer`, `authorization_url`, `token_url`, `revocation_url`
-- `scopes`, `authorization_parameters`, `observed_metadata`, `issuer_verification`
+- `scopes`, `authorization_parameters`, `observed_metadata`
+- `callback_path` (`/oauth/callback` for a shared callback, an endpoint-specific path for a distinct callback, or null for an unconfigured version)
 - `destinations` (exact host, port, and path for each allowed HTTPS destination)
 - `created_at`
 
 ### `oauth_clients`
 
-Stores Installation- or Namespace-scoped OAuth2 and GitHub App Client metadata. The selected TokenService owns private Client material. A cleanup deadline hides a retired Client until private cleanup completes.
+Stores Installation- or Namespace-scoped OAuth2 and GitHub App Client metadata. The selected TokenService owns private Client material. A hidden registration reserves its Client ID during creation and cleanup. Drivers with external object identities also retain the original store and the private receipt.
 
 - `id`, `kind`, `namespace_id`, `display_name`, `issuer`, `client_id`
-- `token_endpoint_auth_method`
-- `app_id`, `token_service_instance_id`, `cleanup_after`, `created_at`
+- `token_endpoint_auth_method`, `allowed_token_urls`
+- `app_id`, `token_service_instance_id`, `created_at`
+- `registration_state`, `cleanup_after`, `registration_ref`, `backend_ref`
 
 ### `connection_token_custody`
 
@@ -487,7 +489,7 @@ Defines native IAM rules that deny actions on a resource kind or specific resour
 Keeps an append-only record of bootstrap, changes to resources, and authorization denials.
 When Control Plane audit is enabled, it also records covered API requests,
 worker activity, and disclosures of Agent audit records. It stores the session,
-turn, model call, HTTP model attempt and model response events that registered Gateways report.
+turn, model call, HTTP model attempt, model response, and model error events that registered Gateways report.
 HTTP chat records include submitted message counts and observed completion ID hashes.
 See the [audit guide](../../guides/topics/audit-log.md).
 

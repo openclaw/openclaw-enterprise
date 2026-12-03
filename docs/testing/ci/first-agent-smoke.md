@@ -43,11 +43,10 @@ it does not use a suite manifest.
 | Setup and action                                                                   | Expected outcome                                                                                                                                                                          | Source                                                                              |
 | ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
 | Build the checkout images and run Kubernetes-only Local Setup.                     | Installation becomes available with the selected images.                                                                                                                                  | Smoke script: `buildImages` and `startLocalSetup`.                                  |
-| Create an embedded OpenClaw Agent and a dedicated Codex Agent; send chat requests. | Both Agents return the expected simulated-provider response. The audit API shows when each turn started and finished.                                                                     | [First-Agent helper](../../../scripts/first-agent.ts) and smoke script: `chatTurn`. |
+| Create an embedded OpenClaw Agent and a dedicated Codex Agent; send chat requests. | Both Agents return the expected simulated-provider response. The audit API shows runtime turn and model events and linked messages.                                                       | [First-Agent helper](../../../scripts/first-agent.ts) and smoke script: `chatTurn`. |
 | Read gateway logs and dedicated Agent logs through the CLI.                        | `occ agent logs` returns nonempty logs for the selected sources.                                                                                                                          | Smoke script: `readLogs`.                                                           |
 | Withdraw public Git reader access and deploy a revision without that access.       | The old workload and policy are removed and open connections close. The retired revision and the successor without reader access make no further reads; the control Agent retains access. | Smoke script: `proveRetirement`.                                                    |
-| Write and read Codex `USER.md`, then stop and start both Agents.                   | Stopped Pods terminate and new revisions start. Before another write, the Codex file matches the saved edit. A new edit also reads back exactly, and both Agents can chat.                | `checkCodexWorkspaceFile`, `stopAgent`, `deployAgent`, and `chatTurn`.              |
-| Stop PostgreSQL during an embedded OpenClaw HTTP turn. Replace the API Pod.        | OCC interrupts the request and keeps the audit record on disk. After recovery, PostgreSQL stores the original ID once. The model receives no extra request.                               | Smoke script, `http-chat-audit-recovery` stage.                                     |
+| Write and read Codex `USER.md`, then stop and start both Agents.                   | Stopped Pods terminate, runtime audit grants are revoked, and new revisions start. Saved edits persist across restart, new edits read back, and new revisions record chat audit events.   | `checkCodexWorkspaceFile`, `stopAgent`, `deployAgent`, and `chatTurn`.              |
 | Move Agent A's channel proxy while sampling A and checking Agent B's workspace.    | B returns the expected marker before and after deployment. If timing permits, a new B-only edit saves and reads back exactly.                                                             | Smoke script: `observeChannelProxyWorkspaceReads`.                                  |
 
 <a id="run-it"></a>
@@ -156,117 +155,75 @@ references. Check the longer interval first.
 - `gatewayConfigMapToPodCreationMs` can include remaining preparation, channel
   policy reconciliation, workload creation, or retries.
 
-When the sampled Pod has a controlling ReplicaSet, a parallel lookup checks its
-UID. If its creation falls between the ConfigMap and Pod,
-`gatewayConfigMapToReplicaSetCreationMs` and `gatewayReplicaSetToPodCreationMs`
-split that gap. Both lookups are optional. The ConfigMap name can refer to a
-reused or recreated snapshot. Timestamps do not measure controller execution,
-Pod scheduling, stop, or channel duration. `kubectl` can receive whole objects,
-outputs selected fields, and logs only timings.
+When the sampled Pod has a controlling ReplicaSet created between the ConfigMap
+and Pod, an optional lookup logs `gatewayConfigMapToReplicaSetCreationMs` and
+`gatewayReplicaSetToPodCreationMs`. A matching Deployment check logs
+`gatewayConfigMapToDeploymentCreationMs` and
+`gatewayDeploymentToReplicaSetCreationMs`. All optional ConfigMap, ReplicaSet,
+and Deployment reads share a two-second deadline, log only timings, and omit
+failed or out-of-order reads.
 
-The test then checks the ReplicaSet's controlling Deployment by matching UIDs.
-If Deployment creation falls between ConfigMap and ReplicaSet creation, it logs
-`gatewayConfigMapToDeploymentCreationMs` and `gatewayDeploymentToReplicaSetCreationMs`.
-These do not date later Pod template updates or explain delays; failed or
-out-of-order reads omit both. All optional ConfigMap, ReplicaSet, and Deployment
-reads share a two-second deadline.
-
-For `channel-proxy-move-deploy-a`, two log samples share the remaining time:
+For `channel-proxy-move-deploy-a`, two log samples cover the remaining wait:
 `channelPrepareMs` (longest Worker channel preparation, including
-`channelWaitInstalledMs`) and the Harness workspace-node connection timings:
+`channelWaitInstalledMs`) and Harness workspace-node timings:
 
 - `revisionToEarliestSampledHelloMs`: revision creation to earliest sampled connection.
 - `lastSampled503ToHelloMs`: last sampled 503 WebSocket upgrade to that connection (omitted without a preceding 503).
 
-Samples can miss earlier attempts; check the workspace reads below for file match times.
+For a dedicated Kubernetes replacement, `predecessorHarnessStopMs` reports the
+longest sampled stop of the predecessor Harness (after Gateway removal, before
+credential removal or channel retirement). When the Worker reports pass timings,
+the sample also shows the passes with the longest `predecessorGatewayRemovalMs`
+and `predecessorChannelRetireMs` (first pass wins ties; shared pass prints once,
+keeping each pass's timings together, omitting missing or invalid values while
+preserving zero; `stop yielded` means that pass did not finish the stop).
+Compare `reader-successor` with `codex-after-stop` cautiously because different
+starting states prevent isolating channel cost. Pod timestamps have whole-second
+precision and can come from differing clocks; missing, invalid, or out-of-range
+(0–60 min) offsets are omitted.
 
-Compare `reader-successor` (after reader access and old Harness Pod removal) with
-`codex-after-stop` (both Agents restart). Both sample the same pre-channel
-timestamps outside the deployment wait, so different starting states prevent
-isolating channel cost.
+The `workspace reads` lines check Agent A's saved `USER.md` sequentially every
+two seconds during `channel-proxy-initial-deploy` (A and B deploy together) and
+`channel-proxy-move-deploy` (A moves from HTTP to HTTPS), requiring
+`baselineConfirmed=1` before starting and up to three post-deployment reads
+(retrying only unconfirmed reads):
 
-Either Pod can be a replacement. Pod timestamps have whole-second precision.
-Clocks can differ. The script omits missing or invalid values and offsets
-outside 0–60 minutes. These timings cannot show which component waited or
-how long users lost access.
-
-The `workspace reads` lines check Agent A's saved `USER.md` during
-`channel-proxy-initial-deploy` (A and B deploy together) and
-`channel-proxy-move-deploy` (A changes from HTTP to HTTPS). Each phase
-requires a matching baseline (`baselineConfirmed=1`). A failed baseline
-stops the phase before its summary.
-
-- `duringConfirmed` and `afterConfirmed` count exact matches.
-- `duringUnconfirmed` and `afterUnconfirmed` count transport or HTTP errors.
-- `duringMismatch` and `afterMismatch` count malformed successes or incorrect
-  file names or content. Any mismatch fails the phase.
-
-Reads run sequentially, two seconds apart. A read that starts during deployment
-can finish later. After deployment, the script makes up to three reads.
-It retries only unconfirmed reads and requires a match. A failed deployment skips these checks
-but can still print a summary.
+- `duringConfirmed` / `afterConfirmed`: exact matches.
+- `duringUnconfirmed` / `afterUnconfirmed`: transport or HTTP errors.
+- `duringMismatch` / `afterMismatch`: malformed successes or wrong name/content (any mismatch fails the phase).
 
 `firstUnconfirmedReadCompletedMs` and `firstConfirmedAfterUnconfirmedReadCompletedMs`
-give the completion times of the first unconfirmed read and the next confirmed
-read, including post-deployment reads. Times start after the baseline.
-Missing observations use `-1`. Samples cannot establish the cause or duration
-of an outage.
+record completion times after baseline (`-1` when absent).
 
-During the move, `peer file check` requires B's original marker before deployment.
-The first unconfirmed A read during deployment triggers one B read if the
-deployment is still running. An unconfirmed or mismatched B read fails the phase.
-If B returns its marker before deployment ends, `peer save check` sends one PUT
-for a new B-only marker and reads it back. Both checks report the following
-outcomes.
+During the move, `peer file check` verifies B's original marker before
+deployment and runs one B read on A's first unconfirmed read while deployment
+is running (any unconfirmed or mismatched B read fails). If B matches before
+deployment ends, `peer save check` sends one non-retried PUT for a new B-only
+marker and reads it back (`confirmed-inside-action`, `confirmed-late`, or
+`not-attempted`; `failed` fails the phase). `peerReadCompletedMs` and
+`peerSaveCompletedMs` use A's clock and `-1` rule; after deployment, B must
+return its expected marker. Deployment failure remains the primary error.
 
-- `confirmed-inside-action` means the read or save and readback finished during deployment.
-- `confirmed-late` means it succeeded later.
-- `not-attempted` means the trigger did not occur in time. This provides no evidence and does not fail the phase.
-
-A `failed` save fails the phase, even if a later read finds the marker.
-The script never repeats a PUT, including after HTTP 421. The write might
-have succeeded. `peerReadCompletedMs` and `peerSaveCompletedMs` use the same
-clock and missing-value rule as A. After deployment, B must return its new
-marker if the script tried a save, or its original marker otherwise.
-Deployment failure skips this check and remains the primary error. A can
-recover before B finishes. These samples cannot prove continuous availability
-or exact overlap.
-
-For tests with real model providers and browser interaction, use [QA Matrix Advisory](qa-advisory.md).
+For real model providers and browser checks, use [QA Matrix Advisory](qa-advisory.md).
 A skipped job does not verify the installed Agent workflow.
 
 ### Audit results
 
-First Agent Smoke checks embedded OpenClaw and dedicated Codex. For dedicated
-OpenClaw, use the separate [OpenShell test](../openshell.md#guided-native-openclaw-redeployment)
-with the `qa-openshell-k3d` label. It checks two revisions, the reply, and the
-worker tool result. It matches `chat.send` messages to history even after a
-model error. The API rejects lookups for replaced revisions.
+First Agent Smoke exercises live runtime audit for embedded OpenClaw and
+dedicated Codex using the simulated model provider, and confirms that the
+ordinary API listener returns HTTP `404` for `/internal/runtime-audit`.
 
-- **Message access.** For embedded OpenClaw and Codex, `read_audit` permits
-  listing. Message lookup returns HTTP 403 until the reader has
-  `read_audit_content`. Send two messages with `chat.send` in one session.
-  The IDs and text must match history. The second request uses a key with
-  spaces and more than 256 characters. Audit records contain its hash.
-  The Codex test checks the disclosure record's event ID. A failed disclosure
-  write returns HTTP 503.
-- **HTTP chat.** In each runtime, send identical text twice to
-  `POST /agents/{agentId}/chat`. Expect one session, two turns, and the
-  correct message ID and text for each. In both OpenClaw modes, two inputs
-  in one request produce no message ID. Lookup returns HTTP 404.
-- **Delivery.** When PostgreSQL rejects the [four HTTP records](../../reference/agent-http-chat.md#kubernetes-configuration-and-audit)
-  or `openclaw.runtime.turn.started`, chat succeeds. Each original ID arrives
-  once after recovery, without another model request. Check the OpenShell
-  log for dedicated OpenClaw and the provider log otherwise. If the API
-  queue rejects admission, expect HTTP 503 and no model request.
-- **Database outage.** The second chat returns HTTP 503
-  (`PERMISSION_CHECK_UNAVAILABLE`) before model execution. Its receipt and
-  result share a request ID. Recovery must not repeat the first chat.
-- **Codex recovery.** After HTTP 401, restore the Gateway credential and
-  [retry delivery](../../guides/topics/audit-log.md#recover-delayed-runtime-events).
-  Expect the start, result, HTTP attempt, and response without another
-  model request. A Gateway restart in the same Pod during a refused write
-  preserves one start record for the interrupted turn, with no result.
+- **Runtime audit and persistence.** Each Agent records turn lifecycle and
+  model observations in the Agent audit API and PostgreSQL (`occ.audit_events`).
+- **Message access.** Direct `read_audit` permits event listing, while message
+  lookup returns HTTP `403` until the reader also holds `read_audit_content`.
+  Linked `chat.send` messages match history (including hashed long keys), and
+  Codex checks the resulting `openclaw.audit.agent.message.read` disclosure
+  record.
+- **HTTP chat.** Sending identical text twice to `POST /agents/{agentId}/chat`
+  produces one session, two turns, and distinct linked messages. Two inputs in
+  one embedded OpenClaw request omit the message link and return HTTP `404` on
+  message lookup.
 - **Tool calls.** Embedded OpenClaw reads a workspace file. Only a reader
   with both audit permissions can open its path. The event list omits
   the path and file contents. An admitted read of a missing file reports
@@ -274,20 +231,10 @@ model error. The API rejects lookups for replaced revisions.
   file contents. Dedicated Codex reads a public repository.
   For both tools, match the request, admission and result by turn, call
   and attempt ID.
-- **Model attempts.** Compare provider requests with the turn's attempt IDs
-  and order. The provider records recaps separately. Embedded OpenClaw and
-  Codex retry after HTTP 503 or a lost connection. Embedded OpenClaw also
-  retries after HTTP 400 (`previous_response_not_found`). Expect two model
-  calls and one retry. For Codex, expect three attempt IDs and two response
-  hashes. Only the failed attempt and its retry share a call ID (attempts
-  1 and 2). The Codex test also checks session start, deletion, and turn cancellation.
-- **Queue capacity.** Embedded chat continues with 256 queued events in
-  one revision or 512 across two retired revisions. Each queued event
-  arrives once after recovery.
-- **Audit switch.** Disable audit in Helm. Both Agents keep the same chat
-  and revision list. Chat succeeds without new runtime records. Enable audit again.
-  Read the next turn and open the first message. A third Agent deployed
-  with audit off must also record events in the same revision.
+- **Stop and start.** Stopping both Agents revokes their runtime audit grants.
+  Starting new revisions records fresh runtime audit events on the new
+  revisions, and message lookup for the superseded Codex revision returns HTTP
+  `404`.
 
 ## Files
 

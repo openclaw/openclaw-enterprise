@@ -190,6 +190,14 @@ export class DependencyUnavailableError extends AuthorizationDeniedError {
   }
 }
 
+/** Only for a definitive refusal before any Client material could be written, even later. */
+export class ClientRegistrationRefusedError extends DependencyUnavailableError {
+  constructor() {
+    super("The selected TokenService refused Client registration before writing any material.");
+    this.name = "ClientRegistrationRefusedError";
+  }
+}
+
 /** Credential custody committed, but the selected Proxy did not acknowledge delivery. */
 export class CredentialDeliveryFailedError extends DependencyUnavailableError {
   readonly credentialUpdated: boolean;
@@ -479,7 +487,8 @@ export class RecoveryPasswordPolicyError extends ScopeViolationError {
   }
 }
 
-export type TokenServiceSourceInputReason = "line_break_not_allowed";
+export type TokenServiceSourceInputReason =
+  "line_break_not_allowed" | "client_secret_invalid" | "client_endpoints_invalid";
 
 /** A submitted source field failed validation by the selected TokenService. */
 export class TokenServiceSourceInputError extends ScopeViolationError {

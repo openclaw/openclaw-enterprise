@@ -1,8 +1,11 @@
 import { Client, Pool } from "pg";
+import { ScopeViolationError } from "../errors.ts";
 import type {
   SchemaAuthBindingFactoryV1,
   SchemaAuthBoundaryV1,
 } from "./schema-auth-boundary-v1.ts";
+
+const FORBIDDEN_CLIENT_OPERATIONS = new Set<PropertyKey>(["release", "end", "connect"]);
 
 /** Bind the caller's pool to the original complete schema without acquiring it. */
 export const createPostgresAuthBinding: SchemaAuthBindingFactoryV1 = async (pool) => {
@@ -22,13 +25,21 @@ export function createPostgresAuthTransactionBinding(
   }
   return bindDatabase(
     new Proxy(client, {
-      get(target, name, receiver) {
+      get(target, name) {
         if (name === "query") {
           // Drizzle issues promise-based node-postgres queries with the full query config.
           return (...args: unknown[]) =>
             run(() => Reflect.apply(target.query, target, args) as Promise<unknown>);
         }
-        return Reflect.get(target, name, receiver);
+        if (FORBIDDEN_CLIENT_OPERATIONS.has(name)) {
+          return () => {
+            throw new ScopeViolationError("Only the transaction owner manages the client.");
+          };
+        }
+        const value: unknown = Reflect.get(target, name, target);
+        return typeof value === "function"
+          ? (value as (...args: unknown[]) => unknown).bind(target)
+          : value;
       },
     }),
   );

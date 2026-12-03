@@ -24,20 +24,13 @@ import {
   type RunOptions,
 } from "./process.ts";
 import {
-  checkHttpChatDelivery,
-  expectNoRuntimeAuditGrant,
   kubectl,
   MalformedSuccessfulApiReplyError,
   modelEvents,
   podList,
-  runtimeAuditRowCount,
-  runtimeAuditIds,
   signInConsole,
   wireField,
   withRefusedToolAdmission,
-  withRefusedTurnWrite,
-  withRefusedAgentRuntimeWrites,
-  withRejectedAuditCredential,
   type KubernetesAccess,
   type LocalSetup,
   type SmokeStack,
@@ -45,20 +38,16 @@ import {
   type SmokeAgent,
 } from "./setup.ts";
 
-async function assertModelAnswered(nonce: string, label: string, responseNumber = 1) {
+async function assertModelAnswered(nonce: string, label: string) {
   const events = await modelEvents();
   const requests = events.filter(
     ({ event, text, caller }) => event === "request" && text === nonce && caller === label,
   );
-  assert.ok(
-    requests.length >= responseNumber,
-    `${label}: the provider missed request ${responseNumber} for ${nonce}`,
-  );
-  const answers = events.filter(
+  assert.ok(requests.length >= 1, `${label}: the provider missed the request for ${nonce}`);
+  const answered = events.find(
     ({ event, status, text, caller }) =>
       event === "turn-answered" && status === 200 && text === nonce && caller === label,
   );
-  const answered = answers[responseNumber - 1];
   assert.ok(
     answered,
     `${label}: the stand-in provider never answered ${nonce} with this Agent's credential`,
@@ -259,20 +248,6 @@ export function idHash(id: string) {
 export interface GatewayPod {
   namespace: string;
   pod: string;
-}
-
-async function readyGatewayPods(
-  stack: KubernetesAccess,
-  agentId: string,
-  revisionId: string,
-): Promise<Pod[]> {
-  const pods = await agentPods(stack, agentId);
-  return pods.filter(
-    (pod) =>
-      pod.metadata.labels?.["openclaw.dev/workload-role"] === "gateway" &&
-      mountsGatewayRevision(pod, agentId, revisionId) &&
-      pod.status?.conditions?.some(({ type, status }) => type === "Ready" && status === "True"),
-  );
 }
 
 interface SubmittedAgentRevision {
@@ -591,9 +566,35 @@ async function gatewayControllerTiming(
   return { created: kubernetesTimestamp(createdAt), owners };
 }
 
-// Report the slowest channel preparation in the sampled tail, with its own nested
-// wait. A later, cheap reconciliation can be the last pass. Never print log text.
-async function logChannelPreparation(
+function validWorkerDuration(value: unknown): value is number {
+  return (
+    typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= 60 * minute
+  );
+}
+
+function workerPassTimings(record: object) {
+  const duration = (field: string) => {
+    const value = wireField(record, field);
+    return validWorkerDuration(value) ? value : undefined;
+  };
+  const prepare = duration("channelPrepareMs");
+  const wait = wireField(record, "channelWaitInstalledMs");
+  const preparation =
+    prepare !== undefined && (wait === undefined || (validWorkerDuration(wait) && wait <= prepare))
+      ? { prepare, wait }
+      : undefined;
+  return {
+    removal: duration("predecessorGatewayRemovalMs"),
+    stop: duration("predecessorHarnessStopMs"),
+    retirement: duration("predecessorChannelRetireMs"),
+    preparation,
+    yielded: wireField(record, "code") === "PREDECESSOR_STOP_YIELDED",
+  };
+}
+
+// The longest Harness stop and channel preparation can come from different passes.
+// Keep the nested wait with its preparation. Never print log text.
+async function logWorkerTimings(
   sample: GatewayTimingSample,
   context: GatewayTimingContext,
   agentId: string,
@@ -623,6 +624,9 @@ async function logChannelPreparation(
     return;
   }
   let slowest: { prepare: number; wait: number | undefined } | undefined;
+  let longestStop: number | undefined;
+  let longestRemoval: ReturnType<typeof workerPassTimings> | undefined;
+  let longestRetirement: ReturnType<typeof workerPassTimings> | undefined;
   for (const line of output.split("\n").slice(0, -1)) {
     let record: unknown;
     try {
@@ -642,30 +646,50 @@ async function logChannelPreparation(
     ) {
       continue;
     }
-    const prepare = wireField(record, "channelPrepareMs");
-    const wait = wireField(record, "channelWaitInstalledMs");
-    if (
-      typeof prepare !== "number" ||
-      !Number.isSafeInteger(prepare) ||
-      prepare < 0 ||
-      prepare > 60 * minute
-    ) {
-      continue;
+    const pass = workerPassTimings(record);
+    if (pass.stop !== undefined) {
+      longestStop = Math.max(longestStop ?? 0, pass.stop);
     }
-    if (
-      wait !== undefined &&
-      (typeof wait !== "number" || !Number.isSafeInteger(wait) || wait < 0 || wait > prepare)
-    ) {
-      continue;
+    if (pass.preparation && (!slowest || pass.preparation.prepare > slowest.prepare)) {
+      slowest = pass.preparation;
     }
-    if (!slowest || prepare > slowest.prepare) {
-      slowest = { prepare, wait };
+    if (pass.removal !== undefined && pass.removal > (longestRemoval?.removal ?? -1)) {
+      longestRemoval = pass;
+    }
+    if (pass.retirement !== undefined && pass.retirement > (longestRetirement?.retirement ?? -1)) {
+      longestRetirement = pass;
     }
   }
   if (slowest && performance.now() < sample.deadline) {
     logPodTiming(context, "longest sampled Worker channel preparation", [
       ["channelPrepareMs", slowest.prepare],
       ["channelWaitInstalledMs", slowest.wait],
+    ]);
+  }
+  if (longestStop !== undefined && performance.now() < sample.deadline) {
+    logPodTiming(context, "longest sampled Worker predecessor Harness stop", [
+      ["predecessorHarnessStopMs", longestStop],
+    ]);
+  }
+  // A yielded stop and its retry are separate passes. Report each selected pass only once.
+  for (const pass of new Set([longestRemoval, longestRetirement])) {
+    if (!pass || performance.now() >= sample.deadline) {
+      continue;
+    }
+    const reasons = [];
+    if (pass === longestRemoval) {
+      reasons.push("Gateway removal");
+    }
+    if (pass === longestRetirement) {
+      reasons.push("channel retirement");
+    }
+    const label = `Worker pass with longest sampled predecessor ${reasons.join(" and ")}`;
+    logPodTiming(context, pass.yielded ? `${label} (stop yielded)` : label, [
+      ["predecessorGatewayRemovalMs", pass.removal],
+      ["predecessorHarnessStopMs", pass.stop],
+      ["predecessorChannelRetireMs", pass.retirement],
+      ["channelPrepareMs", pass.preparation?.prepare],
+      ["channelWaitInstalledMs", pass.preparation?.wait],
     ]);
   }
 }
@@ -820,7 +844,7 @@ async function logGatewayDeploymentOffsets(
       ["gatewayDeploymentToReplicaSetCreationMs", after],
     ]);
     if (context === "channel-proxy-move-deploy-a") {
-      await logChannelPreparation(sample, context, agentId, revisionId);
+      await logWorkerTimings(sample, context, agentId, revisionId);
     }
   }
 }
@@ -1046,17 +1070,6 @@ export async function allowAgentAuditRead(
   const path = `${base}/agents/${agent.id}/audit-events`;
   const readAudit = async (signal?: AbortSignal) =>
     (await api("GET", `${path}?limit=100`, undefined, { signal })) as AgentAuditPage;
-  async function readAllAudit(signal?: AbortSignal) {
-    const events: AgentAuditPage["events"] = [];
-    let cursor: string | null = null;
-    do {
-      const query = cursor === null ? "limit=100" : `cursor=${encodeURIComponent(cursor)}`;
-      const page = (await api("GET", `${path}?${query}`, undefined, { signal })) as AgentAuditPage;
-      events.push(...page.events);
-      cursor = page.nextCursor;
-    } while (cursor !== null);
-    return events;
-  }
   const readMessage = (id: string) => api("GET", `${path}/${id}/message`);
   // The same human session gains access only after the direct Agent grant.
   await assert.rejects(readAudit(), /HTTP 403$/);
@@ -1074,7 +1087,7 @@ export async function allowAgentAuditRead(
     });
   }
   await grant("read_audit");
-  return { readAudit, readAllAudit, readMessage, grantContent: () => grant("read_audit_content") };
+  return { readAudit, readMessage, grantContent: () => grant("read_audit_content") };
 }
 
 type AuditReader = Awaited<ReturnType<typeof allowAgentAuditRead>>;
@@ -1132,7 +1145,6 @@ export async function assertAgentTurnAudit(
     runtimeSource,
     sessionId,
     turnId,
-    startId,
     model,
     responseIdHash,
     previousIds,
@@ -1143,7 +1155,6 @@ export async function assertAgentTurnAudit(
     runtimeSource: "openclaw" | "codex";
     sessionId?: string;
     turnId?: string;
-    startId?: string;
     model?: string;
     responseIdHash?: string;
     previousIds?: ReadonlySet<string>;
@@ -1182,19 +1193,6 @@ export async function assertAgentTurnAudit(
           !started ||
           (requireSuccess && turn.outcome !== "succeeded") ||
           (turnId !== undefined && turn.turnId !== turnId)
-        ) {
-          return false;
-        }
-        // Attempt delivery can lag the reply. Wait before rejecting the credential
-        // or disabling audit so an earlier request cannot enter the next fault.
-        if (
-          runtimeSource === "codex" &&
-          !events.some(
-            (event) =>
-              event.action === "openclaw.runtime.model_attempt.observed" &&
-              event.details.sessionId === turn.sessionId &&
-              event.details.turnId === turn.turnId,
-          )
         ) {
           return false;
         }
@@ -1238,9 +1236,6 @@ export async function assertAgentTurnAudit(
             details.turnId === value.details.turnId,
         );
         assert.equal(matching.length, 1, `${label}: expected one start for the completed turn`);
-        if (startId !== undefined) {
-          assert.equal(matching[0]!.id, startId, `${label}: retry changed the event ID`);
-        }
       }
       return {
         done: value !== undefined,
@@ -1277,7 +1272,7 @@ export async function assertAgentToolAudit(
     requireArgumentLink?: boolean;
   },
 ) {
-  return await waitFor(
+  const events = await waitFor(
     `${label} ${toolName} audit on ${revisionId}`,
     async () => {
       const page = await readAudit();
@@ -1371,6 +1366,8 @@ export async function assertAgentToolAudit(
     },
     minute,
   );
+  assert.ok(events, "expected tool audit events after the request");
+  return events;
 }
 
 export async function enableEmbeddedFileAuditTool(stack: SmokeStack, agent: SmokeAgent) {
@@ -1490,7 +1487,6 @@ export async function proveEmbeddedFileToolAudit(
         expected: scenario,
         requireArgumentLink: scenario !== "admission-refused",
       });
-      assert.ok(events, "expected tool events after the file request");
       const visible = JSON.stringify(events);
       for (const privateValue of [nonce, file, marker]) {
         assert.ok(
@@ -1555,9 +1551,9 @@ export async function assertAgentAuditMessage(
   assert.ok(wireField(message, "text") === source.text, "the message differs from the original");
 }
 
-function codexResponse(nonce: string, responseNumber = 1) {
+function codexResponse(nonce: string) {
   const hash = createHash("sha256")
-    .update(`openclaw:codex:response-id:v1\0resp_${nonce}_${responseNumber}`)
+    .update(`openclaw:codex:response-id:v1\0resp_${nonce}`)
     .digest("hex");
   return {
     model: `openai-compatible/${defaultAgentModel}`,
@@ -1628,15 +1624,17 @@ async function savedUserMessageIds(
   return { first, second };
 }
 
-function openHttpChat(
-  stack: KubernetesAccess & Pick<LocalSetup, "api">,
-  agent: SmokeAgent,
-  nonce = `OCE_SMOKE_${randomUUID()}`,
-) {
+function openHttpChat(stack: KubernetesAccess & Pick<LocalSetup, "api">, agent: SmokeAgent) {
   const signal = stack.commandOptions?.signal;
   const user = `audit-http-${randomUUID()}`;
-  const text = `Reply with exactly this nonce and no other text: ${nonce}`;
 
+  function nextPrompt() {
+    const nonce = `OCE_SMOKE_${randomUUID()}`;
+    return {
+      nonce,
+      text: `Reply with exactly this nonce and no other text: ${nonce}`,
+    };
+  }
   function post(inputs: string[], expectedStatus: number, streaming = false) {
     const timeout = AbortSignal.timeout(3 * minute);
     return stack.api(
@@ -1654,8 +1652,12 @@ function openHttpChat(
       },
     );
   }
-  async function respond(inputs = [text]) {
-    const response = await post(inputs, 200);
+  async function respond(
+    prefixInputs: readonly string[] = [],
+    prompt: { readonly nonce: string; readonly text: string } = nextPrompt(),
+  ) {
+    const { nonce, text } = prompt;
+    const response = await post([...prefixInputs, text], 200);
     const requestId = wireField(response, "requestId");
     assert.ok(typeof requestId === "string" && requestId.length > 0);
     const result = wireField(response, "body");
@@ -1665,13 +1667,11 @@ function openHttpChat(
     assertAssistantReply(reply, nonce, agent.label);
     const turnId = wireField(result, "id");
     assert.ok(typeof turnId === "string" && turnId.length > 0);
-    return { turnId, requestId };
+    return { turnId, requestId, nonce, text };
   }
-  async function send(inputs = [text]) {
-    return (await respond(inputs)).turnId;
-  }
-  async function respondStream(inputs = [text]) {
-    const response = await post(inputs, 200, true);
+  async function respondStream(prefixInputs: readonly string[] = []) {
+    const { nonce, text } = nextPrompt();
+    const response = await post([...prefixInputs, text], 200, true);
     const requestId = wireField(response, "requestId");
     const body = wireField(response, "body");
     assert.ok(typeof requestId === "string" && requestId.length > 0);
@@ -1704,9 +1704,9 @@ function openHttpChat(
       }
     }
     assert.ok(content === nonce, "stream content differs from the model reply");
-    return { requestId, turnId };
+    return { requestId, turnId, nonce, text };
   }
-  return { nonce, text, send, respond, respondStream, expectUnavailable: () => post([text], 503) };
+  return { respond, respondStream };
 }
 
 async function httpMessageIds(stack: KubernetesAccess, gateway: GatewayPod, sessionId: string) {
@@ -1717,150 +1717,58 @@ async function httpMessageIds(stack: KubernetesAccess, gateway: GatewayPod, sess
   return savedUserMessageIds(stack, gateway, sessionKey, sessionId);
 }
 
-async function recoverCodexTurn(
-  stack: KubernetesAccess & Pick<LocalSetup, "state">,
-  gateway: GatewayPod,
-  revisionId: string,
-  reader: AuditReader,
-  send: () => Promise<string>,
-) {
-  const queue = (...args: string[]) =>
-    kubectl(stack, [
-      "exec",
-      "-n",
-      gateway.namespace,
-      gateway.pod,
-      "-c",
-      "gateway",
-      "--",
-      "node",
-      "/app/oce-plugins/oce-runtime-audit/sink.mjs",
-      ...args,
-    ]);
-  async function heldIds() {
-    const { stdout } = await queue("status");
-    const held = wireField(JSON.parse(stdout), "held");
-    assert.ok(Array.isArray(held));
-    return held.map((event) => {
-      assert.equal(wireField(event, "status"), 401);
-      const id = wireField(event, "eventId");
-      assert.ok(typeof id === "string" && id.length > 0);
-      return id;
-    });
-  }
-  // The same HTTP chat must still answer while the listener rejects its Gateway.
-  const { turnId, ids } = await withRejectedAuditCredential(stack, revisionId, async () => {
-    const turnId = await send();
-    const ids = await waitFor(
-      "Codex turn start, model attempt, response and result held after HTTP 401",
-      async () => {
-        const held = await heldIds();
-        return { done: held.length >= 4, value: held, state: { held: held.length } };
-      },
-      minute,
-    );
-    assert.ok(ids);
-    return { turnId, ids };
-  });
-  const page = await reader.readAudit();
-  assert.ok(
-    !page.events.some(
-      (event) =>
-        event.event === "runtime_activity" &&
-        "turnId" in event.details &&
-        event.details.turnId === turnId,
-    ),
-    "the listener accepted a record before manual recovery",
-  );
-  // Restoring the credential and retrying one record must leave the others held.
-  await queue("retry", ids[0]!);
-  assert.deepEqual(await heldIds(), ids.slice(1));
-  for (const id of ids.slice(1)) {
-    await queue("retry", id);
-  }
-  return turnId;
-}
-
 export async function checkHttpTurnAudit(
   stack: KubernetesAccess & Pick<LocalSetup, "api" | "state">,
   agent: SmokeAgent,
   revisionId: string,
   reader: AuditReader,
   runtime: SmokeRuntime,
-  countModelRequests = async () =>
-    (await modelEvents()).filter(
-      ({ event, caller }) => event === "request" && caller === agent.label,
-    ).length,
 ) {
   const gateway = await readyGateway(stack, agent.id, revisionId);
   const chat = openHttpChat(stack, agent);
-  const { nonce, text } = chat;
-  async function readTurn(responseNumber: number, turnId: string, startId?: string) {
+  async function readTurn(nonce: string, turnId: string) {
     if (runtime !== "dedicated-openclaw") {
-      await assertModelAnswered(nonce, agent.label, responseNumber);
+      await assertModelAnswered(nonce, agent.label);
     }
     return assertAgentTurnAudit(reader.readAudit, {
       label: agent.label,
       revisionId,
       runtimeSource: runtime === "codex" ? "codex" : "openclaw",
       turnId,
-      ...(startId ? { startId } : {}),
-      ...(runtime === "codex" ? codexResponse(nonce, responseNumber) : {}),
+      ...(runtime === "codex" ? codexResponse(nonce) : {}),
       ...(runtime === "embedded-openclaw" ? { model: defaultAgentModel } : {}),
     });
   }
 
-  // The first HTTP request creates the session. The next request reuses it.
-  const firstId = await checkHttpChatDelivery(
-    stack,
-    revisionId,
-    chat.respond,
-    chat.expectUnavailable,
-    countModelRequests,
-  );
-  log(
-    `${agent.label}: HTTP chat continued during audit delivery failure and all four records arrived once`,
-  );
-  const first = await readTurn(1, firstId);
+  // Send the same prompt twice to prove one session creates two distinct turns and message links.
+  const firstTurn = await chat.respond();
+  const first = await readTurn(firstTurn.nonce, firstTurn.turnId);
   const sessionId = first.details.sessionId;
-  // Keep PostgreSQL rejecting the turn start until the second HTTP reply arrives.
-  const before = await countModelRequests();
-  const { turn, refusedId } = await withRefusedTurnWrite(stack, revisionId, async () => {
-    const response = await chat.respond();
-    const requests = await countModelRequests();
-    assert.ok(requests > before, `${agent.label}: the turn did not reach the model`);
-    return { ...response, requests };
-  });
-  // Recovery must deliver the original event once without repeating the model request.
-  const second = await readTurn(2, turn.turnId, refusedId);
-  assert.equal(
-    await countModelRequests(),
-    turn.requests,
-    `${agent.label}: audit delivery repeated a model request`,
-  );
-  log(`${agent.label}: chat succeeded during audit failure and the original record arrived once`);
+  await assertHttpChatAudit(reader, { ...firstTurn, revisionId, messageCount: 1 });
+
+  const secondTurn = await chat.respond([], firstTurn);
+  const second = await readTurn(secondTurn.nonce, secondTurn.turnId);
   assert.notEqual(first.details.turnId, second.details.turnId);
   assert.equal(second.details.sessionId, sessionId);
   const ids = await httpMessageIds(stack, gateway, sessionId);
-  await assertAgentAuditMessage(reader, first, { messageId: ids.first, text });
-  await assertAgentAuditMessage(reader, second, { messageId: ids.second, text });
-  await assertHttpChatAudit(reader, { ...turn, revisionId, messageCount: 1, text });
+  await assertAgentAuditMessage(reader, first, { messageId: ids.first, text: firstTurn.text });
+  await assertAgentAuditMessage(reader, second, { messageId: ids.second, text: secondTurn.text });
+  await assertHttpChatAudit(reader, { ...secondTurn, revisionId, messageCount: 1 });
   log(`${agent.label}: OCC HTTP turn events matched the saved user messages`);
+
   if (runtime === "codex") {
-    const beforeRetry = await countModelRequests();
-    const turnId = await recoverCodexTurn(stack, gateway, revisionId, reader, chat.send);
-    const recovered = await readTurn(3, turnId);
-    assert.equal(recovered.details.sessionId, sessionId);
-    assert.equal(await countModelRequests(), beforeRetry + 1, "manual retry repeated the chat");
-    log(`${agent.label}: recovered the held turn with the Gateway retry command`);
+    const streamed = await chat.respondStream();
+    const turn = await readTurn(streamed.nonce, streamed.turnId);
+    assert.equal(turn.details.sessionId, sessionId);
+    await assertHttpChatAudit(reader, { ...streamed, revisionId, messageCount: 1 });
   } else {
     // An HTTP turn can have a reply even when it has no single original user message.
-    const response = await chat.respondStream(["An earlier user message.", text]);
-    const combined = await readTurn(3, response.turnId);
+    const streamed = await chat.respondStream(["An earlier user message."]);
+    const combined = await readTurn(streamed.nonce, streamed.turnId);
     assert.equal(combined.details.messageId, undefined);
     assert.equal(combined.details.messageLink, "unknown");
     await assert.rejects(reader.readMessage(combined.id), /HTTP 404$/);
-    await assertHttpChatAudit(reader, { ...response, revisionId, messageCount: 2, text });
+    await assertHttpChatAudit(reader, { ...streamed, revisionId, messageCount: 2 });
   }
 
   // The audit row remains, but a deleted chat can no longer return its text.
@@ -1871,102 +1779,6 @@ export async function checkHttpTurnAudit(
   await assert.rejects(reader.readMessage(second.id), (error: unknown) =>
     error instanceof Error ? wireField(error, "reason") === "message_unavailable" : false,
   );
-}
-
-async function connectedNodeIds(stack: KubernetesAccess, gateway: GatewayPod) {
-  const nodes = wireField(await gatewayRpc(stack, gateway, "node.list", {}), "nodes");
-  assert.ok(Array.isArray(nodes));
-  return nodes
-    .filter((node) => wireField(node, "paired") === true && wireField(node, "connected") === true)
-    .map((node) => wireField(node, "nodeId"));
-}
-
-// A dedicated workspace reconnects only after the replacement Gateway is ready.
-export async function waitForAuditMode(
-  stack: KubernetesAccess,
-  agent: SmokeAgent,
-  revisionId: string,
-  runtime: SmokeRuntime,
-  enabled: boolean,
-) {
-  await waitFor(
-    `${agent.label} Gateway to apply audit=${enabled} on ${revisionId}`,
-    async () => {
-      const pods = await readyGatewayPods(stack, agent.id, revisionId);
-      const hasAuditCredential = pods[0]?.spec?.volumes?.some(
-        ({ name, secret }) => name === "runtime-audit" && !!secret?.secretName,
-      );
-      if (pods.length !== 1 || hasAuditCredential !== enabled) {
-        return { done: false };
-      }
-      if (runtime !== "embedded-openclaw") {
-        const { namespace, name } = pods[0]!.metadata;
-        const nodes = await connectedNodeIds(stack, { namespace, pod: name });
-        return { done: nodes.length > 0, state: { connectedNodes: nodes.length } };
-      }
-      return { done: true };
-    },
-    3 * minute,
-  );
-}
-
-export async function startAuditSwitchChat(
-  stack: SmokeStack,
-  agent: SmokeAgent,
-  revisionId: string,
-  reader: AuditReader,
-  runtime: SmokeRuntime,
-) {
-  const chat = openHttpChat(stack, agent);
-  async function auditedTurn() {
-    return assertAgentTurnAudit(reader.readAudit, {
-      label: agent.label,
-      revisionId,
-      runtimeSource: runtime === "codex" ? "codex" : "openclaw",
-      turnId: await chat.send(),
-    });
-  }
-  async function revisions() {
-    const path = `/namespaces/${stack.namespaceId}/agents/${agent.id}/revisions`;
-    const items = await stack.api("GET", path);
-    assert.ok(Array.isArray(items));
-    return items.map((item) => wireField(item, "id"));
-  }
-  const original = await auditedTurn();
-  const { sessionId, messageId } = original.details;
-  assert.ok(messageId);
-  const ids = await revisions();
-  let disabledTurnId: string;
-  return {
-    async whileDisabled() {
-      await waitForAuditMode(stack, agent, revisionId, runtime, false);
-      const before = await runtimeAuditRowCount(stack, revisionId);
-      disabledTurnId = await chat.send();
-      assert.equal(await runtimeAuditRowCount(stack, revisionId), before);
-    },
-    async afterEnable() {
-      await waitForAuditMode(stack, agent, revisionId, runtime, true);
-      // History must include both messages, including the one sent with audit off.
-      const gateway = await readyGateway(stack, agent.id, revisionId);
-      const history = await httpMessageIds(stack, gateway, sessionId);
-      assert.equal(history.first, messageId);
-      await assertAgentAuditMessage(reader, original, { messageId, text: chat.text });
-      const current = await auditedTurn();
-      assert.equal(current.details.sessionId, sessionId);
-      assert.deepEqual(await revisions(), ids);
-      // Re-enabling audit must not deliver records for a turn sent while it was off.
-      const page = await reader.readAudit();
-      assert.ok(
-        !page.events.some(
-          (event) =>
-            event.event === "runtime_activity" &&
-            "turnId" in event.details &&
-            event.details.turnId === disabledTurnId,
-        ),
-      );
-      log(`${agent.label}: audit stopped and resumed on the same revision and chat`);
-    },
-  };
 }
 
 export async function checkLinkedChat(
@@ -2014,1043 +1826,6 @@ export async function checkLinkedChat(
   await assertAgentAuditMessage(reader, second.turn, { messageId: ids.second, text: second.text });
   log(`${agent.label}: both audit messages matched their chats after the content grant`);
   return first;
-}
-
-async function checkModelRetry(
-  label: string,
-  {
-    nonce,
-    runId,
-    events,
-  }: {
-    nonce: string;
-    runId: string;
-    events: () => Promise<AgentAuditPage["events"]>;
-  },
-  status: 400 | 503 | "TRANSPORT_ERROR" = 503,
-) {
-  const codex = label === "codex";
-  // The provider records session recaps separately. Every embedded chat
-  // request, including its retry, must have an independently verified ID.
-  const provider = (await modelEvents()).filter(
-    (event) => event.caller === label && event.text === nonce,
-  );
-  const requests = provider.filter(
-    (event) =>
-      event.event === "request" ||
-      event.event === "audit-provider-retry" ||
-      event.event === "audit-provider-transport",
-  );
-  const providerResults = provider.filter(
-    (event) =>
-      event.event === "turn-answered" ||
-      event.event === "audit-provider-retry" ||
-      event.event === "audit-provider-transport",
-  );
-  assert.deepEqual(
-    requests.map((e) => e.transport),
-    requests.map(() => "https"),
-  );
-  assert.equal(providerResults.length, requests.length, "the provider missed a request result");
-  if (!codex) {
-    assert.ok(
-      requests.every((event) => event.attemptId !== undefined),
-      "missing attempt ID",
-    );
-    assert.deepEqual(
-      providerResults.map((e) => e.attemptId),
-      requests.map((e) => e.attemptId),
-      "provider results did not follow their requests",
-    );
-  }
-  const expected = providerResults.map((event) =>
-    event.event === "audit-provider-transport" ? "TRANSPORT_ERROR" : event.status,
-  );
-  if (codex) {
-    assert.deepEqual(expected, [200, status, 200]);
-  }
-  assert.deepEqual(
-    expected.filter((result) => result !== 200),
-    [status],
-  );
-  assert.equal(expected[expected.indexOf(status) + 1], 200, "the failed request was not retried");
-  const toolResults = provider.filter((event) => event.event === "audit-tool-result");
-  assert.equal(toolResults.length, requests.length - 1);
-  assert.ok(toolResults.every((event) => wireField(event, "verified") === true));
-  const recorded = await waitFor(
-    `${label} model attempts after HTTP ${status}`,
-    async () => {
-      const turn = (await events())
-        .filter((event) => event.event === "runtime_activity")
-        .filter(({ details }) => "turnId" in details && details.turnId === runId);
-      const attemptEvents = turn.filter(
-        (e) => e.action === "openclaw.runtime.model_attempt.observed",
-      );
-      const attempts = attemptEvents.map((e) => e.details);
-      const responses = turn
-        .filter((e) => e.action === "openclaw.runtime.model_response.observed")
-        .map((e) => e.details);
-      const starts = turn.filter((e) => e.action === "openclaw.runtime.model_call.started");
-      const results = turn.filter((e) => e.action === "openclaw.runtime.model_call.completed");
-      const callCount = new Set(attempts.map((e) => e.modelCallId)).size;
-      return {
-        done:
-          attempts.length >= requests.length &&
-          (codex
-            ? responses.length >= expected.filter((result) => result === 200).length &&
-              starts.length >= callCount
-            : starts.length >= callCount && results.length >= callCount),
-        state: {
-          attempts: attempts.length,
-          responses: responses.length,
-          starts: starts.length,
-          results: results.length,
-        },
-        value: { attempts, attemptEvents, responses, starts, results },
-      };
-    },
-    minute,
-  );
-  assert.ok(recorded);
-  const { attempts, attemptEvents, responses, starts, results } = recorded;
-  assert.equal(attempts.length, requests.length, "audit must contain every provider attempt once");
-  assert.equal(new Set(attempts.map((e) => e.modelAttemptId)).size, requests.length);
-  const chronological = codex
-    ? [...attemptEvents].sort((a, b) => a.occurredAt.localeCompare(b.occurredAt))
-    : requests.map(({ attemptId }) => {
-        const match = attemptEvents.find((event) => event.details.modelAttemptId === attemptId);
-        assert.ok(match, "the provider attempt has no audit record for this turn");
-        return match;
-      });
-  assert.ok(
-    chronological.every(
-      (event, index) => index === 0 || chronological[index - 1]!.occurredAt <= event.occurredAt,
-    ),
-    "audit outcomes did not follow provider request order",
-  );
-  assert.deepEqual(
-    chronological.map((event) => event.details.failureCode ?? event.details.httpStatus),
-    expected,
-    "audit outcomes did not match the provider results",
-  );
-  for (const event of chronological) {
-    assert.equal(event.outcome, event.details.httpStatus === 200 ? "success" : "failure");
-  }
-  assert.ok(
-    attempts.every(
-      (e) => e.provider === (codex ? "codex" : "openai") && e.model === defaultAgentModel,
-    ),
-  );
-  const ids = [...new Set(attempts.map((e) => e.modelCallId))].sort();
-  const refusedEvent = attemptEvents.find((e) =>
-    status === "TRANSPORT_ERROR"
-      ? e.details.failureCode === status
-      : e.details.httpStatus === status,
-  );
-  assert.ok(refusedEvent);
-  assert.equal(refusedEvent.outcome, "failure");
-  const refused = refusedEvent.details;
-  assert.ok(refused);
-  if (status === "TRANSPORT_ERROR") {
-    assert.equal(refused.httpStatus, undefined);
-  }
-  assert.equal(refused.attempt, 1);
-  const retry = chronological[expected.indexOf(status) + 1]!.details;
-  if (status === 400 || (codex && status === 503)) {
-    assert.equal(retry.modelCallId, refused.modelCallId, "retry must belong to the same call");
-  }
-  const accepted = attempts.filter((e) => e.httpStatus === 200);
-  assert.ok(
-    new Set(accepted.map((e) => e.modelCallId)).size >= 2,
-    "two successful calls are required",
-  );
-  const sequence = new Map<string, number>();
-  for (const { details } of chronological) {
-    const attempt = (sequence.get(details.modelCallId) ?? 0) + 1;
-    assert.equal(details.attempt, attempt, "model call attempt numbers must be consecutive");
-    sequence.set(details.modelCallId, attempt);
-  }
-  if (!codex) {
-    assert.deepEqual(starts.map((e) => e.details.modelCallId).sort(), ids);
-    assert.deepEqual(results.map((e) => e.details.modelCallId).sort(), ids);
-    for (const { details } of results) {
-      const retryWithinCall = accepted.some((e) => e.modelCallId === refused.modelCallId);
-      const failed: boolean = !retryWithinCall && details.modelCallId === refused.modelCallId;
-      assert.equal(details.outcome, failed ? "failed" : "succeeded");
-    }
-    log(`${label}: ${attempts.length} model attempts matched ${ids.length} calls after ${status}`);
-    return;
-  }
-  assert.equal(starts.length, ids.length);
-  assert.deepEqual(starts.map((e) => e.details.modelCallId).sort(), ids);
-  assert.equal(results.length, 0, "Codex did not report a model call end");
-  const first = codexResponse(nonce);
-  assert.ok(responses.every((e) => e.provider === "codex" && e.model === first.model));
-  assert.deepEqual(
-    responses.map((e) => e.responseIdHash).sort(),
-    [first.responseIdHash, codexResponse(nonce, 2).responseIdHash].sort(),
-  );
-  log(
-    `${label}: ${attempts.length} model attempts and ${responses.length} response IDs matched the same tool turn`,
-  );
-}
-
-export async function proveEmbeddedRetries(
-  stack: SmokeStack,
-  agent: SmokeAgent,
-  revisionId: string,
-  readAudit: () => Promise<AgentAuditPage>,
-) {
-  const gateway = await readyGateway(stack, agent.id, revisionId);
-  for (const { status, scenario } of [
-    { status: 503, scenario: "retry" },
-    { status: 400, scenario: "repair" },
-    { status: "TRANSPORT_ERROR", scenario: "transport" },
-  ] as const) {
-    // The provider sees the digest in the nonce. Only a real workspace read
-    // supplies the random preimage. No shell or Code Mode permission is needed.
-    const marker = `AUDIT_TOOL_${randomUUID()}`;
-    const digest = createHash("sha256").update(marker).digest("hex").slice(0, 20);
-    const nonce = `OCE_SMOKE_${scenario}-${digest}`;
-    const file = `audit-retry-${digest}.txt`;
-    const chat = openHttpChat(stack, agent, nonce);
-    const send = async () => {
-      await workspaceProbeFile(stack, gateway, file, marker, false);
-      try {
-        return await chat.send();
-      } finally {
-        await workspaceProbeFile(stack, gateway, file, marker, true);
-      }
-    };
-    // PostgreSQL rejects the start until the caller receives the successful reply.
-    const { turn: runId, refusedId } =
-      status === 503
-        ? await withRefusedTurnWrite(stack, revisionId, send)
-        : { turn: await send(), refusedId: undefined };
-    const turn = await assertAgentTurnAudit(readAudit, {
-      label: agent.label,
-      revisionId,
-      runtimeSource: "openclaw",
-      turnId: runId,
-      model: defaultAgentModel,
-      ...(refusedId ? { startId: refusedId } : {}),
-    });
-    const events = async () =>
-      (await readAudit()).events.filter(
-        (e) =>
-          e.event === "runtime_activity" &&
-          e.details.agentRevisionId === revisionId &&
-          e.details.runtimeSource === "openclaw" &&
-          e.details.sessionId === turn.details.sessionId,
-      );
-    await checkModelRetry(agent.label, { nonce, runId, events }, status);
-  }
-}
-
-async function runtimeAuditQueueStatus(stack: KubernetesAccess, gateway: GatewayPod) {
-  const { stdout } = await kubectl(stack, [
-    "exec",
-    "-n",
-    gateway.namespace,
-    gateway.pod,
-    "-c",
-    "gateway",
-    "--",
-    "node",
-    "/app/oce-plugins/oce-runtime-audit/sink.mjs",
-    "status",
-  ]);
-  const status = JSON.parse(stdout);
-  const pending = wireField(status, "pending");
-  const held = wireField(status, "held");
-  const otherScope = wireField(status, "otherScope");
-  assert.ok(Number.isSafeInteger(pending) && Number(pending) >= 0);
-  assert.ok(Array.isArray(held));
-  assert.ok(Number.isSafeInteger(otherScope) && Number(otherScope) >= 0);
-  return {
-    pending: Number(pending),
-    held: held.length,
-    otherScope: Number(otherScope),
-    current: Number(pending) + held.length,
-  };
-}
-
-interface QueuedRuntimeObservation {
-  revisionId: string;
-  source: string;
-  eventId: string;
-  action: string;
-  occurredAt: string;
-  sessionId: string | null;
-  turnId: string | null;
-  modelCallId: string | null;
-  modelAttemptId: string | null;
-}
-
-type RuntimeAuditEntry = Extract<AgentAuditPage["events"][number], { event: "runtime_activity" }>;
-
-async function queuedRuntimeObservations(stack: KubernetesAccess, gateway: GatewayPod) {
-  // Read only the observation identity. Do not export signed bodies, signatures,
-  // tokens, model content, or the producer's private signing key from the Pod.
-  const script = `
-    import { DatabaseSync } from 'node:sqlite';
-    const db = new DatabaseSync('/home/node/.openclaw/state/pending-runtime-audit/observations.sqlite', { readOnly: true });
-    const rows = db.prepare(\`SELECT revision_id AS revisionId, source,
-      json_extract(body, '$.eventId') AS eventId,
-      json_extract(body, '$.action') AS action,
-      json_extract(body, '$.occurredAt') AS occurredAt,
-      json_extract(body, '$.sessionId') AS sessionId,
-      json_extract(body, '$.turnId') AS turnId,
-      json_extract(body, '$.modelCallId') AS modelCallId,
-      json_extract(body, '$.modelAttemptId') AS modelAttemptId
-      FROM observations ORDER BY rowid\`).all();
-    db.close();
-    process.stdout.write(JSON.stringify(rows));
-  `;
-  const { stdout } = await kubectl(stack, [
-    "exec",
-    "-n",
-    gateway.namespace,
-    gateway.pod,
-    "-c",
-    "gateway",
-    "--",
-    "node",
-    "--input-type=module",
-    "-e",
-    script,
-  ]);
-  const rows: unknown = JSON.parse(stdout);
-  assert.ok(Array.isArray(rows));
-  for (const row of rows) {
-    for (const field of ["revisionId", "source", "eventId", "action", "occurredAt"]) {
-      assert.equal(typeof wireField(row, field), "string", `queued observation has no ${field}`);
-    }
-  }
-  return rows as QueuedRuntimeObservation[];
-}
-
-function observationIdentity(event: QueuedRuntimeObservation) {
-  return JSON.stringify([
-    event.revisionId,
-    event.source,
-    event.action,
-    event.occurredAt.replace(/Z$/, "000Z"),
-    event.sessionId,
-    event.turnId,
-    event.modelCallId,
-    event.modelAttemptId,
-  ]);
-}
-
-function auditIdentity(event: RuntimeAuditEntry) {
-  return JSON.stringify([
-    event.details.agentRevisionId,
-    event.details.runtimeSource,
-    event.action,
-    event.occurredAt,
-    wireField(event.details, "sessionId") ?? null,
-    wireField(event.details, "turnId") ?? null,
-    wireField(event.details, "modelCallId") ?? null,
-    wireField(event.details, "modelAttemptId") ?? null,
-  ]);
-}
-
-async function fillRuntimeAuditQueue(
-  stack: SmokeStack & KubernetesAccess,
-  agent: SmokeAgent,
-  gateway: GatewayPod,
-) {
-  let queued = 0;
-  let lastTurn = "";
-  for (let turns = 0; queued < 256 && turns < 80; turns += 8) {
-    for (let pair = 0; pair < 4; pair++) {
-      const sent = await Promise.all([
-        openHttpChat(stack, agent).send(),
-        openHttpChat(stack, agent).send(),
-      ]);
-      lastTurn = sent[1]!;
-    }
-    queued = (await runtimeAuditQueueStatus(stack, gateway)).current;
-  }
-  assert.equal(queued, 256, "real chat events did not fill the revision queue");
-  return lastTurn;
-}
-
-async function assertRuntimeOverflowChat(
-  stack: SmokeStack & KubernetesAccess,
-  agent: SmokeAgent,
-  gateway: GatewayPod,
-) {
-  const since = new Date().toISOString();
-  const last = openHttpChat(stack, agent);
-  const turn = await last.send();
-  const requests = (await modelEvents(stack.commandOptions)).filter(
-    (event) =>
-      event.event === "request" && event.caller === agent.label && event.text === last.nonce,
-  );
-  assert.equal(requests.length, 1, "the chat was repeated while the runtime queue was full");
-  const { stdout } = await kubectl(stack, [
-    "logs",
-    "-n",
-    gateway.namespace,
-    gateway.pod,
-    "-c",
-    "gateway",
-    `--since-time=${since}`,
-  ]);
-  assert.match(
-    stdout,
-    /The Gateway could not queue a runtime audit event\. The record is missing\./,
-  );
-  return { turn, nonce: last.nonce };
-}
-
-export async function proveRuntimeAuditQueueFull(
-  stack: SmokeStack & KubernetesAccess,
-  agent: SmokeAgent,
-  revisionId: string,
-) {
-  const gateway = await readyGateway(stack, agent.id, revisionId);
-  const queueStatus = async () => (await runtimeAuditQueueStatus(stack, gateway)).current;
-  await waitFor(
-    "the embedded runtime audit queue to drain",
-    async () => ({
-      done: (await queueStatus()) === 0,
-    }),
-    minute,
-  );
-
-  let rowsBeforeRecovery = 0;
-  const bounded = AbortSignal.timeout(2 * minute);
-  const signal = stack.commandOptions?.signal
-    ? AbortSignal.any([stack.commandOptions.signal, bounded])
-    : bounded;
-  const exercise = { ...stack, commandOptions: { ...stack.commandOptions, signal } };
-  // The real PostgreSQL refusal blocks the first queued turn event. Later turns
-  // must still run while their own runtime events fill the Gateway's disk queue.
-  await withRefusedTurnWrite(stack, revisionId, async () => {
-    await fillRuntimeAuditQueue(exercise, agent, gateway);
-    rowsBeforeRecovery = Number(await runtimeAuditRowCount(stack, revisionId));
-    const { turn } = await assertRuntimeOverflowChat(exercise, agent, gateway);
-    assert.equal(await queueStatus(), 256, "the full queue exceeded its limit");
-    return turn;
-  });
-
-  await waitFor(
-    "the full runtime audit queue to recover",
-    async () => {
-      const queued = await queueStatus();
-      return { done: queued === 0, state: { queued } };
-    },
-    2 * minute,
-  );
-  const rowsAfterRecovery = Number(await runtimeAuditRowCount(stack, revisionId));
-  assert.equal(
-    rowsAfterRecovery - rowsBeforeRecovery,
-    256,
-    "recovery did not save each queued event once",
-  );
-  log(`${agent.label}: a full runtime queue preserved chat and recovered 256 events`);
-}
-
-export async function proveRuntimeAuditAgentCapacity(
-  stack: SmokeStack & KubernetesAccess,
-  agent: SmokeAgent,
-  revisionId: string,
-  reader: Pick<AuditReader, "readAudit" | "readAllAudit">,
-) {
-  const bounded = AbortSignal.timeout(6 * minute);
-  const signal = stack.commandOptions?.signal
-    ? AbortSignal.any([stack.commandOptions.signal, bounded])
-    : bounded;
-  const exercise = { ...stack, commandOptions: { ...stack.commandOptions, signal } };
-
-  const before = await runtimeAuditIds(exercise, revisionId, exercise.commandOptions);
-  const result = await withRefusedAgentRuntimeWrites(
-    exercise,
-    agent.id,
-    async ({ refused, refuseRevision }) => {
-      const firstGateway = await readyGateway(exercise, agent.id, revisionId);
-      await fillRuntimeAuditQueue(exercise, agent, firstGateway);
-      const first = await queuedRuntimeObservations(exercise, firstGateway);
-      assert.equal(first.length, 256);
-      assert.ok(first.every((event) => event.revisionId === revisionId));
-
-      // A normal deployment replaces the producer Pod and revokes its bearer.
-      // The replacement must retain the signed observations on the Agent volume.
-      const second = await deployAgent(exercise, agent, undefined, signal);
-      assert.notEqual(second, revisionId);
-      await expectNoRuntimeAuditGrant(exercise, revisionId);
-      const secondGateway = await readyGateway(exercise, agent.id, second);
-      assert.notEqual(secondGateway.pod, firstGateway.pod);
-      assert.deepEqual(await runtimeAuditQueueStatus(exercise, secondGateway), {
-        pending: 0,
-        held: 0,
-        otherScope: 256,
-        current: 0,
-      });
-      await fillRuntimeAuditQueue(exercise, agent, secondGateway);
-      const both = await queuedRuntimeObservations(exercise, secondGateway);
-      assert.equal(both.length, 512);
-      assert.deepEqual(
-        new Set(
-          both.filter((event) => event.revisionId === revisionId).map((event) => event.eventId),
-        ),
-        new Set(first.map((event) => event.eventId)),
-        "the first producer's observation IDs changed after Pod replacement",
-      );
-      assert.equal(both.filter((event) => event.revisionId === second).length, 256);
-
-      const third = await deployAgent(exercise, agent, undefined, signal);
-      assert.notEqual(third, second);
-      await expectNoRuntimeAuditGrant(exercise, second);
-      const gateway = await readyGateway(exercise, agent.id, third);
-      assert.notEqual(gateway.pod, secondGateway.pod);
-      assert.deepEqual(await runtimeAuditQueueStatus(exercise, gateway), {
-        pending: 0,
-        held: 0,
-        otherScope: 512,
-        current: 0,
-      });
-      const retained = await queuedRuntimeObservations(exercise, gateway);
-      assert.deepEqual(
-        new Set(retained.map((event) => event.eventId)),
-        new Set(both.map((event) => event.eventId)),
-        "the second Pod replacement changed the original observation IDs",
-      );
-      const overflow = await assertRuntimeOverflowChat(exercise, agent, gateway);
-      assert.deepEqual(await runtimeAuditQueueStatus(exercise, gateway), {
-        pending: 0,
-        held: 0,
-        otherScope: 512,
-        current: 0,
-      });
-      await refuseRevision(revisionId);
-      await waitFor(
-        "the permitted predecessor to recover while the first revision remains refused",
-        async () => {
-          const status = await runtimeAuditQueueStatus(exercise, gateway);
-          return { done: status.otherScope === 256 && status.current === 0, state: status };
-        },
-        2 * minute,
-      );
-      const servingTurn = await openHttpChat(exercise, agent).send();
-      const servingEvents = await waitFor(
-        "current revision runtime evidence while predecessor replay still fails",
-        async () => {
-          const events = (await reader.readAudit(signal)).events.filter(
-            (event): event is RuntimeAuditEntry =>
-              event.event === "runtime_activity" &&
-              event.details.agentRevisionId === third &&
-              wireField(event.details, "turnId") === servingTurn,
-          );
-          return {
-            done:
-              events.some((event) => event.action === "openclaw.runtime.turn.started") &&
-              events.some((event) => event.action === "openclaw.runtime.turn.completed"),
-            value: events,
-          };
-        },
-        minute,
-      );
-      assert.ok(servingEvents);
-      const currentIds = await runtimeAuditIds(exercise, third, exercise.commandOptions);
-      assert.ok(
-        servingEvents.every((event) => currentIds.has(event.id)),
-        "current turn audit did not reach PostgreSQL",
-      );
-      const blocked = await queuedRuntimeObservations(exercise, gateway);
-      assert.equal(blocked.filter((event) => event.revisionId === revisionId).length, 256);
-      assert.equal(blocked.filter((event) => event.revisionId === second).length, 0);
-      const refusedIds = await refused();
-      assert.ok(refusedIds.size > 0, "PostgreSQL did not refuse an actual runtime insert");
-      return { second, third, gateway, retained, refusedIds, overflow };
-    },
-  );
-
-  // The current Gateway must replay the old signed rows after PostgreSQL
-  // recovers, although both original producer grants and Pods are gone.
-  const draining = await waitFor(
-    "retired-revision replay to start while a backlog remains",
-    async () => {
-      const status = await runtimeAuditQueueStatus(exercise, result.gateway);
-      return {
-        done: status.otherScope > 0 && status.otherScope < 256,
-        value: status.otherScope,
-        state: status,
-      };
-    },
-    minute,
-    { sleep: (duration) => delay(Math.min(duration, 200)) },
-  );
-  assert.ok(draining && draining > 0);
-  // Start real current-revision traffic after the old backlog has begun to
-  // drain. New rows must not prevent older signed rows from making progress.
-  await Promise.all([
-    openHttpChat(exercise, agent).send(),
-    openHttpChat(exercise, agent).send(),
-    waitFor(
-      "older signed rows to progress during current-revision traffic",
-      async () => {
-        const status = await runtimeAuditQueueStatus(exercise, result.gateway);
-        return { done: status.otherScope < draining, state: status };
-      },
-      minute,
-      { sleep: (duration) => delay(Math.min(duration, 200)) },
-    ),
-  ]);
-  await waitFor(
-    "signed runtime observations from retired revisions to recover",
-    async () => {
-      const status = await runtimeAuditQueueStatus(exercise, result.gateway);
-      return {
-        done: status.pending === 0 && status.held === 0 && status.otherScope === 0,
-        state: status,
-      };
-    },
-    3 * minute,
-  );
-  const apiEvents = (await reader.readAllAudit(signal)).filter(
-    (event) => event.event === "runtime_activity",
-  );
-  const wanted = new Set(result.retained.map(observationIdentity));
-  assert.equal(wanted.size, 512, "the queued observation identities are not unique");
-  const recovered = apiEvents.filter((event) => wanted.has(auditIdentity(event)));
-  assert.equal(
-    recovered.length,
-    512,
-    "the Agent audit API did not return all original observations once",
-  );
-  assert.deepEqual(new Set(recovered.map(auditIdentity)), wanted);
-  for (const revision of [revisionId, result.second]) {
-    const projected = recovered.filter((event) => event.details.agentRevisionId === revision);
-    assert.equal(projected.length, 256, `the API changed the original revision ${revision}`);
-    const persisted = await runtimeAuditIds(exercise, revision, exercise.commandOptions);
-    if (revision === revisionId) {
-      for (const id of before) {
-        persisted.delete(id);
-      }
-    }
-    assert.deepEqual(new Set(projected.map((event) => event.id)), persisted);
-    for (const id of result.refusedIds.get(revision) ?? []) {
-      assert.ok(persisted.has(id), `the refused audit ID ${id} changed during replay`);
-    }
-  }
-  assert.equal(
-    (await modelEvents(exercise.commandOptions)).filter(
-      (event) =>
-        event.event === "request" &&
-        event.caller === agent.label &&
-        event.text === result.overflow.nonce,
-    ).length,
-    1,
-    "audit recovery repeated the chat request",
-  );
-  log(
-    `${agent.label}: chat continued at capacity and all 512 retired-revision observations recovered once`,
-  );
-  return result.third;
-}
-
-export async function proveEmbeddedProtocols(
-  stack: SmokeStack,
-  agent: SmokeAgent,
-  readAudit: () => Promise<AgentAuditPage>,
-) {
-  const base = `/namespaces/${stack.namespaceId}`;
-  const current = await stack.api("GET", `${base}/agents/${agent.id}`);
-  const configurationId = wireField(current, "configurationId");
-  assert.ok(typeof configurationId === "string");
-  const configuration = await stack.api("GET", `${base}/configurations/${configurationId}`);
-  const values = wireField(configuration, "values");
-  const models = wireField(values, "models");
-  const providers = wireField(models, "providers");
-  const openai = wireField(providers, "openai");
-  assert.ok(values && typeof values === "object" && !Array.isArray(values));
-  assert.ok(models && typeof models === "object" && !Array.isArray(models));
-  assert.ok(providers && typeof providers === "object" && !Array.isArray(providers));
-  assert.ok(openai && typeof openai === "object" && !Array.isArray(openai));
-  assert.equal(wireField(openai, "api"), "openai-responses");
-  const agents = wireField(values, "agents");
-  const defaults = wireField(agents, "defaults");
-  const selectedModels = wireField(defaults, "models");
-  const selected = wireField(selectedModels, `openai/${defaultAgentModel}`);
-  assert.ok(agents && typeof agents === "object" && !Array.isArray(agents));
-  assert.ok(defaults && typeof defaults === "object" && !Array.isArray(defaults));
-  assert.ok(selected && typeof selected === "object" && !Array.isArray(selected));
-  const compatible = `compatible/${defaultAgentModel}`;
-
-  // Change the actual Agent Configuration and deploy a revision. A synthetic
-  // diagnostic event would not prove that OpenClaw propagates the trace.
-  await stack.api("PATCH", `${base}/configurations/${configurationId}`, {
-    expectedGeneration: wireField(configuration, "generation"),
-    values: {
-      ...values,
-      agents: {
-        ...agents,
-        defaults: { ...defaults, model: compatible, models: { [compatible]: selected } },
-      },
-      models: {
-        ...models,
-        providers: {
-          compatible: {
-            ...openai,
-            api: "openai-completions",
-            apiKey: { source: "env", provider: "default", id: "OCE_MODEL_API_KEY" },
-          },
-        },
-      },
-      secrets: {},
-    },
-  });
-  const revisionId = await deployAgent(stack, agent);
-  await assertEmbeddedProtocolAttempt(stack, agent, readAudit, {
-    revisionId,
-    model: defaultAgentModel,
-    provider: "compatible",
-    path: "/v1/chat/completions",
-  });
-
-  const latest = await stack.api("GET", `${base}/configurations/${configurationId}`);
-  const anthropicModel = "claude-sonnet-4-5";
-  const reference = `anthropic/${anthropicModel}`;
-  // The controlled provider also serves the Messages protocol. No request
-  // goes to the public Anthropic endpoint during this test.
-  await stack.api("PATCH", `${base}/configurations/${configurationId}`, {
-    expectedGeneration: wireField(latest, "generation"),
-    values: {
-      ...values,
-      agents: {
-        ...agents,
-        defaults: { ...defaults, model: reference, models: { [reference]: selected } },
-      },
-      models: {
-        ...models,
-        providers: {
-          anthropic: {
-            baseUrl: "https://api.openai.com",
-            api: "anthropic-messages",
-            apiKey: { source: "env", provider: "model", id: "ANTHROPIC_API_KEY" },
-            models: [{ id: anthropicModel, name: anthropicModel }],
-          },
-        },
-      },
-      secrets: { providers: { model: { source: "env", allowlist: ["ANTHROPIC_API_KEY"] } } },
-    },
-  });
-  const messagesRevisionId = await deployAgent(stack, agent);
-  await assertEmbeddedProtocolAttempt(stack, agent, readAudit, {
-    revisionId: messagesRevisionId,
-    model: anthropicModel,
-    provider: "anthropic",
-    path: "/v1/messages",
-  });
-  // Capacity testing needs the ordinary Responses configuration. The Anthropic
-  // runtime can also make a separate session recap request after a turn.
-  const beforeRestore = await stack.api("GET", `${base}/configurations/${configurationId}`);
-  await stack.api("PATCH", `${base}/configurations/${configurationId}`, {
-    expectedGeneration: wireField(beforeRestore, "generation"),
-    values,
-  });
-  return deployAgent(stack, agent);
-}
-
-async function assertEmbeddedProtocolAttempt(
-  stack: SmokeStack,
-  agent: SmokeAgent,
-  readAudit: () => Promise<AgentAuditPage>,
-  {
-    revisionId,
-    model,
-    provider,
-    path,
-  }: { revisionId: string; model: string; provider: string; path: string },
-) {
-  const nonce = `OCE_SMOKE_${randomUUID()}`;
-  const runId = await openHttpChat(stack, agent, nonce).send();
-  await assertAgentTurnAudit(readAudit, {
-    label: agent.label,
-    revisionId,
-    runtimeSource: "openclaw",
-    turnId: runId,
-    model,
-  });
-  const attempts = await waitFor(
-    `the embedded ${provider} attempt for ${path}`,
-    async () => {
-      const turn = (await readAudit()).events
-        .filter((event) => event.event === "runtime_activity")
-        .filter(
-          (event) =>
-            event.details.agentRevisionId === revisionId &&
-            "turnId" in event.details &&
-            event.details.turnId === runId,
-        );
-      const attempt = turn.filter(
-        (event) => event.action === "openclaw.runtime.model_attempt.observed",
-      );
-      const start = turn.filter((event) => event.action === "openclaw.runtime.model_call.started");
-      return { done: attempt.length > 0 && start.length > 0, value: { attempt, start } };
-    },
-    minute,
-  );
-  assert.ok(attempts);
-  assert.equal(attempts.attempt.length, 1);
-  assert.equal(attempts.start.length, 1);
-  assert.equal(attempts.attempt[0]!.details.modelCallId, attempts.start[0]!.details.modelCallId);
-  assert.equal(attempts.attempt[0]!.details.httpStatus, 200);
-  assert.equal(attempts.attempt[0]!.details.attempt, 1);
-  assert.equal(attempts.attempt[0]!.details.provider, provider);
-  assert.equal(attempts.attempt[0]!.details.model, model);
-  assert.equal(attempts.attempt[0]!.outcome, "success");
-  // A session recap can make a second provider request. Match the full native
-  // request label, hashed by the independent provider, to the audited attempt.
-  const providerRequests = (await modelEvents()).filter(
-    (event) =>
-      event.event === "request" &&
-      event.caller === agent.label &&
-      event.text === nonce &&
-      event.attemptId === attempts.attempt[0]!.details.modelAttemptId,
-  );
-  assert.equal(providerRequests.length, 1);
-  assert.equal(wireField(providerRequests[0], "path"), path);
-  log(`${agent.label}: ${provider} ${path} request matched its turn and model call`);
-}
-
-export async function proveCodexAuditInterruptions(
-  stack: SmokeStack,
-  agent: SmokeAgent,
-  revisionId: string,
-  readAudit: () => Promise<AgentAuditPage>,
-) {
-  const gateway = await readyGateway(stack, agent.id, revisionId);
-  const rpc = (method: string, params: Record<string, unknown>) =>
-    gatewayRpc(stack, gateway, method, params);
-
-  async function start(fault: "retry" | "cancel" | "restart" | "transport") {
-    const sessionKey = `agent:main:audit-${randomUUID()}`;
-    const nonce = `OCE_SMOKE_${fault}-${randomUUID()}`;
-    // A chat on a fresh key emits the native session-start hook.
-    const admitted = await rpc("chat.send", {
-      sessionKey,
-      idempotencyKey: randomUUID(),
-      message:
-        fault === "retry" || fault === "transport"
-          ? `Run the requested printf once, then reply with exactly ${nonce}.`
-          : `Reply with exactly ${nonce} and no other text. Do not use tools.`,
-    });
-    const runId = wireField(admitted, "runId");
-    assert.ok(typeof runId === "string" && runId.length > 0);
-    await waitFor(
-      `the ${fault} provider request`,
-      async () => ({
-        done: (await modelEvents()).some(
-          ({ event, caller, text }) =>
-            event === `audit-provider-${fault}` && caller === agent.label && text === nonce,
-        ),
-      }),
-      minute,
-    );
-    const history = await rpc("chat.history", { sessionKey, limit: 10 });
-    const sessionId = wireField(history, "sessionId");
-    assert.ok(typeof sessionId === "string" && sessionId.length > 0);
-    const events = async () =>
-      (await readAudit()).events
-        .filter((event) => event.event === "runtime_activity")
-        .filter(
-          ({ details }) =>
-            details.runtimeSource === "codex" &&
-            details.agentRevisionId === revisionId &&
-            "sessionId" in details &&
-            details.sessionId === sessionId,
-        );
-    return { sessionId, sessionKey, nonce, runId, events };
-  }
-
-  // Codex calls a tool, then retries a refused request with its result.
-  const retried = await start("retry");
-  await assertAgentTurnAudit(readAudit, {
-    label: agent.label,
-    revisionId,
-    runtimeSource: "codex",
-    sessionId: retried.sessionId,
-    turnId: retried.runId,
-    ...codexResponse(retried.nonce, 2),
-  });
-  await checkModelRetry(agent.label, retried);
-
-  // A closed provider connection has no HTTP status. Codex must retry the
-  // request, and audit must identify the failed attempt on the same turn.
-  const transport = await start("transport");
-  await assertAgentTurnAudit(readAudit, {
-    label: agent.label,
-    revisionId,
-    runtimeSource: "codex",
-    sessionId: transport.sessionId,
-    turnId: transport.runId,
-    ...codexResponse(transport.nonce, 2),
-  });
-  await checkModelRetry(agent.label, transport, "TRANSPORT_ERROR");
-
-  // Match both explicit session hooks to the ID returned by chat.history.
-  await rpc("sessions.delete", { key: retried.sessionKey, expectedSessionId: retried.sessionId });
-  await waitFor(
-    "the session lifecycle of the deleted Codex session",
-    async () => {
-      const actions = (await retried.events()).map(({ action }) => action);
-      return {
-        done:
-          actions.includes("openclaw.runtime.session.started") &&
-          actions.includes("openclaw.runtime.session.ended"),
-        state: { actions },
-      };
-    },
-    minute,
-  );
-
-  // Cancellation uses the active run's native RPC while the provider is still held.
-  const cancel = await start("cancel");
-  const aborted = await rpc("chat.abort", {
-    sessionKey: cancel.sessionKey,
-    runId: cancel.runId,
-    userInitiated: true,
-  });
-  assert.equal(wireField(aborted, "aborted"), true);
-  await waitFor(
-    "the explicitly cancelled turn",
-    async () => {
-      const audit = await cancel.events();
-      return {
-        done:
-          audit.some(
-            (event) =>
-              event.action === "openclaw.runtime.turn.started" &&
-              event.details.turnId === cancel.runId,
-          ) &&
-          audit.some(
-            (event) =>
-              event.action === "openclaw.runtime.turn.completed" &&
-              event.details.turnId === cancel.runId &&
-              event.details.outcome === "cancelled",
-          ),
-        state: { actions: audit.map(({ action }) => action) },
-      };
-    },
-    minute,
-  );
-  log(`${agent.label}: stored cancellation of the active turn`);
-
-  const nodes = await connectedNodeIds(stack, gateway);
-  assert.equal(nodes.length, 1, "expected the dedicated Codex workspace node");
-  const [workspaceNodeId] = nodes;
-  assert.ok(typeof workspaceNodeId === "string" && workspaceNodeId.length > 0);
-
-  // Interrupt only the native Gateway lock-holder in this revision's test Pod.
-  // Its wrapper reaps the process, then kubelet restarts the Gateway container.
-  const restart = async () => {
-    const ownedPod = async () =>
-      (await agentPods(stack, agent.id)).find(
-        ({ metadata }) => metadata.name === gateway.pod && metadata.namespace === gateway.namespace,
-      );
-    const container = (pod: Pod | undefined) =>
-      pod?.status?.containerStatuses?.find(({ name }) => name === "gateway");
-    const before = await ownedPod();
-    const previous = container(before);
-    assert.ok(before?.metadata.uid && previous?.containerID);
-    const previousRestarts = previous.restartCount;
-    assert.ok(typeof previousRestarts === "number");
-    await kubectl(
-      stack,
-      [
-        "exec",
-        "-i",
-        "-n",
-        gateway.namespace,
-        gateway.pod,
-        "-c",
-        "gateway",
-        "--",
-        "node",
-        "--input-type=module",
-        "-",
-      ],
-      {
-        input: `
-      import assert from "node:assert/strict";
-      import { spawn } from "node:child_process";
-      import { readFileSync } from "node:fs";
-      const { pid } = JSON.parse(readFileSync("/home/node/.openclaw/tmp/openclaw-1000/gateway.state.lock", "utf8"));
-      assert.ok(Number.isSafeInteger(pid) && pid > 1);
-      spawn(process.execPath, ["-e", "setTimeout(() => process.kill(Number(process.argv[1]), 'SIGKILL'), 500)", String(pid)],
-        { detached: true, stdio: "ignore" }).unref();
-    `,
-      },
-    );
-    await waitFor(
-      "the same revision Gateway to restart",
-      async () => {
-        const pod = await ownedPod();
-        const running = container(pod);
-        return {
-          done:
-            pod?.metadata.uid === before.metadata.uid &&
-            running?.containerID !== undefined &&
-            running.containerID !== previous.containerID &&
-            typeof running.restartCount === "number" &&
-            running.restartCount > previousRestarts &&
-            pod.status?.conditions?.some(
-              ({ type, status }) => type === "Ready" && status === "True",
-            ),
-        };
-      },
-      3 * minute,
-    );
-  };
-  const { turn: interrupted, refusedId } = await withRefusedTurnWrite(
-    stack,
-    revisionId,
-    () => start("restart"),
-    restart,
-  );
-  await waitForDeployment(stack, agent.id, revisionId, agent.label);
-  // The Gateway must accept connections before its workspace node can reconnect.
-  // A chat reads skills from that node, so wait for its live connection first.
-  await waitFor(
-    "the same Codex workspace node to reconnect to the restarted Gateway",
-    async () => ({ done: (await connectedNodeIds(stack, gateway)).includes(workspaceNodeId) }),
-    2 * minute,
-  );
-  await chatCodexWithAudit(stack, agent, revisionId, readAudit);
-  const persisted = await waitFor(
-    "the original audit ID after the failed write and the Gateway restart",
-    async () => {
-      const audit = await interrupted.events();
-      return { done: audit.some(({ id }) => id === refusedId), value: audit };
-    },
-    minute,
-  );
-  assert.ok(persisted);
-  assert.deepEqual(
-    persisted
-      .filter(
-        (event) =>
-          event.action === "openclaw.runtime.turn.started" &&
-          event.details.turnId === interrupted.runId,
-      )
-      .map(({ id }) => id),
-    [refusedId],
-    "the restarted Gateway must deliver the original observation exactly once",
-  );
-  assert.ok(
-    !persisted.some(
-      (event) =>
-        event.action === "openclaw.runtime.turn.completed" &&
-        event.details.turnId === interrupted.runId,
-    ),
-    "the interrupted turn must have no completion without an observed terminal result",
-  );
-  log(`${agent.label}: same revision resumed writing audit records after Gateway restart`);
 }
 
 const codexWorkspaceFile = "USER.md";

@@ -1748,16 +1748,13 @@ export class PostgresHumanAuthentication {
           session.userAgent ?? null,
         ],
       );
-      if (inserted === undefined) {
-        throw new ScopeViolationError("The password session could not be created.");
-      }
       await this.recordPasswordSessionChange(
         unit,
         "authentication.login",
         session.userId,
         requestId,
       );
-      return sessionFromRow(inserted);
+      return sessionFromRow(inserted!);
     });
   }
 

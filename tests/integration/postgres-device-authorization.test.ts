@@ -207,6 +207,7 @@ test(
       issuer: consentIssuer,
       displayName: "Public test client",
       clientId: randomUUID(),
+      allowedTokenUrls: [consentIssuer + "/token"],
       tokenEndpointAuthMethod: "none",
     });
     assert.equal(client.statusCode, 201, client.body);
@@ -222,7 +223,9 @@ test(
       assert.equal(Object.hasOwn(data, "credentialSourceId"), false);
       return {
         id: createHash("sha256").update(state).digest("hex"),
-        callback: `/oauth/callback?${new URLSearchParams({ state, error: "access_denied" })}`,
+        callback:
+          new URL(template.json().data.current.redirectUri).pathname +
+          `?${new URLSearchParams({ state, error: "access_denied" })}`,
       };
     }
     async function start() {
@@ -661,8 +664,11 @@ test(
     assert.ok(revision?.credentialDeployment);
     assert.deepEqual(revision.sandboxPolicy?.additions ?? [], []);
     assert.deepEqual(
-      revision.credentialDeployment.networkAccessPolicy.allowed,
       revision.credentialDeployment.injectionPolicies[0]?.allowedRequests,
+      revision.credentialDeployment.networkAccessPolicy.allowed.map((request) => ({
+        ...request,
+        presentation: { header: "authorization" },
+      })),
     );
     assert.deepEqual(
       revision.credentialDeployment.bindings.map(({ bindingRef, sourceRef, consumer }) => ({

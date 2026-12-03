@@ -27,14 +27,9 @@ import { createStepRecorder, log, workDirectory } from "./first-agent-smoke/proc
 import {
   apiProcess,
   expectNoRuntimeAuditGrant,
-  runtimeAuditRowCount,
   expectPersistedRuntimeAudit,
-  checkMessageDisclosure,
-  checkHistoricalAuditMessage,
-  checkPostgresOutage,
   clusterName,
   routeModelProvider,
-  setLocalSetupAudit,
   startLocalSetup,
   type LocalSetup,
   type SmokeAgent,
@@ -47,23 +42,15 @@ import {
   chatCodexWithAudit,
   assertAgentToolAudit,
   assertAgentTurnAudit,
-  chatTurn,
   checkCodexWorkspaceFile,
   createCodexAgent,
   deployAgentRevision,
   deployAgent,
   enableEmbeddedFileAuditTool,
-  proveCodexAuditInterruptions,
   proveEmbeddedFileToolAudit,
-  proveEmbeddedProtocols,
-  proveEmbeddedRetries,
-  proveRuntimeAuditQueueFull,
-  proveRuntimeAuditAgentCapacity,
   readLogs,
   runFirstAgent,
-  startAuditSwitchChat,
   stopAgent,
-  waitForAuditMode,
 } from "./first-agent-smoke/agents.ts";
 import {
   configureSmokeInstallation,
@@ -148,25 +135,13 @@ async function smoke() {
     ]),
   );
   let diagnosticStack: (LocalSetup & Partial<SmokeStack>) | undefined;
-  const auditFailures: string[] = [];
-  // Keep a failed audit phase visible in the timing report. Finish every
-  // independent check before stopping Agents or changing the audit setting.
-  async function auditStep(
-    phase: Parameters<typeof smokeStep>[0],
-    ...checks: (() => Promise<void>)[]
-  ) {
-    try {
-      await smokeStep(phase, async () => {
-        const results = await Promise.allSettled(checks.map((check) => check()));
-        const errors = results.filter((result) => result.status === "rejected");
-        if (errors.length > 0) {
-          throw new Error(errors.map(({ reason }) => String(reason)).join("\n"));
-        }
-      });
-    } catch (error) {
-      const message = `${phase}: ${String(error)}`;
-      log(message);
-      auditFailures.push(message);
+  // Run parallel audit checks to completion so every branch appears in the timing
+  // report, then fail immediately at the end of the group.
+  async function settleAll(operations: readonly (() => Promise<void>)[]) {
+    const results = await Promise.allSettled(operations.map((operation) => operation()));
+    const errors = results.filter((result) => result.status === "rejected");
+    if (errors.length > 0) {
+      throw new Error(errors.map(({ reason }) => String(reason)).join("\n"));
     }
   }
   try {
@@ -189,7 +164,6 @@ async function smoke() {
         {
           credentialLabels: { salt: credentialSalt.toString("hex"), hashes: credentialHashes },
           slackStandIn: true,
-          auditFailures: true,
         },
       ),
     );
@@ -220,42 +194,37 @@ async function smoke() {
     const readCodexAudit = codexReader.readAudit;
     const readEmbeddedAudit = embeddedReader.readAudit;
     let linkedEventId: string | undefined;
-    await Promise.all([
-      auditStep("codex-chat", async () => {
-        const first = await checkLinkedChat(
-          stack,
-          codex.agent,
-          codex.revisionId,
-          codexReader,
-          "codex",
-        );
-        linkedEventId = first.turn.id;
-        await checkMessageDisclosure(stack, linkedEventId, first.text, codexReader.readMessage);
-        await checkHistoricalAuditMessage(
-          stack,
-          linkedEventId,
-          first.text,
-          codexReader.readMessage,
-        );
-        await checkHttpTurnAudit(stack, codex.agent, codex.revisionId, codexReader, "codex");
-        await expectPersistedRuntimeAudit(stack, codex.revisionId, await readCodexAudit());
-      }),
-      auditStep("embedded-audit", async () => {
-        await assertAgentTurnAudit(readEmbeddedAudit, {
-          label: embedded.agent.label,
-          revisionId: embedded.revisionId,
-          runtimeSource: "openclaw",
-          model: defaultAgentModel,
-        });
-        await checkLinkedChat(
-          stack,
-          embedded.agent,
-          embedded.revisionId,
-          embeddedReader,
-          "openclaw",
-        );
-        await expectPersistedRuntimeAudit(stack, embedded.revisionId, await readEmbeddedAudit());
-      }),
+    await settleAll([
+      () =>
+        smokeStep("codex-chat", async () => {
+          const first = await checkLinkedChat(
+            stack,
+            codex.agent,
+            codex.revisionId,
+            codexReader,
+            "codex",
+          );
+          linkedEventId = first.turn.id;
+          await checkHttpTurnAudit(stack, codex.agent, codex.revisionId, codexReader, "codex");
+          await expectPersistedRuntimeAudit(stack, codex.revisionId, await readCodexAudit());
+        }),
+      () =>
+        smokeStep("embedded-audit", async () => {
+          await assertAgentTurnAudit(readEmbeddedAudit, {
+            label: embedded.agent.label,
+            revisionId: embedded.revisionId,
+            runtimeSource: "openclaw",
+            model: defaultAgentModel,
+          });
+          await checkLinkedChat(
+            stack,
+            embedded.agent,
+            embedded.revisionId,
+            embeddedReader,
+            "openclaw",
+          );
+          await expectPersistedRuntimeAudit(stack, embedded.revisionId, await readEmbeddedAudit());
+        }),
     ]);
     await smokeStep("public-read", async () => {
       const previousIds = new Set((await readCodexAudit()).events.map(({ id }) => id));
@@ -313,82 +282,36 @@ async function smoke() {
     await step("write and read Codex workspace after start", () =>
       checkCodexWorkspaceFile(stack, codex.agent, workspaceAfterStart, { write: true }),
     );
-    await auditStep(
-      "chat-after-start",
-      async () => {
-        await checkHttpTurnAudit(
-          stack,
-          embedded.agent,
-          embeddedRevision,
-          embeddedReader,
-          "embedded-openclaw",
-        );
-        await proveEmbeddedFileToolAudit(stack, embedded.agent, embeddedRevision, embeddedReader);
-        await proveEmbeddedRetries(stack, embedded.agent, embeddedRevision, readEmbeddedAudit);
-        await expectPersistedRuntimeAudit(stack, embeddedRevision, await readEmbeddedAudit());
-      },
-      async () => {
-        await chatCodexWithAudit(
-          stack,
-          codex.agent,
-          codexRevision,
-          readCodexAudit,
-          "codex-after-stop",
-        );
-        if (linkedEventId) {
-          // A serving replacement must never supply history for its predecessor's audit event.
-          await assert.rejects(codexReader.readMessage(linkedEventId), /HTTP 404$/);
-        }
-        await expectPersistedRuntimeAudit(stack, codexRevision.id, await readCodexAudit());
-      },
+    await smokeStep("chat-after-start", () =>
+      settleAll([
+        async () => {
+          await checkHttpTurnAudit(
+            stack,
+            embedded.agent,
+            embeddedRevision,
+            embeddedReader,
+            "embedded-openclaw",
+          );
+          await proveEmbeddedFileToolAudit(stack, embedded.agent, embeddedRevision, embeddedReader);
+          await expectPersistedRuntimeAudit(stack, embeddedRevision, await readEmbeddedAudit());
+        },
+        async () => {
+          await chatCodexWithAudit(
+            stack,
+            codex.agent,
+            codexRevision,
+            readCodexAudit,
+            "codex-after-stop",
+          );
+          if (linkedEventId) {
+            // A serving replacement must never supply history for its predecessor's audit event.
+            await assert.rejects(codexReader.readMessage(linkedEventId), /HTTP 404$/);
+          }
+          await expectPersistedRuntimeAudit(stack, codexRevision.id, await readCodexAudit());
+        },
+      ]),
     );
     assert.deepEqual(await apiProcess(stack), servingApi, "the API restarted during enrollment");
-    await auditStep("codex-audit-interruptions", async () => {
-      await proveCodexAuditInterruptions(stack, codex.agent, codexRevision.id, readCodexAudit);
-      assert.deepEqual(
-        await apiProcess(stack),
-        servingApi,
-        "the API restarted during Gateway recovery",
-      );
-    });
-    await smokeStep("audit-switch", async () => {
-      const chats = await Promise.all([
-        startAuditSwitchChat(
-          stack,
-          embedded.agent,
-          embeddedRevision,
-          embeddedReader,
-          "embedded-openclaw",
-        ),
-        startAuditSwitchChat(stack, codex.agent, codexRevision.id, codexReader, "codex"),
-      ]);
-      await stopAgent(stack, control.agent);
-      await setLocalSetupAudit(stack, false);
-      await Promise.all(chats.map((chat) => chat.whileDisabled()));
-
-      // The control Agent starts its new revision while logging is off.
-      const revisionId = await deployAgent(stack, control.agent);
-      await chatTurn(stack, control.agent, revisionId);
-      assert.equal(await runtimeAuditRowCount(stack, revisionId), "0");
-      await setLocalSetupAudit(stack, true);
-      await Promise.all(chats.map((chat) => chat.afterEnable()));
-      const controlReader = await allowAgentAuditRead(stack, control.agent, adminPassword);
-      await waitForAuditMode(stack, control.agent, revisionId, "codex", true);
-      await chatCodexWithAudit(stack, control.agent, revisionId, controlReader.readAudit);
-    });
-    await smokeStep("http-chat-audit-recovery", () =>
-      checkPostgresOutage(stack, embedded.agent, embeddedRevision),
-    );
-    await smokeStep("runtime-audit-queue-full", () =>
-      proveRuntimeAuditQueueFull(stack, embedded.agent, embeddedRevision),
-    );
-    const protocolRevision = await smokeStep("embedded-model-protocol-audit", () =>
-      proveEmbeddedProtocols(stack, embedded.agent, readEmbeddedAudit),
-    );
-    await smokeStep("runtime-audit-agent-capacity", () =>
-      proveRuntimeAuditAgentCapacity(stack, embedded.agent, protocolRevision, embeddedReader),
-    );
-    assert.equal(auditFailures.length, 0, auditFailures.join("\n"));
     assert.ok(modelDirectory, "First Agent smoke has no controlled provider directory");
     const controlWorkspace = `<!-- First Agent Smoke channel proxy control ${randomUUID()} -->\n`;
     const controlWorkspaceDuringMove = `<!-- First Agent Smoke during peer move ${randomUUID()} -->\n`;

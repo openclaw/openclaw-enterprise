@@ -94,6 +94,7 @@ async function startStagedBoxReadinessListener(
   options: {
     tls: { key: Buffer; cert: string };
     revisionId: string;
+    modelSourceId: string;
     harnessName: string;
     kubernetesNamespace: string;
     challenge: string;
@@ -135,7 +136,8 @@ async function startStagedBoxReadinessListener(
         proofKey: string;
         deliveries: Array<{ sourceId: string; version: string; value: string }>;
       };
-      const delivery = parsed.deliveries[0]!;
+      const delivery = parsed.deliveries.find(({ sourceId }) => sourceId === options.modelSourceId);
+      assert.ok(delivery);
       const materialProof = createHmac("sha256", Buffer.from(parsed.proofKey, "hex"))
         .update(challenge)
         .update(delivery.value)
@@ -148,7 +150,9 @@ async function startStagedBoxReadinessListener(
             challenge,
             materialProof,
             released,
-            versions: { [delivery.sourceId]: delivery.version },
+            versions: Object.fromEntries(
+              parsed.deliveries.map(({ sourceId, version }) => [sourceId, version]),
+            ),
             policyHash: sha256Hex(config.data["policy.dw"]!),
             configHash: sha256Hex(config.data["box.toml"]!),
           },
@@ -243,6 +247,7 @@ export async function attachStagedBoxKubernetesHarness(
   let orphan: { listedUid?: string; removed: ReturnType<typeof callbackGate<void>> } | undefined;
   const objectKey = (ref: KubernetesObject) =>
     transport.key(ref.kind!, ref.metadata!.name!, ref.metadata!.namespace ?? kubernetesNamespace);
+  let releaseCreates = 0;
   const objects = Object.assign(Object.create(KubernetesObjectApi.prototype), {
     async read(ref: KubernetesObject) {
       const stored = transport.objects.get(objectKey(ref));
@@ -258,6 +263,9 @@ export async function attachStagedBoxKubernetesHarness(
       return deserializeStoredObject(stored);
     },
     async create(ref: KubernetesObject) {
+      if (ref.kind === "ConfigMap" && ref.metadata?.name === `${harnessName}-release`) {
+        releaseCreates++;
+      }
       const key = objectKey(ref);
       assert.equal(transport.objects.has(key), false, `duplicate ${key}`);
       const serialized =
@@ -388,9 +396,14 @@ export async function attachStagedBoxKubernetesHarness(
     },
   });
 
+  const model = revision.credentialDeployment?.bindings.find(
+    ({ consumer }) => consumer.kind === "model",
+  );
+  assert.ok(model);
   const readinessPort = await startStagedBoxReadinessListener(t, {
     tls,
     revisionId: revision.id,
+    modelSourceId: model.sourceRef.id,
     harnessName,
     kubernetesNamespace,
     challenge: "a".repeat(64),
@@ -561,6 +574,7 @@ export async function attachStagedBoxKubernetesHarness(
       };
     },
     retainedObjects: transport.objects,
+    releaseCreates: () => releaseCreates,
     firstGatewayStart: () => firstGatewayStart?.(),
     getObject: <T extends KubernetesObject>(kind: string, name: string) =>
       transport.objects.get(transport.key(kind, name)) as T | undefined,

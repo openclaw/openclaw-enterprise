@@ -7,16 +7,19 @@ rfc: ../rfcs/0039-event-contract-ownership/index.md
 - **ID:** RFC-0039
 - **Delivery status:** In progress
 - **Owner:** OCE maintainers
-- **Authority:** [RFC-0039 milestone 1](../rfcs/0039-event-contract-ownership/index.md)
+- **Authority:** [RFC-0039 milestones 1–3](../rfcs/0039-event-contract-ownership/index.md)
 - **Source baseline:** `cea7d46c6956c59ba9604a710022159930eb5aa4`
 
 ## Outcome and scope
 
-When Control Plane audit is enabled, the OpenClaw Control Plane (OCC) saves a
-record for each supported control-plane operation. Check request results,
-authentication, resource changes, and durable worker transitions. Use the
-existing audit switch and PostgreSQL ledger. This work covers the control
-plane. Agent turns, model requests, and tool activity belong to later milestones.
+When Control Plane audit is enabled, the OpenClaw Control Plane (OCC) saves
+records for supported control-plane operations (Milestone 1: API requests,
+authentication, resource changes, and durable worker transitions) and runtime
+activity (Milestone 2: sessions, turns, and model observations reported by
+managed Gateways). Both milestones use the existing `controlPlaneAudit.enabled`
+switch and PostgreSQL ledger. Milestone 3 adds tool execution, policy approvals, network decisions, and
+receipt-linked send authorization. Protected content storage and external export
+belong to later milestones.
 
 ## Contract and source touchpoints
 
@@ -59,23 +62,30 @@ the same result after removal, prior absence, or omission of the Sandbox hook.
 
 ## Milestone 2
 
-Extend the existing ledger and Agent audit API to record sessions, turns,
-and model-call attempts. Use the same audit switch. The
+Extend the existing PostgreSQL ledger and Agent audit API to record runtime
+sessions, turns, and model observations under the same audit switch. The
 [enrollment proposal](../rfcs/0039-event-contract-ownership/runtime-audit-producers.md)
 defines the producer scope, delivery rules, and acceptance checks.
 
-1. Restore the earlier write and read path for Milestone 2.
-2. Register and revoke Gateway producers from normal revision lifecycle work.
-3. Add runtime recorders for embedded OpenClaw, dedicated OpenClaw, and
-   dedicated Codex.
-4. Exercise each runtime and two revisions through the installed workflow.
-   Check the API response, request retries, cancellation, and restart.
+1. Extend the PostgreSQL audit ledger, 90 % runtime headroom guard, and Agent
+   audit API (including direct PostgreSQL HTTP chat records, confirmed turn
+   links, and authorized message disclosure).
+2. Register and revoke per-revision Gateway producers and replay verifiers
+   during normal revision deployment, stop, and retirement. Changes to
+   `controlPlaneAudit.enabled` take effect when Agents deploy or redeploy.
+3. Add managed Gateway runtime recorders: embedded OpenClaw and dedicated
+   OpenClaw (`openclaw.worker.model`) report sessions, turns, model calls, and
+   HTTP attempts (plus saved responses and assistant errors for dedicated
+   OpenClaw); dedicated Codex reports sessions, turns, and model responses.
+4. Exercise embedded OpenClaw, dedicated OpenClaw, and dedicated Codex across
+   revisions through integration and installed workflows, checking Agent audit
+   reads, message disclosure, HTTP chat links, and grant revocation on stop.
 
 ## Milestone 3
 
 Extend the [Gateway audit plugin](../../deploy/runtime/managed-runtime-audit/)
-from Milestone 2. Add six actions to the existing
-[Agent audit history](../../docs/guides/topics/audit-log.md#tools-approvals-and-policy).
+from Milestone 2. Add tool, policy, approval, and attempt actions to the existing
+[Agent audit history](../../docs/guides/topics/agent-runtime-audit.md#tools-approvals-and-policy).
 A managed tool can report its request, policy decision, approval request,
 approval verdict, attempt admission, and result under one invocation ID.
 
@@ -114,8 +124,7 @@ approval verdict, attempt admission, and result under one invocation ID.
 
 ## Changelog
 
+- 2026-12-02 21:00: Align plan scope and Milestone 2 steps with final delivered M1 and M2 coverage.
 - 2026-11-20 12:08: Adapt Milestone 3 to the Gateway plugin in #6397. (authoring-run/fb9d5c95-634f-48b0-b530-57f4e4070cf4 - fdfeb68f18ed3c13a1d6264c1873eedca50ba3a6)
-
 - 2026-11-19 13:59: Add Milestone 3 delivery and verification. (authoring-run/b27b9b49-3582-4508-b240-99f8b49e047d - 0a07df5f47c4f46422e79d3bf1a7127e6c20cc9a)
-
 - 2026-11-18 17:36: Refocus the draft on control-plane audit. (authoring-run/612e8009-6fb8-4bb3-8bca-d93dd03873a9 - cea7d46c6956c59ba9604a710022159930eb5aa4)

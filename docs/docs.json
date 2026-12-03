@@ -489,6 +489,10 @@
                     "group": "Sandbox",
                     "pages": [
                       {
+                        "page": "guides/integrations/build-strands-box-companion",
+                        "label": "Build Strands Box Companion"
+                      },
+                      {
                         "page": "reference/drivers/openshell-sandbox",
                         "label": "OpenShell"
                       },

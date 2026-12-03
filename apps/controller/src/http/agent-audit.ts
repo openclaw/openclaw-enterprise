@@ -182,40 +182,42 @@ export function createAgentAuditReader(secret: string) {
         session.id,
       ]),
     );
-    const now = Date.now();
     const pageLimit = query.limit === undefined ? undefined : Number(query.limit);
-    if (query.cursor !== undefined && query.end !== undefined) {
-      throw failure(400, "INVALID_REQUEST", "Do not use end with an Agent audit cursor.");
-    }
-    const selectedEnd = query.end === undefined ? now : Date.parse(query.end);
-    if (
-      !Number.isFinite(selectedEnd) ||
-      selectedEnd > now ||
-      (query.end !== undefined && new Date(selectedEnd).toISOString() !== query.end)
-    ) {
-      throw failure(
-        400,
-        "INVALID_REQUEST",
-        "The Agent audit end must be a valid UTC time at or before the current time.",
-      );
-    }
-    const selectedStart = new Date(selectedEnd - WINDOW_MS).toISOString();
-    if (selectedStart.length !== 24) {
-      throw failure(
-        400,
-        "INVALID_REQUEST",
-        "The Agent audit period is outside the supported UTC range.",
-      );
-    }
-    const selection =
-      query.cursor === undefined
-        ? {
-            start: selectedStart,
-            end: new Date(selectedEnd).toISOString(),
-            limit: pageLimit ?? DEFAULT_PAGE_LIMIT,
-            expiresAt: now + CURSOR_LIFETIME_MS,
-          }
-        : readCursor(query.cursor, scope, pageLimit);
+    const selectWindow = () => {
+      if (query.cursor !== undefined) {
+        if (query.end !== undefined) {
+          throw failure(400, "INVALID_REQUEST", "Do not use end with an Agent audit cursor.");
+        }
+        return readCursor(query.cursor, scope, pageLimit);
+      }
+      const now = Date.now();
+      const selectedEnd = query.end === undefined ? now : Date.parse(query.end);
+      if (
+        !Number.isFinite(selectedEnd) ||
+        selectedEnd > now ||
+        (query.end !== undefined && new Date(selectedEnd).toISOString() !== query.end)
+      ) {
+        throw failure(
+          400,
+          "INVALID_REQUEST",
+          "The Agent audit end must be a valid UTC time at or before the current time.",
+        );
+      }
+      if (selectedEnd - WINDOW_MS < Date.UTC(1970, 0, 1)) {
+        throw failure(
+          400,
+          "INVALID_REQUEST",
+          "The Agent audit period is outside the supported UTC range.",
+        );
+      }
+      return {
+        start: new Date(selectedEnd - WINDOW_MS).toISOString(),
+        end: new Date(selectedEnd).toISOString(),
+        limit: pageLimit ?? DEFAULT_PAGE_LIMIT,
+        expiresAt: now + CURSOR_LIFETIME_MS,
+      };
+    };
+    const selection = selectWindow();
     const { start, end, limit } = selection;
     const page = await auth
       .withSessionAuthority(session, () =>

@@ -23,6 +23,7 @@ import { createTestConfigurationDriver } from "../helpers/configuration-driver.t
 import { createDevelopmentComputeDriver } from "../helpers/development.ts";
 import { databaseUrl, requiresPostgres } from "../helpers/postgres-database.mjs";
 import { injectJson } from "../helpers/inject-json.ts";
+import { waitFor } from "../helpers/wait-for.ts";
 import {
   record,
   response,
@@ -793,23 +794,18 @@ test(
           try {
             // Observe the real audit insert blocked by PostgreSQL. A separately committed
             // key would be visible here even if a later compensation deletes it.
-            let waiting = false;
-            const deadline = Date.now() + 5_000;
-            while (!waiting && Date.now() < deadline) {
-              const { rows } = await observer.query(
-                `SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
-                 AND application_name = $1 AND usename = current_user AND state = 'active'
-                 AND wait_event_type = 'Lock' AND query LIKE 'INSERT INTO occ.audit_events%'`,
-                [applicationName],
-              );
-              waiting = rows.length === 1;
-              if (!waiting) {
-                await delay(10);
-              }
-            }
-            assert.ok(
-              waiting,
-              "the key issuance audit must reach PostgreSQL and wait for the ledger",
+            await waitFor(
+              "the key issuance audit to reach PostgreSQL and wait for the ledger",
+              async () => {
+                const { rows } = await observer.query(
+                  `SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+                   AND application_name = $1 AND usename = current_user AND state = 'active'
+                   AND wait_event_type = 'Lock' AND query LIKE 'INSERT INTO occ.audit_events%'`,
+                  [applicationName],
+                );
+                return rows.length === 1 ? true : undefined;
+              },
+              { timeoutMs: 5_000 },
             );
             assert.equal((await existingKey()).rowCount, 0, "an unaudited key became visible");
             const refused = await pending;

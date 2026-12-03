@@ -193,9 +193,21 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preNarrowGitHubTokenScopes";
   }
   if (count === 105 && completedCount > 105) {
-    return "preRuntimeAudit";
+    return "preCredentialClientReceipts";
   }
   if (count === 106 && completedCount > 106) {
+    return "preOAuthClientTokenUrls";
+  }
+  if (count === 107 && completedCount > 107) {
+    return "preCredentialRequestHeaders";
+  }
+  if (count === 108 && completedCount > 108) {
+    return "preOAuthSourcePublication";
+  }
+  if (count === 109 && completedCount > 109) {
+    return "preRuntimeAudit";
+  }
+  if (count === 110 && completedCount > 110) {
     return "preSandboxAudit";
   }
   if (count === completedCount) {

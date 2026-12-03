@@ -111,15 +111,6 @@ test("the single audit switch configures private Gateway HTTPS and scopes audit 
         resource.metadata.name === "openclaw-enterprise-runtime-audit",
     );
     assert.equal(Boolean(auditService), privateAudit);
-    // Turning off optional logs or routing must leave pending HTTP records recoverable.
-    const claim = findResource(
-      objects,
-      "PersistentVolumeClaim",
-      "openclaw-enterprise-http-chat-audit",
-    );
-    assert.ok(claim, "the API must retain pending HTTP records when settings change");
-    assert.equal(claim.metadata.annotations["helm.sh/resource-policy"], "keep");
-    assert.deepEqual(claim.spec.accessModes, ["ReadWriteOnce"]);
     const initJob = objects.find((resource) => resource.kind === "Job");
     assert.ok(initJob);
     const installCheck = initJob.spec.template.spec.initContainers.find(
@@ -136,22 +127,6 @@ test("the single audit switch configures private Gateway HTTPS and scopes audit 
       const { spec } = findResource(objects, "Deployment", `openclaw-enterprise-${component}`);
       const pod = spec.template.spec;
       const container = pod.containers.find((item) => item.name === component);
-      const queue = pod.volumes.find(
-        ({ persistentVolumeClaim }) => persistentVolumeClaim?.claimName === claim.metadata.name,
-      );
-      assert.equal(Boolean(queue), component === "api");
-      if (queue) {
-        assert.equal(spec.replicas, 1);
-        assert.equal(spec.strategy.type, "Recreate");
-        assert.equal(pod.securityContext.fsGroupChangePolicy, "OnRootMismatch");
-        assert.deepEqual(
-          container.volumeMounts.find(({ name }) => name === queue.name),
-          {
-            name: queue.name,
-            mountPath: "/var/lib/occ/http-chat-audit",
-          },
-        );
-      }
       const auditConfig = container.env.find((item) => item.name === "OCC_CHART_RUNTIME_AUDIT");
       assert.equal(
         container.env.some((item) => item.name === "OCC_CHART_OPENSHELL_AUDIT"),
@@ -325,43 +300,11 @@ test("the single audit switch configures private Gateway HTTPS and scopes audit 
     }),
     /controlPlaneAudit\.openShellExporterSecret must be a Kubernetes resource name/,
   );
+  await assert.rejects(
+    renderProductionChart({}, { strings: { "controlPlaneAudit.enabled": "false" } }),
+    /controlPlaneAudit\.enabled must be a boolean/,
+  );
 });
-
-test(
-  "the API's HTTP chat audit claim uses the named StorageClass or the cluster default",
-  tooling,
-  async () => {
-    const claimClass = async (overrides) => {
-      const objects = await resources((await renderProductionChart(overrides)).stdout);
-      const claim = findResource(
-        objects,
-        "PersistentVolumeClaim",
-        "openclaw-enterprise-http-chat-audit",
-      );
-      assert.deepEqual(claim.spec.resources.requests, { storage: "1Gi" });
-      return claim.spec.storageClassName;
-    };
-    // Empty leaves the field out, so Kubernetes applies the cluster's default StorageClass.
-    assert.equal(await claimClass({}), undefined);
-    assert.equal(await claimClass({ "controlPlaneAudit.enabled": "false" }), undefined);
-    // Clusters without a default class can name one; the claim exists with audit off too.
-    assert.equal(
-      await claimClass({
-        "controlPlaneAudit.enabled": "false",
-        "api.httpChatAuditStorageClassName": "encrypted-rwo",
-      }),
-      "encrypted-rwo",
-    );
-    await assert.rejects(
-      renderProductionChart({ "api.httpChatAuditStorageClassName": "Encrypted_RWO" }),
-      /api\.httpChatAuditStorageClassName must be a Kubernetes resource name/,
-    );
-    await assert.rejects(
-      renderProductionChart({ "api.httpChatAuditStorageClassName": "true" }),
-      /api\.httpChatAuditStorageClassName must be a string/,
-    );
-  },
-);
 
 test("console themes mount only on the API and restart it when the checksum changes", async () => {
   const defaults = await resources((await renderProductionChart()).stdout);

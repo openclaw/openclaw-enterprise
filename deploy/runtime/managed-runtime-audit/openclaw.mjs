@@ -3,6 +3,10 @@ import { channel } from "node:diagnostics_channel";
 
 import { formatDiagnosticTraceparent } from "openclaw/plugin-sdk/diagnostic-runtime";
 
+import { remember } from "./util.mjs";
+
+const maxTrackedCalls = 4096;
+
 const modelPaths = new Map([
   ["openai-responses", "/responses"],
   ["openai-completions", "/chat/completions"],
@@ -99,10 +103,7 @@ export function subscribeOpenClawAttempts(emit) {
       if (!started) {
         calls.delete(label);
       } else if (!calls.has(label)) {
-        if (calls.size >= 4096) {
-          calls.delete(calls.keys().next().value);
-        }
-        calls.set(label, { fields, count: 0, path });
+        remember(calls, label, { fields, count: 0, path }, maxTrackedCalls);
       } else {
         // An ambiguous label cannot identify a single model call.
         calls.set(label, null);

@@ -142,6 +142,12 @@ export function createAgentQueries(deps: AgentQueryDependencies) {
     const resource = { kind: "agent", id: agentId, namespaceId: reference.namespaceId } as const;
     const outsideCredentialScope =
       namespaceScope !== undefined && reference.namespaceId !== namespaceScope;
+    const rethrowPermissionError = (error: unknown): never => {
+      if (error instanceof DependencyUnavailableError) {
+        throw new AgentChatAccessUnavailableError("The Agent permission check is unavailable.");
+      }
+      throw error;
+    };
     try {
       const authorization = await authorize(principalId, "operate", resource);
       if (outsideCredentialScope) {
@@ -153,17 +159,16 @@ export function createAgentQueries(deps: AgentQueryDependencies) {
         );
       }
     } catch (error) {
-      if (error instanceof DependencyUnavailableError) {
-        throw new AgentChatAccessUnavailableError("The Agent permission check is unavailable.");
-      }
       if (
         error instanceof AuthorizationDeniedError &&
         (outsideCredentialScope ||
-          !(await authorizationDecision(principalId, "read", resource)).decision.allowed)
+          !(
+            await authorizationDecision(principalId, "read", resource).catch(rethrowPermissionError)
+          ).decision.allowed)
       ) {
         throw new HiddenResourceAuthorizationDeniedError(error);
       }
-      throw error;
+      rethrowPermissionError(error);
     }
     const compute = deps.selectCompute();
     return read(async (state) => {
@@ -191,15 +196,19 @@ export function createAgentQueries(deps: AgentQueryDependencies) {
       ) {
         return { agent, endpoint: { status: "unavailable" } };
       }
-      // A recorded withdrawal denies new model use before the Worker can
-      // detach the credential. Optional Sources do not gate inference.
+      // Box cannot detach its model key in place, so a pending withdrawal of
+      // that required binding denies new chats until Stop retires the Pod.
+      // Other Drivers and optional Sources keep their existing chat behavior.
       if (
+        revision.credentialDeployment?.driver.implementation === "strands-box" &&
         revision.harnessAuth.method === "credential_source" &&
-        (await state.credentialSources.findCredentialWithdrawal(
-          agent.namespaceId,
-          revision.id,
-          revision.harnessAuth.sourceId,
-        ))
+        (
+          await state.credentialSources.findCredentialWithdrawal(
+            agent.namespaceId,
+            revision.id,
+            revision.harnessAuth.sourceId,
+          )
+        )?.state === "pending"
       ) {
         return { agent, endpoint: { status: "unavailable" } };
       }

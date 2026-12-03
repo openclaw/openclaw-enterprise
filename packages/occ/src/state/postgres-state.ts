@@ -1,6 +1,5 @@
 import { CredentialDeliveryReductions } from "./credential-delivery-reductions.ts";
 import { AuditEventFactory } from "@openclaw-enterprise/audit";
-import { startHttpChatAuditQueue } from "./http-chat-audit-queue.ts";
 import type { PreparedTokenCurrentProof } from "@openclaw-enterprise/contracts";
 import {
   isCanonicalRepositoryNetworkPolicy,
@@ -730,7 +729,7 @@ function credentialSourceFromRow(row: PostgresRow): Readonly<CredentialSource> {
     createdAt: timestamp(row, "created_at"),
   };
   if (ownerCapability === "token_service") {
-    if ((state !== "ready" && state !== "deleting") || Object.keys(secretIds).length !== 0) {
+    if (Object.keys(secretIds).length !== 0) {
       throw new PersistedStateInvalidError("Persisted TokenService Source is invalid.");
     }
     const owned = {
@@ -740,21 +739,25 @@ function credentialSourceFromRow(row: PostgresRow): Readonly<CredentialSource> {
       ...(row.backend_ref == null
         ? {}
         : { backendRef: jsonObject(row.backend_ref) as Record<string, string> }),
-      state,
     } as const;
-    if (type === "static") {
+    if (type === "static" || type === "github-app-installation") {
+      if (state === "registering") {
+        throw new PersistedStateInvalidError("Only OAuth TokenService Sources may be registering.");
+      }
+      if (type === "static") {
+        return immutableCopy({
+          ...owned,
+          state,
+          type,
+          config: config as Record<string, string>,
+          ...(row.connection_template_id == null
+            ? {}
+            : { connectionTemplateId: text(row, "connection_template_id") }),
+        });
+      }
       return immutableCopy({
         ...owned,
-        type,
-        config: config as Record<string, string>,
-        ...(row.connection_template_id == null
-          ? {}
-          : { connectionTemplateId: text(row, "connection_template_id") }),
-      });
-    }
-    if (type === "github-app-installation") {
-      return immutableCopy({
-        ...owned,
+        state,
         type,
         clientId: text(row, "github_app_client_id"),
         scope: jsonObject(row.github_app_scope) as unknown as GitHubAppInstallationScope,
@@ -782,6 +785,7 @@ function credentialSourceFromRow(row: PostgresRow): Readonly<CredentialSource> {
     ) {
       return immutableCopy({
         ...owned,
+        state,
         type,
         connectionTemplateId: text(row, "connection_template_id"),
         consent: {
@@ -806,6 +810,7 @@ function credentialSourceFromRow(row: PostgresRow): Readonly<CredentialSource> {
       }
       return immutableCopy({
         ...owned,
+        state,
         type,
         consent: {
           ...consent,
@@ -1203,6 +1208,7 @@ function referencedBindingIds(
  * name is taken, so naming the kind discloses nothing new.
  */
 const NAME_CONFLICTS: Readonly<Record<string, string>> = Object.freeze({
+  oauth_template_callback_collision: "This callback belongs to different OAuth endpoints.",
   agents_namespace_id_name_unique: AGENT_NAME_CONFLICT,
   secrets_namespace_id_name_unique: SECRET_NAME_CONFLICT,
   presets_namespace_id_name_unique: PRESET_NAME_CONFLICT,
@@ -1221,7 +1227,7 @@ const AUDIT_ROW_CHECKS = new Set([
   "audit_events_outcome_valid",
   "audit_events_details_object",
 ]);
-// Tiers that refuse workload-produced rows below the shared limit (migrations 0106, 0107).
+// Tiers that refuse workload-produced rows below the shared limit.
 const AUDIT_HEADROOM_CONSTRAINTS = new Set([
   "gateway_runtime_audit_capacity",
   "openshell_audit_capacity",
@@ -1727,7 +1733,6 @@ interface GatewayRuntimeReplayScope {
 
 export class PostgresPlatformState implements PlatformStateStore {
   readonly auditSink: PlatformAuditSink;
-  private chatQueue: ReturnType<typeof startHttpChatAuditQueue> | undefined;
   private readonly pool: PostgresPool;
   private readonly auditReceiptAuthorizations: boolean;
   private readonly queueOptions: PostgresWorkQueueOptions;
@@ -1747,11 +1752,8 @@ export class PostgresPlatformState implements PlatformStateStore {
     this.bootstrapNativeIAM = options.bootstrapNativeIAM;
     const auditWriteTimeoutMs = options.auditWriteTimeoutMs;
     this.auditSink = {
-      append: async (event) => {
-        if (await this.chatQueue?.enqueue(event)) {
-          return;
-        }
-        await this.execute({
+      append: async (event) =>
+        this.execute({
           mode: "write",
           work: async (state, context) => {
             if (auditWriteTimeoutMs !== undefined) {
@@ -1766,22 +1768,8 @@ export class PostgresPlatformState implements PlatformStateStore {
             }
             await state.audit.append(event);
           },
-        });
-      },
+        }),
     };
-  }
-
-  startHttpChatAuditDelivery(installation: Installation, mode: "development" | "production") {
-    this.chatQueue ??= startHttpChatAuditQueue(installation, mode, async (event) => {
-      await this.transactReadCommitted(async (unit) => {
-        await this.boundAgentAuditTransaction(unit);
-        const current = await unit.installations.findInstallation(event.installationId);
-        if (current?.createdAt !== installation.createdAt) {
-          throw new ScopeViolationError("The audit queue belongs to a different Installation.");
-        }
-        await unit.audit.append(event);
-      });
-    });
   }
 
   setBootstrapNativeIAM(state: PersistedNativeIAMState): void {
@@ -2095,7 +2083,6 @@ export class PostgresPlatformState implements PlatformStateStore {
   }
 
   async close(): Promise<void> {
-    await this.chatQueue?.close();
     await this.pool.end();
   }
 
@@ -2168,14 +2155,38 @@ export class PostgresPlatformState implements PlatformStateStore {
 
   /** Revoke the revision's grant whatever its token: the caller has stopped its Gateway. */
   async removeGatewayRuntimeGrant(grant: GatewayRuntimeAuditGrant): Promise<void> {
-    await this.transact((unit) =>
-      this.queryInTransaction(
+    await this.transactReadCommitted(async (unit) => {
+      // Match register/append lock order so concurrent revocations and appends cannot deadlock.
+      await this.queryInTransaction(
+        unit,
+        `SELECT id FROM occ.agents WHERE namespace_id = $1 AND id = $2 FOR NO KEY UPDATE`,
+        [grant.namespaceId, grant.agentId],
+      );
+      await this.queryInTransaction(
         unit,
         `DELETE FROM occ.gateway_runtime_audit_grants
-       WHERE (namespace_id, agent_id, revision_id, runtime_source) = ($1, $2, $3, $4)`,
+         WHERE (namespace_id, agent_id, revision_id, runtime_source) = ($1, $2, $3, $4)`,
         [grant.namespaceId, grant.agentId, grant.agentRevisionId, grant.runtimeSource],
-      ),
+      );
+    });
+  }
+
+  private async lockGatewayRuntimeAuditAgent(
+    unit: PlatformUnitOfWork,
+    tokenDigest: string,
+  ): Promise<boolean> {
+    // Lock the Agent before its grant row so appends match register/remove lock order
+    // regardless of the join plan in the credential query below.
+    const locked = await this.queryInTransaction(
+      unit,
+      `SELECT id FROM occ.agents
+       WHERE (namespace_id, id) = (
+         SELECT namespace_id, agent_id FROM occ.gateway_runtime_audit_grants WHERE token_digest = $1
+       ) AND status = 'active'
+       FOR SHARE`,
+      [tokenDigest],
     );
+    return locked.rows.length === 1;
   }
 
   async hasGatewayRuntimeGrant(grant: GatewayRuntimeAuditGrant): Promise<boolean> {
@@ -2241,16 +2252,30 @@ export class PostgresPlatformState implements PlatformStateStore {
     // Returns false, writing nothing, when no active Agent revision owns the Sandbox.
     return this.transactReadCommitted(async (unit) => {
       await this.boundAgentAuditTransaction(unit);
-      // Removing the revision grant cascades to the locked binding. Revocation
-      // and Sandbox replacement must serialize with all appends in this batch.
+      // Grant replacement and revocation lock the Agent before cascading to
+      // the binding. Lock the active Agent first regardless of the query plan.
+      const locked = await this.queryInTransaction(
+        unit,
+        `SELECT namespace_id, id FROM occ.agents
+         WHERE (namespace_id, id) = (
+           SELECT namespace_id, agent_id FROM occ.sandbox_runtime_audit_bindings WHERE sandbox_id = $1
+         ) AND status = 'active'
+         FOR SHARE`,
+        [sandboxId],
+      );
+      const agent = decodeQueryRows(locked)[0];
+      if (agent === undefined) {
+        return false;
+      }
+      // Recheck the binding within the locked Agent's scope and hold it
+      // through COMMIT so a concurrent replacement cannot redirect the batch.
       const result = await this.queryInTransaction(
         unit,
-        `SELECT binding.namespace_id, binding.agent_id, binding.revision_id
-         FROM occ.sandbox_runtime_audit_bindings AS binding
-         JOIN occ.agents AS agent ON (agent.namespace_id, agent.id) = (binding.namespace_id, binding.agent_id)
-         WHERE binding.sandbox_id = $1 AND agent.status = 'active'
-         FOR SHARE OF agent, binding`,
-        [sandboxId],
+        `SELECT namespace_id, agent_id, revision_id
+         FROM occ.sandbox_runtime_audit_bindings
+         WHERE sandbox_id = $1 AND (namespace_id, agent_id) = ($2, $3)
+         FOR SHARE`,
+        [sandboxId, text(agent, "namespace_id"), text(agent, "id")],
       );
       const row = decodeQueryRows(result)[0];
       if (row === undefined) {
@@ -2272,12 +2297,34 @@ export class PostgresPlatformState implements PlatformStateStore {
     });
   }
 
+  private async appendRuntimeAuditEvidence(
+    unit: PlatformUnitOfWork,
+    row: PostgresRow,
+    build: (installationId: string, grant: GatewayRuntimeAuditGrant) => AuditEvent,
+  ): Promise<void> {
+    const installation = await unit.installations.getInstallation();
+    if (installation === undefined) {
+      throw new ScopeViolationError("A runtime audit event requires an Installation.");
+    }
+    await unit.audit.append(
+      build(installation.id, {
+        namespaceId: text(row, "namespace_id"),
+        agentId: text(row, "agent_id"),
+        agentRevisionId: text(row, "revision_id"),
+        runtimeSource: text(row, "runtime_source") as GatewayRuntimeAuditGrant["runtimeSource"],
+      }),
+    );
+  }
+
   async appendGatewayRuntimeAudit(
     tokenDigest: string,
     build: (installationId: string, grant: GatewayRuntimeAuditGrant) => AuditEvent,
   ): Promise<boolean> {
     return this.transactReadCommitted(async (unit) => {
       await this.boundAgentAuditTransaction(unit);
+      if (!(await this.lockGatewayRuntimeAuditAgent(unit, tokenDigest))) {
+        return false;
+      }
       // Hold the credential through COMMIT. A revoked credential must not authorize a later append.
       const result = await this.queryInTransaction(
         unit,
@@ -2296,18 +2343,7 @@ export class PostgresPlatformState implements PlatformStateStore {
       if (row === undefined) {
         return false;
       }
-      const installation = await unit.installations.getInstallation();
-      if (installation === undefined) {
-        throw new ScopeViolationError("A runtime audit event requires an Installation.");
-      }
-      await unit.audit.append(
-        build(installation.id, {
-          namespaceId: text(row, "namespace_id"),
-          agentId: text(row, "agent_id"),
-          agentRevisionId: text(row, "revision_id"),
-          runtimeSource: text(row, "runtime_source") as GatewayRuntimeAuditGrant["runtimeSource"],
-        }),
-      );
+      await this.appendRuntimeAuditEvidence(unit, row, build);
       return true;
     });
   }
@@ -2321,6 +2357,9 @@ export class PostgresPlatformState implements PlatformStateStore {
   ): Promise<"saved" | "unauthenticated" | "forbidden"> {
     return this.transactReadCommitted(async (unit) => {
       await this.boundAgentAuditTransaction(unit);
+      if (!(await this.lockGatewayRuntimeAuditAgent(unit, tokenDigest))) {
+        return "unauthenticated";
+      }
       // Keep the current credential locked through COMMIT. Its holder can relay
       // records only for the same Agent and the same registered destination.
       const senderResult = await this.queryInTransaction(
@@ -2366,21 +2405,7 @@ export class PostgresPlatformState implements PlatformStateStore {
       if (original === undefined || !verify()) {
         return "forbidden";
       }
-      const installation = await unit.installations.getInstallation();
-      if (installation === undefined) {
-        throw new ScopeViolationError("A runtime audit event requires an Installation.");
-      }
-      await unit.audit.append(
-        build(installation.id, {
-          namespaceId: text(original, "namespace_id"),
-          agentId: text(original, "agent_id"),
-          agentRevisionId: text(original, "revision_id"),
-          runtimeSource: text(
-            original,
-            "runtime_source",
-          ) as GatewayRuntimeAuditGrant["runtimeSource"],
-        }),
-      );
+      await this.appendRuntimeAuditEvidence(unit, original, build);
       return "saved";
     });
   }
@@ -2690,7 +2715,6 @@ export class PostgresPlatformState implements PlatformStateStore {
       "findWorkAttempt",
       "hasRepositoryExecutionRedeployRequired",
       "repositoryExpiryState",
-      "scheduleGatewayAuditMaintenance",
       "latestRevisionMaintenanceKey",
       "countRefusedStopWaits",
     ]);
@@ -5095,7 +5119,7 @@ export class PostgresPlatformState implements PlatformStateStore {
             })),
         );
         if (modelTemplate) {
-          // Hold the approved version through COMMIT. Never wait here: a Template editor
+          // Hold the selected version through COMMIT. Never wait here: a Template editor
           // can hold this row while waiting for our session, or DELETE for our Source.
           const pinned = await client.query(
             `SELECT id FROM occ.connection_templates

@@ -15,9 +15,6 @@ import type { Outcome } from "./password-sign-in-audit-fixture.ts";
 function controllerWithRecordedOutcomes() {
   const outcomes: Outcome[] = [];
   const { auth, memoryDatabase } = controller({
-    accepted: async (userId) => {
-      outcomes.push(["accepted", userId]);
-    },
     refused: async () => {
       outcomes.push(["refused"]);
     },
@@ -26,9 +23,9 @@ function controllerWithRecordedOutcomes() {
 }
 
 export function registerPasswordSignInOutcomeCases(): void {
-  test("a password-only sign-in reports its outcome to the audit seam", async () => {
+  test("a password-only sign-in reports refusals to the audit seam", async () => {
     const { auth, memoryDatabase, outcomes } = controllerWithRecordedOutcomes();
-    const account = await auth.createAccount({ email, password });
+    await auth.createAccount({ email, password });
     assert.equal((await signIn(auth, { email, password })).status, 200);
     // A wrong password and an unknown email get the same answer, so it names no account.
     for (const guess of [email, "nobody@example.test"]) {
@@ -36,7 +33,7 @@ export function registerPasswordSignInOutcomeCases(): void {
       assert.equal(refused.status, 401);
       assert.deepEqual(errorOf(refused), { code: "UNAUTHENTICATED", message: REFUSED });
     }
-    assert.deepEqual(outcomes, [["accepted", account.id], ["refused"], ["refused"]]);
+    assert.deepEqual(outcomes, [["refused"], ["refused"]]);
     assert.equal(memoryDatabase.session.length, 1);
   });
 
@@ -57,24 +54,10 @@ export function registerPasswordSignInOutcomeCases(): void {
     assert.deepEqual(outcomes, []);
   });
 
-  test("a sign-in whose audit cannot be written is refused and its session revoked", async () => {
-    const { auth, memoryDatabase } = controller({
-      accepted: async () => {
-        throw new Error("audit unavailable");
-      },
-      refused: async () => {},
-    });
-    await auth.createAccount({ email, password });
-    const response = await signIn(auth, { email, password });
-    assert.equal(response.status, 503, JSON.stringify(response.payload));
-    assert.equal(response.headers["set-cookie"], undefined);
-    assert.equal(memoryDatabase.session.length, 0);
-  });
-
   for (const status of [500, 503, 599]) {
     test(`a dependency APIError ${status} is unavailable without spending the password budget`, async () => {
       const { auth, memoryDatabase, outcomes } = controllerWithRecordedOutcomes();
-      const account = await auth.createAccount({ email, password });
+      await auth.createAccount({ email, password });
       const users = memoryDatabase.user;
       let unavailable = true;
       Object.defineProperty(memoryDatabase, "user", {
@@ -96,7 +79,8 @@ export function registerPasswordSignInOutcomeCases(): void {
       assert.equal(memoryDatabase.session.length, 0);
       unavailable = false;
       assert.equal((await signIn(auth, { email, password })).status, 200);
-      assert.deepEqual(outcomes, [["accepted", account.id]]);
+      assert.deepEqual(outcomes, []);
+      assert.equal(memoryDatabase.session.length, 1);
     });
   }
 
@@ -114,7 +98,6 @@ export function registerPasswordSignInOutcomeCases(): void {
     test(`dependency APIError ${JSON.stringify(status)} preserves its non-5xx classification`, async () => {
       let refusals = 0;
       const { auth, memoryDatabase } = controller({
-        accepted: async () => assert.fail("a failed dependency cannot sign in"),
         refused: async () => {
           refusals += 1;
         },

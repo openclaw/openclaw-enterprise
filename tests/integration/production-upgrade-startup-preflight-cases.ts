@@ -1600,7 +1600,7 @@ exec "$0.fixture" "$@"
     );
   });
 
-  test("startup preflight runs before the chart creates runtime audit storage and certificates", async (t) => {
+  test("startup preflight runs before the chart creates runtime audit certificates", async (t) => {
     if (skipWithoutHelm(t, realHelm)) {
       return;
     }
@@ -1615,14 +1615,14 @@ exec "$0.fixture" "$@"
         installation: (installation) => installation,
       },
     });
-    // This release has a routed Gateway and audit enabled, but no runtime TLS Secrets
-    // and no queue claim. Neither Job can depend on resources Helm has yet to create.
+    // This release has a routed Gateway and audit enabled, but no runtime TLS Secrets yet.
+    // Neither Job can depend on resources Helm has yet to create.
     await f.run("--preflight-only");
     for (const component of ["api", "worker"]) {
       const job = await readEvidenceObject(f, `preflight-${component}-job.json`);
       const pod = jobTemplate(evidenceObject(job.spec, "Job spec"));
       const application = podContainers(pod.spec)[0]!;
-      const runtimeOnly = new Set(["http-chat-audit", "runtime-audit-tls", "runtime-audit-ca"]);
+      const runtimeOnly = new Set(["runtime-audit-tls", "runtime-audit-ca"]);
       const mounts = evidenceArray(application.volumeMounts, "mounts");
       for (const volume of [...podVolumes(pod.spec), ...mounts]) {
         const name = field(volume, "name");
