@@ -3679,32 +3679,34 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       configuration: { registryPath },
       drivers: { repo: "box-github-repo-policy" },
     };
-    await writeFile(
-      registryPath,
-      JSON.stringify({
-        version: 1,
-        backendId: backend.id,
-        providerInstanceId: "box-github-provider",
-        appId: fixtureAppId,
-        githubInstallationId: fixtureInstallationId,
-        maximumDurationSeconds: 600,
-        repositories: [
-          {
-            repository: fixtureRepository.split("/")[1]!.toUpperCase(),
-            repositoryRef: "app",
-            namespaces: [
-              {
-                namespaceId,
-                profiles: ["github-repository"],
-                nativeGit: "v1",
-                permissions,
-              },
-            ],
-          },
-        ],
-      }),
-      { mode: 0o644 },
-    );
+    const writeRegistry = (allowed: Record<string, string>) =>
+      writeFile(
+        registryPath,
+        JSON.stringify({
+          version: 1,
+          backendId: backend.id,
+          providerInstanceId: "box-github-provider",
+          appId: fixtureAppId,
+          githubInstallationId: fixtureInstallationId,
+          maximumDurationSeconds: 600,
+          repositories: [
+            {
+              repository: fixtureRepository.split("/")[1]!.toUpperCase(),
+              repositoryRef: "app",
+              namespaces: [
+                {
+                  namespaceId,
+                  profiles: ["github-repository"],
+                  nativeGit: "v1",
+                  permissions: allowed,
+                },
+              ],
+            },
+          ],
+        }),
+        { mode: 0o644 },
+      );
+    await writeRegistry(permissions);
 
     const clock = createControlledClock();
     const tls = await createTlsMaterial(t);
@@ -3749,20 +3751,21 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     });
     const omit = "omit" in scenario ? scenario.omit : undefined;
     const boxOptions = boxSelection(k8sNamespace, "amd64");
-    const makeBoxRuntime = async (agentGrant: {
-      profile: "openai-responses";
-      agentId: string;
-      sourceId: string;
-      allowRepositoryAccess?: boolean;
-    }) => {
+    const makeBoxRuntime = async (
+      agentGrant: {
+        profile: "openai-responses";
+        agentId: string;
+        sourceId: string;
+        allowRepositoryAccess?: boolean;
+      },
+      access: "read" | "write" = "write",
+    ) => {
       const installation = {
         ...baseInstallation,
         backend: [backend],
         repository: { id: backend.drivers.repo, configuration: { sessionDurationSeconds: 600 } },
         sandboxNetworkPolicyCeiling: [],
-        repositoryNetworkPolicyCeiling: [
-          { repository: fixtureRepository, access: "write" as const },
-        ],
+        repositoryNetworkPolicyCeiling: [{ repository: fixtureRepository, access }],
         runtime: { nativeWorkerSupport: "custom-image" as const },
         drivers: {
           ...baseInstallation.drivers,
@@ -3909,12 +3912,13 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     const agentId: string = agentRes.json().data.id;
 
     // Now compose with the real Agent + model Source grant enabling repository access.
-    const active = await makeBoxRuntime({
+    const agentGrant = {
       profile: "openai-responses",
       agentId,
       sourceId: modelSourceId,
       allowRepositoryAccess: true,
-    });
+    } as const;
+    const active = await makeBoxRuntime(agentGrant);
     const deployed = await active.request("POST", `${base}/agents/${agentId}/deploy`, {});
     if (scenario.kind === "missing-git") {
       assert.equal(deployed.statusCode, 409, deployed.body);
@@ -4009,11 +4013,17 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
 
     const sandbox = active.runtime.sandboxDriver;
     assert.ok(sandbox instanceof StrandsBoxSandboxDriver);
-    const attachHarness = async () => {
+    const attachHarness = async (
+      box = active.runtime,
+      retainedObjects?: Awaited<
+        ReturnType<typeof attachStagedBoxKubernetesHarness>
+      >["retainedObjects"],
+    ) => {
       const namespace = await state.read((view) => view.namespaces.findNamespace(namespaceId));
       assert.ok(namespace?.status === "ready");
       return attachStagedBoxKubernetesHarness(t, {
-        box: active.runtime,
+        box,
+        ...(retainedObjects && { retainedObjects }),
         namespaceId,
         kubernetesNamespace: k8sNamespace,
         namespaceObject,
@@ -4553,6 +4563,21 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       }
     }
 
+    // Restart the API without the Worker and lower the Installation ceiling to read.
+    // Both the expanded and unchanged registries allow minting the saved token.
+    // Neither permits delivery to this revision's write routes under the new ceiling.
+    for (const allowed of [{ ...permissions, workflows: "write" }, permissions]) {
+      await writeRegistry(allowed);
+      const restricted = await makeBoxRuntime(agentGrant, "read");
+      const retained = await attachHarness(restricted.runtime, harness.retainedObjects);
+      const prior = github.issuesOfTokens.length;
+      const refusedWrite = await restricted.request("POST", rotatePath);
+      assert.equal(refusedWrite.statusCode, 503, refusedWrite.body);
+      assert.equal(github.issuesOfTokens.length, prior + 1);
+      assert.equal((await readLatestMint()).deliveryPending, true);
+      assert.equal(retained.hasObject("Secret", refreshName), false);
+    }
+
     // A signed-in rotation delivers the newly issued token to this exact target.
     const rotated = await active.request("POST", rotatePath);
     assert.equal(rotated.statusCode, 200, rotated.body);
@@ -4567,7 +4592,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     assert.ok(token?.value === delivered.credential);
     assert.equal(token.version, delivered.version);
 
-    // Withdraw while the second rotation is reading the target, after GitHub issues the token.
+    // Withdraw while the next rotation is reading the target, after GitHub issues the token.
     const mints = github.issuesOfTokens.length;
     let withdrawal: Awaited<ReturnType<typeof active.request>> | undefined;
     const read = kube.read.bind(kube);
@@ -4635,12 +4660,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       [namespaceId, agentId],
     );
 
-    const coexistBox = await makeBoxRuntime({
-      profile: "openai-responses",
-      agentId,
-      sourceId: modelSourceId,
-      allowRepositoryAccess: true,
-    });
+    const coexistBox = await makeBoxRuntime(agentGrant);
     // Read has no PR route. Even when OCC deduplicates the identical GET, the
     // repository metadata request must stay public. Write also tests a subtree
     // that covers both metadata and PR creation.

@@ -57,7 +57,9 @@ token URL from the registry, then select the PEM signing key. TokenService
 verifies the key and saves the approved URL on the Client.
 
 Use **Rotate GitHub App key** to replace the key for the same App and installation.
-Register a new Client if either changes. Existing tokens keep their own expiry.
+Rotation preserves the allowed URLs. If the App or installation changes, or if
+the Client lacks the configured token URL, register a new Client. Select it on
+each affected Agent and redeploy before the current tokens expire.
 
 For API registration, read `meta.githubAppRegistration` from
 `GET /credential-clients`. Send its `appId` and, optionally, its `tokenUrl`

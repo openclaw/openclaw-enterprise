@@ -38,6 +38,7 @@
         "OpenShell registers a GitHub App before the Namespace has repository access",
         "GitHub registration pins the configured installation through rotation and registry changes",
         "OCC retries automatic retirement, preserving manual Sources and the shared signing key",
+        "OpenShell waits for retryable GitHub renewal and fails deployment when the installation needs repair",
         "OCC recovers an interrupted initial mint without publishing the Source",
         "OpenShell rejects unverified and replaced GitHub signing keys before publishing a Source"
       ]

@@ -6,6 +6,10 @@ import { OpenShellTokenServiceDriver } from "../../apps/controller/src/drivers/t
 import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { openShellProviderName } from "../../apps/controller/src/backends/openshell/backend.ts";
 import {
+  ActivationPendingError,
+  CredentialDeploymentFailedError,
+} from "../../packages/occ/src/index.ts";
+import {
   fixtureAppId,
   fixtureInstallationId,
 } from "../fixtures/repository-credentials/github/protocol.ts";
@@ -427,6 +431,61 @@ test(
       (await inject("DELETE", "/credential-clients/" + selected.clientId)).statusCode,
       204,
     );
+    await controller.cleanupCredentialClients();
+  },
+);
+
+test(
+  "OpenShell waits for retryable GitHub renewal and fails deployment when the installation needs repair",
+  options,
+  async (t) => {
+    const fixture = await createFixture(t);
+    const { client, controller, github: issuer, inject, namespaceId, owner, workspace } = fixture;
+    const { base, selected, clientPath } = await registerApp(t, fixture);
+    const enrolled = await inject("POST", base, selected);
+    assert.equal(enrolled.statusCode, 201, enrolled.body);
+    const id = enrolled.json().data.id;
+    const path = `${base}/${id}`;
+    const instance = {
+      sourceRef: { kind: "credential_source", namespaceId, id },
+      tokenServiceInstanceId: controller.currentTokenServiceInstanceId(),
+    } as const;
+    const provider = await owner.resolveNativeProvider(instance, t.signal);
+
+    async function rejectRenewal(status: number, action: string, body?: string) {
+      issuer.github.setIssueStatus(status, body);
+      const result = await inject("POST", path + "/rotate");
+      assert.equal(result.statusCode, 503, result.body);
+      const refresh = await client.getProviderRefreshStatus(
+        workspace,
+        provider.name,
+        "GITHUB_TOKEN",
+        t.signal,
+      );
+      assert.equal(
+        refresh?.recoveryAction,
+        `PROVIDER_CREDENTIAL_REFRESH_RECOVERY_ACTION_${action}`,
+      );
+    }
+
+    await rejectRenewal(503, "RETRY");
+    await assert.rejects(owner.resolveNativeProvider(instance, t.signal), ActivationPendingError);
+    await rejectRenewal(201, "INVESTIGATE", "{}");
+    await assert.rejects(owner.resolveNativeProvider(instance, t.signal), ActivationPendingError);
+    await rejectRenewal(404, "FIX_CONFIGURATION");
+    await assert.rejects(owner.resolveNativeProvider(instance, t.signal), {
+      name: CredentialDeploymentFailedError.name,
+      code: "GITHUB_APP_CONFIGURATION_REQUIRED",
+    });
+    const withdrawn = await owner.resolveNativeProvider(instance, t.signal, "withdrawal");
+    assert.equal(withdrawn.id, provider.id);
+
+    issuer.github.setIssueStatus(201);
+    const renewed = await inject("POST", path + "/rotate");
+    assert.equal(renewed.statusCode, 200, renewed.body);
+    assert.equal((await owner.resolveNativeProvider(instance, t.signal)).id, provider.id);
+    assert.equal((await inject("DELETE", path)).statusCode, 204);
+    assert.equal((await inject("DELETE", clientPath)).statusCode, 204);
     await controller.cleanupCredentialClients();
   },
 );

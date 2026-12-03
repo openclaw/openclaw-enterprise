@@ -2743,6 +2743,7 @@ test("Every failed deployment code has its own message and next step", async () 
       "CREDENTIAL_WITHDRAWN",
       "EGRESS_PROVIDER_UNAVAILABLE",
       "GATEWAY_CREDENTIAL_DELIVERY_REFUSED",
+      "GITHUB_APP_CONFIGURATION_REQUIRED",
       "HARNESS_AUTH_REQUIRED",
       "HARNESS_AUTH_SOURCE_UNAVAILABLE",
       "INVALID_ACTIVE_REVISION",
@@ -2829,6 +2830,7 @@ for (const c of [
   { code: "EXECUTION_ADMISSION_UNAVAILABLE", deployAgain: true },
   { code: "INVALID_REVISION_OWNER", deployAgain: false },
   { code: "OAUTH_RECONNECT_REQUIRED", deployAgain: false },
+  { code: "GITHUB_APP_CONFIGURATION_REQUIRED", deployAgain: false },
 ]) {
   test(`A failed deployment's banner shows the ${c.code} step without logs advice`, async (t) => {
     const { fixture, namespace, agent, page } = await agentPage(t, `Step ${c.code}`, "Step Agent");

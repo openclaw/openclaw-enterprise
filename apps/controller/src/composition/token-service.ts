@@ -48,6 +48,7 @@ import {
   admitOpenShellRepositoryCredentials,
   stagedRepositoryRequestsApproved,
 } from "./openshell-credential-admission.ts";
+import { admitStrandsBoxRepositoryCredentials } from "./strands-box-credential-admission.ts";
 import { emitOccLogEvent, type OccLogger } from "../logging.ts";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -371,17 +372,46 @@ export async function installTokenServiceDriver(
             revisionCredentialSourceSnapshot(revision, sourceRef.id),
           ) ||
           withdrawals.length > 0 ||
-          withdrawalKeys.some((key) => repositoryWithdrawals.get(key) !== undefined) ||
-          (isRepositorySource &&
-            (!isNativeStagedRepositoryRevision(revision) ||
-              !repositoryAccessAuthorizesStagedRevision(
-                agent.repositoryAccess,
-                revision,
-                source,
-                resolveBinding,
-              )))
+          withdrawalKeys.some((key) => repositoryWithdrawals.get(key) !== undefined)
         ) {
           return false;
+        }
+        if (source.type === "github-app-installation") {
+          const recipient = deployment.bindings.find(
+            ({ consumer, sourceRef: bound }) =>
+              consumer.kind === "repository" && bound.id === source.id,
+          );
+          if (
+            !recipient ||
+            !isNativeStagedRepositoryRevision(revision) ||
+            !repositoryAccessAuthorizesStagedRevision(
+              agent.repositoryAccess,
+              revision,
+              source,
+              resolveBinding,
+            )
+          ) {
+            return false;
+          }
+          // A token can still fit the registry after an Installation narrows a repository route.
+          // Check the same routes as the Worker before refreshing a running Box.
+          const approved = admitStrandsBoxRepositoryCredentials(drivers.repositoryRegistry, {
+            namespaceId: sourceRef.namespaceId,
+            source,
+            bindings: revision.repositoryCredentials?.bindings ?? [],
+            grants: revision.sandboxPolicy?.repositoryNetworkPolicy?.grants ?? [],
+            ceiling: drivers.installation.repositoryNetworkPolicyCeiling ?? [],
+            sandbox,
+          });
+          if (
+            !stagedRepositoryRequestsApproved(
+              deployment,
+              recipient.bindingRef,
+              approved?.credentialRequests,
+            )
+          ) {
+            return false;
+          }
         }
         const iam = controller.selectedDriver("iam");
         for (const { sourceRef: bound } of deployment.bindings) {

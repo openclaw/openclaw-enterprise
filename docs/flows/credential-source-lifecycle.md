@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: 2026-12-03
-last_updated_session: authoring-run/1fa47705-5132-4510-876f-a163fea555c9
+last_updated_session: authoring-run/134cd6d2-3858-41ae-805a-064a7a61defc
 ---
 
 # Credential source lifecycle flow
@@ -209,10 +209,15 @@ One permission map covers all repositories. Each Sandbox enforces its own routes
   signs with the private store key. Its [issuer](../../apps/controller/src/drivers/token-service/github-app-issuer.ts)
   checks scope and expiry. The API renews within 45 seconds of expiry and retries
   pending delivery. Proxy checks attached recipients.
+  [Box delivery](../../apps/controller/src/composition/token-service.ts) stays
+  pending if the registry or Installation ceiling excludes a saved route.
 - The [OpenShell Driver](../../apps/controller/src/drivers/token-service/openshell/github-app.ts)
   records Provider ownership, configures the Workspace Secret reference,
   repository IDs and permissions, then confirms issuance before publication.
   The Gateway signs and renews independently. GitHub enforces token scope.
+  [Deployment](../../apps/controller/src/drivers/token-service/openshell/provider.ts)
+  waits through temporary failures. Configuration or reauthorization failures
+  return `GITHUB_APP_CONFIGURATION_REQUIRED` immediately. Withdrawal still works.
 
 OCC retires deployment-created Git Sources after their last blocking reference
 clears. It retries incomplete removal and preserves manual Sources and shared
@@ -257,6 +262,8 @@ For retry failures, check the audit and `credential.resolution_failed` or `crede
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-03 18:34: Trace Box delivery checks and GitHub App deployment failures. (authoring-run/134cd6d2-3858-41ae-805a-064a7a61defc - 10dd25fd13edde2861ad52614f573aaecc213513)
 
 - 2026-12-03 17:35: Clarify what a delivery retry verifies for each TokenService. (authoring-run/1fa47705-5132-4510-876f-a163fea555c9 - da849b9147d313e5fa49f0ee6faecdaffc4c4d19)
 

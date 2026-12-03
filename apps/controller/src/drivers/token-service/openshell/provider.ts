@@ -35,6 +35,7 @@ import type {
   OpenShellProviderProfile,
   OpenShellProviderRefreshConfig,
   OpenShellProviderResponse,
+  OpenShellRefreshClient,
   OpenShellStoredProviderProfile,
 } from "../../../backends/openshell/gateway-client.ts";
 
@@ -107,6 +108,24 @@ function credentialKey(source: SourceIdentity) {
   return source.type === "github-app-installation"
     ? "GITHUB_TOKEN"
     : openShellSourceCredentialEnvironment(source.id);
+}
+
+async function rotateProvider(
+  client: OpenShellRefreshClient,
+  provider: OpenShellNativeProvider,
+  key: string,
+  signal: AbortSignal,
+) {
+  const operationId = randomUUID();
+  const result = await client.rotateProviderCredential(
+    provider.workspace,
+    provider.name,
+    key,
+    operationId,
+    signal,
+  );
+  nativeRefreshStatus(result, provider, key);
+  return operationId;
 }
 
 interface StoreOptions {
@@ -504,8 +523,9 @@ export class OpenShellProviderStore {
       },
       signal,
     );
+    const configured = nativeRefreshStatus(status, provider, key);
     if (
-      (expiresAt !== undefined && nativeRefreshStatus(status, provider, key).state !== "ready") ||
+      (expiresAt !== undefined && configured.state !== "ready") ||
       !isDeepStrictEqual(status.workspaceSecretNames, refresh.inputs.workspaceSecretNames)
     ) {
       throw new ResourceStateConflictError(
@@ -513,9 +533,9 @@ export class OpenShellProviderStore {
       );
     }
     if (saved.source.type === "github-app-installation") {
-      // Configuration schedules the first mint. Require a usable token before publication.
-      if (nativeRefreshStatus(status, provider, key).state !== "ready") {
-        await this.forceRefresh(saved, signal);
+      // Configuration schedules the first mint. Recheck ownership and readiness after minting.
+      if (configured.state !== "ready") {
+        await rotateProvider(client, provider, key, signal);
       }
       if ((await this.getRefreshStatus(saved, signal)).state !== "ready") {
         throw new ResourceStateConflictError("OpenShell could not issue the installation token.");
@@ -525,16 +545,7 @@ export class OpenShellProviderStore {
 
   async forceRefresh(saved: StoredProvider, signal: AbortSignal) {
     const { client, provider, key } = await this.renewableProvider(saved, signal);
-    const operationId = randomUUID();
-    const result = await client.rotateProviderCredential(
-      provider.workspace,
-      provider.name,
-      key,
-      operationId,
-      signal,
-    );
-    nativeRefreshStatus(result, provider, key);
-    return operationId;
+    return rotateProvider(client, provider, key, signal);
   }
 
   private async readRefreshStatus(saved: StoredProvider, signal: AbortSignal) {
@@ -568,17 +579,15 @@ export class OpenShellProviderStore {
       return provider;
     }
     if (purpose === "delivery") {
-      // OpenShell stops automatic renewal when the account must reconnect.
-      if (
-        saved.source.type === "github-app-installation" &&
-        status.recoveryAction &&
-        status.recoveryAction !== "retry"
-      ) {
-        throw new ResourceStateConflictError(
-          "Check the GitHub installation, signing key and repository access.",
-        );
-      }
-      if (status.recoveryAction === "reauthorize") {
+      if (saved.source.type === "github-app-installation") {
+        // OpenShell also reports "investigate" while a normal mint is in progress.
+        if (
+          status.recoveryAction === "fix_configuration" ||
+          status.recoveryAction === "reauthorize"
+        ) {
+          throw new CredentialDeploymentFailedError("GITHUB_APP_CONFIGURATION_REQUIRED");
+        }
+      } else if (status.recoveryAction === "reauthorize") {
         throw new CredentialDeploymentFailedError("OAUTH_RECONNECT_REQUIRED");
       }
       throw new ActivationPendingError(

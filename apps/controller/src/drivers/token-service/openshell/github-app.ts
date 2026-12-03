@@ -64,7 +64,9 @@ export class OpenShellGitHub {
     ) {
       ownershipConflict();
     }
-    return { client: { ...client, tokenServiceInstanceId }, workspaceId };
+    const endpoint = this.issuer.installationTokenUrl(source.scope.installationId);
+    requireInstallationTokenUrl(client.allowedTokenUrls, endpoint);
+    return { client: { ...client, tokenServiceInstanceId }, workspaceId, endpoint };
   }
 
   private assertCurrent(source: Source) {
@@ -125,10 +127,8 @@ export class OpenShellGitHub {
     workspace: string,
     signal: AbortSignal,
   ) {
-    const { client } = this.checkedClient(await clients.lock(source.clientId), source);
+    const { client, endpoint } = this.checkedClient(await clients.lock(source.clientId), source);
     const scope = source.scope;
-    const endpoint = this.issuer.installationTokenUrl(scope.installationId);
-    requireInstallationTokenUrl(client.allowedTokenUrls, endpoint);
     const privateKey = await this.clients.reference(client, workspace, endpoint, signal);
     return {
       strategy: GITHUB_APP_INSTALLATION_STRATEGY,
