@@ -175,7 +175,7 @@ revision or granting access. Persistent mismatches fail. Stop and withdrawal are
 
 A released OAuth Source has no Git delivery version. If a renewal push did not reach the Pod,
 the projection reads `pending` until the Pod's token expires, then fails with
-`CREDENTIAL_SOURCE_VERSION_CHANGED`, even while a withdrawal waits for Stop.
+`CREDENTIAL_SOURCE_VERSION_CHANGED`, even while a withdrawal of a non-model Source waits for Stop.
 
 After release, [`credsd`](../../deploy/runtime/strands-box/stock-credsd.mjs)
 reads `-refresh` on each rotating token lookup. Git and draft requests share

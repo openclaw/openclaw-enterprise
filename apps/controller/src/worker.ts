@@ -6101,7 +6101,7 @@ export class ControllerWorker {
 
   /**
    * Box drops a withdrawn binding only at Stop, so a pending withdrawal of one of the revision's
-   * staged Sources refuses its maintenance until then. Meanwhile, read only whether a rotating
+   * staged Sources refuses its maintenance until then. Meanwhile, read only whether an OAuth
    * token in the Pod expired without a newer delivery: that fails the revision as the unblocked
    * pass does. Nothing is delivered, pushed, refreshed, released or authorized, and a read that
    * fails changes nothing.
@@ -6117,7 +6117,9 @@ export class ControllerWorker {
     ) {
       return;
     }
-    // The model Source keeps its own withdrawal path (requiredModelCredentialWithdrawn).
+    // The model Source is left out. Without Repository access it has its own withdrawal path
+    // (requiredModelCredentialWithdrawn); with it, the authority check refuses first. Either way
+    // chat is already blocked.
     const harnessSourceId = revisionHarnessSourceId(revision);
     const sourceIds = new Set(
       policy.bindings.map(({ sourceRef }) => sourceRef.id).filter((id) => id !== harnessSourceId),
