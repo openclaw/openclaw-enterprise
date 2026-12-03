@@ -40,10 +40,10 @@ OpenShell is the only bundled Sandbox Driver. The shared
 has no RuntimeClass setting; no other active bundled Driver selects one.
 Externally supplied Driver packages are outside this source audit.
 
-- [OpenShell Driver](../../apps/controller/src/drivers/sandbox/openshell.ts):
+- [OpenShell Driver](../../apps/controller/src/drivers/sandbox/openshell/driver.ts):
   requires `kubernetes.runtimeClassName`, permits it in `agentResourceOverrides`,
   and propagates it to Sandbox requests and native workspace preparation.
-  [Struct encoding](../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts)
+  [Struct encoding](../../apps/controller/src/backends/openshell/gateway-client.ts)
   rejects `undefined`, so removing a value requires removing its key too.
 - [Installation template](../../docs/snippets/openshell-quickstart/kubernetes/installation.jq)
   and [OpenShell chart values](../../docs/snippets/openshell-quickstart/kubernetes/openshell-values.jq)

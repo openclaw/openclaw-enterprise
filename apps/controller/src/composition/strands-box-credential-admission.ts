@@ -9,18 +9,18 @@ import {
 import { ResourceStateConflictError, type ControllerOptions } from "@openclaw-enterprise/occ";
 
 import { kubernetesNamespaceName } from "../drivers/compute/kubernetes/index.ts";
-import { StrandsBoxCredentialProxyDriver } from "../drivers/credential-proxy/strands-box.ts";
+import { StrandsBoxCredentialProxyDriver } from "../drivers/credential-proxy/strands-box/driver.ts";
 import {
   githubCredentialRule,
   type GitHubRepositoryRegistry,
 } from "../drivers/repo/github/access/registry.ts";
-import { StrandsBoxSandboxDriver } from "../drivers/sandbox/strands-box.ts";
-import { gitOperationsForGrant } from "../drivers/sandbox/strands-box-config.ts";
+import { StrandsBoxSandboxDriver } from "../drivers/sandbox/strands-box/driver.ts";
+import { gitOperationsForGrant } from "../drivers/sandbox/strands-box/config.ts";
 import {
   STOCK_RESPONSES_MATCH,
   supportsStockPolicy,
   validateStockRevision,
-} from "../drivers/sandbox/strands-box-model.ts";
+} from "../drivers/sandbox/strands-box/model.ts";
 import { resolveStagedRepositoryEligibility } from "./openshell-credential-admission.ts";
 
 function hasEmptyRepositorySelection(repositoryAccess: unknown): boolean {

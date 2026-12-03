@@ -412,6 +412,8 @@ function deploymentErrorMessage(code: string, agentId: string): string {
       return "The protected egress provider this revision's Harness source was admitted with is no longer selected or available. Ask an Installation administrator to reselect it, or bind a source admitted under the selected provider, then deploy again.";
     case "CREDENTIAL_SOURCE_UNAVAILABLE":
       return "A credential source this revision lists is missing, being deleted, or changed since admission. Bind available sources, then deploy again.";
+    case "OAUTH_RECONNECT_REQUIRED":
+      return "Reconnect required. Connect the OAuth account again, select the new credential source for this Agent, then deploy again.";
     case "PLUGIN_DRIVER_MISMATCH":
       return "This revision's Plugin Driver is unavailable for its Harness. Enable the matching Driver or update the Agent's selections, then deploy again.";
     case "SECRET_DRIVER_MISMATCH":

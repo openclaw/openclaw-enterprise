@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import {
   MANAGED_PLUGIN_CREDENTIAL_HELPER,
   managedCredentialEnvironment,
-} from "../../sandbox/openshell-plugin-runtime.ts";
+} from "../../sandbox/openshell/plugin-runtime.ts";
 import { CODEX_PLUGIN_STDIO_HELPER } from "./codex-plugin-stdio.ts";
 import { PLUGIN_RUNTIME_TRANSLATOR_SOURCE } from "../../plugin/runtime-translator.ts";
 import { GATEWAY_TOOL_POLICY_RUNTIME } from "../gateway-tool-policy.ts";
@@ -2409,7 +2409,10 @@ function probeExitFailure({ error, status, signal }) {
 // retries briefly, then the event reports only the error code as cleanupError
 // and the probe result stands: a failed cleanup must not lose it (finding 2610).
 // Generated code stays compact: the Gateway program is near the exec limit.
-const OPENCLAW_AUTH_PROBE_HELPERS = String.raw`
+// Only embedded Gateways probe the model in the Gateway process. Keep the exact
+// program used by dedicated Gateway fingerprints and provider-owned workers.
+const createProbeDirectory = 'fs.mkdtempSync(temporary + "/openclaw-auth-probe-")';
+const openClawAuthProbeHelpers = (embedded: boolean) => String.raw`
 ${AUTH_PROBE_FAILURE_HELPER}
 function probeOpenClawAuthenticationFailure() {
   const fs = require("node:fs");
@@ -2529,7 +2532,16 @@ function runOpenClawAuthenticationProbe(fs, capMs, cleanup) {
   stage("prepare");
   const { spawnSync } = require("node:child_process");
   const temporary = (process.env.TMPDIR || "/tmp").replace(/\/+$/, "");
-  const directory = fs.mkdtempSync(temporary + "/openclaw-auth-probe-");
+  ${
+    embedded
+      ? `let directory;
+  try {
+    directory = ${createProbeDirectory};
+  } catch {
+    return probeFailure("WRAPPER_ERROR");
+  }`
+      : `const directory = ${createProbeDirectory};`
+  }
   try {
     const model = process.env.OPENCLAW_HARNESS_MODEL;
     const provider = process.env.OPENCLAW_HARNESS_PROVIDER;
@@ -2649,7 +2661,7 @@ function publishAgentPluginSkillPath() {
 
 `;
 
-export const GATEWAY_RUNTIME_ENTRYPOINT = gatewayRuntimeEntrypoint(false);
+export const GATEWAY_RUNTIME_ENTRYPOINT = gatewayRuntimeEntrypoint(false, "embedded");
 
 type GatewayWorkspaceNodeProfile =
   | {
@@ -2749,8 +2761,9 @@ function requireInspectedFileTransferPolicy(fileConfig, workspaceNodeId, remoteR
 
 export function gatewayRuntimeEntrypoint(
   managedMode: boolean,
-  workspaceNodeProfile?: GatewayWorkspaceNodeProfile,
+  profile?: GatewayWorkspaceNodeProfile | "embedded",
 ): string {
+  const workspaceNodeProfile = profile === "embedded" ? undefined : profile;
   if (
     workspaceNodeProfile !== undefined &&
     (!managedMode ||
@@ -2828,7 +2841,7 @@ ${pluginRuntimeHelpers(true, true, inspected)}
 ${MANAGED_INSTALL_HELPERS}
 ${GATEWAY_TOOL_POLICY_RUNTIME}
 ${WORKSPACE_ASSET_HELPERS}
-${OPENCLAW_AUTH_PROBE_HELPERS}
+${openClawAuthProbeHelpers(profile === "embedded")}
 ${startupPhaseHelper("gateway")}
 ${openClawStateMigrationHelper("Gateway", "restart the Pod", { releaseExitedState: true })}
 ${OPENCLAW_CONFIG_ISSUE_HELPER}
@@ -6163,7 +6176,7 @@ ${EXITED_OPENCLAW_STATE_RELEASE}
 // Codex Harness does, so the revision fails with that code instead of waiting for a
 // node that never connects.
 ${SUPERVISOR_HELD_FAILURE_HELPER}
-${OPENCLAW_AUTH_PROBE_HELPERS}
+${openClawAuthProbeHelpers(false)}
 
 const inferenceConfig = process.env.OPENCLAW_NATIVE_INFERENCE_CONFIG;
 const state = process.env.OPENCLAW_NODE_STATE_DIR;

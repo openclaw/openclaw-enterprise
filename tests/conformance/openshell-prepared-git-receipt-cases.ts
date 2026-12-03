@@ -4,7 +4,7 @@ import { OpenShellPreparedGitProvider } from "../../apps/controller/src/drivers/
 import type {
   OpenShellProviderReadinessObservation,
   OpenShellSandboxProviderStatus,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { installedStatus, scope, signal, token, wire } from "./openshell-prepared-git-wire.ts";
 
 export function registerPreparedGitReceiptCases(): void {

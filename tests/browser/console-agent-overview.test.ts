@@ -2753,6 +2753,7 @@ test("Every failed deployment code has its own message and next step", async () 
       "INVALID_REVISION_OWNER",
       "INVALID_TARGET",
       "KUBERNETES_SECRET_WRITE_FORBIDDEN",
+      "OAUTH_RECONNECT_REQUIRED",
       "PLUGIN_DRIVER_MISMATCH",
       "REPOSITORY_BINDING_UNAVAILABLE",
       "REPOSITORY_GIT_PROFILE_UNSUPPORTED",
@@ -2823,12 +2824,11 @@ test("Every failed deployment code has its own message and next step", async () 
   assert.equal(deploymentFailureStep(undefined), "logs");
 });
 
-// Codes that read "Deployment reconciliation failed." and got the generic logs advice before
-// finding 2537: the banner shows the code's own step, offers Deploy again only where deploying
-// again can help, and adds no logs advice to a failure that no runtime logged.
+// Show the recovery step for each failure. Offer Deploy again only when it can help.
 for (const c of [
   { code: "EXECUTION_ADMISSION_UNAVAILABLE", deployAgain: true },
   { code: "INVALID_REVISION_OWNER", deployAgain: false },
+  { code: "OAUTH_RECONNECT_REQUIRED", deployAgain: false },
 ]) {
   test(`A failed deployment's banner shows the ${c.code} step without logs advice`, async (t) => {
     const { fixture, namespace, agent, page } = await agentPage(t, `Step ${c.code}`, "Step Agent");

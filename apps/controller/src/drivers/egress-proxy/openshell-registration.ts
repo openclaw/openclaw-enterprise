@@ -3,11 +3,11 @@ import type {
   LegacyEgressProxyDriver,
   SandboxDriver,
 } from "@openclaw-enterprise/contracts";
-import type { OpenShellGateway } from "../../backends/openshell.ts";
+import type { OpenShellGateway } from "../../backends/openshell/backend.ts";
 import type { EgressAuthorityConfiguration } from "../../composition/egress-authority.ts";
 import type { RepositoryTransportBinding } from "../../composition/repository-credentials/contracts.ts";
 import type { RepositoryGitDeliveryResolver } from "../repo/access/delivery.ts";
-import type { OpenShellSandboxDriverSelection } from "../sandbox/openshell.ts";
+import type { OpenShellSandboxDriverSelection } from "../sandbox/openshell/driver.ts";
 import { PostgresOpenShellGitRouteStore } from "./openshell-git-route-store.ts";
 import { OpenShellLegacyEgressProxyDriver, type OpenShellProxyOptions } from "./openshell.ts";
 import {

@@ -31,21 +31,21 @@ import {
   MANAGED_BY_LABEL,
   createOpenShellBackend,
   openShellProviderName,
-} from "../../apps/controller/src/backends/openshell.ts";
+} from "../../apps/controller/src/backends/openshell/backend.ts";
 import { BUILTIN_CODEX_OAUTH_PRESET } from "../../apps/controller/src/backends/token-service/codex-oauth-preset.ts";
 import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
 import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
-import { OpenShellCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/openshell.ts";
-import { prepareOccTokenServiceProviderCopy } from "../../apps/controller/src/drivers/credential-proxy/openshell-pushed-provider.ts";
-import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell-codex-artifacts.ts";
+import { OpenShellCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/openshell/driver.ts";
+import { prepareOccTokenServiceProviderCopy } from "../../apps/controller/src/drivers/credential-proxy/openshell/pushed-provider.ts";
+import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import type {
   OpenShellGatewayClient,
   OpenShellProviderCreateRequest,
   OpenShellProviderResponse,
   OpenShellSandboxProviderStatus,
   OpenShellStoredProviderProfile,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { createFastifyApp } from "../../apps/controller/src/index.ts";
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
 import { authenticatedHeaders, signInToControllerApp } from "../helpers/auth-session.ts";
@@ -2176,36 +2176,58 @@ cases.revisionTest(
   },
 );
 
-cases.revisionTest(
-  "a terminal Credential Proxy failure permanently fails Work with its exact code",
-  async (fixture, context) => {
-    const code = "NATIVE_CREDENTIAL_DEPLOYMENT_REFUSED";
-    let preparations = 0;
-    let activations = 0;
-    const { controller, owner, namespaceId, actorId, currentAgent } =
-      await stagedCredentialScenario(fixture, context, (compute) => ({
-        ...compute,
-        async prepareRevision() {
-          preparations += 1;
-          throw new CredentialDeploymentFailedError(code);
-        },
-        async activateRevision() {
-          activations += 1;
-        },
-      }));
-    const revision = await controller.deployAgent(
-      actorId,
-      { namespaceId, agentId: owner.id },
-      resolveApprovedHarness,
-    );
-    const work = { id: revision.id, idempotencyKey: `agent_revision:${revision.id}:reconcile` };
-    await fixture.work(work, "failed_permanent");
-    assert.equal((await fixture.workResult(work)).rows[0]?.reason_code, code);
-    assert.equal(preparations, 1);
-    assert.equal(activations, 0);
-    assert.equal((await currentAgent())?.activeRevisionId, undefined);
-  },
-);
+for (const stage of ["preparation", "activation"] as const) {
+  cases.revisionTest(
+    `the Worker reports an OAuth reconnect requirement during ${stage}`,
+    async (fixture, context) => {
+      const code = "OAUTH_RECONNECT_REQUIRED";
+      const calls: string[] = [];
+      const { controller, owner, namespaceId, actorId, currentAgent } =
+        await stagedCredentialScenario(
+          fixture,
+          context,
+          (compute) => ({
+            ...compute,
+            activationOrder: "afterCommit",
+            async prepareRevision(revision, revisionContext) {
+              calls.push("prepare");
+              if (stage === "preparation") {
+                throw new CredentialDeploymentFailedError(code);
+              }
+              return compute.prepareRevision(revision, revisionContext);
+            },
+            async activateRevision() {
+              calls.push("activate");
+              throw new CredentialDeploymentFailedError(code);
+            },
+          }),
+          "builtin_codex",
+        );
+      const revision = await controller.deployAgent(
+        actorId,
+        { namespaceId, agentId: owner.id },
+        resolveApprovedHarness,
+      );
+      const work = { id: revision.id, idempotencyKey: `agent_revision:${revision.id}:reconcile` };
+      await fixture.work(work, "failed_permanent");
+      const status = await controller.getDeploymentStatus(
+        actorId,
+        namespaceId,
+        owner.id,
+        revision.id,
+      );
+      assert.equal(status.status, "failed");
+      assert.ok(status.error);
+      assert.equal(status.error.code, code);
+      assert.match(status.error.message, /^Reconnect required\./);
+      assert.deepEqual(calls, stage === "preparation" ? ["prepare"] : ["prepare", "activate"]);
+      assert.equal(
+        (await currentAgent())?.activeRevisionId,
+        stage === "preparation" ? undefined : revision.id,
+      );
+    },
+  );
+}
 
 cases.revisionTest(
   "manual Agent push fully preflights deployed Source authority and recovers a stale serving copy",

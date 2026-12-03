@@ -29,7 +29,7 @@ import { importedPluginPackage } from "../helpers/imported-plugin-package.mjs";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import {
   accessibleDescription,
   apiRequests,
@@ -424,22 +424,24 @@ test("A Namespace publisher can import without Agents, then an Agent owner can s
   });
 });
 
-async function defaultCatalogAgent(t: TestContext) {
+async function catalogAgent(t: TestContext, source: "openclaw" | "curated") {
   const { fixture, namespace: namespaceValue }: { fixture: Fixture; namespace: unknown } =
     await createReadyConsoleNamespace(t, "Default plugin catalog");
   const namespace = entity(namespaceValue);
   for (const driver of [
-    new OCCPluginDriver(),
+    source === "curated"
+      ? new CodexPluginDriver({ catalogSource: "openai-curated" })
+      : new OCCPluginDriver(),
     createTestKubernetesComputeDriver("compute-default-plugin-catalog"),
   ]) {
     controller(fixture).registerDriver(driver);
     controller(fixture).selectDriver(driver.capability, driver.id);
   }
-  const agent = entity(
+  const agent = agentEntity(
     await fixture.createAgent(
       namespace.id,
       "Default catalog Agent",
-      {},
+      source === "curated" ? nativeValues("curated", { harnessId: "codex" }) : {},
       {
         executionMode: "dedicated",
         harnessAuth: null,
@@ -457,7 +459,7 @@ const installationPolicyWarning =
 const pluginJsonFallback = "To add a plugin by ID, choose Done and edit Plugin selections JSON.";
 
 test("A dedicated Agent with empty configuration can browse the default OpenClaw catalog", async (t) => {
-  const { fixture, namespace, agent, catalogPath, catalogUrl } = await defaultCatalogAgent(t);
+  const { fixture, namespace, agent, catalogPath, catalogUrl } = await catalogAgent(t, "openclaw");
   const { page } = await newPage(t, fixture, { browser });
   const [, catalog] = await Promise.all([
     responseTo(page, "GET", `${catalogUrl}/capabilities`).then((response) =>
@@ -539,9 +541,25 @@ test("A dedicated Agent with empty configuration can browse the default OpenClaw
   assert.deepEqual(writesOrCatalogReads(), [read, read], "one retry and no writes");
 });
 
-async function openPendingDefaultCatalog(t: TestContext) {
-  const { fixture, namespace, agent, catalogPath, catalogUrl } = await defaultCatalogAgent(t);
+async function openPendingCatalog(
+  t: TestContext,
+  source: "openclaw" | "curated",
+  configuredPlugin?: string,
+) {
+  const { fixture, namespace, agent, catalogPath, catalogUrl } = await catalogAgent(t, source);
+  if (configuredPlugin) {
+    const saved = record(
+      await fixture.request("PATCH", `/namespaces/${namespace.id}/agents/${agent.id}`, {
+        body: {
+          configurationId: agent.configurationId,
+          plugins: { [configuredPlugin]: { enabled: false } },
+        },
+      }),
+    );
+    assert.equal(saved.status, 200, "saved Agent plugin selection");
+  }
   const { page } = await newPage(t, fixture, { browser });
+  await page.clock.install();
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"));
   const capabilitiesUrl = `${catalogUrl}/capabilities`;
@@ -561,10 +579,11 @@ async function openPendingDefaultCatalog(t: TestContext) {
     .locator("dialog.plugin-dialog .plugin-browser-status [role=status]")
     .filter({ hasText: "Checking plugin catalog availability…" });
   await configure.click();
-  await checkingCatalog.waitFor({ state: "visible" });
+  if (!configuredPlugin) {
+    await checkingCatalog.waitFor({ state: "visible" });
+  }
 
   async function releaseCapabilities() {
-    await page.clock.install();
     await page.clock.pauseAt(Date.now() + 1000);
     const response = responseTo(page, "GET", capabilitiesUrl);
     capabilities.release();
@@ -580,6 +599,140 @@ async function openPendingDefaultCatalog(t: TestContext) {
   return { page, configure, dialog, search, catalogUrl, releaseCapabilities, catalogQueries };
 }
 
+async function openPendingConfiguredCatalog(t: TestContext) {
+  const id = "occ-plugin:google@1.0.0";
+  const picker = await openPendingCatalog(t, "openclaw", id);
+  const { page, dialog, configure, catalogUrl, releaseCapabilities } = picker;
+  const configured = dialog.getByRole("button", { name: "Configured plugins", exact: true });
+  const filter = dialog.getByRole("searchbox", { name: "Filter configured plugins" });
+  const row = dialog.getByRole("button", { name: id, exact: true });
+  assert.equal(await configured.getAttribute("aria-pressed"), "true");
+  await row.waitFor();
+
+  async function reopen() {
+    await dialog.getByRole("button", { name: "Done", exact: true }).click();
+    await configure.and(page.locator(":focus")).waitFor();
+    await configure.click();
+  }
+
+  async function loadCatalog() {
+    await discoveryResponse(page, catalogUrl, releaseCapabilities);
+    // Both tabs show the enriched name. Wait for the redraw before checking which tab won.
+    await dialog.getByRole("button", { name: "Google Workspace", exact: true }).waitFor();
+  }
+
+  return { ...picker, configured, filter, row, reopen, loadCatalog };
+}
+
+for (const action of ["typing", "clearing", "reopening"] as const) {
+  test(`The configured plugin filter keeps focus across catalog arrival after ${action}`, async (t) => {
+    const { page, configured, filter, reopen, loadCatalog, catalogQueries } =
+      await openPendingConfiguredCatalog(t);
+    await page.keyboard.type("goo");
+    assert.equal(await filter.inputValue(), "goo");
+    if (action === "clearing") {
+      await filter.fill("");
+    } else if (action === "reopening") {
+      await reopen();
+      await page.keyboard.press("End");
+    }
+    await loadCatalog();
+    assert.equal(
+      await configured.getAttribute("aria-pressed"),
+      "true",
+      "still filtering Configured",
+    );
+    assert.ok(
+      await filter.and(page.locator(":focus")).count(),
+      "the configured filter keeps focus",
+    );
+    await page.keyboard.type("gle");
+    assert.equal(await filter.inputValue(), action === "clearing" ? "gle" : "google");
+    await page.clock.fastForward(400);
+    await settlePageRequests(page);
+    assert.deepEqual(catalogQueries(), [undefined], "only the unfiltered metadata read runs");
+  });
+}
+
+for (const reopenPicker of [false, true]) {
+  test(`Configured plugin details survive catalog arrival${reopenPicker ? " after reopening" : ""}`, async (t) => {
+    const { page, dialog, configured, row, reopen, loadCatalog } =
+      await openPendingConfiguredCatalog(t);
+    await row.click();
+    if (reopenPicker) {
+      await reopen();
+    }
+    await loadCatalog();
+    assert.equal(await configured.getAttribute("aria-pressed"), "true", "still viewing Configured");
+    const heading = dialog.getByRole("heading", { name: "Google Workspace", exact: true });
+    assert.ok(await heading.isVisible(), "the configured plugin details gain the catalog name");
+    if (!reopenPicker) {
+      assert.ok(await heading.and(page.locator(":focus")).count(), "the heading keeps focus");
+    }
+  });
+}
+
+test("An untouched configured plugin picker still opens Available when the catalog arrives", async (t) => {
+  const { dialog, loadCatalog } = await openPendingConfiguredCatalog(t);
+  await loadCatalog();
+  const available = dialog.getByRole("button", { name: "Available plugins", exact: true });
+  assert.equal(await available.getAttribute("aria-pressed"), "true");
+});
+
+test("Choosing Available while checking the catalog keeps the first page", async (t) => {
+  // This catalog has no background prefetch to mask a lost request from the picker.
+  const { page, dialog, releaseCapabilities, catalogQueries } = await openPendingCatalog(
+    t,
+    "curated",
+    "codex-plugin:linear@openai-curated-remote",
+  );
+  await dialog.getByRole("searchbox", { name: "Filter configured plugins" }).fill("linear");
+  const available = dialog.getByRole("button", { name: "Available plugins", exact: true });
+  await available.click();
+  await page.clock.fastForward(400);
+  await settlePageRequests(page);
+  assert.deepEqual(catalogQueries(), [], "the picker waits for the capability reply");
+  await releaseCapabilities();
+  assert.deepEqual(catalogQueries(), [undefined], "the picker requests the first page once");
+  await dialog.getByRole("button", { name: "Slack", exact: true }).waitFor();
+  assert.equal(await available.getAttribute("aria-pressed"), "true");
+});
+
+test("Returning to Available does not restart a canceled first page", async (t) => {
+  const { page, dialog, catalogUrl, releaseCapabilities, catalogQueries } =
+    await openPendingCatalog(t, "curated");
+  const configured = dialog.getByRole("button", { name: "Configured plugins", exact: true });
+  const available = dialog.getByRole("button", { name: "Available plugins", exact: true });
+  const load = dialog.getByRole("button", { name: "Load plugins" });
+
+  await configured.click();
+  await available.click();
+  await releaseCapabilities();
+  assert.deepEqual(catalogQueries(), [], "returning does not restore the canceled initial load");
+
+  const firstPage = await holdRequests(t, page, catalogUrl, {
+    method: "POST",
+    once: true,
+    afterServer: true,
+  });
+  await load.click();
+  const response = await within(firstPage.requested, "the canceled catalog reply");
+  assert.equal(response?.status(), 200);
+  assert.deepEqual(catalogQueries(), [undefined], "Load plugins requests the first page once");
+  await Promise.all([
+    page.waitForEvent("requestfailed", {
+      predicate: (request) => request.url() === catalogUrl && request.method() === "POST",
+    }),
+    configured.click(),
+  ]);
+  await available.click();
+  firstPage.release();
+  await page.clock.fastForward(400);
+  await settlePageRequests(page);
+  assert.deepEqual(catalogQueries(), [undefined], "returning does not repeat the canceled request");
+  assert.equal(await load.isEnabled(), true);
+});
+
 async function expectWorkspaceCatalog(dialog: Locator, search: Locator) {
   assert.equal(await search.inputValue(), workspaceQuery);
   await dialog.getByRole("button", { name: "Google Workspace", exact: true }).waitFor();
@@ -588,7 +741,7 @@ async function expectWorkspaceCatalog(dialog: Locator, search: Locator) {
 
 test("A closed plugin picker defers its pending search until reopened", async (t) => {
   const { page, configure, dialog, search, catalogUrl, releaseCapabilities, catalogQueries } =
-    await openPendingDefaultCatalog(t);
+    await openPendingCatalog(t, "openclaw");
   await search.fill(workspaceQuery);
   await dialog.getByRole("button", { name: "Done", exact: true }).press("Enter");
   await dialog.waitFor({ state: "hidden" });
@@ -605,8 +758,10 @@ test("A closed plugin picker defers its pending search until reopened", async (t
 });
 
 test("The plugin picker searches after switching back to Available while capabilities are pending", async (t) => {
-  const { dialog, search, releaseCapabilities, catalogQueries } =
-    await openPendingDefaultCatalog(t);
+  const { dialog, search, releaseCapabilities, catalogQueries } = await openPendingCatalog(
+    t,
+    "openclaw",
+  );
   assert.equal(
     await dialog.getByText(installationPolicyWarning, { exact: true }).count(),
     0,
@@ -3258,53 +3413,7 @@ test("Plugin details refresh preserves the user's current keyboard focus", async
       requested.resolve();
       return released.promise;
     });
-    await login(page, fixture, "/console");
-    // Sign-in reloads the page after its session check, and that reload closes every open
-    // dialog in the document: mount the component once the Agents page has settled.
-    await page.locator(settledView).waitFor();
-    // Exercise the served Console component with a held synthetic catalog update.
-    await page.evaluate(async () => {
-      const modulePath = "/console/agents/plugin-fields.mjs";
-      const module: unknown = await import(modulePath);
-      function isPluginFieldsModule(
-        value: unknown,
-      ): value is Pick<
-        typeof import("../../apps/controller/src/console/agents/plugin-fields.mjs"),
-        "createPluginFields"
-      > {
-        return (
-          typeof value === "object" &&
-          value !== null &&
-          "createPluginFields" in value &&
-          typeof value.createPluginFields === "function"
-        );
-      }
-      if (!isPluginFieldsModule(module)) {
-        throw new Error("Expected createPluginFields from " + modulePath);
-      }
-      const { createPluginFields } = module;
-      const alpha = { id: "alpha", name: "Alpha", remoteId: "alpha", tools: null };
-      const beta = { id: "beta", name: "Beta", tools: [] };
-      const catalog: PluginFieldCatalog = {
-        status: "ready",
-        canLoad: true,
-        entries: [alpha, beta],
-      };
-      const input = globalThis.document.createElement("textarea");
-      input.id = "plugin-focus-selections";
-      input.value = "{}";
-      const fields = createPluginFields({
-        input,
-        catalog,
-        async onLoadTools() {
-          await globalThis.waitForPluginDetails();
-          fields.setCatalog({ ...catalog, entries: [{ ...alpha, tools: [] }, beta] });
-        },
-      });
-      globalThis.document.body.append(fields.section);
-    });
-    await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
-    const dialog = page.getByRole("dialog", { name: "Configure plugins" });
+    const dialog = await openPluginRedrawDialog(page, fixture, "held");
     const alpha = dialog.getByRole("button", { name: "Alpha", exact: true });
     const beta = dialog.getByRole("button", { name: "Beta", exact: true });
     const search = dialog.getByLabel("Search plugins");
@@ -3326,17 +3435,11 @@ test("Plugin details refresh preserves the user's current keyboard focus", async
   }
 });
 
-// Each redraw (tool details arriving, for one) used to rewrite the dialog's status lines with the
-// same words, so screen readers could announce "Page 1 · 2 plugins" again (finding 1890). Live
-// regions change only when their text does.
-test("Plugin dialog redraws leave unchanged live regions alone", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const { page } = await newPage(t, fixture, { browser });
+async function openPluginRedrawDialog(page: Page, fixture: Fixture, details: "held" | "paged") {
   await login(page, fixture, "/console");
-  // As above: the dialog opens only after sign-in's reload of the page.
+  // The sign-in reload closes open dialogs. Mount the served editor once the page settles.
   await page.locator(settledView).waitFor();
-  await page.evaluate(async () => {
+  await page.evaluate(async (mode) => {
     const modulePath = "/console/agents/plugin-fields.mjs";
     const module: unknown = await import(modulePath);
     function isPluginFieldsModule(
@@ -3356,33 +3459,51 @@ test("Plugin dialog redraws leave unchanged live regions alone", async (t) => {
       throw new Error("Expected createPluginFields from " + modulePath);
     }
     const { createPluginFields } = module;
+    const paged = mode === "paged";
     const alpha = { id: "alpha", name: "Alpha", remoteId: "alpha", tools: null };
-    const beta = { id: "beta", name: "Beta", available: false, tools: [] };
+    const beta = { id: "beta", name: "Beta", ...(paged ? { available: false } : {}), tools: [] };
     const catalog: PluginFieldCatalog = {
       status: "ready",
       canLoad: true,
       entries: [alpha, beta],
-      setup: { message: "Connect plugin accounts before deployment.", links: [] },
+      ...(paged
+        ? { setup: { message: "Connect plugin accounts before deployment.", links: [] } }
+        : {}),
     };
+    const withTools = () => ({ ...catalog, entries: [{ ...alpha, tools: [] }, beta] });
     const input = globalThis.document.createElement("textarea");
-    input.id = "plugin-live-selections";
+    input.id = paged ? "plugin-live-selections" : "plugin-focus-selections";
     input.value = "{}";
     const fields = createPluginFields({
       input,
       catalog,
       async onLoadTools() {
-        fields.setCatalog({ ...catalog, entries: [{ ...alpha, tools: [] }, beta] });
+        if (!paged) {
+          await globalThis.waitForPluginDetails();
+        }
+        fields.setCatalog(withTools());
       },
     });
-    // Shows the second catalog page with the given Plugin selections JSON.
-    globalThis.showPluginPage2 = (selections = "{}") => {
-      input.value = selections;
-      fields.setCatalog({ ...catalog, pageNumber: 2, entries: [{ ...alpha, tools: [] }, beta] });
-    };
+    if (paged) {
+      globalThis.showPluginPage2 = (selections = "{}") => {
+        input.value = selections;
+        fields.setCatalog({ ...withTools(), pageNumber: 2 });
+      };
+    }
     globalThis.document.body.append(fields.section);
-  });
+  }, details);
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "Configure plugins" });
+  return page.getByRole("dialog", { name: "Configure plugins" });
+}
+
+// Each redraw (tool details arriving, for one) used to rewrite the dialog's status lines with the
+// same words, so screen readers could announce "Page 1 · 2 plugins" again (finding 1890). Live
+// regions change only when their text does.
+test("Plugin dialog redraws leave unchanged live regions alone", async (t) => {
+  const fixture = await createConsoleAppFixture(t);
+  await fixture.bootstrap();
+  const { page } = await newPage(t, fixture, { browser });
+  const dialog = await openPluginRedrawDialog(page, fixture, "paged");
   await dialog.getByText("Page 1 · 2 plugins", { exact: true }).waitFor();
   // Every text change inside the dialog's live regions, as region text after the change.
   await dialog.evaluate((node) => {
