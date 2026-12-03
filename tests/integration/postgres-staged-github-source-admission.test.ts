@@ -761,6 +761,10 @@ test(
     });
     assert.equal(crossNamespaceAgent.statusCode, 409, crossNamespaceAgent.body);
     assert.equal(crossNamespaceAgent.json().error.code, "RESOURCE_CONFLICT");
+    assert.equal(
+      crossNamespaceAgent.json().error.message,
+      "Select a GitHub App Client available in this Namespace for the approved installation and selected TokenService.",
+    );
     assert.equal(core.reads, readsBeforeCrossNamespaceAgent);
     assert.equal(github.trace.length, issuerCallsBeforeCrossNamespaceAgent);
     Reflect.set(core, "secretUid", randomUUID());
@@ -1005,6 +1009,47 @@ test(
           [delegateId, agent.id],
         );
         assert.deepEqual(denial.rows, [{ kind: "authorization_denial", outcome: "denied" }]);
+
+        // A Client saved before Clients recorded an installation token URL has an empty list
+        // and stays untrusted. Saving or deploying with it names re-registration instead.
+        const legacyClientId = `ccr_${randomUUID()}`;
+        await pool.query(
+          `INSERT INTO occ.oauth_clients (id, kind, namespace_id, token_service_instance_id,
+             created_at, display_name, app_id, registration_state, registration_ref, backend_ref,
+             allowed_token_urls)
+           SELECT $1, kind, namespace_id, token_service_instance_id, created_at,
+             'GitHub App registered before token URLs', app_id, registration_state,
+             registration_ref, backend_ref, '{}'
+           FROM occ.oauth_clients WHERE id=$2`,
+          [legacyClientId, clientId],
+        );
+        const reregister = /Register the GitHub App Client again and select the new Client/;
+        const legacyDraft = await request("POST", `${base}/agents`, {
+          name: `Legacy Git Client ${randomUUID()}`,
+          configurationId: config.json().data.id,
+          executionMode: "dedicated",
+          harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+          credentialSources: [{ sourceId: modelSource.id }],
+          repositoryAccess: { ...selected("read"), githubAppClientId: legacyClientId },
+        });
+        assert.equal(legacyDraft.statusCode, 409, legacyDraft.body);
+        assert.equal(legacyDraft.json().error.code, "RESOURCE_CONFLICT");
+        assert.match(legacyDraft.json().error.message, reregister);
+        const pointAgentAt = (id: string) =>
+          pool.query(
+            `UPDATE occ.agents SET repository_access=jsonb_set(repository_access,
+               '{githubAppClientId}', to_jsonb($2::text)) WHERE id=$1`,
+            [agent.id, id],
+          );
+        await pointAgentAt(legacyClientId);
+        const legacyDeploy = await request("POST", `${base}/agents/${agent.id}/deploy`, {}).finally(
+          () => pointAgentAt(clientId),
+        );
+        assert.equal(legacyDeploy.statusCode, 409, legacyDeploy.body);
+        assert.equal(legacyDeploy.json().error.code, "RESOURCE_CONFLICT");
+        assert.match(legacyDeploy.json().error.message, reregister);
+        assert.equal(github.issuesOfTokens.length, issueCountBeforeSave);
+        await pool.query("DELETE FROM occ.oauth_clients WHERE id=$1", [legacyClientId]);
 
         // The selected Client authenticates, but the installation belongs to another App.
         // Deployment must explain the setup failure without minting or enrolling a Git Source.
