@@ -51,11 +51,13 @@ import {
 } from "../../packages/contracts/src/index.ts";
 import { sha256Hex } from "../../packages/utils/src/index.ts";
 import {
+  CredentialDeploymentFailedError,
   DependencyUnavailableError,
   OpenClawController,
   PostgresWorkQueue,
   ResourceStateConflictError,
   ScopeViolationError,
+  repositoryRetirementWorkKey,
 } from "../../packages/occ/src/index.ts";
 import { authenticatedHeaders, signInToControllerApp } from "../helpers/auth-session.ts";
 import { controllerIAMConfiguration, defaultUsersIAM } from "../helpers/default-users-iam.ts";
@@ -4083,6 +4085,31 @@ test(
             );
           }
         };
+        // The terminal-runtime cleanup that a failed revision registers stops its Pod and clears
+        // the active pointer.
+        const waitForFailedRevisionRetired = async (
+          retired: Readonly<AgentRevision>,
+          retiredHarness: typeof harness,
+          settled: () => Promise<boolean> = async () => true,
+        ) => {
+          await withWorker(
+            box.drivers,
+            () =>
+              waitUntil(`the failed Box revision ${retired.id} to retire`, async () => {
+                const agent = await request("GET", directAgentPath, undefined, 200, box.app);
+                return (
+                  (agent.activeRevisionId ?? undefined) === undefined &&
+                  !retiredHarness.hasObject("Deployment", retiredHarness.harnessName) &&
+                  (await settled())
+                );
+              }),
+            5,
+          );
+          assert.equal(
+            (await maintenanceQueue.findWork(repositoryRetirementWorkKey(retired.id)))?.state,
+            "succeeded",
+          );
+        };
         for (const [name, observe] of [
           ["valid-token", async () => ({ state: "pending" as const })],
           [
@@ -4113,49 +4140,102 @@ test(
         assert.equal(expired?.state, "failed_permanent");
         // The unblocked pass maps the same error to the same permanent result (repairActiveRevision).
         assert.equal(expired.reasonCode, "CREDENTIAL_SOURCE_VERSION_CHANGED");
-        // Without Repository access that result queues no Pod retirement, so the revision stays
-        // published until Stop, as on the unblocked path today.
-        assert.equal(
-          (await request("GET", directAgentPath, undefined, 200, box.app)).activeRevisionId,
-          revision.id,
-          "without Repository access the permanent result must leave the revision published",
+        // 6. Without Repository access, too, the failed revision is retired without a Stop: its Pod
+        // goes, the pending withdrawal closes as retired, the active pointer is cleared, and the
+        // static Source can be edited again.
+        const retiredWithdrawal = () =>
+          state.read((view) =>
+            view.credentialSources.findCredentialWithdrawal(
+              namespaceId,
+              revision.id,
+              linearSource.id,
+            ),
+          );
+        await waitForFailedRevisionRetired(revision, harness, async () => {
+          const withdrawal = await retiredWithdrawal();
+          return withdrawal?.state === "revoked";
+        });
+        assert.equal((await retiredWithdrawal())?.lastReason, "WITHDRAWAL_REVISION_RETIRED");
+        assert.equal(harness.hasObject("Secret", `${harness.harnessName}-material`), false);
+        const patchAfterRetirement = await inject(
+          "PATCH",
+          `${base}/credential-sources/${stripeSource.id}`,
+          { secret: `sk-stripe-rotated-after-retirement-${randomUUID()}` },
+          box.app,
         );
+        assert.equal(patchAfterRetirement.statusCode, 200, patchAfterRetirement.body);
 
-        // 6. Stop retires the Pod/ConfigMap, closes withdrawal as revoked, and unblocks static PATCH (200)!
+        // 6b. The unblocked pass, no withdrawal involved: a retained Box credential that failed
+        // (as Compute reports an expired OAuth token) retires the revision the same way, and the
+        // Agent deploys again without a Stop.
+        await request(
+          "PATCH",
+          directAgentPath,
+          {
+            configurationId: codexConfiguration.id,
+            credentialSources: [
+              { sourceId: nativeSource.id },
+              { sourceId: stripeSource.id, environment: "STRIPE_API_KEY" },
+            ],
+          },
+          200,
+          box.app,
+        );
+        const unblockedDeployed = await request(
+          "POST",
+          `${directAgentPath}/deploy`,
+          {},
+          202,
+          box.app,
+        );
+        const unblockedRevision = await box.controller.transact((unit) =>
+          unit.revisions.findRevision(namespaceId, directBoxAgent.id, unblockedDeployed.id),
+        );
+        assert.ok(unblockedRevision);
+        const unblockedHarness = await attachStagedBoxKubernetesHarness(subtest, {
+          box: box.drivers,
+          namespaceId,
+          kubernetesNamespace,
+          namespaceObject,
+          placedNamespace,
+          agentId: directBoxAgent.id,
+          revision: unblockedRevision,
+          core,
+        });
         await withWorker(
           box.drivers,
           async () => {
-            await request("POST", `${directAgentPath}/stop`, undefined, 202, box.app);
-            const stopResult = await waitForStopWork(
+            await waitForReconcileWork(
               directBoxAgent.id,
-              "Strands Box direct API Agent to stop",
-            );
-            assert.equal(stopResult.state, "succeeded", stopResult.reason_code ?? "");
-            await waitUntil(
-              "Direct Box withdrawal closed as revoked by Stop",
-              async () =>
-                (
-                  await state.read((view) =>
-                    view.credentialSources.findCredentialWithdrawal(
-                      namespaceId,
-                      revision.id,
-                      linearSource.id,
-                    ),
-                  )
-                )?.state === "revoked",
+              unblockedRevision.id,
+              "Strands Box unblocked Agent to activate",
             );
           },
           5,
         );
-        assert.equal(harness.hasObject("Deployment", harness.harnessName), false);
-        assert.equal(harness.hasObject("Secret", `${harness.harnessName}-material`), false);
-        const patchAfterStop = await inject(
-          "PATCH",
-          `${base}/credential-sources/${stripeSource.id}`,
-          { secret: `sk-stripe-rotated-after-stop-${randomUUID()}` },
-          box.app,
-        );
-        assert.equal(patchAfterStop.statusCode, 200, patchAfterStop.body);
+        maintenanceBucket += 10;
+        const unblockedKey = `agent_revision:${unblockedRevision.id}:maintenance:${maintenanceBucket}`;
+        await maintenanceQueue.enqueue({
+          idempotencyKey: unblockedKey,
+          namespaceId,
+          agentId: directBoxAgent.id,
+          revisionId: unblockedRevision.id,
+          actorId: principal.id,
+        });
+        const failedPreparation = subtest.mock.method(boxCompute, "prepareRevision", async () => {
+          throw new CredentialDeploymentFailedError("CREDENTIAL_SOURCE_VERSION_CHANGED");
+        });
+        try {
+          await withWorker(box.drivers, () =>
+            waitFor("the unblocked maintenance pass to fail", () =>
+              maintenanceQueue.findWorkAttempt(unblockedKey, "CREDENTIAL_SOURCE_VERSION_CHANGED"),
+            ),
+          );
+        } finally {
+          failedPreparation.mock.restore();
+        }
+        assert.equal((await maintenanceQueue.findWork(unblockedKey))?.state, "failed_permanent");
+        await waitForFailedRevisionRetired(unblockedRevision, unblockedHarness);
 
         // 7. A static-only revision behind a pending withdrawal: the real status read answers
         // without an expiry, and the pass keeps the pending withdrawal's outcome.

@@ -783,6 +783,30 @@ function repositoryFailure(error: RepositoryCredentialAuthorityError): RevisionD
     : { outcome: "permanent", code: error.code };
 }
 
+/**
+ * The permanent result of an active Box revision's maintenance that found a delivered credential
+ * failed (an expired OAuth token, a changed static version). Box drops a staged binding only with
+ * its Pod, so the Pod would keep the failed credential and every withdrawal would wait for Stop.
+ * Like a failed preparation, the revision's own work registers the terminal-runtime cleanup:
+ * it stops the Pod, closes the revision's withdrawals as retired and clears the active pointer.
+ * With Repository access the failure already transfers that cleanup.
+ */
+function failedCredentialResult(
+  claim: ClaimedWork,
+  error: CredentialDeploymentFailedError,
+  active: Readonly<AgentRevision> | undefined,
+): RevisionDispatchResult {
+  const retire =
+    active?.credentialDeployment?.driver.implementation === "strands-box" &&
+    active.repositoryCredentials === undefined &&
+    claim.idempotencyKey.startsWith(`agent_revision:${active.id}:maintenance:`);
+  return {
+    outcome: "permanent",
+    code: error.code,
+    ...(retire ? { cleanupFailedPreparation: true as const } : {}),
+  };
+}
+
 type RuntimeSuccessor =
   | { readonly kind: "none" }
   | { readonly kind: "blocked" }
@@ -5261,6 +5285,7 @@ export class ControllerWorker {
     let refusalWaitRead = false;
     let claimAgent: Readonly<Agent> | undefined;
     let supervisedRevision: Readonly<AgentRevision> | undefined;
+    let maintainedRevision: Readonly<AgentRevision> | undefined;
     try {
       if (
         claim.agentId === undefined ||
@@ -5481,6 +5506,7 @@ export class ControllerWorker {
       }
       const activeMaintenance = active && maintenance;
       if (activeMaintenance) {
+        maintainedRevision = revision;
         // Before the repository authority check, which a pending withdrawal also refuses.
         await this.assertBoxDeliveryUnexpiredBehindWithdrawal(claim, revision);
       }
@@ -5660,13 +5686,14 @@ export class ControllerWorker {
           error instanceof RepositoryGitProfileUnsupportedError ||
           error instanceof SandboxRevisionUnsupportedError ||
           error instanceof CredentialSourceRevisionError ||
-          error instanceof CredentialDeploymentFailedError ||
           error instanceof ActivationFailedError ||
           // Finding 1770: Kubernetes refused a private Secret write with 403. An operator must
           // change a grant, admission policy or quota first, so no retry can succeed.
           error instanceof KubernetesSecretWriteForbiddenError
         ) {
           result = { outcome: "permanent", code: error.code };
+        } else if (error instanceof CredentialDeploymentFailedError) {
+          result = failedCredentialResult(claim, error, maintainedRevision);
         } else if (error instanceof ComputeStopYieldedError) {
           // A predecessor's or a stopped Agent's revision stop yielded to other Work; the next
           // pass repeats it.
@@ -5879,9 +5906,16 @@ export class ControllerWorker {
       }
       // As for a lost repository credential authority, this ends a maintenance
       // claim's chain too: the revision cannot activate without a new one.
+      if (error instanceof CredentialDeploymentFailedError) {
+        await this.finalizeRevision(
+          claim,
+          failedCredentialResult(claim, error, maintenance ? revision : undefined),
+          revisionFailureLogFields(error),
+        );
+        return;
+      }
       if (
         error instanceof ActivationFailedError ||
-        error instanceof CredentialDeploymentFailedError ||
         error instanceof CredentialSourceRevisionError ||
         // Finding 2265: a 403 on a private Secret write fails the deployment at once here as
         // in preparation (finding 1770). A maintenance pass keeps the running revision's
