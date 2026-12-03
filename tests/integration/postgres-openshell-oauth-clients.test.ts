@@ -1,0 +1,760 @@
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import test, { type TestContext } from "node:test";
+
+import {
+  openShellProviderName,
+  openShellSourceCredentialEnvironment,
+} from "../../apps/controller/src/backends/openshell.ts";
+import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import { supportsOpenShellRenewal } from "../../apps/controller/src/drivers/token-service/openshell/refresh.ts";
+import {
+  ActivationPendingError,
+  CredentialDeploymentFailedError,
+} from "../../packages/occ/src/index.ts";
+import { controlledOAuthIssuer, type ControlledTokenRequest } from "../helpers/oauth-issuer.ts";
+import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
+import {
+  checkWorkspaceMembership,
+  createPostgresOpenShellTokenService,
+} from "../helpers/postgres-openshell-token-service.ts";
+import { waitFor } from "../helpers/wait-for.ts";
+
+const publicOrigin = "https://occ-connections.test";
+type ConfidentialMethod = "client_secret_basic" | "client_secret_post";
+
+function required(name: string): string {
+  const path = process.env[`OCC_TEST_OPENSHELL_TOKEN_SERVICE_${name}`];
+  assert.ok(path, `Missing OpenShell OAuth input ${name}`);
+  return path;
+}
+
+function authenticates(
+  request: ControlledTokenRequest,
+  method: ConfidentialMethod,
+  clientId: string,
+  secret: string,
+) {
+  if (method === "client_secret_basic") {
+    return (
+      request.authorization ===
+        `Basic ${Buffer.from(`${clientId}:${secret}`).toString("base64")}` &&
+      !request.parameters.has("client_secret")
+    );
+  }
+  return (
+    request.authorization === undefined &&
+    request.parameters.get("client_id") === clientId &&
+    request.parameters.get("client_secret") === secret
+  );
+}
+
+function registerTestClient(
+  issuer: Awaited<ReturnType<typeof controlledOAuthIssuer>>,
+  method: ConfidentialMethod,
+) {
+  const clientId = randomUUID();
+  let secret = randomUUID();
+  const privateValues = new Set([secret]);
+  const grants = new Map<string, { access: string; refresh: string; renewed: boolean }>();
+  const codes = new Map<string, string>();
+  issuer.setAuthorizationHandler((url) => {
+    const args = url.searchParams;
+    if (
+      args.get("client_id") !== clientId ||
+      !args.get("redirect_uri")?.startsWith(`${publicOrigin}/oauth/callback/`) ||
+      args.get("code_challenge_method") !== "S256" ||
+      !args.get("code_challenge") ||
+      !args.get("state")
+    ) {
+      return new Response(null, { status: 400 });
+    }
+    const code = randomUUID();
+    codes.set(code, args.get("code_challenge")!);
+    const redirect = new URL(args.get("redirect_uri")!);
+    redirect.search = new URLSearchParams({
+      code,
+      iss: issuer.issuer,
+      state: args.get("state")!,
+    }).toString();
+    return Response.redirect(redirect);
+  });
+  // Each code starts a separate chain. Spent refresh grants and the old Client secret stop working.
+  issuer.setTokenHandler((request) => {
+    if (!authenticates(request, method, clientId, secret)) {
+      return Response.json({ error: "invalid_client" }, { status: 401 });
+    }
+    const args = request.parameters;
+    const code = args.get("code") ?? "";
+    const challenge = createHash("sha256")
+      .update(args.get("code_verifier") ?? "")
+      .digest("base64url");
+    let chain: string | undefined;
+    if (args.get("grant_type") === "authorization_code" && codes.get(code) === challenge) {
+      codes.delete(code);
+      chain = code;
+    } else if (args.get("grant_type") === "refresh_token") {
+      chain = [...grants].find(([, grant]) => grant.refresh === args.get("refresh_token"))?.[0];
+    }
+    if (chain === undefined) {
+      return Response.json({ error: "invalid_grant" }, { status: 400 });
+    }
+    const grant = {
+      access: randomUUID(),
+      refresh: randomUUID(),
+      renewed: args.get("grant_type") === "refresh_token",
+    };
+    grants.set(chain, grant);
+    privateValues.add(grant.access);
+    privateValues.add(grant.refresh);
+    return Response.json({
+      access_token: grant.access,
+      refresh_token: grant.refresh,
+      token_type: "Bearer",
+      expires_in: method === "client_secret_post" && !grant.renewed ? 315 : 3600,
+      scope: "read",
+    });
+  });
+
+  return {
+    clientId,
+    get secret() {
+      return secret;
+    },
+    replaceSecret() {
+      secret = randomUUID();
+      privateValues.add(secret);
+      return secret;
+    },
+    grants,
+    privateValues,
+  };
+}
+
+const options = {
+  skip:
+    process.env.OCC_TEST_OPENSHELL_TOKEN_SERVICE_RENEWABLE === "1"
+      ? false
+      : "requires a disposable PostgreSQL database, loopback OpenShell Gateway and trusted issuer",
+  timeout: 180_000,
+};
+
+async function createFixture(t: TestContext) {
+  const issuer = await controlledOAuthIssuer(t, {
+    caPath: required("CA_FILE"),
+    certPath: required("ISSUER_CERT_FILE"),
+    keyPath: required("ISSUER_KEY_FILE"),
+  });
+  const setup = await createPostgresOpenShellTokenService(t, { publicOrigin, operatorTls: true });
+  const { client, namespaceId } = setup;
+  assert.ok(client instanceof GrpcOpenShellGatewayClient);
+  const base = `/namespaces/${namespaceId}`;
+  return {
+    ...setup,
+    issuer,
+    client,
+    base,
+    sourcePath: `${base}/credential-sources`,
+    signal: t.signal,
+  };
+}
+
+type Fixture = Awaited<ReturnType<typeof createFixture>>;
+
+async function createTemplate({ inject, namespaceId, issuer }: Fixture, tokenUrl: string) {
+  const template = await inject("POST", "/connection-templates", {
+    mode: "manual",
+    namespaceId,
+    displayName: "Controlled OAuth issuer",
+    issuer: issuer.issuer,
+    authorizationUrl: issuer.authorizationUrl,
+    tokenUrl,
+    scopes: ["read"],
+    destinations: [{ host: "api.example.test", port: 443, path: "/resource" }],
+  });
+  assert.equal(template.statusCode, 201, template.body);
+  const id: string = template.json().data.id;
+  return id;
+}
+
+async function rejectUnsupportedClients(fixture: Fixture) {
+  const { issuer, inject, namespaceId, base } = fixture;
+  const registration = {
+    kind: "oauth2",
+    issuer: issuer.issuer,
+    allowedTokenUrls: [issuer.tokenUrl, issuer.tokenUrl + "/second"],
+    displayName: "Installation-wide public client",
+    clientId: randomUUID(),
+    tokenEndpointAuthMethod: "none",
+  };
+  const refused = await inject("POST", "/credential-clients", registration);
+  assert.equal(
+    refused.statusCode,
+    503,
+    "native Client scope excludes Installation-wide public Clients",
+  );
+
+  assert.equal(
+    supportsOpenShellRenewal({
+      tokenUrl: issuer.tokenUrl,
+      method: "client_secret_basic",
+      requirePublicAddresses: true,
+    }),
+    false,
+  );
+  // Registration can precede any Template. Refuse an unsupported pairing at Client
+  // selection, including a direct request that bypasses the picker.
+  const external = "https://oauth.example.test/token";
+  const publicClient = await inject("POST", "/credential-clients", {
+    ...registration,
+    namespaceId,
+    allowedTokenUrls: [external],
+  });
+  assert.equal(publicClient.statusCode, 201, publicClient.body);
+  const externalId = await createTemplate(fixture, external);
+  const choices = await inject(
+    "GET",
+    base + "/connections/oauth-clients?connectionTemplateId=" + externalId,
+  );
+  assert.equal(choices.statusCode, 200);
+  assert.deepEqual(choices.json().data, []);
+  const denied = await inject("POST", base + "/connections", {
+    connectionTemplateId: externalId,
+    oauthClientId: publicClient.json().data.id,
+  });
+  assert.equal(denied.statusCode, 409, denied.body);
+  assert.match(denied.body, /selected TokenService cannot renew OAuth grants/);
+  const unknown = await inject("POST", base + "/connections", {
+    connectionTemplateId: externalId,
+    oauthClientId: `ccr_${randomUUID()}`,
+  });
+  assert.equal(unknown.statusCode, 409, unknown.body);
+  assert.match(unknown.body, /correct the connection template/);
+  assert.equal(
+    (await inject("DELETE", "/credential-clients/" + publicClient.json().data.id)).statusCode,
+    204,
+  );
+  assert.equal((await inject("DELETE", "/connection-templates/" + externalId)).statusCode, 204);
+}
+
+async function registerConfidentialClient(fixture: Fixture, method: ConfidentialMethod) {
+  const { issuer, inject, namespaceId, base, state, workspaceId } = fixture;
+  const protocol = registerTestClient(issuer, method);
+  const allowedTokenUrls = [issuer.tokenUrl, issuer.tokenUrl + "/second"];
+  const created = await inject("POST", "/credential-clients", {
+    kind: "oauth2",
+    issuer: issuer.issuer,
+    allowedTokenUrls,
+    namespaceId,
+    displayName: `Controlled ${method}`,
+    clientId: protocol.clientId,
+    tokenEndpointAuthMethod: method,
+    clientSecret: protocol.secret,
+  });
+  assert.equal(created.statusCode, 201, created.body);
+  // Registration works before the first Template and needs no discovery.
+  const templateId = await createTemplate(fixture, issuer.tokenUrl);
+  const id: string = created.json().data.id;
+  const stored = await state.read((view) => view.credentialClients.find(id));
+  assert.ok(stored);
+  assert.equal(stored.backendRef?.workspaceId, workspaceId);
+  assert.ok(stored.backendRef?.secretId);
+
+  const visible = [created.body];
+  for (const path of [
+    "/credential-clients",
+    `${base}/connections/oauth-clients?connectionTemplateId=${templateId}`,
+  ]) {
+    const response = await inject("GET", path);
+    assert.equal(response.statusCode, 200, response.body);
+    assert.ok(response.json().data.some((entry: { id: string }) => entry.id === id));
+    visible.push(response.body);
+  }
+  return {
+    id,
+    templateId,
+    method,
+    protocol,
+    allowedTokenUrls,
+    backendRef: stored.backendRef,
+    visible,
+  };
+}
+
+type Registration = Awaited<ReturnType<typeof registerConfidentialClient>>;
+
+async function consent(
+  { inject, base }: Pick<Fixture, "inject" | "base">,
+  { templateId, id }: Registration,
+) {
+  const start = await inject("POST", `${base}/connections`, {
+    connectionTemplateId: templateId,
+    oauthClientId: id,
+  });
+  assert.equal(start.statusCode, 201, start.body);
+  const redirect = await fetch(start.json().data.authorizationUrl, { redirect: "manual" });
+  assert.equal(redirect.status, 302);
+  const callback = new URL(redirect.headers.get("location")!);
+  const code = callback.searchParams.get("code")!;
+  const result = await inject("GET", callback.pathname + callback.search);
+  assert.equal(result.statusCode, 303, result.body);
+  const location = new URL(String(result.headers.location), publicOrigin);
+  return { location, code };
+}
+
+async function countSourceBindings({ pool, namespaceId }: Fixture, id: string) {
+  const bindings = await pool.query(
+    "SELECT 1 FROM occ.iam_access_bindings WHERE namespace_id=$1 AND resource_kind='credential_source' AND resource_id=$2",
+    [namespaceId, id],
+  );
+  return bindings.rowCount;
+}
+
+async function deleteSource(
+  { inject, sourcePath, client, workspace, signal }: Fixture,
+  id: string,
+) {
+  const path = `${sourcePath}/${id}`;
+  const deleted = await inject("DELETE", path);
+  assert.equal(deleted.statusCode, 204, deleted.body);
+  assert.equal((await inject("GET", path)).statusCode, 404);
+  const name = openShellProviderName(id);
+  const key = openShellSourceCredentialEnvironment(id);
+  assert.equal(await client.getProvider(workspace, name, signal), undefined);
+  assert.equal(await client.getProviderProfile(workspace, name, signal), undefined);
+  assert.equal(await client.getProviderRefreshStatus(workspace, name, key, signal), undefined);
+}
+
+async function checkUnpublishedSource(fixture: Fixture, location: URL, refreshConfigured: boolean) {
+  const { state, namespaceId, inject, sourcePath, owner, client, workspace, signal } = fixture;
+  assert.equal(location.searchParams.get("connection"), "failed", location.search);
+  const sources = await state.read((view) =>
+    view.credentialSources.listCredentialSources(namespaceId),
+  );
+  assert.equal(sources.length, 1);
+  const pending = sources[0]!;
+  assert.ok(pending.ownerCapability === "token_service");
+  const source = {
+    sourceRef: { kind: "credential_source" as const, id: pending.id, namespaceId },
+    tokenServiceInstanceId: pending.tokenServiceInstanceId,
+  };
+  assert.equal(pending.state, "registering");
+  const listed = await inject("GET", sourcePath + "/" + pending.id);
+  assert.equal(listed.statusCode, 200, listed.body);
+  assert.equal(listed.json().data.state, "registering");
+  assert.equal(listed.body.includes("backendRef"), false);
+  assert.equal(await countSourceBindings(fixture, pending.id), 0);
+
+  // A configured Gateway grant is insufficient for delivery until OCC commits consent.
+  const name = openShellProviderName(pending.id);
+  const key = openShellSourceCredentialEnvironment(pending.id);
+  const refresh = await client.getProviderRefreshStatus(workspace, name, key, signal);
+  assert.equal(refresh !== undefined, refreshConfigured);
+  await assert.rejects(owner.resolveNativeProvider(source, signal), /does not match/);
+  await assert.rejects(owner.resolveCredential(source, signal), /does not match/);
+
+  await deleteSource(fixture, pending.id);
+  return pending.id;
+}
+
+async function interruptRefreshSetup(t: TestContext, fixture: Fixture, registration: Registration) {
+  const { client } = fixture;
+  const configure = client.configureProviderRefresh.bind(client);
+  // Cover both an unsent write and a successful write whose reply never reaches OCC.
+  for (const afterWrite of [false, true]) {
+    const broken = t.mock.method(
+      client,
+      "configureProviderRefresh",
+      async (...args: Parameters<typeof configure>) => {
+        if (afterWrite) {
+          await configure(...args);
+        }
+        throw new Error("Interrupted account enrollment");
+      },
+    );
+    try {
+      const { location } = await consent(fixture, registration);
+      assert.equal(broken.mock.callCount(), 1);
+      await checkUnpublishedSource(fixture, location, afterWrite);
+    } finally {
+      broken.mock.restore();
+    }
+  }
+}
+
+async function rollBackPublication(t: TestContext, fixture: Fixture, registration: Registration) {
+  const { controller } = fixture;
+  const complete = controller.completeNamespaceConnection.bind(controller);
+  let candidate: { id: string; state: string } | undefined;
+  // The real callback publishes the Source and grants owner access in the audit transaction.
+  // Fail only after the audit factory sees the proposed ready Source.
+  const failAudit: typeof complete = (principal, input, audit, holdSession) =>
+    complete(
+      principal,
+      input,
+      (source) => {
+        assert.ok(audit);
+        audit(source);
+        candidate = { id: source.id, state: source.state };
+        throw new Error("Interrupted consent audit");
+      },
+      holdSession,
+    );
+  const broken = t.mock.method(controller, "completeNamespaceConnection", failAudit);
+  try {
+    const { location } = await consent(fixture, registration);
+    const id = await checkUnpublishedSource(fixture, location, true);
+    assert.deepEqual(
+      candidate,
+      { id, state: "ready" },
+      "The audit failure must interrupt publication of this Source.",
+    );
+  } finally {
+    broken.mock.restore();
+  }
+}
+
+async function signOutBeforePublication(
+  t: TestContext,
+  fixture: Fixture,
+  registration: Registration,
+) {
+  // Local sign-out waits for the callback. A replica sharing the database and the
+  // fixture's signing secret can revoke the initiating session while enrollment runs.
+  const peer = await createPostgresAgentApp(t, {
+    label: "openshell-consent-peer",
+    authSecret: fixture.authSecret,
+    appOptions: { publicOrigin },
+  });
+  const create = fixture.owner.createSource.bind(fixture.owner);
+  let signedOutSourceId: string | undefined;
+  const signOut: typeof create = async (...args) => {
+    const source = await create(...args);
+    const response = await peer.inject("POST", "/api/auth/sign-out", {});
+    assert.equal(response.statusCode, 200, response.body);
+    signedOutSourceId = source.id;
+    return source;
+  };
+  const interrupted = t.mock.method(fixture.owner, "createSource", signOut);
+  try {
+    // Use the peer's session on the original API, leaving its administrator signed in for cleanup.
+    const { location } = await consent(
+      {
+        base: fixture.base,
+        inject: (method, url, body) => peer.inject(method, url, body, fixture.app),
+      },
+      registration,
+    );
+    assert.equal(location.searchParams.get("reason"), "session_required", location.search);
+    const id = await checkUnpublishedSource(fixture, location, true);
+    assert.equal(signedOutSourceId, id, "The peer must sign out after enrolling this Source.");
+  } finally {
+    interrupted.mock.restore();
+  }
+}
+
+async function connectAccount(fixture: Fixture, registration: Registration) {
+  const { client, workspace, verifier, signal } = fixture;
+  const {
+    method,
+    protocol: { grants },
+    allowedTokenUrls,
+    backendRef,
+  } = registration;
+  const { location, code } = await consent(fixture, registration);
+  assert.equal(location.searchParams.get("connection"), "connected", location.search);
+  const sourceId = location.searchParams.get("sourceId");
+  assert.ok(sourceId);
+  if (method === "client_secret_post") {
+    // The initial 315s grant enters the Gateway's five-minute refresh window on its own.
+    // Watch only the independent issuer until the one-minute Gateway sweep spends it.
+    await waitFor(
+      "the Gateway to renew without a read or manual rotation",
+      () => (grants.get(code)?.renewed ? true : undefined),
+      { timeoutMs: 120_000, intervalMs: 250 },
+    );
+  }
+  const name = openShellProviderName(sourceId);
+  const provider = await client.getProvider(workspace, name, signal);
+  assert.ok(provider?.id);
+  assert.equal(await countSourceBindings(fixture, sourceId), 1);
+  const credential = openShellSourceCredentialEnvironment(sourceId);
+  const refresh = await client.getProviderRefreshStatus(workspace, name, credential, signal);
+  const secretName = refresh?.workspaceSecretNames.client_secret;
+  assert.ok(secretName);
+  const registered = await client.getSecret(workspace, secretName, signal);
+  assert.equal(registered?.id, backendRef.secretId);
+  assert.deepEqual(registered?.allowedEndpoints, allowedTokenUrls);
+  assert.ok(
+    (await verifier.getProviderCredential(workspace, name, credential, signal)).value ===
+      grants.get(code)?.access,
+    "The account Provider must hold this code exchange's access credential.",
+  );
+  return { id: sourceId, code, name, credential, providerId: provider.id, secretName };
+}
+
+type Account = Awaited<ReturnType<typeof connectAccount>>;
+
+async function rotateClientSecret({ inject, state }: Fixture, registration: Registration) {
+  const { id, protocol, visible, backendRef } = registration;
+  const nextSecret = protocol.replaceSecret();
+  const rotated = await inject("POST", `/credential-clients/${id}/rotate`, {
+    kind: "oauth2",
+    clientSecret: nextSecret,
+  });
+  assert.equal(rotated.statusCode, 200, rotated.body);
+  visible.push(rotated.body);
+  assert.deepEqual(
+    (await state.read((view) => view.credentialClients.find(id)))?.backendRef,
+    backendRef,
+  );
+}
+
+async function rotateAccount(fixture: Fixture, registration: Registration, account: Account) {
+  const { inject, sourcePath, client, workspace, verifier, signal } = fixture;
+  const {
+    protocol: { grants },
+    visible,
+  } = registration;
+  for (let round = 0; round < 2; round++) {
+    const previous = grants.get(account.code)?.access;
+    const rotated = await inject("POST", `${sourcePath}/${account.id}/rotate`);
+    assert.equal(rotated.statusCode, 200, rotated.body);
+    visible.push(rotated.body);
+    assert.ok(
+      grants.get(account.code)?.access !== previous,
+      "The issuer must actually rotate this account grant.",
+    );
+    assert.equal(
+      (await client.getProvider(workspace, account.name, signal))?.id,
+      account.providerId,
+    );
+    assert.ok(
+      (await verifier.getProviderCredential(workspace, account.name, account.credential, signal))
+        .value === grants.get(account.code)?.access,
+      "The same native Provider must hold the credential returned by the issuer.",
+    );
+  }
+}
+
+async function rejectRefreshRedirect({ issuer, inject, sourcePath }: Fixture, account: Account) {
+  // A second URL on the Client does not authorize following a redirect from
+  // the endpoint selected at consent. The issuer records every incoming path.
+  const before = issuer.requests.length;
+  issuer.setTokenHandler(() => Response.redirect(issuer.tokenUrl + "/second", 307));
+  const denied = await inject("POST", sourcePath + "/" + account.id + "/rotate");
+  assert.ok(denied.statusCode >= 400 || denied.json().data.state === "failed", denied.body);
+  assert.ok(issuer.requests.length > before);
+  assert.ok(
+    issuer.requests
+      .slice(before)
+      .every(
+        (request) =>
+          request.url === issuer.tokenUrl &&
+          request.parameters.get("grant_type") === "refresh_token",
+      ),
+  );
+}
+
+async function checkAccountCustody(
+  { pool, namespaceId }: Fixture,
+  registration: Registration,
+  account: Account,
+) {
+  const {
+    id,
+    protocol: { privateValues },
+  } = registration;
+  // Inspect the live records before cleanup can erase evidence of duplicate custody.
+  const persisted = await pool.query(
+    `SELECT to_jsonb(source) AS source, to_jsonb(client) AS client,
+       EXISTS (SELECT 1 FROM occ.connection_token_custody
+               WHERE namespace_id=source.namespace_id AND credential_source_id=source.id) AS has_occ_grant
+     FROM occ.credential_sources source JOIN occ.oauth_clients client ON client.id=$2
+     WHERE source.namespace_id=$1 AND source.id=$3`,
+    [namespaceId, id, account.id],
+  );
+  assert.equal(persisted.rowCount, 1);
+  assert.equal(persisted.rows[0].source.state, "ready");
+  assert.equal(persisted.rows[0].has_occ_grant, false);
+  const records = JSON.stringify(persisted.rows);
+  for (const value of privateValues) {
+    assert.ok(
+      !records.includes(value),
+      "OCC must not retain usable Client or account credentials.",
+    );
+  }
+}
+
+async function retireAccount(fixture: Fixture, registration: Registration, account: Account) {
+  const { client, workspace, signal } = fixture;
+  await deleteSource(fixture, account.id);
+  assert.equal(
+    (await client.getSecret(workspace, account.secretName, signal))?.id,
+    registration.backendRef.secretId,
+    "Removing an account must preserve the Client's shared secret.",
+  );
+}
+
+async function checkPublicRecords({ pool, namespaceId }: Fixture, registration: Registration) {
+  const {
+    id,
+    visible,
+    protocol: { privateValues },
+    backendRef,
+  } = registration;
+  const audit = await pool.query(
+    "SELECT details FROM occ.audit_events WHERE namespace_id=$1 OR details->>'credentialClientId'=$2",
+    [namespaceId, id],
+  );
+  visible.push(JSON.stringify(audit.rows));
+  const responses = visible.join("\n");
+  assert.ok(!responses.includes("backendRef") && !responses.includes("tokenServiceInstanceId"));
+  for (const value of [...privateValues, ...Object.values(backendRef)]) {
+    assert.ok(
+      !responses.includes(value),
+      "Private material and store references must stay out of API responses and audit.",
+    );
+  }
+}
+
+async function retireClient(
+  fixture: Fixture,
+  { id, templateId }: Registration,
+  secretName: string,
+) {
+  const { inject, controller, client, workspace, signal, pool } = fixture;
+  assert.equal((await inject("DELETE", `/credential-clients/${id}`)).statusCode, 204);
+  assert.deepEqual(await controller.cleanupCredentialClients(), []);
+  assert.equal(await client.getSecret(workspace, secretName, signal), undefined);
+  assert.equal(
+    (await pool.query("SELECT id FROM occ.oauth_clients WHERE id=$1", [id])).rowCount,
+    0,
+  );
+  assert.equal((await inject("DELETE", `/connection-templates/${templateId}`)).statusCode, 204);
+}
+
+async function exerciseConfidentialClient(
+  t: TestContext,
+  fixture: Fixture,
+  method: ConfidentialMethod,
+) {
+  const registration = await registerConfidentialClient(fixture, method);
+  if (method === "client_secret_basic") {
+    await interruptRefreshSetup(t, fixture, registration);
+    await rollBackPublication(t, fixture, registration);
+    await signOutBeforePublication(t, fixture, registration);
+  }
+
+  const first = await connectAccount(fixture, registration);
+  const accounts = [first];
+  if (method === "client_secret_basic") {
+    await checkWorkspaceMembership(t, fixture, {
+      sourceRef: { kind: "credential_source", namespaceId: fixture.namespaceId, id: first.id },
+      tokenServiceInstanceId: fixture.controller.currentTokenServiceInstanceId(),
+    });
+    // Two accounts share one Client secret but must rotate their grants independently.
+    const second = await connectAccount(fixture, registration);
+    assert.equal(second.secretName, first.secretName);
+    assert.notEqual(second.providerId, first.providerId);
+    accounts.push(second);
+  }
+  assert.equal(
+    (await fixture.inject("DELETE", `/credential-clients/${registration.id}`)).statusCode,
+    409,
+  );
+  await rotateClientSecret(fixture, registration);
+  for (const account of accounts) {
+    await rotateAccount(fixture, registration, account);
+    if (method === "client_secret_post") {
+      await rejectRefreshRedirect(fixture, account);
+    }
+    await checkAccountCustody(fixture, registration, account);
+    await retireAccount(fixture, registration, account);
+  }
+  await checkPublicRecords(fixture, registration);
+  await retireClient(fixture, registration, first.secretName);
+}
+
+test(
+  "OpenShell renews confidential OAuth Template grants and reuses the registered Client secret",
+  options,
+  async (t) => {
+    const fixture = await createFixture(t);
+    await rejectUnsupportedClients(fixture);
+    await exerciseConfidentialClient(t, fixture, "client_secret_basic");
+    await exerciseConfidentialClient(t, fixture, "client_secret_post");
+    const { issuer, occSecretStorage } = fixture;
+    assert.deepEqual(issuer.discoveryRequests, []);
+    assert.ok(issuer.requests.every((request) => request.url === issuer.tokenUrl));
+    assert.equal(occSecretStorage.secrets.size, 0);
+    assert.equal(occSecretStorage.calls.createNamespacedSecret, 0);
+  },
+);
+
+test(
+  "OpenShell requires reconnection for delivery after the issuer rejects a refresh grant",
+  options,
+  async (t) => {
+    const fixture = await createFixture(t);
+    const { controller, inject, issuer, namespaceId, owner, signal, sourcePath } = fixture;
+    const registration = await registerConfidentialClient(fixture, "client_secret_basic");
+    const account = await connectAccount(fixture, registration);
+    const instance = {
+      sourceRef: { kind: "credential_source", namespaceId, id: account.id },
+      tokenServiceInstanceId: controller.currentTokenServiceInstanceId(),
+    } as const;
+    const path = `${sourcePath}/${account.id}`;
+
+    // Rotate explicitly to exercise both responses without waiting for the Gateway's retry timer.
+    async function checkFailedRefresh(action: "retry" | "reauthorize") {
+      const rejected = await inject("POST", path + "/rotate");
+      assert.equal(rejected.statusCode, 503, rejected.body);
+      const source = await inject("GET", path);
+      assert.equal(source.statusCode, 200, source.body);
+      const refresh = source.json().data.status.refresh;
+      assert.equal(refresh.state, "failed");
+      assert.equal(refresh.recoveryAction, action);
+    }
+
+    issuer.setTokenHandler(() => new Response(null, { status: 503 }));
+    await checkFailedRefresh("retry");
+    await assert.rejects(owner.resolveNativeProvider(instance, signal), ActivationPendingError);
+
+    issuer.setTokenHandler(() => Response.json({ error: "invalid_grant" }, { status: 400 }));
+    await checkFailedRefresh("reauthorize");
+    await assert.rejects(owner.resolveNativeProvider(instance, signal), {
+      name: CredentialDeploymentFailedError.name,
+      code: "OAUTH_RECONNECT_REQUIRED",
+    });
+    const provider = await owner.resolveNativeProvider(instance, signal, "withdrawal");
+    assert.equal(provider.id, account.providerId);
+    await retireAccount(fixture, registration, account);
+    await retireClient(fixture, registration, account.secretName);
+  },
+);
+
+test("OpenShell retires an OAuth Source while its Workspace is terminating", options, async (t) => {
+  const fixture = await createFixture(t);
+  const { client, controller, namespaceId, owner, workspace, signal } = fixture;
+  const registration = await registerConfidentialClient(fixture, "client_secret_basic");
+  const account = await connectAccount(fixture, registration);
+
+  // OpenShell marks the Workspace terminating before reporting the remaining resources.
+  await assert.rejects(client.deleteWorkspace(workspace, signal), { code: 9 });
+  const phase = (await client.getWorkspace(workspace, signal))?.phase;
+  assert.ok(phase === "WORKSPACE_PHASE_TERMINATING" || phase === 2);
+
+  const instance = {
+    sourceRef: { kind: "credential_source", namespaceId, id: account.id },
+    tokenServiceInstanceId: controller.currentTokenServiceInstanceId(),
+  } as const;
+  await assert.rejects(owner.resolveNativeProvider(instance, signal), /Workspace/);
+  const provider = await owner.resolveNativeProvider(instance, signal, "withdrawal");
+  assert.equal(provider.id, account.providerId);
+
+  await retireAccount(fixture, registration, account);
+  await retireClient(fixture, registration, account.secretName);
+  await client.deleteWorkspace(workspace, signal);
+  assert.equal(await client.getWorkspace(workspace, signal), undefined);
+});

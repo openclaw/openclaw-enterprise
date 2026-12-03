@@ -57,6 +57,7 @@ owns their deployment, workspace resource rendering, and image import.
 | `apps/controller/src/drivers/credential-proxy/`             | Native credential delivery Driver and its private OpenShell Provider handling.                                                      |
 | `apps/controller/src/drivers/plugin/google-workspace/`      | Google Workspace operation loading and request authorization for the shared plugin guard.                                           |
 | `apps/controller/src/drivers/sandbox/openshell-middleware/` | Shared OpenShell supervisor middleware transport, wire policy, and protos used by Plugin Request Guard and legacy exchange callers. |
+| `apps/controller/src/drivers/token-service/`                | [TokenService Drivers](../apps/controller/src/drivers/token-service/README.md) in `occ/` and `openshell/`, with shared helpers.     |
 | `apps/controller/src/backends/`                             | Backend implementations.                                                                                                            |
 | `apps/controller/src/gateway/`                              | Agent gateway transport and workspace access.                                                                                       |
 | `apps/controller/src/console/`                              | Browser console modules, styles, and assets.                                                                                        |
