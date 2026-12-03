@@ -1022,6 +1022,10 @@
                         "type": "string"
                       },
                       "createdAt": { "format": "date-time", "type": "string" },
+                      "directCapable": {
+                        "description": "Present in list results for a Source with a Connection Template: the result of list-time checks for a direct API credential binding. `true` when the Source is ready, the selected TokenService instance owns it, and its Template (with active consent, for OAuth) qualifies; `false` otherwise (for example MCP discovery, OAuth without methods on every destination, or a destination not on port 443). It is not an error contract for saving: saving the Agent separately checks `operate` permission on each Source and validates each binding.",
+                        "type": "boolean"
+                      },
                       "id": {
                         "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                         "type": "string"
@@ -1205,6 +1209,10 @@
                             "type": "object"
                           },
                           "createdAt": { "format": "date-time", "type": "string" },
+                          "directCapable": {
+                            "description": "Present in list results for a Source with a Connection Template: the result of list-time checks for a direct API credential binding. `true` when the Source is ready, the selected TokenService instance owns it, and its Template (with active consent, for OAuth) qualifies; `false` otherwise (for example MCP discovery, OAuth without methods on every destination, or a destination not on port 443). It is not an error contract for saving: saving the Agent separately checks `operate` permission on each Source and validates each binding.",
+                            "type": "boolean"
+                          },
                           "id": {
                             "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                             "type": "string"
@@ -1548,6 +1556,7 @@
                       },
                       "state": {
                         "anyOf": [
+                          { "const": "registering", "type": "string" },
                           { "const": "ready", "type": "string" },
                           { "const": "deleting", "type": "string" }
                         ]
@@ -16034,6 +16043,17 @@
                           {
                             "additionalProperties": false,
                             "properties": {
+                              "allowedTokenUrls": {
+                                "description": "The installation token URL saved from the repository registry. Re-register a Client with no approved URL.",
+                                "items": {
+                                  "maxLength": 2048,
+                                  "pattern": "^https://[^\\s/]",
+                                  "type": "string"
+                                },
+                                "readOnly": true,
+                                "type": "array",
+                                "uniqueItems": true
+                              },
                               "appId": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" },
                               "createdAt": { "type": "string" },
                               "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
@@ -16047,7 +16067,14 @@
                                 "type": "string"
                               }
                             },
-                            "required": ["kind", "id", "displayName", "appId", "createdAt"],
+                            "required": [
+                              "kind",
+                              "id",
+                              "displayName",
+                              "appId",
+                              "allowedTokenUrls",
+                              "createdAt"
+                            ],
                             "type": "object"
                           }
                         ]
@@ -16057,6 +16084,19 @@
                     "meta": {
                       "additionalProperties": false,
                       "properties": {
+                        "githubAppRegistration": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "appId": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" },
+                            "tokenUrl": {
+                              "maxLength": 2048,
+                              "pattern": "^https://[^\\s/]",
+                              "type": "string"
+                            }
+                          },
+                          "required": ["appId", "tokenUrl"],
+                          "type": "object"
+                        },
                         "requestId": {
                           "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                           "type": "string"
@@ -16214,6 +16254,11 @@
                     "properties": {
                       "appId": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" },
                       "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
+                      "expectedTokenUrl": {
+                        "description": "Reject registration if the configured installation token URL differs from the one reviewed by the caller.",
+                        "format": "uri",
+                        "type": "string"
+                      },
                       "kind": { "const": "github-app", "type": "string" },
                       "namespaceId": {
                         "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
@@ -16317,6 +16362,17 @@
                         {
                           "additionalProperties": false,
                           "properties": {
+                            "allowedTokenUrls": {
+                              "description": "The installation token URL saved from the repository registry. Re-register a Client with no approved URL.",
+                              "items": {
+                                "maxLength": 2048,
+                                "pattern": "^https://[^\\s/]",
+                                "type": "string"
+                              },
+                              "readOnly": true,
+                              "type": "array",
+                              "uniqueItems": true
+                            },
                             "appId": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" },
                             "createdAt": { "type": "string" },
                             "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
@@ -16330,7 +16386,14 @@
                               "type": "string"
                             }
                           },
-                          "required": ["kind", "id", "displayName", "appId", "createdAt"],
+                          "required": [
+                            "kind",
+                            "id",
+                            "displayName",
+                            "appId",
+                            "allowedTokenUrls",
+                            "createdAt"
+                          ],
                           "type": "object"
                         }
                       ]
@@ -16691,6 +16754,17 @@
                         {
                           "additionalProperties": false,
                           "properties": {
+                            "allowedTokenUrls": {
+                              "description": "The installation token URL saved from the repository registry. Re-register a Client with no approved URL.",
+                              "items": {
+                                "maxLength": 2048,
+                                "pattern": "^https://[^\\s/]",
+                                "type": "string"
+                              },
+                              "readOnly": true,
+                              "type": "array",
+                              "uniqueItems": true
+                            },
                             "appId": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" },
                             "createdAt": { "type": "string" },
                             "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
@@ -16704,7 +16778,14 @@
                               "type": "string"
                             }
                           },
-                          "required": ["kind", "id", "displayName", "appId", "createdAt"],
+                          "required": [
+                            "kind",
+                            "id",
+                            "displayName",
+                            "appId",
+                            "allowedTokenUrls",
+                            "createdAt"
+                          ],
                           "type": "object"
                         }
                       ]
@@ -45451,6 +45532,10 @@
                                     "type": "string"
                                   },
                                   "createdAt": { "format": "date-time", "type": "string" },
+                                  "directCapable": {
+                                    "description": "Present in list results for a Source with a Connection Template: the result of list-time checks for a direct API credential binding. `true` when the Source is ready, the selected TokenService instance owns it, and its Template (with active consent, for OAuth) qualifies; `false` otherwise (for example MCP discovery, OAuth without methods on every destination, or a destination not on port 443). It is not an error contract for saving: saving the Agent separately checks `operate` permission on each Source and validates each binding.",
+                                    "type": "boolean"
+                                  },
                                   "id": {
                                     "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                     "type": "string"
@@ -45643,6 +45728,10 @@
                                         "type": "object"
                                       },
                                       "createdAt": { "format": "date-time", "type": "string" },
+                                      "directCapable": {
+                                        "description": "Present in list results for a Source with a Connection Template: the result of list-time checks for a direct API credential binding. `true` when the Source is ready, the selected TokenService instance owns it, and its Template (with active consent, for OAuth) qualifies; `false` otherwise (for example MCP discovery, OAuth without methods on every destination, or a destination not on port 443). It is not an error contract for saving: saving the Agent separately checks `operate` permission on each Source and validates each binding.",
+                                        "type": "boolean"
+                                      },
                                       "id": {
                                         "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                         "type": "string"
@@ -46035,6 +46124,7 @@
                                   },
                                   "state": {
                                     "anyOf": [
+                                      { "const": "registering", "type": "string" },
                                       { "const": "ready", "type": "string" },
                                       { "const": "deleting", "type": "string" }
                                     ]

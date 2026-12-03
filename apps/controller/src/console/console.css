@@ -945,6 +945,44 @@ p {
   grid-area: actions;
   justify-content: end;
 }
+/* Keep Refresh and Open draft in place while browser access changes. Only the
+   last action needs a slot. When neither control is shown, leave it empty. */
+@media (width > 520px) {
+  .page-header--agent
+    .agent-toolbar-actions:has(> .agent-ui-launch[hidden] + .agent-ui-unavailable[hidden])::after {
+    content: "";
+  }
+  .page-header--agent :is(.agent-ui-launch, .agent-ui-unavailable),
+  .page-header--agent .agent-toolbar-actions::after {
+    width: 10.5rem;
+    min-height: var(--control-h);
+    justify-content: center;
+  }
+}
+@media (max-width: 520px) {
+  .page-header--agent:has(.agent-ui-launch) {
+    grid-template-columns: max-content minmax(0, 1fr);
+    align-items: start;
+    gap: var(--space-2);
+  }
+  .page-header--agent:has(.agent-ui-launch) > .page-back {
+    padding-right: var(--space-1);
+  }
+  .page-header--agent:has(.agent-ui-launch) > .page-actions {
+    justify-content: flex-start;
+    align-items: flex-start;
+    flex-wrap: nowrap;
+    gap: var(--space-2);
+  }
+  .page-header--agent:has(.agent-ui-launch) .agent-toolbar-actions {
+    align-items: flex-start;
+    min-width: 0;
+    gap: var(--space-2);
+  }
+  .page-header--agent:has(.agent-ui-launch) .page-actions .button {
+    padding-inline: var(--space-1);
+  }
+}
 .page-header--agent h1 {
   margin-bottom: 0;
   font-size: var(--text-display);

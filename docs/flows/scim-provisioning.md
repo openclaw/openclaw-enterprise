@@ -69,7 +69,7 @@ is disabled. Enrollment requires a separate restore action.
 
 ### 2. Issue or retire a token
 
-`migrations/0113_scim_directory.sql:change_scim_source` generates the
+`migrations/0114_scim_directory.sql:change_scim_source` generates the
 bearer in PostgreSQL. The application can read status but cannot select or
 write the digest. Issue, rotation, revocation and disablement change admission
 in the same transaction as the administrator audit. Rotation replaces the
@@ -130,7 +130,7 @@ final member set and records intermediate additions for validation.
 `packages/occ/src/state/scim-groups.ts:PostgresScimGroups` serializes writes
 with User deletion and requires current SCIM IDs from the same source.
 
-`migrations/0113_scim_directory.sql:link_scim_group` matches the normalized
+`migrations/0114_scim_directory.sql:link_scim_group` matches the normalized
 name on first sync. It creates a native group if none matches and rejects
 ambiguity. Later renames use the saved ID. Statement triggers mirror direct
 memberships to native IAM and update resource timestamps. The group keeps
