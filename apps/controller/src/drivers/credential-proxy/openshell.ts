@@ -59,6 +59,7 @@ import type {
   OpenShellSandboxResponse,
 } from "../sandbox/openshell-gateway-client.ts";
 import type { OpenShellNativeProvider } from "../token-service/openshell/driver.ts";
+import { openShellGitHubRenewalLeadMs } from "../token-service/source-maintenance.ts";
 import {
   confirmSandboxAbsent,
   gatewayIdentityRefusal,
@@ -263,7 +264,11 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
 
   private async readDeploymentProvider(
     context: CredentialDeploymentContext,
-    target: { client: OpenShellGatewayClient; workspace: string },
+    target: {
+      client: OpenShellGatewayClient;
+      workspace: string;
+      sandbox: OpenShellSandboxResponse;
+    },
     binding: DeploymentCredentialBinding,
     purpose: "delivery" | "withdrawal" = "delivery",
   ) {
@@ -280,7 +285,46 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     if (provider.workspace !== target.workspace || provider.name !== this.providerName(binding)) {
       throw new OpenShellCredentialDeliveryRefusedError();
     }
+    if (purpose === "delivery" && provider.repository) {
+      await this.checkGitLifetime(context, binding, target.sandbox, provider.repository.expiresAt);
+    }
     return provider;
+  }
+
+  private async checkGitLifetime(
+    context: CredentialDeploymentContext,
+    binding: DeploymentCredentialBinding,
+    sandbox: OpenShellSandboxResponse,
+    expiresAt: string,
+  ) {
+    const providers = sandbox.spec?.providers;
+    const attached = Array.isArray(providers) && providers.includes(this.providerName(binding));
+    // Wait for a due token to renew before adding another recipient.
+    const minimum = attached ? 0 : openShellGitHubRenewalLeadMs;
+    if (Date.parse(expiresAt) - Date.now() > minimum) {
+      return;
+    }
+    if (attached) {
+      // An unpublished revision blocks renewal for every recipient. Fail that deployment
+      // so cleanup detaches it. An authorized active revision can wait for renewal.
+      try {
+        await this.authorizedRepositoryTarget(
+          context.namespace,
+          binding.sourceRef,
+          sandbox,
+          context.signal,
+        );
+      } catch (error) {
+        if (error instanceof OpenShellCredentialDeliveryRefusedError) {
+          throw new CredentialDeploymentFailedError("NATIVE_CREDENTIAL_DEPLOYMENT_REFUSED");
+        }
+        throw error;
+      }
+    }
+    throw new ActivationPendingError(
+      "CREDENTIAL_ACTIVATION_PENDING",
+      "Deployment is waiting for a usable GitHub credential.",
+    );
   }
 
   /** Updating a directly attached Provider sends the token to every recipient.
@@ -347,8 +391,11 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       ) {
         throw new OpenShellCredentialDeliveryRefusedError();
       }
-      if (provider.repositoryNamespace) {
-        const namespace = provider.repositoryNamespace;
+      if (provider.repository) {
+        const { namespace, expiresAt } = provider.repository;
+        if (Date.parse(expiresAt) <= Date.now()) {
+          throw new OpenShellCredentialDeliveryRefusedError();
+        }
         await this.confirmProviderDelivery({
           namespace,
           client: this.backend.client.clientForNamespace(namespace.name),
@@ -738,7 +785,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
         if (!this.nativeSourceOwner) {
           prepared.push(binding);
         }
-        const target = await this.readSandboxTarget(context, input);
+        let target = await this.readSandboxTarget(context, input);
         const providers = target.sandbox.spec?.providers;
         if (!target.sandbox.spec || (providers !== undefined && !Array.isArray(providers))) {
           throw new DependencyUnavailableError("The native Sandbox has no Provider membership.");
@@ -772,6 +819,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
           ) {
             throw new DependencyUnavailableError("The native Provider attachment is unavailable.");
           }
+          target = { ...target, sandbox: attached.sandbox };
         }
         const current = await this.readDeploymentProvider(context, target, binding);
         if (!isDeepStrictEqual(current, deliveryProvider)) {
@@ -1154,7 +1202,12 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
               try {
                 await refused(async () => {
                   if (this.nativeSourceOwner) {
-                    await this.readDeploymentProvider(context, scope, binding, "withdrawal");
+                    await this.readDeploymentProvider(
+                      context,
+                      { ...scope, sandbox },
+                      binding,
+                      "withdrawal",
+                    );
                   } else {
                     await readOwnedOpenShellPushedProvider({
                       client: scope.client,

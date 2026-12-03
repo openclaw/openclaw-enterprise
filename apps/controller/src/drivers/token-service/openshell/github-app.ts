@@ -20,14 +20,11 @@ import {
   isGitHubAppSourceScopeCurrent,
   qualifyGitHubAppSourceScopeWithCeiling,
 } from "../github-app-source.ts";
-import { githubAppRenewalLeadMs } from "../source-maintenance.ts";
+import { openShellGitHubRenewalLeadMs } from "../source-maintenance.ts";
 import { buildGitHubAppSource } from "../source-metadata.ts";
 import type { OpenShellTokenServiceOptions } from "./driver.ts";
 import { ownershipConflict, type OpenShellProviderStore, type StoredProvider } from "./provider.ts";
 import type { OpenShellClientSecrets } from "./workspace-secret.ts";
-
-// Allow for the Gateway's five-minute minimum remaining lifetime on ordinary reads.
-const renewalLeadMs = 5 * 60_000 + githubAppRenewalLeadMs;
 
 type Source = Readonly<GitHubAppInstallationCredentialSource>;
 type Clients = PlatformReadView["credentialClients"];
@@ -118,7 +115,7 @@ export class OpenShellGitHub {
         );
       }
     });
-    if (Date.parse(grant.expiresAt) - Date.now() <= renewalLeadMs) {
+    if (Date.parse(grant.expiresAt) - Date.now() <= openShellGitHubRenewalLeadMs) {
       await this.discard(grant.credential);
       throw new ResourceStateConflictError(
         "The GitHub installation token is already due for renewal.",
@@ -181,7 +178,10 @@ export class OpenShellGitHub {
       ownershipConflict();
     }
     const current = await this.providers.installation(saved, signal);
-    if (mode === "due" && Date.parse(current.expiresAt) - Date.now() > renewalLeadMs) {
+    if (
+      mode === "due" &&
+      Date.parse(current.expiresAt) - Date.now() > openShellGitHubRenewalLeadMs
+    ) {
       // Retry serving confirmation after a lost reply without minting again.
       return { version: current.version, minted: false };
     }

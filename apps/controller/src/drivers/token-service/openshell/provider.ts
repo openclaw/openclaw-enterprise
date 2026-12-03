@@ -51,7 +51,7 @@ const deliveryLabel = "openclaw.dev/credential-proxy-delivery";
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export interface OpenShellNativeProvider {
-  readonly repositoryNamespace?: Readonly<Namespace>;
+  readonly repository?: { readonly namespace: Readonly<Namespace>; readonly expiresAt: string };
   readonly workspace: string;
   readonly workspaceId: string;
   readonly name: string;
@@ -438,7 +438,10 @@ export class OpenShellProviderStore {
       providerId,
     );
     const provider: OpenShellNativeProvider = {
-      ...(source.type === "github-app-installation" && { repositoryNamespace: placed }),
+      ...(source.type === "github-app-installation" &&
+        purpose !== "withdrawal" && {
+          repository: { namespace: placed, expiresAt: installationExpiry(current) },
+        }),
       workspace,
       workspaceId,
       name,
@@ -511,15 +514,15 @@ export class OpenShellProviderStore {
 
   async installation(saved: StoredProvider, signal: AbortSignal) {
     const { source } = saved;
-    const { client, provider, current } = await this.verifiedProvider(saved, signal);
-    if (source.type !== "github-app-installation" || !provider.repositoryNamespace) {
+    const { client, provider } = await this.verifiedProvider(saved, signal);
+    if (source.type !== "github-app-installation" || !provider.repository) {
       ownershipConflict();
     }
     // Bind the conditional write to the version checked before the GitHub exchange.
     return {
-      namespace: provider.repositoryNamespace,
+      namespace: provider.repository.namespace,
       version: provider.resourceVersion,
-      expiresAt: installationExpiry(current),
+      expiresAt: provider.repository.expiresAt,
       replace: (credential: string, expiresAt: string) =>
         this.replaceCredential(source, client, provider, credential, signal, expiresAt),
     };
@@ -613,17 +616,13 @@ export class OpenShellProviderStore {
       return (await this.verifiedProvider(saved, signal, "withdrawal")).provider;
     }
     if (saved.source.type !== "oauth2-refresh-token") {
-      const { provider, current } = await this.verifiedProvider(saved, signal);
+      const { provider } = await this.verifiedProvider(saved, signal);
+      // The Proxy decides whether an attached deployment can wait for GitHub renewal.
       if (
-        saved.source.type === "github-app-installation" &&
-        Date.parse(installationExpiry(current)) <= Date.now()
+        purpose === "resolve" &&
+        provider.repository &&
+        Date.parse(provider.repository.expiresAt) <= Date.now()
       ) {
-        if (purpose === "delivery") {
-          throw new ActivationPendingError(
-            "CREDENTIAL_ACTIVATION_PENDING",
-            "Deployment is waiting for a usable GitHub credential.",
-          );
-        }
         throw new ResourceStateConflictError("The native Source has no usable credential.");
       }
       return provider;

@@ -159,6 +159,11 @@ attached Sandbox's serving receipt after the update and on later scans.
 [Verify renewal](../../guides/repository-credentials/openshell-git-renewal.md)
 from a running Agent.
 
+If renewal is due, a new deployment waits before attaching the Provider.
+If the token expires after attachment and the new revision cannot receive a
+replacement, OCC fails the deployment and schedules cleanup. Retry after
+the Worker detaches the failed revision and the API renews the token.
+
 **Interrupted enrollment.** Check the [Source list](../credential-sources.md#read-and-list-sources)
 before trying again. If OCC committed the Source, a lost response can hide a
 successful enrollment. If the write failed, OCC tries to revoke the token and

@@ -3297,12 +3297,12 @@ async function repositoryDelivery(t: TestContext) {
   };
 }
 
-test("the OpenShell Proxy binds Git and PR routes to the native GitHub Provider without reading a token", async (t) => {
-  const { f, repository, optionalPlugin, pluginInjection, context, input, resolutions, baseline } =
-    await repositoryDelivery(t);
+async function nativeRepositoryDelivery(t: TestContext, lifetimeMs = 3_600_000) {
+  const delivery = await repositoryDelivery(t);
+  const { f, repository, optionalPlugin } = delivery;
   const proxy = f.createProxy("openshell/token-service");
-  // These Providers already belong to the Source owner. Keep the plugin attached too, so
-  // composing the repository policy must preserve its native Provider name.
+  const expiresAt = new Date(Date.now() + lifetimeMs).toISOString();
+  // These Providers already belong to the Source owner.
   for (const binding of [repository, optionalPlugin]) {
     const name = openShellProviderName(binding.sourceRef.id);
     const provider = {
@@ -3327,7 +3327,9 @@ test("the OpenShell Proxy binds Git and PR routes to the native GitHub Provider 
       id: metadata.id,
       workspace: namespace.name,
       workspaceId: "workspace-id",
-      ...(ref.id === repository.sourceRef.id && { repositoryNamespace: namespace }),
+      ...(ref.id === repository.sourceRef.id && {
+        repository: { namespace, expiresAt },
+      }),
       resourceVersion: metadata.resource_version,
       profileVersion: "1",
     };
@@ -3336,6 +3338,63 @@ test("the OpenShell Proxy binds Git and PR routes to the native GitHub Provider 
   const initial = record(f.state.policyStatus.revision);
   initial.status = "POLICY_STATUS_LOADED";
   f.state.policyStatus.active_version = 1;
+  return { ...delivery, proxy, expiresAt };
+}
+
+test("the OpenShell Proxy waits for Git renewal before attaching a token already due", async (t) => {
+  const { f, proxy, context, input } = await nativeRepositoryDelivery(t, 5 * 60_000 + 45_000);
+  await assert.rejects(proxy.configureDeployment(context, input), {
+    name: ActivationPendingError.name,
+    code: "CREDENTIAL_ACTIVATION_PENDING",
+  });
+  assert.equal(f.state.attaches.length, 0);
+});
+
+test("Git expiry after attachment fails a staging candidate but lets an active Agent wait for renewal", async (t) => {
+  const { f, proxy, repository, context, input, expiresAt } = await nativeRepositoryDelivery(t);
+  const now = Date.now();
+  t.mock.method(Date, "now", () => (f.state.attaches.length ? Date.parse(expiresAt) : now));
+  const configure = () => proxy.configureDeployment(context, input);
+  const status = () => proxy.getDeploymentStatus(context, configuration);
+
+  // The Gateway may already have accepted its configuration while OCC is still
+  // staging the revision. This recipient prevents renewal until the Worker stops it.
+  f.sandbox.status.configuration_activated = true;
+  proxy.bindSourceRevisionResolver(async () => {
+    throw new OpenShellCredentialDeliveryRefusedError();
+  });
+  const refused = new CredentialDeploymentFailedError("NATIVE_CREDENTIAL_DEPLOYMENT_REFUSED");
+  await assert.rejects(configure, refused);
+  assert.deepEqual(f.sandbox.spec.providers, [openShellProviderName(repository.sourceRef.id)]);
+  await assert.rejects(configure, refused);
+  assert.deepEqual(await status(), { state: "failed", code: refused.code });
+
+  // The same attachment on an authorized active revision can receive a renewed token.
+  proxy.bindSourceRevisionResolver(async () => ({
+    revision: context.revision,
+    activeBindingRefs: new Set([repository.bindingRef]),
+  }));
+  await assert.rejects(configure, {
+    name: ActivationPendingError.name,
+    code: "CREDENTIAL_ACTIVATION_PENDING",
+  });
+  assert.deepEqual(await status(), { state: "pending" });
+  assert.equal(f.state.attaches.length, 1);
+});
+
+test("the OpenShell Proxy binds Git and PR routes to the native GitHub Provider without reading a token", async (t) => {
+  const {
+    f,
+    proxy,
+    repository,
+    optionalPlugin,
+    pluginInjection,
+    context,
+    input,
+    resolutions,
+    baseline,
+  } = await nativeRepositoryDelivery(t);
+  // Keep the plugin attached too, so composing the repository policy must preserve its native name.
   const configured = await proxy.configureDeployment(context, {
     ...input,
     bindings: [
