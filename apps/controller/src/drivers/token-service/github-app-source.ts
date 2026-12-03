@@ -19,11 +19,15 @@ import {
 } from "../repo/github/access/registry.ts";
 import type { GitHubAppRepositorySelection } from "../repo/github/access/repository-grant.ts";
 
+export const minimumGitHubAppRenewalLeadMs = 45_000;
+export const maximumGitHubAppRenewalLeadMs = 120_000;
+
 interface GitHubAppSourceReceipt extends Required<
   Pick<ResolvedCredential, "credential" | "version" | "expiresAt">
 > {
   readonly providerExpiresAt: string;
   readonly deliveryPending?: true;
+  readonly renewalLeadMs?: number;
 }
 
 function parseJsonRecord(value: string): Record<string, unknown> | undefined {
@@ -146,6 +150,11 @@ export function decodeGitHubAppSourceCredential(value: string): GitHubAppSourceR
     !Number.isFinite(Date.parse(record.expiresAt)) ||
     typeof record.providerExpiresAt !== "string" ||
     !Number.isFinite(Date.parse(record.providerExpiresAt)) ||
+    (record.renewalLeadMs !== undefined &&
+      (typeof record.renewalLeadMs !== "number" ||
+        !Number.isSafeInteger(record.renewalLeadMs) ||
+        record.renewalLeadMs < minimumGitHubAppRenewalLeadMs ||
+        record.renewalLeadMs > maximumGitHubAppRenewalLeadMs)) ||
     (record.deliveryPending !== undefined && record.deliveryPending !== true)
   ) {
     throw new ResourceStateConflictError("The stored GitHub App Source credential is invalid.");
@@ -156,6 +165,7 @@ export function decodeGitHubAppSourceCredential(value: string): GitHubAppSourceR
     version,
     expiresAt,
     providerExpiresAt,
+    ...(record.renewalLeadMs !== undefined && { renewalLeadMs: record.renewalLeadMs }),
     ...(record.deliveryPending === true && { deliveryPending: true }),
   };
 }

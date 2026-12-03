@@ -211,6 +211,7 @@ export async function installTokenServiceDriver(
       ? undefined
       : {
           registry: drivers.repositoryRegistry,
+          projectedDelivery: delivery instanceof StrandsBoxCredentialProxyDriver,
           repositoryNetworkPolicyCeiling: drivers.installation.repositoryNetworkPolicyCeiling ?? [],
         },
   );

@@ -58,6 +58,8 @@ import {
   admitGitHubAppSourceScope,
   decodeGitHubAppSourceCredential,
   isGitHubAppSourceScopeCurrent,
+  maximumGitHubAppRenewalLeadMs,
+  minimumGitHubAppRenewalLeadMs,
   qualifyGitHubAppSourceScopeWithCeiling,
   resolveGitHubAppSourceCredential,
 } from "../github-app-source.ts";
@@ -65,10 +67,9 @@ import { buildOAuthSource, buildStaticSource } from "../source-metadata.ts";
 
 const maxSecretValueBytes: number = Reflect.get(SecretValue, "maxLength");
 const removedCredential = JSON.stringify({ removed: true });
-// Renew before the next ordinary maintenance sweep; every new token has at least one minute of life.
-const githubAppRenewalLeadMs = 45_000;
 
 interface GitHubAppEnrollment {
+  readonly projectedDelivery?: boolean;
   readonly registry: GitHubRepositoryRegistry;
   readonly repositoryNetworkPolicyCeiling: RepositoryNetworkPolicyCeiling;
 }
@@ -117,11 +118,22 @@ function encodeGitHubAppCredential(
     expiresAt,
     providerExpiresAt,
   }: Awaited<ReturnType<GitHubAppSourceIssuer["mintInstallationToken"]>>,
-  deliveryPending = false,
+  {
+    projectedDelivery,
+    deliveryPending = false,
+  }: { projectedDelivery: boolean; deliveryPending?: boolean },
 ) {
   const version = randomUUID();
+  // Fix the lead once per token so API restarts and redelivery keep the same deadline.
+  // Allow time for a projected Secret to reach the workload without churning short tokens.
+  const lifetimeMs = Date.parse(expiresAt) - Date.now();
+  const renewalLeadMs = Math.min(
+    maximumGitHubAppRenewalLeadMs,
+    Math.max(minimumGitHubAppRenewalLeadMs, Math.floor(lifetimeMs / 2)),
+  );
   const stored = JSON.stringify({
     credential,
+    ...(projectedDelivery && { renewalLeadMs }),
     expiresAt,
     providerExpiresAt,
     version,
@@ -506,6 +518,9 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
       createdAt: new Date().toISOString(),
     };
     try {
+      const { stored } = encodeGitHubAppCredential(installationToken, {
+        projectedDelivery: githubApp.projectedDelivery === true,
+      });
       this.assertCurrentGitHubAppRegistryScope(source);
       return await this.state.transact(async (state) => {
         const namespace = await state.namespaces.lockNamespace(ref.namespaceId);
@@ -519,7 +534,6 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
           source.scope.appId,
         );
         await state.credentialSources.createCredentialSource(source);
-        const { stored } = encodeGitHubAppCredential(installationToken);
         await withComputeAbortSignal(signal, () => this.store.create(this.storageRef(ref), stored));
         signal.throwIfAborted();
         return source;
@@ -951,14 +965,28 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
           return undefined;
         }
         this.assertCurrentGitHubAppRegistryScope(current);
-        if (mode === "due") {
-          const receipt = await withComputeAbortSignal(signal, () =>
-            this.store.withValue(stored, async (value) => decodeGitHubAppSourceCredential(value)),
-          );
-          if (Date.parse(receipt.expiresAt) - Date.now() > githubAppRenewalLeadMs) {
-            return receipt.deliveryPending
-              ? { version: receipt.version, minted: false }
-              : undefined;
+        const projectedDelivery = this.githubApp?.projectedDelivery === true;
+        const receipt =
+          mode === "due"
+            ? await withComputeAbortSignal(signal, () =>
+                this.store.withValue(stored, async (value) =>
+                  decodeGitHubAppSourceCredential(value),
+                ),
+              )
+            : undefined;
+        const pending = receipt?.deliveryPending
+          ? { version: receipt.version, minted: false }
+          : undefined;
+        if (receipt) {
+          // A receipt may outlive the delivery implementation that wrote it.
+          // Retry an already committed delivery until the ordinary mint window.
+          const lead =
+            projectedDelivery && !pending
+              ? (receipt.renewalLeadMs ?? minimumGitHubAppRenewalLeadMs)
+              : minimumGitHubAppRenewalLeadMs;
+          const remaining = Date.parse(receipt.expiresAt) - Date.now();
+          if (remaining > lead) {
+            return pending;
           }
         }
         const client = await credentialClients.find(current.clientId);
@@ -966,15 +994,30 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
         const signingKeyRef = this.clientSecretRef(client);
         const installationToken = await withComputeAbortSignal(signal, () =>
           this.store.withValue(signingKeyRef, (privateKey) =>
-            this.githubAppIssuer.mintInstallationToken(current.scope, privateKey, signal),
+            this.githubAppIssuer.mintInstallationToken(
+              current.scope,
+              privateKey,
+              signal,
+              projectedDelivery ? receipt : undefined,
+            ),
           ),
         );
-        const replacement = encodeGitHubAppCredential(
-          installationToken,
-          this.credentialProxy !== undefined,
-        );
+        if (installationToken.disposition === "defer") {
+          if (receipt && receipt.renewalLeadMs !== minimumGitHubAppRenewalLeadMs) {
+            const deferred = JSON.stringify({
+              ...receipt,
+              renewalLeadMs: minimumGitHubAppRenewalLeadMs,
+            });
+            await withComputeAbortSignal(signal, () => this.store.update(stored, deferred));
+          }
+          return pending;
+        }
+        const replacement = encodeGitHubAppCredential(installationToken, {
+          projectedDelivery,
+          deliveryPending: this.credentialProxy !== undefined,
+        });
         await withComputeAbortSignal(signal, () => this.store.update(stored, replacement.stored));
-        return { version: replacement.version, minted: true };
+        return { version: replacement.version, minted: installationToken.disposition === "mint" };
       },
     );
     if (committed === undefined) {

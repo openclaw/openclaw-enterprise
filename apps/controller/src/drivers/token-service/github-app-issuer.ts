@@ -177,6 +177,7 @@ export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}
       scope: GitHubAppRepositorySelection,
       privateKey: string,
       signal: AbortSignal,
+      projection?: { credential: string; expiresAt: string },
     ) {
       let candidate: string | undefined;
       try {
@@ -238,17 +239,35 @@ export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}
         try {
           const parsed = parseInstallationTokenResponse(reply.body);
           candidate = parsed.token;
+          const observedAt = now();
           const result = validateInstallationTokenResponse(
             reply.status,
             parsed.packet,
             candidate,
-            now(),
+            observedAt,
             expected,
-            minimumValidityMs,
+            projection ? 0 : minimumValidityMs,
           );
           if (result.kind === "validated" && result.repositories) {
+            let disposition: "mint" | "defer" | "shorten" = "mint";
+            if (projection) {
+              // A Pod may still use these exact bytes, even after a newer Secret is saved.
+              // Once scope and usability are established, never revoke them as mint cleanup.
+              candidate = undefined;
+              const same = result.credential === projection.credential;
+              const previousExpiry = Date.parse(projection.expiresAt);
+              const short = result.usableUntil - observedAt < minimumValidityMs;
+              const earlier = result.usableUntil < previousExpiry;
+              if (short) {
+                // Only a tighter deadline on existing custody can cross the mint floor.
+                disposition = same && earlier ? "shorten" : "defer";
+              } else if (!same && earlier) {
+                disposition = "defer";
+              }
+            }
             signal.throwIfAborted();
             return {
+              disposition,
               credential: result.credential,
               expiresAt: new Date(result.usableUntil).toISOString(),
               providerExpiresAt: new Date(result.providerExpiresAt).toISOString(),
@@ -259,6 +278,9 @@ export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}
           reply.body.fill(0);
         }
       } catch (error) {
+        if (projection && candidate === undefined) {
+          signal.throwIfAborted();
+        }
         if (error instanceof ResourceStateConflictError) {
           throw error;
         }
