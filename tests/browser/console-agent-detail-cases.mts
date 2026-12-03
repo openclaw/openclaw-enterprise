@@ -2691,6 +2691,8 @@ export function registerSharingCredentialsAndChannelsCases(
     const { fixture, browserOptions } = await createNativeConsoleFixture(t, {
       nativeAdminGatewayApiKey: async () => "native-admin-gateway-api-key",
       agentGatewayManagedMode: false,
+      // Back can only revalidate a view whose deployment records were readable.
+      recordOperations: true,
       computeDriver: nativeAdminComputeDriver(
         "wss://private-gateway.example.invalid/namespaces/native-admin/agents/agent",
       ),
@@ -2870,6 +2872,47 @@ export function registerSharingCredentialsAndChannelsCases(
     assert.equal(await launch.getAttribute("href"), null);
     assert.equal(await launch.isVisible(), false);
     await expectNativeAdminHidden(page);
+
+    // Back revalidates the retained view's reads, including the reply the card just discarded.
+    const returnToAgent = async () => {
+      await page.getByRole("link", { name: "Namespaces", exact: true }).click();
+      await page.getByRole("heading", { name: "Namespaces", exact: true }).waitFor();
+      await waitForIdleFetches(page);
+      // A new render waits for the versions list before it can read this snapshot.
+      // Seeing the snapshot request while the list is held proves Back is revalidating.
+      const revisions = `${agentPath}/revisions`;
+      const snapshot = `${revisions}/${active.revision.id}`;
+      const snapshots = pathRequests(requests, "GET", snapshot).length;
+      const list = await holdRequests(t, page, fixture.origin + revisions, {
+        once: true,
+        method: "GET",
+      });
+      let validating;
+      try {
+        assert.equal(await page.goBack(), null);
+        await list.requested;
+        await settlePageRequests(page);
+        assert.ok(pathRequests(requests, "GET", snapshot).length > snapshots);
+        validating = pathRequests(requests, "GET", statusPath).length;
+      } finally {
+        list.release();
+      }
+      await page.getByRole("tab", { name: "Configuration", selected: true }).click({ trial: true });
+      await waitForIdleFetches(page);
+      await settlePageRequests(page);
+      assert.equal(page.url(), sameRoute);
+      return validating;
+    };
+    const counts = () => ({
+      reads: pathRequests(requests, "GET", statusPath).length,
+      denials: denials().length,
+    });
+    const beforeBack = counts();
+    await returnToAgent();
+    assert.deepEqual(counts(), beforeBack);
+    assert.equal(await page.locator(".agent-ui-launch[href]").count(), 0);
+    await expectNativeAdminHidden(page);
+
     liftRestriction(fixture.policy, revoked);
     await revisitAfterGrant();
 
@@ -2887,6 +2930,13 @@ export function registerSharingCredentialsAndChannelsCases(
     assert.equal(denials().length, 3);
     assert.equal(page.url(), sameRoute);
     assert.equal(popups, 0);
+
+    // Without a remembered denial, Back must still check the accepted chat link.
+    const accepted = counts();
+    const validating = await returnToAgent();
+    assert.equal(validating, accepted.reads + 1);
+    assert.equal(counts().denials, accepted.denials);
+    assert.equal(await link.getAttribute("href"), text(current.url));
 
     // A successful retry clears this Agent's denial, so the next ordinary load asks again.
     await page.reload();
