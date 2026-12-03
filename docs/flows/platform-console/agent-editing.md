@@ -259,6 +259,13 @@ source**. Pending access survives navigation and holds deployment until confirme
 members' unverified grants do not. Administrator Namespace IAM denials also hold deployment.
 Admission remains authoritative; confirmed access does not prove provider readiness.
 
+**Save direct API credentials** rereads the Agent first. If its direct `{ sourceId, environment }`
+list differs from the list the page loaded, no PATCH is sent (the PATCH has no precondition) and
+the alert asks for **Reload direct API credentials**. After a confirmed PATCH, unless the reader
+is a known non-administrator, `ensureCredentialOperateBinding` grants every Source `operate` and
+collects failures. The list stays saved; a warning names unconfirmed Sources, Deploy rechecks
+them, and Save retries. A `401` still ends the session.
+
 Authentication and JSON Save preflight 403 call `detail.mts:retireSaveRead`. The shell's
 `onProtectedReadDenied` clears that Agent's scoped drafts and retires its view before
 completion handlers run. The causal receipt and request ID remain; history cannot restore data. Binding preflight uses the same boundary. Retry receipts preserve
@@ -331,12 +338,5 @@ Moved to [Agent stop and deletion](agent-stop-and-deletion.md#8-confirm-deletion
 ## Changelog
 
 - 2026-12-03 09:57: Keep focus on the saved plugin checkbox when its name loads. (authoring-run/2843eebf-3600-483e-b02d-b052743946d5 - 15ce5c6f7227f1926d85cb358372ef2f9fd0e706)
-
-- 2026-12-03 08:19: Preserve pending plugin load. (authoring-run/61e3aebc-6430-4e52-853a-60647b5d584f - 5774ef656fc3eccc4e6da0278a9902f96c4ed930)
-
-- 2026-11-30 14:02: Protect proxy drafts. (authoring-run/0ffb8917-a4a3-4954-a4dc-804964e58b67 - e49236002a17ef0283e34cef99c6c966cd7a58b1)
-
-- 2026-11-29 19:35: Selection freshness and cleanup polls. (authoring-run/4d4edc1f-7036-4717-b1fd-1dc18806010a - f2fd88d2be10fad32a68b461af4e4e144b431f8c)
-- 2026-11-25 03:23: Version notices. (authoring-run/d934978e-9431-406a-9237-dbffc2d7d88b - 6850c03bd0f10b154eed337d8598417d53b62499)
 
 [Console Agent editing documentation history](agent-editing/history.md) preserves the older dated entries.
