@@ -285,11 +285,11 @@ Other observations use the queue. Revision, session, turn and `toolCallId`
 identify a call. Attempts use `attemptId`. Reviews use `approvalId`. Codex Guardian needs a target item ID. Its `reviewTrigger`
 is `unavailable`.
 
-The Gateway saves hashed attempt IDs and refuses repeats after restart.
-`openNativeAttempts` deletes IDs after 30 days, or the oldest 8,192 when full.
-Each call records one `gateway_tool_audit` denial, also after restart, unless
-the caller aborted. The original can finish. The Gateway ignores plugin-tagged
-starts. Only private decisions record human decisions.
+The Gateway stores hashed attempt IDs so it can refuse duplicates after restart.
+It prunes IDs older than 30 days. When full, it evicts completed or refused IDs
+first, then admitted or started IDs. A duplicate records a `gateway_tool_audit`
+denial unless the caller aborted. The original can finish. The Gateway ignores
+plugin-tagged starts. Only private decisions record human decisions.
 A private decision needs its session ID.
 
 The Gateway filters IDs before SQLite saves pending decisions and updates.

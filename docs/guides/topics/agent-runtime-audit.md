@@ -4,69 +4,14 @@ Use the [Agent audit API](audit-log.md#read-an-agents-audit-events) to investiga
 a session, turn, tool request or review. For missing records, check the
 [delivery queue](audit-log.md#recover-delayed-runtime-events).
 
-## Sessions, turns and model attempts
-
-Enable [Control Plane audit](../../reference/settings/production.md#control-plane-audit)
-with Helm-managed Gateway routing. Each Gateway on the control cluster
-gets the `oce-runtime-audit` plugin and a revision credential.
-Disabling the plugin prevents setup.
-
-Changing the setting can restart Gateways and dedicated Codex workers. A turn
-can fail or use the old setting during restart. If maintenance fails, restore
-the original deployer's permission and deploy the Agent.
-`GATEWAY_AUDIT_MAINTENANCE_FAILED` means scheduling failed. The worker retries
-after 30 seconds and can continue credential cleanup.
-
-| Action                                     | What the Gateway observed                                                                 |
-| ------------------------------------------ | ----------------------------------------------------------------------------------------- |
-| `openclaw.runtime.session.started`         | New session. Empty chats and sessions created by a first message can lack this record.    |
-| `openclaw.runtime.session.ended`           | Session deletion.                                                                         |
-| `openclaw.runtime.turn.started`            | Start of a turn.                                                                          |
-| `openclaw.runtime.turn.completed`          | Final turn result in `details.outcome`.                                                   |
-| `openclaw.runtime.model_call.started`      | Start of an OpenClaw or dedicated Codex model call.                                       |
-| `openclaw.runtime.model_call.completed`    | OpenClaw result for the same `modelCallId`.                                               |
-| `openclaw.runtime.model_attempt.observed`  | OpenClaw or dedicated Codex HTTP attempt.                                                 |
-| `openclaw.runtime.model_response.observed` | Dedicated OpenClaw or Codex response. `responseIdHash` identifies the provider response.  |
-| `openclaw.runtime.model_error.observed`    | Dedicated OpenClaw worker saved an assistant error. `errorCode` can give the HTTP status. |
-
-Each turn includes `sessionId` and `turnId`. Recovery can reuse turn IDs.
-Without a result, the outcome is unknown.
-OCE hashes IDs that fail format checks or exceed
-256 characters. [Message links](audit-log.md#open-the-message-for-a-turn) require
-original session and message IDs but allow hashed turn IDs.
-
-Group a turn's HTTP attempts by revision and `modelCallId`. Each has a
-`model`, `provider` and unique `modelAttemptId`. `attempt` starts at 1 per call.
-`httpStatus` comes from response headers. `TRANSPORT_ERROR` means failure before
-headers. HTTP 200 cannot confirm stream completion. Different call IDs
-cannot prove a retry.
-
-- Embedded OpenClaw reports OpenAI Responses, Chat Completions and Anthropic
-  Messages attempts. The full `traceparent` must match a model call. Background
-  session recap calls are not reported. A trace exporter can prevent a match.
-- A dedicated OpenClaw worker reports the start, HTTP attempts and result of
-  each call, and the saved response or error.
-- Dedicated Codex requires a managed Pod on the control cluster with a
-  direct Gateway connection. Codex in an OpenShell Sandbox does not meet
-  this condition and reports only responses. An HTTP 503 retry can share the call ID.
-  A stream retry starts a new call. Call starts can appear after the request.
-  Check Gateway logs for reporting warnings.
-
-Attempts can arrive after the result. WebSockets, failures before sending,
-missing traces and ambiguous matches can leave gaps. Restart or overflow
-can erase attempts before the [Gateway queues them](../../flows/audit-ledger.md#7-a-gateway-reports-work-for-one-revision).
-
-The Gateway queues events locally and sends them in the background.
-Chat continues if PostgreSQL cannot save a runtime event.
-
-For HTTP chat, OCC saves admission records in a
-[queue on the API's persistent volume](../agent-http-chat.md#retry-delayed-http-chat-audit-records).
-OCC can queue a chat result during a PostgreSQL outage. It still needs
-PostgreSQL to check access and the Agent revision.
+For session, turn, and model records, see [Agent runtime activity](audit-log.md#agent-runtime-activity).
+That section also explains which events each runtime reports and when audit-setting changes take effect.
+[HTTP chat audit records](../../reference/agent-http-chat.md#kubernetes-configuration-and-audit)
+are written directly to PostgreSQL.
 
 ## Tools, approvals, and policy
 
-For example, [configure Slack search](plugins-configure.md#configure-slack-search)
+For example, [configure Slack search](plugins-configure.md#configure-a-hosted-mcp-plugin)
 with **Every action** approval. Find the tool request in the Agent audit API.
 Use the same revision, session, turn and `toolCallId` to follow that call.
 Without a verified turn, a managed call has only revision scope.
@@ -76,20 +21,21 @@ records for this dispatch. Do not use it to find a different call in chat. Each 
 
 | Action                   | What the record shows                                                                                                              |
 | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `tool_call.requested`    | The Agent requested the named tool.                                                                                                |
+| `tool_call.requested`    | A caller requested the named tool.                                                                                                 |
 | `policy.decided`         | The policy allowed the request, required review, or refused it.                                                                    |
-| `approval.requested`     | The reviewer received a request. Each review has an `approvalId`.                                                                  |
+| `approval.requested`     | A review was requested. Each review has an `approvalId`.                                                                           |
 | `approval.resolved`      | The decision for that review. A human decision can identify the reviewer.                                                          |
 | `tool_attempt.admitted`  | OCC saved admission for the attempt. Further checks can refuse execution.                                                          |
-| `tool_attempt.started`   | The managed policy began dispatch, or OpenClaw reported that the tool started.                                                     |
+| `tool_attempt.started`   | The managed policy began dispatch, or the runtime reported that the tool started.                                                  |
 | `tool_attempt.completed` | The observer reported the result for that `attemptId`.                                                                             |
 | `tool_content.linked`    | A saved message identifies the call. Use the [content request](audit-log.md#open-the-message-for-a-turn) to read permitted fields. |
 
 `observedBy` tells you who reported the record. `managed_mcp` is the managed
-tool policy. `gateway_hook` is the check before OpenClaw dispatches a tool.
-`runtime` reports what the runtime observed. Missing admission or completion
-leaves the result uncertain. A refusal stops that attempt. A retry has its own
-attempt ID if the runtime supplies one.
+tool policy. `gateway_hook` is the Gateway’s check before tool dispatch.
+`runtime` reports what the runtime observed. Missing admission or completion leaves the result uncertain. A refused duplicate
+does not stop the original attempt, which can still finish. The Gateway records
+the refusal as `gateway_tool_audit`, unless the caller aborted. A retry has its
+own attempt ID if the runtime supplies one.
 
 Admission applies only to tools that run where the Gateway can check them.
 For embedded OpenClaw and dedicated Codex, a tool call in a turn waits for
@@ -117,40 +63,35 @@ eight pending review IDs per tool call. After restart, a tool start can
 recover those decisions. For an extra review, the Gateway can record a
 repeated decision after the tool starts. It withholds that review's reason.
 
-OCE withholds structured data, labeled values and most command flags.
-It also withholds a path or command that contains a credential word such
-as `token` or `secret`, also inside a file name.
-It permits a leading `Denied: ` status. This can hide harmless text
-such as `ls -l` or a time. The filter cannot
-identify every secret in ordinary text. Limit access to review reasons.
-Shared credentials cannot identify a human reviewer. OpenClaw supplies a
-private decision, and OCE uses it to identify the reviewer.
-Its tool call ID comes from the requester, so a dedicated worker or plugin
-can name another call of the same turn. An automatic OpenClaw exec review
-records `approval.resolved` with `reviewerType: auto`. OCE has no screen for
-human exec approval: an `ask` exec fails with `missing scope: operator.approvals`.
-Codex does not report each internal tool retry. A tool request for a
-file cannot prove that the Sandbox let the Agent open it.
+To read a linked reason or tool field, obtain the required direct Agent grants and
+use the [content request](audit-log.md#open-the-message-for-a-turn). OCE filters
+credential labels, structured values, command flags, and key-like strings, but
+the filter cannot identify every secret in ordinary text. Limit access to review
+reasons. A tool request for a file does not prove that the Sandbox allowed the
+Agent to open it. Shared credentials cannot identify a human reviewer; OpenClaw
+reports human decisions through a private decision event. The requester supplies
+its tool call ID, so a dedicated worker or plugin can name another call in the
+same turn. Codex does not report each internal tool retry.
 
 ### Recover local tool audit state
 
-The Gateway keeps three SQLite files beside the delivery queue. Each
-file is on the Agent's state volume. The files survive a Gateway restart.
-The Gateway does not wait for the disk on each write. If the node
-crashes, the queue and these files can lose the writes of the last moments.
+The Gateway keeps three SQLite files beside the delivery queue on the Agent's
+state volume. They survive a Gateway restart. A node crash can lose recent
+writes.
 
 - `native-attempts.sqlite` stores each native attempt ID as a hash. It
   prevents a second admission of the same attempt. Its limit is 64 MiB.
-  When the file is full, the Gateway deletes the 8,192 oldest attempt
-  IDs, completed attempts first, and warns. A deleted ID can be admitted again.
+  When the file is full, the Gateway warns and deletes up to 8,192 old
+  completed or refused IDs, or admitted or started IDs if none are available.
+  It does not evict pending IDs. A deleted ID can be admitted again.
 - `review-links.sqlite` matches messages to decisions. It also holds
   signed updates until the queue accepts them. Its limit is 16 MiB.
 - `review-guard.sqlite` records which review links must stay closed.
   Before the Gateway sends a link, it saves a signed event here that can
   close the link. Its limit is 16 MiB.
 
-Every hour the Gateway deletes rows older than 30 days, except unsent
-updates and link closures. No OpenClaw run lasts longer than 24.8 days.
+On first use and at most once per hour, the Gateway prunes rows older than
+30 days. Unsent updates and required link closures retain their state.
 Allow extra space for SQLite journals. These files contain no reason text.
 The Gateway hashes sensitive review IDs and omits sensitive message IDs.
 A hash cannot open a message. The queue's `status` and `retry` commands
@@ -160,8 +101,9 @@ If native attempt storage fails, the Gateway refuses new attempts with
 native IDs. Restore storage and restart the Gateway.
 
 If the Gateway log shows `Runtime audit could not start` with a reason, the
-Gateway refuses the tool calls it checks. For example, the queue directory must not have
-group or other permissions. Correct the cause and restart the Gateway.
+Gateway refuses the tool calls it checks. Check the reported cause, correct it, and restart the Gateway. Startup repairs
+group or other permissions on a queue directory owned by the Gateway user; it
+refuses an invalid owner, path, or queue file.
 
 If review storage fails, a decision can be missing. The Gateway blocks
 the affected reason link across restarts. It sends a saved event to close
@@ -184,7 +126,7 @@ credentials are revoked. Keep pending updates in `review_outbox` and
 pending link closures in `review_guard`. Keep related rows in
 `unbound_reviews` and `review_guard_revisions` until delivery finishes.
 A stopped revision can run again. Keep its rows.
-If you cannot verify retirement, contact the operator.
+If you cannot verify retirement, keep the rows and escalate to the storage owner.
 Do not delete the databases or volume. Deletion removes the record of
 blocked links. Restart the Gateway and verify a new attempt and a review
 link. SQLite can reuse pages even if the file size does not change.
