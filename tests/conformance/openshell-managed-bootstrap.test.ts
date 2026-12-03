@@ -17,11 +17,11 @@ import test from "node:test";
 
 const bootstrap = resolve("deploy/runtime/openshell-bootstrap.cjs");
 
-function launch(root: string, runtimeRoot: string) {
+function launch(root: string, runtimeRoot: string, native = true) {
   const input = {
     root,
     runtimeRoot,
-    native: true,
+    native,
     directories: ["workspace", "codex-sessions", "node-state", "node-state/state"],
     links: [
       { path: "workspace", target: "workspace" },
@@ -42,7 +42,7 @@ test("managed bootstrap retains files and atomic node state across isolated revi
   const retained = join(root, "sandbox");
   const runtimeRoot = join(root, "runtime");
   await mkdir(retained);
-  await chmod(retained, 0o770);
+  await chmod(retained, 0o1770);
   assert.equal(launch(retained, runtimeRoot).status, 0);
   const home = join(runtimeRoot, "home");
   await writeFile(join(home, "workspace/USER.md"), "retained workspace");
@@ -68,6 +68,24 @@ test("managed bootstrap retains files and atomic node state across isolated revi
   // A lost startup acknowledgement can repeat preparation without replacing data.
   assert.equal(launch(retained, runtimeRoot).status, 0);
   assert.equal(await readFile(join(home, "workspace/USER.md"), "utf8"), "retained workspace");
+});
+
+test("managed native bootstrap refuses a replaceable PVC root before touching retained state", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "oce-managed-root-mode-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const retained = join(root, "sandbox");
+  const runtimeRoot = join(root, "runtime");
+  await mkdir(retained);
+  for (const mode of [0o770, 0o777]) {
+    await chmod(retained, mode);
+    const result = launch(retained, runtimeRoot);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /writable without sticky protection/);
+    await assert.rejects(stat(join(retained, "oce")), { code: "ENOENT" });
+    await assert.rejects(stat(runtimeRoot), { code: "ENOENT" });
+  }
+  // The Codex Harness does not use native worker hosting.
+  assert.equal(launch(retained, runtimeRoot, false).status, 0);
 });
 
 test("managed bootstrap refuses symlink ancestors and retained runtime homes from the old layout", async (t) => {

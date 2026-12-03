@@ -27,6 +27,22 @@ See [stop and replacement ordering](../flows/openshell-managed-workload.md#stop-
 The Provider and [Git replacement](openshell-git-replacement.md) scenarios
 exercise parts of that workflow.
 
+## Check native mount ownership
+
+The runtime image startup suite runs the generated bootstrap with a sticky
+mount owned by the kernel overflow UID. It sets the workload UID to the same
+number and checks that bootstrap refuses the mount before creating
+`/sandbox/oce`.
+
+To check an actual unmapped owner on Linux, use a disposable user namespace
+that maps only your non-root host UID to the kernel overflow UID
+(`/proc/sys/kernel/overflowuid`) inside the namespace. Mount a sticky directory
+owned by host root at `/sandbox`. Check that its owner appears to match the
+workload UID inside the namespace. The native bootstrap must report an
+ambiguous owner before creating retained state. In a second namespace, map your
+host UID to an ordinary workload UID and use a private mount owned by that UID.
+Bootstrap must succeed.
+
 ## Template resource delivery
 
 Select `openshell-template-resources` to check actual Agent container sizing in

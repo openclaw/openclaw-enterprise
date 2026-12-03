@@ -87,6 +87,16 @@ function prepare({ home, links, native }) {
   }
 }
 
+// An unmapped mount owner can appear as the overflow UID even when the
+// process has a complete UID map.
+function ambiguousOwner(uid) {
+  if (process.platform !== "linux") {
+    return false;
+  }
+  const overflow = fs.readFileSync("/proc/sys/kernel/overflowuid", "utf8").trim();
+  return !/^\d+$/.test(overflow) || uid === Number(overflow);
+}
+
 function prepareManaged({ root, runtimeRoot, directories, links, native }) {
   absolutePath(root);
   absolutePath(runtimeRoot);
@@ -103,6 +113,31 @@ function prepareManaged({ root, runtimeRoot, directories, links, native }) {
   const data = path.join(root, "oce");
   const home = path.join(runtimeRoot, "home");
   directory(root, false);
+  // The native node checks this ancestor before it can host workers. Refuse
+  // before creating private state under a replaceable directory entry.
+  if (native) {
+    const stat = fs.lstatSync(root);
+    const mode = stat.mode & 0o7777;
+    const uid = process.geteuid();
+    if (stat.uid !== 0 && stat.uid !== uid) {
+      throw new Error(
+        `Managed OpenShell workspace root ${root} (mode ${mode.toString(8)}) has owner UID ${stat.uid}. ` +
+          `Use storage that presents the root as owned by UID 0 or the workload UID ${uid}.`,
+      );
+    }
+    if (ambiguousOwner(stat.uid)) {
+      throw new Error(
+        `Managed OpenShell workspace root ${root} (mode ${mode.toString(8)}) has ambiguous owner UID ${stat.uid}. ` +
+          "Use a mount owner distinct from the kernel overflow UID.",
+      );
+    }
+    if ((mode & 0o022) !== 0 && (mode & 0o1000) === 0) {
+      throw new Error(
+        `Managed OpenShell workspace root ${root} (mode ${mode.toString(8)}) is group- or world-writable without sticky protection. ` +
+          "Use a StorageClass that provides a private or sticky workspace root after fsGroup is applied.",
+      );
+    }
+  }
   privateDirectory(data);
   // Older builds placed private Homes on the retained volume. Do not expose those
   // files to a replacement through the new layout or delete them during startup.

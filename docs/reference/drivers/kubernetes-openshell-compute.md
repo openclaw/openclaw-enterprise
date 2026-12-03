@@ -55,10 +55,23 @@ Set `server.workspaceStorageClass` in the OpenShell Helm values to select the
 StorageClass for Sandbox workspace volumes. When the workspace StorageClass is
 unset, Kubernetes uses the cluster default.
 
-In a fresh Dedicated OpenClaw Sandbox, run `stat -c '%a %n' /sandbox` after
-Kubernetes applies `fsGroup`. Mode `2777` fails the
-[worker's storage permissions check](#lifecycle-and-retained-files) because it lacks
-the sticky bit.
+For Dedicated OpenClaw, run `stat -c '%a %u:%g %n' /sandbox` inside a fresh
+Sandbox and repeat after Pod replacement. Check the mode **after** Kubernetes
+applies `fsGroup`. Inside the workload, the owner must be UID 0 or the
+workload's effective UID. On Linux, the owner must also differ from the
+kernel's overflow UID. Linux reports
+that UID for unmapped owners, so the bootstrap cannot verify who owns the mount.
+
+A workload-owned `0700` mount works. For a root-owned mount that relies on group write access, preserve the sticky bit
+(for example, `3770` with the workload's group).
+
+The native bootstrap refuses a group- or world-writable root without the
+sticky bit (for example, `0777` or `2777`) before preparing retained state.
+The bootstrap logs the mode on the workload's stderr before the node connects.
+Configure the provisioner for new volumes. Changing the selected StorageClass
+does not change a bound claim. For an existing claim, stop its writers and have
+the storage owner verify the retained data and correct the root permissions.
+The sticky bit does not isolate processes that share the same UID.
 
 For an OpenShell-managed namespace, allow its supervisor Pods to reach both
 the OpenShell gateway (TCP 8080) and the Envoy HTTPS listener (default target
