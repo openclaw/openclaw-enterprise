@@ -59,9 +59,11 @@ Apply the test to the **issued token**. If B already has a separately bound B-on
 
 | Operation | Match under `/repos/{owner}/{repo}`        | Additional requirement                                                   |
 | --------- | ------------------------------------------ | ------------------------------------------------------------------------ |
-| Create    | `POST /issues`, no query                   | Token-wide check above and Issues write                                  |
+| Create    | `POST /issues`, exact collection path      | Token-wide check above and Issues write                                  |
 | Read one  | `GET` or `HEAD /issues/{number}`, no query | Issues read, one positive decimal segment (1–19 digits, no leading zero) |
 | List      | `GET` or `HEAD /issues`                    | Issues read, bounded pagination only                                     |
+
+The table uses GitHub’s documented owner/name spelling. For creation, prefer `POST /repositories/{repository_id}/issues` where supported. Compile the literal verified ID into both policies. Exposing the named alias as well would require its own identity check. The client sends no query. A runtime need not reject a query on this POST if it preserves the authorized operation and target. Withhold the route if a query, override or redirect can change either without a new authorization check.
 
 Issues write includes read authority. Shipping the exact POST does not depend on implementing numbered paths or pagination. List accepts at most one `page` (1–1,000,000) and one `per_page` (1–100). Reject ambiguous targets, encoded separators, extra segments and unsupported queries. Recheck any redirected read. Issue reads may include a PR’s issue record. Preserve explicit restrictions on shared issue/PR routes.
 
@@ -90,16 +92,18 @@ One grant controls the endpoint. No extra opt-in, JSON schema or per-request OCC
 ## Acceptance Criteria
 
 - **AC-1 (G1)** — On live GitHub, use a saved Agent with a B-only App token to create an issue. Independently read back its ID, URL and repository. Try a parent in C in the same installation but outside the issued token. Check both sides for an unauthorized link, regardless of HTTP status.
-- **AC-2 (G1, G2)** — With A and B both eligible, create on each. Verify an independent HTTPS client in the same execution has the same access as `gh`. Deny an ungranted Agent, a revision without that grant and an unidentified caller. Verify no real credential is readable by the workload. Deny plaintext, wrong targets and overlapping broader rules. Do not blindly replay an uncertain POST.
+- **AC-2 (G1, G2)** — With A and B both eligible, create on each. Verify an independent HTTPS client in the same execution has the same access as `gh`. Deny an ungranted Agent, a revision without that grant and an unidentified caller. Verify no real credential is readable by the workload. Deny plaintext, wrong targets and overlapping broader rules. Exercise query, method overrides and redirects against the actual sender and verify the effective operation and target. Do not blindly replay an uncertain POST.
 - **AC-3 (G2)** — Keep both Git grants at Contributor and set `apiLimits.issues` to `read` on A. Save, reopen and preview. Complete Stop, verify withdrawal, then redeploy. Neither POST may reach GitHub through the A+B token. Verify other eligible operations and an unaffected peer still work, including after renewal.
 - **AC-4 (G2)** — Deploy a revision without issue access. Restart and renew it without widening access. Admit a new revision through manual and automated deployment and verify the same eligible defaults.
 - **AC-4a (G2)** — Save an explicit Issues opt-out. With a newly verified write-capable Source, verify the opt-out survives redeployment. Repeat with a Namespace limit and verify the stricter scope wins.
 - **AC-5 (G3)** — Exercise issue detail and list independently, including PR issue records, redirects, pagination, invalid IDs and explicit limits. Verify the actual requests at the origin.
-- **AC-6 (G2, G3)** — Repeat allowed and denied operations after Worker restart, token renewal, repository rename, name reuse, transfer and replacement. Verify the destination still has the admitted repository ID. Loss of enforcement must fail closed.
+- **AC-6 (G2, G3)** — Repeat allowed and denied operations after Worker restart, token renewal, repository rename, name reuse, transfer and replacement. Recheck that the repository ID, owner and installation remain authorized, even if a transfer preserves the ID. Loss of enforcement must fail closed.
 
 ## Delivery and verification
 
-Start with the exact create route on one eligible repository. Test mixed grants and renewal before widening rollout. Deliver numbered reads and listing as independent changes. Record provider-only results separately from installed Agent results. Installed acceptance remains open on each backend until demonstrated.
+Start with the exact create route on one eligible repository. Test mixed grants and renewal before widening rollout. Deliver numbered reads and listing as independent changes.
+
+On GitHub.com (API `2026-03-10`), separate single-repository App tokens created an issue through each spelling. Both returned `201` without a redirect. An independent reader verified both issues, and both were closed. This verifies the provider on that API version. Repository name reuse, cross-repository links and installed Agent acceptance remain open.
 
 <a id="alternatives-and-open-decisions"></a>
 
