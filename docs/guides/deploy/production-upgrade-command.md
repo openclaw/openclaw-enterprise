@@ -119,6 +119,12 @@ Plan, apply, and preflight refuse changes to protected
 settings that they can detect in local files. Current cluster state and
 migration history remain unknown until the upgrade checks the cluster.
 
+If the baseline contains `slackProxy` or `api.channelDirectoryProxyUrl`, keep
+the installed values intact. Check whether the
+[one-off channel transition](one-off-upgrades.md#envoy-channel-egress) supports
+your installation. It excludes external proxies. If only the candidate contains
+either key, remove it from the candidate and run `plan` again.
+
 With `--controller-compatibility-results FILE`, `plan` and a new `apply` check the
 PostgreSQL report against the selected controller image before approval. If
 validation fails, rerun [controller qualification](../../testing/postgresql.md#released-controller-compatibility)
