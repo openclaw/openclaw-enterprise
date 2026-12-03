@@ -35,7 +35,7 @@ The existing `static` Template owns exact destinations. The Plugin deployment co
 | Request denial               | Same Agent and Sandbox: wrong site, unsupported path, and environment collision; verify no credentialed request reaches an unapproved destination                        | The scenario contains wrong-site and unreviewed-path assertions, and conformance tests cover Configuration collision and Template narrowing. The last runtime run stopped before the Agent started, so real-runtime denial proof remains pending.                                                                                               |
 | Source withdrawal            | Keep the Jira-enabled Agent revision active, withdraw its Source, verify Provider removal, then start a fresh worker and check that the CLI cannot receive the credential | The scenario contains in-place withdrawal, Provider removal, and fresh-worker checks. The last runtime run stopped at deployment, so none of these Agent outcomes were reached.                                                                                                                                                              |
 | Plugin disablement           | Stop the active revision, clear the Jira selection, deploy a new revision, and verify the binding and Provider are absent                                                     | The real Agent scenario does not yet cover this separate lifecycle. Add the Stop, clear-selection, and redeploy check required by AC-5.                                                                                                                                                                                                      |
-| Regression and static checks | Focused Plugin, Credential Proxy and deployment policy tests; `pnpm typecheck`, lint, format, workspace, OpenAPI, docs and flow checks                                     | The focused suite passed 213 tests; two runtime initializer checks skipped because `OCC_TEST_RUNTIME_IMAGE` was not set. Run the remaining static and documentation checks on the rebased head.                                                                                                                                              |
+| Regression and static checks | Focused Plugin, Credential Proxy and deployment policy tests; `pnpm typecheck`, lint, format, workspace, OpenAPI, docs and flow checks                                     | The focused local suite passed 157 tests; two native initializer checks skipped because `OCC_TEST_RUNTIME_IMAGE` was not set. Lint, typecheck, format, workspace, OpenAPI, docs, docs-length, and flow checks passed on source revision `ff8a04cf9f6afd30b4791ec905695138746ac07f`. The real OpenShell Agent run remains unverified. |
 
 The Agent workflow needs an approved Jira site and token Source. Test live writes only on a disposable issue. Do not use a shared cluster, database, or credential for tests without the authorization required by [Contributing](../../CONTRIBUTING.md#before-changing-code).
 
@@ -50,6 +50,8 @@ The PostgreSQL mode constraint initially accepted a static Template with a NULL 
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-03: Rebase onto upstream `main` at `7040a116` and rerun the focused local suite (157 passed, 2 skipped; tested source revision `ff8a04cf9f6afd30b4791ec905695138746ac07f`).
 
 - 2026-12-03: Record the OpenShell deployment refusal and focused test results on the rebased branch. (source revision `f8c4114f1430abb4b97d9954aba14d040a71a750`)
 
