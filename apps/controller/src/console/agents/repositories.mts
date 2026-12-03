@@ -1525,17 +1525,17 @@ export function createRepositoryFields(
         ...(selectedInstallationId ? { githubInstallationId: selectedInstallationId } : {}),
         repositories: [...state.selected.keys()].map((repositoryRef) => {
           const grant = grants.get(repositoryRef);
+          const saved = intent?.repositories.find((entry) => entry.repositoryRef === repositoryRef);
           return {
             repositoryRef,
+            // A removal can skip discovery only if every retained row stays identical.
+            ...(selectedInstallationId && saved?.profile && { profile: saved.profile }),
             ...(selectedInstallationId &&
               grant?.review && {
                 repository: grant.repository,
                 review: grant.review,
               }),
-            access:
-              grant?.access ??
-              intent?.repositories.find((entry) => entry.repositoryRef === repositoryRef)?.access ??
-              "read",
+            access: grant?.access ?? saved?.access ?? "read",
           };
         }),
       };

@@ -33,6 +33,7 @@ import type {
   Namespace,
   SecretMetadata,
   Permission,
+  RepositoryAccess,
   RepositoryOptionListResponse,
   ResourceKind,
   ComputeDriver,
@@ -1753,21 +1754,32 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   await save.click();
   const read = await both;
   assert.equal(read.status(), 200, await read.text());
-  assert.deepEqual(
-    (await read.json()).data.repositoryAccess.repositories
-      .map(({ repository, access }: { repository: string; access: string }) => [repository, access])
-      .sort(),
-    [
-      ["acme/payroll", "read"],
-      ["acme/site", "read"],
-    ],
-  );
+  const reviewed: RepositoryAccess = (await read.json()).data.repositoryAccess;
+  const site = reviewed.repositories.find((item) => item.repository === "acme/site");
+  const payroll = reviewed.repositories.find((item) => item.repository === "acme/payroll");
+  assert.ok(site && payroll);
+  assert.equal(site.access, "read");
+  assert.equal(payroll.access, "read");
 
-  // A name change must not silently approve a new path when the draft reopens.
+  // An API client can specify the inherited profile explicitly. After a rename,
+  // the editor can still remove payroll if the stale site entry stays identical.
+  const retained = { ...site, profile: "github-repository" };
+  const explicit = await fixture.request("PATCH", agents + "/" + agent.id, {
+    body: {
+      configurationId: agent.configurationId,
+      repositoryAccess: { ...reviewed, repositories: [retained, payroll] },
+    },
+  });
+  assert.equal(explicit.status, 200);
   github.setRepositories([{ repositoryId: "73", repository: "acme/renamed" }]);
   await memberPage.goto(draft);
-  await memberPage.getByRole("button", { name: "Remove acme/site" }).click();
   await memberPage.getByRole("button", { name: "Remove acme/payroll" }).click();
+  const reduced = responseTo(memberPage, "PATCH", fixture.origin + agents + "/" + agent.id);
+  await save.click();
+  const partial = await reduced;
+  assert.equal(partial.status(), 200, await partial.text());
+  assert.deepEqual((await partial.json()).data.repositoryAccess.repositories, [retained]);
+  await memberPage.getByRole("button", { name: "Remove acme/site" }).click();
   const removed = responseTo(memberPage, "PATCH", fixture.origin + agents + "/" + agent.id);
   await memberPage.getByRole("button", { name: "Save repository access" }).click();
   const update = await removed;
