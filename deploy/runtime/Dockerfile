@@ -505,6 +505,7 @@ COPY apps/controller/plugins/ /usr/local/lib/oce/plugin-catalog/
 COPY deploy/runtime/managed-runtime-audit/ /app/oce-plugins/oce-runtime-audit/
 COPY packages/audit/src/runtime-reference.ts /app/oce-plugins/oce-runtime-audit/
 COPY packages/audit/src/runtime-replay.ts /app/oce-plugins/oce-runtime-audit/
+COPY packages/audit/src/runtime-tool-content.ts /app/oce-plugins/oce-runtime-audit/
 COPY deploy/runtime/managed-mcp-policy/ /usr/local/lib/oce/platform-plugins/oce-managed-mcp-policy/
 
 COPY --from=openclaw-runtime-assets /out/ /opt/oce/runtime/
@@ -586,7 +587,7 @@ RUN cd /usr/local/lib/oce && test ! -w . \
     && cd platform-plugins/oce-managed-mcp-policy && test ! -w . \
     && for file in openclaw.plugin.json package.json index.mjs; do test -r "$file" && test ! -w "$file" || exit 1; done \
     && cd /app/oce-plugins/oce-runtime-audit && test ! -w . \
-    && for file in openclaw.plugin.json package.json index.mjs sink.mjs codex.mjs dedicated.mjs openclaw.mjs util.mjs runtime-reference.ts runtime-replay.ts *; do test -f "$file" && test -r "$file" && test ! -w "$file" || exit 1; done
+    && for file in openclaw.plugin.json package.json index.mjs sink.mjs tools.ts tool-content.ts managed-mcp.ts tool-audit-types.ts codex.mjs dedicated.mjs openclaw.mjs util.mjs runtime-reference.ts runtime-replay.ts runtime-tool-content.ts *; do test -f "$file" && test -r "$file" && test ! -w "$file" || exit 1; done
 
 # Keep this last: a client change then rebuilds only this layer (see repository-client-build).
 COPY --from=repository-client-build /build/.build/runtime-client/ /

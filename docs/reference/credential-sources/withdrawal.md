@@ -48,10 +48,11 @@ until Source deletion.
 
 Direct template-associated `credential_source` bindings on OpenShell
 also support live per-binding withdrawal (including alongside an active `repository` binding)
-without stopping the Agent, and OAuth renewal rechecks each recipient Agent's live
-`servicePrincipalId` `credential_source:operate` grant, consent state, and withdrawal state before
-resolving the token and again just before updating the Provider. Withdrawal after that last check
-can race with delivery.
+without stopping the Agent. With OCC custody, a static rotation or OAuth renewal rechecks each recipient Agent's live
+`servicePrincipalId` `credential_source:operate` grant on the pushed Source, consent state, and withdrawal state before
+resolving the token and again just before updating the Provider. A grant lost on another Source does not block it. Withdrawal after that last check
+can race with delivery. With [OpenShell custody](openshell.md#direct-bindings), the Gateway renews the
+Source's own Provider without that recheck, so access continues until the binding is withdrawn.
 
 For other supported delivery paths, the Worker detaches the Source from the version's Sandbox. The
 Worker records `revoked` only after the selected delivery owner confirms revocation. While confirmation
@@ -209,15 +210,19 @@ unverified.
 
 ## Chat after model Source withdrawal
 
-The Agent can still show `active` and **Selected for service**. If HTTP chat
-was available, OCC refuses new `POST /agents/:agentId/chat` requests with
-`503 DEPENDENCY_UNAVAILABLE` as soon as it records that version's model Source
-withdrawal.
+The Agent can still show `active` and **Selected for service**. For Strands Box,
+OCC returns `503 DEPENDENCY_UNAVAILABLE` for new `POST /agents/:agentId/chat`
+requests while withdrawal of the running Agent revision's Harness model Source
+is pending. For OpenShell, withdrawal does not by itself block HTTP chat
+admission. OCC can still [forward the request](../agent-http-chat.md#availability-and-failures)
+while withdrawal is pending or after revocation. The model call can then fail.
+
 The Console's **Open chat** and **Open Agent UI** use a separate Gateway
 connection. After native revocation, Codex can keep retrying the model
 connection without naming the withdrawal.
 
-Other failures also return `503`. Check the withdrawal before taking the Agent offline.
+A `503` can have other causes, and forwarding does not confirm model access.
+Check the withdrawal before taking the Agent offline.
 
 1. In the selected version's **Configuration snapshot**, find the Source ID
    under **Harness authentication**. This requires `agent_revision:read` on

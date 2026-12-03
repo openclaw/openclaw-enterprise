@@ -1,4 +1,4 @@
-import { openAdvancedSettings } from "./console-agents-ui-test-support.ts";
+import { openCreateTab, useDefaultPreset } from "./console-agents-ui-test-support.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
@@ -290,7 +290,7 @@ test("every keyboard stop on Agents, Agent detail, its logs and Create Agent sho
       "Create Agent",
       `/console/agents/new?namespace=${namespace.id}`,
       "button",
-      "Start without Preset",
+      "Start over",
       "button",
     ],
   ] as const;
@@ -468,7 +468,8 @@ test("repository rows and the Slack people search on Create Agent show an unclip
     const label = `Create Agent at ${viewport.width}`;
     const { page } = await newPage(t, fixture, { browser, context: { viewport } });
     await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-    await page.getByRole("button", { name: "Start with default Preset" }).click();
+    await useDefaultPreset(page);
+    await openCreateTab(page, "repositories");
     await repositoryCheckbox(page, "example/app").waitFor();
     // Each repository result draws its ring around the whole row for its borderless checkbox.
     await page.getByRole("heading", { level: 1 }).first().focus();
@@ -527,8 +528,8 @@ test("repository rows and the Slack people search on Create Agent show an unclip
         }),
     );
     await login(sourcePage, sourceFixture, `/console/agents/new?namespace=${sourceNamespace.id}`);
-    await sourcePage.getByRole("button", { name: "Start without Preset" }).click();
-    await openAdvancedSettings(sourcePage);
+    await sourcePage.locator("#create-agent-form").waitFor();
+    await openCreateTab(sourcePage, "plugins");
     await sourcePage.getByLabel("Default plugin approvers mode").selectOption("chosen");
     // The people search input has no outline of its own; its chip field draws the ring.
     await sourcePage.getByLabel("Default plugin approvers mode").focus();

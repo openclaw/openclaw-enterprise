@@ -2243,7 +2243,7 @@ export const occApiRoutes = [
     iamAction: "read_audit_content",
     resourceKind: "agent",
     authorizationTarget: "agent",
-    summary: "Read the saved user message linked to an Agent turn",
+    summary: "Read the message or tool details linked to an Agent audit event",
     tags: ["Agents"],
     schema: {
       params: Type.Object(

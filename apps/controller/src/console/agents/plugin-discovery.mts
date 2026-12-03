@@ -47,8 +47,9 @@ interface PluginDiscoveryOptions extends Pick<
   // Create Agent adds the discovery credential. An existing Agent's path identifies its saved one.
   requestBody(body: CatalogRequest): unknown;
   onCatalogPage?(page: PluginCatalogPage): void;
+  onCatalogRetired?(): void;
   applyRecheckedCapabilities?(response: unknown): boolean;
-  deniedMessage?: Message;
+  deniedMessage: Message;
   unsupportedMessage?: string;
   availableMessage?: Message;
 }
@@ -106,8 +107,9 @@ export function createPluginDiscovery({
   catalogPath = `${namespacePath(context.namespaceId)}/agents/plugins`,
   requestBody,
   onCatalogPage,
+  onCatalogRetired,
   applyRecheckedCapabilities,
-  deniedMessage = "Plugin discovery requires Agent create permission in this Namespace. Saved selections can still be edited.",
+  deniedMessage,
   unsupportedMessage = "This Installation's Plugin Driver does not offer catalog browsing. You can edit configured selections or JSON, or ask an operator to select a catalog-capable Driver.",
   availableMessage = "Load plugins available to this credential. Your plugin selections stay unchanged.",
   createApproverField,
@@ -116,6 +118,7 @@ export function createPluginDiscovery({
 }: PluginDiscoveryOptions) {
   let generation = 0;
   let prefetched = false;
+  let catalogAccountsAvailable = false;
   let searchTimer: number | undefined;
   let requests = new AbortController();
   // Keep the managed recovery path available after clearing the active refusal.
@@ -164,6 +167,7 @@ export function createPluginDiscovery({
       pageNumber: pageIndex + 1,
       hasPrevious: pageIndex > 0,
       canLoad: available,
+      accountsAvailable: !!savedAgent || catalogAccountsAvailable,
       // Keep the check with its availability result during a policy-only redraw.
       checkingCapabilities: isCheckingCapabilities(),
       canRecheck:
@@ -234,9 +238,13 @@ export function createPluginDiscovery({
     catalog = state;
   }
 
-  function retireSavedDiscovery(error: ReturnType<typeof requestFailure>, managed = false) {
-    const deleting = error.status === 409 && error.code === "AGENT_DELETING";
-    if (!applyRecheckedCapabilities || (!deleting && error.status !== 403)) {
+  function retireDiscovery(error: ReturnType<typeof requestFailure>, managed = false) {
+    const deleting = savedAgent && error.status === 409 && error.code === "AGENT_DELETING";
+    if (!deleting && error.status !== 403) {
+      return false;
+    }
+    // In Create, a managed tool refusal can be specific to the selected account.
+    if (managed && !savedAgent) {
       return false;
     }
     if (deleting) {
@@ -252,6 +260,8 @@ export function createPluginDiscovery({
       currentRefusal = { requestId: error.requestId };
       retireCatalog(retryAccessAdvice(), "denied");
     } else {
+      catalogAccountsAvailable = false;
+      onCatalogRetired?.();
       const denial = typeof deniedMessage === "function" ? deniedMessage() : deniedMessage;
       retireCatalog(withRequestId(`${denial} Choose Load plugins to try again.`, error.requestId));
     }
@@ -306,7 +316,7 @@ export function createPluginDiscovery({
       const error = requestFailure(cause);
       if (error.status === 401) {
         context.onExpired();
-      } else if (!((error.status === 409 || !currentRefusal) && retireSavedDiscovery(error))) {
+      } else if (!((error.status === 409 || !currentRefusal) && retireDiscovery(error))) {
         catalog.access = "denied";
         catalog.message = `${retryAccessAdvice()} ${withRequestId("Access could not be rechecked.", error.requestId)}`;
       }
@@ -368,6 +378,8 @@ export function createPluginDiscovery({
     invalidateRequests();
     entries.clear();
     prefetched = false;
+    catalogAccountsAvailable = false;
+    onCatalogRetired?.();
     query = "";
     fields.resetSearch();
     resetCatalogPage();
@@ -428,11 +440,13 @@ export function createPluginDiscovery({
       for (const entry of page.plugins) {
         entries.set(entry.id, entry);
       }
+      catalogAccountsAvailable = true;
       onCatalogPage?.(page);
       pageIds = page.plugins.map((entry) => entry.id);
       cursors = [...cursors.slice(0, nextPageIndex), cursor ?? null];
       pageIndex = nextPageIndex;
       catalog = { status: "ready", nextCursor: page.nextCursor, setup: page.setup };
+      return page;
     } catch (cause) {
       if (!context.isCurrent() || active !== generation) {
         return;
@@ -442,7 +456,7 @@ export function createPluginDiscovery({
         context.onExpired();
         return;
       }
-      if (retireSavedDiscovery(error)) {
+      if (retireDiscovery(error)) {
         return;
       }
       if (isDiscoveryConflict(error)) {
@@ -537,7 +551,7 @@ export function createPluginDiscovery({
       }
       const error = requestFailure(cause);
       // A newer account replaces the result marker, but the refusal can apply to the Agent.
-      if (retireSavedDiscovery(error, !!pending)) {
+      if (retireDiscovery(error, !!pending)) {
         return;
       }
       const current = currentEntry();

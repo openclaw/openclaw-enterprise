@@ -1,7 +1,7 @@
 ---
 created: 2026-09-02
-updated: 2026-12-02
-last_updated_session: authoring-run/9051ed14-7e62-4ef8-948d-854faf15b627
+updated: 2026-12-03
+last_updated_session: authoring-run/9b10fa13-0ca2-4f9f-bc6e-bd1ca4c371cc
 ---
 
 # Common Operational Logging Flow
@@ -206,6 +206,12 @@ keeps an integer `code` from 1 to 99 as `occ.git_probe.exit_code`. It drops
 other reasons, invalid exit codes, process output, response bodies, URLs, and
 proofs.
 
+For `openshell_audit.batch_rejected`, the Collector keeps reviewed refusal codes
+as `occ.reason_code` and integer HTTP error statuses as `http.response.status_code`.
+`openshell_audit.records_dropped` and `openshell_audit.sandbox_unbound` export
+their event names. Sandbox IDs, record counts, and loss timestamps stay in the
+local API output.
+
 The Collector drops Kubernetes metadata's inferred `latest` tag for
 digest-only images. It keeps allowlisted attributes and replaces arbitrary
 bodies with event names. Codex turn and tool-call bodies use fixed text.
@@ -352,6 +358,8 @@ covers credentials, supervision, queue storage and backend verification.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-03 03:13: Record the OpenShell audit refusal fields in Collector exports. (authoring-run/9b10fa13-0ca2-4f9f-bc6e-bd1ca4c371cc - f86fd189824776327dc8f7a495c103bc7eebd215)
 
 - 2026-12-02 09:57: Document the fields exported for blocked Client cleanup. (authoring-run/9051ed14-7e62-4ef8-948d-854faf15b627 - e9759878247117c21f1cc519f8b95ab985f549f8)
 - 2026-11-20 19:04: Refresh sources. (authoring-run/8a8bde8b-71de-4de5-80bf-e32f0e335c34 - 220f62d86ceb3dfc6f66dbee7c6f86cda50e5d05)

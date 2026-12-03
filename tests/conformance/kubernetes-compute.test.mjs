@@ -2187,6 +2187,7 @@ test("staged Compute prepares an idle target, activates the Harness, and publish
   let targetRef;
   let boundRemovalFailure;
   let removedTarget;
+  const auditEnrollments = [];
   const sandboxDriver = {
     ...nativeSandboxIdentity(),
     async workspaceNodePeerLabels({ revision }) {
@@ -2207,6 +2208,10 @@ test("staged Compute prepares an idle target, activates the Harness, and publish
         sandboxId: "sandbox-1",
       };
       return targetRef;
+    },
+    async enrollStagedHarnessAudit({ revision }, sandboxId) {
+      assert.equal(revision.id, targetRef.revisionId);
+      auditEnrollments.push(sandboxId);
     },
     async observeNetworkPolicy() {
       events.push("network-status");
@@ -2496,6 +2501,9 @@ test("staged Compute prepares an idle target, activates the Harness, and publish
   assert.equal(objects.has(key("HTTPRoute", gatewayName)), true);
   assert.equal(objects.has(key("HTTPRoute", chatName)), false);
   assert.equal(events.filter((event) => event === "provision-idle").length, 1);
+  // Later passes find the retained target and bind it for audit again (audit turned on again).
+  assert.ok(auditEnrollments.length >= 5);
+  assert.ok(auditEnrollments.every((sandboxId) => sandboxId === "sandbox-1"));
 
   // Activation starts the Harness, but cannot publish until ordinary Harness and node readiness.
   await assert.rejects(driver.activateRevision(revision, context), {
@@ -2585,67 +2593,40 @@ test("a recorded staged Driver survives a configuration change only with the sam
     configurationId: "a".repeat(64),
   };
   const reconfigured = { ...current, configurationId: "b".repeat(64) };
-  assert.equal(sameStagedDriverAcrossConfiguration(current, current), true);
-  assert.equal(sameStagedDriverAcrossConfiguration(reconfigured, current), true);
-  assert.equal(
-    sameStagedDriverAcrossConfiguration({ ...reconfigured, id: "other-sandbox" }, current),
-    false,
-  );
-  assert.equal(
-    sameStagedDriverAcrossConfiguration(
-      { ...reconfigured, implementation: "strands-box" },
-      current,
-    ),
-    false,
-  );
-  assert.equal(
-    sameStagedDriverAcrossConfiguration({ ...current, configurationId: "B".repeat(64) }, current),
-    false,
-  );
-  assert.equal(
-    sameStagedDriverAcrossConfiguration({ ...current, configurationId: "a".repeat(63) }, current),
-    false,
-  );
-  assert.equal(sameStagedDriverAcrossConfiguration(undefined, current), false);
+  const matchesCurrent = (recorded) => sameStagedDriverAcrossConfiguration(recorded, current);
+  assert.equal(matchesCurrent(current), true);
+  assert.equal(matchesCurrent(reconfigured), true);
+  assert.equal(matchesCurrent({ ...reconfigured, id: "other-sandbox" }), false);
+  assert.equal(matchesCurrent({ ...reconfigured, implementation: "strands-box" }), false);
+  assert.equal(matchesCurrent({ ...current, configurationId: "B".repeat(64) }), false);
+  assert.equal(matchesCurrent({ ...current, configurationId: "a".repeat(63) }), false);
+  assert.equal(matchesCurrent(undefined), false);
   assert.equal(sameStagedDriverAcrossConfiguration(reconfigured, undefined), false);
 });
 
-test("staged standalone driver reconfiguration refuses launch of older revisions while allowing stop, retire, and cleanup", async () => {
+function stagedDriverSelection(sandboxDriver, proxyDriver, configurationId) {
+  return {
+    sandboxDriver,
+    credentialDeliveryRegistration: {
+      ref: {
+        id: sandboxDriver.id,
+        implementation: sandboxDriver.implementation,
+        configurationId,
+      },
+      require(capability) {
+        return capability === "sandbox" ? sandboxDriver : proxyDriver;
+      },
+    },
+  };
+}
+
+function stagedReconfigurationDrivers() {
   const events = [];
-  let targetRef;
-  let removedTarget;
-  const auth = {
-    method: "credential_source",
-    sourceId: "cs_reconfig_model",
-    sourceType: "static",
-    tokenServiceInstanceId: "tokens",
-  };
-  const grant = {
-    binary: "/usr/local/bin/node",
-    host: "api.openai.com",
-    ports: [{ from: 443, to: 443 }],
-  };
-  const request = {
-    binary: grant.binary,
-    host: grant.host,
-    ports: grant.ports,
-    requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
-  };
-  const binding = {
-    bindingRef: "model-reconfig",
-    sourceRef: { kind: "credential_source", namespaceId: tenant.id, id: auth.sourceId },
-    consumer: { kind: "model", providerId: "openai" },
-    projection: { environment: "OPENAI_API_KEY" },
-  };
-  const projection = {
-    bindingRef: binding.bindingRef,
-    environment: binding.projection.environment,
-    placeholder: { kind: "proxy", value: "proxy-placeholder" },
-  };
+  const targets = { provisioned: undefined, removed: undefined };
   const sandboxDriver = {
     ...nativeSandboxIdentity(),
     async workspaceNodePeerLabels({ revision }) {
-      return targetRef ? supervisorPeerLabels(revision.id) : undefined;
+      return targets.provisioned ? supervisorPeerLabels(revision.id) : undefined;
     },
     async provisionHarness() {
       assert.fail("staged deployment cannot use ordinary Sandbox provisioning");
@@ -2653,13 +2634,13 @@ test("staged standalone driver reconfiguration refuses launch of older revisions
     validateWorkspaceSetup() {},
     async provisionStagedHarness({ revision }) {
       events.push("provision-idle");
-      targetRef = {
+      targets.provisioned = {
         namespaceId: revision.namespaceId,
         agentId: revision.agentId,
         revisionId: revision.id,
         sandboxId: "sandbox-reconfig-1",
       };
-      return targetRef;
+      return targets.provisioned;
     },
     async observeNetworkPolicy() {
       return { state: "applied", matches: true, resourceVersion: "1", policyVersion: "1" };
@@ -2701,36 +2682,47 @@ test("staged standalone driver reconfiguration refuses launch of older revisions
     },
     async removeDeployment(_context, removal) {
       events.push("remove-bound");
-      removedTarget = removal.targetRef;
+      targets.removed = removal.targetRef;
     },
   };
-  const ownerConfigA = {
-    ref: {
-      id: sandboxDriver.id,
-      implementation: sandboxDriver.implementation,
-      configurationId: "a".repeat(64),
-    },
-    require(capability) {
-      return capability === "sandbox" ? sandboxDriver : proxyDriver;
-    },
+  return { sandboxDriver, proxyDriver, events, targets };
+}
+
+function stagedReconfigurationFixture(sandboxDriver, proxyDriver) {
+  const auth = {
+    method: "credential_source",
+    sourceId: "cs_reconfig_model",
+    sourceType: "static",
+    tokenServiceInstanceId: "tokens",
   };
-  const ownerConfigB = {
-    ref: {
-      id: sandboxDriver.id,
-      implementation: sandboxDriver.implementation,
-      configurationId: "b".repeat(64),
-    },
-    require(capability) {
-      return capability === "sandbox" ? sandboxDriver : proxyDriver;
-    },
+  const grant = {
+    binary: "/usr/local/bin/node",
+    host: "api.openai.com",
+    ports: [{ from: 443, to: 443 }],
   };
+  const request = {
+    ...grant,
+    requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
+  };
+  const binding = {
+    bindingRef: "model-reconfig",
+    sourceRef: { kind: "credential_source", namespaceId: tenant.id, id: auth.sourceId },
+    consumer: { kind: "model", providerId: "openai" },
+    projection: { environment: "OPENAI_API_KEY" },
+  };
+  const projection = {
+    bindingRef: binding.bindingRef,
+    environment: binding.projection.environment,
+    placeholder: { kind: "proxy", value: "proxy-placeholder" },
+  };
+  const original = stagedDriverSelection(sandboxDriver, proxyDriver, "a".repeat(64));
   const context = {
     harnessAuth: auth,
     async configureCredentialDeployment() {
       return { credentialProjections: [projection] };
     },
   };
-  const stagedRevision = {
+  const revision = {
     ...nativeSandboxRevision(sandboxDriver.id),
     agentId: "agent-reconfig",
     harnessAuth: auth,
@@ -2744,10 +2736,8 @@ test("staged standalone driver reconfiguration refuses launch of older revisions
     executionAdmission: { version: 8, mode: "standalone" },
     credentialDeployment: {
       proxyDriverId: proxyDriver.id,
-      driver: ownerConfigA.ref,
-      networkAccessPolicy: {
-        allowed: [{ binary: grant.binary, host: grant.host, ports: grant.ports }],
-      },
+      driver: original.credentialDeliveryRegistration.ref,
+      networkAccessPolicy: { allowed: [{ ...grant }] },
       bindings: [binding],
       injectionPolicies: [
         {
@@ -2757,21 +2747,32 @@ test("staged standalone driver reconfiguration refuses launch of older revisions
       ],
     },
   };
-  const { driver, gatewayName, key, markReady, objects, clients, prepare, read, revision } =
-    dedicatedFirstDeployFixture({
-      sandboxDriver,
-      credentialDeliveryRegistration: ownerConfigA,
-      context,
-      revision: stagedRevision,
-    });
+  return dedicatedFirstDeployFixture({ ...original, context, revision });
+}
+
+test("staged standalone driver reconfiguration refuses launch of older revisions while allowing stop, retire, and cleanup", async () => {
+  const { sandboxDriver, proxyDriver, events, targets } = stagedReconfigurationDrivers();
+  const {
+    driver,
+    gatewayName,
+    key,
+    markReady,
+    objects,
+    clients,
+    prepare,
+    read,
+    revision,
+    context,
+  } = stagedReconfigurationFixture(sandboxDriver, proxyDriver);
   await prepare();
   markReady(gatewayName);
-  await prepare();
+  const prepared = await prepare();
+  assert.equal(prepared.preparedForCredentialActivation, true);
   const targetName = driver.credentialDeploymentTargetName(revision);
-  assert.equal(read("ConfigMap", targetName).data.sandboxId, targetRef.sandboxId);
+  assert.equal(read("ConfigMap", targetName).data.sandboxId, targets.provisioned.sandboxId);
   assert.equal(objects.has(key("Deployment", gatewayName)), true);
 
-  const makeDriver = (selectedSandbox, selectedRegistration) => {
+  const makeDriver = (selection) => {
     const next = new KubernetesComputeDriver(
       routedOptions({
         runtime: {
@@ -2779,18 +2780,17 @@ test("staged standalone driver reconfiguration refuses launch of older revisions
           gatewayStorageClassName: "local-path",
         },
       }),
-      {
-        sandboxDriver: selectedSandbox,
-        credentialDeliveryRegistration: selectedRegistration,
-      },
+      selection,
     );
     next.apiClients = Promise.resolve(clients);
     return next;
   };
 
-  // Reconfiguring the same Sandbox Driver changes configurationId from A to B.
-  // Launching, activating, or observing the older revision must still fail closed.
-  const reconfiguredDriver = makeDriver(sandboxDriver, ownerConfigB);
+  // A new configuration of the same Driver can clean up the recorded revision.
+  // Launch and observation still require the original registration.
+  const reconfiguredDriver = makeDriver(
+    stagedDriverSelection(sandboxDriver, proxyDriver, "b".repeat(64)),
+  );
   const eventsBeforeRefused = events.length;
   await assert.rejects(
     reconfiguredDriver.prepareRevision(revision, context),
@@ -2806,13 +2806,11 @@ test("staged standalone driver reconfiguration refuses launch of older revisions
   );
   assert.equal(events.length, eventsBeforeRefused);
 
-  // Stopping, retiring, and withdrawing exposure for the older revision under the
-  // reconfigured driver (same id and implementation, different configurationId) succeed.
   await reconfiguredDriver.withdrawHarnessExposure(revision, new AbortController().signal);
   assert.equal(events.at(-1), "withdraw-exposure");
 
   await withYieldingComputeStop(() => reconfiguredDriver.stopRevision(revision));
-  assert.deepEqual(removedTarget, targetRef);
+  assert.deepEqual(targets.removed, targets.provisioned);
   assert.equal(objects.has(key("Deployment", gatewayName)), false);
   assert.equal(objects.has(key("ConfigMap", targetName)), false);
   assert.ok(events.includes("sandbox-cleanup"));
@@ -2822,74 +2820,59 @@ test("staged standalone driver reconfiguration refuses launch of older revisions
   await reconfiguredDriver.retireRevision(revision);
   assert.deepEqual(events.slice(eventsBeforeRetire), ["sandbox-cleanup"]);
 
-  // Stopping or retiring under a different driver implementation, different driver id,
-  // or missing credentialDeliveryRegistration must still fail closed.
-  const wrongImplSandbox = { ...sandboxDriver, implementation: "strands-box" };
-  const wrongImplProxy = { ...proxyDriver, implementation: "strands-box" };
-  const wrongImplDriver = makeDriver(wrongImplSandbox, {
-    ref: {
-      id: sandboxDriver.id,
-      implementation: "strands-box",
-      configurationId: "c".repeat(64),
-    },
-    require(capability) {
-      return capability === "sandbox" ? wrongImplSandbox : wrongImplProxy;
-    },
-  });
-  await assert.rejects(
-    wrongImplDriver.stopRevision(revision),
-    /pinned to another staged Driver registration/,
-  );
-  await assert.rejects(
-    wrongImplDriver.retireRevision(revision),
-    /pinned to another staged Driver registration/,
-  );
+  const withIdentity = (identity, configurationId) =>
+    stagedDriverSelection(
+      { ...sandboxDriver, ...identity },
+      { ...proxyDriver, ...identity },
+      configurationId,
+    );
+  const assertCleanupRefused = async (selection, expected) => {
+    const next = makeDriver(selection);
+    await assert.rejects(next.stopRevision(revision), expected);
+    await assert.rejects(next.retireRevision(revision), expected);
+  };
 
-  const wrongIdSandbox = { ...sandboxDriver, id: "other-sandbox-driver" };
-  const wrongIdProxy = { ...proxyDriver, id: "other-sandbox-driver" };
-  const wrongIdDriver = makeDriver(wrongIdSandbox, {
-    ref: {
-      id: "other-sandbox-driver",
-      implementation: sandboxDriver.implementation,
-      configurationId: "d".repeat(64),
-    },
-    require(capability) {
-      return capability === "sandbox" ? wrongIdSandbox : wrongIdProxy;
-    },
-  });
-  await assert.rejects(wrongIdDriver.stopRevision(revision), /pinned to another SandboxDriver/);
-  await assert.rejects(wrongIdDriver.retireRevision(revision), /pinned to another SandboxDriver/);
-
-  const unconfiguredDeliveryDriver = makeDriver(sandboxDriver, undefined);
-  await assert.rejects(
-    unconfiguredDeliveryDriver.stopRevision(revision),
+  await assertCleanupRefused(
+    withIdentity({ implementation: "strands-box" }, "c".repeat(64)),
     /pinned to another staged Driver registration/,
   );
-  await assert.rejects(
-    unconfiguredDeliveryDriver.retireRevision(revision),
+  await assertCleanupRefused(
+    withIdentity({ id: "other-sandbox-driver" }, "d".repeat(64)),
+    /pinned to another SandboxDriver/,
+  );
+  await assertCleanupRefused(
+    { sandboxDriver, credentialDeliveryRegistration: undefined },
     /pinned to another staged Driver registration/,
   );
 });
+
+function sharedOpenAiFixture(configuration, modelProtocol) {
+  return dedicatedFirstDeployFixture({
+    modelEndpoint: "https://models.example.test/v1",
+    modelProtocol,
+    revision: {
+      harness: { id: "openclaw", version: "1.0.0", mode: "embedded" },
+      configuration,
+      plugins: undefined,
+    },
+  });
+}
+
+async function prepareProviders(fixture) {
+  await fixture.prepare();
+  const rendered = [...fixture.objects.values()].filter(
+    (object) => object.kind === "ConfigMap" && object.data?.["openclaw.json"] !== undefined,
+  );
+  assert.equal(rendered.length, 1);
+  return JSON.parse(rendered[0].data["openclaw.json"]).models.providers;
+}
 
 test("shared providers render OpenClaw adapters and refuse unsupported Codex protocols", async () => {
   for (const protocol of ["openai-responses", "openai-completions"]) {
     const configuration = createHarnessConfiguration("openclaw", "gpt-5");
     configuration.models.providers.openai.api = protocol;
-    const fixture = dedicatedFirstDeployFixture({
-      modelEndpoint: "https://models.example.test/v1",
-      modelProtocol: protocol,
-      revision: {
-        harness: { id: "openclaw", version: "1.0.0", mode: "embedded" },
-        configuration,
-        plugins: undefined,
-      },
-    });
-    await fixture.prepare();
-    const rendered = [...fixture.objects.values()].filter(
-      (object) => object.kind === "ConfigMap" && object.data?.["openclaw.json"] !== undefined,
-    );
-    assert.equal(rendered.length, 1);
-    const provider = JSON.parse(rendered[0].data["openclaw.json"]).models.providers.openai;
+    const fixture = sharedOpenAiFixture(configuration, protocol);
+    const { openai: provider } = await prepareProviders(fixture);
     assert.equal(provider.baseUrl, "https://models.example.test/v1");
     assert.equal(provider.api, protocol);
     assert.equal(
@@ -2907,15 +2890,35 @@ test("shared providers render OpenClaw adapters and refuse unsupported Codex pro
   );
 });
 
-test("embedded subagent model rows cannot override the shared provider destination", async () => {
+function subagentConfiguration(baseUrl) {
   const configuration = createHarnessConfiguration("openclaw", "gpt-5");
   configuration.agents.defaults.subagents = { model: "openai/gpt-4.1" };
   configuration.agents.defaults.models["openai/gpt-4.1"] = { agentRuntime: { id: "openclaw" } };
   configuration.models.providers.openai.models.push({
     ...configuration.models.providers.openai.models[0],
     id: "gpt-4.1",
-    baseUrl: "https://api.openai.com/v1",
+    baseUrl,
   });
+  return configuration;
+}
+
+test("embedded subagent model rows cannot override the shared provider destination", async () => {
+  // The primary inherits the provider URL. Only the subagent spells out the default endpoint.
+  const source = subagentConfiguration("https://API.OpenAI.com:443/v1/");
+  const authored = structuredClone(source.models.providers.openai);
+  const admitted = sharedOpenAiFixture(source, "openai-responses");
+  const { openai } = await prepareProviders(admitted);
+  assert.equal(openai.baseUrl, "https://models.example.test/v1");
+  assert.deepEqual(openai.models, [
+    authored.models[0],
+    { ...authored.models[1], baseUrl: "https://models.example.test/v1" },
+  ]);
+  assert.equal(Object.hasOwn(openai.models[0], "baseUrl"), false);
+  assert.deepEqual(source.models.providers.openai, authored);
+  assert.deepEqual(admitted.revision.configuration.models.providers.openai, authored);
+
+  // Tamper with a separately admitted revision before its first preparation.
+  const configuration = subagentConfiguration("https://api.openai.com/v1");
   const fixture = dedicatedFirstDeployFixture({
     modelEndpoint: "https://models.example.test/v1",
     revision: {
@@ -2952,12 +2955,7 @@ test("shared OpenAI provider leaves a roster-selected Anthropic provider unchang
       plugins: undefined,
     },
   });
-  await fixture.prepare();
-  const document = [...fixture.objects.values()].find(
-    (object) => object.kind === "ConfigMap" && object.data?.["openclaw.json"] !== undefined,
-  );
-  assert.ok(document);
-  const providers = JSON.parse(document.data["openclaw.json"]).models.providers;
+  const providers = await prepareProviders(fixture);
   assert.equal(providers.anthropic.baseUrl, "https://api.anthropic.com");
   assert.equal(providers.openai.baseUrl, "https://unselected.example.test/v1");
   assert.doesNotMatch(fixture.revision.compute.admission ?? "", /model-provider:/);
