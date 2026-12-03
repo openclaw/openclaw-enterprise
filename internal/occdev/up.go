@@ -271,6 +271,9 @@ func Up(ctx context.Context, opts Options) (result error) {
 		if clusterCreationFailed {
 			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("cluster creation failed; verify and retry recorded cleanup"))
 		}
+		if clusterAttempted && cleanupErr == nil {
+			cleanupErr = r.verifyK3dImageVolumeAbsent(cleanupCtx, state)
+		}
 		if cleanupErr == nil {
 			cleanupErr = os.RemoveAll(directory)
 		}
@@ -349,7 +352,15 @@ func Up(ctx context.Context, opts Options) (result error) {
 		if sandboxDriver == "openshell" {
 			clusterImage = openShellK3sImage
 		}
-		clusterArgs = append(clusterArgs, "--image", clusterImage, "--servers", "1", "--agents", "0", "--network", state.ComposeProject+"_development", "--api-port", fmt.Sprintf("127.0.0.1:%d", port), "--k3s-arg", "--tls-san=k3d-"+state.Cluster+"-serverlb@server:*", "--k3s-arg", fmt.Sprintf("--kubelet-arg=eviction-hard=memory.available<100Mi,nodefs.available<%d%%,nodefs.inodesFree<5%%,imagefs.available<%d%%,imagefs.inodesFree<5%%@server:*", threshold, threshold), "--kubeconfig-update-default=false", "--kubeconfig-switch-context=false")
+		clusterArgs = append(clusterArgs,
+			"--image", clusterImage,
+			"--servers", "1", "--agents", "0",
+			"--network", state.ComposeProject+"_development",
+			"--api-port", fmt.Sprintf("127.0.0.1:%d", port),
+			"--k3s-arg", "--tls-san=k3d-"+state.Cluster+"-serverlb@server:*",
+			"--k3s-arg", fmt.Sprintf("--kubelet-arg=eviction-hard=memory.available<100Mi,nodefs.available<%d%%,nodefs.inodesFree<5%%,imagefs.available<%d%%,imagefs.inodesFree<5%%@server:*", threshold, threshold),
+			"--kubeconfig-update-default=false", "--kubeconfig-switch-context=false",
+		)
 		clusterArgs = append(clusterArgs, developmentImageGCArgs()...)
 		if err := r.createK3dCluster(ctx, clusterArgs...); err != nil {
 			// A create that k3d fully rolled back leaves nothing to clean up.

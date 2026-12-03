@@ -218,7 +218,7 @@ test(
   async (context) => {
     const selection = selectQaMatrix();
     validateQaInputs(selection);
-    const { createQaInstallation, prepareQaPluginCatalogs, createQaAgent } =
+    const { createQaInstallation, prepareQaPluginCatalogs, createQaAgent, cleanupQaScenario } =
       await import("../helpers/qa-installation.mjs");
     const { protectedText } = await import("../helpers/qa-secrets.ts");
     const { createQaReport } = await import("../helpers/qa-report.mjs");
@@ -535,12 +535,14 @@ test(
                     const step = (title, action) =>
                       stage(scenarioContext, cell, title, action, name);
                     const suffix = `-${name}`;
+                    const owner = { closed: false };
                     try {
                       const agent = await step(
                         "preset deployment and supported authentication",
                         async () => {
                           assert.ok(ready, "blocked by preset preparation failure");
                           return createQaAgent(f, preset, browser?.nativeOrigin, suffix, {
+                            owner,
                             apiKeyAuth: name === "codex-search-config" || name === "http-chat",
                             httpChat: name === "http-chat",
                           });
@@ -553,21 +555,7 @@ test(
                         }),
                       );
                     } finally {
-                      // Include partially provisioned Agents whose deployment threw.
-                      // Cleanup belongs to this worker, never another worker's Agent.
-                      const owned = f?.agents.find(
-                        (agent) => agent.preset === preset && agent.qaScenario === suffix,
-                      );
-                      if (owned && !owned.stopped) {
-                        await step("ordinary Agent cleanup", async () => {
-                          try {
-                            await stopQaAgent(f, owned);
-                          } catch (error) {
-                            f.retained = true;
-                            throw error;
-                          }
-                        });
-                      }
+                      await cleanupQaScenario(f, owner, step);
                     }
                   });
                 }

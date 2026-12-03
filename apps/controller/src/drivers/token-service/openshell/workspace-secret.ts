@@ -114,9 +114,6 @@ function conflict(): never {
 
 /** Reject any URL the Gateway would change, collapse or refuse before reserving a write. */
 function checkedEndpoints(client: CredentialClientSecretRegistration) {
-  if (client.kind !== "oauth2") {
-    throw new ResourceStateConflictError("This installation cannot store a signing key.");
-  }
   const urls = [...client.allowedTokenUrls].sort();
   if (
     urls.length < 1 ||
@@ -215,7 +212,7 @@ export class OpenShellClientSecrets {
     const operator = this.options.gateway.credentialClientForNamespace(workspace);
     if (!operator.revealSecret) {
       throw new DependencyUnavailableError(
-        "OAuth consent requires OpenShell operator Secret access.",
+        "Client custody requires OpenShell operator Secret access.",
       );
     }
     return operator.revealSecret.bind(operator);
@@ -318,7 +315,7 @@ export class OpenShellClientSecrets {
 
   /** The caller holds the Client row lock until the Gateway binds the Secret by ID. */
   async reference(
-    client: OAuthClientSecretInstance,
+    client: CredentialClientSecretInstance,
     workspace: string,
     endpoint: string,
     signal: AbortSignal,
@@ -331,9 +328,6 @@ export class OpenShellClientSecrets {
   }
 
   async rotate(client: CredentialClientSecretInstance, value: string, signal: AbortSignal) {
-    if (client.kind !== "oauth2") {
-      conflict();
-    }
     const placed = await this.current(client, signal);
     const updated = requireMatchingSecret(
       placed,
@@ -356,6 +350,14 @@ export class OpenShellClientSecrets {
   }
 
   async resolve(client: OAuthClientSecretInstance, signal: AbortSignal) {
+    // Enforce the public resolution boundary even for an untyped caller.
+    if (client.kind !== "oauth2") {
+      conflict();
+    }
+    return this.readValue(client, signal);
+  }
+
+  private async readValue(client: CredentialClientSecretInstance, signal: AbortSignal) {
     const placed = await this.current(client, signal);
     const value = await this.operator(placed.workspace)(placed.workspace, placed.name, signal);
     if (

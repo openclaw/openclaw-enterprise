@@ -4,7 +4,8 @@ import { createAuditDelivery } from "../../deploy/runtime/managed-runtime-audit/
 import {
   createToolAudit,
   registerCodexGuardianSubscription,
-} from "../../deploy/runtime/managed-runtime-audit/tools.mjs";
+  type GuardianEvent,
+} from "../../deploy/runtime/managed-runtime-audit/tools.ts";
 import { privateBootstrapDirectory } from "./bootstrap-installation.mjs";
 
 export type AuditPageEvent = AgentAuditPage["events"][number];
@@ -75,7 +76,9 @@ export async function createRuntimeAuditHarness(
 
   let currentSink: AuditSink | undefined = openSink();
   let currentTools: ToolAudit = openTools(currentSink);
-  let receiveGuardian!: (event: Record<string, unknown>) => void;
+  let receiveGuardian: (event: GuardianEvent) => void = () => {
+    throw new Error("Expected Codex Guardian subscription before delivering an event.");
+  };
   registerCodexGuardianSubscription(
     {
       agent: {
@@ -114,7 +117,7 @@ export async function createRuntimeAuditHarness(
     get tools(): ToolAudit {
       return currentTools;
     },
-    receiveGuardian(event: Record<string, unknown>) {
+    receiveGuardian(event: GuardianEvent) {
       return receiveGuardian(event);
     },
     createTools() {

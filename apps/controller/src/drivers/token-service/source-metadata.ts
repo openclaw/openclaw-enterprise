@@ -1,5 +1,7 @@
 import type {
   CredentialSourceReference,
+  GitHubAppInstallationCredentialSource,
+  GitHubAppInstallationScope,
   OAuthCredentialSource,
   SourceRegistrationInput,
   StaticCredentialSource,
@@ -65,4 +67,21 @@ export function buildOAuthSource(
     };
   }
   return { ...common, consent: { ...input.consent, ...scopes } };
+}
+
+export function buildGitHubAppSource(
+  input: Extract<SourceRegistrationInput, { type: "github-app-installation" }>,
+  ref: CredentialSourceReference,
+  tokenServiceInstanceId: string,
+  scope: GitHubAppInstallationScope,
+  state: "ready" | "registering",
+): GitHubAppInstallationCredentialSource {
+  return {
+    ...sourceMetadata(ref, input.name, tokenServiceInstanceId),
+    type: "github-app-installation",
+    state,
+    clientId: input.clientId,
+    scope,
+    createdAt: new Date().toISOString(),
+  };
 }

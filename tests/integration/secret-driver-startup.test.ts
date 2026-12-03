@@ -219,6 +219,7 @@ test("TokenService startup keeps marker ownership with the selected private Secr
     owner.registerClientSecret(
       {
         kind: "github-app",
+        allowedTokenUrls: ["https://api.github.com/app/installations/12345/access_tokens"],
         id: `ccr_${randomUUID()}`,
         tokenServiceInstanceId: initialInstance,
         appId: "123",

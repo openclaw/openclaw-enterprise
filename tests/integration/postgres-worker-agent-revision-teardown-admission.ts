@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import type { RepositoryCredentialRuntimeBinding } from "../../packages/contracts/src/index.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import {
@@ -20,8 +21,12 @@ export function testRepositoryAdmission(setup: RevisionSetup) {
     async (context) => {
       const repository = repositoryBoundary();
       const fixture = await setup(context, { repoDriver: repository.driver });
+      // The fixture Driver resolves 60 seconds. Give the revision less time.
+      const deadlineWallMs = Date.now() + 58_000;
       const { candidate } = await fixture.admitInitialRevision("repository-ordering", {
-        revision: { repositoryCredentials: repository.snapshot },
+        revision: {
+          repositoryCredentials: { ...repository.snapshot, deadlineWallMs },
+        },
       });
       const open = repository.driver.open;
       repository.driver.open = async (input, signal) => {
@@ -33,7 +38,9 @@ export function testRepositoryAdmission(setup: RevisionSetup) {
         assert.equal(attempt.admissionId, input.admissionId);
         assert.equal(attempt.repositoryRef, input.binding.repositoryRef);
         assert.equal(attempt.durationSeconds, input.durationSeconds);
-        assert.equal(attempt.deadlineWallMs, input.deadlineWallMs);
+        assert.ok(input.durationSeconds >= 1 && input.durationSeconds <= 58);
+        assert.equal(attempt.deadlineWallMs, deadlineWallMs);
+        assert.equal(input.deadlineWallMs, deadlineWallMs);
         return open(input, signal);
       };
       const material: string[] = [];
@@ -73,6 +80,122 @@ export function testRepositoryAdmission(setup: RevisionSetup) {
       );
       assert.equal(JSON.stringify(persisted.rows).includes(bearer), false);
       assert.equal(JSON.stringify(events).includes(bearer), false);
+    },
+  );
+
+  test(
+    "an expired repository open reply is disposed before a fresh session reaches Compute",
+    requiresPostgres,
+    async (context) => {
+      const repository = repositoryBoundary({ firstSessionLifetimeMs: 100 });
+      const fixture = await setup(context, { repoDriver: repository.driver });
+      const deadlineWallMs = Date.now() + 120_000;
+      const { candidate } = await fixture.admitInitialRevision("repository-expired-open", {
+        revision: {
+          repositoryCredentials: { ...repository.snapshot, deadlineWallMs },
+        },
+      });
+      const open = repository.driver.open;
+      async function readRetirement(admissionId: string) {
+        const attempts = await repositoryAttempts(fixture, candidate);
+        const attempt = attempts.find((entry) => entry.admissionId === admissionId);
+        const receipt = await fixture.state.read((view) =>
+          view.repositorySessions.findBrokerReceipt(admissionId),
+        );
+        return { attempt, receipt };
+      }
+
+      let expired:
+        | {
+            admissionId: string;
+            sessionId: string;
+            deadlineWallMs: number;
+            bearer: string;
+          }
+        | undefined;
+      let retirementAtRetry: Awaited<ReturnType<typeof readRetirement>> | undefined;
+      repository.driver.open = async (input, signal) => {
+        if (expired !== undefined) {
+          retirementAtRetry = await readRetirement(expired.admissionId);
+          return open(input, signal);
+        }
+        const result = await open(input, signal);
+        assert.equal(result.kind, "created");
+        assert.equal(result.session.state, "OPEN");
+        assert.deepEqual(result.session.binding, input.binding.grant);
+        // Deliver the broker's genuine first reply after its own deadline
+        // while the revision grant still permits a fresh admission.
+        while (result.session.deadlineWallMs > Date.now()) {
+          await delay(result.session.deadlineWallMs - Date.now());
+        }
+        assert.equal(input.deadlineWallMs, deadlineWallMs);
+        assert.ok(Date.now() < deadlineWallMs, "the revision grant is still valid");
+        expired = {
+          admissionId: input.admissionId,
+          sessionId: result.session.sessionId,
+          deadlineWallMs: result.session.deadlineWallMs,
+          bearer: result.files.bearer,
+        };
+        return result;
+      };
+
+      const material: {
+        binding: RepositoryCredentialRuntimeBinding;
+        receivedAt: number;
+      }[] = [];
+      await fixture.start({
+        ...fixture.compute,
+        async prepareRevision(revision, deploymentContext) {
+          const receivedAt = Date.now();
+          for (const binding of deploymentContext?.repositoryCredentials ?? []) {
+            material.push({ binding, receivedAt });
+          }
+          return fixture.compute.prepareRevision(revision, deploymentContext);
+        },
+      });
+      const completed = await fixture.work(candidate, "succeeded");
+      const stale = required(expired, "expired reply");
+      assert.ok(
+        material.every(
+          ({ binding }) =>
+            binding.sessionId !== stale.sessionId &&
+            (binding.kind !== "new" || binding.files.bearer !== stale.bearer),
+        ),
+        "expired repository material reached Compute",
+      );
+      assert.equal(completed.attempt_count, 2);
+
+      assert.deepEqual(
+        repository.calls.map(({ operation }) => operation),
+        ["open", "close", "open"],
+      );
+      const [first, close, retry] = repository.calls;
+      assert.equal(first?.operation, "open");
+      assert.equal(close?.operation, "close");
+      assert.equal(close.sessionId, stale.sessionId);
+      assert.equal(retry?.operation, "open");
+      assert.notEqual(retry.input.admissionId, first.input.admissionId);
+      assert.deepEqual(retry.input.binding, first.input.binding);
+      assert.equal(retry.input.deadlineWallMs, first.input.deadlineWallMs);
+
+      const { attempt: retired, receipt } = required(retirementAtRetry, "disposal before retry");
+      assert.equal(retired?.phase, "disposed");
+      assert.equal(retired.sessionId, stale.sessionId);
+      assert.equal(receipt?.state, "disposed");
+      assert.equal(receipt.sessionId, stale.sessionId);
+      assert.equal(receipt.deadlineWallMs, stale.deadlineWallMs);
+
+      assert.equal(material.length, 1);
+      const { binding, receivedAt } = required(material[0], "fresh repository material");
+      assert.equal(binding.kind, "new");
+      const attempts = await repositoryAttempts(fixture, candidate);
+      const fresh = required(
+        attempts.find(({ admissionId }) => admissionId === retry.input.admissionId),
+        "fresh admission",
+      );
+      assert.equal(fresh.phase, "open");
+      assert.equal(binding.sessionId, fresh.sessionId);
+      assert.ok(binding.deadlineWallMs > receivedAt, "the replacement is valid at Compute");
     },
   );
 

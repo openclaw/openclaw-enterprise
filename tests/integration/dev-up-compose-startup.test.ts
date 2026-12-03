@@ -1307,10 +1307,11 @@ test("development cleanup without selectors stops Docker when no state is record
   delete fixture.env.OCC_DEVELOPMENT_COMPUTE_DRIVER;
   delete fixture.env.OCC_DEVELOPMENT_CONTROL_PLANE;
   delete fixture.env.OCC_DEVELOPMENT_SANDBOX_DRIVER;
-  const directory = fixture.env.OCC_DEVELOPMENT_STATE_DIRECTORY;
-  assert.ok(directory, "expected the fixture state directory");
+  delete fixture.env.OCC_DEVELOPMENT_STATE_DIRECTORY;
+  fixture.env.TMPDIR = fixture.directory;
+  const directory = join(fixture.directory, "openclaw-development");
 
-  // Only an absent state directory sends an unselected cleanup to Compose.
+  // Only an absent default state directory sends an unselected cleanup to Compose.
   const result = await runDevDown(fixture.env);
   assert.equal(result.status, 0, result.stderr);
   assert.ok(
@@ -1333,8 +1334,9 @@ test("development cleanup without selectors refuses an unusable state directory"
   delete fixture.env.OCC_DEVELOPMENT_COMPUTE_DRIVER;
   delete fixture.env.OCC_DEVELOPMENT_CONTROL_PLANE;
   delete fixture.env.OCC_DEVELOPMENT_SANDBOX_DRIVER;
-  const directory = fixture.env.OCC_DEVELOPMENT_STATE_DIRECTORY;
-  assert.ok(directory, "expected the fixture state directory");
+  delete fixture.env.OCC_DEVELOPMENT_STATE_DIRECTORY;
+  fixture.env.TMPDIR = fixture.directory;
+  const directory = join(fixture.directory, "openclaw-development");
   await mkdir(directory, { mode: 0o700 });
   await writeFile(join(directory, "state.json"), "{", { mode: 0o600 });
 
@@ -1362,9 +1364,10 @@ test("development cleanup with Compose options keeps the Docker profile", async 
   delete fixture.env.OCC_DEVELOPMENT_COMPUTE_DRIVER;
   delete fixture.env.OCC_DEVELOPMENT_CONTROL_PLANE;
   delete fixture.env.OCC_DEVELOPMENT_SANDBOX_DRIVER;
-  // Even a present state directory does not redirect explicit Compose options.
-  const directory = fixture.env.OCC_DEVELOPMENT_STATE_DIRECTORY;
-  assert.ok(directory, "expected the fixture state directory");
+  delete fixture.env.OCC_DEVELOPMENT_STATE_DIRECTORY;
+  fixture.env.TMPDIR = fixture.directory;
+  // Even a present default state directory does not redirect explicit Compose options.
+  const directory = join(fixture.directory, "openclaw-development");
   await mkdir(directory, { mode: 0o700 });
 
   const result = await runCommand(fixture.cli, ["dev", "down", "--", ...composeOptions(fixture)], {

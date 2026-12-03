@@ -76,12 +76,9 @@ export function mergeCredentialSourceBindings(
   ];
 }
 
+/** The server marks each listed Source whose Template a direct binding accepts. */
 export function isEligibleDirectTemplateSource(source: CredentialSourceSummary): boolean {
-  return (
-    source.state === "ready" &&
-    source.connectionTemplateId !== undefined &&
-    (source.type === "static" || source.type === "oauth2-refresh-token")
-  );
+  return source.state === "ready" && source.directCapable === true;
 }
 
 export function formatDirectSourceLabel(source: CredentialSourceSummary): string {
@@ -465,7 +462,11 @@ export function createDirectCredentialSourcesEditor(
     setStatusTone(listStatus, null);
     listStatus.textContent = eligible.length
       ? "Listing confirms read access. Saving the Agent checks Credential Source operate permission."
-      : "No ready template-associated Credential Sources are readable in this Namespace. Create one in Credentials first.";
+      : sources.some(
+            (source) => source.state === "ready" && source.connectionTemplateId !== undefined,
+          )
+        ? "None of the ready template-associated Credential Sources readable in this Namespace can be attached directly."
+        : "No ready template-associated Credential Sources are readable in this Namespace. Create one in Credentials first.";
   }
 
   async function loadSources(force = false) {
@@ -536,6 +537,9 @@ export function createDirectCredentialSourcesEditor(
           environment: row.envInput.value.trim(),
         }))
         .filter((entry) => entry.sourceId.length > 0 && entry.environment.length > 0),
+    /** The name the rows show for a Source, when the Source list has it. */
+    sourceName: (sourceId: string): string | undefined =>
+      sources.find((source) => source.id === sourceId)?.name,
     validate: () => {
       for (const row of rows) {
         row.touched = true;
