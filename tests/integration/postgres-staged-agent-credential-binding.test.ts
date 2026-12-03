@@ -5614,13 +5614,14 @@ test(
         assert.match(reservedName.error.message, /reserved environment variable name/);
 
         // An Agent with both a Plugin and a direct binding is not told that only the Plugin failed.
+        // OpenShell enforces both, so a pair that refuses the policy stands in for a refusal.
         await setPluginCollisionEnvironment("CRM_PLUGIN_TOKEN");
         const pluginAndDirect = await directRequest(
           "POST",
           `${directBase}/agents/${pluginCollisionAgent.id}/deploy`,
           {},
           409,
-          defaultOpenShellApp,
+          createApp(unsupportedController),
         );
         assert.match(
           pluginAndDirect.error.message,
