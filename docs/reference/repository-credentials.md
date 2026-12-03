@@ -1,13 +1,15 @@
 # Repository credentials
 
-OCC saves each approved HTTPS repository grant with the Agent revision.
-See [setup](../guides/repository-credentials.md) and [credential delivery](../design/credential-proxy-architecture.md).
+OpenClaw Control Plane (OCC) saves HTTPS grants with the Agent revision. Each
+binding names a repository and an approved profile. See [setup](../guides/repository-credentials.md) and
+[credential delivery](../design/credential-proxy-architecture.md).
 
 ## Native OpenShell Git with TokenService
 
-Dedicated Codex Agents can share a short-lived Namespace token. The OpenShell
-Credential Proxy injects it only for each Agent’s [approved operations](repository-credentials/access-levels.md).
-See [GitHub App setup](../guides/repository-credentials.md#set-github-app-access-for-an-openshell-agent).
+Dedicated Codex and Dedicated OpenClaw (service mode) can share a short-lived
+installation token. The OpenShell Credential Proxy injects it only for each Agent's
+[approved operations](repository-credentials/access-levels.md). See
+[GitHub App setup](../guides/repository-credentials.md#set-github-app-access-for-an-openshell-agent).
 
 With [OpenShell custody](credential-sources/openshell.md#github-app-custody),
 register the App Client in the Agent's Namespace. Keep the API running for
@@ -17,8 +19,9 @@ register the App Client in the Agent's Namespace. Keep the API running for
 
 ## Prepared Git through the repository sender
 
-The broker and its exact-ref and draft-PR features sit outside Credential Design
-1.0. The broker runs independently of `LegacyEgressProxyDriver`.
+This separate no-Sandbox broker is outside Credential Design 1.0. It does not
+depend on `LegacyEgressProxyDriver`. Its exact-ref and draft-PR features are
+not part of Source-backed 1.0 Git.
 
 Prepared native Git requires a dedicated Codex Harness (API key or ChatGPT
 service account) and Kubernetes Compute without a Sandbox Driver. Git presents

@@ -22,6 +22,7 @@ import type {
 } from "@openclaw-enterprise/contracts";
 import {
   ActivationPendingError,
+  CredentialDeploymentFailedError,
   CredentialWithdrawalRefusedError,
   DependencyUnavailableError,
   SandboxGatewayUnauthorizedError,
@@ -57,7 +58,7 @@ import type {
   OpenShellProviderResponse,
   OpenShellSandboxResponse,
 } from "../sandbox/openshell-gateway-client.ts";
-import type { OpenShellNativeProvider } from "../token-service/openshell.ts";
+import type { OpenShellNativeProvider } from "../token-service/openshell/driver.ts";
 import {
   confirmSandboxAbsent,
   gatewayIdentityRefusal,
@@ -1031,10 +1032,13 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       return { state: "ready" };
     } catch (error) {
       context.signal.throwIfAborted();
+      if (error instanceof CredentialDeploymentFailedError) {
+        return { state: "failed", code: error.code };
+      }
       if (error instanceof OpenShellCredentialDeliveryRefusedError) {
         return { state: "failed", code: "NATIVE_CREDENTIAL_DEPLOYMENT_REFUSED" };
       }
-      if (statusCode(error) === 5) {
+      if (error instanceof ActivationPendingError || statusCode(error) === 5) {
         return { state: "pending" };
       }
       if (error instanceof OpenShellAdmissionLimitError) {

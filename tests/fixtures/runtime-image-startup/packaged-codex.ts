@@ -213,6 +213,18 @@ export async function probePackagedCodex(
     "Codex platform binary must stay executable.",
   );
   assert.equal(platformInventoryEntry.sha256, platformBinarySha256);
+  if (!historicalCodex) {
+    const host = resolve(dirname(realpathSync(platformBinary)), "codex-code-mode-host");
+    const hostPath = relative("/app/node_modules/openclaw", host);
+    const entry = inventory.map(read).find((item) => item.path === hostPath);
+    assert.ok(entry, "The final runtime inventory must include codex-code-mode-host.");
+    const { accessSync, constants, statSync } = process.getBuiltinModule("node:fs");
+    const info = statSync(host);
+    assert.ok(info.isFile(), "The stock Code Mode host must be a regular file.");
+    accessSync(host, constants.X_OK);
+    assert.equal(entry.mode, info.mode & 0o777);
+    assert.equal(entry.sha256, createHash("sha256").update(readFileSync(host)).digest("hex"));
+  }
   // Codex runs its bundled bubblewrap. A bwrap on PATH would make Codex probe
   // --unshare-user --unshare-net at start, which the reviewed seccomp profile
   // denies, and log a false user-namespace error.

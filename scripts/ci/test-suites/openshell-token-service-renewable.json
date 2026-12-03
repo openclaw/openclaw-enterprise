@@ -26,13 +26,17 @@
     {
       "path": "tests/integration/postgres-openshell-oauth-clients.test.ts",
       "expectedTests": [
-        "OpenShell renews confidential OAuth Template grants and reuses the registered Client secret"
+        "OpenShell renews confidential OAuth Template grants and reuses the registered Client secret",
+        "OpenShell requires reconnection for delivery after the issuer rejects a refresh grant",
+        "OpenShell retires an OAuth Source while its Workspace is terminating"
       ]
     },
     {
       "path": "tests/integration/postgres-openshell-github-app.test.ts",
       "expectedTests": [
-        "OpenShell mints and renews a finite GitHub installation token with a shared Workspace signing key"
+        "OpenShell mints and renews a finite GitHub installation token with a shared Workspace signing key",
+        "OpenShell rechecks recipient access after waiting for the Namespace lock",
+        "OpenShell rejects unverified and replaced GitHub signing keys before publishing a Source"
       ]
     }
   ]

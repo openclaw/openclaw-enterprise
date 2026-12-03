@@ -2,49 +2,35 @@ import { isDeepStrictEqual } from "node:util";
 
 import type {
   CredentialRefreshStatus,
-  CredentialSource,
   OAuthConnectionRegistration,
 } from "@openclaw-enterprise/contracts";
 import { DependencyUnavailableError, ResourceStateConflictError } from "@openclaw-enterprise/occ";
 import { asRecord } from "@openclaw-enterprise/utils";
 
-import { openShellSourceCredentialEnvironment } from "../../backends/openshell.ts";
-import type {
-  OpenShellRefreshClient,
-  OpenShellGatewayClient,
-  OpenShellProviderProfile,
-  OpenShellProviderRefreshConfig,
-  OpenShellRefreshStatus,
-  OpenShellStoredProviderProfile,
-} from "../sandbox/openshell-gateway-client.ts";
+import {
+  OAUTH2_REFRESH_TOKEN_STRATEGY,
+  type OpenShellGatewayClient,
+  type OpenShellProfileCredentialRefresh,
+  type OpenShellProviderRefreshConfig,
+  type OpenShellRefreshClient,
+  type OpenShellRefreshStatus,
+  type OpenShellStoredProviderProfile,
+} from "../../sandbox/openshell-gateway-client.ts";
 
-function assertRefreshClient(
+export function requireRefreshSupport(
   client: OpenShellGatewayClient,
 ): asserts client is OpenShellGatewayClient & OpenShellRefreshClient {
   if (
     !client.configureProviderRefresh ||
     !client.rotateProviderCredential ||
-    !client.getProviderRefreshStatus ||
-    !client.deleteProviderRefresh
+    !client.getProviderRefreshStatus
   ) {
     throw new DependencyUnavailableError(
       "The OpenShell Gateway does not support native credential management.",
     );
   }
 }
-export function custodyClient(client: OpenShellGatewayClient): OpenShellRefreshClient {
-  assertRefreshClient(client);
-  return client;
-}
 
-export function nativeCredentialKey(source: Pick<CredentialSource, "id" | "type">) {
-  return source.type === "github-app-installation"
-    ? "GITHUB_TOKEN"
-    : openShellSourceCredentialEnvironment(source.id);
-}
-
-/** The qualified sender binds a Workspace Secret to the exact HTTPS endpoint.
- * It requires direct egress and does not enforce a public-address-only destination. */
 export function supportsOpenShellRenewal({
   tokenUrl,
   method,
@@ -54,8 +40,12 @@ export function supportsOpenShellRenewal({
   readonly method: OAuthConnectionRegistration["tokenEndpointAuthMethod"];
   readonly requirePublicAddresses: boolean;
 }) {
-  const url = URL.parse(tokenUrl);
-  return !requirePublicAddresses && url?.protocol === "https:" && method !== "none";
+  // OCC currently checks that MCP-discovered token endpoints resolve only to
+  // public addresses on each request. The Gateway resolves the host independently.
+  if (requirePublicAddresses) {
+    return false;
+  }
+  return URL.parse(tokenUrl)?.protocol === "https:" && method !== "none";
 }
 
 export function oauthRefresh(
@@ -68,67 +58,45 @@ export function oauthRefresh(
     throw new ResourceStateConflictError("The OAuth Client does not match the registered secret.");
   }
   return {
-    strategy: "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_OAUTH2_REFRESH_TOKEN",
+    strategy: OAUTH2_REFRESH_TOKEN_STRATEGY,
     tokenUrl: registration.tokenUrl,
-    material: {
-      client_id: registration.clientId,
-      token_endpoint_auth_method: registration.tokenEndpointAuthMethod,
-      refresh_token: refreshToken,
-      ...(registration.resource && { resource: registration.resource }),
+    inputs: {
+      parameters: {
+        client_id: registration.clientId,
+        token_endpoint_auth_method: registration.tokenEndpointAuthMethod,
+        ...(registration.resource && { resource: registration.resource }),
+      },
+      inlineSecrets: { refresh_token: refreshToken },
+      workspaceSecretNames: secretName === undefined ? {} : { client_secret: secretName },
     },
-    secretMaterialKeys: confidential ? ["refresh_token", "client_secret"] : ["refresh_token"],
-    materialSecrets: secretName === undefined ? {} : { client_secret: secretName },
   };
 }
 
-export function renewableProfile(
-  id: string,
-  environment: string,
-  annotations: Readonly<Record<string, string>>,
+/** The profile declares the required inputs. Only ConfigureProviderRefresh receives their values. */
+export function refreshDeclaration(
   refresh: OpenShellProviderRefreshConfig,
-): OpenShellProviderProfile {
+): OpenShellProfileCredentialRefresh {
+  const { parameters, inlineSecrets, workspaceSecretNames } = refresh.inputs;
+  const secretNames = [...Object.keys(inlineSecrets), ...Object.keys(workspaceSecretNames)];
   return {
-    id,
-    displayName: "OpenClaw Enterprise renewable credential",
-    category: "PROVIDER_PROFILE_CATEGORY_OTHER",
-    credentials: [
-      {
-        name: environment,
-        envVars: [environment],
-        required: true,
-        authStyle: "bearer",
-        headerName: "authorization",
-        refresh: {
-          strategy: refresh.strategy,
-          tokenUrl: refresh.tokenUrl,
-          material: [...Object.keys(refresh.material), ...Object.keys(refresh.materialSecrets)].map(
-            (name) => ({
-              name,
-              required: true,
-              secret: refresh.secretMaterialKeys.includes(name),
-            }),
-          ),
-        },
-      },
+    strategy: refresh.strategy,
+    tokenUrl: refresh.tokenUrl,
+    material: [
+      ...Object.keys(parameters).map((name) => ({ name, required: true, secret: false })),
+      ...secretNames.map((name) => ({ name, required: true, secret: true })),
     ],
-    endpoints: [],
-    binaries: [],
-    inferenceCapable: false,
-    annotations,
   };
 }
 
 export function checkRenewableProfile(
   stored: OpenShellStoredProviderProfile,
-  source: CredentialSource,
+  key: string,
   expected?: OpenShellProviderRefreshConfig,
 ) {
   const definition = stored.definition;
   const credentials = Array.isArray(definition?.credentials) ? definition.credentials : [];
   const credential = asRecord(credentials[0]);
   const refresh = asRecord(credential?.refresh);
-  const strategy = "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_OAUTH2_REFRESH_TOKEN";
-  const key = nativeCredentialKey(source);
   if (
     !definition ||
     definition.inference_capable === true ||
@@ -143,7 +111,7 @@ export function checkRenewableProfile(
     credential.auth_style !== "bearer" ||
     credential.header_name !== "authorization" ||
     credential.stable_placeholder === true ||
-    refresh?.strategy !== strategy ||
+    refresh?.strategy !== OAUTH2_REFRESH_TOKEN_STRATEGY ||
     (expected && refresh.token_url !== expected.tokenUrl)
   ) {
     throw new ResourceStateConflictError(
@@ -154,17 +122,15 @@ export function checkRenewableProfile(
 
 export function nativeRefreshStatus(
   status: OpenShellRefreshStatus | undefined,
-  source: CredentialSource,
-  providerId: string,
-  name: string,
+  provider: { readonly id: string; readonly name: string },
+  credentialKey: string,
 ): CredentialRefreshStatus {
-  const strategy = "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_OAUTH2_REFRESH_TOKEN";
   if (
     !status ||
-    status.providerId !== providerId ||
-    status.provider !== name ||
-    status.credentialKey !== nativeCredentialKey(source) ||
-    status.strategy !== strategy
+    status.providerId !== provider.id ||
+    status.provider !== provider.name ||
+    status.credentialKey !== credentialKey ||
+    status.strategy !== OAUTH2_REFRESH_TOKEN_STRATEGY
   ) {
     throw new ResourceStateConflictError(
       "OpenShell returned no matching credential refresh state.",

@@ -15,6 +15,7 @@ import {
   type GitHubRepositoryRegistry,
 } from "../drivers/repo/github/access/registry.ts";
 import { StrandsBoxSandboxDriver } from "../drivers/sandbox/strands-box.ts";
+import { gitOperationsForGrant } from "../drivers/sandbox/strands-box-config.ts";
 import {
   STOCK_RESPONSES_MATCH,
   supportsStockPolicy,
@@ -47,32 +48,14 @@ export function strandsBoxRepositoryCredentialRequests(
   ) {
     throw new Error("Expected finite canonical Git-only repository grants.");
   }
-  return grants.flatMap(({ repository, access }) => {
-    const root = `/${repository}.git`;
-    const matches: DeploymentRequestMatch[] = [
-      {
-        subject: "agent",
-        host: "github.com",
-        ports: [{ from: 443, to: 443 }],
-        requestPolicy: { type: "http", method: "GET", path: `${root}/info/refs` },
-      },
-      {
-        subject: "agent",
-        host: "github.com",
-        ports: [{ from: 443, to: 443 }],
-        requestPolicy: { type: "http", method: "POST", path: `${root}/git-upload-pack` },
-      },
-    ];
-    if (access === "write") {
-      matches.push({
-        subject: "agent",
-        host: "github.com",
-        ports: [{ from: 443, to: 443 }],
-        requestPolicy: { type: "http", method: "POST", path: `${root}/git-receive-pack` },
-      });
-    }
-    return matches;
-  });
+  return grants.flatMap(({ repository, access }) =>
+    gitOperationsForGrant(repository, access).map((operation): DeploymentRequestMatch => ({
+      subject: "agent",
+      host: "github.com",
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http", ...operation },
+    })),
+  );
 }
 
 export function strandsBoxPullRequestCreationRequest(repository: string): DeploymentRequestMatch {

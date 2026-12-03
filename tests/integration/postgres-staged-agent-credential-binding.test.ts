@@ -33,7 +33,7 @@ import {
   managedMcpInstalls,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import { refreshCodexOAuthGrant } from "../../apps/controller/src/drivers/token-service/codex-device-authorization.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import {
@@ -2672,6 +2672,15 @@ test(
           : undefined;
       });
       assert.equal(pending.completedAt, undefined);
+      const selectChat = () =>
+        nativeController.resolveAgentChat(principal.id, dedicatedId, namespaceId);
+      // Only a Box binding's pending withdrawal gates chat. OpenShell keeps
+      // its existing chat behavior while the model withdrawal is pending.
+      assert.equal(
+        (await selectChat()).revision?.id,
+        revision.id,
+        "a pending model withdrawal outside Box must preserve chat",
+      );
       assert.equal(nativeTransport.actions.includes("provider-detached"), false);
       const nativeProvider = openShellProviderName(nativeSource.id);
       assert.deepEqual((nativeTransport.sandbox(sandboxName)!.spec as Wire).providers, [
@@ -2730,6 +2739,11 @@ test(
         return status.state === "revoked" ? status : undefined;
       });
       assert.equal(revoked.revisionId, revision.id);
+      assert.equal(
+        (await selectChat()).revision?.id,
+        revision.id,
+        "an in-place revoked model withdrawal outside Box must preserve chat",
+      );
       const sequence = ["policy-reduced", "policy-loaded", "provider-detached", "revoked-observed"];
       let previous = -1;
       for (const action of sequence) {
@@ -3262,6 +3276,8 @@ test(
             async () => (await row())?.state === "revoked",
           );
           assert.equal((await row())?.lastReason, "WITHDRAWAL_REVISION_RETIRED");
+          // Revocation follows a confirmed Stop, so no chat endpoint returns.
+          assert.equal((await selectChat()).revision, undefined);
         });
         agentGrant.agentId = other.id;
         const replacement = await loadInstallationFile(subtest, stagedConfig());

@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 
 import { scheduleTokenServiceMaintenance } from "../../apps/controller/src/composition/token-service.ts";
+import { OpenShellCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/openshell.ts";
 import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
 import { openShellProviderName } from "../../apps/controller/src/backends/openshell.ts";
+import { CredentialDeliveryFailedError } from "../../packages/occ/src/index.ts";
 import {
   fixtureAppId,
   fixtureInstallationId,
@@ -12,6 +14,7 @@ import {
   sharedRsaKeyPair,
   sharedRsaPrivateKeyPem,
 } from "../fixtures/repository-credentials/shared-keys.ts";
+import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
 import { waitFor } from "../helpers/wait-for.ts";
 import { startOpenShellGitHubIssuer } from "../helpers/openshell-github-app-issuer.ts";
 import {
@@ -19,7 +22,66 @@ import {
   createPostgresOpenShellTokenService,
 } from "../helpers/postgres-openshell-token-service.ts";
 
-type Fixture = Awaited<ReturnType<typeof createPostgresOpenShellTokenService>>;
+const options = {
+  skip:
+    process.env.OCC_TEST_OPENSHELL_TOKEN_SERVICE_RENEWABLE === "1"
+      ? false
+      : "requires a disposable PostgreSQL database, exclusive loopback OpenShell Gateway and controlled HTTPS issuer",
+  timeout: 120_000,
+};
+
+async function createFixture(t: TestContext, database: { repeatableRead?: true } = {}) {
+  const fixture = await createPostgresOpenShellTokenService(t, {
+    ...database,
+    operatorTls: true,
+    startGitHubIssuer: startOpenShellGitHubIssuer,
+  });
+  const { github, client, verifier } = fixture;
+  assert.ok(github);
+  assert.ok(client instanceof GrpcOpenShellGatewayClient);
+  assert.ok(verifier instanceof GrpcOpenShellGatewayClient);
+  return { ...fixture, github, client, verifier };
+}
+
+type Fixture = Awaited<ReturnType<typeof createFixture>>;
+
+function appInput({ github, namespaceId }: Fixture) {
+  return {
+    kind: "github-app" as const,
+    namespaceId,
+    displayName: "Controlled GitHub App",
+    appId: fixtureAppId,
+    privateKey: github.github.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+  };
+}
+
+async function registerApp(t: TestContext, fixture: Fixture) {
+  const { client, inject, namespaceId, verifier, workspace } = fixture;
+  const input = appInput(fixture);
+  const creation = t.mock.method(client, "createSecret");
+  const registered = await inject("POST", "/credential-clients", input);
+  creation.mock.restore();
+  assert.equal(registered.statusCode, 201, "Register the verified App signing key");
+  assert.ok(!registered.body.includes("PRIVATE KEY") && !registered.body.includes("backendRef"));
+  const secret = await creation.mock.calls[0]?.result;
+  assert.ok(secret);
+  assert.deepEqual(secret.allowedEndpoints, []);
+  // A PEM includes line breaks. Check the exact stored bytes without printing the key on failure.
+  assert.ok((await verifier.revealSecret(workspace, secret.name, t.signal)) === input.privateKey);
+  const clientId: string = registered.json().data.id;
+  return {
+    clientId,
+    clientPath: `/credential-clients/${clientId}`,
+    secret,
+    base: `/namespaces/${namespaceId}/credential-sources`,
+    selected: {
+      name: "Controlled GitHub installation",
+      type: "github-app-installation",
+      clientId,
+      repositoryRefs: ["selected"],
+    },
+  };
+}
 
 async function checkFailedEnrollment(
   t: TestContext,
@@ -33,7 +95,6 @@ async function checkFailedEnrollment(
   }>,
 ) {
   const { client, workspace, state, namespaceId, inject } = fixture;
-  assert.ok(fixture.github);
   const { github } = fixture.github;
   // A rejected first mint must not leave a Source or a native Provider.
   const profiles = await client.listProviderProfiles(workspace, t.signal);
@@ -93,7 +154,6 @@ async function checkScheduledRenewal(
   manual: number,
 ) {
   const { client, workspace, createApp, controller, owner } = fixture;
-  assert.ok(fixture.github);
   const { github } = fixture.github;
   // Observe the independent issuer while the regular API loop runs. A Source
   // resolution or explicit rotation here would mask a missing scheduler.
@@ -118,8 +178,7 @@ async function checkScheduledRenewal(
 }
 
 async function retireDuringDelayedRenewal(t: TestContext, fixture: Fixture, sourcePath: string) {
-  const { client, inject } = fixture;
-  assert.ok(client instanceof GrpcOpenShellGatewayClient);
+  const { client, inject, workspace } = fixture;
   // Simulate an accepted conditional renewal that outlives the request.
   // Release it inside retirement, after the version advance and before revoke.
   const update = client.updateProviderCredentialsConditionally.bind(client);
@@ -135,6 +194,11 @@ async function retireDuringDelayedRenewal(t: TestContext, fixture: Fixture, sour
   assert.ok((await inject("POST", sourcePath + "/rotate")).statusCode >= 400);
   hold.mock.restore();
   assert.ok(pending);
+  // OpenShell enters termination before reporting that the Workspace still owns resources.
+  // Retirement must still revoke the token and fence the outstanding write.
+  await assert.rejects(client.deleteWorkspace(workspace, t.signal), { code: 9 });
+  const phase = (await client.getWorkspace(workspace, t.signal))?.phase;
+  assert.ok(phase === "WORKSPACE_PHASE_TERMINATING" || phase === 2);
   const [request, version] = pending;
   const advance = client.advanceProviderVersion.bind(client);
   let lateFailure: unknown;
@@ -158,70 +222,27 @@ async function retireDuringDelayedRenewal(t: TestContext, fixture: Fixture, sour
 }
 
 test(
-  "OpenShell mints and renews a finite GitHub installation token with a shared Workspace signing key",
-  {
-    skip:
-      process.env.OCC_TEST_OPENSHELL_TOKEN_SERVICE_RENEWABLE === "1"
-        ? false
-        : "requires a disposable PostgreSQL database, exclusive loopback OpenShell Gateway and controlled HTTPS issuer",
-    timeout: 120_000,
-  },
+  "OpenShell rejects unverified and replaced GitHub signing keys before publishing a Source",
+  options,
   async (t) => {
-    const fixture = await createPostgresOpenShellTokenService(t, {
-      operatorTls: true,
-      startGitHubIssuer: startOpenShellGitHubIssuer,
-    });
-    assert.ok(fixture.github);
-    const {
-      owner,
-      client,
-      inject,
-      state,
-      namespaceId,
-      workspace,
-      workspaceId,
-      verifier,
-      controller,
-      occSecretStorage,
-    } = fixture;
-    const issuer = fixture.github;
-    const { github } = issuer;
-    assert.ok(client.getProviderRefreshStatus && client.getSecret);
-    const key = github.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
-    assert.ok(client instanceof GrpcOpenShellGatewayClient);
+    const fixture = await createFixture(t);
+    const { client, controller, inject, workspace } = fixture;
+    const { github } = fixture.github;
+    const app = appInput(fixture);
     const creation = t.mock.method(client, "createSecret");
-    const app = {
-      kind: "github-app",
-      namespaceId,
-      displayName: "Controlled GitHub App",
-      appId: fixtureAppId,
-      privateKey: key,
-    };
     github.setAppIdentityId(Number(fixtureAppId) + 1);
     const refusedKey = await inject("POST", "/credential-clients", app);
+    creation.mock.restore();
     assert.ok(refusedKey.statusCode >= 400 && refusedKey.statusCode < 500);
     assert.equal(creation.mock.callCount(), 0);
     github.setAppIdentityId(Number(fixtureAppId));
-    const registered = await inject("POST", "/credential-clients", app);
-    assert.equal(
-      registered.statusCode,
-      201,
-      "Register the Namespace App with its verified signing key",
-    );
-    assert.ok(!registered.body.includes("PRIVATE KEY") && !registered.body.includes("backendRef"));
-    const clientId: string = registered.json().data.id;
-    const clientPath = `/credential-clients/${clientId}`;
-    const base = `/namespaces/${namespaceId}/credential-sources`;
-    const enrollment = {
-      name: "Controlled GitHub installation",
-      type: "github-app-installation",
-      clientId,
-    };
+
+    const { clientPath, secret, base, selected } = await registerApp(t, fixture);
     // Padding preserves a valid PEM. Reject it before asking GitHub to verify the key.
     const requests = github.trace.length;
     const oversized = await inject("POST", clientPath + "/rotate", {
       kind: "github-app",
-      privateKey: key.padEnd(8193, "\n"),
+      privateKey: app.privateKey.padEnd(8193, "\n"),
     });
     assert.equal(github.trace.length, requests);
     assert.equal(oversized.statusCode, 400);
@@ -233,8 +254,52 @@ test(
     });
     assert.ok(wrong.statusCode >= 400);
     assert.ok(!wrong.body.includes("PRIVATE KEY"));
-    const selected = { ...enrollment, repositoryRefs: ["selected"] };
     await checkFailedEnrollment(t, fixture, base, selected);
+
+    // The replacement has the same name, labels and valid key. Only its identity changed.
+    await client.deleteSecret(workspace, secret.name, t.signal);
+    const replacement = await client.createSecret(
+      workspace,
+      secret.name,
+      app.privateKey,
+      [],
+      secret.labels,
+      t.signal,
+    );
+    assert.notEqual(replacement.id, secret.id);
+    const before = github.trace.length;
+    const rejected = await inject("POST", base, selected);
+    assert.equal(rejected.statusCode, 409);
+    assert.equal(github.trace.length, before);
+    assert.deepEqual(await client.listProviders(workspace, t.signal), []);
+
+    await client.deleteSecret(workspace, replacement.name, t.signal);
+    assert.equal((await inject("DELETE", clientPath)).statusCode, 204);
+    assert.deepEqual(await controller.cleanupCredentialClients(), []);
+  },
+);
+
+test(
+  "OpenShell mints and renews a finite GitHub installation token with a shared Workspace signing key",
+  options,
+  async (t) => {
+    const fixture = await createFixture(t);
+    const {
+      owner,
+      client,
+      inject,
+      state,
+      namespaceId,
+      workspace,
+      workspaceId,
+      verifier,
+      controller,
+      occSecretStorage,
+      github: issuer,
+    } = fixture;
+    const { github } = issuer;
+    const { clientId, clientPath, secret, base, selected } = await registerApp(t, fixture);
+    const secretName = secret.name;
     const enrolled = await inject("POST", base, selected);
     assert.equal(enrolled.statusCode, 201, "Enroll the GitHub Source against the native issuer");
     const sourceId: string = enrolled.json().data.id;
@@ -247,13 +312,6 @@ test(
       await client.getProviderRefreshStatus(workspace, providerName, "GITHUB_TOKEN", t.signal),
       undefined,
     );
-    const createdSecret = await creation.mock.calls[0]?.result;
-    assert.ok(createdSecret);
-    const secretName = createdSecret.name;
-    creation.mock.restore();
-    const secret = await client.getSecret(workspace, secretName, t.signal);
-    assert.ok(secret);
-    assert.deepEqual(secret.allowedEndpoints, []);
     const records = await state.read(async (view) => ({
       client: await view.credentialClients.find(clientId),
       source: await view.credentialSources.findCredentialSource(namespaceId, sourceId),
@@ -263,6 +321,8 @@ test(
       records.source?.ownerCapability === "token_service" &&
         records.source.type === "github-app-installation",
     );
+    assert.equal(records.source.backendRef?.workspace, workspace);
+    assert.equal(records.source.backendRef?.workspaceId, workspaceId);
     assert.equal(records.source.backendRef?.providerId, provider.id);
     // A JavaScript caller cannot pass an App receipt to the OAuth secret resolver.
     await assert.rejects(
@@ -338,6 +398,10 @@ test(
     });
     assert.equal(replacement.statusCode, 200, "Replace the verified signing key in place");
     assert.equal((await client.getSecret(workspace, secretName, t.signal))?.id, secret.id);
+    assert.ok(
+      (await verifier.revealSecret(workspace, secretName, t.signal)) ===
+        sharedRsaPrivateKeyPem(newKey).toString(),
+    );
     assert.equal(await proveIssuedToken(), before);
     issuer.returnShortLivedToken(true);
     const rotated = await inject("POST", `${sourcePath}/rotate`);
@@ -358,5 +422,73 @@ test(
     assert.equal(occSecretStorage.calls.createNamespacedSecret, 0);
     assert.equal(occSecretStorage.secrets.size, 0);
     assert.deepEqual(github.errors, []);
+  },
+);
+
+test(
+  "OpenShell rechecks recipient access after waiting for the Namespace lock",
+  options,
+  async (t) => {
+    const fixture = await createFixture(t, { repeatableRead: true });
+    const {
+      controller,
+      github: issuer,
+      inject,
+      namespaceId,
+      owner,
+      pool,
+      principal,
+      proxy,
+      state,
+    } = fixture;
+    const { base, selected, clientPath } = await registerApp(t, fixture);
+    const enrolled = await inject("POST", base, selected);
+    assert.equal(enrolled.statusCode, 201);
+    const id: string = enrolled.json().data.id;
+    const sourceRef = { kind: "credential_source", namespaceId, id } as const;
+    const instance = {
+      sourceRef,
+      tokenServiceInstanceId: controller.currentTokenServiceInstanceId(),
+    };
+    const minted = issuer.github.issuesOfTokens.length;
+
+    // Stand in for one attached Sandbox. Use the real IAM read inside renewal.
+    const authorize = () =>
+      controller.selectedDriver("iam").authorize({
+        principalId: principal.id,
+        action: "operate",
+        resource: sourceRef,
+      });
+    assert.equal((await authorize()).allowed, true);
+    assert.ok(proxy instanceof OpenShellCredentialProxyDriver);
+    const check = t.mock.method(proxy, "checkNativeGitRecipients", async () => {
+      if (!(await authorize()).allowed) throw new Error("Recipient access revoked");
+    });
+
+    const { renewal } = await state.transact(async (tx) => {
+      await tx.namespaces.lockNamespace(namespaceId);
+      const { rows } = await state.queryInTransaction(
+        tx,
+        `INSERT INTO occ.iam_restrictions
+           (id, namespace_id, action, resource_kind, resource_id, effect)
+         VALUES ($1, $2, 'operate', 'credential_source', $3, 'deny')
+         RETURNING pg_backend_pid() AS pid`,
+        [`deny-${id}`, namespaceId, id],
+      );
+      const { pid } = rows[0] as { pid: number };
+      const renewal = owner.forceRefresh(instance, t.signal).catch((error: unknown) => error);
+      // Commit the denial after renewal has already taken its first snapshot.
+      await waitForLockWaiter(pool, pid, "renewal waiting for the Namespace");
+      return { renewal };
+    });
+    const result = await renewal;
+    assert.equal(issuer.github.issuesOfTokens.length, minted);
+    assert.equal(check.mock.callCount(), 1);
+    assert.ok(result instanceof CredentialDeliveryFailedError);
+    assert.equal(result.credentialUpdated, false);
+
+    assert.equal((await inject("DELETE", `${base}/${id}`)).statusCode, 204);
+    assert.equal((await inject("DELETE", clientPath)).statusCode, 204);
+    assert.deepEqual(await controller.cleanupCredentialClients(), []);
   },
 );

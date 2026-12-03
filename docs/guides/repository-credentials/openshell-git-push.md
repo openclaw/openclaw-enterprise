@@ -11,9 +11,10 @@ Agent to an approved test repository. TokenService holds the GitHub App signing
 key and installation token. OpenShell Credential Proxy injects the token for
 requests allowed by the Agent's saved repository policy.
 
-An isolated run at `a009380c` verified write access, denied a push from a
-read-only Agent using the same Source, and removed the test branch. The merged
-revision has no fresh live deployment result. [Verification record](https://github.com/openclaw/openclaw-enterprise/pull/7224)
+An [isolated run](https://github.com/openclaw/openclaw-enterprise/pull/7224)
+at `a009380c` with OCC custody verified write access, denied a push from a
+read-only Agent using the same Source, and removed the test branch. A live push
+with OpenShell custody remains unverified.
 
 ## Before you start
 
@@ -47,7 +48,7 @@ As Installation administrator, open **Credentials → Credential clients → Reg
 client**. Select **GitHub App** and choose the Agent's Namespace. With OCC custody
 you can also choose **Installation-wide**. For the OpenShell development preview,
 first configure [Workspace custody](../../reference/credential-sources/openshell.md#github-app-custody)
-and the separate operator identity. Enter the App ID and select its PEM signing
+and the separate `operatorTls` identity. Enter the App ID and select its PEM signing
 key. TokenService verifies the key and keeps it private. Use **Rotate GitHub App
 key** on the same Client to replace it later. Existing installation tokens keep
 their own expiry.

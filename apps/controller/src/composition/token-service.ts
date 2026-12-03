@@ -29,13 +29,13 @@ import { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/open
 import { kubernetesNamespaceName } from "../drivers/compute/kubernetes/index.ts";
 import { StrandsBoxSandboxDriver } from "../drivers/sandbox/strands-box.ts";
 import { StrandsBoxCredentialProxyDriver } from "../drivers/credential-proxy/strands-box.ts";
-import { OCCTokenServiceDriver } from "../drivers/token-service/occ.ts";
+import { OCCTokenServiceDriver } from "../drivers/token-service/occ/driver.ts";
 import { KubernetesComputeDriver } from "../drivers/compute/kubernetes/index.ts";
 import { refreshCodexOAuthGrant } from "../drivers/token-service/codex-device-authorization.ts";
 import type { GitHubAppIssuerOptions } from "../drivers/token-service/github-app-issuer.ts";
 import { oauthIssuerOperations } from "../connections/oauth-issuer.ts";
-import { supportsOpenShellRenewal } from "../drivers/token-service/openshell-refresh.ts";
-import { OpenShellTokenServiceDriver } from "../drivers/token-service/openshell.ts";
+import { supportsOpenShellRenewal } from "../drivers/token-service/openshell/refresh.ts";
+import { OpenShellTokenServiceDriver } from "../drivers/token-service/openshell/driver.ts";
 import type { InstallationRuntimeDrivers } from "./installation-config.ts";
 import { openShellRevisionResolver } from "./openshell-repository-recipients.ts";
 import { resolveOpenShellRepositoryBinding } from "./openshell-credential-admission.ts";
@@ -108,6 +108,10 @@ export async function installTokenServiceDriver(
     return;
   }
   const delivery = drivers.credentialDeliveryRegistration?.require("credential_proxy_delivery");
+  const githubApp = drivers.repositoryRegistry && {
+    registry: drivers.repositoryRegistry,
+    repositoryNetworkPolicyCeiling: drivers.installation.repositoryNetworkPolicyCeiling ?? [],
+  };
   if (selection.implementation === OpenShellTokenServiceDriver.implementation) {
     const backend = drivers.openShellTokenServiceBackend;
     if (!backend || !(delivery instanceof OpenShellCredentialProxyDriver)) {
@@ -139,12 +143,7 @@ export async function installTokenServiceDriver(
       ...(options.githubAppIssuerOptions && {
         githubAppIssuerOptions: options.githubAppIssuerOptions,
       }),
-      ...(drivers.repositoryRegistry && {
-        githubApp: {
-          registry: drivers.repositoryRegistry,
-          repositoryNetworkPolicyCeiling: drivers.installation.repositoryNetworkPolicyCeiling ?? [],
-        },
-      }),
+      ...(githubApp && { githubApp }),
       resolveConnectionClient: controller.resolveConnectionClient.bind(controller),
       resolveNamespace: async (namespace) => {
         const placed = await drivers.computeDriver.resolveSandboxNamespace?.(namespace);
@@ -228,12 +227,7 @@ export async function installTokenServiceDriver(
       role,
     ),
     options.githubAppIssuerOptions,
-    drivers.repositoryRegistry === undefined
-      ? undefined
-      : {
-          registry: drivers.repositoryRegistry,
-          repositoryNetworkPolicyCeiling: drivers.installation.repositoryNetworkPolicyCeiling ?? [],
-        },
+    githubApp,
   );
   controller.registerDriver(owner);
   controller.selectDriver("token_service", owner.id);

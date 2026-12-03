@@ -38,23 +38,20 @@ import {
 import type { PlatformReadView, PlatformStateStore } from "@openclaw-enterprise/occ";
 import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 
-import type { OAuthAccountTokens } from "../../backends/token-service/oauth-connection.ts";
-
-import { oauthSource } from "./oauth-source.ts";
-import { withoutMutationDeadline } from "../../admission/mutation-deadline.ts";
-import { withComputeAbortSignal } from "../compute/operation-context.ts";
+import { withoutMutationDeadline } from "../../../admission/mutation-deadline.ts";
+import type { OAuthAccountTokens } from "../../../backends/token-service/oauth-connection.ts";
+import { withComputeAbortSignal } from "../../compute/operation-context.ts";
+import { parseGitHubNumericId } from "../../repo/github/access/repository-grant.ts";
+import { providerClockSkewMs } from "../../repo/github/access/driver/lifetime.ts";
 import {
   enrollCodexDeviceAuthorization,
   startCodexDeviceAuthorization,
-} from "./codex-device-authorization.ts";
+} from "../codex-device-authorization.ts";
 import {
   createGitHubAppSourceIssuer,
   type GitHubAppIssuerOptions,
   type GitHubAppSourceIssuer,
-} from "./github-app-issuer.ts";
-import { parseGitHubNumericId } from "../repo/github/access/repository-grant.ts";
-import { providerClockSkewMs } from "../repo/github/access/driver/lifetime.ts";
-
+} from "../github-app-issuer.ts";
 import {
   type GitHubAppEnrollment,
   admitGitHubAppSourceScope,
@@ -62,9 +59,9 @@ import {
   isGitHubAppSourceScopeCurrent,
   qualifyGitHubAppSourceScopeWithCeiling,
   resolveGitHubAppSourceCredential,
-} from "./github-app-source.ts";
-
-import { githubAppRenewalLeadMs, sourceMaintenanceResult } from "./source-maintenance.ts";
+} from "../github-app-source.ts";
+import { githubAppRenewalLeadMs, sourceMaintenanceResult } from "../source-maintenance.ts";
+import { buildGitHubAppSource, buildOAuthSource, buildStaticSource } from "../source-metadata.ts";
 
 const maxSecretValueBytes: number = Reflect.get(SecretValue, "maxLength");
 const removedCredential = JSON.stringify({ removed: true });
@@ -130,6 +127,15 @@ function encodeGitHubAppCredential(
   }
   return { stored, version };
 }
+
+type ProjectedCredential = { version: string; credential: string };
+type SourceProjectionCheck =
+  | {
+      version: "current" | "changed";
+      expiresAt?: string;
+      gitDelivery?: { version: string; pending: boolean };
+    }
+  | { conflict: string };
 
 type StaticUpdateGuard = (
   ref: CredentialSourceReference,
@@ -461,18 +467,10 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
         this.githubAppIssuer.mintInstallationToken(scope, privateKey, signal),
       ),
     );
-    const source: GitHubAppInstallationCredentialSource = {
-      id: ref.id,
-      namespaceId: ref.namespaceId,
-      name: input.name,
-      type: "github-app-installation",
-      clientId: input.clientId,
-      ownerCapability: "token_service",
-      tokenServiceInstanceId: this.tokenServiceInstanceId,
-      state: "ready",
-      scope: { ...scope, repositories: installationToken.repositories },
-      createdAt: new Date().toISOString(),
-    };
+    const source = buildGitHubAppSource(input, ref, this.tokenServiceInstanceId, {
+      ...scope,
+      repositories: installationToken.repositories,
+    });
     try {
       this.assertCurrentGitHubAppRegistryScope(source);
       return await this.state.transact(async (state) => {
@@ -510,11 +508,10 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     if (!isNonEmptyString(input.namespaceId) || !isName(input.name)) {
       throw new ScopeViolationError("The credential source identity is invalid.");
     }
-    const id = `cs_${randomUUID()}`;
     const ref: CredentialSourceReference = {
       kind: "credential_source",
       namespaceId: input.namespaceId,
-      id,
+      id: `cs_${randomUUID()}`,
     };
     if (input.type === "static") {
       checkLifecycle(input.lifecycleConfig);
@@ -524,19 +521,9 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
         if (namespace?.status !== "ready") {
           throw new ResourceStateConflictError("The credential source Namespace is not ready.");
         }
-        const source: CredentialSource = {
-          id,
-          namespaceId: input.namespaceId,
-          name: input.name,
-          type: "static",
-          ownerCapability: "token_service",
-          tokenServiceInstanceId: this.tokenServiceInstanceId,
-          state: "ready",
-          config: input.config,
+        const source = {
+          ...buildStaticSource(input, ref, this.tokenServiceInstanceId),
           createdAt: new Date().toISOString(),
-          ...(input.connectionTemplateId === undefined
-            ? {}
-            : { connectionTemplateId: input.connectionTemplateId }),
         };
         await credentialSources.createCredentialSource(source);
         await withComputeAbortSignal(signal, () =>
@@ -553,7 +540,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     if (!oauth) {
       throw new ResourceStateConflictError("OAuth custody is unavailable for this TokenService.");
     }
-    const source = oauthSource(input, ref, this.tokenServiceInstanceId);
+    const source = buildOAuthSource(input, ref, this.tokenServiceInstanceId, "ready");
     return oauth.registerSource(this.oauthAccount(ref), source, input.grant, signal);
   }
 
@@ -661,9 +648,9 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
   /** Confirm a projected Source (static or GitHub App) without returning credential bytes. */
   async verifySourceProjection(
     source: TokenServiceSourceInstance,
-    projected: { version: string; credential: string },
+    projected: ProjectedCredential,
     signal: AbortSignal,
-  ): Promise<{ version: "current" | "changed"; expiresAt?: string } | { conflict: string }> {
+  ): Promise<SourceProjectionCheck> {
     signal.throwIfAborted();
     const ref = this.ownedRef(source);
     const found = this.ownedSource(
@@ -685,9 +672,13 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
       }
       return withComputeAbortSignal(signal, () =>
         this.store.withValue(this.storageRef(ref), async (value) => {
-          const { credential, version, expiresAt } = decodeGitHubAppSourceCredential(value);
+          const { credential, version, expiresAt, deliveryPending } =
+            decodeGitHubAppSourceCredential(value);
           if (projected.version !== version) {
-            return { version: "changed" as const };
+            return {
+              version: "changed" as const,
+              gitDelivery: { version, pending: deliveryPending === true },
+            };
           }
           const actual = Buffer.from(credential);
           const candidate = Buffer.from(projected.credential);
@@ -704,7 +695,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
   /** Confirm an immutable projection without returning credential material to its observer. */
   async verifyStaticProjection(
     source: TokenServiceSourceInstance,
-    projected: { version: string; credential: string },
+    projected: ProjectedCredential,
     signal: AbortSignal,
   ): Promise<{ version: "current" | "changed" } | { conflict: string }> {
     signal.throwIfAborted();

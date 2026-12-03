@@ -7,7 +7,11 @@ import {
   openShellSourceCredentialEnvironment,
 } from "../../apps/controller/src/backends/openshell.ts";
 import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
-import { supportsOpenShellRenewal } from "../../apps/controller/src/drivers/token-service/openshell-refresh.ts";
+import { supportsOpenShellRenewal } from "../../apps/controller/src/drivers/token-service/openshell/refresh.ts";
+import {
+  ActivationPendingError,
+  CredentialDeploymentFailedError,
+} from "../../packages/occ/src/index.ts";
 import { controlledOAuthIssuer, type ControlledTokenRequest } from "../helpers/oauth-issuer.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import {
@@ -218,7 +222,14 @@ async function rejectUnsupportedClients(fixture: Fixture) {
     connectionTemplateId: externalId,
     oauthClientId: publicClient.json().data.id,
   });
-  assert.ok(denied.statusCode >= 400, denied.body);
+  assert.equal(denied.statusCode, 409, denied.body);
+  assert.match(denied.body, /selected TokenService cannot renew OAuth grants/);
+  const unknown = await inject("POST", base + "/connections", {
+    connectionTemplateId: externalId,
+    oauthClientId: `ccr_${randomUUID()}`,
+  });
+  assert.equal(unknown.statusCode, 409, unknown.body);
+  assert.match(unknown.body, /correct the connection template/);
   assert.equal(
     (await inject("DELETE", "/credential-clients/" + publicClient.json().data.id)).statusCode,
     204,
@@ -469,7 +480,7 @@ async function connectAccount(fixture: Fixture, registration: Registration) {
   assert.equal(await countSourceBindings(fixture, sourceId), 1);
   const credential = openShellSourceCredentialEnvironment(sourceId);
   const refresh = await client.getProviderRefreshStatus(workspace, name, credential, signal);
-  const secretName = refresh?.materialSecrets.client_secret;
+  const secretName = refresh?.workspaceSecretNames.client_secret;
   assert.ok(secretName);
   const registered = await client.getSecret(workspace, secretName, signal);
   assert.equal(registered?.id, backendRef.secretId);
@@ -680,3 +691,70 @@ test(
     assert.equal(occSecretStorage.calls.createNamespacedSecret, 0);
   },
 );
+
+test(
+  "OpenShell requires reconnection for delivery after the issuer rejects a refresh grant",
+  options,
+  async (t) => {
+    const fixture = await createFixture(t);
+    const { controller, inject, issuer, namespaceId, owner, signal, sourcePath } = fixture;
+    const registration = await registerConfidentialClient(fixture, "client_secret_basic");
+    const account = await connectAccount(fixture, registration);
+    const instance = {
+      sourceRef: { kind: "credential_source", namespaceId, id: account.id },
+      tokenServiceInstanceId: controller.currentTokenServiceInstanceId(),
+    } as const;
+    const path = `${sourcePath}/${account.id}`;
+
+    // Rotate explicitly to exercise both responses without waiting for the Gateway's retry timer.
+    async function checkFailedRefresh(action: "retry" | "reauthorize") {
+      const rejected = await inject("POST", path + "/rotate");
+      assert.equal(rejected.statusCode, 503, rejected.body);
+      const source = await inject("GET", path);
+      assert.equal(source.statusCode, 200, source.body);
+      const refresh = source.json().data.status.refresh;
+      assert.equal(refresh.state, "failed");
+      assert.equal(refresh.recoveryAction, action);
+    }
+
+    issuer.setTokenHandler(() => new Response(null, { status: 503 }));
+    await checkFailedRefresh("retry");
+    await assert.rejects(owner.resolveNativeProvider(instance, signal), ActivationPendingError);
+
+    issuer.setTokenHandler(() => Response.json({ error: "invalid_grant" }, { status: 400 }));
+    await checkFailedRefresh("reauthorize");
+    await assert.rejects(owner.resolveNativeProvider(instance, signal), {
+      name: CredentialDeploymentFailedError.name,
+      code: "OAUTH_RECONNECT_REQUIRED",
+    });
+    const provider = await owner.resolveNativeProvider(instance, signal, "withdrawal");
+    assert.equal(provider.id, account.providerId);
+    await retireAccount(fixture, registration, account);
+    await retireClient(fixture, registration, account.secretName);
+  },
+);
+
+test("OpenShell retires an OAuth Source while its Workspace is terminating", options, async (t) => {
+  const fixture = await createFixture(t);
+  const { client, controller, namespaceId, owner, workspace, signal } = fixture;
+  const registration = await registerConfidentialClient(fixture, "client_secret_basic");
+  const account = await connectAccount(fixture, registration);
+
+  // OpenShell marks the Workspace terminating before reporting the remaining resources.
+  await assert.rejects(client.deleteWorkspace(workspace, signal), { code: 9 });
+  const phase = (await client.getWorkspace(workspace, signal))?.phase;
+  assert.ok(phase === "WORKSPACE_PHASE_TERMINATING" || phase === 2);
+
+  const instance = {
+    sourceRef: { kind: "credential_source", namespaceId, id: account.id },
+    tokenServiceInstanceId: controller.currentTokenServiceInstanceId(),
+  } as const;
+  await assert.rejects(owner.resolveNativeProvider(instance, signal), /Workspace/);
+  const provider = await owner.resolveNativeProvider(instance, signal, "withdrawal");
+  assert.equal(provider.id, account.providerId);
+
+  await retireAccount(fixture, registration, account);
+  await retireClient(fixture, registration, account.secretName);
+  await client.deleteWorkspace(workspace, signal);
+  assert.equal(await client.getWorkspace(workspace, signal), undefined);
+});

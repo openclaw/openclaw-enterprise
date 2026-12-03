@@ -184,7 +184,9 @@ export function openShellProfileEndpoint(endpoint: OpenShellProviderProfileEndpo
   };
 }
 
-export type OpenShellRefreshStrategy = "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_OAUTH2_REFRESH_TOKEN";
+export const OAUTH2_REFRESH_TOKEN_STRATEGY =
+  "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_OAUTH2_REFRESH_TOKEN";
+export type OpenShellRefreshStrategy = typeof OAUTH2_REFRESH_TOKEN_STRATEGY;
 
 /** Gateway-owned refresh for one profile credential; the token endpoint lives only here. */
 export interface OpenShellProfileCredentialRefresh {
@@ -197,13 +199,20 @@ export interface OpenShellProfileCredentialRefresh {
   }[];
 }
 
-/** The issuer inputs for a single native account Provider. Only material can contain values. */
+/** Inputs to renewal. Each input comes from exactly one of these groups. */
+interface OpenShellRefreshInputs {
+  /** Public request parameters, such as client_id. */
+  readonly parameters: Readonly<Record<string, string>>;
+  /** Write-only values stored for this Provider, such as refresh_token. */
+  readonly inlineSecrets: Readonly<Record<string, string>>;
+  /** Input name to shared Workspace Secret name, such as client_secret to the Client's Secret. */
+  readonly workspaceSecretNames: Readonly<Record<string, string>>;
+}
+
 export interface OpenShellProviderRefreshConfig {
   readonly strategy: OpenShellRefreshStrategy;
   readonly tokenUrl: string;
-  readonly material: Readonly<Record<string, string>>;
-  readonly secretMaterialKeys: readonly string[];
-  readonly materialSecrets: Readonly<Record<string, string>>;
+  readonly inputs: OpenShellRefreshInputs;
 }
 
 export interface OpenShellWorkspaceSecret {
@@ -279,12 +288,10 @@ export interface OpenShellRefreshConfigureRequest {
   readonly expirationTime?: string;
   readonly workspace: string;
   readonly provider: string;
+  /** Output of renewal. The Gateway writes the access token to this Provider credential. */
   readonly credentialKey: string;
   readonly strategy: OpenShellRefreshStrategy;
-  /** Write-only material; never logged or returned by this client. */
-  readonly material: Readonly<Record<string, string>>;
-  readonly secretMaterialKeys: readonly string[];
-  readonly materialSecrets: Readonly<Record<string, string>>;
+  readonly inputs: OpenShellRefreshInputs;
   readonly requestId: string;
 }
 
@@ -294,7 +301,7 @@ export interface OpenShellRefreshStatus {
   readonly provider: string;
   readonly credentialKey: string;
   readonly strategy: string;
-  readonly materialSecrets: Readonly<Record<string, string>>;
+  readonly workspaceSecretNames: Readonly<Record<string, string>>;
   readonly status: string;
   readonly expirationTime?: string;
   readonly nextRefreshTime?: string;
@@ -463,13 +470,6 @@ export interface OpenShellRefreshClient {
     credentialKey: string,
     signal: AbortSignal,
   ): Promise<OpenShellRefreshStatus | undefined>;
-  /** Idempotent; an absent provider or refresh state counts as removed. */
-  deleteProviderRefresh(
-    workspace: string,
-    provider: string,
-    credentialKey: string,
-    signal: AbortSignal,
-  ): Promise<void>;
 }
 
 export interface OpenShellSecretClient {
@@ -757,7 +757,6 @@ type OpenShellMethod =
   | "ConfigureProviderRefresh"
   | "RotateProviderCredential"
   | "GetProviderRefreshStatus"
-  | "DeleteProviderRefresh"
   | "CreateSecret"
   | "GetSecret"
   | "UpdateSecret"
@@ -1100,7 +1099,7 @@ function refreshStatus(value: unknown, operation: string): OpenShellRefreshStatu
     provider: nonempty(String(status.provider ?? ""), "refresh Provider name"),
     credentialKey: nonempty(String(status.credential_key ?? ""), "refresh credential key"),
     strategy: String(status.strategy ?? ""),
-    materialSecrets: stringMap(status.material_secrets, "refresh Secret references"),
+    workspaceSecretNames: stringMap(status.material_secrets, "refresh Secret references"),
     status: status.status,
     ...(expirationTime === undefined ? {} : { expirationTime }),
     ...(nextRefreshTime === undefined ? {} : { nextRefreshTime }),
@@ -3091,6 +3090,7 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
     request: OpenShellRefreshConfigureRequest,
     signal: AbortSignal,
   ): Promise<OpenShellRefreshStatus> {
+    const { parameters, inlineSecrets, workspaceSecretNames } = request.inputs;
     const response = await this.unary(
       "ConfigureProviderRefresh",
       {
@@ -3100,9 +3100,9 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
         ...(request.expirationTime === undefined
           ? {}
           : { expiration_time: timestampMessage(request.expirationTime) }),
-        material: { ...request.material },
-        secret_material_keys: [...request.secretMaterialKeys],
-        material_secrets: { ...request.materialSecrets },
+        material: { ...parameters, ...inlineSecrets },
+        secret_material_keys: [...Object.keys(inlineSecrets), ...Object.keys(workspaceSecretNames)],
+        material_secrets: { ...workspaceSecretNames },
         workspace_scope: { workspace: request.workspace },
         request_id: nonempty(request.requestId, "OpenShell request ID"),
       },
@@ -3159,39 +3159,6 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
       (candidate) => asRecord(candidate)?.credential_key === credentialKey,
     );
     return match === undefined ? undefined : refreshStatus(match, "GetProviderRefreshStatus");
-  }
-
-  async deleteProviderRefresh(
-    workspace: string,
-    provider: string,
-    credentialKey: string,
-    signal: AbortSignal,
-  ): Promise<void> {
-    let response: RecordValue;
-    try {
-      response = await this.unary(
-        "DeleteProviderRefresh",
-        {
-          provider: nonempty(provider, "OpenShell provider name"),
-          credential_key: nonempty(credentialKey, "OpenShell credential key"),
-          workspace_scope: { workspace },
-          allow_missing: true,
-          request_id: randomUUID(),
-        },
-        signal,
-      );
-    } catch (error) {
-      // allow_missing covers absent refresh state; an absent provider is also already clean.
-      if (await this.isStatus(error, "NOT_FOUND")) {
-        return;
-      }
-      throw error;
-    }
-    if (!deletionConfirmed(response)) {
-      throw new OpenShellGatewayFailure(
-        "OpenShell DeleteProviderRefresh did not confirm deletion.",
-      );
-    }
   }
 
   async createSecret(

@@ -1839,6 +1839,7 @@ test(
       [106, "preOAuthClientTokenUrls"],
       [107, "preCredentialRequestHeaders"],
       [108, "preOAuthSourcePublication"],
+      [109, "preRuntimeAudit"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -2203,6 +2204,41 @@ test(
     assert.deepEqual(await readPolicy(restored), saved);
   },
 );
+
+/** Revisions stored before an upgrade, including executable grants, still decode afterwards. */
+async function assertStoredRevisionsReadable(db, namespaceId) {
+  const { PostgresPlatformState } = await import("../../packages/occ/src/state/postgres-state.ts");
+  const application = new URL(db.migrationUrl);
+  application.username = "occ_app";
+  application.password = "occ-app-local";
+  const stored = (
+    await db.app.query("SELECT agent_id, id FROM occ.agent_revisions WHERE namespace_id=$1", [
+      namespaceId,
+    ])
+  ).rows;
+  assert.equal(stored.length, 2);
+  const pool = new pg.Pool({ connectionString: application.toString(), max: 1 });
+  try {
+    const state = new PostgresPlatformState(pool);
+    const found = [];
+    for (const { agent_id: agentId, id } of stored) {
+      const revision = await state.read((view) =>
+        view.revisions.findRevision(namespaceId, agentId, id),
+      );
+      assert.equal(revision?.id, id, "findRevision must decode each pre-upgrade revision");
+      found.push(revision);
+    }
+    const staged = found.filter((revision) => revision.credentialDeployment);
+    assert.equal(staged.length, 1);
+    const [injection] = staged[0].credentialDeployment.injectionPolicies;
+    assert.deepEqual(
+      injection.allowedRequests.map(({ binary }) => binary),
+      ["/usr/bin/model-client"],
+    );
+  } finally {
+    await pool.end();
+  }
+}
 
 // Build the expected current representation for fixtures written against the
 // historical schemas. Equality checks compare the entire snapshot, including order.
@@ -2758,6 +2794,7 @@ test(
       [106, "preOAuthClientTokenUrls"],
       [107, "preCredentialRequestHeaders"],
       [108, "preOAuthSourcePublication"],
+      [109, "preRuntimeAudit"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -2865,6 +2902,15 @@ test(
           // 0072 requires settings on new rows; earlier prefixes retain their historical shape.
           harnessSettings: prefix >= 72,
         });
+        if (history === "preRuntimeAudit") {
+          // The audit migration replaces the action constraint. The existing
+          // publication deny must survive the upgrade and the data comparison below.
+          await db.app.query(
+            `INSERT INTO occ.iam_restrictions (id, namespace_id, action, resource_kind, resource_id)
+             VALUES ($1, $2, 'publish_plugins', 'namespace', $2)`,
+            [`restriction-${randomUUID()}`, namespaceId],
+          );
+        }
         // Main still accepts direct Agent Repository bindings. The cutover
         // preserves the selected profiles in the canonical editable access.
         const legacySelections = [
@@ -2919,6 +2965,16 @@ test(
             await assertUpgradedRevisionReadable(db);
           }
           assert.deepEqual(await canonicalData(db), upgradedCanonicalData(before));
+          if (history === "preRuntimeAudit") {
+            // Verify that the application can also deny access to the saved message.
+            const result = await db.app.query(
+              `INSERT INTO occ.iam_restrictions (id, namespace_id, action, resource_kind, resource_id)
+               SELECT $1, namespace_id, 'read_audit_content', 'agent', id
+               FROM occ.agents WHERE namespace_id = $2 RETURNING effect`,
+              [`restriction-${randomUUID()}`, namespaceId],
+            );
+            assert.deepEqual(result.rows, [{ effect: "deny" }]);
+          }
           // Upgrading an existing revision must never invent a recoverable first-deployment intent.
           const existingBindings = await db.app.query(
             "SELECT first_deployment_digest FROM occ.agent_revisions",
@@ -3109,7 +3165,10 @@ test(
             return;
           }
           if (history === "preAgentDeploymentSubjects") {
-            await assertAgentSubjectUpgrade(spec, insert, upgrade);
+            await assertAgentSubjectUpgrade(spec, insert, async () => {
+              await upgrade();
+              await assertStoredRevisionsReadable(db, namespaceId);
+            });
             return;
           }
           if (history === "preStrandsBoxAgentGitHubPr") {
@@ -5106,6 +5165,7 @@ test(
       [106, "preOAuthClientTokenUrls"],
       [107, "preCredentialRequestHeaders"],
       [108, "preOAuthSourcePublication"],
+      [109, "preRuntimeAudit"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -5260,6 +5320,7 @@ test(
       [106, "preOAuthClientTokenUrls"],
       [107, "preCredentialRequestHeaders"],
       [108, "preOAuthSourcePublication"],
+      [109, "preRuntimeAudit"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -5374,6 +5435,42 @@ registerPostgresMigrationCredentialLineageRefusalCase({
 });
 
 test(
+  "The runtime audit migration locks IAM restrictions only after its audit index builds",
+  requiresHistoryPostgres,
+  async (context) => {
+    // Drizzle runs a release's migrations in one transaction while the old release serves.
+    // Each audit index build scans the whole audit table, so an exclusive IAM restriction
+    // lock taken before it would block policy reads for that long.
+    const fixture = await migrationHistoryFixture();
+    const db = await historyDatabase(context, fixture, "lock_order", { prefix: 109 });
+    const statements = (
+      await readFile(join(migrationsDirectory, "0110_runtime_audit.sql"), "utf8")
+    ).split("--> statement-breakpoint");
+    const exclusive = async () =>
+      (
+        await db.migrator.query(`SELECT 1 FROM pg_catalog.pg_locks
+          WHERE pid = pg_catalog.pg_backend_pid() AND mode = 'AccessExclusiveLock'
+            AND relation = 'occ.iam_restrictions'::regclass`)
+      ).rowCount;
+    let indexBuilds = 0;
+    await db.migrator.query("BEGIN");
+    try {
+      for (const statement of statements) {
+        if (/^\s*CREATE INDEX\b/m.test(statement)) {
+          indexBuilds += 1;
+          assert.equal(await exclusive(), 0, `IAM restrictions are locked before ${statement}`);
+        }
+        await db.migrator.query(statement);
+      }
+      assert.equal(await exclusive(), 1);
+    } finally {
+      await db.migrator.query("ROLLBACK");
+    }
+    assert.equal(indexBuilds, 3);
+  },
+);
+
+test(
   "Canonical migration rollback preserves receipts and retries through the other command",
   concurrentHistoryPostgres,
   async (context) => {
@@ -5452,6 +5549,7 @@ test(
       [106, "preOAuthClientTokenUrls"],
       [107, "preCredentialRequestHeaders"],
       [108, "preOAuthSourcePublication"],
+      [109, "preRuntimeAudit"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -5526,6 +5624,10 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
+        } else if (prefix === 109) {
+          // Abort the final IAM restriction change after the audit tables, grants and indexes exist.
+          failAt =
+            "IF to_regclass('occ.audit_events_agent_http_chat_page_idx') IS NULL THEN RETURN; END IF;";
         } else if (prefix === 107) {
           // Abort while restoring immutability after the rewrite.
           failAt = `IF EXISTS (

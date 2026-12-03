@@ -9,11 +9,14 @@ OCC stores the Source metadata and the identities of the Gateway objects it owns
 | [Static Source](#static-sources)      | A generic key, an OpenAI API key or a Codex PAT                                |
 | [Template OAuth](#oauth-accounts)     | A manual Template and a confidential Namespace Client with a controlled issuer |
 | [Codex device login](#oauth-accounts) | Enrollment with the built-in preset. Live renewal remains unverified.          |
-| [GitHub App](#github-app-custody)     | A Namespace Client and finite repository grants with API-scheduled renewal     |
+| [GitHub App](#github-app-custody)     | A Namespace Client and short-lived repository tokens that OCC renews           |
 
-Use OCC TokenService for consent with public OAuth Clients or MCP-discovered
-Templates. See [current support](../credential-sources.md#implementation-status)
-for Agent and Plugin limits.
+Use OCC TokenService for public OAuth Clients and Templates that use MCP
+discovery. OCC currently checks that an MCP-discovered token endpoint
+resolves only to public addresses on each token request. The Gateway resolves the
+host independently during renewal and cannot apply that check.
+See [current support](../credential-sources.md#implementation-status) for Agent
+and Plugin limits.
 
 ## Configure the Installation
 
@@ -46,8 +49,8 @@ authenticated user as a Platform Admin for Workspace access.
 Direct Provider attachment uses the management connection. Configure a separate
 `operatorTls` identity for Namespace Client registration and for callers that
 need to read credentials, including PAT discovery in the Console and hosted Apps.
-Enable operator authentication on the Gateway. For confidential OAuth and GitHub App Clients, also
-enable Workspace Secrets and Secret reveal.
+Enable operator authentication on the Gateway. For confidential OAuth Clients
+and GitHub App Clients, also enable Workspace Secrets and Secret reveal.
 
 ```text
 --enable-operator-auth true --enable-workspace-secrets true --enable-secret-reveal true
@@ -67,11 +70,16 @@ enroll a replacement. OCC can remove those profiles but cannot use or update the
 
 ## Namespace Clients
 
+For signing keys, see [GitHub App custody](#github-app-custody).
+
 Register a [confidential OAuth Client](../connection-templates.md#register-a-client)
 in a ready Namespace with a generated placement. OCC stores one Workspace Secret
 per Client. Several accounts can share it. The secret can contain up to 8,192
 UTF-8 bytes. Supply 1–16 exact, canonical HTTPS token URLs without queries, each
 at most 2,048 UTF-8 bytes. Rotation preserves the Secret identity and allowed URLs.
+
+Use OAuth client secrets and refresh tokens without leading or trailing whitespace.
+OpenShell 0.1.11 trims these values when it sends a renewal request.
 
 If registration fails, follow [Client recovery](../connection-templates.md#recover-an-interrupted-client-registration).
 The Worker records the original Secret ID before deleting an orphan. A missing
@@ -93,7 +101,13 @@ HTTP, HTTPS and all-proxy settings from its environment.
   has its own Provider and grant. The Gateway uses the original allowed token URL and
   reads the shared Client Secret when renewing.
 - Built-in Codex device login uses its own preset and needs no Template or
-  registered Client. Limit testing to controlled accounts.
+  registered Client. Limit testing to controlled accounts. Use a token
+  endpoint that responds directly without redirects.
+
+If deployment reports **Reconnect required**, OpenShell has stopped renewing
+the grant. Connect the account again, select the new Source for the Agent, and
+deploy again. You can [retire the old Source](#retire-an-account) once nothing
+uses it.
 
 ### If enrollment stops
 
@@ -111,8 +125,11 @@ through the **Connected account owner** role. For device login, the IAM
 configuration determines whether OCC grants access to the creator.
 
 If you cannot see a Source, ask an administrator to check the Namespace.
-If the first database write failed, the original Workspace may retain a Provider
-with a short-lived access token. Verify ownership before cleanup.
+If OCC could not save the Source, the Workspace can still contain a profile
+and a Provider with a short-lived access token. OCC sends the refresh grant
+only after it saves the Source. Confirm that enrollment has stopped. Verify
+the Namespace and Source IDs on the Provider labels and profile annotations.
+If you can confirm ownership, remove the Provider first, then its profile.
 
 ### Retire an account
 
@@ -123,47 +140,60 @@ Secret for other accounts. Revoke the upstream grant separately at the issuer.
 
 ## GitHub App custody
 
-[Register the GitHub App Client](../../guides/repository-credentials/openshell-git-push.md#1-configure-source-backed-repository-access)
-in the Agent’s ready Namespace with a generated placement. Configure the Gateway as
-above, the repository registry and the Installation ceiling. Supply the API and
-Worker with the operator identity. Supply a PEM signing key of at most 8,192 UTF-8
-bytes. TokenService verifies the key with GitHub before registration or rotation.
-A single Workspace Secret holds the key. It
-grants no Gateway renewal access. Only the verified, short-lived installation token
-goes into the directly attached Provider.
+1. [Configure repository access and register the App](../../guides/repository-credentials/openshell-git-push.md#1-configure-source-backed-repository-access)
+   in the Agent's ready Namespace. Use a generated placement and give the API
+   and Worker the [operator identity](#configure-the-installation).
+2. Supply the App ID and PEM signing key (at most 8,192 UTF-8 bytes, including
+   line breaks). OCC verifies the key with GitHub and stores it in one Workspace
+   Secret per Client. Only the short-lived installation token goes into the
+   Source's Provider. Rotating the key affects the next token request.
+3. **Keep the API running.** The API requests a replacement when the stored
+   token lifetime falls below about 5 minutes 45 seconds. This gives OCC time
+   to renew before the Gateway's five-minute minimum for ordinary reads.
 
-Keep the API running. Its maintenance loop starts renewal 45 seconds before the
-Gateway’s five-minute minimum remaining lifetime. The selected owner checks each
-attached Agent’s current authorization and loaded policy before minting and again
-before updating the Provider. One stale recipient blocks the shared update. After
-the write, Proxy verifies serving receipts. Later scans repeat that check. See
-[renewal checks](../../guides/repository-credentials/openshell-git-renewal.md) and
-[withdrawal](withdrawal.md).
+Agents that use the same Source share its Provider. OCC checks each attached
+Agent's access and loaded policy before requesting a token and again before
+updating the Provider. One failed check blocks the shared update. If an Agent
+has lost access, [withdraw its binding](withdrawal.md). OCC checks each
+attached Sandbox's serving receipt after the update and on later scans.
+[Verify renewal](../../guides/repository-credentials/openshell-git-renewal.md)
+from a running Agent.
 
-Key rotation affects the next mint. Source retirement revokes the current token or
-waits through expiry and clock skew before removing the Provider. Retry retirement
-if revocation is unconfirmed. Superseded tokens and tokens issued during interrupted
-requests may remain valid until issuer expiry.
+**Interrupted enrollment.** Check the [Source list](../credential-sources.md#read-and-list-sources)
+before trying again. If OCC committed the Source, a lost response can hide a
+successful enrollment. If the write failed, OCC tries to revoke the token and
+remove the objects it can identify. A leftover Provider cannot renew on its own.
+Confirm ownership before removing it and its profile.
 
-If enrollment fails, ask a Namespace administrator to check whether the Source
-exists. A lost response can follow a successful commit. If enrollment fails before
-commit, TokenService tries to revoke the grant and remove the objects it can verify. A process
-interruption or an unconfirmed Gateway response can leave an unreferenced Profile or
-Provider. It cannot renew by itself. Remove it only after verifying Workspace and
-object ownership, or retire the disposable Namespace.
+**Retirement.** Remove blocking references and
+[delete the Source](../credential-sources.md#delete-a-source). If the Provider
+still exists, OCC revokes its current token or waits for expiry plus clock skew.
+Retry deletion if OCC cannot confirm revocation. Earlier tokens and tokens
+issued during interrupted requests can remain valid until they expire.
+
+## Workspace cleanup
+
+If Workspace deletion started early, retire the Sources and Clients in OCC.
+Then retry Workspace deletion. OCC can withdraw and remove credentials while
+the Workspace terminates. New delivery requires an active Workspace.
+
+If a deletion response was lost, retry retirement. OCC can confirm removal
+when the original Gateway reports the saved Workspace name as absent. A
+replacement with the same name blocks cleanup. Earlier static Sources that
+recorded only the Workspace ID still require the original Workspace.
 
 ## Verification limits
 
 The [Gateway tests](../../testing/manual-tests.md) use PostgreSQL, OpenShell
 0.1.11 and controlled credentials. They cover Client recovery, Template consent,
 shared Client rotation, renewal and interrupted account setup. The device login
-test uses a synthetic issuer. It does not establish renewal with a live Codex account.
-The GitHub test uses a controlled issuer to check scope, key rotation, scheduled
-renewal and retirement.
+test uses a synthetic issuer. The GitHub App test checks scope, key rotation,
+renewal and retirement with a controlled issuer. Live Codex renewal and use of
+a renewed GitHub installation token by an attached Agent remain unverified.
 
 A [live Dedicated OpenClaw run](https://github.com/openclaw/openclaw-enterprise/pull/7349)
 at `5c41b32aa` completed an OpenAI model turn, observed a synthetic replacement,
 withdrew delivery and deleted the static Source. Live Codex PAT authentication and
 Plugin execution with this custody option remain unverified. After a manual
 credential push, verify delivery in the running Sandbox. The API checks Provider
-metadata and, for Git, attached Sandbox serving receipts.
+metadata and, for Git, the serving receipts of attached Sandboxes.

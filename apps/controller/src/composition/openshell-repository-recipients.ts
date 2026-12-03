@@ -4,8 +4,6 @@ import {
   isNativeStagedRepositoryRevision,
   revisionCredentialSourceSnapshot,
   type Agent,
-  type AgentRevision,
-  type StoredCredentialSource,
 } from "@openclaw-enterprise/contracts";
 import {
   repositoryAccessAuthorizesStagedRevision,
@@ -64,159 +62,120 @@ export function openShellRevisionResolver({
       }
       throw new OpenShellCredentialDeliveryRefusedError();
     }
-    signal.throwIfAborted();
-    if (controller.selectedDriver("credential_proxy_delivery") !== delivery || !ownerSelected()) {
-      refuseDelivery("delivery_owner_changed");
-    }
+    const { namespaceId } = sourceRef;
+    const selected = () =>
+      controller.selectedDriver("credential_proxy_delivery") === delivery && ownerSelected();
     const withdrawalKeys = [
       repositoryRemovalWorkKey(revisionId),
       repositoryRetirementWorkKey(revisionId),
       repositoryCleanupWorkKey(revisionId, "expiry"),
     ] as const;
-    const deliveryId = delivery.id;
-    const deliveryDriverRef = drivers.credentialDeliveryRegistration?.ref;
-    const resolveBinding = (input: Parameters<typeof resolveOpenShellRepositoryBinding>[1]) =>
-      resolveOpenShellRepositoryBinding(drivers.repositoryRegistry, input);
-    function activeStagedRepositoryBindings(
-      candidateAgent: Readonly<Agent> | undefined,
-      candidateRevision: Readonly<AgentRevision> | undefined,
-      candidateSource: Readonly<StoredCredentialSource> | undefined,
-      candidateWithdrawals: readonly Readonly<{ credentialSourceId: string }>[],
-      requireRunning: boolean,
+
+    // Use the same checks when rereading under the withdrawal locks. A stopped
+    // Agent may still need withdrawal, but must never receive a renewed token.
+    async function readRecipient(
+      view: PlatformReadView,
+      agent: Readonly<Agent> | undefined,
+      purpose: "delivery" | "withdrawal",
     ) {
-      const candidateDeployment = candidateRevision?.credentialDeployment;
       if (
-        candidateAgent?.status !== "active" ||
-        (requireRunning && candidateAgent.desiredRuntimeState !== "running") ||
-        candidateAgent.activeRevisionId !== revisionId ||
-        candidateRevision?.servicePrincipalId !== candidateAgent.servicePrincipalId ||
-        candidateRevision.executionAdmission.version !== 8 ||
-        candidateRevision.executionAdmission.mode !== "standalone" ||
-        candidateRevision.sandboxDriverId !== deliveryId ||
-        candidateDeployment?.proxyDriverId !== deliveryId ||
-        !isDeepStrictEqual(candidateDeployment.driver, deliveryDriverRef) ||
-        candidateDeployment.bindings.some(
-          ({ sourceRef: bound }) => bound.namespaceId !== sourceRef.namespaceId,
-        ) ||
-        candidateSource?.ownerCapability !== "token_service" ||
-        candidateSource.type !== "github-app-installation" ||
-        candidateSource.state !== "ready" ||
-        candidateSource.tokenServiceInstanceId !== instanceId ||
-        !credentialSourceMatchesSnapshot(
-          candidateSource,
-          revisionCredentialSourceSnapshot(candidateRevision, sourceRef.id),
-        ) ||
-        !isNativeStagedRepositoryRevision(candidateRevision)
+        agent?.status !== "active" ||
+        (purpose === "delivery" && agent.desiredRuntimeState !== "running") ||
+        agent.activeRevisionId !== revisionId
       ) {
-        return undefined;
+        return "revision_or_source_invalid";
       }
-      const withdrawn = new Set(
-        candidateWithdrawals.map(({ credentialSourceId }) => credentialSourceId),
-      );
-      return {
-        agent: candidateAgent,
-        revision: candidateRevision,
-        source: candidateSource,
-        activeBindings: candidateDeployment.bindings.filter(
-          ({ sourceRef: bound }) => !withdrawn.has(bound.id),
-        ),
-      };
-    }
-    // A direct Provider update already holds the Namespace and Source locks.
-    // Use that same transaction so a denied recipient can queue withdrawal.
-    const load = async (view: PlatformReadView) => ({
-      agent: await view.agents.findAgent(sourceRef.namespaceId, agentId),
-      revision: await view.revisions.findRevision(sourceRef.namespaceId, agentId, revisionId),
-      withdrawals: await view.credentialSources.listCredentialWithdrawals(
-        sourceRef.namespaceId,
+      const revision = await view.revisions.findRevision(namespaceId, agentId, revisionId);
+      const deployment = revision?.credentialDeployment;
+      if (
+        !revision ||
+        revision.servicePrincipalId !== agent.servicePrincipalId ||
+        revision.executionAdmission.version !== 8 ||
+        revision.executionAdmission.mode !== "standalone" ||
+        revision.sandboxDriverId !== delivery.id ||
+        deployment?.proxyDriverId !== delivery.id ||
+        !isDeepStrictEqual(deployment.driver, drivers.credentialDeliveryRegistration?.ref) ||
+        deployment.bindings.some(({ sourceRef: bound }) => bound.namespaceId !== namespaceId) ||
+        !isNativeStagedRepositoryRevision(revision)
+      ) {
+        return "revision_or_source_invalid";
+      }
+      const source = await view.credentialSources.findCredentialSource(namespaceId, sourceRef.id);
+      if (
+        source?.ownerCapability !== "token_service" ||
+        source.type !== "github-app-installation" ||
+        source.state !== "ready" ||
+        source.tokenServiceInstanceId !== instanceId ||
+        !credentialSourceMatchesSnapshot(
+          source,
+          revisionCredentialSourceSnapshot(revision, sourceRef.id),
+        )
+      ) {
+        return "revision_or_source_invalid";
+      }
+      const withdrawals = await view.credentialSources.listCredentialWithdrawals(
+        namespaceId,
         revisionId,
-      ),
-      source: await view.credentialSources.findCredentialSource(
-        sourceRef.namespaceId,
-        sourceRef.id,
-      ),
-      repositoryWithdrawals: await view.operations.findWorkByKeys(withdrawalKeys),
-    });
-    const { agent, revision, withdrawals, source, repositoryWithdrawals } = transaction
-      ? await load(transaction)
-      : await state.read(load);
-    const resolved = activeStagedRepositoryBindings(agent, revision, source, withdrawals, true);
-    if (!resolved) {
-      refuseDelivery("revision_or_source_invalid");
+      );
+      const withdrawn = new Set(withdrawals.map(({ credentialSourceId }) => credentialSourceId));
+      const activeBindings = deployment.bindings.filter(
+        ({ sourceRef: bound }) => !withdrawn.has(bound.id),
+      );
+      const recipient = activeBindings.find(
+        ({ sourceRef: bound, consumer }) =>
+          consumer.kind === "repository" && bound.id === sourceRef.id,
+      );
+      const pending = await view.operations.findWorkByKeys(withdrawalKeys);
+      if (!recipient || withdrawalKeys.some((key) => pending.get(key) !== undefined)) {
+        return "repository_withdrawal_pending";
+      }
+      const authorized = repositoryAccessAuthorizesStagedRevision(
+        agent.repositoryAccess,
+        revision,
+        source,
+        (input) => resolveOpenShellRepositoryBinding(drivers.repositoryRegistry, input),
+      );
+      return { agent, revision, source, deployment, activeBindings, recipient, authorized };
     }
-    const { activeBindings } = resolved;
-    const recipient = activeBindings.find(
-      ({ sourceRef: bound, consumer }) =>
-        consumer.kind === "repository" && bound.id === sourceRef.id,
-    );
-    if (!recipient || withdrawalKeys.some((key) => repositoryWithdrawals.get(key) !== undefined)) {
-      refuseDelivery("repository_withdrawal_pending");
-    }
-    if (
-      !repositoryAccessAuthorizesStagedRevision(
-        resolved.agent.repositoryAccess,
-        resolved.revision,
-        resolved.source,
-        resolveBinding,
-      )
-    ) {
-      // Pre-existing running revisions whose saved draft narrowed without queued withdrawal work
-      // would otherwise block shared-Source renewal indefinitely. Enqueue finite withdrawal
-      // idempotently under Namespace/Agent locks so the Worker detaches this recipient and
-      // authorized peers resume renewal automatically, while keeping this renewal refused.
+
+    // A narrowed draft can leave an old recipient attached. Queue its removal
+    // so authorized peers can resume renewal once the Worker detaches it.
+    async function queueWithdrawal(unit: PlatformUnitOfWork) {
       signal.throwIfAborted();
-      const queueWithdrawal = async (unit: PlatformUnitOfWork) => {
-        const lockedNamespace = await unit.namespaces.lockNamespace(sourceRef.namespaceId);
-        if (lockedNamespace?.status !== "ready") {
-          return;
-        }
-        const lockedAgent = await unit.agents.lockAgent(sourceRef.namespaceId, agentId);
-        const lockedRevision = await unit.revisions.findRevision(
-          sourceRef.namespaceId,
-          agentId,
-          revisionId,
-        );
-        const lockedSource = await unit.credentialSources.findCredentialSource(
-          sourceRef.namespaceId,
-          sourceRef.id,
-        );
-        const lockedWithdrawals = await unit.credentialSources.listCredentialWithdrawals(
-          sourceRef.namespaceId,
-          revisionId,
-        );
-        const lockedRepositoryWithdrawals = await unit.operations.findWorkByKeys(withdrawalKeys);
-        const locked = activeStagedRepositoryBindings(
-          lockedAgent,
-          lockedRevision,
-          lockedSource,
-          lockedWithdrawals,
-          false,
-        );
-        if (
-          !locked ||
-          locked.revision.repositoryCredentials?.standingApprovalId !== undefined ||
-          !locked.activeBindings.some(
-            ({ sourceRef: bound, consumer }) =>
-              consumer.kind === "repository" && bound.id === sourceRef.id,
-          ) ||
-          withdrawalKeys.some((key) => lockedRepositoryWithdrawals.get(key) !== undefined) ||
-          controller.selectedDriver("credential_proxy_delivery") !== delivery ||
-          !ownerSelected() ||
-          repositoryAccessAuthorizesStagedRevision(
-            locked.agent.repositoryAccess,
-            locked.revision,
-            locked.source,
-            resolveBinding,
-          )
-        ) {
-          return;
-        }
-        signal.throwIfAborted();
-        await unit.repositorySessions.withdrawFinite(
-          { namespaceId: sourceRef.namespaceId, agentId, revisionId },
-          new Date().toISOString(),
-        );
-      };
+      const namespace = await unit.namespaces.lockNamespace(namespaceId);
+      if (namespace?.status !== "ready") {
+        return;
+      }
+      const agent = await unit.agents.lockAgent(namespaceId, agentId);
+      const current = await readRecipient(unit, agent, "withdrawal");
+      if (
+        typeof current === "string" ||
+        current.authorized ||
+        current.revision.repositoryCredentials?.standingApprovalId !== undefined ||
+        !selected()
+      ) {
+        return;
+      }
+      signal.throwIfAborted();
+      await unit.repositorySessions.withdrawFinite(
+        { namespaceId, agentId, revisionId },
+        new Date().toISOString(),
+      );
+    }
+
+    signal.throwIfAborted();
+    if (!selected()) {
+      refuseDelivery("delivery_owner_changed");
+    }
+    // A native Provider update already holds the Namespace and Source locks.
+    // Read and queue any withdrawal in that transaction.
+    const load = async (view: PlatformReadView) =>
+      readRecipient(view, await view.agents.findAgent(namespaceId, agentId), "delivery");
+    const resolved = transaction ? await load(transaction) : await state.read(load);
+    if (typeof resolved === "string") {
+      refuseDelivery(resolved);
+    }
+    if (!resolved.authorized) {
       if (transaction) {
         await queueWithdrawal(transaction);
       } else {
@@ -224,10 +183,11 @@ export function openShellRevisionResolver({
       }
       refuseDelivery("repository_access_revoked");
     }
+    const { activeBindings, recipient, deployment } = resolved;
     // Match the Worker's current admission, including the per-repository access
     // ceiling and publication routes. A shared token's aggregate scope can stay
     // identical when just one repository loses write or publication access.
-    const { credentialDeployment, repositoryCredentials, sandboxPolicy } = resolved.revision;
+    const { repositoryCredentials, sandboxPolicy } = resolved.revision;
     const approved = admitOpenShellRepositoryCredentials(drivers.repositoryRegistry, {
       namespaceId: sourceRef.namespaceId,
       source: resolved.source,
@@ -236,9 +196,8 @@ export function openShellRevisionResolver({
       ceiling: drivers.installation.repositoryNetworkPolicyCeiling ?? [],
     });
     if (
-      !credentialDeployment ||
       !stagedRepositoryRequestsApproved(
-        credentialDeployment,
+        deployment,
         recipient.bindingRef,
         approved?.credentialRequests,
       )
