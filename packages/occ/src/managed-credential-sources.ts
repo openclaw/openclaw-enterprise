@@ -271,6 +271,7 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
       () =>
         owner.createSource(registration, AbortSignal.timeout(dependencies.tokenServiceTimeoutMs)),
       "TokenService",
+      { preserveCommitOutcome: registration.type === "github-app-installation" },
     ).catch((error: unknown) => {
       if (
         registration.type === "github-app-installation" &&

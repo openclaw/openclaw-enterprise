@@ -18,13 +18,14 @@ const SOURCE_STATE_REFUSALS = new Set([
 export async function driverOperation<T>(
   operation: () => Promise<T>,
   capability: "Configuration" | "ServiceAccount" | "Compute" | "TokenService" = "Configuration",
+  { preserveCommitOutcome = false }: { preserveCommitOutcome?: boolean } = {},
 ): Promise<T> {
   try {
     return await operation();
   } catch (error) {
     if (capability === "TokenService") {
       // Driver errors can contain the material supplied to it. Retain only the error category.
-      if (error instanceof PostgresCommitOutcomeUnknownError) {
+      if (preserveCommitOutcome && error instanceof PostgresCommitOutcomeUnknownError) {
         throw new PostgresCommitOutcomeUnknownError();
       }
       if (error instanceof ClientRegistrationRefusedError) {
