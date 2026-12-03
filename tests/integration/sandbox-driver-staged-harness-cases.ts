@@ -831,6 +831,106 @@ export async function verifyStagedModelPolicyObservation(
       "replaying withdrawal after grant-id reuse must be idempotent",
     );
 
+    // 7. A direct credential_source rule that a live edit renames from its grant ID to
+    // `oce-staged-http-*` is still withdrawn exactly, and the model route stays in place.
+    const directGrant = {
+      id: "direct",
+      binary: "/usr/bin/curl",
+      host: "api.direct.example.test",
+      ports: [{ from: 443, to: 443 }],
+    };
+    const directBinding = {
+      bindingRef: "credential_source:cs_direct",
+      sourceRef: {
+        kind: "credential_source" as const,
+        namespaceId: revision.namespaceId,
+        id: "cs_direct",
+      },
+      consumer: { kind: "credential_source" as const, sourceId: "cs_direct" },
+      projection: { environment: "DIRECT_TOKEN" },
+    };
+    const directRequest = {
+      binary: directGrant.binary,
+      host: directGrant.host,
+      ports: directGrant.ports,
+      requestPolicy: { type: "http" as const, method: "GET", path: "/user" },
+    };
+    const directRevision: AgentRevision = {
+      ...multiPortRevision,
+      id: "rev_00000000-0000-4000-8000-000000000098",
+      sandboxPolicy: driver.admitNetworkPolicy(
+        [multiPortGrant, directGrant],
+        1,
+        revision.sandboxPolicy!.defaults,
+      ),
+      credentialDeployment: {
+        ...multiPortRevision.credentialDeployment!,
+        networkAccessPolicy: {
+          allowed: [
+            ...multiPortRevision.credentialDeployment!.networkAccessPolicy.allowed,
+            directRequest,
+          ],
+        },
+        bindings: [...multiPortRevision.credentialDeployment!.bindings, directBinding],
+        injectionPolicies: [
+          ...multiPortRevision.credentialDeployment!.injectionPolicies,
+          {
+            bindingRef: directBinding.bindingRef,
+            allowedRequests: [{ ...directRequest, presentation: { header: "authorization" } }],
+          },
+        ],
+      },
+    };
+    const directContext = { ...context, revision: directRevision };
+    const directProvider = nativeSourceOwner
+      ? openShellProviderName(directBinding.sourceRef.id)
+      : openShellCredentialProviderName(directBinding);
+    gateway.sandboxes.clear();
+    await driver.provisionStagedHarness(directContext);
+    const directSandbox = [...gateway.sandboxes.values()][0]!;
+    gateway.sandboxes.set(directSandbox.name, {
+      ...directSandbox,
+      spec: { ...directSandbox.spec!, providers: [provider, directProvider] },
+      resourceVersion: "1",
+    });
+    loaded = structuredClone(directSandbox.spec!.policy as Record<string, unknown>);
+    await driver.applyNetworkPolicy(directContext, {
+      snapshot: directRevision.sandboxPolicy!,
+      expectedProviderVersion: "1",
+      operationId: directRevision.id,
+    });
+    const directRuleName = (policy: Record<string, unknown>) =>
+      Object.entries(policy.network_policies as Record<string, Record<string, unknown>>).find(
+        ([, rule]) =>
+          (rule.endpoints as { credential_binding?: { provider?: string } }[])?.some(
+            (endpoint) => endpoint.credential_binding?.provider === directProvider,
+          ),
+      )?.[0];
+    assert.equal(directRuleName(loaded), "oce-agent-direct");
+    await driver.applyNetworkPolicy(directContext, {
+      snapshot: driver.admitNetworkPolicy([multiPortGrant], 2, revision.sandboxPolicy!.defaults),
+      expectedProviderVersion: "1",
+      operationId: randomUUID(),
+    });
+    assert.match(directRuleName(loaded) ?? "", /^oce-staged-http-/);
+    const modelRuleBeforeDirectWithdraw = Object.entries(
+      loaded.network_policies as Record<string, Record<string, unknown>>,
+    ).find(([, rule]) =>
+      (rule.endpoints as { credential_binding?: { provider?: string } }[])?.some(
+        (endpoint) => endpoint.credential_binding?.provider === provider,
+      ),
+    );
+    assert.ok(modelRuleBeforeDirectWithdraw);
+    await driver.withdrawStagedCredentialRoute(
+      directContext,
+      directSandbox.id!,
+      directBinding.bindingRef,
+    );
+    assert.equal(directRuleName(loaded), undefined);
+    assert.deepEqual(
+      (loaded.network_policies as Record<string, unknown>)[modelRuleBeforeDirectWithdraw[0]],
+      modelRuleBeforeDirectWithdraw[1],
+    );
     if (previousGetSandboxConfig === undefined) {
       delete gateway.getSandboxConfig;
     } else {
@@ -953,6 +1053,24 @@ ${NATIVE_WORKER_ENTRYPOINT}
       labels: { ...context.requirements.labels, "openclaw.dev/revision": repositoryRevision.id },
     },
   };
+  // A repository binding alone, without a repository network policy, still refuses live
+  // application before any Gateway call.
+  const policyBeforeRepositoryRefusal = structuredClone(loaded);
+  await assert.rejects(
+    driver.applyNetworkPolicy(
+      {
+        ...repositoryContext,
+        revision: { ...repositoryRevision, sandboxPolicy: revision.sandboxPolicy },
+      },
+      {
+        snapshot: revision.sandboxPolicy!,
+        expectedProviderVersion: "1",
+        operationId: randomUUID(),
+      },
+    ),
+    /Deploy a new revision to change repository network policy/,
+  );
+  assert.deepEqual(loaded, policyBeforeRepositoryRefusal);
   const readSecret = repositoryContext.kubernetes.read;
   repositoryContext.kubernetes.read = async (request) =>
     request.metadata.name === "workspace-node"
