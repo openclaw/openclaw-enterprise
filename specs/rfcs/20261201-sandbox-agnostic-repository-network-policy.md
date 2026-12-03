@@ -24,7 +24,9 @@ Three constraints block that workflow today:
 2. **Adapter sprawl risk:** Adding public Repo Driver APIs per endpoint or duplicate GitHub Plugins complicates [#7482](https://github.com/openclaw/openclaw-enterprise/pull/7482).
 3. **Uneven sandbox enforcement:** OpenShell (`v0.1.11`) and Strands Box (`v0.3.3`) enforce different L7/TLS boundaries, and neither proxy can safely authorize `POST /graphql` bodies or `302` CI log redirects under a shared token.
 
-**Decision:** OpenClaw Control Plane (OCC) keeps Git, Repository grants, and admission internal, while a built-in GitHub Connection Template adds scoped REST operations onto the saved Repository binding, reusing a compatible Source and managed `gh` skill. OpenShell and Box qualify natively and independently for REST; GraphQL review threads and redirected CI log reads stay in a separate optional prototype.
+**Decision:** Repository access belongs to the Agent. Any process in an authorized Agent execution can use the repository operations granted to its revision. The runtime injects the credential without exposing it to the workload.
+
+OpenClaw Control Plane (OCC) owns Git, Repository grants, and admission. A built-in GitHub Connection Template adds scoped REST operations to the saved Repository binding. The managed `gh` skill is one client. OpenShell and Box qualify independently. GraphQL review threads and redirected CI log reads stay in a separate optional prototype.
 
 <a id="scope"></a>
 
@@ -101,20 +103,22 @@ flowchart TB
 
 ### Runtime comparison: OpenShell vs Strands Box vs sidecar
 
-New REST operations require workload HTTPS, runtime-verified upstream TLS (`enforcesTls`), and host, method, path, query, and subject enforcement. Port 443 and `POST /pulls` exceptions do not qualify new routes; whole-Agent eligibility (`subject: "agent"`) awaits [#7482](https://github.com/openclaw/openclaw-enterprise/pull/7482) agreement where one container isolates one revision.
+For `subject: "agent"`, the [Sandbox and Credential Proxy Drivers](../../docs/reference/drivers/credential-proxy.md) must both support Agent grants and bind the request to the execution of the authorized revision. A dedicated Sandbox or Pod can supply that identity if other executions cannot use its grants. The runtime need not identify which executable opened the socket. Existing binary-scoped rules and saved revisions keep their original scope.
 
-| Capability        | OpenShell `v0.1.11` (native)                                          | Strands Box `v0.3.3` (native)                                                                   | Optional sidecar / MCP prototype                          |
-| ----------------- | --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
-| **Subject**       | Binary plus all ancestors (`distinguishesExecutable: false`).         | Whole-Agent (`subject: "agent"` via `shell:spawn`).                                             | Needs Pod/caller auth bound to the Agent revision.        |
-| **Upstream TLS**  | `tls: auto` relays port-443 plaintext (`enforcesTls: false` today).   | `context.input.intercepted` required; rejects plaintext credentials.                            | Owns GitHub TLS; local hop still needs caller auth.       |
-| **Path `{n}`**    | Segment-aware `/` globs allow enumerated `[1-9][0-9]*` `{n}` rules.   | Cedar `like` crosses `/` with no regex; exact paths work, `{n}`/`{sha}` cannot narrow natively. | Code validates exact repository, PR, SHA, and thread IDs. |
-| **Query params**  | Per-key matchers (`?service=git-upload-pack` vs `git-receive-pack`).  | Cedar omits `query`; cannot narrow `/info/refs` or list filters.                                | Code checks allowed query parameters directly.            |
-| **Custody**       | Gateway Provider rotates in place; path-keyed (no method split).      | Non-overlapping `[egress.*]` prefixes + `credsd://` mount; Pod Stop ends mid-TTL.               | Holds or fetches short-lived token; adds custody surface. |
-| **GraphQL & 302** | AST checks operation/root fields only; blind to global IDs/variables. | Sees `body_bytes` only; cannot strip credentials across 302 redirects.                          | Pinned GraphQL + ID ownership check; tokenless 302s.      |
+New REST operations still require workload HTTPS, verified upstream TLS, repository identity, and enforcement of the admitted host, method, path and query. The existing `POST /pulls` exceptions apply only to that operation.
+
+| Capability        | OpenShell `v0.1.11` (native)                                           | Strands Box `v0.3.3` (native)                                                                   | Optional sidecar / MCP prototype                          |
+| ----------------- | ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| **Subject**       | Current Driver requires binary grants and matches executable ancestry. | Agent grants (`subject: "agent"`) for supported operations.                                     | Authenticate the caller's Agent execution and revision.   |
+| **Upstream TLS**  | `tls: auto` relays port-443 plaintext (`enforcesTls: false` today).    | `context.input.intercepted` required; rejects plaintext credentials.                            | Owns GitHub TLS; local hop still needs caller auth.       |
+| **Path `{n}`**    | Segment-aware `/` globs allow enumerated `[1-9][0-9]*` `{n}` rules.    | Cedar `like` crosses `/` with no regex; exact paths work, `{n}`/`{sha}` cannot narrow natively. | Code validates exact repository, PR, SHA, and thread IDs. |
+| **Query params**  | Per-key matchers (`?service=git-upload-pack` vs `git-receive-pack`).   | Cedar omits `query`; cannot narrow `/info/refs` or list filters.                                | Code checks allowed query parameters directly.            |
+| **Custody**       | Gateway Provider rotates in place; path-keyed (no method split).       | Non-overlapping `[egress.*]` prefixes + `credsd://` mount; Pod Stop ends mid-TTL.               | Holds or fetches short-lived token; adds custody surface. |
+| **GraphQL & 302** | AST checks operation/root fields only; blind to global IDs/variables.  | Sees `body_bytes` only; cannot strip credentials across 302 redirects.                          | Pinned GraphQL + ID ownership check; tokenless 302s.      |
 
 ### Strands Box native readiness and upstream asks
 
-Stock Box `v0.3.3` already provides whole-Agent isolation (`subject: "agent"`), verified TLS (`intercepted`), exact REST permits (`GET /repos/{o}/{r}`, `GET/POST /pulls`, `GET /issues`, `GET /actions/runs`), non-overlapping `credsd://` prefixes (`basic_auth`, `token `), and native `protocol = "mcp"` per-tool Cedar rules. Five AWS Box additions enable full native REST parity:
+The Box Driver already uses Agent grants for Git and eligible PR creation. Stock Box `v0.3.3` can match literal HTTP routes in Cedar and inject credentials by destination prefix. A route such as `GET /issues` still needs OCE admission, a compatible Source and runtime qualification. The remaining upstream requests are:
 
 1. **Segment-aware or regex `path` matching (P0):** Support single-segment globs or digit/regex classes on `http:request` so `{n}` and `{sha}` avoid sibling subtrees.
 2. **Query parameters in Cedar (P0):** Expose canonical query params in `NetworkRequestInput` to separate `git-upload-pack` from `git-receive-pack` and constrain list filters.
@@ -159,13 +163,16 @@ One Repository selection and compatible Source back Git and scoped REST via the 
 
 - **AC-1 (G1):** Using real OCC API, IAM, Worker, and PostgreSQL, Admin delegates once; a member deploys two Agents on one installation. Verify effective access, denials, exact Source reuse/creation, preserved old renewal, and denied blanket rights.
 - **AC-2 (G2):** On each qualified OpenShell and Box runtime, give a deployed Agent a private issue URL. Verify issue/comment read, push, PR open/read, comment back, and a second issue without redeploying; verify all state at GitHub.
-- **AC-3 (G2):** Exercise `Read-only` vs `Contributor`, ungranted repositories, mixed scope, `parent_issue_id`, slug reuse, same-ID transfer, plaintext port 443, wrong method/path/query/subject, renewal, revoked scope, lost protection, and peer survival on withdrawal. Denied calls never reach target endpoints (authorized lookups excepted).
+- **AC-3 (G2):** Verify the Agent boundary and its limits.
+  - Read the same private PR with `gh` and an independent HTTPS client in the granted Agent. Neither client can read the credential.
+  - Deny the same request from an ungranted Agent, a revision of the same Agent without that grant, or an unidentified caller, even with the same `gh` binary. Denied calls never reach the target endpoint.
+  - Exercise `Read-only` vs `Contributor`, ungranted repositories, mixed scope, `parent_issue_id`, slug reuse, same-ID transfer, plaintext port 443, and wrong method/path/query. Verify renewal, revoked scope, lost protection, and peer survival on withdrawal.
 - **AC-4 (G3):** In an isolated prototype with authenticated caller and real provider checks, list, reply to, and resolve a review thread; reject arbitrary GraphQL, foreign IDs, and unauthenticated callers while keeping native work usable on prototype failure.
 - **AC-5 (G3):** From a failing private PR check, identify the tested commit and failing assertion; deny other repositories, strip GitHub credentials from storage fetches, and omit signed URLs from diagnostics.
 
 ## Delivery and verification
 
-Deliver delegation and native REST first alongside [#7482](https://github.com/openclaw/openclaw-enterprise/pull/7482); qualify OpenShell and Box independently and keep the GraphQL/log prototype decoupled. AC-1–AC-5, runtime behavior, live GitHub outcomes, and production prototype auth remain unverified.
+Deliver delegation and native REST first. Align the socket-opener criterion in [#7482](https://github.com/openclaw/openclaw-enterprise/pull/7482) with the Agent access tests in AC-3. Qualify OpenShell and Box independently of each other and the GraphQL/log prototype. AC-1–AC-5 remain unverified end to end.
 
 <a id="alternatives-and-open-decisions"></a>
 
@@ -176,7 +183,7 @@ Public Repo Drivers couple core contracts to provider endpoints; duplicate Plugi
 ## Unresolved questions
 
 - **Security and repository owners:** Which mixed grants and `parent_issue_id` checks make native `POST /issues` safe?
-- **Runtime & #7482 owners:** Which OpenShell (`TlsMode::Require`, subjects) and Box versions (segment/query matchers, request-time release) qualify expanded REST?
+- **Runtime owners:** Which released Sandbox and Credential Proxy pairs enforce Agent identity, TLS, and the request limits for each new operation?
 - **Prototype owners:** Which Pod caller-auth and custody model justifies promoting the GraphQL/redirect MCP prototype?
 
 ## References
