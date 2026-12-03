@@ -47,6 +47,7 @@ import {
   sandboxCommand,
 } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
+import { openShellPolicyBaselineDigest } from "../../apps/controller/src/drivers/sandbox/openshell/policy.ts";
 import { workspaceNodePathFor } from "../../apps/controller/src/drivers/sandbox/openshell/workspace-node-policy.ts";
 import {
   admitRepositoryNetworkPolicy,
@@ -415,17 +416,21 @@ export async function verifyStagedModelPolicyObservation(
     gateway.sandboxes.clear();
     await driver.provisionStagedHarness(multiPortContext);
     const createdMultiPort = [...gateway.sandboxes.values()][0]!;
+    const createdIdlePolicy = createdMultiPort.spec!.policy as Record<string, unknown> & {
+      network_policies: Record<string, unknown>;
+    };
     gateway.sandboxes.set(createdMultiPort.name, {
       ...createdMultiPort,
       spec: { ...createdMultiPort.spec!, providers: [provider] },
       resourceVersion: "1",
     });
-    loaded = createdMultiPort.spec!.policy as Record<string, unknown>;
+    loaded = structuredClone(createdIdlePolicy);
     await driver.applyNetworkPolicy(multiPortContext, {
       snapshot: multiPortRevision.sandboxPolicy!,
       expectedProviderVersion: "1",
       operationId: multiPortRevision.id,
     });
+    const activatedMultiPortPolicy = structuredClone(loaded);
     assert.equal(
       (await driver.observeNetworkPolicy(multiPortContext, multiPortRevision.sandboxPolicy!))
         .matches,
@@ -440,6 +445,280 @@ export async function verifyStagedModelPolicyObservation(
       (await driver.observeNetworkPolicy(multiPortContext, clearedSnapshot)).matches,
       true,
     );
+
+    // Pre-upgrade compatibility: a service-mode staged-model Sandbox created by the preceding
+    // writer with a multi-port model grant (443 + 8443) persisted managed-policy-baseline-v1
+    // with the generated oce-staged-extra-* 8443 fragment included in its digest. Observation,
+    // live add/clear policy edits, and credential-route withdrawal must all keep working on that
+    // existing Sandbox, while any tampered rule or tampered baseline must still fail closed.
+    const legacyBaselineDigest = openShellPolicyBaselineDigest(createdIdlePolicy, false);
+    assert.notEqual(
+      legacyBaselineDigest,
+      createdMultiPort.annotations["openclaw.dev/managed-policy-baseline-v1"],
+      "preceding writer's baseline digest must differ from the normalized digest when oce-staged-extra-* is present",
+    );
+    const legacyExtraName = Object.keys(createdIdlePolicy.network_policies).find((name) =>
+      name.startsWith("oce-staged-extra-"),
+    );
+    assert.ok(legacyExtraName, "creation idle policy must contain an oce-staged-extra-* fragment");
+    const legacyIdleSandbox = {
+      ...createdMultiPort,
+      annotations: {
+        ...createdMultiPort.annotations,
+        "openclaw.dev/managed-policy-baseline-v1": legacyBaselineDigest,
+      },
+    };
+    gateway.sandboxes.set(createdMultiPort.name, legacyIdleSandbox);
+    loaded = structuredClone(createdIdlePolicy);
+    // Retrying idle provisioning on an already-running pre-upgrade Sandbox must adopt it cleanly.
+    const createdMultiPortId = createdMultiPort.id!;
+    const adoptedLegacy = await driver.provisionStagedHarness(multiPortContext);
+    assert.equal(adoptedLegacy.sandboxId, createdMultiPortId);
+
+    const legacyActiveSandbox = {
+      ...legacyIdleSandbox,
+      spec: { ...legacyIdleSandbox.spec!, providers: [provider] },
+      resourceVersion: "1",
+    };
+    gateway.sandboxes.set(createdMultiPort.name, legacyActiveSandbox);
+    loaded = structuredClone(activatedMultiPortPolicy);
+    const previousGetSandboxConfig = gateway.getSandboxConfig;
+    let legacyPolicyVersion = 1;
+    const previousGetPolicyStatus = gateway.getPolicyStatus;
+    const previousUpdatePolicyForLegacy = gateway.updatePolicy;
+    gateway.getPolicyStatus = async () => ({
+      policy: loaded,
+      version: legacyPolicyVersion,
+      activeVersion: legacyPolicyVersion,
+      state: "POLICY_STATUS_LOADED",
+    });
+    gateway.updatePolicy = async ({ policy }) => {
+      loaded = structuredClone(policy);
+      legacyPolicyVersion++;
+    };
+    gateway.getSandboxConfig = async (workspace) => {
+      const effective = structuredClone(loaded) as {
+        network_policies: Record<string, { endpoints: Record<string, unknown>[] }>;
+      };
+      for (const rule of Object.values(effective.network_policies)) {
+        for (const endpoint of rule.endpoints) {
+          if (endpoint.credential_binding !== undefined) {
+            endpoint.provider_credentialed = true;
+          }
+        }
+      }
+      return {
+        workspace,
+        policy: effective,
+        version: legacyPolicyVersion,
+        configuration_admitted: true,
+      };
+    };
+
+    // 1. Observation succeeds on the unchanged pre-upgrade Sandbox.
+    assert.equal(
+      (await driver.observeNetworkPolicy(multiPortContext, multiPortRevision.sandboxPolicy!))
+        .matches,
+      true,
+    );
+
+    // 2. Live add & clear additions both succeed and remain observable.
+    const legacyExpandedSnapshot = driver.admitNetworkPolicy(
+      [multiPortGrant, extraGrant],
+      2,
+      revision.sandboxPolicy!.defaults,
+    );
+    await driver.applyNetworkPolicy(multiPortContext, {
+      snapshot: legacyExpandedSnapshot,
+      expectedProviderVersion: "1",
+      operationId: randomUUID(),
+    });
+    assert.equal(
+      (await driver.observeNetworkPolicy(multiPortContext, legacyExpandedSnapshot)).matches,
+      true,
+    );
+    assert.ok((loaded.network_policies as Record<string, unknown>)["oce-agent-extra-api"]);
+    assert.ok((loaded.network_policies as Record<string, unknown>)[legacyExtraName]);
+
+    await driver.applyNetworkPolicy(multiPortContext, {
+      snapshot: clearedSnapshot,
+      expectedProviderVersion: "1",
+      operationId: randomUUID(),
+    });
+    assert.equal(
+      (await driver.observeNetworkPolicy(multiPortContext, clearedSnapshot)).matches,
+      true,
+    );
+    assert.equal((loaded.network_policies as Record<string, unknown>)[legacyExtraName], undefined);
+
+    // 3. Re-applying additions after clearing also succeeds on the pre-upgrade Sandbox.
+    const legacyPostClearSnapshot = driver.admitNetworkPolicy(
+      [extraGrant],
+      4,
+      revision.sandboxPolicy!.defaults,
+    );
+    await driver.applyNetworkPolicy(multiPortContext, {
+      snapshot: legacyPostClearSnapshot,
+      expectedProviderVersion: "1",
+      operationId: randomUUID(),
+    });
+    assert.equal(
+      (await driver.observeNetworkPolicy(multiPortContext, legacyPostClearSnapshot)).matches,
+      true,
+    );
+
+    // 4. Tampered oce-staged-extra-* rules, unauthorized oce-staged-http-* rules, and tampered
+    // baseline annotations must all fail closed on observation, live apply, and withdrawal.
+    const savedLegacyPolicy = structuredClone(loaded);
+    for (const tamperedRule of [
+      {
+        name: legacyExtraName,
+        binaries: [{ path: multiPortGrant.binary }],
+        endpoints: [
+          {
+            host: multiPortGrant.host,
+            ports: [8443],
+            credential_binding: { provider: "tampered" },
+          },
+        ],
+      },
+      {
+        name: legacyExtraName,
+        binaries: [{ path: multiPortGrant.binary }],
+        endpoints: [
+          {
+            host: multiPortGrant.host,
+            ports: [8443],
+            tls: "NETWORK_TLS_MODE_TERMINATE",
+          },
+        ],
+      },
+    ]) {
+      loaded = {
+        ...savedLegacyPolicy,
+        network_policies: {
+          ...(savedLegacyPolicy.network_policies as Record<string, unknown>),
+          [legacyExtraName]: tamperedRule,
+        },
+      };
+      await assert.rejects(
+        driver.observeNetworkPolicy(multiPortContext, legacyPostClearSnapshot),
+        /Live Sandbox policy differs from its admitted baseline/,
+      );
+      await assert.rejects(
+        driver.applyNetworkPolicy(multiPortContext, {
+          snapshot: clearedSnapshot,
+          expectedProviderVersion: "1",
+          operationId: randomUUID(),
+        }),
+        /Live Sandbox policy differs from its admitted baseline/,
+      );
+      await assert.rejects(
+        driver.withdrawStagedCredentialRoute(
+          multiPortContext,
+          createdMultiPortId,
+          binding.bindingRef,
+        ),
+        /Live Sandbox policy differs from its admitted baseline/,
+      );
+    }
+    loaded = {
+      ...savedLegacyPolicy,
+      network_policies: {
+        ...(savedLegacyPolicy.network_policies as Record<string, unknown>),
+        "oce-staged-http-unadmitted": {
+          name: "oce-staged-http-unadmitted",
+          binaries: [{ path: multiPortGrant.binary }],
+          endpoints: [{ host: multiPortGrant.host, ports: [443] }],
+        },
+      },
+    };
+    await assert.rejects(
+      driver.observeNetworkPolicy(multiPortContext, legacyPostClearSnapshot),
+      /Live Sandbox policy differs from its admitted baseline/,
+    );
+    loaded = structuredClone(savedLegacyPolicy);
+
+    gateway.sandboxes.set(createdMultiPort.name, {
+      ...legacyActiveSandbox,
+      annotations: {
+        ...legacyActiveSandbox.annotations,
+        "openclaw.dev/managed-policy-baseline-v1": "0".repeat(64),
+      },
+    });
+    await assert.rejects(
+      driver.observeNetworkPolicy(multiPortContext, legacyPostClearSnapshot),
+      /Live Sandbox policy differs from its admitted baseline/,
+    );
+    await assert.rejects(
+      driver.withdrawStagedCredentialRoute(
+        multiPortContext,
+        createdMultiPortId,
+        binding.bindingRef,
+      ),
+      /Live Sandbox policy differs from its admitted baseline/,
+    );
+    gateway.sandboxes.set(createdMultiPort.name, legacyActiveSandbox);
+
+    // 5. Credential-route withdrawal succeeds on the pre-upgrade Sandbox both with the original
+    // oce-staged-extra-* fragment present and after clearing additions to [].
+    loaded = structuredClone(activatedMultiPortPolicy);
+    const versionBeforeOriginalWithdraw = legacyPolicyVersion;
+    await driver.withdrawStagedCredentialRoute(
+      multiPortContext,
+      createdMultiPortId,
+      binding.bindingRef,
+    );
+    assert.equal(legacyPolicyVersion, versionBeforeOriginalWithdraw + 1);
+    assert.equal(
+      (loaded.network_policies as Record<string, unknown>)["oce-agent-model"],
+      undefined,
+    );
+    assert.ok(
+      (loaded.network_policies as Record<string, unknown>)[legacyExtraName],
+      "withdrawing the port-443 credential route must preserve the non-overlapping 8443 fragment",
+    );
+
+    // Now clear additions (renaming model route to oce-staged-http-* and removing oce-staged-extra-*)
+    // and verify withdrawal + idempotent retry still succeed on the pre-upgrade Sandbox.
+    loaded = structuredClone(activatedMultiPortPolicy);
+    await driver.applyNetworkPolicy(multiPortContext, {
+      snapshot: clearedSnapshot,
+      expectedProviderVersion: "1",
+      operationId: randomUUID(),
+    });
+    const versionBeforeClearedWithdraw = legacyPolicyVersion;
+    await driver.withdrawStagedCredentialRoute(
+      multiPortContext,
+      createdMultiPortId,
+      binding.bindingRef,
+    );
+    assert.equal(legacyPolicyVersion, versionBeforeClearedWithdraw + 1);
+    assert.equal(
+      Object.keys(loaded.network_policies as Record<string, unknown>).some((name) =>
+        name.startsWith("oce-staged-http-"),
+      ),
+      false,
+      "withdrawal after clearing additions must remove the renamed model credential rule",
+    );
+    await driver.withdrawStagedCredentialRoute(
+      multiPortContext,
+      createdMultiPortId,
+      binding.bindingRef,
+    );
+    assert.equal(
+      legacyPolicyVersion,
+      versionBeforeClearedWithdraw + 1,
+      "replaying withdrawal on the pre-upgrade Sandbox must be idempotent",
+    );
+
+    if (previousGetSandboxConfig === undefined) {
+      delete gateway.getSandboxConfig;
+    } else {
+      gateway.getSandboxConfig = previousGetSandboxConfig;
+    }
+    gateway.getPolicyStatus = previousGetPolicyStatus;
+    gateway.updatePolicy = previousUpdatePolicyForLegacy;
     gateway.sandboxes.clear();
     for (const [k, v] of savedSandboxes) {
       gateway.sandboxes.set(k, v);

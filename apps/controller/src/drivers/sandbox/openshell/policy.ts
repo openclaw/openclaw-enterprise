@@ -175,11 +175,11 @@ export type OpenShellPolicyBaselineOptions =
       readonly allowStagedExtraL4Rules?: boolean;
     };
 
-/** Bind fixed policy while Agent grants and Proxy-owned credential routes are reconciled. */
-export function openShellPolicyBaselineDigest(
+/** Strip mutable Agent/staged rules while retaining every fixed or unauthorized rule. */
+export function openShellNormalizedBaselinePolicy(
   policy: Readonly<Record<string, unknown>>,
   options: OpenShellPolicyBaselineOptions = false,
-): string {
+): Readonly<Record<string, unknown>> {
   const stagedRepository =
     typeof options === "boolean" ? options : options.stagedRepository === true;
   const allowedStagedHttpRules =
@@ -187,7 +187,7 @@ export function openShellPolicyBaselineDigest(
   const allowStagedExtraL4Rules =
     typeof options === "boolean" ? false : options.allowStagedExtraL4Rules === true;
   const network = asRecord(policy.network_policies) ?? {};
-  const baseline = canonical({
+  return {
     ...policy,
     network_policies: Object.fromEntries(
       Object.entries(network).filter(
@@ -204,8 +204,15 @@ export function openShellPolicyBaselineDigest(
               !name.startsWith(OPEN_SHELL_STAGED_HTTP_RULE_PREFIX))),
       ),
     ),
-  });
-  return sha256Hex(JSON.stringify(baseline));
+  };
+}
+
+/** Bind fixed policy while Agent grants and Proxy-owned credential routes are reconciled. */
+export function openShellPolicyBaselineDigest(
+  policy: Readonly<Record<string, unknown>>,
+  options: OpenShellPolicyBaselineOptions = false,
+): string {
+  return sha256Hex(JSON.stringify(canonical(openShellNormalizedBaselinePolicy(policy, options))));
 }
 
 /** The create-time policy carries static restrictions and generated workspace access. */
