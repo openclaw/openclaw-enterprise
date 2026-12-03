@@ -12,31 +12,14 @@ import {
   writeRunnerLaneFiles,
   writeSingleFileRunnerLane,
 } from "../helpers/ci-runner-fixture.ts";
-
-interface RunnerIssue {
-  code: string;
-  error?: unknown;
-}
-
-interface RunnerSummary {
-  issues: RunnerIssue[];
-  files: {
-    cleanup: { status: string } | null;
-    issues: RunnerIssue[];
-    nodeExitCode: number | null;
-    status: string;
-    tests: unknown[];
-  }[];
-  counts: { passed: number; skipped: number };
-}
-
-interface PreparationDiagnostics {
-  failures: {
-    file: string;
-    reason: string;
-    error: { name: string; message: string; stack: string };
-  }[];
-}
+import {
+  parseRunnerRecord,
+  parseRunnerSummary,
+  runnerArray,
+  runnerRecord,
+  runnerRecords,
+  runnerText,
+} from "./ci-runner-result-records.ts";
 
 test("invalid prepared defaults keep bounded cleanup and its failure without starting a child", async (t) => {
   const root = await createRunnerFixture(t);
@@ -66,16 +49,17 @@ export async function prepareFile({ file }) {
     laneArgs(root, "invalid-defaults", "state/lane.json", "results/defaults.json"),
   );
   assert.equal(result.status, 1);
-  const summary: RunnerSummary = JSON.parse(
-    await readFile(join(root, "results/defaults.json"), "utf8"),
-  );
+  const summary = parseRunnerSummary(await readFile(join(root, "results/defaults.json"), "utf8"));
   assert.deepEqual(
-    summary.files.map((file) => file.cleanup?.status),
+    summary.files.map((file) => runnerRecord(file.cleanup, "file cleanup").status),
     ["passed", "failed"],
   );
   assert.equal(summary.issues.filter(({ code }) => code === "prepare-failed").length, 2);
   assert.equal(summary.issues.filter(({ code }) => code === "cleanup-failed").length, 1);
-  assert.ok(summary.files.every((file) => file.nodeExitCode === null && file.tests.length === 0));
+  for (const file of summary.files) {
+    assert.equal(file.nodeExitCode, null);
+    assert.equal(runnerArray(file.tests, "file tests").length, 0);
+  }
   for (const name of ["clean", "failed-cleanup"]) {
     await assert.rejects(readFile(join(root, name)), { code: "ENOENT" });
   }
@@ -114,7 +98,7 @@ test("run records a preparation failure's redacted message in the diagnostics re
   const result = runRunnerSync(laneArgs(root, "prepare", statePath, resultsPath));
 
   assert.equal(result.status, 1);
-  const summary: RunnerSummary = JSON.parse(await readFile(resultsPath, "utf8"));
+  const summary = parseRunnerSummary(await readFile(resultsPath, "utf8"));
   // Results keep the closed contract.
   const prepareIssue = summary.issues.find((entry) => entry.code === "prepare-failed");
   assert.deepEqual(prepareIssue?.error, { name: "Error" });
@@ -123,18 +107,23 @@ test("run records a preparation failure's redacted message in the diagnostics re
     text,
     /secretauthvalue|abcdefghijklmnop0123|hunter2pass|stateonlyopaque|selectedopaque/,
   );
-  const report: PreparationDiagnostics = JSON.parse(text);
-  assert.equal(report.failures.length, 1);
-  const [record] = report.failures;
+  const report = parseRunnerRecord(text, "preparation diagnostics");
+  const failures = runnerRecords(report.failures, "preparation failures");
+  assert.equal(failures.length, 1);
+  const [record] = failures;
   assert.ok(record);
   assert.equal(record.file, "tests/integration/broken.test.mjs");
   assert.equal(record.reason, "prepare");
-  assert.equal(record.error.name, "Error");
+  const error = runnerRecord(record.error, "preparation error");
+  assert.equal(error.name, "Error");
   assert.equal(
-    record.error.message,
+    error.message,
     "image import failed for [env:CI_RUNNER_FIXTURE_CREDENTIAL] [env:OCC_TEST_STATE_IMAGE] [env:OCC_TEST_SELECTED_IMAGE]\n[redacted credential-bearing line]\n[redacted credential-bearing line]",
   );
-  assert.match(record.error.stack, /^at prepareFile \(.*scripts\/ci\/prepare\.ts:7:\d+\)/);
+  assert.match(
+    runnerText(error.stack, "preparation stack"),
+    /^at prepareFile \(.*scripts\/ci\/prepare\.ts:7:\d+\)/,
+  );
 });
 
 interface PreparationCommandDetails {
@@ -253,18 +242,20 @@ export async function prepareFile() {
     );
     assert.equal(result.status, 1, result.stderr);
     const artifact = await readFile(join(root, "results/preparation.json"), "utf8");
-    const summary: RunnerSummary = JSON.parse(artifact);
+    const summary = parseRunnerSummary(artifact);
     const [file] = summary.files;
     assert.ok(file);
     assert.deepEqual(
-      file.issues.find(({ code }) => code === "prepare-failed")?.error,
+      runnerRecords(file.issues, "file issues").find(({ code }) => code === "prepare-failed")
+        ?.error,
       scenario.expected,
     );
     assert.equal(file.status, "failed");
     assert.equal(file.nodeExitCode, null);
-    assert.deepEqual(file.tests, []);
-    assert.equal(summary.counts.passed, 0);
-    assert.equal(summary.counts.skipped, 0);
+    assert.equal(runnerArray(file.tests, "file tests").length, 0);
+    const counts = runnerRecord(summary.counts, "result counts");
+    assert.equal(counts.passed, 0);
+    assert.equal(counts.skipped, 0);
     assert.equal(file.cleanup, null);
     await assert.rejects(readFile(join(root, "started")), { code: "ENOENT" });
     assert.doesNotMatch(artifact + result.stdout + result.stderr, /secret-canary/);
