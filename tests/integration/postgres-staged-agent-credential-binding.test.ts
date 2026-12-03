@@ -6941,12 +6941,7 @@ test(
           assert.deepEqual(revision.credentialDeployment?.bindings, [
             modelBinding(source.id, "codex"),
           ]);
-          const route = modelRequest(
-            ANY_EXECUTABLE,
-            "llm.example.test",
-            8443,
-            "/v1/responses",
-          );
+          const route = modelRequest(ANY_EXECUTABLE, "llm.example.test", 8443, "/v1/responses");
           assert.deepEqual(revision.credentialDeployment?.injectionPolicies, [
             {
               bindingRef: "model",
@@ -7060,12 +7055,7 @@ test(
               bindingRef: "model",
               allowedRequests: [
                 {
-                  ...modelRequest(
-                    ANY_EXECUTABLE,
-                    "llm-v2.example.test",
-                    8443,
-                    "/v1/responses",
-                  ),
+                  ...modelRequest(ANY_EXECUTABLE, "llm-v2.example.test", 8443, "/v1/responses"),
                   presentation: { header: "authorization" },
                 },
               ],
@@ -7139,12 +7129,7 @@ test(
               bindingRef: "model",
               allowedRequests: [
                 {
-                  ...modelRequest(
-                    ANY_EXECUTABLE,
-                    "llm.example.test",
-                    443,
-                    "/v1/chat/completions",
-                  ),
+                  ...modelRequest(ANY_EXECUTABLE, "llm.example.test", 443, "/v1/chat/completions"),
                   presentation: { header: "authorization" },
                 },
               ],
