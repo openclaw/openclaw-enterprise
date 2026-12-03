@@ -19371,11 +19371,13 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
                     workspaceSetup,
                     required(configuration.workspace, "Initial workspace directory"),
                   )) +
-              gatewayLaunch(
-                configuration.gatewayManagedMode,
-                configuration.inspectedWorkspace ? configuration.revisionId : undefined,
-                configuration.nativeWorkerProfile !== undefined,
-              ),
+              (embedded
+                ? gatewayRuntimeEntrypoint(configuration.gatewayManagedMode, "embedded")
+                : gatewayLaunch(
+                    configuration.gatewayManagedMode,
+                    configuration.inspectedWorkspace ? configuration.revisionId : undefined,
+                    configuration.nativeWorkerProfile !== undefined,
+                  )),
           ),
         ];
       }
