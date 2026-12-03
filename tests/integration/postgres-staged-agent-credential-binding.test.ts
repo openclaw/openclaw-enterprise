@@ -3347,8 +3347,9 @@ test(
                   : undefined;
               });
               assert.deepEqual(
-                observe.mock.calls.map(({ arguments: [observed] }) => observed.id),
+                observe.mock.calls.map(({ arguments: [observed] }) => observed?.id),
                 [revision.id],
+                JSON.stringify(work),
               );
               assert.equal(prepare.mock.callCount(), 0);
               return work;
