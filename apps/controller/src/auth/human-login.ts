@@ -449,10 +449,10 @@ export function createHumanLogin(
   // Password sign-in is admitted by the controller's failure-counting admission before it
   // reaches /oce/password (see index.ts), as in the password-only profile.
   //
-  // External sign-in: start, callback and result each keep their own single-controller budget
-  // (a bounded table of hashed keys, 30 per minute and four active per key, eight active per
-  // step), so one sign-in spends one unit of each and junk requests at one step cannot starve
-  // another. Every provider shares these budgets, so enabling another does not raise them.
+  // Start, callback and result each share a 30-per-minute limit per key across providers
+  // on this controller. Start and result each allow four active per key and eight in total.
+  // Callback uses the same limits for a single provider. With N > 1 providers (including
+  // Google), each gets two active per key and four in total, within shared limits of 2N and 4N.
   // Behind a trusted proxy the key is the client address. Without one the address is shared
   // by every browser behind the ingress, so it is never a key: callback and result key on the
   // browser's own attempt and receipt cookies, which a stranger cannot spend, and start (which
@@ -482,8 +482,7 @@ export function createHumanLogin(
     return browserCookie === undefined ? [] : [admissionKey("browser", browserCookie())];
   }
   const recoveryOnly = config.passwordSignIn === "recovery-only";
-  // Start, callback and result for one external provider. Every provider shares the
-  // admission budget, the browser-bound attempt and receipt cookies, PKCE and session binding.
+  // All providers use the same browser-bound attempt and receipt cookies, PKCE and session binding.
   function externalProviderEndpoints(
     name: ExternalProviderName,
     route: string,
