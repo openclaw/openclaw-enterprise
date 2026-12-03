@@ -2963,6 +2963,154 @@ export function registerSharingCredentialsAndChannelsCases(
     assert.equal(pathRequests(requests, "GET", other.status).length, 0);
     assert.equal(denials().length, 3);
     await expectNativeAdminHidden(page);
+
+    // A new visit opens at the top. A repeated Refresh of this same version stays under
+    // the pointer, even while the short loading page is on screen.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(detail.href);
+    await link.waitFor();
+    await waitForIdleFetches(page);
+    await waitForEnabled(refresh);
+    assert.equal(await page.evaluate(() => globalThis.scrollY), 0);
+    await page.evaluate(() => globalThis.scrollTo(0, 56));
+    const measure = (point?: { x: number; y: number }) =>
+      refresh.evaluate((button, point) => {
+        const box = button.getBoundingClientRect();
+        const x = box.left + box.width / 2;
+        const y = box.top + box.height / 2;
+        const hit = point ?? { x, y };
+        return {
+          x,
+          y,
+          scroll: globalThis.scrollY,
+          visible:
+            box.top >= 0 &&
+            box.bottom <= globalThis.innerHeight &&
+            box.left >= 0 &&
+            box.right <= globalThis.innerWidth,
+          onButton: button.contains(document.elementFromPoint(hit.x, hit.y)),
+        };
+      }, point);
+    const target = await measure();
+    assert.ok(target.scroll > 0 && target.visible && target.onButton);
+    const check = async (scroll: number) => {
+      const expected = { x: target.x, y: target.y + target.scroll - scroll };
+      const actual = await measure(expected);
+      assert.ok(actual.visible && actual.onButton, JSON.stringify({ expected, actual }));
+      assert.ok(Math.abs(actual.x - expected.x) <= 1 && Math.abs(actual.y - expected.y) <= 1);
+      assert.ok(Math.abs(actual.scroll - scroll) <= 1);
+    };
+    const copy = page.getByRole("button", { name: "Copy Agent ID" });
+    for (const slow of [false, true]) {
+      requests.length = 0;
+      const admission = slow
+        ? await holdRequests(t, page, fixture.origin + "/namespaces", { once: true, method: "GET" })
+        : null;
+      const read = responseTo(page, "GET", statusURL);
+      let scroll = target.scroll;
+      try {
+        await page.mouse.click(target.x, target.y);
+        if (admission) {
+          await admission.requested;
+          await page.getByText("Checking Namespace access.", { exact: true }).waitFor();
+          await check(scroll);
+          await page
+            .locator(".page-header--agent .page-back")
+            .evaluate((link: HTMLElement) => link.focus({ preventScroll: true }));
+          await page.keyboard.press("Tab");
+          assert.ok(await copy.evaluate((button) => document.activeElement === button));
+          // The reader's newer scroll should survive the reveal.
+          await page.mouse.wheel(0, -24);
+          scroll -= 24;
+          await page.waitForFunction((y) => Math.abs(globalThis.scrollY - y) <= 1, scroll);
+          await check(scroll);
+        }
+      } finally {
+        admission?.release();
+      }
+      const refreshed = await read;
+      assert.equal(refreshed.status(), 200);
+      assert.equal(responseData(await refreshed.json()).activeRevisionId, active.revision.id);
+      await link.waitFor();
+      await waitForIdleFetches(page);
+      await waitForEnabled(refresh);
+      assert.equal(page.url(), sameRoute);
+      assert.equal(pathRequests(requests, "GET", statusPath).length, 1);
+      assert.deepEqual(nonAuthWriteRequests(requests), []);
+      assert.equal(popups, 0);
+      await check(scroll);
+      assert.ok(
+        await (slow ? copy : refresh).evaluate((button) => document.activeElement === button),
+      );
+    }
+
+    // Admission is already complete. Hold just the selected revision through the bounded
+    // reveal, then let the Controller answer the same request with a snapshot or a refusal.
+    const snapshotPath = `${agentPath}/revisions/${active.revision.id}`;
+    const snapshotURL = fixture.origin + snapshotPath;
+    const loading = page.getByText("Loading configuration…", { exact: true });
+    const settings = page
+      .getByRole("tabpanel")
+      .getByRole("heading", { name: "Settings", exact: true });
+    for (const refuse of [false, true]) {
+      requests.length = 0;
+      await page.evaluate((y) => globalThis.scrollTo(0, y), target.scroll);
+      await check(target.scroll);
+      const snapshot = await holdRequests(t, page, snapshotURL, { once: true, method: "GET" });
+      let scroll = target.scroll;
+      try {
+        await page.mouse.click(target.x, target.y);
+        await snapshot.requested;
+        await loading.waitFor();
+        await check(scroll);
+        assert.equal(page.url(), sameRoute);
+        await page
+          .locator(".page-header--agent .page-back")
+          .evaluate((link: HTMLElement) => link.focus({ preventScroll: true }));
+        await page.keyboard.press("Tab");
+        assert.ok(await copy.evaluate((button) => document.activeElement === button));
+        if (refuse) {
+          denyRevisionRead(fixture, namespace, active.revision);
+        } else {
+          // A successful late render must keep the reader's newer position.
+          await page.mouse.wheel(0, -24);
+          scroll -= 24;
+          await page.waitForFunction((y) => Math.abs(globalThis.scrollY - y) <= 1, scroll);
+          await check(scroll);
+        }
+        const read = responseTo(page, "GET", snapshotURL);
+        snapshot.release();
+        const response = await read;
+        assert.equal(response.status(), refuse ? 403 : 200);
+        if (refuse) {
+          await page
+            .getByRole("heading", { name: VERSION_READ_DENIED_HEADING, exact: true })
+            .waitFor();
+        } else {
+          assert.equal(responseData(await response.json()).id, active.revision.id);
+          await settings.waitFor();
+        }
+      } finally {
+        snapshot.release();
+      }
+      await waitForIdleFetches(page);
+      await waitForEnabled(refresh);
+      assert.equal(page.url(), sameRoute);
+      assert.equal(
+        await page.locator("#app").evaluate((app: HTMLElement) => app.style.minHeight),
+        "",
+      );
+      assert.equal(pathRequests(requests, "GET", snapshotPath).length, 1);
+      assert.deepEqual(nonAuthWriteRequests(requests), []);
+      assert.equal(popups, 0);
+      if (refuse) {
+        assert.equal(await page.evaluate(() => globalThis.scrollY), 0);
+        assert.equal(await settings.count(), 0);
+      } else {
+        await check(scroll);
+      }
+      assert.ok(await copy.evaluate((button) => document.activeElement === button));
+    }
   });
 
   test("Header Refresh preserves native denials on negative, unavailable and abandoned permission reads", async (t) => {

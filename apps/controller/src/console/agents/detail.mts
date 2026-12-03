@@ -731,16 +731,24 @@ export function matchesAgentIdentity(
   return id === agentId && actualNamespaceId === namespaceId && Boolean(configurationId);
 }
 
+export interface AgentRefreshTarget {
+  key: string;
+  snapshot: "pending" | "ready" | "unavailable";
+  rendered: Promise<void>;
+}
+
 export async function renderAgentDetail(
   context: DetailContext,
   {
     agent: preloadedAgent,
     confirmPermissions = false,
     retryDeniedNativeAccess = false,
+    setRefreshTarget,
   }: {
     agent?: AgentRead | null;
     confirmPermissions?: boolean;
     retryDeniedNativeAccess?: boolean;
+    setRefreshTarget?: (target: () => AgentRefreshTarget | null) => void;
   } = {},
 ): Promise<AgentRead | null> {
   const { view, namespaceId, agentId, request, url } = context;
@@ -8881,6 +8889,26 @@ export async function renderAgentDetail(
   } else {
     details ??= loadDetails();
   }
-  await renderTab();
+  const initialTab = renderTab();
+  if (setRefreshTarget) {
+    // The tab and the snapshot can finish in either order. Keep the short page tall
+    // until both have rendered, even when the bounded reveal ran first.
+    const rendered = Promise.allSettled([initialTab, details]).then(() => {});
+    setRefreshTarget(() => {
+      if (deleting || scrollOnReveal || selectedTab === "logs" || configureRepositories) {
+        return null;
+      }
+      const key = linkedKey();
+      if (selectedTab === "workspace") {
+        return { key, snapshot: "ready", rendered };
+      }
+      if (!detailLoadFinished) {
+        return { key, snapshot: "pending", rendered };
+      }
+      const readable = viewedSnapshot && !("configurationReadError" in viewedSnapshot);
+      return { key, snapshot: readable ? "ready" : "unavailable", rendered };
+    });
+  }
+  await initialTab;
   return agent;
 }

@@ -32,6 +32,7 @@ import {
   isAgentPermissionSummary,
   matchesAgentIdentity,
   type AgentRecheckHandler,
+  type AgentRefreshTarget,
 } from "./agents/detail.mjs";
 import { clearRuntimeDenials, forgetRuntimeDenials } from "./agents/logs.mjs";
 import {
@@ -130,6 +131,7 @@ interface MountedView {
   leaveGuard?: LeaveGuard;
   writeInFlight?: () => boolean;
   agent?: AgentRead | null;
+  refreshTarget?: () => AgentRefreshTarget | null;
   pageActions?: HTMLElement;
   diagnostics?: Shell["diagnostics"];
 }
@@ -2102,6 +2104,11 @@ async function loadPage({
     mountedAgent?.namespaceId === current.namespace
       ? mountedViewState?.view
       : undefined;
+  const previousTarget =
+    fromRefresh && previousMountedRouteKey === routeKey(current) && !current.url.hash
+      ? mountedViewState?.refreshTarget?.()
+      : null;
+  const refreshKey = previousTarget?.snapshot === "ready" ? previousTarget.key : null;
   const active = resetReads({
     retainView: knownPrivateState,
     // Namespaces rows and snapshot shortcuts mark themselves for return focus too.
@@ -2114,6 +2121,29 @@ async function loadPage({
         ? focused
         : null,
   });
+  // Keep both short shells tall enough for the browser to keep the reader's scroll,
+  // including any movement during loading. The next load releases this one on abort.
+  const initialScroll = window.scrollY;
+  let scrollMoved = false;
+  let holdingHeight = !!refreshKey;
+  const onScroll = () => {
+    scrollMoved ||= window.scrollY !== initialScroll;
+  };
+  const releaseHeight = () => {
+    if (holdingHeight && lifetime.isCurrent(active)) {
+      holdingHeight = false;
+      window.removeEventListener("scroll", onScroll);
+      app.style.removeProperty("overflow-anchor");
+      app.style.removeProperty("min-height");
+    }
+  };
+  if (refreshKey) {
+    app.style.minHeight = `${app.getBoundingClientRect().height}px`;
+    // Inserting the late overview above the browser's scroll anchor must not move the header.
+    app.style.overflowAnchor = "none";
+    window.addEventListener("scroll", onScroll);
+    lifetime.signal.addEventListener("abort", releaseHeight, { once: true });
+  }
   if (abandonedCreation) {
     const creationDrafts = drafts.scope(abandonedCreation.namespaceId, "create");
     creationDrafts.forget("create");
@@ -2243,7 +2273,12 @@ async function loadPage({
   const mayReturnFocus = () =>
     !trackReturnFocus ||
     (!returnFocusMoved && document.hasFocus() && (!returningToDraft || !document.hidden));
-  const onFocus = (event: FocusEvent) => {
+  let sameRefresh = false;
+  const agentHeaderFocus = () =>
+    document.activeElement?.matches(".page-header--agent :is(a.page-back, button.page-meta-copy)")
+      ? focusInShownView()
+      : null;
+  const onFocus = (event: Event) => {
     // Chrome can refocus the same control before or after visibilitychange.
     // A move to any other control still cancels the return, even if focus comes back here.
     if (
@@ -2263,7 +2298,10 @@ async function loadPage({
       }
     }
   };
-  if (search || trackReturnFocus || trackDeletionLanding || rowScroll) {
+  if (refreshKey) {
+    window.addEventListener("blur", onFocus, { once: true, signal: lifetime.signal });
+  }
+  if (search || trackReturnFocus || trackDeletionLanding || rowScroll || refreshKey) {
     document.addEventListener("focusin", onFocus, { capture: true, signal: lifetime.signal });
   }
   if (returningToDraft && retainedView?.agentReturnControl && shownPage?.agentId === agentId) {
@@ -2405,7 +2443,25 @@ async function loadPage({
             }
             // The loading page's heading takes focus from the held one it replaces.
             const headingFocused = heldHeadingHasFocus();
+            // Reserve the absent toolbar's space without carrying its links or data into
+            // the loading page. The phone header also uses the launch slot to lay out Refresh.
+            const actions = refreshKey && app.querySelector<HTMLElement>(".page-view-actions");
+            let space: HTMLElement | undefined;
+            if (actions) {
+              const { width, height } = actions.getBoundingClientRect();
+              space = element("span", {
+                "aria-hidden": "true",
+                className: actions.querySelector(".agent-ui-launch") ? "agent-ui-launch" : "",
+              });
+              space.style.width = `${width}px`;
+              space.style.height = `${height}px`;
+              space.style.visibility = "hidden";
+              refocused = agentHeaderFocus();
+            }
             const keepHeadingFocus = () => {
+              if (space) {
+                shell?.actions?.append(space);
+              }
               heldHeading = headingFocused
                 ? app.querySelector<HTMLHeadingElement>(".content h1")
                 : null;
@@ -2516,6 +2572,7 @@ async function loadPage({
       retained = false;
       if (shell && (!owner || (previousOwner !== null && previousOwner !== owner))) {
         // Another account's page, or a shell naming it, must not stay on screen.
+        releaseHeight();
         stopLoadingTimer();
         held = false;
         shell = null;
@@ -2830,14 +2887,13 @@ async function loadPage({
     // The reader can leave the held heading while the snapshot loads. Capture that choice
     // immediately before either shell replacement, only for the same admitted Agent.
     const versionHeaderFocus = () =>
-      switchingVersion &&
+      (switchingVersion || sameRefresh) &&
       document.hasFocus() &&
       previousOwner !== null &&
       owner === previousOwner &&
       selectedNamespace === current.namespace &&
-      matchesAgentIdentity(firstAgent, agentId, selectedNamespace) &&
-      document.activeElement?.matches(".page-header--agent :is(a.page-back, button.page-meta-copy)")
-        ? focusInShownView()
+      matchesAgentIdentity(firstAgent, agentId, selectedNamespace)
+        ? agentHeaderFocus()
         : null;
     if (unchanged && retainedView && retainedState) {
       stopLoadingTimer();
@@ -2945,6 +3001,7 @@ async function loadPage({
       // Diagnostics attach to the Agent's own shell when it reveals.
       shell = { ...standIn, view: detailView, diagnostics: null };
     } else {
+      releaseHeight();
       // A Namespace the reader cannot read hides its Agent too: the panel takes the Agents list's
       // header, not the Agent page's ID, copy button and ← Agents link (finding 2400).
       shell = renderShell(
@@ -3195,7 +3252,13 @@ async function loadPage({
           // An Agent page still hidden behind a stand-in leaves tab navigation to a full load: it
           // must not switch tabs, or mark its route mounted, while another page is on screen
           // (finding 1542).
-          const navigateTab: TabNavigation = (...args) => shownStandIn === null && handler(...args);
+          const navigateTab: TabNavigation = (...args) => {
+            const result = shownStandIn === null && handler(...args);
+            if (holdingHeight && viewState.refreshTarget?.()?.key !== refreshKey) {
+              releaseHeight();
+            }
+            return result;
+          };
           viewState.tabNavigation = navigateTab;
           navigateAgentTab = navigateTab;
         }
@@ -3345,7 +3408,14 @@ async function loadPage({
             document.activeElement === pendingAgentHeading ||
             heldHeadingHasFocus() ||
             shownNow.view.contains(document.activeElement);
-          const headerFocus = versionHeaderFocus();
+          const target = viewState.refreshTarget?.();
+          sameRefresh =
+            !!refreshKey &&
+            previousOwner !== null &&
+            owner === previousOwner &&
+            refreshKey === target?.key &&
+            target.snapshot !== "unavailable";
+          const headerFocus = versionHeaderFocus() ?? (sameRefresh ? refocused : null);
           const detailShell = renderShell(privatePage, false);
           shell = detailShell;
           detailShell.view.replaceWith(detailView);
@@ -3357,7 +3427,10 @@ async function loadPage({
           if (shell.diagnostics) {
             attachDiagnostics(shell.diagnostics);
           }
-          window.scrollTo({ top: 0, left: 0 });
+          if (!sameRefresh) {
+            releaseHeight();
+            window.scrollTo({ top: 0, left: 0 });
+          }
           if (standInTitle !== null) {
             agentContext.setTitle(standInTitle);
           }
@@ -3370,6 +3443,24 @@ async function loadPage({
           headerFocus?.restore(detailView);
           markRevealed();
           runAfterReveal();
+          if (sameRefresh && target) {
+            void target.rendered.then(() => {
+              if (!holdingHeight || !lifetime.isCurrent(active)) {
+                return;
+              }
+              const settled = viewState.refreshTarget?.();
+              // A late refusal uses the usual entry position unless the reader moved on.
+              if (
+                settled?.key === refreshKey &&
+                settled?.snapshot === "unavailable" &&
+                !scrollMoved &&
+                window.scrollY === initialScroll
+              ) {
+                window.scrollTo({ top: 0, left: 0 });
+              }
+              releaseHeight();
+            });
+          }
         };
       } else {
         markRevealed();
@@ -3393,6 +3484,9 @@ async function loadPage({
           agent: firstAgent,
           confirmPermissions: confirmDetailPermissions,
           retryDeniedNativeAccess: fromRefresh,
+          setRefreshTarget(target) {
+            viewState.refreshTarget = target;
+          },
         },
       );
       // The load settles with the Agent's page shown, not its placeholder.
@@ -3599,6 +3693,7 @@ async function loadPage({
     if (!lifetime.isCurrent(active) || name === "AbortError") {
       return;
     }
+    releaseHeight();
     stopLoadingTimer();
     forgetRetainedView(taken);
     shownStandIn = null;
@@ -3745,6 +3840,10 @@ async function loadPage({
       shell.view.querySelector(".state-panel")!.append(requestIdDisclosure(requestId));
     }
   } finally {
+    // Some tabs finish before the snapshot. Its rendered callback owns the reservation.
+    if (!sameRefresh) {
+      releaseHeight();
+    }
     stopLoadingTimer();
     if (openingAgentLoad === active) {
       openingAgentLoad = null;
@@ -3828,7 +3927,11 @@ async function loadPage({
           focusTarget.dataset.refocusScroll = agentListScrollPosition(focusTarget);
         }
       }
-      if (fromRefresh && document.activeElement === document.body) {
+      if (
+        fromRefresh &&
+        document.activeElement === document.body &&
+        (!sameRefresh || (!returnFocusMoved && document.hasFocus() && !document.hidden))
+      ) {
         // The held page's shell, and the Refresh button pressed in it, were replaced.
         (shell.refresh!.isConnected
           ? shell.refresh
@@ -3838,6 +3941,7 @@ async function loadPage({
         });
       }
     }
+    window.removeEventListener("blur", onFocus);
     if (!mountedViewState?.deferredAgentSearch) {
       document.removeEventListener("focusin", onFocus, true);
     }
