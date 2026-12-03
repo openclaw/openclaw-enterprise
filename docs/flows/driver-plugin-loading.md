@@ -169,6 +169,33 @@ registration's lifecycle hooks and closes the registration on shutdown.
 Registration alone does not qualify a new staged deployment. The bundled
 OpenShell pair still has to validate the policy.
 
+For bundled OpenShell registrations, `apps/controller/src/composition/installation-config.ts`
+derives `ref.configurationId` from Gateway transport and placement fields
+only: `integrationMode`, `sandboxNamePrefix`, `kubernetes.sandboxDataMount`,
+`gateway.managedPluginMiddleware`, `egress`, the Backend's `id`, `type`,
+`drivers`, and connection/auth/TLS settings (excluding `requestTimeoutMs`),
+plus `credential_proxy`, repository authority identity, and Namespace binding
+when configured. All other Sandbox fields (`policy.*`, other `kubernetes.*`
+and `gateway.*` settings, `startupDelayMs`, `logLevel`, `providers`) are
+excluded, so routine Installation edits keep earlier staged and protected
+revisions launchable. Managed
+Workspaces still enforce `SANDBOX_WORKLOAD_IMMUTABLE` on `agentResources`
+changes and static-policy refusals on `policy.filesystem` or `policy.process`
+changes during in-place Harness replacement.
+
+To cut over revisions persisted with pre-normalization full-configuration
+digests, API and Worker startup call
+`PostgresPlatformState.syncDriverRegistrationAliases` to record each locally
+verified `(driver_id, implementation, legacy_configuration_id) -> canonical_configuration_id`
+mapping in the append-only `occ.driver_registration_aliases` table and load all
+previously verified aliases for the current `ref.configurationId`. Upgrading on
+the unchanged Installation configuration persists that cutover so subsequent
+operational edits keep matching pre-upgrade revisions; editing operational
+defaults simultaneously with the upgrade without first starting on the prior
+configuration cannot verify the legacy digest. Transport or placement edits
+change `ref.configurationId`, so launch and credential admission of earlier
+revisions fail closed for both current and legacy references.
+
 Kubernetes-specific image and projected-credential requirements apply only to
 bundled Kubernetes Compute. SSH preflight verifies local SSH files and probes
 each configured host. Startup enforces the

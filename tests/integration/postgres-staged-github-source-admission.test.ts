@@ -2308,9 +2308,10 @@ test(
     await restrictedBoth.close();
     assert.equal((await readReceipt()).deliveryPending, true);
 
-    // Restoring the ceiling allows delivery to both running revisions, even after
-    // a Sandbox policy change gives the selected Driver a new configuration ID.
+    // Restoring the ceiling allows delivery to both running revisions, even after an
+    // identity-bearing Sandbox Driver change gives the selected Driver a new configuration ID.
     const reconfigured = structuredClone(installation);
+    reconfigured.backend[0]!.configuration.port = 50052;
     reconfigured.drivers.sandbox.configuration.policy.networkPolicies[0]!.endpoints[0]!.host =
       "reconfigured-baseline.example.test";
     const reconfiguredAPI = await startRenewalAPI(reconfigured);

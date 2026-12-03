@@ -16,13 +16,14 @@ import {
   type Secret,
   type SecretBindings,
   type SecretEnvironmentProjection,
+  type SelectedDriverRegistration,
 } from "@openclaw-enterprise/contracts";
 import {
   DependencyUnavailableError,
+  driverRegistrationMatchesRef,
   type PlatformReadView,
   type PostgresPlatformState,
 } from "@openclaw-enterprise/occ";
-import { isDeepStrictEqual } from "node:util";
 import { revisionEgressReceipts } from "./revision-egress-receipts.ts";
 
 export const UNSUPPORTED_REPOSITORY_POLICY_PLACEMENT = "REPOSITORY_POLICY_PLACEMENT_UNSUPPORTED";
@@ -52,12 +53,14 @@ export function revisionHarnessSourceId(revision: Readonly<AgentRevision>): stri
 export function validateExecutionAdmission(
   compute: ComputeDriver,
   revision: AgentRevision,
-  credentialDeliveryRef?: NonNullable<AgentRevision["credentialDeployment"]>["driver"],
+  credentialDeliveryRegistration?: SelectedDriverRegistration,
 ): void {
   if (
     revision.executionAdmission.mode === "standalone" &&
-    (credentialDeliveryRef === undefined ||
-      !isDeepStrictEqual(revision.credentialDeployment?.driver, credentialDeliveryRef))
+    !driverRegistrationMatchesRef(
+      credentialDeliveryRegistration,
+      revision.credentialDeployment?.driver,
+    )
   ) {
     throw new DependencyUnavailableError("The staged credential Driver registration changed.");
   }
@@ -134,8 +137,7 @@ interface RevisionCredentialDependencies {
   readonly compute: ComputeDriver;
   readonly secretDriverId: string | undefined;
   readonly proxyDriver: LegacyEgressProxyDriver | undefined;
-  readonly credentialDeliveryRef:
-    NonNullable<AgentRevision["credentialDeployment"]>["driver"] | undefined;
+  readonly credentialDeliveryRegistration: SelectedDriverRegistration | undefined;
   readonly currentTokenServiceInstanceId: () => string | undefined;
 }
 
@@ -215,7 +217,7 @@ export function createRevisionCredentialResolver(dependencies: RevisionCredentia
     compute,
     secretDriverId,
     proxyDriver,
-    credentialDeliveryRef,
+    credentialDeliveryRegistration,
     currentTokenServiceInstanceId,
   } = dependencies;
 
@@ -227,7 +229,7 @@ export function createRevisionCredentialResolver(dependencies: RevisionCredentia
     | { readonly result: { readonly outcome: "pending" | "permanent"; readonly code: string } }
   > {
     try {
-      validateExecutionAdmission(compute, revision, credentialDeliveryRef);
+      validateExecutionAdmission(compute, revision, credentialDeliveryRegistration);
     } catch {
       return refuseRevisionInputs("EXECUTION_ADMISSION_UNAVAILABLE");
     }

@@ -83,7 +83,7 @@ export type {
   SkippedDefaultPresetRefresh,
   UpdatePresetInput,
 } from "./preset-operations.ts";
-export { InstalledDriver } from "./installed-driver.ts";
+export { InstalledDriver, driverRegistrationMatchesRef } from "./installed-driver.ts";
 export { DriverConfigurationRegistry } from "./configuration-registry.ts";
 export type { DriverConfigurationRegistration } from "./configuration-registry.ts";
 export type {

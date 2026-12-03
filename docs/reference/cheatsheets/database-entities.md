@@ -23,6 +23,18 @@ Stores the single OCC Installation record.
 - `name`
 - `created_at`
 
+### `driver_registration_aliases`
+
+Append-only cutover aliases mapping pre-normalization `InstalledDriver`
+configuration digests to the canonical identity digest of the same Installation
+configuration. See [Driver plugin loading](../../flows/driver-plugin-loading.md).
+
+- `driver_id`
+- `implementation`
+- `legacy_configuration_id`
+- `canonical_configuration_id`
+- `recorded_at`
+
 ### `namespaces`
 
 Tracks platform Namespaces, their lifecycle status, and any existing Kubernetes namespace they use.

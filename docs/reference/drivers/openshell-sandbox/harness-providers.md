@@ -136,3 +136,31 @@ of these codes:
 
 The event omits the exception message and provider response. Match `workId` or
 `revisionId` with `worker.completed` for the attempt outcome.
+
+## Registration identity and operational edits
+
+Bundled OpenShell `InstalledDriver` registrations hash only Gateway transport
+and placement fields into `ref.configurationId`: `integrationMode`,
+`sandboxNamePrefix`, `kubernetes.sandboxDataMount`,
+`gateway.managedPluginMiddleware`, `egress`, and Backend `id`, `type`,
+`drivers`, and connection/auth/TLS settings (excluding `requestTimeoutMs`),
+plus `credential_proxy`, repository authority identity, and Namespace binding
+when configured.
+
+All other Sandbox fields are excluded, including `policy.*`, the other
+`kubernetes.*` and `gateway.*` settings, `startupDelayMs`, `logLevel`, and
+`providers`. After an edit to them, earlier staged and protected revisions
+still pass launch and credential admission, and Sandboxes created after the
+edit use the new values. Redeploying onto a retained managed Sandbox still
+refuses `agentResources` edits (`SANDBOX_WORKLOAD_IMMUTABLE`) and static
+`policy.filesystem` or `policy.process` edits.
+
+To preserve pre-upgrade revisions pinned to full-configuration digests across
+later operational edits, upgrade and start the controller on the unchanged
+Installation configuration first so startup records the verified cutover alias
+in `occ.driver_registration_aliases`. Changing gateway endpoint, auth,
+`sandboxNamePrefix`, `kubernetes.sandboxDataMount`, `integrationMode`, or
+Driver identity changes `ref.configurationId`: launch and credential admission
+of earlier revisions then fail closed. Stop, retirement, and withdrawal follow
+the
+[configuration change rules](../kubernetes-openshell-compute.md#lifecycle-and-retained-files).

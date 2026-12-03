@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { isDeepStrictEqual } from "node:util";
 
 import {
   credentialSourceMatchesSnapshot,
@@ -18,6 +17,7 @@ import {
   CredentialWithdrawalRefusedError,
   ResourceStateConflictError,
   DependencyUnavailableError,
+  driverRegistrationMatchesRef,
   repositoryAccessAuthorizesStagedRevision,
   repositoryCleanupWorkKey,
   repositoryRemovalWorkKey,
@@ -361,7 +361,10 @@ export async function installTokenServiceDriver(
           revision.executionAdmission.mode !== "standalone" ||
           revision.sandboxDriverId !== delivery.id ||
           deployment?.proxyDriverId !== delivery.id ||
-          !isDeepStrictEqual(deployment.driver, drivers.credentialDeliveryRegistration?.ref) ||
+          !driverRegistrationMatchesRef(
+            drivers.credentialDeliveryRegistration,
+            deployment.driver,
+          ) ||
           deployment.bindings.some(
             ({ sourceRef: bound }) => bound.namespaceId !== sourceRef.namespaceId,
           ) ||

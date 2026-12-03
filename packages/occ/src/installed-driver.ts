@@ -11,6 +11,7 @@ import type {
   DriverRegistrationRef,
   EgressRef,
   ProxyPlan,
+  SelectedDriverRegistration,
 } from "@openclaw-enterprise/contracts";
 import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 import { canonicalProvisioningJson } from "./agent-provisioning.ts";
@@ -32,6 +33,8 @@ export class InstalledDriver {
   readonly #close: (() => void | Promise<void>) | undefined;
   readonly #retiredStaticProviderRefs: readonly EgressRef[];
   readonly #repositoryOnly: boolean;
+  readonly #localCompatibleConfigurationIds: readonly string[];
+  readonly #compatibleConfigurationIds: Set<string>;
   #closing: Promise<void> | undefined;
 
   constructor(
@@ -39,6 +42,8 @@ export class InstalledDriver {
       readonly id: string;
       readonly implementation: string;
       readonly configuration: unknown;
+      /** @internal Pre-normalization configuration payloads still recognized as this exact registration. */
+      readonly compatibleConfigurations?: readonly unknown[];
       /** @internal Process-local admission policy supplied only by bundled composition. */
       readonly retiredStaticProviderRefs?: readonly EgressRef[];
       /** @internal Set only after bundled repository transport validation. */
@@ -60,10 +65,21 @@ export class InstalledDriver {
         "A Driver registration requires an identity and implementation.",
       );
     }
-    const configurationId = createHash("sha256")
-      .update(canonicalProvisioningJson({ configuration, capabilityIds }))
-      .digest("hex");
+    const digest = (value: unknown) =>
+      createHash("sha256")
+        .update(canonicalProvisioningJson({ configuration: value, capabilityIds }))
+        .digest("hex");
+    const configurationId = digest(configuration);
     this.ref = Object.freeze({ id, implementation, configurationId });
+    const localCompatible = [
+      ...new Set(
+        (selection.compatibleConfigurations ?? [])
+          .map(digest)
+          .filter((candidate) => candidate !== configurationId),
+      ),
+    ];
+    this.#localCompatibleConfigurationIds = Object.freeze(localCompatible);
+    this.#compatibleConfigurationIds = new Set([configurationId, ...localCompatible]);
     for (const [key, driver] of Object.entries(registration.capabilities)) {
       if (
         !capability(key) ||
@@ -152,16 +168,58 @@ export class InstalledDriver {
     return proxy.bindRepositoryGit.bind(proxy);
   }
 
+  /** @internal Locally computed pre-normalization digests verified against this registration. */
+  localCompatibleConfigurationIds(): readonly string[] {
+    return this.#localCompatibleConfigurationIds;
+  }
+
+  /**
+   * @internal Add persisted legacy configuration digests that were previously verified to map to
+   * this exact registration's `ref` (`id`, `implementation`, `configurationId`).
+   */
+  addVerifiedConfigurationAliases(legacyConfigurationIds: readonly string[]): void {
+    for (const candidate of legacyConfigurationIds) {
+      if (typeof candidate !== "string" || !/^[a-f0-9]{64}$/u.test(candidate)) {
+        throw new DriverSelectionError("Persisted driver registration alias digest is invalid.");
+      }
+      this.#compatibleConfigurationIds.add(candidate);
+    }
+  }
+
+  /** Whether a persisted registration reference belongs to this exact installed Driver. */
+  matchesRef(ref: DriverRegistrationRef | undefined): boolean {
+    return (
+      ref !== undefined &&
+      ref.id === this.ref.id &&
+      ref.implementation === this.ref.implementation &&
+      this.#compatibleConfigurationIds.has(ref.configurationId)
+    );
+  }
+
   /** Match the exact registered owner and configured capability identities. */
   ownsProxyPlan(plan: ProxyPlan): boolean {
     return (
       this.require("sandbox").id === plan.sandboxDriverId &&
       this.require("credential_proxy").id === plan.egressDriverId &&
-      isDeepStrictEqual(plan.driver, this.ref)
+      this.matchesRef(plan.driver)
     );
   }
 
   close(): Promise<void> {
     return (this.#closing ??= Promise.resolve().then(() => this.#close?.()));
   }
+}
+
+/** Whether a persisted registration reference matches the currently installed registration. */
+export function driverRegistrationMatchesRef(
+  owner: SelectedDriverRegistration | undefined,
+  ref: DriverRegistrationRef | undefined,
+): boolean {
+  if (owner === undefined || ref === undefined) {
+    return false;
+  }
+  if (owner instanceof InstalledDriver) {
+    return owner.matchesRef(ref);
+  }
+  return isDeepStrictEqual(owner.ref, ref);
 }

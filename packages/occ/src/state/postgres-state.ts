@@ -1,5 +1,6 @@
 import { GIT_SOURCE_GRACE_MS } from "../ports/credential-sources.ts";
 import { CredentialDeliveryReductions } from "./credential-delivery-reductions.ts";
+import { InstalledDriver } from "../installed-driver.ts";
 import { AuditEventFactory } from "@openclaw-enterprise/audit";
 import type { PreparedTokenCurrentProof } from "@openclaw-enterprise/contracts";
 import {
@@ -1960,6 +1961,78 @@ export class PostgresPlatformState implements PlatformStateStore {
 
   async loadInstallation(): Promise<Readonly<Installation> | undefined> {
     return this.read(async (state) => state.installations.getInstallation());
+  }
+
+  /**
+   * Persist verified pre-normalization configuration digests for the loaded Driver registrations
+   * and load all previously verified legacy digests mapped to each registration's canonical
+   * `configurationId`. Call once at startup before reconciling persisted revisions.
+   */
+  async syncDriverRegistrationAliases(
+    registrations: readonly (InstalledDriver | undefined)[],
+  ): Promise<void> {
+    const unique = [
+      ...new Set(
+        registrations.filter(
+          (registration): registration is InstalledDriver =>
+            registration instanceof InstalledDriver,
+        ),
+      ),
+    ];
+    if (unique.length === 0) {
+      return;
+    }
+    const loaded = await this.execute({
+      mode: "write",
+      work: async (_state, context) => {
+        const result = new Map<InstalledDriver, readonly string[]>();
+        for (const registration of unique) {
+          const { id, implementation, configurationId } = registration.ref;
+          for (const legacyConfigurationId of registration.localCompatibleConfigurationIds()) {
+            await context.client.query(
+              `INSERT INTO occ.driver_registration_aliases
+                (driver_id, implementation, legacy_configuration_id, canonical_configuration_id)
+               VALUES ($1, $2, $3, $4)
+               ON CONFLICT (driver_id, implementation, legacy_configuration_id) DO NOTHING`,
+              [id, implementation, legacyConfigurationId, configurationId],
+            );
+            const verified = await context.client.query(
+              `SELECT canonical_configuration_id
+               FROM occ.driver_registration_aliases
+               WHERE driver_id = $1 AND implementation = $2 AND legacy_configuration_id = $3`,
+              [id, implementation, legacyConfigurationId],
+            );
+            const verifiedCanonical = asRecord(verified.rows[0])?.canonical_configuration_id;
+            if (verifiedCanonical !== configurationId) {
+              throw new PersistedStateInvalidError(
+                "Persisted driver registration alias conflicts with the loaded configuration identity.",
+              );
+            }
+          }
+          const aliases = await context.client.query(
+            `SELECT legacy_configuration_id
+             FROM occ.driver_registration_aliases
+             WHERE driver_id = $1 AND implementation = $2 AND canonical_configuration_id = $3`,
+            [id, implementation, configurationId],
+          );
+          const legacyIds: string[] = [];
+          for (const row of aliases.rows) {
+            const digest = asRecord(row)?.legacy_configuration_id;
+            if (typeof digest !== "string") {
+              throw new PersistedStateInvalidError(
+                "Persisted driver registration alias is malformed.",
+              );
+            }
+            legacyIds.push(digest);
+          }
+          result.set(registration, legacyIds);
+        }
+        return result;
+      },
+    });
+    for (const [registration, legacyIds] of loaded) {
+      registration.addVerifiedConfigurationAliases(legacyIds);
+    }
   }
 
   async loadNativeIAMState(installationId?: string): Promise<PersistedNativeIAMState> {

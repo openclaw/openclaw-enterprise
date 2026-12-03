@@ -168,6 +168,10 @@ export async function composeProduction(
     if (persistedInstallation === undefined) {
       throw new Error("The singleton Installation must be bootstrapped before production startup.");
     }
+    await state.syncDriverRegistrationAliases([
+      protectedDriver,
+      config.drivers.credentialDeliveryRegistration,
+    ]);
 
     const iamState = await state.loadNativeIAMState(persistedInstallation.id);
     validatePersistedNativeIAMState(iamState);

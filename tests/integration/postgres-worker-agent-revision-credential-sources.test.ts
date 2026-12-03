@@ -2870,7 +2870,7 @@ cases.revisionTest(
       host: "api.openai.com",
       ports: [{ from: 443, to: 443 }],
     };
-    const buildConfig = (baselineHost: string) => {
+    const buildConfig = (baselineHost: string, backendPort: number) => {
       const installation = buildSandboxInstallation();
       Object.assign(installation.drivers, { token_service: { id: "occ", configuration: {} } });
       installation.drivers.compute.id = fixture.compute.id;
@@ -2883,24 +2883,33 @@ cases.revisionTest(
           envoyNamespace: "envoy",
         },
       });
+      installation.backend[0]!.configuration.port = backendPort;
       const baseline = installation.drivers.sandbox.configuration.policy.networkPolicies[0]!;
       baseline.name = "baseline";
       baseline.endpoints[0]!.host = baselineHost;
       return installation;
     };
     const gatewayTransport: Partial<OpenShellGatewayClient> = {};
-    const runtimeA = await loadInstallationFile(context, buildConfig("baseline-a.example.test"), {
-      createOpenShellBackend: (definition) =>
-        createOpenShellBackend(definition, {
-          gatewayClient: completeOpenShellGatewayClient(gatewayTransport),
-        }),
-    });
-    const runtimeB = await loadInstallationFile(context, buildConfig("baseline-b.example.test"), {
-      createOpenShellBackend: (definition) =>
-        createOpenShellBackend(definition, {
-          gatewayClient: completeOpenShellGatewayClient(gatewayTransport),
-        }),
-    });
+    const runtimeA = await loadInstallationFile(
+      context,
+      buildConfig("baseline-a.example.test", 50051),
+      {
+        createOpenShellBackend: (definition) =>
+          createOpenShellBackend(definition, {
+            gatewayClient: completeOpenShellGatewayClient(gatewayTransport),
+          }),
+      },
+    );
+    const runtimeB = await loadInstallationFile(
+      context,
+      buildConfig("baseline-b.example.test", 50052),
+      {
+        createOpenShellBackend: (definition) =>
+          createOpenShellBackend(definition, {
+            gatewayClient: completeOpenShellGatewayClient(gatewayTransport),
+          }),
+      },
+    );
     assert.ok(
       runtimeA?.credentialDeliveryRegistration &&
         runtimeA.sandboxDriver &&

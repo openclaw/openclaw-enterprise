@@ -110,6 +110,47 @@ export const tokenServiceInstances = occSchema.table(
   ],
 );
 
+export const driverRegistrationAliases = occSchema.table(
+  "driver_registration_aliases",
+  {
+    driverId: text("driver_id").notNull(),
+    implementation: text("implementation").notNull(),
+    legacyConfigurationId: text("legacy_configuration_id").notNull(),
+    canonicalConfigurationId: text("canonical_configuration_id").notNull(),
+    recordedAt: timestamp("recorded_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.driverId, table.implementation, table.legacyConfigurationId],
+    }),
+    index("driver_registration_aliases_canonical_idx").on(
+      table.driverId,
+      table.implementation,
+      table.canonicalConfigurationId,
+    ),
+    check(
+      "driver_registration_aliases_driver_valid",
+      sql`char_length(${table.driverId}) BETWEEN 1 AND 200 AND ${table.driverId} = btrim(${table.driverId})`,
+    ),
+    check(
+      "driver_registration_aliases_implementation_valid",
+      sql`char_length(${table.implementation}) BETWEEN 1 AND 200 AND ${table.implementation} = btrim(${table.implementation})`,
+    ),
+    check(
+      "driver_registration_aliases_legacy_valid",
+      sql`${table.legacyConfigurationId} ~ '^[a-f0-9]{64}$'`,
+    ),
+    check(
+      "driver_registration_aliases_canonical_valid",
+      sql`${table.canonicalConfigurationId} ~ '^[a-f0-9]{64}$'`,
+    ),
+    check(
+      "driver_registration_aliases_distinct",
+      sql`${table.legacyConfigurationId} <> ${table.canonicalConfigurationId}`,
+    ),
+  ],
+);
+
 export const namespaces = occSchema.table(
   "namespaces",
   {

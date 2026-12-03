@@ -68,7 +68,11 @@ import {
   replacementCompatibility,
   type ReplacementRuntime,
 } from "./replacement-runtime.ts";
-import type { GatewayRuntimeAuditGrant, InstalledDriver } from "@openclaw-enterprise/occ";
+import {
+  driverRegistrationMatchesRef,
+  type GatewayRuntimeAuditGrant,
+  type InstalledDriver,
+} from "@openclaw-enterprise/occ";
 import {
   requireConfiguration,
   ConfigurationValidationError,
@@ -6791,9 +6795,9 @@ export class KubernetesComputeDriver implements ComputeDriver {
       const proxy = this.credentialDeploymentProxyDriver;
       if (
         (source !== "stored" && source !== this.credentialDeliveryRegistration) ||
-        !isDeepStrictEqual(
+        !driverRegistrationMatchesRef(
+          this.credentialDeliveryRegistration,
           revision.credentialDeployment?.driver,
-          this.credentialDeliveryRegistration?.ref,
         ) ||
         revision.executionAdmission.version !== 8 ||
         this.options.runtime === undefined ||
@@ -12191,7 +12195,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       return false;
     }
     if (!allowConfigurationDrift) {
-      return isDeepStrictEqual(revisionDriver, current);
+      return driverRegistrationMatchesRef(this.credentialDeliveryRegistration, revisionDriver);
     }
     return (
       sameStagedDriverAcrossConfiguration(revisionDriver, current) &&

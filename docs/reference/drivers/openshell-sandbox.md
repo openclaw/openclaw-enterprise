@@ -342,6 +342,8 @@ Include the public `ca.crt` in the Secret named by `server.tls.certSecretName`. 
 
 ### Gateway identity and removal
 
+See [registration identity](openshell-sandbox/harness-providers.md#registration-identity-and-operational-edits) for edit stability and cutover.
+
 During stop, deletion, or credential withdrawal, check `sandbox-gateway-identity`
 for `SANDBOX_GATEWAY_UNAUTHORIZED`. Missing Workspace roles fail immediately.
 Restore the role or redeploy an externally removed Workspace. For authentication
