@@ -42,7 +42,11 @@ import {
 } from "../../../backends/openshell/gateway-client.ts";
 import type { openShellManagedMcpPolicies } from "./managed-mcp-policy.ts";
 import type { openShellPluginPolicy } from "./plugin-policy.ts";
-import { openShellPolicyBaselineDigest, sameOpenShellPolicy } from "./policy.ts";
+import {
+  openShellPolicyBaselineDigest,
+  sameOpenShellPolicy,
+  type OpenShellPolicyBaselineOptions,
+} from "./policy.ts";
 import { stagedAdmittedHttpRuleNames } from "./staged-credential-policy.ts";
 import { RUNTIME_WRAPPER_COMMAND } from "../../compute/kubernetes/runtime-entrypoints.ts";
 import {
@@ -485,7 +489,10 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     desired: Omit<OpenShellSandboxCreateRequest, "requestId">,
     existingSandboxId?: string,
   ): Promise<SandboxResourceRef> {
-    const create = withManagedPolicyBaseline(desired);
+    const create = withManagedPolicyBaseline(
+      desired,
+      this.managedPolicyBaselineOptions(context.revision),
+    );
     const client = this.gatewayClientForNamespace(context.namespace.name);
     const selector = { workspace: workspaceName(context.namespace), name: sandbox.resourceName };
     let existing = await client.getSandbox(selector, context.signal);
@@ -793,17 +800,9 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     return observed;
   }
 
-  protected override async networkPolicyBaseline(
-    client: OpenShellGatewayClient,
-    request: OpenShellPolicyRequest,
-    sandbox: OpenShellSandboxResponse,
+  private managedPolicyBaselineOptions(
     revision: Readonly<AgentRevision>,
-    signal: AbortSignal,
-  ): Promise<Readonly<Record<string, unknown>>> {
-    if (client.getPolicyStatus === undefined) {
-      throw new Error("Managed Sandbox requires current policy observation.");
-    }
-    const { policy } = await client.getPolicyStatus(request, signal);
+  ): OpenShellPolicyBaselineOptions {
     const staged =
       revision.executionAdmission.mode === "standalone" &&
       revision.executionAdmission.version === 8 &&
@@ -817,20 +816,36 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
           bindingUsesHeader(revision.credentialDeployment, binding.bindingRef, "authorization") &&
           binding.sourceRef.namespaceId === revision.namespaceId,
       );
-    const baselineOptions = stagedRepository
-      ? true
-      : staged && revision.sandboxPolicy !== undefined
-        ? {
-            allowedStagedHttpRules: stagedAdmittedHttpRuleNames(
-              revision,
-              revision.sandboxPolicy.defaults,
-              this.nativeSourceOwner,
-            ),
-          }
-        : false;
+    if (stagedRepository) {
+      return true;
+    }
+    if (staged && revision.sandboxPolicy !== undefined) {
+      return {
+        allowedStagedHttpRules: stagedAdmittedHttpRuleNames(
+          revision,
+          revision.sandboxPolicy.defaults,
+          this.nativeSourceOwner,
+        ),
+        allowStagedExtraL4Rules: true,
+      };
+    }
+    return false;
+  }
+
+  protected override async networkPolicyBaseline(
+    client: OpenShellGatewayClient,
+    request: OpenShellPolicyRequest,
+    sandbox: OpenShellSandboxResponse,
+    revision: Readonly<AgentRevision>,
+    signal: AbortSignal,
+  ): Promise<Readonly<Record<string, unknown>>> {
+    if (client.getPolicyStatus === undefined) {
+      throw new Error("Managed Sandbox requires current policy observation.");
+    }
+    const { policy } = await client.getPolicyStatus(request, signal);
     if (
       sandbox.annotations[POLICY_BASELINE] !==
-      openShellPolicyBaselineDigest(policy, baselineOptions)
+      openShellPolicyBaselineDigest(policy, this.managedPolicyBaselineOptions(revision))
     ) {
       throw new SandboxNetworkPolicyConflictError(
         "Live Sandbox policy differs from its admitted baseline.",
@@ -1082,6 +1097,7 @@ function comparableWorkload(spec: OpenShellSandboxResponse["spec"]) {
 
 function withManagedPolicyBaseline(
   request: Omit<OpenShellSandboxCreateRequest, "requestId">,
+  options: OpenShellPolicyBaselineOptions = false,
 ): Omit<OpenShellSandboxCreateRequest, "requestId"> {
   const policy = asRecord(request.spec.policy);
   if (policy === undefined) {
@@ -1091,7 +1107,7 @@ function withManagedPolicyBaseline(
     ...request,
     annotations: {
       ...request.annotations,
-      [POLICY_BASELINE]: openShellPolicyBaselineDigest(policy),
+      [POLICY_BASELINE]: openShellPolicyBaselineDigest(policy, options),
     },
   };
 }

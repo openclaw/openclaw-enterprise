@@ -485,7 +485,7 @@ function buildStagedModelRevision(input: {
             id: input.modelSourceId,
           },
           consumer: { kind: "model", providerId: "openai" },
-          projection: { environment: "OPENAI_API_KEY", presentation: "bearer" },
+          projection: { environment: "OPENAI_API_KEY" },
         },
         ...(input.repositoryBinding
           ? [
@@ -499,16 +499,23 @@ function buildStagedModelRevision(input: {
                 consumer: { kind: "repository" as const },
                 projection: {
                   environment: "GITHUB_TOKEN",
-                  presentation: "github_repository" as const,
                 },
               },
             ]
           : []),
       ],
       injectionPolicies: [
-        { bindingRef: "model", allowedRequests: [modelRequest] },
+        {
+          bindingRef: "model",
+          allowedRequests: [{ ...modelRequest, presentation: { header: "authorization" } }],
+        },
         ...(input.repositoryBinding
-          ? [{ bindingRef: "repository", allowedRequests: [repoRequest] }]
+          ? [
+              {
+                bindingRef: "repository",
+                allowedRequests: [{ ...repoRequest, presentation: { header: "authorization" } }],
+              },
+            ]
           : []),
       ],
     },

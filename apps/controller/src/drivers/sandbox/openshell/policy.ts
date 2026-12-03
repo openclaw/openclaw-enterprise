@@ -6,6 +6,32 @@ import type { SandboxNetworkGrant, SandboxPolicySnapshot } from "@openclaw-enter
 export const AGENT_POLICY_PREFIX = "oce-agent-";
 export const OPEN_SHELL_PROXY_CREDENTIAL_RULE_PREFIX = "oce-proxy-credential-";
 export const OPEN_SHELL_STAGED_HTTP_RULE_PREFIX = "oce-staged-http-";
+export const OPEN_SHELL_STAGED_EXTRA_RULE_PREFIX = "oce-staged-extra-";
+
+/** Whether a network rule is a credential-free L4 Agent addition or generated port fragment. */
+export function isCredentialFreeAgentL4Rule(name: string, value: unknown): boolean {
+  if (
+    !name.startsWith(AGENT_POLICY_PREFIX) &&
+    !name.startsWith(OPEN_SHELL_STAGED_EXTRA_RULE_PREFIX)
+  ) {
+    return false;
+  }
+  const rule = asRecord(value);
+  const endpoints = rule?.endpoints;
+  if (!rule || !Array.isArray(endpoints) || endpoints.length === 0) {
+    return false;
+  }
+  return endpoints.every((entry) => {
+    const endpoint = asRecord(entry);
+    return (
+      endpoint !== undefined &&
+      endpoint.credential_binding === undefined &&
+      endpoint.rules === undefined &&
+      endpoint.mcp === undefined &&
+      endpoint.tls === "NETWORK_TLS_MODE_SKIP"
+    );
+  });
+}
 
 /** Unknown native selectors or numeric destinations cannot be proved disjoint. */
 function openShellHostMayOverlap(candidate: string, host: string): boolean {
@@ -141,27 +167,37 @@ export function sameOpenShellPolicy(left: unknown, right: unknown): boolean {
   return isDeepStrictEqual(canonical(left), canonical(right));
 }
 
+export type OpenShellPolicyBaselineOptions =
+  | boolean
+  | {
+      readonly stagedRepository?: boolean;
+      readonly allowedStagedHttpRules?: ReadonlySet<string>;
+      readonly allowStagedExtraL4Rules?: boolean;
+    };
+
 /** Bind fixed policy while Agent grants and Proxy-owned credential routes are reconciled. */
 export function openShellPolicyBaselineDigest(
   policy: Readonly<Record<string, unknown>>,
-  options:
-    | boolean
-    | {
-        readonly stagedRepository?: boolean;
-        readonly allowedStagedHttpRules?: ReadonlySet<string>;
-      } = false,
+  options: OpenShellPolicyBaselineOptions = false,
 ): string {
   const stagedRepository =
     typeof options === "boolean" ? options : options.stagedRepository === true;
   const allowedStagedHttpRules =
     typeof options === "boolean" ? undefined : options.allowedStagedHttpRules;
+  const allowStagedExtraL4Rules =
+    typeof options === "boolean" ? false : options.allowStagedExtraL4Rules === true;
   const network = asRecord(policy.network_policies) ?? {};
   const baseline = canonical({
     ...policy,
     network_policies: Object.fromEntries(
       Object.entries(network).filter(
-        ([name]) =>
+        ([name, value]) =>
           !name.startsWith(AGENT_POLICY_PREFIX) &&
+          !(
+            allowStagedExtraL4Rules &&
+            name.startsWith(OPEN_SHELL_STAGED_EXTRA_RULE_PREFIX) &&
+            isCredentialFreeAgentL4Rule(name, value)
+          ) &&
           !(allowedStagedHttpRules?.has(name) ?? false) &&
           (!stagedRepository ||
             (!name.startsWith(OPEN_SHELL_PROXY_CREDENTIAL_RULE_PREFIX) &&

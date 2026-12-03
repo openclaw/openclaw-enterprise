@@ -333,6 +333,62 @@ export async function verifyStagedModelPolicyObservation(
   assert.ok(stagedModelRule, "clearing additions must preserve the staged model credential rule");
   assert.equal(clearedNetworks["oce-agent-extra-api"], undefined);
   assert.equal((await driver.observeNetworkPolicy(context, clearedSnapshot)).matches, true);
+
+  // Adding a multi-port model grant generates an oce-staged-extra-* L4 fragment for the
+  // non-credential port (8443). Managed baseline verification must accept adding and removing
+  // that validated L4 fragment while still rejecting any tampered oce-staged-extra-* rule.
+  const multiPortGrant = {
+    ...grant,
+    ports: [
+      { from: 443, to: 443 },
+      { from: 8443, to: 8443 },
+    ],
+  };
+  const multiPortSnapshot = driver.admitNetworkPolicy(
+    [multiPortGrant],
+    4,
+    revision.sandboxPolicy!.defaults,
+  );
+  await driver.applyNetworkPolicy(context, {
+    snapshot: multiPortSnapshot,
+    expectedProviderVersion: "1",
+    operationId: randomUUID(),
+  });
+  const multiPortNetworks = (loaded as { network_policies: Record<string, unknown> })
+    .network_policies;
+  const extraFragment = Object.entries(multiPortNetworks).find(([name]) =>
+    name.startsWith("oce-staged-extra-"),
+  );
+  assert.ok(extraFragment, "multi-port model grant must emit an oce-staged-extra-* L4 fragment");
+  assert.equal((await driver.observeNetworkPolicy(context, multiPortSnapshot)).matches, true);
+  if (mode === "service") {
+    const savedLoaded = loaded;
+    const tampered = structuredClone(loaded as { network_policies: Record<string, unknown> });
+    tampered.network_policies[extraFragment[0]] = {
+      name: extraFragment[0],
+      binaries: [{ path: grant.binary }],
+      endpoints: [
+        {
+          host: grant.host,
+          ports: [8443],
+          credential_binding: { provider: "tampered" },
+        },
+      ],
+    };
+    loaded = tampered;
+    await assert.rejects(
+      driver.observeNetworkPolicy(context, multiPortSnapshot),
+      /Live Sandbox policy differs from its admitted baseline/,
+    );
+    loaded = savedLoaded;
+  }
+  await driver.applyNetworkPolicy(context, {
+    snapshot: clearedSnapshot,
+    expectedProviderVersion: "1",
+    operationId: randomUUID(),
+  });
+  assert.equal((await driver.observeNetworkPolicy(context, clearedSnapshot)).matches, true);
+
   // Restoring the original snapshot returns to the retained canonical policy for the next check.
   await driver.applyNetworkPolicy(context, {
     snapshot: revision.sandboxPolicy!,
@@ -340,6 +396,56 @@ export async function verifyStagedModelPolicyObservation(
     operationId: revision.id,
   });
   assert.deepEqual(loaded, retained);
+
+  // A Sandbox provisioned with a multi-port model grant (emitting oce-staged-extra-* at creation)
+  // must remain observable after clearing additions to [] in managed service mode.
+  if (mode === "service") {
+    const multiPortRevision: AgentRevision = {
+      ...revision,
+      id: "rev_00000000-0000-4000-8000-000000000099",
+      sandboxPolicy: driver.admitNetworkPolicy(
+        [multiPortGrant],
+        1,
+        revision.sandboxPolicy!.defaults,
+      ),
+    };
+    const multiPortContext = { ...context, revision: multiPortRevision };
+    const savedSandboxes = new Map(gateway.sandboxes);
+    const savedLoaded = loaded;
+    gateway.sandboxes.clear();
+    await driver.provisionStagedHarness(multiPortContext);
+    const createdMultiPort = [...gateway.sandboxes.values()][0]!;
+    gateway.sandboxes.set(createdMultiPort.name, {
+      ...createdMultiPort,
+      spec: { ...createdMultiPort.spec!, providers: [provider] },
+      resourceVersion: "1",
+    });
+    loaded = createdMultiPort.spec!.policy as Record<string, unknown>;
+    await driver.applyNetworkPolicy(multiPortContext, {
+      snapshot: multiPortRevision.sandboxPolicy!,
+      expectedProviderVersion: "1",
+      operationId: multiPortRevision.id,
+    });
+    assert.equal(
+      (await driver.observeNetworkPolicy(multiPortContext, multiPortRevision.sandboxPolicy!))
+        .matches,
+      true,
+    );
+    await driver.applyNetworkPolicy(multiPortContext, {
+      snapshot: clearedSnapshot,
+      expectedProviderVersion: "1",
+      operationId: randomUUID(),
+    });
+    assert.equal(
+      (await driver.observeNetworkPolicy(multiPortContext, clearedSnapshot)).matches,
+      true,
+    );
+    gateway.sandboxes.clear();
+    for (const [k, v] of savedSandboxes) {
+      gateway.sandboxes.set(k, v);
+    }
+    loaded = savedLoaded;
+  }
 
   // A new revision combines the model with native Git. The Proxy, rather than the
   // generic Sandbox compiler, owns Git's exact service-query authorization.
@@ -1949,8 +2055,14 @@ ${NATIVE_WORKER_ENTRYPOINT}
   });
   gateway.getSandboxConfig = async (workspace) => {
     const effective = structuredClone(policyRevision);
-    // OpenShell marks the retained model endpoint when composing effective withdrawal evidence.
-    effective.network_policies["oce-agent-model"]!.endpoints[0]!.provider_credentialed = true;
+    // OpenShell marks retained credentialed endpoints when composing effective withdrawal evidence.
+    for (const rule of Object.values(effective.network_policies)) {
+      for (const endpoint of rule.endpoints) {
+        if (endpoint.credential_binding !== undefined) {
+          endpoint.provider_credentialed = true;
+        }
+      }
+    }
     return { workspace, policy: effective, version: policyVersion, configuration_admitted: true };
   };
   assert.equal(
@@ -2152,6 +2264,45 @@ ${NATIVE_WORKER_ENTRYPOINT}
   });
   assert.deepEqual(policyRevision.network_policies, baseRetainedNetworks);
   await driver.prepareStagedHarness(context, [projections[0]!]);
+
+  // Clearing additions renames the model credential rule from oce-agent-model to oce-staged-http-*.
+  // Model credential withdrawal must still match by binding/route identity and remove the renamed
+  // rule so Provider detachment cannot be blocked by a permitted live policy edit.
+  const clearedAfterPlugin = driver.admitNetworkPolicy([], 3, revision.sandboxPolicy!.defaults);
+  await driver.applyNetworkPolicy(context, {
+    snapshot: clearedAfterPlugin,
+    expectedProviderVersion: "3",
+    operationId: randomUUID(),
+  });
+  assert.equal(policyRevision.network_policies["oce-agent-model"], undefined);
+  const renamedModelEntry = Object.entries(policyRevision.network_policies).find(
+    ([name, value]) =>
+      name.startsWith("oce-staged-http-") &&
+      value.endpoints.some((endpoint) => endpoint.host === grant.host),
+  );
+  assert.ok(
+    renamedModelEntry,
+    "clearing additions must keep the model route under oce-staged-http-*",
+  );
+  const versionBeforeModelWithdraw = policyVersion;
+  await driver.withdrawStagedCredentialRoute(context, target.sandboxId, binding.bindingRef);
+  assert.equal(policyVersion, versionBeforeModelWithdraw + 1);
+  assert.equal(policyRevision.network_policies[renamedModelEntry[0]], undefined);
+  assert.equal(
+    Object.values(policyRevision.network_policies).some(({ endpoints }) =>
+      endpoints.some(
+        (endpoint) =>
+          endpoint.host === grant.host &&
+          (endpoint.credential_binding !== undefined ||
+            (Array.isArray(endpoint.ports) && endpoint.ports.includes(443))),
+      ),
+    ),
+    false,
+    "model withdrawal must remove the renamed credential rule",
+  );
+  // Replaying withdrawal after the renamed rule is already absent must be idempotent.
+  await driver.withdrawStagedCredentialRoute(context, target.sandboxId, binding.bindingRef);
+  assert.equal(policyVersion, versionBeforeModelWithdraw + 1);
 
   // An absent required model blocks policy application even when optional Plugins were removed.
   gateway.sandboxes.set(sandbox.name, {
