@@ -187,7 +187,7 @@ export async function verifyStagedModelPolicyObservation(
   if (mode === "service") {
     assertRetainedCommand(
       sandbox.spec!.command,
-      "7c36de1791b969aa095ea50bdbf45e1d54d5afe4839279f5d4ab4e4d7f0b79ec",
+      "75de41052399dd8e92105559b7cb38cab5a183a5c22c9e85543e1b3c4ad9fdc8",
     );
     assert.deepEqual(await driver.provisionStagedHarness(context), modelTarget);
     assert.strictEqual(gateway.sandboxes.get(sandbox.name), sandbox);
@@ -407,7 +407,7 @@ ${NATIVE_WORKER_ENTRYPOINT}
   if (mode === "service") {
     assertRetainedCommand(
       repositorySandbox.spec!.command,
-      "6618b11d9a2d3917b3d1e514e23a33994f86e144a6468c293feb905eea69f78a",
+      "d322f829d40f33ca45deb35414a23f1ff19139d5ee0475ed5713a9db1b0ed6e6",
     );
     assert.deepEqual(await driver.provisionStagedHarness(repositoryContext), repositoryTarget);
     assert.strictEqual(gateway.sandboxes.get(repositorySandboxName), repositorySandbox);
@@ -1845,7 +1845,7 @@ ${NATIVE_WORKER_ENTRYPOINT}
   assert.ok(Array.isArray(retainedCommand));
   assertRetainedCommand(
     retainedCommand,
-    "78b772dd0181d1b484cc7d3428749077fdc615f39acf5546126162a318b5c5f2",
+    "901d7aa193da1648c2c1455c04ccf61e50e46a0c7b0a69b8723d71657fa98013",
   );
   gateway.sandboxes.set(retained.name, {
     ...retained,
