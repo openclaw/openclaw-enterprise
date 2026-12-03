@@ -1,4 +1,5 @@
 import { selectedImageMigrationEntry } from "../../scripts/lib/selected-image-migration.ts";
+import candidateContract from "../../packages/contracts/openapi/occ-api.openapi.json" with { type: "json" };
 import type { AgentRuntimePodStatus } from "../../packages/contracts/src/index.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -25,8 +26,10 @@ import {
   assertDistinctControllers,
   assertReturnedAgents,
   assertRunningController,
+  createReturnTemplate,
   measureUpgradeAvailability,
   readGatewayContinuity,
+  readReturnTemplate,
   rehearsalMigrationProbeArgs,
   rehearsalPlane,
   returnedDatabaseConnections,
@@ -203,6 +206,162 @@ test("return readback rejects a stale restore and a recreated Agent with the sam
       ]),
     /missing or changed preexisting Agent agt_before/u,
   );
+});
+
+const templateId = "ctp_00000000-0000-4000-8000-000000000001";
+const templateNamespace = "ns_00000000-0000-4000-8000-000000000002";
+const templateDestination = {
+  host: "api.rehearsal.test",
+  port: 443,
+  path: "/profile",
+  methods: ["GET"],
+};
+const templateRow = {
+  id: templateId,
+  namespaceId: templateNamespace,
+  current: {
+    templateId,
+    version: 1,
+    mode: "manual",
+    destinations: [templateDestination],
+  },
+};
+
+test("in-place template probe uses the candidate manual POST and verifies both reads", async () => {
+  const requests: string[] = [];
+  const result = await createReturnTemplate(
+    async (method, path, body, status) => {
+      requests.push(`${method} ${path} ${status}`);
+      if (method === "POST") {
+        assert.ok(body && "destinations" in body && "namespaceId" in body);
+        assert.equal(body.namespaceId, templateNamespace);
+        assert.deepEqual(body.destinations, [templateDestination]);
+      }
+      return method === "GET" && path === "/connection-templates" ? [templateRow] : templateRow;
+    },
+    templateNamespace,
+    candidateContract,
+  );
+  assert.equal(result.status, "acknowledged");
+  assert.deepEqual(requests, [
+    "POST /connection-templates 201",
+    `GET /connection-templates/${templateId} 200`,
+    "GET /connection-templates 200",
+  ]);
+});
+
+test("only the older closed manual destination contract permits omitting the template probe", async () => {
+  const contract = structuredClone(candidateContract);
+  const branches =
+    contract.paths["/connection-templates"].post.requestBody.content["application/json"].schema
+      .anyOf;
+  const manual = branches.find((branch) => branch.properties.mode.const === "manual");
+  assert.ok(manual?.properties.destinations);
+  const item = manual.properties.destinations.items;
+  const methods = item.properties.methods;
+  // The current response schema still mentions methods. Only the manual create
+  // branch determines whether the candidate can accept this write.
+  Reflect.deleteProperty(item.properties, "methods");
+  let requests = 0;
+  const noRequest = async () => {
+    requests++;
+    throw new Error("unexpected template request");
+  };
+  const probe = (input: unknown) => createReturnTemplate(noRequest, templateNamespace, input);
+  assert.equal((await probe(contract)).status, "not-exercised");
+  const invalid = /unrecognized candidate/u;
+  item.additionalProperties = true;
+  await assert.rejects(probe(contract), invalid);
+  item.additionalProperties = false;
+  Object.assign(item.properties, {
+    methods: { ...methods, items: { anyOf: [{ type: "string", const: "POST" }] } },
+  });
+  await assert.rejects(probe(contract), invalid);
+  Object.assign(item.properties, { methods });
+  branches.push(manual);
+  await assert.rejects(probe(contract), invalid);
+  await assert.rejects(probe({}), invalid);
+  assert.equal(requests, 0);
+});
+
+test("template readback rejects changed scope, identity, destination or methods on either endpoint", async () => {
+  const current = templateRow.current;
+  const read = (individual: unknown, list: unknown) =>
+    readReturnTemplate(
+      async (_method, path) => (path === "/connection-templates" ? list : individual),
+      templateId,
+      templateNamespace,
+    );
+  for (const changed of [
+    { ...templateRow, namespaceId: undefined },
+    { ...templateRow, id: "ctp_00000000-0000-4000-8000-000000000003" },
+    { ...templateRow, current: { ...current, mode: "mcp_discovery" } },
+    ...[
+      { ...templateDestination, host: "private-response.test" },
+      { host: templateDestination.host, port: 443, path: "/profile" },
+      { ...templateDestination, methods: ["GET", "POST"] },
+    ].map((destination) => ({
+      ...templateRow,
+      current: { ...current, destinations: [destination] },
+    })),
+  ]) {
+    const checkFailure = (error: unknown) => {
+      assert.ok(
+        error instanceof Error &&
+          /missing or changed|changed GET-only|expected the acknowledged/u.test(error.message),
+      );
+      assert.doesNotMatch(inspect(error), /private-response/u);
+      return true;
+    };
+    await assert.rejects(read(changed, [templateRow]), checkFailure);
+    await assert.rejects(read(templateRow, [changed]), checkFailure);
+  }
+  for (const list of [[], [templateRow, templateRow]]) {
+    await assert.rejects(read(templateRow, list), /exactly once/u);
+  }
+  await assert.rejects(read(templateRow, [null, templateRow]), /invalid connection template list/u);
+});
+
+test("template HTTP failures are terminal and do not expose response bodies", async () => {
+  const requests: string[] = [];
+  await assert.rejects(
+    createReturnTemplate(
+      async (method) => {
+        requests.push(method);
+        assert.equal(400, 201, "private-response");
+      },
+      templateNamespace,
+      candidateContract,
+    ),
+    { message: "POST /connection-templates failed (HTTP 400)" },
+  );
+  assert.deepEqual(requests, ["POST"]);
+  await assert.rejects(
+    createReturnTemplate(
+      async () => ({
+        ...templateRow,
+        current: { ...templateRow.current, destinations: [] },
+      }),
+      templateNamespace,
+      candidateContract,
+    ),
+    /changed GET-only/u,
+  );
+  for (const failingPath of [`/connection-templates/${templateId}`, "/connection-templates"]) {
+    await assert.rejects(
+      readReturnTemplate(
+        async (_method, path) => {
+          if (path === failingPath) {
+            assert.equal(500, 200, "private-response");
+          }
+          return templateRow;
+        },
+        templateId,
+        templateNamespace,
+      ),
+      { message: `GET ${failingPath} failed (HTTP 500)` },
+    );
+  }
 });
 
 test("return readback requires both serving Pods to use the restored database", () => {
