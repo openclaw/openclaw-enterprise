@@ -5159,6 +5159,27 @@ test(
           }
         }
 
+        // The Source list marks the same Sources, so the Console offers only attachable ones.
+        const listedSources = (
+          await directRequest("GET", `${directBase}/credential-sources`, undefined, 200)
+        ).data as { id: string; directCapable?: boolean }[];
+        const directCapable = (source: { id: string }) =>
+          listedSources.find(({ id }) => id === source.id)?.directCapable;
+        assert.equal(directCapable(crmSource), true, "static direct Source");
+        assert.equal(directCapable(billingSource), true, "manual OAuth direct Source");
+        assert.equal(directCapable(modelSource), undefined, "Source without a Template");
+        for (const [label, badSource] of [
+          ["wildcard method", wildcardMethodSource],
+          ["non-443 port", non443Source],
+          ["IPv4 host", ipv4Source],
+          ["percent-escaped path", percentSource],
+          ["manual OAuth without methods", pluginOnlyOAuthSource],
+          ["unverified manual OAuth", unverifiedOAuthSource],
+          ["mcp_discovery", mcpSource],
+        ] as const) {
+          assert.equal(directCapable(badSource), false, label);
+        }
+
         // Configuration secretBindings env collision on createAgent (409) & updateAgent (409).
         const secretBindingConfig = (
           await directRequest(
