@@ -292,9 +292,9 @@ denial unless the caller aborted. The original can finish. The Gateway ignores
 plugin-tagged starts. Only private decisions record human decisions.
 A private decision needs its session ID.
 
-The Gateway filters IDs before SQLite saves pending decisions and updates.
-Each reason link needs a saved revocation. A batch skips blocked revisions
-to deliver other revocations. Write failures, conflicts and overflow block links.
+The Gateway reserves a revocation before queuing a reason link. Before sending,
+it rechecks the saved decision, drops superseded links and sends revocations first.
+An in-flight link can reach OCC before its revocation.
 OCC checks links before listing and opening them in
 `packages/occ/src/state/postgres-agent-audit.ts:SELECT_LINKED_AUDIT_MESSAGE`.
 It checks the message before disclosure.

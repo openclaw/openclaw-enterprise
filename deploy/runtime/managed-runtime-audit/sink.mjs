@@ -24,6 +24,8 @@ const heldCapacity = 64;
 const retryMs = 15_000;
 const closeFlushMs = 1500;
 const maxEventBytes = 4096;
+const queuedReviewStatus =
+  "CASE WHEN json_valid(body) THEN json_extract(body, '$.reviewStatus') END";
 const maxUnboundReviewsPerCall = 8;
 // An attempt or review ID belongs to one OpenClaw run. The longest run timer
 // (the "no timeout" setting) ends after 24.8 days, so no run can reuse an ID
@@ -105,7 +107,12 @@ function checkedPath(directory, filename, existingOnly = false) {
     mkdirSync(directory, { mode: 0o700, recursive: true });
   }
   let dir = lstatSync(directory);
-  if (!existingOnly && dir.isDirectory() && dir.uid === process.getuid() && (dir.mode & 0o077) !== 0) {
+  if (
+    !existingOnly &&
+    dir.isDirectory() &&
+    dir.uid === process.getuid() &&
+    (dir.mode & 0o077) !== 0
+  ) {
     chmodSync(directory, 0o700);
     dir = lstatSync(directory);
   }
@@ -170,6 +177,8 @@ function openQueue(command, directory = defaultPaths.queueDirectory) {
         held_status INTEGER
       ) STRICT;
       CREATE INDEX IF NOT EXISTS by_scope ON observations(scope, held_status);
+      CREATE INDEX IF NOT EXISTS delivery_priority
+        ON observations(endpoint, held_status, ((${queuedReviewStatus}) IS 'conflict') DESC);
       CREATE TABLE IF NOT EXISTS dropped_held (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         count INTEGER NOT NULL
@@ -552,6 +561,11 @@ function openReviewLinks(directory, currentScope = "") {
       }
     }
     return {
+      isCurrentLink(revisionId, hash, eventId) {
+        const saved = get.get(revisionId, hash)?.metadata;
+        const state = saved ? JSON.parse(saved) : undefined;
+        return !state?.ambiguous && state?.delivery?.eventId === eventId;
+      },
       pendingReviewIds(revisionId, callKey) {
         const callHash = createHash("sha256").update(callKey).digest();
         return unbound.all(revisionId, callHash).map((row) => row.approval_id);
@@ -744,10 +758,12 @@ export function createAuditDelivery(destination, ca, token, directory) {
     WHERE scope = ? AND body = ? AND verifier = ? AND signature = ? LIMIT 1
   `);
   const next = db.prepare(
-    `SELECT rowid, scope, revision_id, source, endpoint, body, verifier, signature
+    `SELECT rowid, scope, revision_id, source, endpoint, body, verifier, signature,
+       ${queuedReviewStatus} AS review_status
      FROM observations WHERE endpoint = ? AND held_status IS NULL
        AND (scope || ':' || verifier) NOT IN (SELECT value FROM json_each(?))
-     ORDER BY rowid LIMIT 1`,
+       AND rowid NOT IN (SELECT value FROM json_each(?))
+     ORDER BY (review_status IS 'conflict') DESC, rowid LIMIT 1`,
   );
   const remove = db.prepare("DELETE FROM observations WHERE scope = ? AND rowid = ? AND body = ?");
   const hold = db.prepare(
@@ -1046,6 +1062,43 @@ export function createAuditDelivery(destination, ca, token, directory) {
     }
   }
 
+  function checkQueuedReason(row) {
+    if (!row.review_status || row.review_status === "conflict") {
+      return true;
+    }
+    const event = JSON.parse(row.body);
+    if (
+      event.action !== "openclaw.runtime.tool_content.linked" ||
+      event.contentKind !== "classifierReason"
+    ) {
+      return true;
+    }
+    // Transfer and HTTP delivery commit separately. Check the durable
+    // decision again even if its conflict marker cannot enter this queue.
+    const hash = createHash("sha256")
+      .update(JSON.stringify([event.sessionId, event.turnId, event.toolCallId, event.approvalId]))
+      .digest();
+    try {
+      if (
+        lstatSync(disabledReviewPath(recoveryDirectory, row.revision_id), {
+          throwIfNoEntry: false,
+        }) ||
+        reviewGuard?.blocked(row.revision_id, hash) ||
+        reviewLinks?.isCurrentLink(row.revision_id, hash, event.eventId) === false
+      ) {
+        return false;
+      }
+      if (reviewLinks && reviewGuard) {
+        return true;
+      }
+    } catch {
+      warnReviewStorage();
+    }
+    // An unreadable store cannot authorize disclosure. Let verdicts and
+    // revocations continue and check again during the next drain.
+    return undefined;
+  }
+
   async function drain() {
     const now = Date.now();
     globalRetryAt = 0;
@@ -1055,11 +1108,26 @@ export function createAuditDelivery(destination, ca, token, directory) {
       }
     }
     sending = true;
+    const withheldLinks = [];
     try {
       while (!closed) {
-        const row = next.get(endpoint.href, JSON.stringify([...deferredScopes.keys()]));
+        const row = next.get(
+          endpoint.href,
+          JSON.stringify([...deferredScopes.keys()]),
+          JSON.stringify(withheldLinks),
+        );
         if (!row) {
           break;
+        }
+        const canSend = checkQueuedReason(row);
+        if (canSend === undefined) {
+          withheldLinks.push(row.rowid);
+          continue;
+        }
+        if (!canSend) {
+          remove.run(row.scope, row.rowid, row.body);
+          transferReviews();
+          continue;
         }
         const delivery = prepareDelivery(row);
         const status = delivery.invalid
