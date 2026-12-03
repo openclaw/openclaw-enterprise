@@ -4765,40 +4765,31 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 }
 
 /* Progressive disclosure keeps the launch form focused on everyday choices. */
-/* The start cards keep the card's own padding, which narrows on a phone (finding 2404). */
-.launch-intro {
-  margin: var(--space-5) 0;
-}
-/* A card heading sits a step under the page title on the type scale (finding 2097). */
-.launch-intro h2 {
-  font-size: var(--text-xl);
-  line-height: var(--text-xl--line-height);
-  margin-bottom: var(--space-3);
-}
-.launch-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-3);
-}
-.launch-preset {
-  margin-top: var(--space-5);
-}
-.launch-preset fieldset {
+.create-preset {
   border: 0;
   padding: 0;
   margin: 0;
 }
-.launch-preset legend {
+.create-preset legend {
   display: none;
 }
-.launch-advanced,
+/* A tab's first field starts at the card's padding: the chooser on Basics, the JSON on
+   Configuration. */
+.create-preset > .field:first-of-type,
+#create-agent-form > [role="tabpanel"] > .field:first-child {
+  margin-top: 0;
+}
+/* Use Preset ends a chosen Preset's variables, a field's gap above the form's own fields. */
+.create-preset > button {
+  margin-bottom: var(--space-5);
+}
 .launch-runtime,
-.repository-customize {
+.repository-customize,
+#create-agent-form .direct-credentials-section {
   border-top: 1px solid var(--line);
   padding-top: var(--space-4);
   margin-top: var(--space-5);
 }
-.launch-advanced > summary,
 .launch-runtime > summary,
 .repository-customize > summary {
   cursor: pointer;
@@ -4812,9 +4803,6 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 .repository-profile > span {
   min-width: 0;
   overflow-wrap: anywhere;
-}
-.launch-advanced[open] > .form-field:first-of-type {
-  margin-top: var(--space-5);
 }
 @media (max-width: 760px) {
   .repository-profiles {
@@ -4855,10 +4843,9 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 .harness-auth-fields .model-selection .form-field {
   margin-bottom: 0;
 }
-.launch-intro,
-.launch-preset,
-#create-agent-form ~ .create-channels,
-#create-agent-form ~ .card,
+/* Create Agent: the tabs, the form, the Channels tab and the lines under them share a width. */
+#create-agent-tabs,
+#create-agent-form ~ [role="tabpanel"],
 #create-agent-form ~ p[role="alert"],
 #create-agent-form ~ p[role="status"],
 #create-agent-form ~ .form-actions {
@@ -4874,6 +4861,16 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   border-top: 1px solid var(--color-border);
   background: var(--color-canvas);
 }
+/* The line that names repository choices as the cause takes its own row above the buttons. */
+#create-agent-repository-block {
+  flex-basis: 100%;
+  margin: 0;
+  text-align: end;
+}
+/* The Channels tab's editor is outside the form, so the form's card would show empty. */
+#create-agent-form:not(:has(> [role="tabpanel"]:not([hidden]))) {
+  display: none;
+}
 /* Allow for two action rows or the measured bar plus room for the focus ring. */
 html:has(#create-agent-form) {
   --create-action-row-space: calc(var(--control-h) + 2 * var(--space-3));
@@ -4886,17 +4883,17 @@ html:has(#create-agent-form) {
 }
 /* Leave room for a wrapped syntax diagnostic above the sticky actions. */
 @media (max-height: 32rem) {
-  .launch-advanced #configuration-json {
+  #create-agent-form #configuration-json {
     height: max(5lh, calc(100dvh - var(--create-action-row-space) - 3lh));
   }
 }
 @media (max-width: 520px) and (max-height: 36rem) {
-  .launch-advanced #configuration-json {
+  #create-agent-form #configuration-json {
     height: max(5lh, calc(100dvh - var(--create-actions-space) - 3lh));
   }
 }
 /* Reserve two lines and the gap above the error, even when the sidebar narrows the form. */
-.launch-advanced #configuration-json {
+#create-agent-form #configuration-json {
   --create-editor-actions-height: var(--create-action-row-space);
   max-height: calc(100dvh - var(--create-editor-actions-height) - 2lh - var(--space-3));
 }
