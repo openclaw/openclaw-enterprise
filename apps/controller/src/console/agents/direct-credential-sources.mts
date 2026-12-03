@@ -462,7 +462,11 @@ export function createDirectCredentialSourcesEditor(
     setStatusTone(listStatus, null);
     listStatus.textContent = eligible.length
       ? "Listing confirms read access. Saving the Agent checks Credential Source operate permission."
-      : "No ready template-associated Credential Sources are readable in this Namespace. Create one in Credentials first.";
+      : sources.some(
+            (source) => source.state === "ready" && source.connectionTemplateId !== undefined,
+          )
+        ? "None of the ready template-associated Credential Sources readable in this Namespace can be attached directly."
+        : "No ready template-associated Credential Sources are readable in this Namespace. Create one in Credentials first.";
   }
 
   async function loadSources(force = false) {

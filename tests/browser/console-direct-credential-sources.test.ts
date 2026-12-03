@@ -532,6 +532,47 @@ test("the direct API credential picker omits a Source whose Template the server 
   assert.equal(await sourceSelect.locator(`option[value="${refusedSource.id}"]`).count(), 0);
 });
 
+test("the direct API credential picker says when no readable Template Source can be attached", async (t) => {
+  const { fixture, namespace, enrollTemplateSource } = await createDirectSourceFixture(
+    t,
+    "Direct picker none attachable",
+  );
+  // A destination off port 443 is refused for a direct binding.
+  const alternatePort = await fixture.request("POST", "/connection-templates", {
+    body: {
+      displayName: "Alternate port API",
+      namespaceId: namespace.id,
+      mode: "static",
+      destinations: [{ method: "GET", host: "alternate.example.test", port: 8443, path: "/v1/**" }],
+    },
+  });
+  assert.equal(alternatePort.status, 201, JSON.stringify(alternatePort.body));
+  const refusedSource = await enrollTemplateSource(
+    "Alternate port key",
+    (alternatePort.data as { id: string }).id,
+  );
+  assert.equal(refusedSource.state, "ready");
+
+  const { page } = await newPage(t, fixture);
+  await login(page, fixture, createUrl(namespace));
+  await page.getByRole("button", { name: "Start with default Preset" }).click();
+  await page.getByRole("button", { name: "Add API credential", exact: true }).click();
+  const directSection = page.locator("section.direct-credentials-section");
+  await directSection
+    .getByText(
+      "None of the ready template-associated Credential Sources readable in this Namespace can be attached directly.",
+      { exact: true },
+    )
+    .waitFor();
+  assert.equal(
+    await directSection
+      .getByLabel("Credential Source", { exact: true })
+      .locator(`option[value="${refusedSource.id}"]`)
+      .count(),
+    0,
+  );
+});
+
 test("editing direct API credentials validates environment names and preserves Harness Auth model credentialSources", async (t) => {
   const {
     fixture,
