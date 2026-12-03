@@ -73,12 +73,17 @@ function unavailableText(availability: Availability, canEdit: boolean) {
 
 export function renderNativeAdminAccess(
   context: Omit<AgentAccessContext, "namespaceId"> & {
-    deniedReads?: { has(path: string): boolean; remember(path: string): void };
+    deniedReads?: {
+      has(path: string): boolean;
+      remember(path: string): void;
+      forget?(path: string): void;
+    };
   },
   path: string,
   // The caller's latest advisory Agent operate/administer answer; undefined when unknown.
   browserAccessAllowed?: () => Promise<boolean | undefined>,
   options?: {
+    retryDenied?: boolean;
     versionLabel(): string;
     recovery(availability: Availability): HTMLElement | null;
     // False when the caller may not save the Agent's Configuration; undefined when unknown.
@@ -115,7 +120,9 @@ export function renderNativeAdminAccess(
     "Open Agent UI",
     element("span", { "aria-hidden": "true" }, "↗"),
   );
-  const reload = button("Refresh access", () => void load(), { className: "overview-text-button" });
+  const reload = button("Refresh access", () => void load({ retryDenied: failed }), {
+    className: "overview-text-button",
+  });
   const scope = element(
     "p",
     { id: "native-admin-scope" },
@@ -328,14 +335,14 @@ export function renderNativeAdminAccess(
     );
   }
 
-  async function load() {
+  async function load({ retryDenied = false } = {}) {
     if (!context.isCurrent() || pending) {
       return;
     }
-    // Browser access needs Agent operate or administer; a 403 is audited, so ask once per Agent.
-    if (context.deniedReads?.has(statusPath)) {
+    // A 403 is audited. Passive updates must neither retry it nor hide a failed manual retry.
+    const denied = context.deniedReads?.has(statusPath);
+    if (denied && !retryDenied) {
       current = undefined;
-      failed = false;
       status.textContent = "";
       updateControls();
       return;
@@ -345,18 +352,15 @@ export function renderNativeAdminAccess(
     status.textContent = "Checking access…";
     updateControls();
     try {
-      // A caller whose permission answer says no is not asked: the probe's 403 would be a
-      // console error and an audited denial for each Agent page. An unknown answer still asks.
-      if ((await browserAccessAllowed?.()) === false) {
-        if (!context.isCurrent()) {
-          return;
-        }
+      // An unknown answer permits a first read. Retrying a denial needs operate or administer.
+      const allowed = await browserAccessAllowed?.();
+      if (!context.isCurrent()) {
+        return;
+      }
+      if (allowed === false || (denied && allowed !== true)) {
         current = undefined;
         failed = false;
         status.textContent = "";
-        return;
-      }
-      if (!context.isCurrent()) {
         return;
       }
       const result = await context.request(statusPath);
@@ -364,6 +368,9 @@ export function renderNativeAdminAccess(
         return;
       }
       current = readAvailability(result);
+      if (denied) {
+        context.deniedReads?.forget?.(statusPath);
+      }
       failed = false;
       if (current.status === "available") {
         status.textContent = "Browser access is available for this Agent’s current version.";
@@ -405,7 +412,7 @@ export function renderNativeAdminAccess(
     launch,
     unavailable,
     updateTarget,
-    ready: load(),
+    ready: load({ retryDenied: options?.retryDenied ?? false }),
     // Rereads access once, for example after the active version or runtime state changes.
     refresh() {
       if (pending) {

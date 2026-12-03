@@ -736,7 +736,12 @@ export async function renderAgentDetail(
   {
     agent: preloadedAgent,
     confirmPermissions = false,
-  }: { agent?: AgentRead | null; confirmPermissions?: boolean } = {},
+    retryDeniedNativeAccess = false,
+  }: {
+    agent?: AgentRead | null;
+    confirmPermissions?: boolean;
+    retryDeniedNativeAccess?: boolean;
+  } = {},
 ): Promise<AgentRead | null> {
   const { view, namespaceId, agentId, request, url } = context;
   const path = `${namespacePath(namespaceId)}/agents/${encodeURIComponent(agentId)}`;
@@ -2060,6 +2065,7 @@ export async function renderAgentDetail(
         return undefined;
       }),
     {
+      retryDenied: retryDeniedNativeAccess,
       // One the caller cannot read is not named by its ID (finding D791).
       versionLabel: () =>
         unreadableCurrentLabel() === null ? currentVersionLabel() : "current version",

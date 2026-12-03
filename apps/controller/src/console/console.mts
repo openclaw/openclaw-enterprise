@@ -3386,7 +3386,11 @@ async function loadPage({
             }
           },
         },
-        { agent: firstAgent, confirmPermissions: confirmDetailPermissions },
+        {
+          agent: firstAgent,
+          confirmPermissions: confirmDetailPermissions,
+          retryDeniedNativeAccess: fromRefresh,
+        },
       );
       // The load settles with the Agent's page shown, not its placeholder.
       await revealed;
