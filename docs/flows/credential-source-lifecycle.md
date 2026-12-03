@@ -141,9 +141,11 @@ OCC checks permission on the exact Source and dispatches static credential repla
 
 `apps/controller/src/composition/token-service.ts:installTokenServiceDriver`, `apps/controller/src/drivers/token-service/occ.ts:updateSource`, `apps/controller/src/drivers/credential-proxy/openshell.ts:notifyCredentialUpdated`
 
-With OCC custody, OpenShell Proxy uses trusted Namespace placement and the TokenService instance’s resolver. It resolves the Source once, updates existing Providers as needed and checks active Sandbox receipts. Retries verify serving copies at the committed version without rewriting them.
-
-The [Box Proxy](../../apps/controller/src/drivers/credential-proxy/strands-box.ts) reads the refresh Secret before resolving the token. On conflict it rechecks authority and reads both again.
+For OCC custody, Proxy uses trusted Namespace placement. TokenService sends the
+Source, committed version, and instance-bound resolver. Proxy resolves the
+credential once for existing Providers, updates copies as needed, and checks
+active Sandbox receipts. A versioned retry checks serving readiness for matching copies
+without rewriting them.
 
 With OpenShell custody, TokenService updates the authoritative Workspace Provider. Proxy checks its resource version after the update. OpenShell propagates the change to attached Sandboxes.
 
@@ -203,8 +205,6 @@ For a failed retry result, check `credential.resolution_failed` or `credential.d
 - 2026-12-01 19:31: Check model Template versions. (authoring-run/c448e5dd-0e62-4da9-a453-19e3e8bf47b9 - b0c2443501edaa95cab35a2506ba73bd905c6b49)
 
 - 2026-12-01 19:12: Distinguish Template admission from whole-Agent grants. (authoring-run/3bc4e7cf-4800-4f1d-8562-da2aa8c04d2b - 31fc7480fd7f7a6d378938f41959ef417135a58e)
-
-- 2026-12-01 18:51: Trace Box renewal conflicts. (authoring-run/685d52de-58e8-4b75-977e-456313902fb5 - 31fc7480fd7f7a6d378938f41959ef417135a58e)
 
 - 2026-11-30 23:35: Admit `static_bearer` Connection Template Sources for Dedicated Codex and Dedicated OpenClaw model authentication, pinning the approved Template version and narrowing to the exact inference request within the Installation ceiling. (authoring-run/2ae7ef4c-6245-41d1-846c-78ff86110d42 - bfe2cc4cac1ba1de94a471a0c24e1f47ef0247db)
 
@@ -275,5 +275,7 @@ For a failed retry result, check `credential.resolution_failed` or `credential.d
 - 2026-11-22 11:54: Restore first-use-only Provider delivery and update the Worker resolver source pointer. (01a1ec21-b384-7472-887f-945ae0ab16fc - 2c2c13373)
 
 - 2026-11-22 10:07: Explain Source authorization, policy, delivery, activation, and cleanup in runtime order. (authoring-run/3ab053df-6573-4709-94ef-7e3feb6a77f2 - 591f2311a)
+
+- 2026-11-22 08:39: Bind native delivery to the selected OCC TokenService implementation before Gateway access. (01a1eae9-8497-74d2-a9c7-9bc93809e94a - f3a2121af)
 
 Earlier entries are preserved in [credential source lifecycle documentation history](credential-source-lifecycle/history.md).

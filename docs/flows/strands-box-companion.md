@@ -143,37 +143,36 @@ The key remains a startup snapshot.
 
 ### Managed Source startup
 
-[Staged mode](../reference/drivers/strands-box.md#use-a-managed-openai-source)
-holds the workload while Worker authenticates the idle launcher and projects the Source.
-Only that launcher mounts credentials. Through the pinned diagnostic listener,
-Worker verifies versions, `policy.dw` and `box.toml` hashes, and an HMAC over a fresh
-challenge and the Box model key. Neither HMAC nor its fresh random Secret key
-enters the release ConfigMap. Verify procfs masks.
+The [staged mode](../reference/drivers/strands-box.md#use-a-managed-openai-source)
+holds the workload while Worker authenticates the idle launcher and projects
+the selected Source. Only the trusted launcher mounts credentials. Through the
+pinned diagnostic listener, it reports Source versions, a fresh challenge, hashes of `policy.dw`
+and `box.toml`, and an HMAC over the challenge and model key destined for Box,
+computed with a fresh random key from the Secret. Worker verifies it. Neither
+proof nor key appears in the release ConfigMap.
+Verify procfs masks.
 
-Credential Proxy checks CREATE replies, reads the Secret even after lost replies
-and preserves it on adoption. TokenService verifies values and versions.
-Worker rechecks authority, Compute checks readiness and Sandbox rechecks material.
+Credential Proxy checks CREATE replies and reads the Secret after success or
+lost replies; adoption preserves it. TokenService verifies values and versions. Worker rechecks authority, Compute checks readiness, and Sandbox
+rechecks material.
 
-Before creating the Secret or release, Worker synchronously blocks the call
-if the selected Sandbox, Credential Proxy, TokenService, projection verifier or
-material observer changed. First release requires staged Git expiry to match TokenService.
-At or past the earliest expiry (Worker clock), Credential Proxy blocks CREATE
-(`CREDENTIAL_ACTIVATION_PENDING`). Persistent deferral fails at the convergence
-deadline, normally 15 minutes from work creation. Static model keys have no deadline.
+Before either CREATE, Worker synchronously rechecks the selected Sandbox,
+Credential Proxy, TokenService, projection verifier and material observer. Before
+the first release CREATE, Credential Proxy matches staged Git expiry to TokenService and compares
+the earliest deadline with the Worker clock. At or after expiry, deployment
+stays pending (`CREDENTIAL_ACTIVATION_PENDING`); no CREATE is sent. Repeated
+pending fails at the convergence deadline, normally 15 minutes from work creation.
+Static model keys have no deadline.
 
-This check cannot lock the Source, revoke material or guarantee validity at
-commit or consumption. Sandbox recovers matching releases after expiry without
-CREATE. Running-Agent maintenance skips this check. Refresh cannot replace the
-held seed. Operators can stop the Agent and authorize a new revision.
+Sandbox recovers matching existing releases after initial expiry without another
+CREATE. Running-Agent maintenance skips the check. Refresh cannot
+replace the immutable held seed; an operator can stop the Agent and authorize a
+new revision. The check does not lock the Source, revoke delivered material, or
+guarantee validity at Kubernetes commit or Box consumption.
 
-After release, [`credsd`](../../deploy/runtime/strands-box/stock-credsd.mjs)
-rereads `-refresh` per rotating token lookup. Git and draft share per-Source state.
-Once it observes rotation, the process returns `REAUTH_REQUIRED` for missing,
-malformed or expired projections. It rejects superseded versions but cannot order
-unseen versions or revoke cached tokens.
-
-Replacement launchers can mount the Secret but cannot reuse the release.
-Confirm removal of the Pod and credential copies before settling withdrawal.
+A replacement launcher may mount the existing Secret but cannot reuse the
+release. Retirement must confirm the Pod and credential copies are gone before
+settling withdrawal.
 
 ## Kubernetes startup convergence
 
@@ -251,7 +250,6 @@ Run `node --test tests/conformance/strands-box-transport.test.ts` for channel li
 
 - 2026-12-02 15:01: Clarify first-release expiry, retry deadline and recovery (authoring-run/69b6e918-d8b7-4c03-a3c4-d54aed51827d - 5cb1b70e3e5205e5abcf3ca5a1c453d11e4893c3)
 - 2026-12-02 14:53: Document the accompanying first-release Git expiry check (authoring-run/6bb8a2c5-444d-4c56-aa0d-b738d8ace8b2 - 648c7aee186fbe7774a599994815e8bb10c00e38)
-- 2026-12-01 18:57: Trace rotating token expiry (authoring-run/03b74e21-a44c-4ea6-988a-8e711fb931be - 31fc7480fd7f7a6d378938f41959ef417135a58e)
 - 2026-12-01 06:08: Describe the ownership checks before the Secret and release writes (authoring-run/f2224b9b-7c67-42d4-9e25-5deb5cf177a9 - df757447344833435247b8d64dc0dde91cb2ac3c)
 - 2026-12-01 02:35: Trace how the Worker verifies the cached model key before release (authoring-run/a658c926-e1e3-4413-b923-bb31dabaa5ff - a62dad329e7458148b6ccd280f1a8688b5eef0bc)
 - 2026-12-01 00:42: Group standalone Git inspection with operational checks, separate from launcher startup (authoring-run/fd36135a-f7c6-40a9-a006-07814a3e19d6 - 413964d4ea554a104839de4b63ab8ca6e251974c)
