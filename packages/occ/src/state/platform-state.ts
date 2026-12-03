@@ -54,7 +54,8 @@ import { cancelledDeviceAuthorization } from "../device-authorization.ts";
 import { repositoryRemovalWorkKey } from "../repository-withdrawal.ts";
 import type { PreparedTokenCurrentProof } from "@openclaw-enterprise/contracts";
 import {
-  isAllowedDirectCredentialEnvironment,
+  DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
+  DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN,
   isCanonicalRepositoryGrantList,
   isDirectCredentialSourceRequest,
   assertExecutionAdmission,
@@ -802,7 +803,10 @@ export function validStandaloneCredentialDeployment(
         !snapshot.connectionTemplate ||
         binding.consumer.sourceId !== snapshot.sourceId ||
         (auth.method === "credential_source" && snapshot.sourceId === auth.sourceId) ||
-        !isAllowedDirectCredentialEnvironment(binding.projection.environment) ||
+        // Shape only: the reserved-name lists follow the OpenClaw pin, so a stored revision
+        // must stay readable after a later pin reserves its name. Admission applies the rule.
+        binding.projection.environment.length > DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH ||
+        !DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN.test(binding.projection.environment) ||
         credentialSourceConsumers.has(binding.consumer.sourceId) ||
         !injection ||
         injection.allowedRequests.length === 0 ||
