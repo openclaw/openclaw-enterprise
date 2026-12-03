@@ -5318,7 +5318,7 @@ test(
             assert.equal(conflict.statusCode, 409, conflict.body);
             assert.equal(
               conflict.json().error.message,
-              "A Connection Template changed during deployment. Review the Agent before deploying.",
+              "A Connection Template changed or is being edited. Retry, or review the Agent before deploying.",
             );
           } finally {
             await editor.query("ROLLBACK");

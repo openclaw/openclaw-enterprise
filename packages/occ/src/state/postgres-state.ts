@@ -4980,7 +4980,7 @@ export class PostgresPlatformState implements PlatformStateStore {
           );
           if (pinned.rowCount !== ids.length) {
             throw new ResourceStateConflictError(
-              "A Connection Template changed during deployment. Review the Agent before deploying.",
+              "A Connection Template changed or is being edited. Retry, or review the Agent before deploying.",
             );
           }
         }
