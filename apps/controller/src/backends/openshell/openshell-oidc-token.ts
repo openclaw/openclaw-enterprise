@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import * as tls from "node:tls";
 import { TransientDependencyError } from "@openclaw-enterprise/occ";
-import { OpenShellGatewayFailure } from "./openshell-gateway-errors.ts";
+import { OpenShellGatewayFailure } from "./gateway-errors.ts";
 
 /**
  * OIDC client-credentials grant for one OpenShell Backend connection. The client secret is

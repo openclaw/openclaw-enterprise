@@ -12,7 +12,7 @@ import {
   grpc,
   shutdownWireServer,
 } from "./openshell-gateway-wire-fixture.ts";
-import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 
 /** A local token endpoint serving the OIDC client-credentials grant. */
 function startTokenEndpoint(
