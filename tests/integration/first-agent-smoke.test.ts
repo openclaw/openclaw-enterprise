@@ -835,6 +835,19 @@ esac
       message: "private diagnostic sentinel",
       ...fields,
     }) + "\n";
+  // Swap only the Gateway removal durations to make the retry win both measurements.
+  const stopPasses = (yieldedMs: number, retryMs: number) =>
+    workerPass({ code: "PREDECESSOR_STOP_YIELDED", predecessorGatewayRemovalMs: yieldedMs }) +
+    workerPass({
+      code: "unlogged-code",
+      predecessorGatewayRemovalMs: retryMs,
+      predecessorHarnessStopMs: 276,
+      predecessorChannelRetireMs: 5539,
+      channelPrepareMs: 5626,
+      channelWaitInstalledMs: 5380,
+    });
+  const retryPreparation = "channelPrepareMs=5626 channelWaitInstalledMs=5380";
+  const retryFields = `predecessorHarnessStopMs=276 predecessorChannelRetireMs=5539 ${retryPreparation}`;
   const measuredDeployment = {
     stdout: deploymentOutput,
     fields:
@@ -883,7 +896,13 @@ esac
     replicaSet?: { stdout: string; stderr?: string; fields?: string; stall?: true };
     ownerRead?: { stdout: string; stderr?: string };
     deployment?: { stdout: string; stderr?: string; fields?: string };
-    worker?: { stdout: string; error?: string; fields?: string; stopMs?: number };
+    worker?: {
+      stdout: string;
+      error?: string;
+      fields?: string;
+      stopMs?: number;
+      passes?: string[];
+    };
     node?: { stdout: string; error?: string; current?: string; fields?: string };
     expireAfterReplicaSet?: boolean;
   }[] = [
@@ -1042,9 +1061,16 @@ esac
             workId: `agent_revision:${initialRevision}:reconcile`,
             channelPrepareMs: 7500,
             predecessorHarnessStopMs: 7500,
+            predecessorGatewayRemovalMs: 7500,
+            predecessorChannelRetireMs: 7500,
           }),
           workerPass({ workId: "other", channelPrepareMs: 8500, predecessorHarnessStopMs: 8500 }),
-          workerPass({ channelPrepareMs: 9500, channelWaitInstalledMs: 9600 }),
+          workerPass({
+            predecessorChannelRetireMs: 500,
+            predecessorGatewayRemovalMs: -1,
+            channelPrepareMs: 9500,
+            channelWaitInstalledMs: 9600,
+          }),
           workerPass({ channelPrepareMs: 9999, channelWaitInstalledMs: "unlogged" }),
           workerPass({ channelPrepareMs: 1800, channelWaitInstalledMs: 1500 }),
           workerPass({ service: "other", predecessorHarnessStopMs: 2600 }),
@@ -1056,22 +1082,38 @@ esac
             channelWaitInstalledMs: 50,
             predecessorHarnessStopMs: 100,
           }),
-          ...[2300.5, "2400", 3600001].map((predecessorHarnessStopMs) =>
-            workerPass({ predecessorHarnessStopMs }),
+          ...[2300.5, "2400", 3600001].map((invalid) =>
+            workerPass({
+              predecessorHarnessStopMs: invalid,
+              predecessorGatewayRemovalMs: invalid,
+              predecessorChannelRetireMs: invalid,
+            }),
           ),
           workerPass({ channelPrepareMs: 8000, predecessorHarnessStopMs: 8000 }).trimEnd(),
         ].join(""),
         fields: "channelPrepareMs=1800 channelWaitInstalledMs=1500",
         stopMs: 2100,
+        passes: [
+          "Worker pass with longest sampled predecessor channel retirement predecessorChannelRetireMs=500",
+        ],
       },
     },
     {
       ...splitTiming,
       label: "Deployment and ReplicaSet created in the same second",
       worker: {
-        stdout: workerPass({ channelPrepareMs: 0, predecessorHarnessStopMs: 0 }),
-        fields: "channelPrepareMs=0",
+        stdout: workerPass({
+          predecessorGatewayRemovalMs: 0,
+          predecessorHarnessStopMs: 0,
+          predecessorChannelRetireMs: 0,
+          channelPrepareMs: 0,
+          channelWaitInstalledMs: 0,
+        }),
+        fields: "channelPrepareMs=0 channelWaitInstalledMs=0",
         stopMs: 0,
+        passes: [
+          "Worker pass with longest sampled predecessor Gateway removal and channel retirement predecessorGatewayRemovalMs=0 predecessorHarnessStopMs=0 predecessorChannelRetireMs=0 channelPrepareMs=0 channelWaitInstalledMs=0",
+        ],
       },
       replicaSet: controlledReplicaSet,
       ownerRead: { stdout: ownerOutput },
@@ -1088,6 +1130,41 @@ esac
       expireAfterReplicaSet: true,
     },
     ...[
+      {
+        label: "yielded Gateway removal and retry channel retirement stay on their own passes",
+        worker: {
+          stdout: stopPasses(1249, 49),
+          fields: retryPreparation,
+          stopMs: 276,
+          passes: [
+            "Worker pass with longest sampled predecessor Gateway removal (stop yielded) predecessorGatewayRemovalMs=1249",
+            `Worker pass with longest sampled predecessor channel retirement predecessorGatewayRemovalMs=49 ${retryFields}`,
+          ],
+        },
+      },
+      {
+        label: "a Gateway removal tie keeps the first pass and the retry's channel retirement",
+        worker: {
+          stdout: stopPasses(0, 0),
+          fields: retryPreparation,
+          stopMs: 276,
+          passes: [
+            "Worker pass with longest sampled predecessor Gateway removal (stop yielded) predecessorGatewayRemovalMs=0",
+            `Worker pass with longest sampled predecessor channel retirement predecessorGatewayRemovalMs=0 ${retryFields}`,
+          ],
+        },
+      },
+      {
+        label: "the retry has both longest durations and is reported once",
+        worker: {
+          stdout: stopPasses(49, 1249),
+          fields: retryPreparation,
+          stopMs: 276,
+          passes: [
+            `Worker pass with longest sampled predecessor Gateway removal and channel retirement predecessorGatewayRemovalMs=1249 ${retryFields}`,
+          ],
+        },
+      },
       {
         label: "longest worker pass never waited",
         worker: {
@@ -1451,6 +1528,9 @@ esac
             expected.push(
               `${prefix} longest sampled Worker predecessor Harness stop predecessorHarnessStopMs=${observation.worker.stopMs}\n`,
             );
+          }
+          for (const pass of observation.worker?.passes ?? []) {
+            expected.push(`${prefix} ${pass}\n`);
           }
           if (observation.node?.fields !== undefined) {
             expected.push(`${prefix} sampled file node connection ${observation.node.fields}\n`);

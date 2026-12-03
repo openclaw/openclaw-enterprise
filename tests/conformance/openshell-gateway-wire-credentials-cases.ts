@@ -17,7 +17,10 @@ import {
   shutdownWireServer,
   type WireRequest,
 } from "./openshell-gateway-wire-fixture.ts";
-import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import {
+  GrpcOpenShellGatewayClient,
+  OpenShellSecretCreateRefusedError,
+} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
 
 type WireTime = { seconds?: string; nanos?: number };
 type CredentialValues = Record<string, { value?: string; expiration_time?: WireTime }>;
@@ -61,6 +64,52 @@ async function operatorExportWireCertificates(t: TestContext) {
 }
 
 export function registerCredentialsCases(): void {
+  test("only the pinned pre-write Secret refusal can release a Client reservation", async () => {
+    // Exercise the transport status boundary. The stock Gateway suite covers
+    // the request schema and custody side effects.
+    const server = new grpc.Server();
+    let details =
+      "workspace secrets are not enabled; set enable_workspace_secrets after every gateway supports them";
+    const refuse: Grpc.handleUnaryCall<Buffer, Buffer> = (_call, callback) => {
+      callback({ code: grpc.status.FAILED_PRECONDITION, details });
+    };
+    server.register<Buffer, Buffer>(
+      "/openshell.v1.OpenShell/CreateSecret",
+      refuse,
+      (bytes) => bytes,
+      (bytes) => bytes,
+      "unary",
+    );
+    const port = await bindWireServer(server);
+    const client = new GrpcOpenShellGatewayClient({
+      endpoint: `http://127.0.0.1:${port}`,
+      auth: { mode: "unauthenticated" },
+    });
+    const create = () =>
+      client.createSecret(
+        "workspace",
+        "client",
+        "synthetic",
+        ["https://issuer.example/token"],
+        {},
+        AbortSignal.timeout(2_000),
+      );
+    try {
+      await assert.rejects(create(), OpenShellSecretCreateRefusedError);
+      details += " synthetic-private-error";
+      await assert.rejects(create(), (error) => {
+        assert.ok(error instanceof Error && "grpcStatus" in error);
+        assert.equal(error.grpcStatus, grpc.status.FAILED_PRECONDITION);
+        assert.ok(!(error instanceof OpenShellSecretCreateRefusedError));
+        assert.ok(!error.message.includes("synthetic-private-error"));
+        return true;
+      });
+    } finally {
+      client.close();
+      await shutdownWireServer(server);
+    }
+  });
+
   test("OpenShell client serializes v0.1.5 provider updates and detach receipts", async () => {
     const requests: {
       updates: WireRequest<"UpdateProvider">[];

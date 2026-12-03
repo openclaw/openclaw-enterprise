@@ -7,6 +7,12 @@ the worker connect to Strands Agent Pods on TCP 18791 in its routed namespaces
 and read individual ReplicaSets to check Pod ownership. The provider creates
 tenant resources and uses the installation's DNS peer and Gateway route.
 
+Use the matching chart and controller. Together they reject a Box installation
+if either `strandsBox.workerReadiness` or `gatewayRouting.enabled` is off. An
+older chart omits the check signal and an older controller ignores it. The
+hook checks before its own migration. For a separate migration, run the
+coordinated upgrade preflight first.
+
 For a dedicated Codex Agent, add the supervisor route below to
 `drivers.compute.configuration.network`. Without it, the worker refuses
 to prepare the revision.

@@ -46,6 +46,7 @@ import type {
 import type { OpenShellProxyOptions } from "../drivers/egress-proxy/openshell.ts";
 import type { EgressAuthorityConfiguration } from "./egress-authority.ts";
 import {
+  ChartListenerMismatchError,
   chartListeners,
   InstallationFieldError,
   type InstallationFieldDetail,
@@ -1737,6 +1738,13 @@ async function composeInstallationConfiguration(
       const kubernetes = compute.configuration as unknown as KubernetesComputeDriverOptions;
       if (kubernetes.executionCluster || !kubernetes.gatewayRouting) {
         throw new Error("Strands Box requires a single cluster with Gateway routing.");
+      }
+      const readiness = environment.OCC_CHART_STRANDS_BOX_WORKER_READINESS;
+      if (readiness !== undefined && readiness !== "enabled") {
+        throw new ChartListenerMismatchError(
+          "Strands Box requires Helm strandsBox.workerReadiness and gatewayRouting.enabled to be true so the worker can read ReplicaSets and reach TCP 18791.",
+          "drivers.sandbox.id",
+        );
       }
       return {
         sandboxDriver: new boxPackage.StrandsBoxSandboxDriver(
