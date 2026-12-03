@@ -8,9 +8,27 @@ This record preserves the dated changes to the credential source lifecycle flow.
 
 ## Changelog
 
+- 2026-12-03 18:34: Trace Box delivery checks and GitHub App deployment failures. (authoring-run/134cd6d2-3858-41ae-805a-064a7a61defc - 10dd25fd13edde2861ad52614f573aaecc213513)
+
+- 2026-12-03 17:35: Clarify what a delivery retry verifies for each TokenService. (authoring-run/1fa47705-5132-4510-876f-a163fea555c9 - da849b9147d313e5fa49f0ee6faecdaffc4c4d19)
+
+- 2026-12-03 17:03: Explain why automatic renewal leaves a shorter-lived token valid. (authoring-run/a33e4ca2-2629-4e05-a7f4-7a6130351b85 - b71fb22c92101baaae89033915e929e846ca1239)
+
+- 2026-12-03 11:03: Document GitHub renewal alongside direct credential delivery. (authoring-run/dadfde48-c28d-42ac-bd22-79445950d6f7 - 0df7f022171eb01df60c77b5e5d4492b519cb353)
+
+- 2026-12-03 10:48: Explain Client registration before repository selection. (authoring-run/f53865e8-8afd-45ed-9d35-7c6504394e4d - 6cf4e275a255a92f477b3277d00f6d157855929e)
+
+- 2026-12-03 08:56: Trace the approved installation token URL from the repository registry to Client registration. (authoring-run/5e3164d1-7ff9-4777-8588-081cd3fa72bc - 1ad5d6d7c27efdd73a3bfee3a1d0a6c6d6b9fb29)
+
+- 2026-12-03 07:53: Trace deployment permissions, Gateway issuance and automatic Git Source retirement. (authoring-run/1df9af31-ad00-4980-99f9-a98a64c3a53c - a49aabc680728be16bcb703c534cad00a3a0b664)
+
 - 2026-12-03 16:16: Describe the GitHub App renewal lead for Box delivery. (authoring-run/53c91626-6edd-4989-9818-9089a3faeec2 - da849b9147d313e5fa49f0ee6faecdaffc4c4d19)
 
 - 2026-12-03 11:04: Recheck active recipients on matching-version retries. (authoring-run/e311de7b-430e-4a8f-9e10-0c0a271d380f - 0df7f022171eb01df60c77b5e5d4492b519cb353)
+
+- 2026-12-03 06:13: Trace shared GitHub issuance and the OpenShell Provider update. (authoring-run/10891fbc-d5e7-49c9-9674-5aebbfa004a2 - a811b7df5651ce95a7d2f9b923ad598d36c77ae9)
+
+- 2026-12-02 10:16: Trace GitHub App signing, recipient checks, scheduled renewal and retirement under OpenShell custody. (authoring-run/505aeca0-2a60-49f4-8304-5713900ce665 - 53ccc55cdd46c08cfcaccabdd042c678198a21cd)
 
 - 2026-12-02 10:15: Trace the saved Provider identity, Gateway renewal and attachment of published accounts. (authoring-run/1dff846f-465e-4243-83bb-f357bfc755a9 - 6f2058db777a13c9d0a7f1c195ff73f5be354662)
 

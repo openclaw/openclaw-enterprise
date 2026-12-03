@@ -2916,6 +2916,9 @@ export function registerSharingCredentialsAndChannelsCases(
     liftRestriction(fixture.policy, revoked);
     await revisitAfterGrant();
 
+    await refresh.scrollIntoViewIfNeeded();
+    const original = await refresh.boundingBox();
+    assert.ok(original);
     const finishGranted = await startRetry();
     const retry = await finishGranted();
     assert.equal(retry.status(), 200);
@@ -2930,6 +2933,15 @@ export function registerSharingCredentialsAndChannelsCases(
     assert.equal(denials().length, 3);
     assert.equal(page.url(), sameRoute);
     assert.equal(popups, 0);
+
+    // A second locator click would follow the moving button. Check the actual pointer target
+    // without refreshing again before Back tests what the first successful read established.
+    const point = { x: original.x + original.width / 2, y: original.y + original.height / 2 };
+    const stillRefresh = await refresh.evaluate(
+      (button, { x, y }) => button.contains(document.elementFromPoint(x, y)),
+      point,
+    );
+    assert.equal(stillRefresh, true, "The original Refresh target must not open the draft");
 
     // Without a remembered denial, Back must still check the accepted chat link.
     const accepted = counts();

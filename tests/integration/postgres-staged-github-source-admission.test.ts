@@ -196,7 +196,11 @@ test(
       expectedRepositoryIds: repositories.map(({ repositoryId }) => repositoryId),
       allowRequestedSubset: true,
       additionalRepositories: [repositories[1]!],
-      additionalPermissions: [{ metadata: "read", contents: "write", pull_requests: "write" }],
+      additionalPermissions: [
+        { metadata: "read", contents: "write", pull_requests: "write" },
+        { metadata: "read", contents: "read" },
+        { metadata: "read", contents: "write" },
+      ],
       tokenResponse(packet) {
         if (corruptedReply === undefined) {
           return packet;
@@ -250,7 +254,7 @@ test(
       // The deployed selections exercise a qualified owner limit and a short-name limit.
       repositoryNetworkPolicyCeiling: registryRepositories.map(({ repository }, index) => ({
         repository: index === 1 ? repository.split("/")[1]!.toUpperCase() : repository,
-        access: index === 0 ? ("read" as const) : ("write" as const),
+        access: index === 2 ? ("read" as const) : ("write" as const),
       })),
       runtime: { nativeWorkerSupport: "custom-image" },
     };
@@ -610,7 +614,7 @@ test(
         repositoryRef,
         githubAccess: {
           repository: index === 1 ? repository.split("/")[1] : repository,
-          access: index === 0 ? "read" : "write",
+          access: index === 2 ? "read" : "write",
         },
       })),
     );
@@ -778,11 +782,11 @@ test(
     assert.equal(directKeyDraft.statusCode, 400, directKeyDraft.body);
     assert.match(directKeyDraft.json().error.message, /enroll.*as a TokenService Source/i);
     const issueCountBeforeSave = github.issuesOfTokens.length;
-    const selected = (access: "read" | "write") => ({
+    const selected = (access: "read" | "write", first: "read" | "write" = "read") => ({
       githubAppClientId: clientId,
       defaultProfile: "github-repository" as const,
       repositories: [
-        { repositoryRef: repositories[0]!.repositoryRef, access: "read" as const },
+        { repositoryRef: repositories[0]!.repositoryRef, access: first },
         { repositoryRef: repositories[1]!.repositoryRef, access },
       ],
     });
@@ -803,7 +807,7 @@ test(
     assert.equal(github.issuesOfTokens.length, issueCountBeforeSave);
 
     // The Namespace registry can issue writes, but the Installation ceiling permits only reads
-    // on the first repository. Refuse the Agent request before any provider mint.
+    // on the third repository. Refuse the Agent request before any provider mint.
     const broaderAgent = await request("POST", `${base}/agents`, {
       name: `Broader Git ${randomUUID()}`,
       configurationId: config.json().data.id,
@@ -813,7 +817,7 @@ test(
       repositoryAccess: {
         githubAppClientId: clientId,
         defaultProfile: "github-repository",
-        repositories: [{ repositoryRef: repositories[0]!.repositoryRef, access: "write" }],
+        repositories: [{ repositoryRef: ungranted.repositoryRef, access: "write" }],
       },
     });
     assert.equal(broaderAgent.statusCode, 409, broaderAgent.body);
@@ -909,7 +913,10 @@ test(
     let gitSourceId: string | undefined;
     for (const access of ["write", "read"] as const) {
       const grants = [
-        { repository: repositories[0]!.repository, access: "read" as const },
+        {
+          repository: repositories[0]!.repository,
+          access: access === "read" ? ("write" as const) : ("read" as const),
+        },
         { repository: repositories[1]!.repository, access },
       ];
       const created = await request("POST", `${base}/agents`, {
@@ -943,7 +950,7 @@ test(
       }
       const updated = await request("PATCH", `${base}/agents/${agent.id}`, {
         configurationId: config.json().data.id,
-        repositoryAccess: selected(access),
+        repositoryAccess: selected(access, grants[0]!.access),
       });
       assert.equal(updated.statusCode, 200, updated.body);
       assert.deepEqual(updated.json().data.credentialSources, [{ sourceId: modelSource.id }]);
@@ -1050,8 +1057,9 @@ test(
       });
       const deployedPolicy = revision.credentialDeployment;
       assert.ok(deployedPolicy);
-      const publication =
-        access === "write" ? [publicationRequest(repositories[1]!.repository)] : [];
+      const publication = grants
+        .filter((g) => g.access === "write")
+        .map((g) => publicationRequest(g.repository));
       const repositoryInjection = deployedPolicy.injectionPolicies.find(
         ({ bindingRef }) => bindingRef === "repository",
       );
@@ -1303,7 +1311,10 @@ test(
     assert.equal(view.statusCode, 200, view.body);
     assert.deepEqual(view.json().data.policy.additions, [modelGrant]);
     assert.equal(view.json().data.policy.repositoryNetworkPolicy, undefined);
-    const newGrants = repositories.map(({ repository }) => ({ repository, access: "read" }));
+    const newGrants = repositories.map(({ repository }, index) => ({
+      repository,
+      access: index === 0 ? "write" : "read",
+    }));
     const active = await request("GET", agentPath);
     assert.equal(active.statusCode, 200, active.body);
     assert.equal(active.json().data.activeRevisionId, firstId);
@@ -1324,7 +1335,7 @@ test(
     assert.equal(retired?.activeRevisionId, undefined);
     const sharedScope = await request("PATCH", agentPath, {
       configurationId: config.json().data.id,
-      repositoryAccess: selected("read"),
+      repositoryAccess: selected("read", "write"),
     });
     assert.equal(sharedScope.statusCode, 200, sharedScope.body);
     // The former deadline was calculated from the controller clock. Make that input old enough
@@ -1397,7 +1408,7 @@ test(
       repositoryAccess: {
         githubAppClientId: clientId,
         defaultProfile: "github-repository",
-        repositories: [{ repositoryRef: ungranted.repositoryRef, access: "read" }],
+        repositories: [{ repositoryRef: repositories[0]!.repositoryRef, access: "read" }],
       },
     });
     assert.equal(mixed.statusCode, 201, mixed.body);
@@ -1409,16 +1420,16 @@ test(
         .json()
         .data.find(
           ({ repositoryRef }: { repositoryRef: string }) =>
-            repositoryRef === ungranted.repositoryRef,
+            repositoryRef === repositories[0]!.repositoryRef,
         )?.githubAccess,
-      { repository: ungranted.repository, access: "write" },
+      { repository: repositories[0]!.repository, access: "write" },
     );
     const mixedUpdated = await request("PATCH", `${base}/agents/${mixedId}`, {
       configurationId: config.json().data.id,
       repositoryAccess: {
         githubAppClientId: clientId,
         defaultProfile: "github-repository",
-        repositories: [{ repositoryRef: ungranted.repositoryRef, access: "write" }],
+        repositories: [{ repositoryRef: repositories[0]!.repositoryRef, access: "write" }],
       },
     });
     assert.equal(mixedUpdated.statusCode, 200, mixedUpdated.body);
@@ -1504,7 +1515,7 @@ test(
     assert.equal(github.issuesOfTokens.length, mintsBeforeForbiddenRenewal);
     const creatorAgent = await request("PATCH", `${base}/agents/${mixedId}`, {
       configurationId: config.json().data.id,
-      repositoryAccess: selected("read"),
+      repositoryAccess: selected("read", "write"),
     });
     assert.equal(creatorAgent.statusCode, 200, creatorAgent.body);
     const creatorAgentId = creatorAgent.json().data.id;
@@ -1621,17 +1632,17 @@ test(
     const workKey = `agent_revision:${agedRevision.id}:reconcile`;
     const maintenancePrefix = `agent_revision:${agedRevision.id}:maintenance:`;
     const cleanupPrefix = `agent_revision:${agedRevision.id}:repository_cleanup:`;
-    const readPeerId = agents[1];
-    assert.ok(readPeerId);
-    const [readPeerRevision] = await state.read((view) =>
-      view.revisions.listRevisions(namespaceId, readPeerId),
+    const firstRepoPeerId = agents[1];
+    assert.ok(firstRepoPeerId);
+    const [firstRepoPeerRevision] = await state.read((view) =>
+      view.revisions.listRevisions(namespaceId, firstRepoPeerId),
     );
-    assert.ok(readPeerRevision && isNativeStagedRepositoryRevision(readPeerRevision));
-    const readPeerWorkKey = `agent_revision:${readPeerRevision.id}:reconcile`;
+    assert.ok(firstRepoPeerRevision && isNativeStagedRepositoryRevision(firstRepoPeerRevision));
+    const firstRepoPeerWorkKey = `agent_revision:${firstRepoPeerRevision.id}:reconcile`;
     await pool.query(
       `UPDATE occ.controller_work SET available_at=clock_timestamp() + interval '1 hour'
        WHERE namespace_id=$1 AND idempotency_key NOT IN ($2, $3) AND state='queued'`,
-      [namespaceId, workKey, readPeerWorkKey],
+      [namespaceId, workKey, firstRepoPeerWorkKey],
     );
     const work = (key: string) => state.read((view) => view.operations.findWork(key));
     const succeed = (key: string) =>
@@ -1654,11 +1665,14 @@ test(
     try {
       await worker.start();
       await succeed(workKey);
-      await succeed(readPeerWorkKey);
+      await succeed(firstRepoPeerWorkKey);
       assert.equal(
-        (await state.read((view) => view.agents.findAgent(namespaceId, readPeerRevision.agentId)))
-          ?.activeRevisionId,
-        readPeerRevision.id,
+        (
+          await state.read((view) =>
+            view.agents.findAgent(namespaceId, firstRepoPeerRevision.agentId),
+          )
+        )?.activeRevisionId,
+        firstRepoPeerRevision.id,
       );
       assert.ok(
         prepare.mock.calls.some(({ arguments: [revision] }) => revision.id === agedRevision.id),
@@ -1786,17 +1800,7 @@ test(
           nativeAdmin: { enabled: false, domain: "agents.oce.localhost" },
           authSecret: "staged-repository-source-admission-secret",
           logger: renewalLogger,
-          drivers: {
-            ...apiRuntime,
-            installation: {
-              ...apiRuntime.installation,
-              drivers: {
-                ...apiRuntime.installation.drivers,
-                secret: drivers.installation.drivers.secret,
-              },
-            },
-            secretDriver: driver,
-          },
+          drivers: withInstallationSecret(apiRuntime, driver),
         },
         { githubAppIssuerOptions: { apiOrigin, ca: tls.ca, clock } },
       );
@@ -1845,7 +1849,7 @@ test(
       agedRevision.id,
     );
 
-    // Use the active Read peer, whose admitted binding still permits this shared Source after
+    // Use the active first-repository writer, whose admitted binding still permits this shared Source after
     // the aged revision's withdrawal. Control its Gateway readback, as in the detached case.
     const recipientNamespace = await state.read((view) =>
       view.namespaces.findNamespace(namespaceId),
@@ -1855,10 +1859,10 @@ test(
     assert.ok(placedRecipient && placedRecipient.name === workspace);
     const sandboxName = runtime.sandboxDriver?.harnessResource?.({
       namespace: placedRecipient,
-      revision: readPeerRevision,
+      revision: firstRepoPeerRevision,
     })?.resourceName;
     assert.ok(sandboxName);
-    const recipientDeployment = readPeerRevision.credentialDeployment;
+    const recipientDeployment = firstRepoPeerRevision.credentialDeployment;
     const recipientBindings = recipientDeployment?.bindings;
     assert.equal(
       recipientBindings?.find(({ consumer }) => consumer.kind === "repository")?.sourceRef.id,
@@ -1880,12 +1884,12 @@ test(
       signal: t.signal,
     });
     const routes = narrowOpenShellRepositoryRoutes(
-      readPeerRevision,
+      firstRepoPeerRevision,
       compileOpenShellCredentialPolicy(recipientDeployment, undefined, false).credentialRoutes,
     );
     const { idle: baseline, combined: loadedPolicy } = openShellRepositoryDeploymentPolicy(
-      readPeerRevision,
-      { version: 1, network_policies: readPeerRevision.sandboxPolicy?.defaults },
+      firstRepoPeerRevision,
+      { version: 1, network_policies: firstRepoPeerRevision.sandboxPolicy?.defaults },
       routes,
     );
     const effectivePolicy = structuredClone(loadedPolicy);
@@ -1927,8 +1931,8 @@ test(
       workspace,
       labels: {},
       annotations: {
-        "openclaw.dev/agent-id": readPeerRevision.agentId,
-        "openclaw.dev/revision-id": readPeerRevision.id,
+        "openclaw.dev/agent-id": firstRepoPeerRevision.agentId,
+        "openclaw.dev/revision-id": firstRepoPeerRevision.id,
       },
       spec: {
         policy: baseline,
@@ -2100,36 +2104,53 @@ test(
     assert.equal(deliveryAttempts, attemptsBeforeSharedFailure + 1);
     assert.equal((await readReceipt()).deliveryPending, true);
 
-    // Upgrading Read to Write on the draft keeps the narrower running Read revision authorized.
-    const readPeerPath = `${base}/agents/${readPeerId}`;
-    const readUpgraded = await request("PATCH", readPeerPath, {
+    // Upgrading Read to Write on the draft keeps the narrower running mixed-access revision authorized.
+    const firstRepoPeerPath = `${base}/agents/${firstRepoPeerId}`;
+    const readUpgraded = await request("PATCH", firstRepoPeerPath, {
       configurationId: config.json().data.id,
-      repositoryAccess: selected("write"),
+      repositoryAccess: selected("write", "write"),
     });
     assert.equal(readUpgraded.statusCode, 200, readUpgraded.body);
-    assert.equal(await work(repositoryRemovalWorkKey(readPeerRevision.id)), undefined);
-    const readRestored = await request("PATCH", readPeerPath, {
+    assert.equal(await work(repositoryRemovalWorkKey(firstRepoPeerRevision.id)), undefined);
+    const readRestored = await request("PATCH", firstRepoPeerPath, {
       configurationId: config.json().data.id,
-      repositoryAccess: selected("read"),
+      repositoryAccess: selected("read", "write"),
     });
     assert.equal(readRestored.statusCode, 200, readRestored.body);
-    assert.equal(await work(repositoryRemovalWorkKey(readPeerRevision.id)), undefined);
+    assert.equal(await work(repositoryRemovalWorkKey(firstRepoPeerRevision.id)), undefined);
 
-    // Activate the Write peer alongside the Read peer so both active Agents share the same
+    // A restarted API must apply its current ceiling to each frozen recipient.
+    // The same shared token still covers both repositories. The first Agent can still write to the first repository
+    // after the Installation disallows writes to the second.
+    const firstRepositoryOnly = {
+      ...installation,
+      repositoryNetworkPolicyCeiling: installation.repositoryNetworkPolicyCeiling.map(
+        ({ repository }, index) => ({
+          repository,
+          access: index === 0 ? ("write" as const) : ("read" as const),
+        }),
+      ),
+    };
+    const restrictedRead = await startRenewalAPI(firstRepositoryOnly);
+    const stillAllowed = await inject("POST", renewalPath, undefined, restrictedRead);
+    assert.equal(stillAllowed.statusCode, 200, stillAllowed.body);
+    await restrictedRead.close();
+
+    // Activate the second-repository writer alongside the first-repository writer so both active Agents share the same
     // exact-set GitHub App Source on the Gateway, then verify v1 fail-closed withdrawal semantics:
     // switching Client on one peer pauses shared-Source renewal (logging the blocked recipient)
     // until the Worker detaches the withdrawn Sandbox, after which renewal resumes for the peer.
-    const writePeerId = agents[0];
-    assert.ok(writePeerId);
-    const [writePeerRevision] = await state.read((view) =>
-      view.revisions.listRevisions(namespaceId, writePeerId),
+    const secondRepoPeerId = agents[0];
+    assert.ok(secondRepoPeerId);
+    const [secondRepoPeerRevision] = await state.read((view) =>
+      view.revisions.listRevisions(namespaceId, secondRepoPeerId),
     );
-    assert.ok(writePeerRevision && isNativeStagedRepositoryRevision(writePeerRevision));
-    const writePeerWorkKey = `agent_revision:${writePeerRevision.id}:reconcile`;
+    assert.ok(secondRepoPeerRevision && isNativeStagedRepositoryRevision(secondRepoPeerRevision));
+    const secondRepoPeerWorkKey = `agent_revision:${secondRepoPeerRevision.id}:reconcile`;
     await pool.query(
       `UPDATE occ.controller_work SET available_at=clock_timestamp()
        WHERE namespace_id=$1 AND idempotency_key=$2 AND state='queued'`,
-      [namespaceId, writePeerWorkKey],
+      [namespaceId, secondRepoPeerWorkKey],
     );
     const activateWriteWorker = createControllerWorker({
       pool: new pg.Pool({ connectionString: databaseUrl }),
@@ -2140,11 +2161,11 @@ test(
     });
     try {
       await activateWriteWorker.start();
-      await succeed(writePeerWorkKey);
+      await succeed(secondRepoPeerWorkKey);
       assert.equal(
-        (await state.read((view) => view.agents.findAgent(namespaceId, writePeerId)))
+        (await state.read((view) => view.agents.findAgent(namespaceId, secondRepoPeerId)))
           ?.activeRevisionId,
-        writePeerRevision.id,
+        secondRepoPeerRevision.id,
       );
     } finally {
       await activateWriteWorker.stop();
@@ -2152,19 +2173,19 @@ test(
 
     const writeSandboxName = runtime.sandboxDriver?.harnessResource?.({
       namespace: placedRecipient,
-      revision: writePeerRevision,
+      revision: secondRepoPeerRevision,
     })?.resourceName;
     assert.ok(writeSandboxName);
-    const writeDeployment = writePeerRevision.credentialDeployment;
+    const writeDeployment = secondRepoPeerRevision.credentialDeployment;
     assert.ok(writeDeployment);
     const writeRoutes = narrowOpenShellRepositoryRoutes(
-      writePeerRevision,
+      secondRepoPeerRevision,
       compileOpenShellCredentialPolicy(writeDeployment, undefined, false).credentialRoutes,
     );
     const { idle: writeBaseline, combined: writeLoadedPolicy } =
       openShellRepositoryDeploymentPolicy(
-        writePeerRevision,
-        { version: 1, network_policies: writePeerRevision.sandboxPolicy?.defaults },
+        secondRepoPeerRevision,
+        { version: 1, network_policies: secondRepoPeerRevision.sandboxPolicy?.defaults },
         writeRoutes,
       );
     const writeEffectivePolicy = structuredClone(writeLoadedPolicy);
@@ -2201,8 +2222,8 @@ test(
       workspace,
       labels: {},
       annotations: {
-        "openclaw.dev/agent-id": writePeerRevision.agentId,
-        "openclaw.dev/revision-id": writePeerRevision.id,
+        "openclaw.dev/agent-id": secondRepoPeerRevision.agentId,
+        "openclaw.dev/revision-id": secondRepoPeerRevision.id,
       },
       spec: {
         policy: writeBaseline,
@@ -2216,17 +2237,33 @@ test(
       mainProcessInstanceId: randomUUID(),
     });
 
-    // After a Sandbox Driver configuration change both running revisions record a driver that
-    // differs from the selected one only in configurationId: they stay authorized recipients.
+    const restrictedBoth = await startRenewalAPI(firstRepositoryOnly);
+    const attemptsBeforeChange = deliveryAttempts;
+    const deniedByCeiling = await inject("POST", renewalPath, undefined, restrictedBoth);
+    assert.equal(deniedByCeiling.statusCode, 503, deniedByCeiling.body);
+    assert.equal(deliveryAttempts, attemptsBeforeChange);
+    assert.ok(
+      observedLogs.some(
+        (entry) =>
+          entry.event === "git-source.delivery-recipient-warning" &&
+          entry.revisionId === secondRepoPeerRevision.id &&
+          entry.reason === "repository_policy_changed",
+      ),
+    );
+    await restrictedBoth.close();
+    assert.equal((await readReceipt()).deliveryPending, true);
+
+    // Restoring the ceiling allows delivery to both running revisions, even after
+    // a Sandbox policy change gives the selected Driver a new configuration ID.
     const reconfigured = structuredClone(installation);
     reconfigured.drivers.sandbox.configuration.policy.networkPolicies[0]!.endpoints[0]!.host =
       "reconfigured-baseline.example.test";
     const reconfiguredAPI = await startRenewalAPI(reconfigured);
     const reconfiguredRef = (await loadRuntime(reconfigured)).credentialDeliveryRegistration?.ref;
-    assert.ok(reconfiguredRef && writePeerRevision.credentialDeployment?.driver);
+    assert.ok(reconfiguredRef && secondRepoPeerRevision.credentialDeployment?.driver);
     assert.notEqual(
       reconfiguredRef.configurationId,
-      writePeerRevision.credentialDeployment.driver.configurationId,
+      secondRepoPeerRevision.credentialDeployment.driver.configurationId,
     );
     await waitFor(
       "pending renewal delivery to clear after the Driver configuration change",
@@ -2250,15 +2287,15 @@ test(
     // withdrawal work: renewal still refuses fail-closed (503) AND durably queues finite
     // withdrawal idempotently so the Worker detaches the mismatched recipient and authorized
     // peers on the same shared Source recover renewal automatically.
-    const writePeerAgent = await state.read((view) =>
-      view.agents.findAgent(namespaceId, writePeerId),
+    const secondRepoPeerAgent = await state.read((view) =>
+      view.agents.findAgent(namespaceId, secondRepoPeerId),
     );
-    assert.ok(writePeerAgent);
+    assert.ok(secondRepoPeerAgent);
     const narrowedWithoutSave = await state.transact((unit) =>
       unit.agents.updateConfiguration(
         namespaceId,
-        writePeerId,
-        writePeerAgent.configurationId,
+        secondRepoPeerId,
+        secondRepoPeerAgent.configurationId,
         undefined,
         undefined,
         undefined,
@@ -2268,7 +2305,7 @@ test(
       ),
     );
     assert.deepEqual(narrowedWithoutSave?.repositoryAccess, selected("read"));
-    assert.equal(await work(repositoryRemovalWorkKey(writePeerRevision.id)), undefined);
+    assert.equal(await work(repositoryRemovalWorkKey(secondRepoPeerRevision.id)), undefined);
     const attemptsBeforeUnqueuedRefusal = deliveryAttempts;
     const logsBeforeUnqueuedRefusal = observedLogs.length;
     const refusedWithoutWithdrawal = await inject("POST", renewalPath, undefined, peerRenewalAPI);
@@ -2282,16 +2319,16 @@ test(
             entry.event === "git-source.delivery-recipient-warning" &&
             entry.code === "CREDENTIAL_DELIVERY_REFUSED" &&
             entry.namespaceId === namespaceId &&
-            entry.agentId === writePeerId &&
-            entry.revisionId === writePeerRevision.id &&
+            entry.agentId === secondRepoPeerId &&
+            entry.revisionId === secondRepoPeerRevision.id &&
             entry.reason === "repository_access_revoked",
         ),
     );
-    const queuedWriteRemoval = await work(repositoryRemovalWorkKey(writePeerRevision.id));
+    const queuedWriteRemoval = await work(repositoryRemovalWorkKey(secondRepoPeerRevision.id));
     assert.equal(queuedWriteRemoval?.state, "queued");
     const queuedWriteRowsBeforeRetry = await pool.query<{ created_at: Date }>(
       "SELECT created_at FROM occ.controller_work WHERE idempotency_key=$1",
-      [repositoryRemovalWorkKey(writePeerRevision.id)],
+      [repositoryRemovalWorkKey(secondRepoPeerRevision.id)],
     );
     assert.equal(queuedWriteRowsBeforeRetry.rowCount, 1);
 
@@ -2309,14 +2346,14 @@ test(
             entry.event === "git-source.delivery-recipient-warning" &&
             entry.code === "CREDENTIAL_DELIVERY_REFUSED" &&
             entry.namespaceId === namespaceId &&
-            entry.agentId === writePeerId &&
-            entry.revisionId === writePeerRevision.id &&
+            entry.agentId === secondRepoPeerId &&
+            entry.revisionId === secondRepoPeerRevision.id &&
             entry.reason === "repository_withdrawal_pending",
         ),
     );
     const queuedWriteRowsAfterRetry = await pool.query<{ created_at: Date }>(
       "SELECT created_at FROM occ.controller_work WHERE idempotency_key=$1",
-      [repositoryRemovalWorkKey(writePeerRevision.id)],
+      [repositoryRemovalWorkKey(secondRepoPeerRevision.id)],
     );
     assert.equal(queuedWriteRowsAfterRetry.rowCount, 1);
     assert.equal(
@@ -2325,8 +2362,8 @@ test(
     );
 
     // Re-adding Write on the draft cannot lift the recorded finite withdrawal on this revision.
-    const writePeerPath = `${base}/agents/${writePeerId}`;
-    const readdedWrite = await request("PATCH", writePeerPath, {
+    const secondRepoPeerPath = `${base}/agents/${secondRepoPeerId}`;
+    const readdedWrite = await request("PATCH", secondRepoPeerPath, {
       configurationId: config.json().data.id,
       repositoryAccess: selected("write"),
     });
@@ -2345,12 +2382,12 @@ test(
     });
     try {
       await downgradeWorker.start();
-      const downgradeRemoval = await succeed(repositoryRemovalWorkKey(writePeerRevision.id));
+      const downgradeRemoval = await succeed(repositoryRemovalWorkKey(secondRepoPeerRevision.id));
       assert.equal(downgradeRemoval.reasonCode, "REPOSITORY_ACCESS_WITHDRAWN");
       assert.ok(
         withdraw.mock.calls.some(
           ({ arguments: [revision, source] }) =>
-            revision.id === writePeerRevision.id && source.id === gitSource.id,
+            revision.id === secondRepoPeerRevision.id && source.id === gitSource.id,
         ),
       );
     } finally {
@@ -2359,11 +2396,11 @@ test(
     gateway.sandboxes.delete(writeSandboxName);
     attachedRecipients.delete(writeSandboxName);
 
-    // Once the Worker retires the mismatched Write recipient, the authorized Read peer on the
+    // Once the Worker retires the mismatched recipient, the authorized first-repository writer on the
     // same shared Source recovers scheduled and manual renewal automatically.
     const clientChangeAPI = await startRenewalAPI();
     await waitFor(
-      "pending renewal delivery to clear for the authorized Read peer",
+      "pending renewal delivery to clear for the authorized first-repository writer",
       async () => (await readReceipt()).deliveryPending === undefined || undefined,
     );
     const authorizedReadRotate = await inject("POST", renewalPath, undefined, clientChangeAPI);
@@ -2371,12 +2408,12 @@ test(
 
     // Save-time Client switch also queues durable withdrawal immediately and pauses renewal
     // until the Worker detaches the withdrawn Sandbox.
-    const switchedClient = await request("PATCH", readPeerPath, {
+    const switchedClient = await request("PATCH", firstRepoPeerPath, {
       configurationId: config.json().data.id,
-      repositoryAccess: { ...selected("read"), githubAppClientId: namespaceClientId },
+      repositoryAccess: { ...selected("read", "write"), githubAppClientId: namespaceClientId },
     });
     assert.equal(switchedClient.statusCode, 200, switchedClient.body);
-    assert.equal((await work(repositoryRemovalWorkKey(readPeerRevision.id)))?.state, "queued");
+    assert.equal((await work(repositoryRemovalWorkKey(firstRepoPeerRevision.id)))?.state, "queued");
     const attemptsBeforeClientSwitch = deliveryAttempts;
     const logsBeforeClientSwitch = observedLogs.length;
     const refusedAfterClientSwitch = await inject("POST", renewalPath, undefined, clientChangeAPI);
@@ -2391,8 +2428,8 @@ test(
             entry.event === "git-source.delivery-recipient-warning" &&
             entry.code === "CREDENTIAL_DELIVERY_REFUSED" &&
             entry.namespaceId === namespaceId &&
-            entry.agentId === readPeerId &&
-            entry.revisionId === readPeerRevision.id &&
+            entry.agentId === firstRepoPeerId &&
+            entry.revisionId === firstRepoPeerRevision.id &&
             entry.reason === "repository_withdrawal_pending",
         ),
     );
@@ -2406,12 +2443,12 @@ test(
     });
     try {
       await lifecycleWorker.start();
-      const readClientRemoval = await succeed(repositoryRemovalWorkKey(readPeerRevision.id));
+      const readClientRemoval = await succeed(repositoryRemovalWorkKey(firstRepoPeerRevision.id));
       assert.equal(readClientRemoval.reasonCode, "REPOSITORY_ACCESS_WITHDRAWN");
       assert.ok(
         withdraw.mock.calls.some(
           ({ arguments: [revision, source] }) =>
-            revision.id === readPeerRevision.id && source.id === gitSource.id,
+            revision.id === firstRepoPeerRevision.id && source.id === gitSource.id,
         ),
       );
     } finally {
@@ -2421,17 +2458,21 @@ test(
     attachedRecipients.delete(sandboxName);
 
     // Save-time Write -> Read downgrade on an active Write revision queues withdrawal immediately.
-    const stopWritePeer = await request("POST", `${writePeerPath}/stop`);
+    const stopWritePeer = await request("POST", `${secondRepoPeerPath}/stop`);
     assert.equal(stopWritePeer.statusCode, 202, stopWritePeer.body);
     assert.equal(
       (
         await state.transact((unit) =>
-          unit.agents.compareAndClearActiveRevision(namespaceId, writePeerId, writePeerRevision.id),
+          unit.agents.compareAndClearActiveRevision(
+            namespaceId,
+            secondRepoPeerId,
+            secondRepoPeerRevision.id,
+          ),
         )
       )?.activeRevisionId,
       undefined,
     );
-    const redeployedWrite = await request("POST", `${writePeerPath}/deploy`, {});
+    const redeployedWrite = await request("POST", `${secondRepoPeerPath}/deploy`, {});
     assert.equal(redeployedWrite.statusCode, 202, redeployedWrite.body);
     const redeployedWriteId: string = redeployedWrite.json().data.id;
     assert.equal(
@@ -2439,7 +2480,7 @@ test(
         await state.transact((unit) =>
           unit.agents.compareAndSetActiveRevision(
             namespaceId,
-            writePeerId,
+            secondRepoPeerId,
             undefined,
             redeployedWriteId,
           ),
@@ -2447,7 +2488,7 @@ test(
       )?.activeRevisionId,
       redeployedWriteId,
     );
-    const downgradedAtSave = await request("PATCH", writePeerPath, {
+    const downgradedAtSave = await request("PATCH", secondRepoPeerPath, {
       configurationId: config.json().data.id,
       repositoryAccess: selected("read"),
     });
@@ -2700,10 +2741,10 @@ test(
     );
     assert.equal(limitedSource.statusCode, 200, limitedSource.body);
     assert.deepEqual(limitedSource.json().data.scope.repositories, gitSource.scope.repositories);
+    // The only writable repository disallows publication, so omit PR permission.
     assert.deepEqual(limitedSource.json().data.scope.permissions, {
       contents: "write",
       metadata: "read",
-      pull_requests: "write",
     });
     const limitedRequests = limitedPolicy.injectionPolicies.find(
       ({ bindingRef }) => bindingRef === limitedGit.bindingRef,
@@ -2782,6 +2823,68 @@ test(
       ).rowCount,
       0,
     );
+
+    // New admissions use the exact deployment permission map. Two readers share
+    // one new token without broadening either reader to the existing writer scope.
+    const mintsBeforeReaders = github.issuesOfTokens.length;
+    const pendingReaders: string[] = [];
+    const readers: string[] = [];
+    for (let index = 0; index < 2; index++) {
+      const created = await request("POST", `${base}/agents`, {
+        name: `New reader ${randomUUID()}`,
+        configurationId: config.json().data.id,
+        executionMode: "dedicated",
+        harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+        credentialSources: [{ sourceId: modelSource.id }],
+        repositoryAccess: selected("read"),
+      });
+      assert.equal(created.statusCode, 201, created.body);
+      const id = created.json().data.id;
+      const deployed = await request("POST", `${base}/agents/${id}/deploy`, {});
+      assert.equal(deployed.statusCode, 202, deployed.body);
+      const revision = await state.read((view) =>
+        view.revisions.findRevision(namespaceId, id, deployed.json().data.id),
+      );
+      pendingReaders.push(deployed.json().data.id);
+      const readerSource = revision?.credentialSources?.find(
+        (item) => item.sourceType === "github-app-installation",
+      )?.sourceId;
+      assert.ok(readerSource);
+      readers.push(readerSource);
+    }
+    assert.ok(readers[0]);
+    assert.notEqual(readers[0], gitSourceId);
+    assert.equal(readers[0], readers[1]);
+    assert.equal(github.issuesOfTokens.length, mintsBeforeReaders + 1);
+    assert.deepEqual(github.issuesOfTokens.at(-1)?.permissions, {
+      metadata: "read",
+      contents: "read",
+    });
+    // Queued deployment work protects the Source even before the first activation.
+    async function sweepReaders(expectedStatus: number) {
+      // PostgreSQL now() can be a fraction of a millisecond ahead of the sweep's cutoff.
+      const reserved = await pool.query(
+        "UPDATE occ.credential_sources SET git_cleanup_after='epoch' WHERE id=$1 AND git_cleanup_after IS NOT NULL",
+        [readers[0]],
+      );
+      assert.equal(reserved.rowCount, 1);
+      await nativeController.cleanupDeploymentSources();
+      const response = await request("GET", `${base}/credential-sources/${readers[0]}`);
+      assert.equal(response.statusCode, expectedStatus, response.body);
+    }
+    await sweepReaders(200);
+    // Settle two failed deployments individually. The last outstanding job
+    // protects the shared token even when neither Agent reached activation.
+    for (const [index, id] of pendingReaders.entries()) {
+      const settled = await pool.query(
+        `UPDATE occ.controller_work SET state='failed_permanent',
+        completed_at=now(),reason_code='DEPENDENCY_UNAVAILABLE',updated_at=now()
+        WHERE revision_id=$1 AND state='queued'`,
+        [id],
+      );
+      assert.equal(settled.rowCount, 1);
+      await sweepReaders(index === 0 ? 200 : 404);
+    }
 
     // Source-backed authorization still uses finite installation credentials. Cross the issuer
     // receipt's expiry after the Worker has shut down so only custody resolution sees this clock.
@@ -2881,7 +2984,11 @@ test(
       additionalRepositories: [{ repository: "org-b/other", repositoryId: "74" }],
       additionalPermissions: [permissions],
     });
-    const apiOrigin = await listen(t, createServer(tls, github.handleRequest));
+    let handleIssuer = github.handleRequest;
+    const apiOrigin = await listen(
+      t,
+      createServer(tls, (req, res) => handleIssuer(req, res)),
+    );
 
     const curl = {
       binary: "/usr/bin/curl",
@@ -3137,7 +3244,7 @@ test(
           };
         },
       });
-      const unexpectedOrigin = await listen(t, createServer(tls, unexpectedGithub.handleRequest));
+      handleIssuer = unexpectedGithub.handleRequest;
       const unexpectedOwner = new OCCTokenServiceDriver(
         owner.id,
         controller.installation.id,
@@ -3146,7 +3253,7 @@ test(
         state,
         undefined,
         undefined,
-        { apiOrigin: unexpectedOrigin, ca: tls.ca, clock },
+        { apiOrigin, ca: tls.ca, clock },
         {
           registry: runtime.repositoryRegistry,
           repositoryNetworkPolicyCeiling: [{ repository: "org-a/app", access: "read" }],
@@ -3166,6 +3273,7 @@ test(
           ),
         /did not issue a usable installation token/,
       );
+      handleIssuer = github.handleRequest;
       assert.equal(unexpectedGithub.issuesOfTokens.length, 1);
       const revocations = unexpectedGithub.trace.filter(
         ({ method, target }) => method === "DELETE" && target === "/installation/token",
@@ -3292,6 +3400,7 @@ test(
       () => tightened.owner.forceRefresh(sharedSourceInstance, t.signal),
       /scope is no longer approved/,
     );
+    assert.ok(tightened.owner instanceof OCCTokenServiceDriver);
     const maintenance = await tightened.owner.maintainGitSources(10);
     assert.equal(maintenance.failed, true);
     assert.equal(github.issuesOfTokens.length, mintsBeforeTightenedCheck);
@@ -3575,39 +3684,41 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       configuration: { registryPath },
       drivers: { repo: "box-github-repo-policy" },
     };
-    await writeFile(
-      registryPath,
-      JSON.stringify({
-        version: 1,
-        backendId: backend.id,
-        providerInstanceId: "box-github-provider",
-        appId: fixtureAppId,
-        githubInstallationId: fixtureInstallationId,
-        maximumDurationSeconds: 600,
-        repositories: [
-          {
-            repository: fixtureRepository.split("/")[1]!.toUpperCase(),
-            repositoryRef: "app",
-            namespaces: [
-              {
-                namespaceId,
-                profiles: ["github-repository"],
-                nativeGit: "v1",
-                permissions,
-              },
-            ],
-          },
-        ],
-      }),
-      { mode: 0o644 },
-    );
+    const writeRegistry = (allowed: Record<string, string>) =>
+      writeFile(
+        registryPath,
+        JSON.stringify({
+          version: 1,
+          backendId: backend.id,
+          providerInstanceId: "box-github-provider",
+          appId: fixtureAppId,
+          githubInstallationId: fixtureInstallationId,
+          maximumDurationSeconds: 600,
+          repositories: [
+            {
+              repository: fixtureRepository.split("/")[1]!.toUpperCase(),
+              repositoryRef: "app",
+              namespaces: [
+                {
+                  namespaceId,
+                  profiles: ["github-repository"],
+                  nativeGit: "v1",
+                  permissions: allowed,
+                },
+              ],
+            },
+          ],
+        }),
+        { mode: 0o644 },
+      );
+    await writeRegistry(permissions);
 
     const clock = createControlledClock();
     const tls = await createTlsMaterial(t);
     let tokenLifetimeMs = 3_600_000;
     let repeatedToken: string | undefined;
     let wrongRepository = false;
-    let onRevoked: (() => Promise<void>) | undefined;
+    let onRevokeRequest: (() => Promise<void>) | undefined;
     let abortAfterResponse: AbortController | undefined;
     let responseReady = false;
     // Only the issuer observes this clock. Its first read after the provider
@@ -3634,11 +3745,22 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             : packet.repositories,
         };
       },
-      revokeResponseGate: () => onRevoked?.(),
       expectedRepositoryIds: [fixtureRepositoryId],
-      additionalPermissions: [{ metadata: "read", contents: "write", pull_requests: "write" }],
+      additionalPermissions: [
+        { metadata: "read", contents: "write", pull_requests: "write" },
+        { metadata: "read", contents: "read" },
+        { metadata: "read", contents: "write" },
+      ],
     });
-    const apiOrigin = await listen(t, createServer(tls, github.handleRequest));
+    const apiOrigin = await listen(
+      t,
+      createServer(tls, async (request, response) => {
+        if (request.method === "DELETE" && request.url === "/installation/token") {
+          await onRevokeRequest?.();
+        }
+        return github.handleRequest(request, response);
+      }),
+    );
     const k8sNamespace = kubernetesNamespaceName(namespaceId);
     const workspace = core.addNamespace(namespaceId);
     const namespaceObject = core.namespaces.get(workspace);
@@ -3670,20 +3792,21 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     });
     const omit = "omit" in scenario ? scenario.omit : undefined;
     const boxOptions = boxSelection(k8sNamespace, "amd64");
-    const makeBoxRuntime = async (agentGrant: {
-      profile: "openai-responses";
-      agentId: string;
-      sourceId: string;
-      allowRepositoryAccess?: boolean;
-    }) => {
+    const makeBoxRuntime = async (
+      agentGrant: {
+        profile: "openai-responses";
+        agentId: string;
+        sourceId: string;
+        allowRepositoryAccess?: boolean;
+      },
+      access: "read" | "write" = "write",
+    ) => {
       const installation = {
         ...baseInstallation,
         backend: [backend],
         repository: { id: backend.drivers.repo, configuration: { sessionDurationSeconds: 600 } },
         sandboxNetworkPolicyCeiling: [],
-        repositoryNetworkPolicyCeiling: [
-          { repository: fixtureRepository, access: "write" as const },
-        ],
+        repositoryNetworkPolicyCeiling: [{ repository: fixtureRepository, access }],
         runtime: { nativeWorkerSupport: "custom-image" as const },
         drivers: {
           ...baseInstallation.drivers,
@@ -3830,12 +3953,13 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     const agentId: string = agentRes.json().data.id;
 
     // Now compose with the real Agent + model Source grant enabling repository access.
-    const active = await makeBoxRuntime({
+    const agentGrant = {
       profile: "openai-responses",
       agentId,
       sourceId: modelSourceId,
       allowRepositoryAccess: true,
-    });
+    } as const;
+    const active = await makeBoxRuntime(agentGrant);
     const deployed = await active.request("POST", `${base}/agents/${agentId}/deploy`, {});
     if (scenario.kind === "missing-git") {
       assert.equal(deployed.statusCode, 409, deployed.body);
@@ -3899,12 +4023,14 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     assert.ok(revision.harnessAuth.tokenServiceInstanceId !== undefined);
     const instanceId = revision.harnessAuth.tokenServiceInstanceId;
     const modelBinding = deployment.bindings.find(({ consumer }) => consumer.kind === "model")!;
-    const modelVersion = await active.owner.currentSourceVersion(
+    const boxOwner = active.owner;
+    assert.ok(boxOwner instanceof OCCTokenServiceDriver);
+    const modelVersion = await boxOwner.currentSourceVersion(
       { sourceRef: modelBinding.sourceRef, tokenServiceInstanceId: instanceId },
       t.signal,
     );
     const source = { sourceRef: repoBinding.sourceRef, tokenServiceInstanceId: instanceId };
-    const repoVersion = await active.owner.currentSourceVersion(source, t.signal);
+    const repoVersion = await boxOwner.currentSourceVersion(source, t.signal);
     assert.ok(typeof modelVersion === "string" && modelVersion.length > 0);
     assert.ok(typeof repoVersion === "string" && repoVersion.length > 0);
 
@@ -3929,11 +4055,17 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
 
     const sandbox = active.runtime.sandboxDriver;
     assert.ok(sandbox instanceof StrandsBoxSandboxDriver);
-    const attachHarness = async () => {
+    const attachHarness = async (
+      box = active.runtime,
+      retainedObjects?: Awaited<
+        ReturnType<typeof attachStagedBoxKubernetesHarness>
+      >["retainedObjects"],
+    ) => {
       const namespace = await state.read((view) => view.namespaces.findNamespace(namespaceId));
       assert.ok(namespace?.status === "ready");
       return attachStagedBoxKubernetesHarness(t, {
-        box: active.runtime,
+        box,
+        ...(retainedObjects && { retainedObjects }),
         namespaceId,
         kubernetesNamespace: k8sNamespace,
         namespaceObject,
@@ -4256,10 +4388,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         try {
           assert.equal(Date.now(), deadline - 1);
           assert.equal(clock.wallNow(), deadline - 1);
-          assert.equal(
-            (await active.owner.resolveCredential(source, t.signal)).version,
-            repoVersion,
-          );
+          assert.equal((await boxOwner.resolveCredential(source, t.signal)).version, repoVersion);
           if (scenario.firstRelease === "before") {
             await rejectMismatchedExpiry(() => activate(context), original, uid, issued);
             assert.equal(Date.now(), deadline - 1);
@@ -4274,7 +4403,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           assert.equal(clock.wallNow(), deadline);
           assert.ok(github.authorize(`Bearer ${receipt.credential}`));
           await assert.rejects(
-            active.owner.resolveCredential(source, t.signal),
+            boxOwner.resolveCredential(source, t.signal),
             /GitHub App Source credential has expired/,
           );
           const result = activate(context);
@@ -4474,6 +4603,21 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       }
     }
 
+    // Restart the API without the Worker and lower the Installation ceiling to read.
+    // Both the expanded and unchanged registries allow minting the saved token.
+    // Neither permits delivery to this revision's write routes under the new ceiling.
+    for (const allowed of [{ ...permissions, workflows: "write" }, permissions]) {
+      await writeRegistry(allowed);
+      const restricted = await makeBoxRuntime(agentGrant, "read");
+      const retained = await attachHarness(restricted.runtime, harness.retainedObjects);
+      const prior = github.issuesOfTokens.length;
+      const refusedWrite = await restricted.request("POST", rotatePath);
+      assert.equal(refusedWrite.statusCode, 503, refusedWrite.body);
+      assert.equal(github.issuesOfTokens.length, prior + 1);
+      assert.equal((await readLatestMint()).deliveryPending, true);
+      assert.equal(retained.hasObject("Secret", refreshName), false);
+    }
+
     // A failed rotation is retried against the restored recipient without another mint.
     const readRefreshSecretToken = () => {
       const projection = asRecord(
@@ -4497,11 +4641,11 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         const previous = await readReceipt();
         const before = github.issuesOfTokens.length;
         await advance(Date.parse(previous.expiresAt) - Date.now() - lead - 1);
-        await active.owner.maintainGitSources(100);
+        await boxOwner.maintainGitSources(100);
         assert.equal(github.issuesOfTokens.length, before);
         tokenLifetimeMs = nextLifetime;
         await advance(1);
-        await active.owner.maintainGitSources(100);
+        await boxOwner.maintainGitSources(100);
         assert.equal(github.issuesOfTokens.length, before + 1);
         const next = await readLatestMint();
         assert.notEqual(next.version, previous.version);
@@ -4561,7 +4705,8 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             for (const credential of ["github_git", "github_api"]) {
               const reply = await rpc({ method: "credential/get", params: { credential } });
               if (observedAt < Date.parse(expected.expiresAt)) {
-                assert.equal(asRecord(reply.result)?.expires_at, expected.expiresAt);
+                const leaseEnd = Math.min(observedAt + 30_000, Date.parse(expected.expiresAt));
+                assert.equal(asRecord(reply.result)?.expires_at, new Date(leaseEnd).toISOString());
                 const material = asRecord(asRecord(reply.result)?.material);
                 const prefix = credential === "github_git" ? "x-access-token:" : "";
                 assert.ok(
@@ -4593,7 +4738,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       await advance(Date.parse(awaitingRetry.expiresAt) - Date.now() - 90_000);
       tokenLifetimeMs = 119_999;
       const requestsBeforeRetry = github.trace.length;
-      await active.owner.maintainGitSources(100);
+      await boxOwner.maintainGitSources(100);
       const delivered = await readReceipt();
       assert.equal(github.trace.length, requestsBeforeRetry);
       assert.equal(github.issuesOfTokens.length, beforeRetry);
@@ -4602,7 +4747,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       assert.equal(delivered.renewalLeadMs, 120_000);
       assert.equal(readRefreshSecretToken()?.version, awaitingRetry.version);
       tokenLifetimeMs = 3_600_000;
-      await active.owner.maintainGitSources(100);
+      await boxOwner.maintainGitSources(100);
       const retried = await readLatestMint();
       assert.equal(github.issuesOfTokens.length, beforeRetry + 1);
       assert.equal(readRefreshSecretToken()?.version, retried.version);
@@ -4620,7 +4765,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       const maintainWithReissuedToken = async (token: string) => {
         repeatedToken = token;
         try {
-          return await active.owner.maintainGitSources(100);
+          return await boxOwner.maintainGitSources(100);
         } finally {
           repeatedToken = undefined;
         }
@@ -4642,7 +4787,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         const beforeEarly = github.issuesOfTokens.length;
         await advance(Date.parse(seed.expiresAt) - Date.now() - 120_001);
         const beforeRevoke = revocations().length;
-        await active.owner.maintainGitSources(100);
+        await boxOwner.maintainGitSources(100);
         assert.equal(github.issuesOfTokens.length, beforeEarly);
         await advance(1 + lateByMs);
         // GitHub returns A with its original expiry, at or below the acceptance floor.
@@ -4678,7 +4823,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           assert.ok(github.authorize(`Bearer ${stillProjected.value}`));
           assert.ok(github.authorize(`Bearer ${deferred.credential}`));
           tokenLifetimeMs = 120_000;
-          await active.owner.maintainGitSources(100);
+          await boxOwner.maintainGitSources(100);
           const replacement = await readLatestMint();
           assert.notEqual(replacement.version, seed.version);
           assert.equal(readRefreshSecretToken()?.version, replacement.version);
@@ -4748,7 +4893,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       assert.equal(shortened.expiresAt, new Date(Date.now() + 59_999).toISOString());
       assert.equal(shortened.deliveryPending, true);
       assert.equal(readRefresh().resourceVersion, priorRefresh.resourceVersion);
-      await active.owner.maintainGitSources(100);
+      await boxOwner.maintainGitSources(100);
       const redelivered = await readReceipt();
       assert.equal(github.issuesOfTokens.length, priorMints + 1);
       assert.equal(revocations().length, priorRevocations);
@@ -4760,14 +4905,11 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       assert.ok(projectedToken?.value === current.credential);
       await checkProjection(current, 120_000, shortened);
       await advance(59_998);
-      assert.equal(
-        (await active.owner.resolveCredential(source, t.signal)).version,
-        shortened.version,
-      );
+      assert.equal((await boxOwner.resolveCredential(source, t.signal)).version, shortened.version);
       await advance(1);
       assert.ok(github.authorize(`Bearer ${current.credential}`));
       await assert.rejects(
-        active.owner.resolveCredential(source, t.signal),
+        boxOwner.resolveCredential(source, t.signal),
         /GitHub App Source credential has expired/,
       );
 
@@ -4795,7 +4937,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           tokenLifetimeMs = 60_000;
           const before = github.issuesOfTokens.length;
           const priorDeletes = revocations().length;
-          await active.owner.maintainGitSources(100);
+          await boxOwner.maintainGitSources(100);
           assert.equal(github.issuesOfTokens.length, before + 1);
           const candidate = github.issuesOfTokens.at(-1);
           assert.ok(candidate && candidate.index !== seedIndex);
@@ -4811,10 +4953,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         }
         const mints = github.issuesOfTokens.length;
         const deletes = revocations().length;
-        assert.equal(
-          (await active.owner.resolveCredential(source, t.signal)).version,
-          seed.version,
-        );
+        assert.equal((await boxOwner.resolveCredential(source, t.signal)).version, seed.version);
         tokenLifetimeMs = 60_000 + usableMs;
         if (legacy) {
           recipientLabels["openclaw.dev/revision"] = otherId(revisionId);
@@ -4843,21 +4982,21 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         );
         // Zero received DELETE 204, while the negative case received DELETE 503.
         assert.equal(github.authorize(`Bearer ${seed.credential}`), usableMs !== 0);
-        const oldProjection = await active.owner.verifySourceProjection(
+        const oldProjection = await boxOwner.verifySourceProjection(
           source,
           { version: seed.version, credential: seed.credential },
           t.signal,
         );
         assert.ok("version" in oldProjection && oldProjection.version === "changed");
         if (usableMs > 0) {
-          const usable = await active.owner.resolveCredential(source, t.signal);
+          const usable = await boxOwner.resolveCredential(source, t.signal);
           assert.equal(usable.version, corrected.version);
           assert.equal(usable.expiresAt, corrected.expiresAt);
           assert.ok(usable.credential === seed.credential);
           await advance(1);
         }
         await assert.rejects(
-          active.owner.resolveCredential(source, t.signal),
+          boxOwner.resolveCredential(source, t.signal),
           /GitHub App Source credential has expired/,
         );
         if (legacy) {
@@ -4868,13 +5007,13 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           const requests = github.trace.length;
           github.setIssueStatus(503);
           try {
-            await active.owner.maintainGitSources(100);
+            await boxOwner.maintainGitSources(100);
           } finally {
             github.setIssueStatus(201);
           }
           assert.equal(github.trace.length, requests);
           await assert.rejects(
-            active.owner.resolveCredential(source, t.signal),
+            boxOwner.resolveCredential(source, t.signal),
             /GitHub App Source credential has expired/,
           );
         }
@@ -4885,7 +5024,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         assert.equal(projected?.version, corrected.version);
         assert.equal(projected?.expiresAt, corrected.expiresAt);
         assert.ok(typeof projected?.value === "string" && projected.value.length > 0);
-        const checked = await active.owner.verifySourceProjection(
+        const checked = await boxOwner.verifySourceProjection(
           source,
           { version: corrected.version, credential: projected.value },
           t.signal,
@@ -4898,20 +5037,20 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         }
         await checkProjection(seed, lead, corrected, original.payload);
         // A new mint restores both custody and the API projection.
-        await active.owner.maintainGitSources(100);
+        await boxOwner.maintainGitSources(100);
         const recovered = await readLatestMint();
         assert.equal(github.issuesOfTokens.length, mints + 2);
         assert.ok(recovered.credential !== seed.credential);
         assert.equal(readRefreshSecretToken()?.version, recovered.version);
         assert.equal(
-          (await active.owner.resolveCredential(source, t.signal)).version,
+          (await boxOwner.resolveCredential(source, t.signal)).version,
           recovered.version,
         );
       }
 
       const expiredLocally = () =>
         assert.rejects(
-          active.owner.resolveCredential(source, t.signal),
+          boxOwner.resolveCredential(source, t.signal),
           /GitHub App Source credential has expired/,
         );
       const assertRetiredProjection = (
@@ -4927,11 +5066,13 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             projected.value !== oldBearer,
         );
       };
-      const seedDue = async () => {
+      const seedGrant = async (due = true) => {
         const seed = await rotateWithLifetime(300_000);
         const index = github.authenticationAttempts.at(-1)?.tokenIndex;
         assert.ok(index);
-        await advance(Date.parse(seed.expiresAt) - Date.now() - 120_000);
+        if (due) {
+          await advance(Date.parse(seed.expiresAt) - Date.now() - 120_000);
+        }
         return { seed, index, oldProjection: readRefresh().resourceVersion };
       };
 
@@ -4939,7 +5080,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       // runs out of time before the private write. Cover both sides of the
       // mint floor and the zero-usable-time retirement path.
       for (const usableMs of [0, 1, 40_000, 75_000]) {
-        const { seed, index, oldProjection } = await seedDue();
+        const { seed, index, oldProjection } = await seedGrant();
         const deadline = new AbortController();
         const timeout = AbortSignal.timeout.bind(AbortSignal);
         const budget = t.mock.method(AbortSignal, "timeout", (ms: number) =>
@@ -4978,7 +5119,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           github.setIssueStatus(503);
           try {
             const attempts = github.trace.length;
-            await active.owner.maintainGitSources(100);
+            await boxOwner.maintainGitSources(100);
             assert.equal(github.trace.length, attempts);
             assert.equal((await readReceipt()).deliveryPending, undefined);
             assert.equal(readRefreshSecretToken()?.version, corrected.version);
@@ -4994,7 +5135,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         if (usableMs > 0) {
           await advance(usableMs - 1);
           assert.equal(
-            (await active.owner.resolveCredential(source, t.signal)).version,
+            (await boxOwner.resolveCredential(source, t.signal)).version,
             corrected.version,
           );
           await advance(1);
@@ -5004,7 +5145,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         // of the already committed retirement after cancellation.
         github.setIssueStatus(503);
         try {
-          await active.owner.maintainGitSources(100);
+          await boxOwner.maintainGitSources(100);
         } finally {
           github.setIssueStatus(201);
         }
@@ -5015,10 +5156,62 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         await expiredLocally();
       }
 
+      const refuseReissuedRotation = async (credential: string) => {
+        repeatedToken = credential;
+        try {
+          const refused = await active.request("POST", rotatePath);
+          assert.equal(refused.statusCode, 500, refused.body);
+          assert.equal(refused.json().error.code, "INTERNAL_ERROR");
+        } finally {
+          repeatedToken = undefined;
+        }
+      };
+
+      // Explicit rotation accepts a different bearer at the 60-second usable floor,
+      // even before renewal is due. A shorter reissue of that bearer is a correction.
+      {
+        const previous = await rotateWithLifetime(300_000);
+        const deletes = revocations().length;
+        const seed = await rotateWithLifetime(120_000);
+        assert.ok(seed.credential !== previous.credential);
+        assert.equal(Date.parse(seed.expiresAt), Date.now() + 60_000);
+        assert.equal(readRefreshSecretToken()?.version, seed.version);
+        tokenLifetimeMs = 90_000;
+        // The previous bearer may still be mounted. A short reissue cannot replace
+        // current custody and must not revoke that older, still-usable grant.
+        await refuseReissuedRotation(previous.credential);
+        assert.equal((await readReceipt()).version, seed.version);
+        assert.equal(readRefreshSecretToken()?.version, seed.version);
+        await refuseReissuedRotation(seed.credential);
+        const corrected = await readReceipt();
+        assert.notEqual(corrected.version, seed.version);
+        assert.ok(corrected.credential === seed.credential);
+        assert.equal(Date.parse(corrected.expiresAt), Date.now() + 30_000);
+        assert.equal(Date.parse(corrected.providerExpiresAt), Date.now() + 90_000);
+        assert.equal(corrected.deliveryPending, undefined);
+        const projected = readRefreshSecretToken();
+        assert.equal(projected?.version, corrected.version);
+        assert.equal(projected?.expiresAt, corrected.expiresAt);
+        assert.ok(projected?.value === seed.credential);
+        assert.equal(revocations().length, deletes);
+        assert.ok(github.authorize(`Bearer ${previous.credential}`));
+        await advance(29_999);
+        assert.equal(
+          (await boxOwner.resolveCredential(source, t.signal)).version,
+          corrected.version,
+        );
+        await advance(1);
+        await expiredLocally();
+      }
+
       // Returning an existing bearer for a different repository invalidates
       // the original grant locally, even if GitHub refuses the DELETE.
-      for (const status of [204, 503]) {
-        const { seed, index, oldProjection } = await seedDue();
+      for (const { status, forced } of [
+        { status: 204, forced: false },
+        { status: 503, forced: false },
+        { status: 503, forced: true },
+      ]) {
+        const { seed, index, oldProjection } = await seedGrant(!forced);
         const deletes = revocations().length;
         tokenLifetimeMs = 120_000;
         wrongRepository = true;
@@ -5027,29 +5220,33 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         try {
           if (status === 204) {
             // The same malformed scope on a different bearer affects only that candidate.
-            await active.owner.maintainGitSources(100);
+            await boxOwner.maintainGitSources(100);
             const candidate = github.issuesOfTokens.at(-1);
             assert.ok(candidate && candidate.index !== index);
             assert.equal(revocations().at(-1)?.tokenIndex, candidate.index);
             assert.equal((await readReceipt()).version, seed.version);
             assert.equal(readRefresh().resourceVersion, oldProjection);
             assert.equal(
-              (await active.owner.resolveCredential(source, t.signal)).version,
+              (await boxOwner.resolveCredential(source, t.signal)).version,
               seed.version,
             );
-            // Observe custody while the provider is still holding its DELETE reply.
-            onRevoked = async () => {
-              const current = await readReceipt();
-              if (Date.parse(current.expiresAt) <= Date.now()) {
-                versionAtRevocation = current.version;
-              }
-            };
           }
-          const result = await maintainWithReissuedToken(seed.credential);
-          assert.equal(result.failed, true);
+          // Read custody on DELETE arrival, including when the provider will refuse it.
+          onRevokeRequest = async () => {
+            const current = await readReceipt();
+            if (Date.parse(current.expiresAt) === 0) {
+              versionAtRevocation = current.version;
+            }
+          };
+          if (forced) {
+            await refuseReissuedRotation(seed.credential);
+          } else {
+            const result = await maintainWithReissuedToken(seed.credential);
+            assert.equal(result.failed, true);
+          }
         } finally {
           github.setRevokeStatus(204);
-          onRevoked = undefined;
+          onRevokeRequest = undefined;
           wrongRepository = false;
           tokenLifetimeMs = 3_600_000;
         }
@@ -5061,16 +5258,32 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         assert.equal(revocations().length, deletes + (status === 204 ? 2 : 1));
         assert.equal(revocations().at(-1)?.tokenIndex, index);
         assert.equal(github.authorize(`Bearer ${seed.credential}`), status === 503);
-        if (status === 204) {
-          assert.equal(versionAtRevocation, retired.version);
-        }
+        assert.equal(versionAtRevocation, retired.version);
         await expiredLocally();
         assertRetiredProjection(retired, seed.credential);
+        if (forced) {
+          // A healthy issuer cannot overwrite the only record of an unretired grant.
+          const issued = github.issuesOfTokens.length;
+          github.setRevokeStatus(503);
+          try {
+            const blocked = await active.request("POST", rotatePath);
+            assert.equal(blocked.statusCode, 409, blocked.body);
+            assert.equal(blocked.json().error.code, "RESOURCE_CONFLICT");
+            assert.equal((await boxOwner.maintainGitSources(100)).failed, true);
+            assert.equal(github.issuesOfTokens.length, issued);
+            assert.equal(revocations().length, deletes + 3);
+            assert.equal((await readReceipt()).version, retired.version);
+            await expiredLocally();
+            assertRetiredProjection(retired, seed.credential);
+          } finally {
+            github.setRevokeStatus(204);
+          }
+        }
       }
 
       // One broken recipient must not indefinitely block the next provider
       // mint. Repair must deliver the latest version, never the stale one.
-      const { seed, oldProjection } = await seedDue();
+      const { seed, oldProjection } = await seedGrant();
       recipientLabels["openclaw.dev/revision"] = otherId(revisionId);
       try {
         tokenLifetimeMs = 60_000;
@@ -5084,7 +5297,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         tokenLifetimeMs = 3_600_000;
         for (let scan = 0; scan < 2 && github.issuesOfTokens.length === issued; scan++) {
           await advance(5_000);
-          await active.owner.maintainGitSources(100);
+          await boxOwner.maintainGitSources(100);
         }
         assert.equal(github.issuesOfTokens.length, issued + 1);
         const fresh = await readLatestMint();
@@ -5098,7 +5311,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       }
       const waiting = await readReceipt();
       const issued = github.issuesOfTokens.length;
-      await active.owner.maintainGitSources(100);
+      await boxOwner.maintainGitSources(100);
       assert.equal(github.issuesOfTokens.length, issued);
       assert.equal((await readReceipt()).deliveryPending, undefined);
       const repaired = readRefreshSecretToken();
@@ -5108,10 +5321,15 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       // Use unreferenced Sources so deletion exercises the owner without disturbing
       // the running Agent. A confirmed revoke must survive the delivery ACK, while
       // an initial failure cannot make a subsequent 401 count as confirmation.
-      for (const status of [204, 503]) {
+      for (const { status, retry } of [
+        { status: 204 },
+        { status: 503 },
+        { status: 503, retry: "revoke" },
+        { status: 503, retry: "expiry" },
+      ]) {
         tokenLifetimeMs = 300_000;
         const enrolled = await active.request("POST", `${base}/credential-sources`, {
-          name: `Retirement after revoke ${status}`,
+          name: `Retirement after revoke ${status} ${retry ?? "delete"}`,
           type: "github-app-installation",
           clientId,
           repositoryRefs: ["app"],
@@ -5138,8 +5356,72 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           assert.equal(revocations().at(-1)?.tokenIndex, index);
           assert.equal(github.authorize(`Bearer ${seed.credential}`), status === 503);
 
-          // An already revoked bearer may no longer authenticate a second DELETE.
           wrongRepository = false;
+          if (retry) {
+            // Neither maintenance nor a signed-in rotation may overwrite the
+            // only retirement record just because GitHub will issue another token.
+            const path = `${base}/credential-sources/${id}`;
+            const rotate = () => active.request("POST", `${path}/rotate`);
+            const issued = github.issuesOfTokens.length;
+            const blocked = await boxOwner.maintainGitSources(100);
+            assert.equal(blocked.failed, true);
+            assert.equal(github.issuesOfTokens.length, issued);
+            github.setRevokeStatus(401);
+            const horizon = Date.parse(retired.providerExpiresAt) + 60_000;
+            if (retry === "expiry") {
+              await advance(horizon - Date.now() - 1);
+            }
+            const denied = await rotate();
+            assert.equal(denied.statusCode, 409, denied.body);
+            assert.equal((await readReceipt(id)).version, retired.version);
+            assert.equal(github.issuesOfTokens.length, issued);
+            if (retry === "expiry") {
+              await advance(1);
+            } else {
+              // A failed mint after confirmed retirement must not need a second DELETE.
+              github.setRevokeStatus(204);
+              github.setIssueStatus(503);
+              const failedMint = await rotate();
+              assert.equal(failedMint.statusCode, 500, failedMint.body);
+              assert.equal(failedMint.json().error.code, "INTERNAL_ERROR");
+              assert.equal(github.authorize(`Bearer ${seed.credential}`), false);
+              github.setIssueStatus(201);
+              github.setRevokeStatus(401);
+            }
+            // A later response naming the same bytes starts a new retirement
+            // obligation, even after an earlier DELETE or expiry plus skew.
+            tokenLifetimeMs = 90_000;
+            github.setRevokeStatus(503);
+            if (retry === "expiry") {
+              repeatedToken = seed.credential;
+              try {
+                const refused = await rotate();
+                assert.equal(refused.statusCode, 500, refused.body);
+              } finally {
+                repeatedToken = undefined;
+              }
+            } else {
+              assert.equal((await maintainWithReissuedToken(seed.credential)).failed, true);
+            }
+            const reissued = await readReceipt(id);
+            assert.notEqual(reissued.version, retired.version);
+            assert.equal(Date.parse(reissued.expiresAt), 0);
+            assert.equal(reissued.providerRevoked, undefined);
+            assert.equal(Date.parse(reissued.providerExpiresAt), Date.now() + 3_600_000);
+            assert.equal((await rotate()).statusCode, 409);
+            github.setRevokeStatus(204);
+            tokenLifetimeMs = 300_000;
+            const attempts = revocations().length;
+            const recovered = await rotate();
+            assert.equal(recovered.statusCode, 200, recovered.body);
+            assert.notEqual((await readReceipt(id)).version, retired.version);
+            assert.equal(revocations().length, attempts + 1);
+            assert.equal(revocations().at(-1)?.tokenIndex, index);
+            const removed = await active.request("DELETE", path);
+            assert.equal(removed.statusCode, 204, removed.body);
+            continue;
+          }
+          // An already revoked bearer may no longer authenticate a second DELETE.
           github.setIssueStatus(503);
           github.setRevokeStatus(401);
           const path = `${base}/credential-sources/${id}`;
@@ -5187,7 +5469,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     assert.ok(token?.value === delivered.credential);
     assert.equal(token.version, delivered.version);
 
-    // Withdraw while the second rotation is reading the target, after GitHub issues the token.
+    // Withdraw while the next rotation is reading the target, after GitHub issues the token.
     const mints = github.issuesOfTokens.length;
     let withdrawal: Awaited<ReturnType<typeof active.request>> | undefined;
     const read = kube.read.bind(kube);
@@ -5255,12 +5537,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       [namespaceId, agentId],
     );
 
-    const coexistBox = await makeBoxRuntime({
-      profile: "openai-responses",
-      agentId,
-      sourceId: modelSourceId,
-      allowRepositoryAccess: true,
-    });
+    const coexistBox = await makeBoxRuntime(agentGrant);
     // Read has no PR route. Even when OCC deduplicates the identical GET, the
     // repository metadata request must stay public. Write also tests a subtree
     // that covers both metadata and PR creation.
@@ -5601,6 +5878,7 @@ test(
     );
     assert.ok(owner);
     const app = createApp(nativeController);
+    assert.ok(owner instanceof OCCTokenServiceDriver);
     const request = (
       method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE",
       url: string,

@@ -1,5 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
-
 import type {
   GitHubAppInstallationCredentialSource,
   RepositoryNetworkPolicyCeiling,
@@ -22,6 +20,11 @@ import type { GitHubAppRepositorySelection } from "../repo/github/access/reposit
 export const minimumGitHubAppRenewalLeadMs = 45_000;
 export const maximumGitHubAppRenewalLeadMs = 120_000;
 
+export interface GitHubAppEnrollment {
+  readonly registry: GitHubRepositoryRegistry;
+  readonly repositoryNetworkPolicyCeiling: RepositoryNetworkPolicyCeiling;
+}
+
 interface GitHubAppSourceReceipt extends Required<
   Pick<ResolvedCredential, "credential" | "version" | "expiresAt">
 > {
@@ -41,11 +44,38 @@ function parseJsonRecord(value: string): Record<string, unknown> | undefined {
   }
 }
 
+/** Check the exact destination before a signing key can authorize issuance. */
+export function requireInstallationTokenUrl(allowed: readonly string[], endpoint: string) {
+  if (!allowed.includes(endpoint)) {
+    throw new ResourceStateConflictError(
+      "Register a GitHub App Client that allows this installation access token URL.",
+    );
+  }
+}
+
+function withinPermissions(
+  requested: Readonly<Record<string, string>>,
+  approved: Readonly<Record<string, string>>,
+) {
+  return (
+    requested.metadata === "read" &&
+    (requested.contents === "read" || requested.contents === "write") &&
+    Object.entries(requested).every(
+      ([key, level]) => approved[key] === level || (level === "read" && approved[key] === "write"),
+    )
+  );
+}
+
 export function admitGitHubAppSourceScope(
   {
     namespaceId,
     repositoryRefs,
-  }: { readonly namespaceId: string; readonly repositoryRefs: readonly string[] },
+    deploymentPermissions,
+  }: {
+    readonly namespaceId: string;
+    readonly repositoryRefs: readonly string[];
+    readonly deploymentPermissions?: Readonly<Record<string, string>>;
+  },
   registry: GitHubRepositoryRegistry,
 ): GitHubAppRepositorySelection {
   try {
@@ -54,11 +84,14 @@ export function admitGitHubAppSourceScope(
       namespaceId,
       repositoryRefs,
     );
+    if (deploymentPermissions && !withinPermissions(deploymentPermissions, permissions)) {
+      throw new Error("Repository permissions exceed the registry.");
+    }
     return {
       appId: registry.appId,
       installationId: registry.githubInstallationId,
       repositories,
-      permissions,
+      permissions: deploymentPermissions ?? permissions,
     };
   } catch {
     throw new TokenServiceSourceInputError(
@@ -136,7 +169,7 @@ export function isGitHubAppSourceScopeCurrent(
     return (
       current.appId === scope.appId &&
       current.installationId === scope.installationId &&
-      isDeepStrictEqual(current.permissions, scope.permissions)
+      withinPermissions(scope.permissions, current.permissions)
     );
   } catch {
     return false;
