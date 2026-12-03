@@ -1029,13 +1029,17 @@ async function assertSharedNativeSessions(context, { topology, browser, ingress,
       );
     })(),
   ]).catch(async (error) => {
-    const audit = await topology.observerPool.query(
-      `SELECT action, details->'nativeAdmin'->>'closeReason' AS reason
-       FROM occ.audit_events WHERE actor_id = $1 AND resource_id = $2
-       AND action LIKE 'openclaw.agents.native_admin.%' ORDER BY occurred_at`,
-      [withdrawn.principalId, topology.agent.id],
-    );
-    context.diagnostic(`withdrawal audit: ${JSON.stringify(audit.rows)}`);
+    try {
+      const audit = await topology.observerPool.query(
+        `SELECT action, details->'nativeAdmin'->>'closeReason' AS reason
+         FROM occ.audit_events WHERE actor_id = $1 AND resource_id = $2
+         AND action LIKE 'openclaw.agents.native_admin.%' ORDER BY occurred_at`,
+        [withdrawn.principalId, topology.agent.id],
+      );
+      context.diagnostic(`withdrawal audit: ${JSON.stringify(audit.rows)}`);
+    } catch {
+      // Preserve the withdrawal failure if its audit diagnostic also fails.
+    }
     throw error;
   });
   const elapsedMs = performance.now() - started;

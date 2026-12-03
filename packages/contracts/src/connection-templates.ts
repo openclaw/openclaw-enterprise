@@ -1,50 +1,27 @@
 import { validRequestPath } from "./request-path.ts";
 
-/** RFC 6749 section 3.3 scope-token grammar shared by the API and token exchange. */
-export const oauthScopeTokenPattern = /^[\x21\x23-\x5b\x5d-\x7e]+$/u;
-export function isOAuthScopeToken(value: unknown): value is string {
-  return typeof value === "string" && value.length <= 512 && oauthScopeTokenPattern.test(value);
+export const STANDARD_HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"] as const;
+export type StandardHttpMethod = (typeof STANDARD_HTTP_METHODS)[number];
+
+export function isStandardHttpMethod(value: unknown): value is StandardHttpMethod {
+  return STANDARD_HTTP_METHODS.some((method) => method === value);
 }
 
-/** Where a connected credential may be sent; the Credential Gateway releases it nowhere else. */
+/** A destination that can receive a connected credential. */
 export interface ConnectionEndpoint {
   readonly host: string;
   readonly port: number;
   readonly path: string;
+  readonly methods?: readonly StandardHttpMethod[];
 }
 
 /** An allowed HTTP request that can receive a static credential. */
-export interface StaticKeyDestination extends ConnectionEndpoint {
+export interface StaticKeyDestination extends Omit<ConnectionEndpoint, "methods"> {
   readonly method: string;
 }
 
 /** Uppercase HTTP token syntax, bounded for credential request policy. */
 export const staticKeyHttpMethodPattern = /^[!#$%&'*+.^_`|~0-9A-Z-]{1,16}$/;
-
-export type OAuthClientAuthMethod = "none" | "client_secret_basic" | "client_secret_post";
-
-interface CredentialClientRegistration {
-  readonly id: string;
-  readonly namespaceId?: string;
-  readonly displayName: string;
-  readonly createdAt: string;
-}
-
-/** An independent client registration for one OAuth issuer. */
-export interface OAuthClient extends CredentialClientRegistration {
-  readonly kind: "oauth2";
-  readonly issuer: string;
-  readonly clientId: string;
-  readonly tokenEndpointAuthMethod: OAuthClientAuthMethod;
-}
-
-/** The signing key is used only within the selected TokenService. */
-export interface GitHubAppClient extends CredentialClientRegistration {
-  readonly kind: "github-app";
-  readonly appId: string;
-}
-
-export type CredentialClient = OAuthClient | GitHubAppClient;
 
 /** Public metadata observed during MCP discovery. The administrator selects a subset. */
 export interface McpAuthorizationMetadata {
@@ -58,6 +35,7 @@ export interface McpAuthorizationMetadata {
   readonly tokenUrl?: string;
   readonly revocationUrl?: string;
   readonly registrationUrl?: string;
+  readonly authorizationResponseIssParameterSupported?: boolean;
   readonly supportedScopes?: readonly string[];
   readonly tokenEndpointAuthMethods?: readonly string[];
 }
@@ -68,16 +46,16 @@ export interface ConnectionTemplateValues {
   readonly authorizationUrl: string;
   readonly tokenUrl: string;
   readonly revocationUrl?: string;
-  /** An empty list leaves scope selection to the account owner and provider. */
+  /** Fixed scopes for manual Templates or a selection limit for MCP. An empty list sets no limit. */
   readonly scopes: readonly string[];
   readonly authorizationParameters: Readonly<Record<string, string>>;
   readonly destinations: readonly ConnectionEndpoint[];
   readonly mcp?: { readonly serverUrl: string; readonly resource: string };
   readonly observed?: McpAuthorizationMetadata;
-  /** Present only after the issuer metadata verifies this immutable version's endpoints. */
-  readonly issuerVerification?: {
-    readonly tokenEndpointAuthMethods: readonly OAuthClientAuthMethod[];
-  };
+  /** Manual Templates choose the callback. MCP discovery derives it from issuer metadata. */
+  readonly useSharedCallback: boolean;
+  /** False when an administrator must save the settings before consent can start. */
+  readonly configured: boolean;
 }
 
 export interface StaticKeyTemplateValues {
@@ -93,6 +71,8 @@ export type ConnectionTemplateVersion =
       readonly createdAt: string;
     });
 export interface OAuthConnectionTemplateVersion extends ConnectionTemplateValues {
+  /** OCC supplies the callback for a configured Template when it has a public origin. */
+  readonly redirectUri?: string;
   readonly templateId: string;
   readonly version: number;
   readonly createdAt: string;
@@ -132,7 +112,36 @@ export class ConnectionTemplateValidationError extends Error {
   }
 }
 
-/** Validate immutable OAuth settings before OCC registers a client. */
+/** Compare the issuer exactly. A saved token URL must survive transport parsing unchanged. */
+export function validateOAuthUrl(
+  field: "issuer" | "authorizationUrl" | "tokenUrl" | "revocationUrl",
+  value: string,
+): void {
+  const parts =
+    typeof value === "string" && value.length <= 2048
+      ? /^https:\/\/[^/?#@\s\\]+(?:([/?])[^#\s\\]*)?$/.exec(value)
+      : null;
+  if (!parts || !URL.canParse(value) || (field === "issuer" && value.includes("?"))) {
+    throw new ConnectionTemplateValidationError(
+      field,
+      `${field} must be a valid HTTPS URL without userinfo or a fragment${field === "issuer" ? " or query." : "."}`,
+    );
+  }
+  const url = new URL(value);
+  if (
+    url.hostname.includes("*") ||
+    url.port === "0" ||
+    // Stored authorization URLs require a slash before any query.
+    (field === "authorizationUrl" && parts[1] === "?") ||
+    (field === "tokenUrl" && url.href !== value)
+  ) {
+    throw new ConnectionTemplateValidationError(
+      field,
+      "Use an exact HTTPS endpoint in its serialized URL form.",
+    );
+  }
+}
+
 export function validateConnectionTemplateAuthorization(
   values: Pick<
     ConnectionTemplateValues,
@@ -144,27 +153,23 @@ export function validateConnectionTemplateAuthorization(
     if (value === undefined) {
       continue;
     }
-    if (
-      !/^https:\/\/[^/?#@\s\\]+(?:[/?][^#\s\\]*)?$/.test(value) ||
-      !URL.canParse(value) ||
-      (field === "issuer" && value.includes("?"))
-    ) {
-      throw new ConnectionTemplateValidationError(
-        field,
-        `${field} must be a valid HTTPS URL without userinfo or a fragment${field === "issuer" ? " or query." : "."}`,
-      );
-    }
+    validateOAuthUrl(field, value);
   }
-  if ([...new URL(values.authorizationUrl).searchParams.keys()].some(isFlowOwnedOAuthParameter)) {
+  const endpointParameters = new URL(values.authorizationUrl).searchParams;
+  if ([...endpointParameters.keys()].some(isFlowOwnedOAuthParameter)) {
     throw new ConnectionTemplateValidationError(
       "authorizationUrl",
       "The authorization URL contains a parameter that the OAuth flow supplies.",
     );
   }
-  if (Object.keys(values.authorizationParameters).some(isFlowOwnedOAuthParameter)) {
+  if (
+    Object.keys(values.authorizationParameters).some(
+      (name) => isFlowOwnedOAuthParameter(name) || endpointParameters.has(name),
+    )
+  ) {
     throw new ConnectionTemplateValidationError(
       "authorizationParameters",
-      "The template cannot override a parameter that the OAuth flow supplies.",
+      "The template cannot override a parameter from the authorization URL or OAuth flow.",
     );
   }
 }
@@ -188,15 +193,34 @@ const dnsHostPattern =
   /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const ipv4Pattern = /^(?:0|[1-9][0-9]{0,2})(?:\.(?:0|[1-9][0-9]{0,2})){3}$/;
 
+/** Accept a canonical lowercase multi-label DNS hostname (no IP literals, wildcards, or single-label hosts). */
+export function isDirectTemplateDnsHost(host: string): boolean {
+  return host.length <= 253 && dnsHostPattern.test(host);
+}
+
+/** A request for a direct credential Source: one DNS host, port 443 only and a standard HTTP method. */
+export function isDirectCredentialSourceRequest(request: {
+  readonly host: string;
+  readonly ports: readonly { readonly from: number; readonly to: number }[];
+  readonly requestPolicy?: { readonly type: string; readonly method: string };
+}): boolean {
+  const { host, ports, requestPolicy } = request;
+  return (
+    isDirectTemplateDnsHost(host) &&
+    ports.length === 1 &&
+    ports[0]?.from === 443 &&
+    ports[0]?.to === 443 &&
+    requestPolicy?.type === "http" &&
+    isStandardHttpMethod(requestPolicy.method)
+  );
+}
+
 /** Accept an exact DNS name or canonical RFC 1918 IPv4 address. */
 export function isApprovedDestinationHost(host: string): boolean {
-  if (host.length > 253) {
-    return false;
-  }
-  if (dnsHostPattern.test(host)) {
+  if (isDirectTemplateDnsHost(host)) {
     return true;
   }
-  if (!ipv4Pattern.test(host)) {
+  if (host.length > 253 || !ipv4Pattern.test(host)) {
     return false;
   }
   const octets = host.split(".").map(Number);
@@ -219,9 +243,38 @@ function validEndpoint(port: number, path: string): boolean {
   );
 }
 
+function normalizeEndpointMethods(
+  methods: readonly string[],
+  allowMethods: boolean,
+): StandardHttpMethod[] {
+  if (!allowMethods) {
+    throw new ConnectionTemplateValidationError(
+      "destinations",
+      "HTTP methods are supported only on manual OAuth connection templates.",
+    );
+  }
+  if (
+    !Array.isArray(methods) ||
+    methods.length === 0 ||
+    !Array.from(methods).every(isStandardHttpMethod)
+  ) {
+    throw new ConnectionTemplateValidationError(
+      "destinations",
+      "Choose one or more standard uppercase HTTP methods (GET, POST, PUT, PATCH, DELETE, HEAD).",
+    );
+  }
+  return STANDARD_HTTP_METHODS.filter((method) => methods.includes(method));
+}
+
 /** Save exact HTTPS routes in a stable order regardless of editor row order or omitted defaults. */
 export function normalizeConnectionDestinations(
-  rows: readonly { readonly host: string; readonly port?: number; readonly path?: string }[],
+  rows: readonly {
+    readonly host: string;
+    readonly port?: number;
+    readonly path?: string;
+    readonly methods?: readonly string[];
+  }[],
+  options?: { readonly allowMethods?: boolean },
 ): ConnectionEndpoint[] {
   if (!rows.length) {
     throw new ConnectionTemplateValidationError(
@@ -229,8 +282,9 @@ export function normalizeConnectionDestinations(
       "Choose at least one HTTPS destination.",
     );
   }
-  const destinations = rows
-    .map(({ host, port = 443, path = "/**" }) => {
+  const allowMethods = options?.allowMethods ?? true;
+  const destinations: ConnectionEndpoint[] = rows
+    .map(({ host, port = 443, path = "/**", methods }) => {
       host = host.toLowerCase();
       if (host.length > 253 || !dnsHostPattern.test(host) || !validEndpoint(port, path)) {
         throw new ConnectionTemplateValidationError(
@@ -238,12 +292,34 @@ export function normalizeConnectionDestinations(
           "Choose a DNS host, HTTPS port and request path for each destination.",
         );
       }
+      if (methods !== undefined) {
+        const normalizedMethods = normalizeEndpointMethods(methods, allowMethods);
+        if (!validRequestPath(path, true)) {
+          throw new ConnectionTemplateValidationError(
+            "destinations",
+            "Destinations with HTTP methods require a canonical request path.",
+          );
+        }
+        return { host, port, path, methods: normalizedMethods };
+      }
       return { host, port, path };
     })
     .sort(compareEndpoint);
-  return destinations.filter(
-    (row, index) => index === 0 || compareEndpoint(row, destinations[index - 1]!) !== 0,
-  );
+  const unique: ConnectionEndpoint[] = [];
+  for (const row of destinations) {
+    const previous = unique[unique.length - 1];
+    if (previous !== undefined && compareEndpoint(row, previous) === 0) {
+      if (!sameMethods(row.methods, previous.methods)) {
+        throw new ConnectionTemplateValidationError(
+          "destinations",
+          "Combine HTTP methods on a single destination entry for each host, port and path.",
+        );
+      }
+      continue;
+    }
+    unique.push(row);
+  }
+  return unique;
 }
 
 function compareStaticDestination(left: StaticKeyDestination, right: StaticKeyDestination): number {
@@ -299,7 +375,9 @@ export function validateConnectionTemplateDestinations(values: ConnectionTemplat
     }
     return;
   }
-  const canonical = normalizeConnectionDestinations(values.destinations);
+  const canonical = normalizeConnectionDestinations(values.destinations, {
+    allowMethods: values.mode === "manual",
+  });
   if (
     !sameDestinations(values.destinations, canonical) ||
     (values.mode === "mcp_discovery" && canonical.length !== 1)
@@ -311,13 +389,27 @@ export function validateConnectionTemplateDestinations(values: ConnectionTemplat
   }
 }
 
+function sameMethods(
+  left: readonly StandardHttpMethod[] | undefined,
+  right: readonly StandardHttpMethod[] | undefined,
+): boolean {
+  if (left === undefined || right === undefined) {
+    return left === right;
+  }
+  return left.length === right.length && left.every((method, index) => method === right[index]);
+}
+
 function sameDestinations(
   left: readonly ConnectionEndpoint[],
   right: readonly ConnectionEndpoint[],
 ): boolean {
   return (
     left.length === right.length &&
-    left.every((row, index) => compareEndpoint(row, right[index]!) === 0)
+    left.every(
+      (row, index) =>
+        compareEndpoint(row, right[index]!) === 0 &&
+        sameMethods(row.methods, right[index]!.methods),
+    )
   );
 }
 
@@ -341,8 +433,10 @@ export function connectionValuesChanged(
     current.authorizationUrl !== next.authorizationUrl ||
     current.tokenUrl !== next.tokenUrl ||
     current.revocationUrl !== next.revocationUrl ||
-    current.issuerVerification?.tokenEndpointAuthMethods.join(",") !==
-      next.issuerVerification?.tokenEndpointAuthMethods.join(",") ||
+    current.configured !== next.configured ||
+    current.useSharedCallback !== next.useSharedCallback ||
+    current.observed?.tokenEndpointAuthMethods?.join(",") !==
+      next.observed?.tokenEndpointAuthMethods?.join(",") ||
     !sameDestinations(current.destinations, next.destinations) ||
     current.scopes.length !== next.scopes.length ||
     current.scopes.some((scope, index) => scope !== next.scopes[index]) ||
@@ -372,22 +466,4 @@ function sameParameters(
     leftKeys.length === rightKeys.length &&
     leftKeys.every((key, index) => key === rightKeys[index] && left[key] === right[key])
   );
-}
-
-/** A pending browser authorization, found by the SHA-256 of its `state` and consumed once. */
-export interface ConnectionSession {
-  readonly stateHash: string;
-  readonly namespaceId: string;
-  /** Server-private PKCE state, erased when the callback consumes the attempt. */
-  readonly pkceVerifier: string;
-  readonly selectedScopes: readonly string[];
-  readonly issuerRequired: boolean;
-  readonly sessionId: string;
-  readonly redirectUri: string;
-  readonly actorId: string;
-  readonly connectionTemplateId: string;
-  readonly connectionTemplateVersion: number;
-  readonly oauthClientId: string;
-  readonly createdAt: string;
-  readonly expiresAt: string;
 }

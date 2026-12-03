@@ -15,7 +15,7 @@ import {
   KubernetesSecretDriver,
   SecretBackendUnavailableError,
 } from "../../apps/controller/src/drivers/secret/kubernetes/index.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { createSystemClock } from "../../apps/controller/src/drivers/repo/access/clock.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import {
@@ -183,7 +183,11 @@ test("TokenService startup keeps marker ownership with the selected private Secr
     issuer: "https://issuer.example.org",
   };
   const firstClientSecret = randomUUID();
-  await owner.registerClientSecret(client, firstClientSecret, AbortSignal.timeout(5_000));
+  await owner.registerClientSecret(
+    { ...client, allowedTokenUrls: ["https://issuer.example.org/token"] },
+    firstClientSecret,
+    AbortSignal.timeout(5_000),
+  );
   assert.equal(
     await owner.resolveClientSecret(client, AbortSignal.timeout(5_000)),
     firstClientSecret,
@@ -215,6 +219,7 @@ test("TokenService startup keeps marker ownership with the selected private Secr
     owner.registerClientSecret(
       {
         kind: "github-app",
+        allowedTokenUrls: ["https://api.github.com/app/installations/12345/access_tokens"],
         id: `ccr_${randomUUID()}`,
         tokenServiceInstanceId: initialInstance,
         appId: "123",

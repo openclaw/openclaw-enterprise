@@ -125,37 +125,47 @@ builds the images and prepares its own cluster and database:
 ./scripts/k3d --model-id gpt-6-astra
 ```
 
-The demo completes a model turn and serves Control UI at
-`http://127.0.0.1:18888` and OCC at `http://127.0.0.1:18889`. It prints a
-password-copy command. Keep the process running to use the interfaces. Without
-`OPENAI_API_KEY`, the interactive demo prompts without echo; `test` requires
-the variable. For a custom Codex Responses endpoint, use:
+After a model turn, the demo serves Control UI at `http://127.0.0.1:18888`
+and OCC at `http://127.0.0.1:18889`. It prints the password-copy command.
+Keep it running. Without `OPENAI_API_KEY`, the interactive demo prompts without echo.
+`test` requires the variable. For a custom Codex Responses endpoint:
 
 ```sh
 ./scripts/k3d test --harness codex \
   --base-url https://openrouter.ai/api/v1 --model-id z-ai/glm-5.3-flash
 ```
 
-`./scripts/k3d info` shows connections. Reset retains images. After namespace
-removal, duplicate journal IDs stop database cleanup and preserve the journal.
-Preparation pins images against kubelet collection. To replace older environments, change images,
-or recover from failed preparation, delete the environment with
-`./scripts/k3d down --harness codex` (or `openclaw`), then prepare again.
-Default kubeconfig, context and unrelated resources stay intact.
-`OCC_K3D_CONTAINER_ENGINE` selects `docker`/`podman`; `OCC_K3D_STATE_DIR` selects its directory.
-See [local k3d image upgrades](../guides/deploy/local-k3d-image-upgrade.md).
+`./scripts/k3d info` shows connections. Reset retains images. Duplicate journal
+IDs stop database cleanup after namespace removal and preserve the journal.
+Preparation pins images against kubelet collection. For [image upgrades](../guides/deploy/local-k3d-image-upgrade.md)
+or failed preparation, run `./scripts/k3d down --harness codex` (or `openclaw`),
+then prepare again. Default kubeconfig, context and unrelated resources stay intact.
+`OCC_K3D_CONTAINER_ENGINE` selects `docker`, `podman`, or `podman-rootful`.
 
-To use a running rootful Lima VM on macOS:
+For rootful Lima on macOS, this example selects Codex:
 
 ```sh
-unset CONTAINER_CONNECTION DOCKER_HOST
-export OCC_K3D_CONTAINER_ENGINE=podman
-export CONTAINER_HOST="$(limactl list podman-rootful --format 'unix://{{.Dir}}/sock/podman.sock')"
-export OCC_K3D_STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/openclaw-enterprise/k3d-lima-podman-rootful-codex"
-./scripts/k3d info
+if socket=$(limactl list podman-rootful --format '{{.Dir}}/sock/podman.sock') &&
+  [ "${socket#/}" != "$socket" ] && [ -S "$socket" ]; then
+  unset CONTAINER_CONNECTION DOCKER_HOST OCC_K3D_PODMAN_SOCKET
+  export OCC_K3D_CONTAINER_ENGINE=podman
+  export CONTAINER_HOST="unix://$socket"
+  export OCC_K3D_STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/openclaw-enterprise/k3d-lima-podman-rootful-codex"
+  ./scripts/k3d info
+else
+  printf '%s\n' 'Missing podman-rootful Lima socket.' >&2
+  false
+fi
 ```
 
-See [socket selection and legacy cleanup](../flows/local-k3d-launcher.md#1-select-the-engine).
+`OCC_K3D_STATE_DIR` sets the full path for one Harness. Before running or
+cleaning OpenClaw, set its own state path and pass `--harness openclaw`.
+
+```sh
+export OCC_K3D_STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/openclaw-enterprise/k3d-lima-podman-rootful-openclaw"
+```
+
+See [sockets and cleanup](../flows/local-k3d-launcher.md#1-select-the-engine).
 
 ### Run the real-runtime suite directly
 

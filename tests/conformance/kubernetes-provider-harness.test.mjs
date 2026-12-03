@@ -24,8 +24,8 @@ import { AGENT_RUNTIME_ENTRYPOINT } from "../../apps/controller/src/drivers/comp
 import {
   strandsBoxResources,
   strandsBoxResourceInputs,
-} from "../../apps/controller/src/drivers/sandbox/strands-box-resources.ts";
-import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box.ts";
+} from "../../apps/controller/src/drivers/sandbox/strands-box/resources.ts";
+import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
 import test from "node:test";
 import {
   checkProviderEndpointRequirements,

@@ -15,6 +15,7 @@ import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
 import type {
   AdmittedRepositoryBinding,
+  CredentialInjectionRule,
   DeploymentRequestMatch,
   GitHubAppInstallationCredentialSource,
   githubInstallationProfile as installationProfile,
@@ -208,7 +209,8 @@ export function validateGitHubRepositoryRegistry(
     ? validateInstallationAccess(root.installationAccess)
     : undefined;
   let namespaceRows = installationAccess?.namespaces.length ?? 0;
-  const entries = array(root.repositories, 1000, installationAccess ? 0 : 1);
+  // Administrators can register the App before granting access to any repositories.
+  const entries = array(root.repositories, 1000, 0);
   const repositories = entries.map((candidate) => {
     const entry = object(candidate, ["repositoryRef", "repositoryId", "repository", "namespaces"]);
     const namespaces = array(entry.namespaces, 128).map((candidatePolicy) => {
@@ -542,6 +544,10 @@ function scopedRestPermissions(policy: GitHubRepositoryRegistration["namespaces"
     ...(pulls !== "none" && { readPullRequests: true as const }),
     ...(pulls === "write" && { createPullRequests: true as const }),
   };
+}
+
+export function githubCredentialRule(request: DeploymentRequestMatch): CredentialInjectionRule {
+  return { ...request, presentation: { header: "authorization" } };
 }
 
 /** The exact request used by stock gh for publication in an authorized repository. */

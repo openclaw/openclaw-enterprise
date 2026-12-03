@@ -1,7 +1,7 @@
 ---
 created: "2026-11-16"
-updated: "2026-11-17 02:02"
-last_updated_session: "authoring-run/28767d0f-55e0-4d91-abb6-1f25ff793a2a"
+updated: "2026-12-03 06:23"
+last_updated_session: "authoring-run/d1cee5eb-6ce2-4c47-b832-57016cf7ce63"
 ---
 
 # Agent HTTP chat flow
@@ -12,7 +12,7 @@ A human or service submits `POST /agents/:agentId/chat`. OCC authenticates,
 authorizes the stored Agent, pins its running revision, and relays one native
 HTTP completion through the Compute-owned private route. The Gateway and
 selected Harness own execution and history. This flow stops when the response
-completes or the relay closes; disconnect does not undo tool effects.
+completes or the relay closes; a disconnect does not undo tool effects.
 
 ## Entry Points
 
@@ -29,36 +29,49 @@ The diagram follows the current source. Live runtime qualification is separate.
 ```mermaid
 graph TD
   A["<b>POST Agent chat</b><br/>Session or service key"] --> B["<b>OCC admission</b><br/>Authenticate and check CSRF"]
-  B --> C["<b>Controller</b><br/>Resolve stored ownership<br/>Authorize exact Agent"]
+  B -->|access check unavailable| V
+  B -->|audit on| R["Append API admission<br/>to PostgreSQL"]
+  R -->|write fails| V
+  R -->|saved| C
+  B -->|audit off| C["<b>Controller</b><br/>Resolve stored ownership<br/>Authorize exact Agent"]
+  C -->|access check unavailable| V
   C --> D{"Compute capability?"}
   D -->|absent| U["Return 501"]
   D -->|present| E{"Running revision<br/>and matching owner?"}
   E -->|no| V["Return 503"]
-  E -->|yes| F["<b>Compute</b><br/>Resolve private endpoint"]
+  E -->|yes| Q{"Pending strands-box<br/>Harness model Source<br/>withdrawal?"}
+  Q -->|yes| V
+  Q -->|no| F["<b>Compute</b><br/>Resolve private endpoint"]
   F -->|unsupported| U
   F -->|disabled or unavailable| V
-  F -->|available| G["<b>OCC relay</b><br/>Scope conversation<br/>Append admission audit"]
-  G -->|audit succeeds| H["<b>Private proxy</b><br/>Set chat-only authority"]
+  F -->|available| G["<b>OCC relay</b><br/>Scope conversation<br/>Append chat admission"]
+  G -->|write fails| V
+  G -->|saved| H["<b>Private proxy</b><br/>Set chat-only authority"]
   H --> I["<b>Gateway and Harness</b><br/>Run turn and emit response"]
-  I --> J["<b>OCC relay</b><br/>Forward JSON or SSE<br/>Apply backpressure"]
-  J --> K{"Response completed?"}
-  K -->|yes| N["Recheck caller and revision"]
-  N -->|current| L["Audit terminal outcome"]
+  I --> J["<b>OCC relay</b><br/>Forward response bytes<br/>Apply backpressure"]
+  J --> K{"Relay active and body complete,<br/>with [DONE] if required?"}
+  K -->|yes| P["Wait for pending periodic check"]
+  P -->|passed or none pending| N["Recheck caller and revision"]
+  P -->|failed| M
+  N -->|current| L["Attempt result audit<br/>completed or failed"]
+  L --> O["End caller response"]
   N -->|changed or unavailable| M
-  K -->|deadline, disconnect<br/>or failed recheck| M["Abort upstream<br/>Audit uncertain execution"]
+  K -->|no| M["Destroy caller response<br/>Abort upstream<br/>Attempt interrupted audit"]
   classDef gate fill:#F7F1E5,stroke:#B3A078,color:#514532,stroke-width:1px
   classDef process fill:#E9F4F1,stroke:#83A99E,color:#29443D,stroke-width:1px
-  class D,E,K gate
-  class B,C,F,G,H,I,J process
+  class D,E,K,Q gate
+  class B,C,F,G,H,I,J,L,O,P,R process
 ```
 
 ## Execution Trace
 
-### 1. Authenticate and select authority
+### 1. Authenticate and check access
 
 `apps/controller/src/index.ts:admit` and `resolveIdentity` use the existing
-session/CSRF or service-key verifier and selected IAM Driver. The HTTP route has
-no Namespace input. `packages/occ/src/agent-queries.ts:resolveAgentChat` finds stored
+session/CSRF or service-key verifier and selected IAM Driver. With Control
+Plane audit on, `requireRequestAuditAdmission` appends
+`openclaw.api.request.admitted` to PostgreSQL before the handler runs.
+The HTTP route has no Namespace input. `packages/occ/src/agent-queries.ts:resolveAgentChat` finds stored
 ownership once per check, enforces a service key's Namespace scope and authorizes `operate`.
 Denial audit uses the error's authoritative resource; the route does not copy
 stored ownership into request parameters.
@@ -67,8 +80,10 @@ A caller with only `read` gets `403`; a hidden or absent Agent gets `404`.
 ### 2. Select the running revision and private route
 
 `packages/occ/src/agent-queries.ts:resolveAgentChat` checks capability absence before
-lifecycle availability, then checks the saved Compute owner before invoking the
-Driver. It returns the selected revision with the endpoint result.
+lifecycle availability, then checks the saved Compute owner. For `strands-box`,
+it returns `503` if withdrawal of the running revision's Harness model Source is
+pending. Otherwise, it resolves the endpoint through Compute and returns the
+selected revision with the result.
 
 `apps/controller/src/drivers/compute/kubernetes/index.ts:getChatCompletionsEndpoint`
 checks supported topology and authority, explicit opt-out and route availability
@@ -84,28 +99,55 @@ retirement removes both resources. Core code does not construct Kubernetes paths
 `apps/controller/src/http/agent-chat.ts:relayAgentChat` rejects native routing
 headers, replaces the model target and hashes an explicit conversation label
 with stable principal and Agent identities. It constructs upstream headers
-without copying caller credentials. Required admission audit precedes the HTTP
-request. No retry or redirect follows.
+without copying caller credentials. With audit on or off, the relay appends
+`openclaw.agents.chat.admitted` with the submitted `messageCount` directly to
+PostgreSQL through the State audit sink. If PostgreSQL cannot save a required
+record, OCC returns `503` without forwarding. Otherwise, the relay sends the
+HTTP request once.
 
 ### 4. Bound the relay and record the result
 
-`apps/controller/src/http/agent-chat.ts:relayAgentChat` streams bytes with
-backpressure. A timer reauthenticates and reauthorizes the pinned revision.
-After the native body completes, terminal delivery awaits any in-flight periodic
-check and its cleanup, then starts a fresh bounded admission/revision check.
-Checks do not overlap, and terminal bytes stay withheld until the fresh check
-succeeds. A check started before body completion cannot authorize delivery.
-Failure, revision change, client disconnect or deadline aborts the upstream
-connection. One outer cleanup clears the timers and disconnect listeners, aborts
-the upstream and appends one terminal audit after admission. Before headers, OCC
-can return its error envelope; after headers,
-it closes the response. The final audit identifies the principal and revision
-without message content. An audit-write failure emits `http.audit_append_failed`.
+`apps/controller/src/http/agent-chat.ts:relayAgentChat` forwards bytes with
+backpressure. A timer reauthenticates the caller and reauthorizes the pinned
+revision. For `stream: true` with Gateway HTTP 200, OCC retains up to the last
+128 bytes and requires a `data: [DONE]` line in that suffix. A native stream
+error can also end with this marker. OCC rejects Gateway redirects before
+forwarding any response bytes. For every response it relays without retaining
+a suffix, the caller can receive the entire body before the final check.
+
+After the Gateway body completes cleanly, OCC rejects a missing required
+`[DONE]` line. It then awaits any pending periodic check and its cleanup before
+starting a fresh bounded caller and revision check. Checks do not overlap. A
+check started before body completion cannot authorize terminal delivery. If the
+fresh check succeeds, OCC selects `completed` for HTTP 200 without a native
+stream error, or `failed` otherwise. It awaits one best-effort result audit,
+then calls `end` with any retained bytes. OCC does not check for an abort again
+between that audit and `end`. A deadline or disconnect during the audit does
+not change the selected result, and the caller may never receive those bytes.
+
+Before result selection, a failed check, revision change, client disconnect,
+deadline or interrupted body aborts the relay. Before headers, OCC can return
+its error envelope. After headers, it destroys the caller response. Cleanup
+clears timers and disconnect listeners and aborts upstream. If OCC recorded chat
+admission, it attempts an interrupted audit with `executionOutcome: uncertain`.
+OCC clears the callback before calling it, so cleanup cannot call it twice.
+The result identifies the principal, revision, `messageCount` and
+`completionIdHash`, when available, without message content. The Agent audit reader confirms a matching
+runtime turn before it adds a turn ID. If OCC cannot write the result, it logs
+`http.audit_append_failed`.
+
+When OCC prepares an API response, `apps/controller/src/index.ts:requestAuditHooks`
+appends `openclaw.api.request.result` if Control Plane audit is on.
+If OCC cannot check access, the result carries reason code
+`PERMISSION_CHECK_UNAVAILABLE`.
+The hook does not run when the relay sends the Gateway response directly.
 
 ## Debugging and Verification
 
 - `node --test tests/integration/agent-http-chat.test.ts` checks Fastify and IAM
-  admission only; it does not prove PostgreSQL or model execution.
+  admission, a local HTTP relay, final-check interruption and audit reasons,
+  native SSE errors, and truncation. It does not prove PostgreSQL or real model
+  execution.
 - Select `http-chat` in the [real QA matrix](../testing/ci/qa-advisory.md) for
   normal provisioning, real completions and selected Harness tool effects.
 - Inspect request IDs, HTTP statuses and revision IDs in audit evidence. A `502`
@@ -124,6 +166,11 @@ without message content. An audit-write failure emits `http.audit_append_failed`
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-03 06:23: Trace the final access check, result audit and response delivery for streaming and non-streaming chat. (authoring-run/d1cee5eb-6ce2-4c47-b832-57016cf7ce63 - 98d95b9ed97ed6f2f5e432fdcff4b02f9f7d076e)
+- 2026-12-02 21:00: Trace chat message count, completion ID hash, confirmed turn links, and direct PostgreSQL chat audit writes.
+- 2026-11-25 05:19: Show when relay completion requires a fresh authorization check. (authoring-run/b2f57b81-40a4-41f7-bf02-599337389069 - ec84767917edc3358695b6d01c6e0fa4bec8c658)
+- 2026-11-24 15:51: Distinguish JSON and SSE completion after reauthorization. (authoring-run/b555d174-e0cc-47b5-adf4-c60dc37e5995 - 7b0d04f59c01e53e3f19e1e744daee1e428e851c)
 
 - 2026-11-18 05:48: Note that the route proxy's `503` reaches a non-stream caller when a Gateway Pod is deleted. (fix-interrupted-turns-1118 - 8cbb31a68)
 

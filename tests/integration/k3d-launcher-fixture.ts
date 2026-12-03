@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { access, mkdir, readFile, symlink, unlink, writeFile } from "node:fs/promises";
+import { access, lstat, mkdir, readFile, symlink, unlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { join, resolve } from "node:path";
 import type { TestContext } from "node:test";
@@ -52,8 +52,11 @@ type StdoutAction = "get" | "info" | "reset" | "down";
 interface LauncherOptions {
   platform?: "Darwin" | "Linux";
   podmanHost?: "forwarded" | "missing" | "alias";
+  podmanLog?: string;
   clipboardCommand?: "pbcopy" | "wl-copy";
   apiKey?: string;
+  clipboardFails?: boolean;
+  demoContents?: string;
   staleDemo?: boolean;
   activeLock?: boolean;
   foreignState?: boolean;
@@ -74,7 +77,8 @@ interface LauncherOptions {
   inheritedConnection?: string;
   stateDirOverride?: string;
   refuseBeforePrepare?: boolean;
-  corruptState?: boolean;
+  corruptState?: "truncated" | "non-object" | "invalid-utf8";
+  journalEntry?: "missing" | "directory" | "dangling";
 }
 
 interface ClipboardResult {
@@ -142,8 +146,11 @@ export async function runLauncher(
   {
     platform = "Darwin",
     podmanHost,
+    podmanLog,
     clipboardCommand = "pbcopy",
     apiKey = "test-only-value",
+    clipboardFails = false,
+    demoContents,
     staleDemo = false,
     activeLock = false,
     foreignState = false,
@@ -164,7 +171,8 @@ export async function runLauncher(
     inheritedConnection,
     stateDirOverride,
     refuseBeforePrepare = false,
-    corruptState = false,
+    corruptState,
+    journalEntry,
   }: LauncherOptions = {},
 ): Promise<string | string[] | ClipboardResult | LauncherInvocation> {
   const root = await temporaryDirectory(context, `oce-k3d-${engine}-launcher-`);
@@ -184,7 +192,11 @@ export async function runLauncher(
   await mkdir(bin);
 
   await writeCommand(bin, "uname", `printf '${platform}\\n'\n`);
-  await writeCommand(bin, clipboardCommand, `/usr/bin/tee '${clipboard}' >/dev/null\n`);
+  await writeCommand(
+    bin,
+    clipboardCommand,
+    `/usr/bin/tee '${clipboard}' >/dev/null\nexit ${clipboardFails ? 1 : 0}\n`,
+  );
 
   let expectedDockerHost = "";
   let containerHost = "";
@@ -205,11 +217,6 @@ export async function runLauncher(
     const missingSocket = join(root, "absent.sock");
     if (podmanHost === "alias") {
       const alias = join(root, "active.sock");
-      if (action === "info") {
-        // The old journal below retains this spelling after the alias moves.
-        await symlink(missingSocket, alias);
-        await unlink(alias);
-      }
       await symlink(socket, alias);
       containerHost = `unix://${alias}`;
     } else if (podmanHost) {
@@ -220,9 +227,12 @@ export async function runLauncher(
       bin,
       "podman",
       `if [ "$1" = machine ] && [ "$2" = inspect ]; then printf '%s\\n' '${podmanHost === "forwarded" ? missingSocket : socket}'; exit 0; fi
-if [ "$*" = info ]; then [ "$CONTAINER_HOST" = '${expectedDockerHost}' ]; exit $?; fi
 if [ "$1" = info ] && [ "$2" = --format ]; then printf '%s\\n' '${socket}'; exit 0; fi
-if [ "$1" = info ]; then exit 0; fi
+if [ "$*" = info ]; then
+  [ -z "\${CONTAINER_CONNECTION:-}" ] || exit 97
+  [ "$CONTAINER_HOST" = '${expectedDockerHost}' ] || exit 98
+  exit 0
+fi
 if [ "$1" = image ] && [ "$2" = inspect ]; then [ '${missingBaseImages}' = true ] && exit 1; exit 0; fi
 if [ "$1" = pull ]; then printf '%s\n' "$2" >> '${imagePulls}'; exit 0; fi
 if [ "$1" = ps ]; then
@@ -234,6 +244,7 @@ if [ "$1" = ps ]; then
 fi
 exit 90
 `,
+      podmanLog ? { log: podmanLog } : {},
     );
     await writeCommand(bin, "podman-compose", "exit 0\n");
   } else {
@@ -369,12 +380,23 @@ if [ "$1" = scripts/ci/cleanup.ts ]; then rm -f '${join(state, "state.json")}'; 
   ) {
     await mkdir(state, { recursive: true });
     if (corruptState) {
-      // A truncated journal must fail with the recovery remediation, not a
+      // An unusable journal must fail with the recovery remediation, not a
       // parser stack trace; seed the unusable state behind a pending reset.
-      await writeFile(join(state, "state.json"), '{"version": 1, "resources": [');
+      const corruptJournals = {
+        truncated: '{"version": 1, "resources": [',
+        "non-object": "[]",
+        // Decoding with replacement would leave a valid object and matching endpoint.
+        "invalid-utf8": Buffer.concat([
+          Buffer.from('{"containerEndpoint":"docker-default","note":"'),
+          Buffer.from([255]),
+          Buffer.from('"}'),
+        ]),
+      };
+      await writeFile(join(state, "state.json"), corruptJournals[corruptState]);
       await writeFile(join(state, "reset"), "");
       await writeFile(prepareCount, "0\n");
     } else {
+      // An older launcher may have recorded the alias spelling instead of its target.
       const savedState = preparedState(
         foreignState ? join(root, "another-checkout") : repositoryRoot,
         stateVersion,
@@ -409,17 +431,18 @@ if [ "$1" = scripts/ci/cleanup.ts ]; then rm -f '${join(state, "state.json")}'; 
       if (action !== "reset" && action !== "down" && !afterReset) {
         await writeFile(
           join(state, "demo.json"),
-          `${JSON.stringify({
-            consolePassword: "development-password",
-            consoleUrl: "http://127.0.0.1:18889/console/agents?namespace=demo",
-            controlUiUrl: "http://127.0.0.1:18888/",
-            gatewayPassword: "gateway-development-password",
-            agentId: "agt_demo",
-            namespace: "demo-namespace",
-            namespaceId: "ns_demo",
-            consoleUsername: "admin@openclaw.local",
-            processId: String(process.pid),
-          })}\n`,
+          demoContents ??
+            `${JSON.stringify({
+              consolePassword: "development-password",
+              consoleUrl: "http://127.0.0.1:18889/console/agents?namespace=demo",
+              controlUiUrl: "http://127.0.0.1:18888/",
+              gatewayPassword: "gateway-development-password",
+              agentId: "agt_demo",
+              namespace: "demo-namespace",
+              namespaceId: "ns_demo",
+              consoleUsername: "admin@openclaw.local",
+              processId: String(process.pid),
+            })}\n`,
         );
         if (ambiguousDemo) {
           const otherHarness = stateHarness === "openclaw" ? "codex" : "openclaw";
@@ -449,9 +472,21 @@ if [ "$1" = scripts/ci/cleanup.ts ]; then rm -f '${join(state, "state.json")}'; 
     }
   }
 
+  const journal = join(state, "state.json");
+  if (journalEntry) {
+    await unlink(journal);
+    if (journalEntry === "directory") {
+      await mkdir(journal);
+    } else if (journalEntry === "dangling") {
+      await symlink(join(state, "absent.json"), journal);
+    }
+  }
+
   const { stdout } = await execute("scripts/k3d", args, {
     env: {
       ...process.env,
+      // A clipboard failure must reach the launcher even when Bash runs the final pipeline step itself.
+      BASHOPTS: clipboardFails ? "lastpipe" : process.env.BASHOPTS,
       DOCKER_HOST: "",
       CONTAINER_HOST: containerHost,
       OCC_K3D_CONTAINER_ENGINE: podmanHost ? "podman" : "",
@@ -473,6 +508,23 @@ if [ "$1" = scripts/ci/cleanup.ts ]; then rm -f '${join(state, "state.json")}'; 
       PATH: clipboardCommand === "pbcopy" ? `${bin}:/usr/bin:/bin` : `${bin}:/bin`,
     },
   }).catch(async (error: unknown) => {
+    if (clipboardFails) {
+      assert.equal(await readFile(clipboard, "utf8"), "development-password");
+    } else if (action === "copy") {
+      // A clipboard helper that reads an empty stream can clear the clipboard.
+      await assert.rejects(access(clipboard), { code: "ENOENT" });
+    }
+    if (action === "down" && (journalEntry === "directory" || journalEntry === "dangling")) {
+      const entry = await lstat(journal);
+      assert.ok(journalEntry === "directory" ? entry.isDirectory() : entry.isSymbolicLink());
+      await access(join(state, "ready"));
+      if (staleDemo) {
+        assert.equal(
+          await readFile(join(state, "demo.json"), "utf8"),
+          '{"processId":"999999999"}\n',
+        );
+      }
+    }
     if (namespaceListFailure) {
       await assert.rejects(access(resetCalled), { code: "ENOENT" });
       await access(join(state, "env"));
