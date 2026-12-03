@@ -5,6 +5,8 @@ import test, { type TestContext } from "node:test";
 import type { Locator, Page, Route } from "playwright";
 
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
+import { OpenShellTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/openshell/driver.ts";
+import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
 import type { GitHubAppIssuerOptions } from "../../apps/controller/src/drivers/token-service/github-app-issuer.ts";
 import { OpenClawController, type PlatformStateStore } from "../../packages/occ/src/index.ts";
 import { createControlledClock } from "../fixtures/repository-credentials/clock.ts";
@@ -128,7 +130,7 @@ async function fillDirectoryTemplate(editor: Locator) {
 async function clientConsoleFixture(
   t: TestContext,
   options: NonNullable<Parameters<typeof createConsoleAppFixture>[1]> = {},
-  issuer?: GitHubAppIssuerOptions,
+  github?: { custody: "occ"; issuer: GitHubAppIssuerOptions } | { custody: "openshell" },
 ) {
   let state: PlatformStateStore | undefined;
   const fixture = await createConsoleAppFixture(t, {
@@ -145,28 +147,54 @@ async function clientConsoleFixture(
   const store = controller.selectedDriver("secret").privateSecrets;
   assert.ok(store);
   const instance = await controller.activateTokenServiceInstance("console-clients", randomUUID());
-  const owner = new OCCTokenServiceDriver(
-    "console-clients",
-    controller.installation.id,
-    store,
-    instance,
-    state,
-    undefined,
-    undefined,
-    issuer,
-    issuer && {
-      registry: {
-        version: 1,
-        backendId: "console-repository",
-        providerInstanceId: "console-github",
-        appId: fixtureAppId,
-        githubInstallationId: fixtureInstallationId,
-        maximumDurationSeconds: 600,
-        repositories: [],
-      },
-      repositoryNetworkPolicyCeiling: [],
+  const enrollment = {
+    registry: {
+      version: 1,
+      backendId: "console-repository",
+      providerInstanceId: "console-github",
+      appId: fixtureAppId,
+      githubInstallationId: fixtureInstallationId,
+      maximumDurationSeconds: 600,
+      repositories: [],
     },
-  );
+    repositoryNetworkPolicyCeiling: [],
+  } as const;
+  let owner;
+  if (github?.custody === "openshell") {
+    // Listing capabilities uses the selected Driver's actual operator configuration.
+    // This test never contacts the Gateway or sends a key.
+    const backend = createOpenShellBackend({
+      id: "console-gateway",
+      type: "openshell",
+      drivers: { sandbox: "console-sandbox", token_service: "console-clients" },
+      configuration: {
+        endpoint: "https://gateway.example.test",
+        operatorTls: { certificatePath: "/operator.crt", privateKeyPath: "/operator.key" },
+      },
+    });
+    t.after(() => backend.client.close());
+    owner = new OpenShellTokenServiceDriver({
+      driverId: "console-clients",
+      tokenServiceInstanceId: instance,
+      backend,
+      storeIdentity: "console-gateway",
+      state,
+      resolveNamespace: async (namespace) => namespace,
+      githubApp: enrollment,
+    });
+  } else {
+    owner = new OCCTokenServiceDriver(
+      "console-clients",
+      controller.installation.id,
+      store,
+      instance,
+      state,
+      undefined,
+      undefined,
+      github?.issuer,
+      github && enrollment,
+    );
+  }
   controller.registerDriver(owner);
   controller.selectDriver("token_service", owner.id);
   return fixture;
@@ -793,9 +821,7 @@ test("an administrator registers independent OAuth clients with exact availabili
   const form = dialog(page, "Register credential client");
   // Without a repository registry the administrator can still register OAuth clients.
   await form.getByLabel("Client type").selectOption("github-app");
-  await form
-    .getByText(/GitHub App registration requires a configured repository registry/)
-    .waitFor();
+  await form.getByText(/GitHub App registration requires GitHub repository access/).waitFor();
   assert.equal(await form.getByRole("button", { name: "Register client" }).isDisabled(), true);
   assert.equal(await form.getByLabel("Private key file").count(), 0);
   await form.getByLabel("Client type").selectOption("oauth2");
@@ -908,6 +934,21 @@ test("a Template neither assigns nor fences an independent credential client", a
   assert.equal(Object.hasOwn(current.data.current, "oauthClientId"), false);
 });
 
+test("OpenShell GitHub registration offers only ready Namespace scopes", async (t) => {
+  const fixture = await clientConsoleFixture(t, {}, { custody: "openshell" });
+  const namespace = await fixture.createNamespace("engineering", { ready: true });
+  await fixture.createNamespace("pending", { ready: false });
+  const { page } = await newPage(t, fixture, { browser });
+  await login(page, fixture, "/console/credentials/credential-clients?namespace=" + namespace.id);
+  await page.getByRole("button", { name: "Register client" }).click();
+  const form = dialog(page, "Register credential client");
+  await form.getByLabel("Client type").selectOption("github-app");
+  await form.getByLabel("Private key file").waitFor();
+  assert.deepEqual(await form.getByLabel("Availability").locator("option").allTextContents(), [
+    "Namespace · engineering",
+  ]);
+});
+
 test("an administrator registers a GitHub App, rotates its key and sees a pending Source", async (t) => {
   // Exercise the real TokenService verifier against the existing signed TLS issuer fixture.
   const clock = createControlledClock();
@@ -918,7 +959,11 @@ test("an administrator registers a GitHub App, rotates its key and sees a pendin
     t,
     createServer(tls, (request, response) => current.handleRequest(request, response)),
   );
-  const fixture = await clientConsoleFixture(t, {}, { apiOrigin, ca: tls.cert, clock });
+  const fixture = await clientConsoleFixture(
+    t,
+    {},
+    { custody: "occ", issuer: { apiOrigin, ca: tls.cert, clock } },
+  );
   const namespace = await fixture.createNamespace("Git client owners", { ready: true });
   const other = await fixture.createNamespace("Other Git clients", { ready: true });
   const { page } = await newPage(t, fixture, { browser });
@@ -931,8 +976,8 @@ test("an administrator registers a GitHub App, rotates its key and sees a pendin
   const form = dialog(page, "Register credential client");
   await form.getByLabel("Client type").selectOption("github-app");
   const availability = form.getByLabel("Availability");
-  assert.equal(await availability.inputValue(), "installation");
-  await availability.selectOption(namespace.id);
+  assert.equal(await availability.inputValue(), namespace.id);
+  assert.equal(await availability.getByRole("option", { name: "Installation-wide" }).count(), 1);
   await form.getByLabel("Client name").fill("Repository App");
   const endpoint = `${apiOrigin}/app/installations/${fixtureInstallationId}/access_tokens`;
   const appId = form.getByLabel("GitHub App ID");

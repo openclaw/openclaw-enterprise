@@ -124,11 +124,91 @@ export const connectionTemplateHandlers: Partial<Record<OccApiOperationId, Templ
     reply.send({ data, meta });
   },
   async listCredentialClients({ meta, controller, actorId, reply }) {
-    const { clients, githubAppRegistration } = await controller.listCredentialClients(actorId);
+    const { clients, githubAppRegistration, githubAppCustody, githubAppScopes } =
+      await controller.listCredentialClients(actorId);
     reply.send({
       data: clients,
-      meta: { ...meta, ...(githubAppRegistration && { githubAppRegistration }) },
+      meta: {
+        ...meta,
+        ...(githubAppRegistration && { githubAppRegistration }),
+        ...(githubAppCustody && { githubAppCustody }),
+        ...(githubAppScopes && { githubAppScopes }),
+      },
     });
+  },
+  async previewGitHubApp({ meta, controller, actorId, reply, request, holdSession }) {
+    const data = await controller.previewGitHubApp(
+      actorId,
+      request.body as Parameters<OpenClawController["previewGitHubApp"]>[1],
+      holdSession,
+    );
+    reply.header("Cache-Control", "no-store").send({ data, meta });
+  },
+  async listGitHubAppInstallations({ meta, controller, actorId, reply, request, holdSession }) {
+    const { credentialClientId } = request.params as { credentialClientId: string };
+    const data = await controller.listGitHubAppInstallations(
+      actorId,
+      credentialClientId,
+      (request.query as { savedOnly?: string }).savedOnly === "true",
+      holdSession,
+    );
+    reply.header("Cache-Control", "no-store").send({ data, meta });
+  },
+  async updateGitHubAppInstallations({
+    meta,
+    controller,
+    actorId,
+    reply,
+    request,
+    holdSession,
+    mutationEvent,
+  }) {
+    const { credentialClientId } = request.params as { credentialClientId: string };
+    const data = await controller.updateGitHubAppInstallations(
+      actorId,
+      credentialClientId,
+      request.body as Parameters<OpenClawController["updateGitHubAppInstallations"]>[2],
+      mutationEvent({ credentialClientId }),
+      holdSession,
+    );
+    reply.send({ data, meta });
+  },
+  async listGitHubAppRepositories({ meta, controller, actorId, reply, request, holdSession }) {
+    const { credentialClientId, installationId } = request.params as {
+      credentialClientId: string;
+      installationId: string;
+    };
+    const data = await controller.listGitHubAppRepositories(
+      actorId,
+      credentialClientId,
+      installationId,
+      (request.query as { savedOnly?: string }).savedOnly === "true",
+      holdSession,
+    );
+    reply.header("Cache-Control", "no-store").send({ data, meta });
+  },
+  async updateGitHubAppRepositories({
+    meta,
+    controller,
+    actorId,
+    reply,
+    request,
+    holdSession,
+    mutationEvent,
+  }) {
+    const { credentialClientId, installationId } = request.params as {
+      credentialClientId: string;
+      installationId: string;
+    };
+    const data = await controller.updateGitHubAppRepositories(
+      actorId,
+      credentialClientId,
+      installationId,
+      request.body as Parameters<OpenClawController["updateGitHubAppRepositories"]>[3],
+      mutationEvent({ credentialClientId }),
+      holdSession,
+    );
+    reply.send({ data, meta });
   },
   async createCredentialClient({
     holdSession,

@@ -7,6 +7,27 @@ Read/write can also authorize [pull request creation](#pull-request-creation)
 when the additional conditions are met. The prepared broker and deprecated
 protected profiles documented below are outside 1.0.
 
+## Console-managed access
+
+Without a [configured registry](../backends.md#github-repository-credentials),
+an Installation administrator approves GitHub installations on each Client.
+Listing accounts or repositories grants no access. The administrator sets
+one Installation limit per repository ID across Clients, then assigns access
+within it to each Namespace. Reducing a limit also reduces existing assignments.
+Raising it never restores them. Pull request creation needs a separate assignment.
+
+Assign at most 1,000 repositories per Namespace for a Client and GitHub account.
+The administrator assigns one Client and GitHub installation to the Agent.
+An editor can select up to 16 eligible repositories by name. Use one Git access
+level for the revision. GitHub applies token permissions across the whole set.
+OCC checks the saved IDs, names and permissions on use. Review changed choices
+again, even if a replacement repository has the same name.
+
+For manual GitHub Source enrollment, include the installation ID and the
+reviewed policy version from the repository list. A Source grants no additional
+Agent access. See [assignment](../../guides/repository-credentials.md#assign-repositories)
+and [withdrawal](../credential-sources/withdrawal.md).
+
 ## Registry profiles
 
 The registry's `namespaces[].profiles` lists the access modes that Agents in that

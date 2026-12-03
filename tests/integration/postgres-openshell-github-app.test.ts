@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
 
 import { validateGitHubRepositoryRegistry } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
@@ -12,6 +13,8 @@ import {
 import {
   fixtureAppId,
   fixtureInstallationId,
+  fixtureRepository,
+  fixtureRepositoryId,
 } from "../fixtures/repository-credentials/github/protocol.ts";
 import {
   sharedRsaKeyPair,
@@ -63,6 +66,299 @@ function appInput({ github, namespaceId }: Fixture) {
     privateKey: github.github.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
   };
 }
+
+async function rejectConfiguredEnrollment(
+  t: TestContext,
+  { owner, controller, backend, state, workspace, github, namespaceId }: Fixture,
+  clientId: string,
+  githubInstallationId: string,
+) {
+  const changed = new OpenShellTokenServiceDriver({
+    driverId: owner.id,
+    tokenServiceInstanceId: controller.currentTokenServiceInstanceId(),
+    backend,
+    storeIdentity: await OpenShellTokenServiceDriver.readStoreIdentity(backend, t.signal),
+    state,
+    resolveNamespace: async (namespace) => ({ ...namespace, name: workspace }),
+    githubAppIssuerOptions: github.issuerOptions,
+    githubApp: {
+      registry: { ...github.registry, githubInstallationId },
+      repositoryNetworkPolicyCeiling: github.repositoryNetworkPolicyCeiling,
+    },
+  });
+  await assert.rejects(
+    changed.createSource(
+      {
+        namespaceId,
+        name: "Unapproved installation",
+        type: "github-app-installation",
+        clientId,
+        repositoryRefs: ["selected"],
+      },
+      t.signal,
+    ),
+    /allows this installation access token URL/,
+  );
+}
+
+async function enrollDiscoveredRepository(
+  t: TestContext,
+  { github, client, verifier, workspace, namespaceId, inject }: Fixture,
+  id: string,
+  repos: string,
+) {
+  const issuer = github.github;
+  const discovered = await inject("GET", repos);
+  assert.equal(discovered.statusCode, 200, discovered.body);
+  const { repositories, version } = discovered.json().data;
+  assert.deepEqual(repositories[0], {
+    repositoryId: fixtureRepositoryId,
+    repository: fixtureRepository,
+  });
+  assert.equal(issuer.tokenState()[0]?.revoked, true);
+  assert.deepEqual(await client.listProviders(workspace, t.signal), []);
+  const allowed = await inject("PUT", repos, {
+    version,
+    changes: [
+      { ...repositories[0], access: "read", namespaces: [{ namespaceId, access: "read" }] },
+    ],
+  });
+  assert.equal(allowed.statusCode, 200, allowed.body);
+  const base = `/namespaces/${namespaceId}/credential-sources`;
+  const enrolled = await inject("POST", base, {
+    name: "Discovered GitHub repository",
+    type: "github-app-installation",
+    clientId: id,
+    installationId: fixtureInstallationId,
+    policyVersion: allowed.json().data.version,
+    repositoryRefs: [fixtureRepositoryId],
+  });
+  assert.equal(enrolled.statusCode, 201, enrolled.body);
+  const sourceId: string = enrolled.json().data.id;
+  const { value } = await verifier.getProviderCredential(
+    workspace,
+    openShellProviderName(sourceId),
+    "GITHUB_TOKEN",
+    t.signal,
+  );
+  await github.verifyToken(value, { metadata: "read", contents: "read" });
+  assert.equal((await inject("DELETE", base + "/" + sourceId)).statusCode, 204);
+}
+
+async function checkRevocationFailure(
+  { github, inject, state }: Fixture,
+  id: string,
+  repos: string,
+) {
+  const issuer = github.github;
+  // A failed revoke is urgent in both cases. Only a complete inventory proves loss.
+  issuer.setRevokeStatus(503);
+  const page = Array.from({ length: 20 }, (_, i) => ({
+    repositoryId: String(100 + i),
+    repository: `fixture/other-${i}`,
+  }));
+  issuer.setRepositories([...page, page[0]!]); // Duplicate ID on the last page.
+  const incomplete = await inject("GET", repos);
+  assert.equal(incomplete.statusCode, 503);
+  assert.match(incomplete.body, /temporary GitHub token may remain valid/);
+  const policy = () =>
+    state.read((view) => view.credentialClients.githubPolicy(id, fixtureInstallationId));
+  assert.equal((await policy()).repositories[0]?.repositoryId, fixtureRepositoryId);
+
+  issuer.setRepositories([]);
+  const uncertain = await inject("GET", repos);
+  assert.equal(uncertain.statusCode, 503);
+  assert.match(uncertain.body, /temporary GitHub token may remain valid/);
+  assert.ok(!uncertain.body.includes("fixture_access_"));
+  assert.deepEqual((await policy()).repositories, []);
+  const failures = await state.transact(async (unit) =>
+    (await unit.audit.list()).filter(
+      (event) =>
+        event.action === "openclaw.credential_clients.github_app.discover" &&
+        event.outcome === "failure" &&
+        event.details?.credentialClientId === id &&
+        event.details?.githubInstallationId === fixtureInstallationId,
+    ),
+  );
+  assert.equal(failures.length, 2);
+}
+
+test(
+  "OCC discovers GitHub access with the registered OpenShell Secret and fixed mint URLs",
+  options,
+  async (t) => {
+    const setup = await createPostgresOpenShellTokenService(t, {
+      operatorTls: true,
+      startGitHubIssuer: startOpenShellGitHubIssuer,
+      liveGitHub: true,
+    });
+    const {
+      github,
+      client,
+      backend,
+      verifier,
+      workspace,
+      namespaceId,
+      inject,
+      controller,
+      occSecretStorage,
+    } = setup;
+    assert.ok(github);
+    assert.ok(client instanceof GrpcOpenShellGatewayClient);
+    assert.ok(verifier instanceof GrpcOpenShellGatewayClient);
+    const fixture = { ...setup, github, client, verifier };
+    const operator = backend.client.credentialClientForNamespace(workspace);
+    assert.ok(operator instanceof GrpcOpenShellGatewayClient);
+    const catalog = await inject("GET", "/credential-clients");
+    assert.equal(catalog.statusCode, 200);
+    assert.deepEqual(catalog.json().meta.githubAppScopes, ["namespace"]);
+    const app = appInput(fixture);
+    const issuer = github.github;
+    issuer.installations.push({
+      ...issuer.installations[0]!,
+      id: 2345,
+      target_id: 3,
+      account: { id: 3, type: "Organization", login: "second-org" },
+    });
+    const creation = t.mock.method(client, "createSecret");
+    const preview = await inject("POST", "/credential-clients/github-app/preview", {
+      namespaceId,
+      appId: app.appId,
+      privateKey: app.privateKey,
+    });
+    assert.equal(preview.statusCode, 200, preview.body);
+    assert.equal(creation.mock.callCount(), 0);
+    const { installations } = preview.json().data;
+    const saved = await inject("POST", "/credential-clients", {
+      ...app,
+      registrationId: randomUUID(),
+      installations,
+    });
+    creation.mock.restore();
+    assert.equal(saved.statusCode, 201, saved.body);
+    const secret = await creation.mock.calls[0]?.result;
+    assert.ok(secret);
+    assert.deepEqual(
+      secret.allowedEndpoints,
+      [2345, fixtureInstallationId].map(
+        (installationId) =>
+          `${github.issuerOptions.apiOrigin}/app/installations/${installationId}/access_tokens`,
+      ),
+    );
+    const id: string = saved.json().data.id;
+    const path = "/credential-clients/" + id;
+    const approvals = path + "/github-app/installations";
+
+    // An installation added after registration is discoverable, but its mint URL is absent.
+    issuer.installations.push({
+      ...issuer.installations[0]!,
+      id: 998877,
+      target_id: 2,
+      account: { id: 2, type: "Organization", login: "another-org" },
+    });
+    const repos = approvals + "/" + fixtureInstallationId + "/repositories";
+    const before = issuer.trace.length;
+    const listed = await inject("GET", approvals);
+    if (process.env.OCC_TEST_OPENSHELL_TOKEN_SERVICE_EXPECT_REVEAL_DISABLED === "1") {
+      assert.equal(listed.statusCode, 503);
+      assert.match(listed.body, /Secret reveal/);
+      assert.equal((await inject("GET", repos)).statusCode, 503);
+      assert.equal(issuer.trace.length, before);
+    } else {
+      assert.equal(listed.statusCode, 200, listed.body);
+      const current = listed.json().data;
+      assert.equal(current.installations.at(-1).accountLogin, "another-org");
+      assert.deepEqual(new Set(current.approved), new Set(installations));
+      const denied = await inject("PUT", approvals, {
+        version: current.version,
+        installations: current.installations,
+      });
+      assert.equal(denied.statusCode, 409, denied.body);
+      assert.match(denied.body, /separate Client/);
+
+      // Change the real resource version during the name-only read. The returned
+      // key must be discarded before OCC sends any signed request to GitHub.
+      const reveal = operator.revealSecret.bind(operator);
+      const race = t.mock.method(
+        operator,
+        "revealSecret",
+        async (...args: Parameters<typeof reveal>) => {
+          const result = await reveal(...args);
+          await client.updateSecret(
+            workspace,
+            secret.name,
+            app.privateKey,
+            secret.resourceVersion,
+            t.signal,
+          );
+          return result;
+        },
+      );
+      const requests = issuer.trace.length;
+      const raced = await inject("GET", approvals);
+      race.mock.restore();
+      assert.equal(race.mock.callCount(), 1);
+      const changed = await client.getSecret(workspace, secret.name, t.signal);
+      assert.ok(changed && changed.resourceVersion !== secret.resourceVersion);
+      assert.equal(raced.statusCode, 503);
+      assert.equal(issuer.trace.length, requests);
+
+      await enrollDiscoveredRepository(t, fixture, id, repos);
+      await checkRevocationFailure(fixture, id, repos);
+
+      // GitHub removes one account between reviewing new permissions and saving.
+      // Keep the other approval even though only the missing account needs inspection.
+      issuer.installations[1]!.permissions.actions = "read";
+      const reviewed = await inject("GET", approvals);
+      assert.equal(reviewed.statusCode, 200, reviewed.body);
+      issuer.installations.splice(1, 1);
+      const missing = await inject("PUT", approvals, {
+        version: reviewed.json().data.version,
+        installations: reviewed.json().data.installations.slice(0, 2),
+      });
+      assert.equal(missing.statusCode, 409, missing.body);
+      const remaining = await inject("GET", approvals + "?savedOnly=true");
+      assert.equal(remaining.statusCode, 200, remaining.body);
+      assert.deepEqual(remaining.json().data.approved, [installations[0]]);
+    }
+
+    // Removal and supplied-key rotation remain possible even when reveal is disabled.
+    const savedRepos = await inject("GET", repos + "?savedOnly=true");
+    assert.equal(savedRepos.statusCode, 200, savedRepos.body);
+    const local = await inject("GET", approvals + "?savedOnly=true");
+    assert.equal(local.statusCode, 200, local.body);
+    const removed = await inject("PUT", approvals, {
+      version: local.json().data.version,
+      installations: [],
+    });
+    assert.equal(removed.statusCode, 200, removed.body);
+    const replacement = "discovery-replacement";
+    issuer.setAppPublicKey(sharedRsaKeyPair(replacement).publicKey);
+    const rotated = await inject("POST", path + "/rotate", {
+      kind: "github-app",
+      privateKey: sharedRsaPrivateKeyPem(replacement).toString(),
+    });
+    assert.equal(rotated.statusCode, 200, rotated.body);
+    assert.deepEqual(rotated.json().data.installations, []);
+    if (listed.statusCode === 200) {
+      const afterRotation = await inject("GET", approvals);
+      assert.equal(afterRotation.statusCode, 200, afterRotation.body);
+      assert.deepEqual(afterRotation.json().data.approved, []);
+    }
+    const stored = await client.getSecret(workspace, secret.name, t.signal);
+    assert.equal(stored?.id, secret.id);
+    assert.deepEqual(stored?.allowedEndpoints, secret.allowedEndpoints);
+    // Switching to a matching configured registry must not restore a removed approval.
+    const minted = issuer.issuesOfTokens.length;
+    await rejectConfiguredEnrollment(t, fixture, id, fixtureInstallationId);
+    assert.equal(issuer.issuesOfTokens.length, minted);
+    assert.equal(occSecretStorage.calls.createNamespacedSecret, 0);
+    assert.equal((await inject("DELETE", path)).statusCode, 204);
+    assert.deepEqual(await controller.cleanupCredentialClients(), []);
+    assert.equal(await client.getSecret(workspace, secret.name, t.signal), undefined);
+    assert.deepEqual(issuer.errors, []);
+  },
+);
 
 async function registerApp(t: TestContext, fixture: Fixture) {
   const { client, inject, namespaceId } = fixture;
@@ -312,8 +608,7 @@ test(
   options,
   async (t) => {
     const fixture = await createFixture(t);
-    const { github, inject, client, workspace, namespaceId, backend, controller, owner, state } =
-      fixture;
+    const { github, inject, client, workspace } = fixture;
     const app = appInput(fixture);
     const origin = github.issuerOptions.apiOrigin;
     const tokenUrl = `${origin}/app/installations/${fixtureInstallationId}/access_tokens`;
@@ -342,32 +637,7 @@ test(
     assert.deepEqual(rotated.json().data.allowedTokenUrls, [tokenUrl]);
 
     // Reload the same store with a different registry installation. Existing keys stay pinned.
-    const changed = new OpenShellTokenServiceDriver({
-      driverId: owner.id,
-      tokenServiceInstanceId: controller.currentTokenServiceInstanceId(),
-      backend,
-      storeIdentity: await OpenShellTokenServiceDriver.readStoreIdentity(backend, t.signal),
-      state,
-      resolveNamespace: async (namespace) => ({ ...namespace, name: workspace }),
-      githubAppIssuerOptions: github.issuerOptions,
-      githubApp: {
-        registry: { ...github.registry, githubInstallationId: "9999999" },
-        repositoryNetworkPolicyCeiling: github.repositoryNetworkPolicyCeiling,
-      },
-    });
-    await assert.rejects(
-      changed.createSource(
-        {
-          namespaceId,
-          name: "Unapproved installation",
-          type: "github-app-installation",
-          clientId,
-          repositoryRefs: ["selected"],
-        },
-        t.signal,
-      ),
-      /allows this installation access token URL/,
-    );
+    await rejectConfiguredEnrollment(t, fixture, clientId, "9999999");
     assert.equal(github.github.issuesOfTokens.length, 0);
     assert.deepEqual(await client.listProviders(workspace, t.signal), []);
     assert.equal((await inject("DELETE", "/credential-clients/" + clientId)).statusCode, 204);

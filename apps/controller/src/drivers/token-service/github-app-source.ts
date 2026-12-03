@@ -1,9 +1,13 @@
 import type {
+  GitHubAppClient,
   GitHubAppInstallationCredentialSource,
   RepositoryNetworkPolicyCeiling,
   ResolvedCredential,
+  SourceRegistrationInput,
 } from "@openclaw-enterprise/contracts";
 import {
+  type PlatformReadView,
+  type PlatformUnitOfWork,
   repositoryNetworkLimitForSelection,
   ResourceStateConflictError,
   TokenServiceSourceInputError,
@@ -22,6 +26,68 @@ export interface GitHubAppEnrollment {
   readonly repositoryNetworkPolicyCeiling: RepositoryNetworkPolicyCeiling;
 }
 
+export type GitHubAppPolicy = (
+  view: PlatformReadView,
+  namespaceId: string,
+  clientId: string,
+  installationId: string,
+) => Promise<(GitHubAppEnrollment & { readonly version: string }) | undefined>;
+
+type EnrollmentInput = Extract<SourceRegistrationInput, { type: "github-app-installation" }>;
+
+/** Hold the exact Client and reviewed policy through the write. The Namespace is already locked. */
+export async function lockGitHubEnrollment(
+  tx: PlatformUnitOfWork,
+  input: EnrollmentInput,
+  live: boolean,
+): ReturnType<PlatformUnitOfWork["credentialClients"]["lock"]> {
+  const client = await tx.credentialClients.lock(input.clientId);
+  if (
+    live &&
+    (!input.policyVersion ||
+      (await tx.credentialClients.lockGitHubPolicy()) !== input.policyVersion)
+  ) {
+    throw new ResourceStateConflictError(
+      "GitHub policy changed. Review the selected repositories.",
+    );
+  }
+  return client;
+}
+
+/** A live policy can deny access. Never fill a missing approval from startup configuration. */
+export async function githubAppEnrollment(
+  view: PlatformReadView,
+  policy: GitHubAppEnrollment | GitHubAppPolicy | undefined,
+  {
+    namespaceId,
+    clientId,
+    policyVersion,
+  }: { readonly namespaceId: string; readonly clientId: string; readonly policyVersion?: string },
+  installationId?: string,
+) {
+  let config: GitHubAppEnrollment | undefined;
+  if (typeof policy === "function") {
+    const current = installationId
+      ? await policy(view, namespaceId, clientId, installationId)
+      : undefined;
+    if (policyVersion !== undefined && current?.version !== policyVersion) {
+      throw new ResourceStateConflictError(
+        "GitHub policy changed. Review the selected repositories.",
+      );
+    }
+    config = current;
+  } else {
+    config = policy;
+  }
+  if (
+    !config ||
+    (installationId !== undefined && config.registry.githubInstallationId !== installationId)
+  ) {
+    throw new ResourceStateConflictError("GitHub App Source enrollment is unavailable.");
+  }
+  return config;
+}
+
 interface GitHubAppSourceReceipt extends Required<
   Pick<ResolvedCredential, "credential" | "version" | "expiresAt">
 > {
@@ -38,9 +104,16 @@ function parseJsonRecord(value: string): Record<string, unknown> | undefined {
   }
 }
 
-/** Check the exact destination before a signing key can authorize issuance. */
-export function requireInstallationTokenUrl(allowed: readonly string[], endpoint: string) {
-  if (!allowed.includes(endpoint)) {
+/** OpenShell retains its original URLs after removal. A configured registry cannot revive them. */
+export function requireInstallationTokenUrl(
+  client: GitHubAppClient,
+  endpoint: string,
+  live: boolean,
+) {
+  const approved = live
+    ? client.installations?.some((item) => !item.suspended && item.tokenUrl === endpoint)
+    : client.installations === undefined;
+  if (!approved || !client.allowedTokenUrls.includes(endpoint)) {
     throw new ResourceStateConflictError(
       "Register a GitHub App Client that allows this installation access token URL.",
     );

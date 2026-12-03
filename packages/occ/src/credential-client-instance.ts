@@ -26,8 +26,13 @@ export function oauthClientInstance(
   return { ...owner(client), kind: client.kind, issuer: client.issuer };
 }
 
-function githubAppInstance(client: Extract<StoredCredentialClient, { kind: "github-app" }>) {
-  return { ...owner(client), kind: client.kind, appId: client.appId };
+export function githubAppInstance(client: Extract<StoredCredentialClient, { kind: "github-app" }>) {
+  return {
+    ...owner(client),
+    kind: client.kind,
+    appId: client.appId,
+    ...(client.githubOrigin && { origin: client.githubOrigin }),
+  };
 }
 
 export function clientInstance(client: StoredCredentialClient) {

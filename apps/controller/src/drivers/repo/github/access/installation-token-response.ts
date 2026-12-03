@@ -6,6 +6,7 @@ import { isGitHubWireCredential } from "./wire-credential.ts";
 
 type InstallationTokenScope =
   | { readonly kind: "inherited" }
+  | { readonly kind: "metadata" }
   | {
       readonly kind: "selected";
       readonly permissions: Readonly<Record<string, string>>;
@@ -113,6 +114,14 @@ function verifyIssuedScope(
     permissions !== null && typeof permissions === "object" && !Array.isArray(permissions)
       ? Object.entries(permissions)
       : undefined;
+  if (scope.kind === "metadata") {
+    return reported?.length === 1 &&
+      reported[0]?.[0] === "metadata" &&
+      reported[0][1] === "read" &&
+      (selection === undefined || selection === "all" || selection === "selected")
+      ? {}
+      : undefined;
+  }
   if (scope.kind === "inherited") {
     // The empty POST selects inheritance. GitHub's 201 requires only token and expires_at;
     // any returned permissions, selection or repositories describe the installation, not a local grant.

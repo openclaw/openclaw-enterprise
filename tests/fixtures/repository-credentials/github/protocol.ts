@@ -56,6 +56,7 @@ export type GitHubProtocolOptions = RepositoryOptions & {
   beforeMetadataResponse?: MetadataGate | undefined;
   issueResponse?: (reply: IssueResponse) => IssueResponse;
   issueResponseGate?: Gate;
+  discoveryLink?: (next: string) => string;
   revokeResponseGate?: Gate;
   draftResponse?: (body: CreatedPull) => unknown;
   metadataResponse?: (body: RepositoryMetadata) => unknown;
@@ -97,6 +98,7 @@ export function createGitHubProtocol({
   beforeMetadataResponse,
   issueResponse = (response) => response,
   issueResponseGate,
+  discoveryLink = (link) => link,
   /** Awaited after GitHub revokes a token, before its answer is sent. */
   revokeResponseGate,
   draftResponse = (body) => body,
@@ -128,6 +130,28 @@ export function createGitHubProtocol({
   const trace: RequestTrace[] = [];
   const errors: string[] = [];
   let appIdentityId = Number(fixtureAppId);
+  const account = { id: 1, login: repository.split("/")[0]!, type: "Organization" };
+  const installations = [
+    {
+      id: Number(fixtureInstallationId),
+      account,
+      target_type: account.type,
+      target_id: account.id,
+      suspended_at: null as string | null,
+      permissions: {
+        metadata: "read",
+        contents: "write",
+        issues: "write",
+        pull_requests: "write",
+        checks: "read",
+        statuses: "read",
+      } as Record<string, string>,
+    },
+  ];
+  let repositories = repositoryResources.map(({ repo }) => ({
+    repositoryId: String(repo.id),
+    repository: repo.full_name,
+  }));
   let disconnectMutation: { method: string; matches: (path: string) => boolean } | undefined;
   function disconnect(request: IncomingMessage, response: ServerResponse, url: URL) {
     if (
@@ -172,28 +196,36 @@ export function createGitHubProtocol({
         response.writeHead(status, { "content-type": "application/json", ...headers });
         response.end(JSON.stringify(value));
       };
-      if (request.method === "GET" && url.pathname === "/app") {
-        try {
-          authority.verifyAppJwt(request.headers.authorization);
-          json(200, { id: appIdentityId });
-        } catch {
-          json(401, { message: "Unauthorized" });
-        }
-        return;
-      }
+      const page = (items: readonly unknown[], wrap: (slice: unknown[]) => unknown) => {
+        const size = Number(url.searchParams.get("per_page") ?? 30);
+        const number = Number(url.searchParams.get("page") ?? 1);
+        const end = size * number;
+        const next = new URL(request.url!, `https://${request.headers.host}`);
+        next.searchParams.set("page", String(number + 1));
+        json(
+          200,
+          wrap(items.slice(end - size, end)),
+          end < items.length ? { link: discoveryLink(`<${next.href}>; rel="next"`) } : {},
+        );
+      };
       if (
         request.method === "GET" &&
-        url.pathname === `/app/installations/${fixtureInstallationId}`
+        (url.pathname === "/app" || url.pathname.startsWith("/app/installations"))
       ) {
         try {
           authority.verifyAppJwt(request.headers.authorization);
-          json(200, {
-            id: Number(fixtureInstallationId),
-            app_id: appIdentityId,
-            account: { login: repository.split("/")[0] },
-          });
         } catch {
           json(401, { message: "Unauthorized" });
+          return;
+        }
+        const all = installations.map((item) => ({ ...item, app_id: appIdentityId }));
+        if (url.pathname === "/app") {
+          json(200, { id: appIdentityId, name: "Fixture App", installations_count: all.length });
+        } else if (url.pathname === "/app/installations") {
+          page(all, (items) => items);
+        } else {
+          const item = all.find(({ id }) => url.pathname === `/app/installations/${id}`);
+          json(item ? 200 : 404, item ?? { message: "Not found" });
         }
         return;
       }
@@ -259,6 +291,20 @@ export function createGitHubProtocol({
       }
       if (!authority.authorize(request.headers.authorization)) {
         json(401, { message: "Unauthorized" });
+        return;
+      }
+      if (request.method === "GET" && url.pathname === "/installation/repositories") {
+        const visible = repositories.filter(({ repositoryId }) =>
+          authority.permitsRepository(request.headers.authorization, repositoryId),
+        );
+        page(
+          visible.map(({ repository, repositoryId }) => ({
+            id: Number(repositoryId),
+            full_name: repository,
+            owner: account,
+          })),
+          (items) => ({ total_count: visible.length, repositories: items }),
+        );
         return;
       }
       if (request.method === "GET" && url.pathname === `/repos/${repository}`) {
@@ -357,6 +403,10 @@ export function createGitHubProtocol({
     authorizeRepository: authority.authorizeRepository,
     acceptStatic: authority.acceptStatic,
     tokenState: authority.tokenState,
+    installations,
+    setRepositories(items: readonly { repositoryId: string; repository: string }[]) {
+      repositories = [...items];
+    },
     setAppPublicKey: authority.setAppPublicKey,
     setAppIdentityId(id: number) {
       appIdentityId = id;

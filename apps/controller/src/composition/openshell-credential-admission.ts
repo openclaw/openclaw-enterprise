@@ -244,6 +244,10 @@ export function prepareOpenShellRepositorySource(
           (rule) => rule.repository === repository.repository && rule.createPullRequests,
         ),
     );
+    if (publish && selected.permissions.pull_requests !== "write") {
+      // Do not request PR Write for the entire token when only a subset permits it.
+      return undefined;
+    }
     const permissions = {
       metadata: "read",
       contents: write ? "write" : "read",

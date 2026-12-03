@@ -1,14 +1,14 @@
 ---
 created: "2026-09-18"
-updated: "2026-12-03"
-last_updated_session: "authoring-run/5e09a76a-77b7-434a-8ac2-8c4afe72e102"
+updated: "2026-12-04"
+last_updated_session: "authoring-run/92fb68dd-6e5e-4bf4-b709-ec8539989f30"
 ---
 
 # Agent repository credential flow
 
 ## Overview
 
-Compute validates Git placement, Workspace routes and frozen runtime inputs without build-time image approval. OpenShell checks grants; GitHub enforces branch rules.
+OCC freezes approved grants at deployment. The Worker delivers and withdraws access. GitHub enforces branch rules.
 
 ## Entry Points
 
@@ -21,22 +21,29 @@ Compute validates Git placement, Workspace routes and frozen runtime inputs with
 
 ### TokenService Git
 
+Console-managed Git starts with App verification. Configured Git starts with the draft.
+
 ```mermaid
 ---
 config:
   htmlLabels: true
 ---
 flowchart TB
-  Draft["<b>Agent draft</b><br/>Client and repo access"] --> Deploy["<b>Deploy</b><br/>Authorizes caller and scope"]
+  Preview["<b>Verify App</b><br/>List accounts before storage"] --> Approve["<b>Administrator</b><br/>Approve accounts and assign access"]
+  Approve --> Draft["<b>Agent editor</b><br/>Choose eligible repositories"]
+  Draft --> Deploy["<b>Deploy</b><br/>Check caller, GitHub and policy"]
   Deploy --> Source["<b>TokenService Source</b><br/>Reuse or mint"]
   Source --> Revision["<b>Agent revision</b><br/>Source and exact request rules"]
-  Revision --> Proxy["<b>Credential Proxy</b><br/>Worker configures delivery"]
+  Revision --> Proxy["<b>Credential Proxy</b><br/>Worker checks access"]
   Proxy --> Git["<b>OpenShell</b><br/>Injects on admitted Git or publication routes"]
 
   classDef state fill:#EDF2F7,stroke:#879AB0,color:#25364A,stroke-width:1px
   classDef operation fill:#EBF3F0,stroke:#7F9D93,color:#2B4038,stroke-width:1px
-  class Draft,Revision state
-  class Deploy,Source,Proxy,Git operation
+  Loss["<b>Access reduced</b><br/>Saved locally or confirmed at GitHub"] --> Remove["<b>Worker</b><br/>Withdraw affected revisions"]
+  Revision -.-> Remove
+
+  class Draft,Revision,Loss state
+  class Preview,Approve,Deploy,Source,Proxy,Git,Remove operation
 ```
 
 ### Prepared repository sessions
@@ -110,13 +117,26 @@ graph TD
 
 ### 1. Project choices and resolve Namespace policy during Agent admission
 
-`listRepositoryOptions` checks Namespace Agent `create` or exact Agent `update`
+Without a registry, `packages/occ/src/github-administration.ts:createGitHubAdministration`
+checks Installation authority. TokenService verifies the supplied key before registration.
+For a stored Client, `packages/occ/src/github-discovery.ts:discoverGitHubRepositories`
+checks the approved account. TokenService signs in OCC, lists repositories with a
+temporary metadata token and revokes it.
+
+`apps/controller/src/composition/live-repository-policy.ts:composeLiveRepositoryPolicy`
+projects approved limits and Namespace assignments into the built-in evaluator.
+An administrator sets the Client and account. The editor selects by name.
+OCC checks IDs, names and rights again at deployment, even on reuse.
+On saved or observed loss, `packages/occ/src/github-withdrawal.ts:withdrawGitHubRepositoryAccess`
+records [withdrawal](../reference/credential-sources/withdrawal.md) for affected queued
+and active revisions. OpenShell renewal runs independently.
+
+For configured Git, `listRepositoryOptions` checks Namespace Agent `create` or exact Agent `update`
 and reads the catalog if Compute supports it. Installation admins see limits.
 `meta.notConfigured` signals no selection. Discovery failure returns
 `503 REPOSITORY_OPTIONS_UNAVAILABLE`.
 
-Catalog overflow above 1,000 repositories plus Installation returns
-`503 DEPENDENCY_UNAVAILABLE`. The editor allows 16 selections.
+The editor allows 16 selections.
 `repositorySettings` resolves explicit and inherited grants. PostgreSQL checks
 bindings. Outages allow empty drafts. After an uncertain save, read the Agent
 and Configuration.
@@ -148,7 +168,7 @@ reuses a ready GitHub App Source only for an exact repository set; issuance drop
 unreachable permissions. `admitOpenShellRepositoryCredentials` adds `gh` PR access for
 [eligible Write targets](../reference/repository-credentials/access-levels.md#pull-request-creation)
 when the Agent reads every Source repo. OCC freezes Source and rules; Worker and Proxy
-enforce them. Renewal rechecks attached recipients' saved access (`resolveGitHubAdmittedRepository`)
+enforce them. OCC renewal rechecks attached recipients' saved access (`resolveGitHubAdmittedRepository`)
 and withdrawals fail-closed: on downgrade or Client switch, renewal pauses
 (`git-source.delivery-recipient-warning`), queues `withdrawFinite` if missing, and
 resumes after detachment (independent per-peer refresh is tracked as a follow-up).
@@ -393,34 +413,10 @@ See [repository credential tests](../testing/repository-credentials.md).
 
 ## Changelog
 
+- 2026-12-04 03:43: Trace GitHub discovery, approval and withdrawal. (authoring-run/92fb68dd-6e5e-4bf4-b709-ec8539989f30 - f74206a1738b52baa8e0db1eddb8ffd8d1927141)
+
 - 2026-12-03 00:06: Trace Box Git rotation, conflict retries and observed-version limits. (authoring-run/5e09a76a-77b7-434a-8ac2-8c4afe72e102 - df96cd9cae0f7573f404cbcadf24945373156e33)
 
 - 2026-12-01 02:27: Withdraw staged GitHub App access on downgrade or Client change, reuse only exact-set Sources, and recheck saved access at renewal. (authoring-run/2a01d657-6779-4c8c-a207-2b9d411282b3 - cbb614f1f3426efb9f59836c25d2d91fece877f5)
-
-- 2026-11-30 16:55: Remove compiled Git image approval. (authoring-run/01a22edc-be90-7bd2-a305-6e44abb9ef13 - c9c04bee05fa664b44f3da1f5128bfda8624cde1)
-
-- 2026-11-26 14:13: Project the repository skill to Codex. (authoring-run/fd01c3e0-3bce-4cdd-aa5d-9f6d48f928f3 - 47627f96cdac8e6b6a0a24bae082e7da6c79491c)
-
-- 2026-11-26 12:46: Trace shared Source PR admission, delivery and skill discovery. (authoring-run/dec7b2c1-c11c-4d88-b5d3-975fea2fe1fd - 4866499d13714a97fc5cade0f0d1cb915d1adbfc, authoring-run/5833b956-d69b-4c7f-9d9b-ad44b61052c6 - 8e891c9a583e1412aff1b7b1d0a603a55039748f)
-
-- 2026-11-24 17:19: Trace the lifetime of Source-backed Git authorization. (authoring-run/5ab9f2fd-bf55-4e30-a445-a5a432c3b796 - 936baaa9652b5008437647a818ad3c09eed317f1)
-
-- 2026-11-20 16:39: Point repository binding and standing approval checks to the policy module. (authoring-run/7a822e28-b4b9-453a-ae0d-313b27e85a4e - 571102147928317ea943b955070e901086ad1503)
-
-- 2026-11-18 23:36: Trace predecessor expiry. (authoring-run/1133838b-9b9c-4205-879f-1ec640b33f0e - 30fb467c88fedb0479c6970366f8014edeffba17)
-
-- 2026-11-16 13:30: Trace the worker-side installation check and reply limits. (authoring-run/e9ccbf5f-ad37-4b03-80d1-9af4109c533d - 7a8e52f38b378151c8c08ef1b6dd466ab24834bb)
-
-- 2026-11-12 12:38: Admit GitHub CLI authentication discovery under current API grants. (authoring-run/1e8e6ab1-7c1b-4d49-a362-2dc060e32bbb - aea0cb5113e006f7aeee9d5e2a04b504232bbead)
-
-- 2026-11-12 11:35: Keep the separately registered Installation option in a maximum-size catalog. (authoring-run/8318a8cc-bd10-4d1f-8290-56ee2f90a929 - bd0b21f805f8f2e76654c933a15bc31e0d4d44e1)
-
-- 2026-11-12 00:58: Document worker binding startup and retry. (authoring-run/93133b1c-f1c2-4bf8-859a-a8594e012fca - 63a65bbca29f4aac3bbd9e86c734947e4cc31943)
-
-- 2026-11-10 11:39: Trace scoped GitHub CLI draft request validation. (authoring-run/c50e0843-88eb-48ee-9b60-f931b56fa440 - e8131a4495a3dd34f02bf6f9a5107c994568a313)
-
-- 2026-11-10 07:56: Merge repository flow. (authoring-run/38bf80b2-72d7-4de5-8ae3-6f161a5a5296 - 71d4ad6cdb9587a86c46c64c661a9009d413e51f)
-
-- 2026-11-10 02:09: Trace built-in repository policy. (authoring-run/a84609c2-f340-4cbc-b986-39550c4c7b2e - 83c78fb0c2ed8524d906cca60845bc9141424000)
 
 [Earlier changes](agent-repository-credentials/history.md)

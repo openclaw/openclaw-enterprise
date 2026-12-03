@@ -6,6 +6,11 @@ checks, and recovery after a failed or rejected save.
 
 ## Discover and select repositories
 
+With [Console-managed GitHub access](../../guides/repository-credentials.md#assign-repositories),
+an Installation administrator assigns the Client and GitHub account first.
+An Agent editor can then choose repositories within the Namespace assignments.
+If a name or permission changes, refresh and review the selection before deployment.
+
 Leave repositories unselected for a model-only Agent, including when a Git
 Credential Proxy is configured. Selected repositories require approved access
 and their configured enforcement.

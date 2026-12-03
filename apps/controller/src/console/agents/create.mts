@@ -3601,9 +3601,14 @@ function renderAgentForm(
         nextStatus =
           "Credential Sources require a ready Namespace. Saving the Agent is unavailable until then.";
       } else if (!modeUnavailable && repositories.scoped()) {
-        nextStatus = repositories.hasValidSelection()
-          ? "Save the Agent and its GitHub access as a draft. OCE prepares the credential Source when you deploy."
-          : "Select a GitHub App Client and approved repository access before saving the Agent draft.";
+        if (!repositories.hasValidSelection()) {
+          nextStatus =
+            "Select a GitHub App Client and approved repository access before saving the Agent draft.";
+        } else {
+          nextStatus = repositories.bindings().length
+            ? "Save the Agent and its GitHub access as a draft. OCE prepares the credential Source when you deploy."
+            : "Save this account on the draft. The Agent has no GitHub access until an editor selects repositories and the draft is deployed.";
+        }
       } else if (!modeUnavailable && directCredentialSources.hasRows()) {
         // Direct rows take the draft path even where the Installation provisions on create.
         nextStatus =

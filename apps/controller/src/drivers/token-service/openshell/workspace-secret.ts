@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import type {
   CredentialClientSecretInstance,
   CredentialClientSecretRegistration,
+  GitHubAppClientSecretInstance,
   Namespace,
   OAuthClientSecretInstance,
 } from "@openclaw-enterprise/contracts";
@@ -355,6 +356,23 @@ export class OpenShellClientSecrets {
       conflict();
     }
     return this.readValue(client, signal);
+  }
+
+  /** Reveal binds by name. Sign only after rechecking the same owned Secret and version. */
+  async signGitHubApp(
+    client: GitHubAppClientSecretInstance & { readonly allowedTokenUrls: readonly string[] },
+    sign: (key: string) => string,
+    signal: AbortSignal,
+  ) {
+    if (
+      client.kind !== "github-app" ||
+      secretEndpointDigest(checkedEndpoints(client)) !== registration(client).endpoints
+    ) {
+      conflict();
+    }
+    const value = await this.readValue(client, signal);
+    signal.throwIfAborted();
+    return sign(value);
   }
 
   private async readValue(client: CredentialClientSecretInstance, signal: AbortSignal) {

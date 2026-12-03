@@ -13,6 +13,7 @@ import {
 } from "../../access/delivery.ts";
 import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
+import { maxGitHubPolicyRepositories } from "@openclaw-enterprise/contracts";
 import type {
   AdmittedRepositoryBinding,
   CredentialInjectionRule,
@@ -75,6 +76,8 @@ export interface GitHubInstallationAccess {
 }
 
 export interface GitHubRepositoryRegistry {
+  /** Live limits change independently. The revision freezes granted routes separately. */
+  readonly live?: true;
   readonly version: 1;
   readonly backendId: string;
   readonly providerInstanceId: string;
@@ -176,7 +179,7 @@ function validateInstallationAccess(value: unknown): GitHubInstallationAccess {
 export function validateGitHubRepositoryRegistry(
   value: unknown,
   expectedBackendId?: string,
-  options: { readonly allowNameOnlyNativeRepositories?: boolean } = {},
+  options: { readonly allowNameOnlyNativeRepositories?: boolean; readonly live?: boolean } = {},
 ): GitHubRepositoryRegistry {
   const root = object(value, [
     "version",
@@ -210,7 +213,7 @@ export function validateGitHubRepositoryRegistry(
     : undefined;
   let namespaceRows = installationAccess?.namespaces.length ?? 0;
   // Administrators can register the App before granting access to any repositories.
-  const entries = array(root.repositories, 1000, 0);
+  const entries = array(root.repositories, maxGitHubPolicyRepositories, 0);
   const repositories = entries.map((candidate) => {
     const entry = object(candidate, ["repositoryRef", "repositoryId", "repository", "namespaces"]);
     const namespaces = array(entry.namespaces, 128).map((candidatePolicy) => {
@@ -381,6 +384,7 @@ export function validateGitHubRepositoryRegistry(
     version: 1,
     backendId,
     providerInstanceId: text(root.providerInstanceId),
+    ...(options.live && { live: true as const }),
     appId: numericId(root.appId),
     githubInstallationId: numericId(root.githubInstallationId),
     maximumDurationSeconds,
@@ -628,28 +632,42 @@ export function resolveGitHubRepositoryBinding(
   }
   // Policy changes cannot preserve an earlier grant merely by retaining an operator label.
   const repositoryId = githubRepositoryGrantRepositoryId(repository);
-  const grantId = registryGrantId(registry, {
+  const identity = {
     repositoryRef,
     repositoryId,
     repository: repository.repository,
     namespaceId,
-    allowedProfiles: policy.profiles,
-    ...(policy.pushRefAllowlist === undefined ? {} : { pushRefAllowlist: policy.pushRefAllowlist }),
-    profile: selectedProfile,
-    ...(policy.pullRequestBase === undefined ? {} : { pullRequestBase: policy.pullRequestBase }),
-    ...(policy.draftPullLimit === undefined ? {} : { draftPullLimit: policy.draftPullLimit }),
-    permissions: repositoryTransportPermissions(policy, selectedProfile),
-    scopedRest: scopedRestPermissions(policy),
-    // Bind restrictions even if they currently permit no routes.
-    ...(policy.apiLimits && { apiLimits: policy.apiLimits }),
-    ...(policy.nativeGit === "v1" && { nativeGit: "v1" as const }),
-    capabilityPolicy:
-      policy.transport === "git-only"
-        ? gitOnlyCapabilityPolicy
-        : policy.transport === "git-and-draft-pr"
-          ? draftPullCapabilityPolicy
-          : githubCapabilityPolicy,
-  });
+  };
+  // For live policy, compare the immutable identity here. The Source and the
+  // revision's exact routes are checked against current limits on each delivery.
+  const grantId = registryGrantId(
+    registry,
+    registry.live
+      ? { ...identity, profile: selectedProfile }
+      : {
+          ...identity,
+          allowedProfiles: policy.profiles,
+          ...(policy.pushRefAllowlist === undefined
+            ? {}
+            : { pushRefAllowlist: policy.pushRefAllowlist }),
+          profile: selectedProfile,
+          ...(policy.pullRequestBase === undefined
+            ? {}
+            : { pullRequestBase: policy.pullRequestBase }),
+          ...(policy.draftPullLimit === undefined ? {} : { draftPullLimit: policy.draftPullLimit }),
+          permissions: repositoryTransportPermissions(policy, selectedProfile),
+          scopedRest: scopedRestPermissions(policy),
+          // Bind restrictions even if they currently permit no routes.
+          ...(policy.apiLimits && { apiLimits: policy.apiLimits }),
+          ...(policy.nativeGit === "v1" && { nativeGit: "v1" as const }),
+          capabilityPolicy:
+            policy.transport === "git-only"
+              ? gitOnlyCapabilityPolicy
+              : policy.transport === "git-and-draft-pr"
+                ? draftPullCapabilityPolicy
+                : githubCapabilityPolicy,
+        },
+  );
   return Object.freeze({
     repositoryRef,
     profile: selectedProfile,
@@ -908,6 +926,7 @@ function narrowGitHubRepositorySourcePermissions(
   const workflows = contents === "write" && permissions.workflows === "write" ? "write" : undefined;
   const createPullRequests =
     contents === "write" &&
+    permissions.pull_requests === "write" &&
     selected.some(({ policy }) => scopedRestPermissions(policy)?.createPullRequests === true);
   return canonicalPermissions({
     metadata: "read",
@@ -999,6 +1018,7 @@ export function resolveSelectedRepositoryScope(
     return { repo, policy };
   });
   const { permissions, repositories } = repositoryCredentialScope(
+    registry,
     selected.map(({ repo, policy }) => ({ repository: repo, policy })),
   );
   const scopedRest: RepositoryGitRestAuthority[number][] = selected.flatMap(({ repo, policy }) => {
@@ -1039,7 +1059,7 @@ export function resolveGitHubRepositorySourceScope(
     }
     return resolved;
   });
-  const { repositories, permissions } = repositoryCredentialScope(selected);
+  const { repositories, permissions } = repositoryCredentialScope(registry, selected);
   return {
     repositories,
     permissions: narrowGitHubRepositorySourcePermissions(selected, permissions),
@@ -1047,14 +1067,22 @@ export function resolveGitHubRepositorySourceScope(
 }
 
 function repositoryCredentialScope(
+  registry: GitHubRepositoryRegistry,
   selected: readonly NonNullable<ReturnType<typeof resolveRepositoryNamespacePolicy>>[],
 ) {
-  const permissions = selected[0]?.policy.permissions;
-  if (
-    !permissions ||
-    selected.some(({ policy }) => !isDeepStrictEqual(policy.permissions, permissions))
-  ) {
+  let permissions = selected[0]?.policy.permissions;
+  if (!permissions) {
     throw new Error("selected-repository-permissions-differ");
+  }
+  if (selected.some(({ policy }) => !isDeepStrictEqual(policy.permissions, permissions))) {
+    if (!registry.live) {
+      throw new Error("selected-repository-permissions-differ");
+    }
+    // An existing reader still fits when one Namespace limit changes. A live
+    // token can use only the operations common to all members. Different live
+    // maps cannot all include PR publication, which also requires Git Write.
+    const write = selected.every(({ policy }) => policy.permissions?.contents === "write");
+    permissions = Object.freeze({ metadata: "read", contents: write ? "write" : "read" });
   }
   const repositories = selected.map(({ repository: { repositoryId, repository } }) =>
     Object.freeze({ ...(repositoryId === undefined ? {} : { repositoryId }), repository }),

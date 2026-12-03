@@ -5,6 +5,29 @@ Build from the repository root with `pnpm storybook:install` and
 for example with `python3 -m http.server 6006 --bind 127.0.0.1 --directory
 scripts/console-storybook/dist/site` (on one line).
 
+## GitHub App discovery
+
+These stories simulate GitHub and OCC. Use an inert text file named `sample.pem`.
+Never enter a real key. Repeat the account review and repository edit at phone width.
+
+1. In **Pages / Credentials / Connect a GitHub App**, enter App ID `12345` and
+   choose the file. Select **Verify App**. Check that nothing is selected and the
+   suspended account is unavailable. Cancel and repeat. Approve only `acme`.
+2. Register the Client. Open `acme/site`, set the Installation limit to Write,
+   assign Engineering Read and save. Reopen the repository to check both levels.
+   Leave `acme/payroll` unassigned.
+3. In **Manage GitHub repositories**, use **All installations → Review installations** to
+   add another account. Check that it has no assigned repositories.
+4. Try **No GitHub installations**, **GitHub preview failed** and **Verifying a
+   GitHub App**. Check retry and cancellation. In **OpenShell discovery
+   unavailable**, remove saved access. Open registration and check its Namespace
+   choices and reveal warning. **Register a configured GitHub App with OpenShell**
+   also limits GitHub Clients to Namespaces. Switch to OAuth to check its own scopes.
+5. In **Pages / Create Agent / Assigned GitHub repositories**, check the account,
+   repository name and Read-only selection. Remove and reselect the repository.
+
+## Repository profiles
+
 Open these maintained stories under **Pages / Agent detail**:
 
 | Story ID                                                | Fixture scenario                 | Check                                                          |

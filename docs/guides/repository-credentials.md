@@ -13,12 +13,57 @@ and do not require the legacy egress proxy.
 
 ## Set GitHub App access for an OpenShell Agent
 
-Select TokenService, the paired OpenShell Sandbox and Credential Proxy, and the
-GitHub Backend with its approved repository registry. Register an eligible GitHub
-App Client, select repositories and access levels on the Agent, then deploy. Follow
-the [native Git walkthrough](repository-credentials/openshell-git-push.md) for setup,
-verification, and renewal. The admitted Repository grant stays valid until withdrawal
-or its explicit deadline; the GitHub installation token has a separate expiry.
+Use the [native Git walkthrough](repository-credentials/openshell-git-push.md) to
+set up TokenService, the paired Sandbox and Credential Proxy, and the GitHub Backend.
+Install the App on the GitHub accounts that own your repositories.
+
+### Register the App
+
+An Installation administrator opens **Credentials → Credential clients → Register client**.
+Select **GitHub App**. The available scopes depend on TokenService. OpenShell custody
+requires a ready Namespace.
+
+With OpenShell custody, review operator access before registration. Discovery after
+registration requires `RevealSecret`. It lets authorized operators read secrets
+across the entire Gateway. OCC reads the signing key into memory for discovery.
+Registration leaves this setting unchanged.
+
+1. Enter the numeric **GitHub App ID** and choose the private key file. Select **Verify App**.
+   If the form shows a fixed App and token URL, this Installation uses configured
+   Git. Follow the configured registration instructions in the native Git walkthrough.
+2. Check the account names, permissions and exact token URLs. Select the installations
+   to approve. You can cancel here without storing the key. The file selection expires
+   after five minutes.
+3. Select **Register client**. If the reply is lost, check **Credential clients** before
+   retrying. A pending registration can still complete.
+
+### Assign repositories
+
+From the saved Client, select **Manage repositories**. Choose a GitHub account
+if more than one is approved. To change approvals, select **All installations**
+and then **Review installations**. For a new OpenShell token URL, register another
+Client with the key file. **Rotate** replaces the key and keeps the approved URLs.
+
+1. Open a repository, such as `acme/site`. Set the **Installation limit**. This
+   maximum applies to every Client that uses the repository.
+2. Assign each Namespace that needs access. For example, set the limit to **Write**
+   and give Engineering **Read**. Grant pull request creation only if needed and
+   available. Select **Save repository access**.
+3. As an Installation administrator, open **Repositories** on a new or existing
+   Agent draft. Choose the account and Client. To let an editor pick repositories
+   later, check **Assign this account to the Agent** and save the draft. This
+   assignment alone gives the Agent no repository access.
+4. Select repositories by name or ask the authorized editor to select them.
+   Each starts with **Read-only Git**. Use one account and one Git access level
+   for the version.
+5. Save the draft and select **Deploy new version**. If access changed, review
+   the current choices. Remove obsolete selections and explicitly select any
+   replacements. Verify Git access from the deployed Agent.
+
+If GitHub is unavailable, **Review saved access** lets you remove grants.
+Removing an Installation limit removes assignments across Clients. Existing
+access can continue until the Worker completes withdrawal. Revoke access at
+GitHub for urgent containment.
 
 ## Use the prepared repository sender
 

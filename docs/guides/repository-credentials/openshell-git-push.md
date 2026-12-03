@@ -29,7 +29,7 @@ with OpenShell custody remains unverified.
   before deploying. Save repository policy before the first deployment.
 - Use an approved test repository with an initial commit. Install a GitHub App
   with **Contents write** and **Metadata read** on that repository. Keep its
-  App and installation IDs for the registry and its PEM signing key for registration.
+  numeric App ID and PEM signing key for registration.
 - Use an Installation administrator for setup. In the operator shell, check
   `gh auth status` with a GitHub account approved to read the test repository.
 
@@ -37,7 +37,14 @@ with OpenShell custody remains unverified.
 
 ## 1. Configure Source-backed repository access
 
-Select the GitHub Backend with `repository.id` and
+For Console setup, [configure the GitHub Backend](../../reference/backends.md#github-repository-credentials)
+without a registry. [Register the App and assign repositories](../repository-credentials.md#register-the-app).
+With OpenShell custody, review the [Gateway reveal setting](../../reference/credential-sources/openshell.md#github-app-custody)
+first. After assigning access, continue with [the Agent](#2-grant-the-agent-access-and-deploy).
+
+### Use a configured registry
+
+If you keep repository policy in a file, select the GitHub Backend with `repository.id` and
 `repository.configuration.sessionDurationSeconds`. Set `appId` and
 `githubInstallationId` once in the registry. They apply to all its repositories.
 In Helm, set `repositoryCredentials.registryConfigMapName` to the registry
@@ -48,7 +55,7 @@ You can configure repositories now or register the key first. To start without
 repository access, set `"repositories": []` and omit `installationAccess`.
 Start the API and Worker with the same registry.
 
-### Register the Client
+### Register the configured Client
 
 As Installation administrator, open **Credentials → Credential clients → Register
 client**. Select **GitHub App** and choose the Agent's Namespace. With OCC custody
@@ -66,7 +73,7 @@ For API registration, read `meta.githubAppRegistration` from
 as `expectedTokenUrl` on `POST /credential-clients`. The Console sends both.
 OCC rejects a mismatch before verifying or storing the key.
 
-### Configure the repository
+### Configure the repository in the registry
 
 With OpenShell custody, set `repository` to
 `OWNER/REPO` and `repositoryId` to the numeric ID as a string in the approved
@@ -78,6 +85,8 @@ and `metadata: read`. Set `access: write` in the
 
 If you changed the registry or ceiling, restart the API and Worker to load the settings.
 You can keep the same Client.
+
+### Check network access for either setup
 
 Check the Sandbox's default network rules. Remove any rule that overlaps
 the managed GitHub routes, such as an unrestricted grant for `/usr/bin/git`

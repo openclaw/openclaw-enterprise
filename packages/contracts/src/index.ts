@@ -331,7 +331,7 @@ export interface ChatGPTBackendDefinition {
 export interface GitHubRepositoryCredentialBackendDefinition {
   readonly id: string;
   readonly type: "github";
-  readonly configuration: { readonly registryPath: string };
+  readonly configuration: { readonly registryPath?: string };
   readonly drivers: { readonly repo: string };
 }
 

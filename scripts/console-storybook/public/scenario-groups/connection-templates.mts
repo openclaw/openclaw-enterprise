@@ -3,6 +3,13 @@ import type { StoryAction } from "../../story-action.mts";
 
 const editGoogle = { selector: '[aria-label="Edit Google OAuth"]', click: true } as const;
 const editMcp = { selector: '[aria-label="Edit Support MCP"]', click: true } as const;
+const registerApp = [
+  click("Register client"),
+  { selector: "#credential-client-kind", value: "github-app" },
+];
+const manageApp: StoryAction[] = [
+  { selector: 'button[aria-label="Manage repositories for Release automation"]', click: true },
+];
 const openTemplate = [click("Create connection template")];
 const discoverMcp = [
   ...openTemplate,
@@ -135,6 +142,73 @@ export const connectionTemplateScenarios = {
     actions: [editMcp],
     description:
       "The saved template has no callback URL. Configure the public origin before connecting accounts.",
+  },
+  credentialsDiscoverGitHubApp: {
+    group: "Pages/Credentials",
+    name: "Connect a GitHub App",
+    path: "/console/credentials/credential-clients",
+    oauthCatalog: "discovery-register",
+    actions: registerApp,
+    description:
+      "Simulated discovery. Use an inert text file with a .pem extension. Never supply a real key.",
+    steps: [
+      "Enter 12345 and choose the sample file. Verify the App and select only acme. Check the suspended account and exact token URL.",
+      "Register the Client. Open acme/site, set the Installation limit to Write, assign Engineering Read and save. Leave payroll unapproved.",
+    ],
+  },
+  credentialsDiscoverEmpty: {
+    group: "Pages/Credentials",
+    name: "No GitHub installations",
+    path: "/console/credentials/credential-clients",
+    oauthCatalog: "discovery-empty",
+    actions: registerApp,
+    description:
+      "Use 12345 and an inert .pem file. Verification succeeds but there is no installation to register.",
+  },
+  credentialsDiscoverFailed: {
+    group: "Pages/Credentials",
+    name: "GitHub preview failed",
+    path: "/console/credentials/credential-clients",
+    oauthCatalog: "discovery-failed",
+    actions: registerApp,
+    description:
+      "Use 12345 and an inert .pem file. Check that the failed preview clears the file and permits another attempt.",
+  },
+  credentialsDiscoverLoading: {
+    group: "Pages/Credentials",
+    name: "Verifying a GitHub App",
+    path: "/console/credentials/credential-clients",
+    oauthCatalog: "discovery-loading",
+    actions: registerApp,
+    description:
+      "Enter 12345, choose an inert .pem file and verify. This preview stays pending. Cancel and reopen the dialog to check that the file is gone.",
+  },
+  credentialsOpenShellGitHub: {
+    group: "Pages/Credentials",
+    name: "Register a configured GitHub App with OpenShell",
+    path: "/console/credentials/credential-clients",
+    oauthCatalog: "configured-openshell",
+    actions: registerApp,
+    description:
+      "OpenShell supports Namespace GitHub App Clients. Check the available Namespaces, then switch to OAuth to see its separate availability choices.",
+  },
+  credentialsManageGitHub: {
+    group: "Pages/Credentials",
+    name: "Manage GitHub repositories",
+    path: "/console/credentials/credential-clients",
+    oauthCatalog: "discovery-manage",
+    actions: manageApp,
+    description:
+      "Review the saved Installation limit and narrower Engineering assignment for acme/site. Go back and review the App installations to approve another account.",
+  },
+  credentialsGitHubUnavailable: {
+    group: "Pages/Credentials",
+    name: "OpenShell discovery unavailable",
+    path: "/console/credentials/credential-clients",
+    oauthCatalog: "discovery-unavailable",
+    actions: manageApp,
+    description:
+      "Stored-key discovery fails. Review saved access, withdraw the Engineering assignment and check the warning before removing an Installation limit.",
   },
   credentialsRegisterGitHubApp: {
     group: "Pages/Credentials",
@@ -322,6 +396,13 @@ export const connectionTemplateScenarios = {
       | "mcp-without-iss"
       | "error"
       | "unconfirmed-save"
+      | "discovery-register"
+      | "discovery-manage"
+      | "discovery-empty"
+      | "discovery-failed"
+      | "discovery-loading"
+      | "discovery-unavailable"
+      | "configured-openshell"
       | "github-app-verification-failed"
       | "github-app-namespaces";
     readOnlyPermissionSummary?: true;

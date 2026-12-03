@@ -5,15 +5,15 @@ import type {
 } from "@openclaw-enterprise/contracts";
 import {
   ResourceStateConflictError,
-  ScopeViolationError,
   TokenServiceSourceInputError,
   type PlatformReadView,
-  type PlatformUnitOfWork,
 } from "@openclaw-enterprise/occ";
 import { GITHUB_APP_INSTALLATION_STRATEGY } from "../../../backends/openshell/gateway-client.ts";
+import { createGitHubDiscovery } from "../github-app-discovery.ts";
 import { createGitHubAppSourceIssuer, type GitHubAppSourceIssuer } from "../github-app-issuer.ts";
 import {
   admitGitHubAppSourceScope,
+  githubAppEnrollment,
   requireInstallationTokenUrl,
   isGitHubAppSourceScopeCurrent,
   qualifyGitHubAppSourceScopeWithCeiling,
@@ -27,8 +27,10 @@ type Source = Readonly<GitHubAppInstallationCredentialSource>;
 type Clients = PlatformReadView["credentialClients"];
 type Client = Awaited<ReturnType<Clients["find"]>>;
 
-/** OCC admits a fixed scope. Only the Gateway uses the registered key for issuance. */
+/** OCC uses the key for discovery. The Gateway issues and renews Source credentials. */
 export class OpenShellGitHub {
+  readonly verifyKey;
+  readonly discovery;
   private readonly issuer: GitHubAppSourceIssuer;
   private readonly options: OpenShellTokenServiceOptions;
   private readonly clients: OpenShellClientSecrets;
@@ -37,18 +39,16 @@ export class OpenShellGitHub {
     this.options = options;
     this.clients = clients;
     this.issuer = createGitHubAppSourceIssuer(options.githubAppIssuerOptions);
+    this.verifyKey = this.issuer.verifySigningKey;
+    this.discovery = createGitHubDiscovery(this.issuer, (client, signal) =>
+      clients.signGitHubApp(client, (key) => this.issuer.sign(client.appId, key), signal),
+    );
   }
 
   get registration() {
-    return this.options.githubApp && this.issuer.registration(this.options.githubApp.registry);
-  }
-
-  async verifyKey(appId: string, key: string, signal: AbortSignal) {
-    try {
-      await this.issuer.verifySigningKey(appId, key, signal);
-    } catch {
-      throw new ScopeViolationError("The GitHub App identity could not be verified.");
-    }
+    return this.options.githubApp && !this.options.githubAppPolicy
+      ? this.issuer.registration(this.options.githubApp.registry)
+      : undefined;
   }
 
   private checkedClient(client: Client, source: Source) {
@@ -65,15 +65,18 @@ export class OpenShellGitHub {
       ownershipConflict();
     }
     const endpoint = this.issuer.installationTokenUrl(source.scope.installationId);
-    requireInstallationTokenUrl(client.allowedTokenUrls, endpoint);
+    requireInstallationTokenUrl(client, endpoint, !!this.options.githubAppPolicy);
     return { client: { ...client, tokenServiceInstanceId }, workspaceId, endpoint };
   }
 
-  private assertCurrent(source: Source) {
-    const config = this.options.githubApp;
+  private async assertCurrent(source: Source, view: PlatformReadView) {
+    const config = await githubAppEnrollment(
+      view,
+      this.options.githubAppPolicy ?? this.options.githubApp,
+      source,
+      source.scope.installationId,
+    );
     if (
-      !config ||
-      source.state !== "ready" ||
       source.tokenServiceInstanceId !== this.options.tokenServiceInstanceId ||
       !isGitHubAppSourceScopeCurrent(source, config.registry, config.repositoryNetworkPolicyCeiling)
     ) {
@@ -81,22 +84,28 @@ export class OpenShellGitHub {
     }
   }
 
-  async assertScope(source: Source, clients: Clients) {
-    this.assertCurrent(source);
-    const client = await clients.find(source.clientId);
+  async assertScope(source: Source, view: PlatformReadView) {
+    if (source.state !== "ready") {
+      throw new ResourceStateConflictError("The GitHub App Source is unavailable.");
+    }
+    await this.assertCurrent(source, view);
+    const client = await view.credentialClients.find(source.clientId);
     if (this.checkedClient(client, source).workspaceId !== source.backendRef?.workspaceId) {
       ownershipConflict();
     }
   }
 
-  source(
+  async source(
+    view: PlatformReadView,
     ref: CredentialSourceReference,
     input: Extract<SourceRegistrationInput, { type: "github-app-installation" }>,
-  ): GitHubAppInstallationCredentialSource {
-    const config = this.options.githubApp;
-    if (!config) {
-      throw new ResourceStateConflictError("GitHub App Source enrollment is unavailable.");
-    }
+  ): Promise<GitHubAppInstallationCredentialSource> {
+    const config = await githubAppEnrollment(
+      view,
+      this.options.githubAppPolicy ?? this.options.githubApp,
+      input,
+      input.installationId,
+    );
     const scope = qualifyGitHubAppSourceScopeWithCeiling(
       admitGitHubAppSourceScope(input, config.registry),
       config.repositoryNetworkPolicyCeiling,
@@ -121,13 +130,8 @@ export class OpenShellGitHub {
     );
   }
 
-  async buildRefreshConfig(
-    source: Source,
-    clients: PlatformUnitOfWork["credentialClients"],
-    workspace: string,
-    signal: AbortSignal,
-  ) {
-    const { client, endpoint } = this.checkedClient(await clients.lock(source.clientId), source);
+  async buildRefreshConfig(source: Source, locked: Client, workspace: string, signal: AbortSignal) {
+    const { client, endpoint } = this.checkedClient(locked, source);
     const scope = source.scope;
     const privateKey = await this.clients.reference(client, workspace, endpoint, signal);
     return {

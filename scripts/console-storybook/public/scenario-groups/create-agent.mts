@@ -1916,6 +1916,20 @@ export const createAgentProvisioningScenarios = {
     description:
       "The picker shows bidi controls and stray joiners as escapes. It preserves a single joiner between letters, marks, or symbols, and the England, Scotland, and Wales flag sequences. In the Team row, the joiner between A and B is present even if it looks like plain AB.",
   },
+  createAssignedGitHub: {
+    group: "Pages/Create Agent",
+    name: "Assigned GitHub repositories",
+    path: create,
+    modelCredentialSourcePresets: ["openai"],
+    oauthCatalog: "discovery-agent",
+    credentialSourceTypes: modelCredentialSourceTypes,
+    actions: [
+      ...managedStaticForm.slice(0, -1),
+      { selector: 'input[data-repository-ref="7101"]', click: true },
+    ],
+    description:
+      "The only assigned GitHub account appears directly. Engineering can select acme/site for Read-only Git. Unassigned repositories are absent.",
+  },
   createGitHubRepositoryGrants: {
     group: "Pages/Create Agent",
     name: "GitHub repository access",

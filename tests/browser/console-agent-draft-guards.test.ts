@@ -13,8 +13,8 @@ import {
   type PlatformStateStore,
   type NamespaceLifecycleBinding,
 } from "../../packages/occ/src/index.ts";
-import { prepareOpenShellRepositorySource } from "../../apps/controller/src/composition/openshell-credential-admission.ts";
 import { sandboxNamespaceLifecycleBinding } from "../../apps/controller/src/composition/namespace-lifecycle.ts";
+import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
 import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
 import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import type { OpenShellProviderResponse } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
@@ -42,6 +42,7 @@ import { createControlledClock } from "../fixtures/repository-credentials/clock.
 import {
   createGitHubProtocol,
   fixtureAppId,
+  fixtureInstallationId,
 } from "../fixtures/repository-credentials/github/protocol.ts";
 import { createTlsMaterial, listen } from "../fixtures/repository-credentials/process.ts";
 import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
@@ -1100,9 +1101,11 @@ async function repositoryPolicyConsole(
   {
     appId = "123",
     issuer,
+    live = false,
     modelCredentialSourcePresets,
   }: {
     appId?: string;
+    live?: boolean;
     issuer?: ConstructorParameters<typeof OCCTokenServiceDriver>[7];
     modelCredentialSourcePresets?: ReturnType<
       typeof installationControllerOptions
@@ -1147,7 +1150,7 @@ async function repositoryPolicyConsole(
   const installation = await loadedProxyInstallation(t, {
     profile: "repository",
     id: sandboxId,
-    registry,
+    ...(live ? { liveBackendId: registry.backendId } : { registry }),
     tokenService: true,
     createOpenShellBackend: (definition) =>
       createOpenShellBackend(definition, {
@@ -1184,10 +1187,10 @@ async function repositoryPolicyConsole(
         }),
       }),
   });
-  const owner = installation.protectedDriver;
+  const owner = installation.credentialDeliveryRegistration;
   const repositoryRegistry = installation.repositoryRegistry;
-  const { credentialDeliveryRegistration, repositoryAdmission } = installation;
-  assert.ok(owner && credentialDeliveryRegistration && repositoryAdmission);
+  const { repositoryAdmission } = installation;
+  assert.ok(owner && repositoryAdmission);
   t.after(() => owner.close());
   const sandbox = owner.require("sandbox");
   // The controller checks repository permissions, computes admission and saves through HTTP.
@@ -1217,18 +1220,15 @@ async function repositoryPolicyConsole(
       return `${prefix}_${crypto.randomUUID()}`;
     },
     backends: [...backendFixtures, ...installation.installation.backend],
-    repositoryAdmission: {
-      backendId: repositoryAdmission.backendId,
-      policy: repositoryAdmission.policy,
-    },
-    ...(repositoryRegistry && {
-      prepareStagedRepositorySource: (
-        input: Parameters<typeof prepareOpenShellRepositorySource>[1],
-      ) => prepareOpenShellRepositorySource(repositoryRegistry, input),
-    }),
+    repositoryAdmission: live
+      ? repositoryAdmission
+      : {
+          backendId: repositoryAdmission.backendId,
+          policy: repositoryAdmission.policy,
+        },
     ...installationControllerOptions(installation.installation, repositoryRegistry),
     ...(modelCredentialSourcePresets && { modelCredentialSourcePresets }),
-    repositoryNetworkPolicyCeiling: [...grants, limited],
+    ...(!live && { repositoryNetworkPolicyCeiling: [...grants, limited] }),
     sandboxNetworkPolicyCeiling: [
       {
         id: "console-codex-model",
@@ -1238,6 +1238,8 @@ async function repositoryPolicyConsole(
       },
     ],
     agentProvisioning: true,
+    stateOwnedIAM: live,
+    recordOperations: live,
     provisionedPeople: [],
     configurationDriver: createTestConfigurationDriver({
       id: "console-configuration",
@@ -1258,9 +1260,11 @@ async function repositoryPolicyConsole(
   assert.ok(state);
   const compute = controller.selectedDriver("compute");
   namespaceLifecycleBindings.push(sandboxNamespaceLifecycleBinding(compute, sandbox, owner));
-  controller.installDriver(owner, ["sandbox", "credential_proxy", "credential_proxy_delivery"]);
-  controller.registerDriver(repositoryAdmission.policy);
-  controller.selectDriver("repo", repositoryAdmission.policy.id);
+  installSelectedSandboxDrivers(controller, installation);
+  if (!live) {
+    controller.registerDriver(repositoryAdmission.policy);
+    controller.selectDriver("repo", repositoryAdmission.policy.id);
+  }
   const store = controller.selectedDriver("secret").privateSecrets;
   assert.ok(store);
   const instance = await controller.activateTokenServiceInstance(
@@ -1280,6 +1284,7 @@ async function repositoryPolicyConsole(
       registry: repositoryRegistry,
       repositoryNetworkPolicyCeiling: [...grants, limited],
     },
+    repositoryAdmission.live,
   );
   controller.registerDriver(tokenService);
   controller.selectDriver("token_service", tokenService.id);
@@ -1317,6 +1322,7 @@ async function repositoryPolicyConsole(
   const namespace = await fixture.createNamespace("Repository grants", { ready: true });
   assert.equal(namespace.id, namespaceId);
   return {
+    live,
     fixture,
     namespaceId,
     app,
@@ -1347,7 +1353,9 @@ async function openRepositoryCreate(
   await model.press("Tab");
   await openCreateTab(page, "repositories");
   const mode = page.getByLabel("Repository access mode");
-  await mode.waitFor();
+  if (!setup.live) {
+    await mode.waitFor();
+  }
   return { ...setup, page, requests, agents, mode };
 }
 
@@ -1537,6 +1545,155 @@ test("Console saves, reopens, and edits GitHub repository access through Agent-s
     await page.getByLabel(`GitHub access for ${tooling.repository}`).inputValue(),
     "write",
   );
+});
+
+test("Console approves a discovered GitHub account and saves only assigned repositories by stable identity", async (t) => {
+  const clock = createControlledClock();
+  const tls = await createTlsMaterial(t);
+  const github = createGitHubProtocol({
+    clock,
+    repository: "acme/site",
+    repositoryId: "73",
+    additionalPermissions: [{ metadata: "read", contents: "read" }],
+    additionalRepositories: [{ repository: "acme/payroll", repositoryId: "74" }],
+  });
+  const account = github.installations[0]!;
+  github.installations.push({
+    ...account,
+    id: 42,
+    account: { ...account.account, id: 2, login: "example" },
+    target_id: 2,
+  });
+  const apiOrigin = await listen(t, createServer(tls, github.handleRequest));
+  const setup = await repositoryPolicyConsole(t, {
+    live: true,
+    issuer: { apiOrigin, ca: tls.cert, clock },
+  });
+  const { fixture, namespaceId } = setup;
+  const { page } = await newPage(t, fixture);
+  await login(page, fixture, "/console/credentials/credential-clients?namespace=" + namespaceId);
+  await page.getByRole("button", { name: "Register client", exact: true }).waitFor();
+  await page.clock.install();
+  const form = page.getByRole("dialog", { name: "Register credential client" });
+  const file = form.getByLabel("Private key file");
+  const verify = async () => {
+    await file.setInputFiles({
+      name: "app.pem",
+      mimeType: "application/x-pem-file",
+      buffer: Buffer.from(github.privateKey.export({ type: "pkcs8", format: "pem" })),
+    });
+    await form.getByRole("button", { name: "Verify App" }).click();
+    await form.getByLabel("acme installation " + fixtureInstallationId).waitFor();
+  };
+  const open = async () => {
+    await page.getByRole("button", { name: "Register client", exact: true }).click();
+    await form.getByLabel("Client type").selectOption("github-app");
+    await form.getByLabel("GitHub App ID").fill(fixtureAppId);
+    await verify();
+  };
+  await open();
+  const register = form.getByRole("button", { name: "Register client", exact: true });
+  assert.equal(await register.isDisabled(), true);
+  await page.clock.fastForward(300_001);
+  await form.getByText(/key selection expired/).waitFor();
+  assert.equal(await file.inputValue(), "");
+  await verify();
+  await form.getByRole("button", { name: "Cancel" }).click();
+  assert.deepEqual((await fixture.request("GET", "/credential-clients")).data, []);
+
+  await open();
+  await form.getByLabel("acme installation " + fixtureInstallationId).check();
+  assert.equal(await form.getByLabel("example installation 42").isChecked(), false);
+  // Lose the reply after the real server commits. Reconcile by registration ID
+  // without resending the key or creating a duplicate Client.
+  await page.route(
+    fixture.origin + "/credential-clients",
+    async (route) => {
+      const response = await route.fetch();
+      assert.equal(response.status(), 201);
+      await route.abort();
+    },
+    { times: 1 },
+  );
+  await register.click();
+  const access = page.getByRole("dialog", { name: "GitHub repository access" });
+  await access.getByRole("button", { name: /acme\/site/ }).click();
+  const clients = (await fixture.request("GET", "/credential-clients")).data;
+  assert.equal(clients.length, 1);
+  assert.deepEqual(clients[0].allowedTokenUrls, [
+    apiOrigin + "/app/installations/" + fixtureInstallationId + "/access_tokens",
+  ]);
+  await access.getByLabel("Installation limit").selectOption("write");
+  await access.getByLabel("Repository grants", { exact: true }).selectOption("read");
+  await access.getByRole("button", { name: "Save repository access" }).click();
+  await access.getByText("Saved access for acme/site.").waitFor();
+  await access.getByRole("button", { name: "Close" }).click();
+
+  const { page: editor, agents } = await openRepositoryCreate(t, setup);
+  // The administrator can assign the account without selecting any repository.
+  await editor.getByLabel(/Assign this account to the Agent/).check();
+  const created = responseTo(editor, "POST", fixture.origin + agents);
+  await editor.getByRole("button", { name: "Save Agent draft" }).click();
+  const reply = await created;
+  assert.equal(reply.status(), 201, await reply.text());
+  const agent = (await reply.json()).data;
+  assert.equal(agent.repositoryAccess.githubAppClientId, clients[0].id);
+  assert.equal(agent.repositoryAccess.githubInstallationId, fixtureInstallationId);
+  assert.deepEqual(agent.repositoryAccess.repositories, []);
+  await editor.waitForURL(/\/console\/agents\/[^/?]+\?revision=draft/);
+
+  // An ordinary editor can choose from the assignment without managing Clients.
+  const member = await fixture.createNamespaceMember("repository-editor", namespaceId, [
+    ...MEMBER_WRITE,
+    ["operate", "credential_source"],
+    ["read", "credential_source"],
+  ]);
+  const { page: memberPage } = await newPage(t, fixture);
+  const draft = String(detailUrl(fixture, namespaceId, agent.id, "draft", "repositories"));
+  await login(memberPage, fixture, draft, member.credentials);
+  await repositoryCheckbox(memberPage, "acme/site").check();
+  assert.equal(await repositoryCheckbox(memberPage, "acme/payroll").count(), 0);
+  assert.deepEqual(
+    await memberPage.getByLabel("GitHub access for acme/site").locator("option").allTextContents(),
+    ["Read-only Git"],
+  );
+  const saved = responseTo(memberPage, "PATCH", fixture.origin + agents + "/" + agent.id);
+  await memberPage.getByRole("button", { name: "Save repository access" }).click();
+  const assignment = await saved;
+  assert.equal(assignment.status(), 200, await assignment.text());
+  await memberPage.getByText("Repository access saved.").waitFor();
+  // Live selection already fixes the Git grant. A second network editor would
+  // offer conflicting permissions the deployment cannot accept.
+  assert.equal(await memberPage.getByRole("button", { name: "Manage permissions" }).count(), 0);
+  const selections = (await assignment.json()).data.repositoryAccess.repositories;
+  assert.equal(selections.length, 1);
+  const selected = selections[0];
+  assert.equal(selected.repositoryRef, "73");
+  assert.equal(selected.repository, "acme/site");
+  assert.equal(selected.access, "read");
+
+  // Reach real admission through Deploy. This fixture stops before Worker activation.
+  await editor.reload();
+  const deployment = responseTo(
+    editor,
+    "POST",
+    fixture.origin + agents + "/" + agent.id + "/deploy",
+  );
+  await editor.getByRole("button", { name: "Deploy new version", exact: true }).click();
+  const admitted = await deployment;
+  assert.equal(admitted.status(), 202, await admitted.text());
+  await editor.getByText("Read-only admitted snapshot.").waitFor();
+  await editor.getByText("acme/site · Read-only Git", { exact: true }).waitFor();
+
+  // A name change must not silently approve a new path when the draft reopens.
+  github.setRepositories([{ repositoryId: "73", repository: "acme/renamed" }]);
+  await memberPage.goto(draft);
+  await memberPage.getByRole("button", { name: "Remove acme/site" }).click();
+  const removed = responseTo(memberPage, "PATCH", fixture.origin + agents + "/" + agent.id);
+  await memberPage.getByRole("button", { name: "Save repository access" }).click();
+  const update = await removed;
+  assert.equal(update.status(), 200, await update.text());
+  assert.deepEqual((await update.json()).data.repositoryAccess, agent.repositoryAccess);
 });
 
 test("Create Agent saves a Source-backed draft when eligible GitHub repositories stay unchecked", async (t) => {

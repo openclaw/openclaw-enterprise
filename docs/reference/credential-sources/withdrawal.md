@@ -50,6 +50,18 @@ reference clears. Manually enrolled Sources remain until you delete them.
 OpenShell renews independently while the Provider exists. Issued tokens can
 remain valid at GitHub until expiry.
 
+For [Console-managed Git](../repository-credentials/access-levels.md#console-managed-access),
+a narrower approval blocks new use when OCC saves it. OCC learns of GitHub
+changes only when it checks access, for example during discovery, deployment
+or Worker preparation. An incomplete lookup blocks that request. OCC cannot
+infer removal from an outage. Independent OpenShell renewal does no OCC check.
+
+On a saved reduction or confirmed loss, OCC records withdrawal for affected
+queued and running revisions. The Worker removes their access. Eligible peers
+can keep sharing the Source. You need not withdraw each Source manually.
+Reapproval requires a new deployment for withdrawn revisions. Access can
+continue until removal succeeds. For urgent containment, revoke access at GitHub.
+
 With OCC custody of a shared GitHub App Source, a withdrawn Agent or one whose access has
 narrowed can block delivery of renewed tokens to everyone while its Sandbox
 remains attached. This also applies to manual rotation. For example, changing

@@ -46,6 +46,7 @@ export async function createPostgresOpenShellTokenService(
     operatorTls?: true;
     repeatableRead?: true;
     startGitHubIssuer?: typeof startOpenShellGitHubIssuer;
+    liveGitHub?: boolean;
   } = {},
 ) {
   assert.ok(databaseUrl, "Prepare an owned PostgreSQL database before running this test.");
@@ -74,6 +75,9 @@ export async function createPostgresOpenShellTokenService(
     startupPath,
     JSON.stringify({
       occ: installationFixture.occ,
+      ...(options.liveGitHub && {
+        repository: { id: "repos", configuration: { sessionDurationSeconds: 600 } },
+      }),
       presets: { includeDefaults: false },
       drivers: {
         configuration,
@@ -84,6 +88,9 @@ export async function createPostgresOpenShellTokenService(
         token_service: { id: ownerId, configuration: {} },
       },
       backend: [
+        ...(options.liveGitHub
+          ? [{ id: "github", type: "github", drivers: { repo: "repos" }, configuration: {} }]
+          : []),
         {
           type: "openshell",
           id: "openshell-token-service-gateway",
@@ -138,7 +145,9 @@ export async function createPostgresOpenShellTokenService(
       }),
       authSecret,
       requestAudit: true,
+      repositoryAdmission: drivers.repositoryAdmission,
       controllerOptions: {
+        ...(options.liveGitHub && { backends: drivers.installation.backend }),
         iamConfiguration: controllerIAMConfiguration(defaultUsersIAM()),
         oauthIssuer: oauthIssuerForTokenService(drivers),
         credentialSourceDelivery: credentialSourceDeliveryBinding(drivers),
@@ -206,13 +215,14 @@ export async function createPostgresOpenShellTokenService(
     {
       ...drivers,
       secretDriver: fixtureSecretDriver,
-      ...(github && {
-        repositoryRegistry: github.registry,
-        installation: {
-          ...drivers.installation,
-          repositoryNetworkPolicyCeiling: github.repositoryNetworkPolicyCeiling,
-        },
-      }),
+      ...(github &&
+        !options.liveGitHub && {
+          repositoryRegistry: github.registry,
+          installation: {
+            ...drivers.installation,
+            repositoryNetworkPolicyCeiling: github.repositoryNetworkPolicyCeiling,
+          },
+        }),
     },
     state,
     github ? { githubAppIssuerOptions: github.issuerOptions } : {},

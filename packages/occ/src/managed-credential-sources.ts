@@ -50,10 +50,15 @@ import {
   removedAccessBinding,
   type RemovedAccessBinding,
 } from "./iam-policy-cleanup.ts";
+import {
+  verifyGitHubMembership,
+  staleRepositoryPolicy,
+  type LoadRepositoryPolicy,
+} from "./live-repository-policy.ts";
 import { selectedPluginBindings } from "./plugin-credential-bindings.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import type { TokenServiceInstance } from "./ports/token-service.ts";
-import { lockNamespace, namespaceIdentity } from "./resource-scope.ts";
+import { exactNamespace, lockNamespace, namespaceIdentity } from "./resource-scope.ts";
 
 type CreateStaticCredentialSourceInput = Omit<
   Extract<SourceRegistrationInput, { type: "static" }>,
@@ -107,6 +112,7 @@ function managedSourceConfig(
 }
 
 interface ManagedCredentialSourceDependencies {
+  readonly liveRepositoryPolicy: () => LoadRepositoryPolicy | undefined;
   readonly installationId: string;
   readonly transactions: Pick<
     ControllerTransactions,
@@ -242,6 +248,65 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
       await state.audit.append(audit(collection, "registration_started"));
       return owner;
     });
+    if (input.type === "github-app-installation") {
+      const load = dependencies.liveRepositoryPolicy();
+      if (!load && (input.installationId || input.policyVersion)) {
+        staleRepositoryPolicy();
+      }
+      if (load) {
+        const { clientId, installationId, policyVersion, repositoryRefs } = input;
+        if (!installationId || !policyVersion) {
+          staleRepositoryPolicy();
+        }
+        if (!deploymentPermissions) {
+          // Refuse an unassigned Client before reading its key. The Driver checks
+          // the same policy version again when it publishes the Source.
+          const reviewed = await dependencies.transactions.read(async (state) => {
+            const policy = await load(state, namespaceId, clientId, installationId);
+            if (!policy || policy.version !== policyVersion) {
+              staleRepositoryPolicy();
+            }
+            const permissions = new Set<string>();
+            const selected = repositoryRefs.map((repositoryId) => {
+              const option = policy.options.get(repositoryId);
+              if (!option) {
+                staleRepositoryPolicy();
+              }
+              permissions.add(JSON.stringify([option.allowedAccess, option.publish]));
+              return { repositoryId, repository: option.repository };
+            });
+            if (permissions.size !== 1) {
+              throw new ResourceStateConflictError(
+                "Select repositories with the same permissions for one GitHub Source.",
+              );
+            }
+            return selected;
+          });
+          const current = await verifyGitHubMembership(
+            dependencies.transactions.transact,
+            ownedTokenServiceDriver,
+            clientId,
+            installationId,
+            AbortSignal.timeout(dependencies.tokenServiceTimeoutMs),
+            principalId,
+            async (state) => {
+              await dependencies.authority.authorize(principalId, "create", collection);
+              const policy = await load(state, namespaceId, clientId, installationId);
+              if (
+                policy?.version !== policyVersion ||
+                (await exactNamespace(state, namespaceId)).status !== "ready"
+              ) {
+                staleRepositoryPolicy();
+              }
+            },
+          );
+          if (reviewed.some((r) => current.get(r.repositoryId) !== r.repository)) {
+            staleRepositoryPolicy();
+          }
+          await dependencies.authority.authorize(principalId, "create", collection);
+        }
+      }
+    }
     const providerPreset = staticInput?.providerPreset;
     const config =
       providerPreset === undefined ? {} : { [SOURCE_PROVIDER_PRESET_CONFIG_KEY]: providerPreset };
@@ -263,6 +328,8 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
             name: input.name,
             clientId: input.clientId,
             repositoryRefs: input.repositoryRefs,
+            ...(input.installationId && { installationId: input.installationId }),
+            ...(input.policyVersion && { policyVersion: input.policyVersion }),
             namespaceId,
             ...(deploymentPermissions && { deploymentPermissions }),
           };
@@ -367,16 +434,28 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
     clientId: string,
     appId: string | undefined,
     draftState?: PlatformUnitOfWork,
+    installationId?: string,
   ): Promise<void> {
     const client = draftState
       ? await draftState.credentialClients.lock(clientId)
       : await dependencies.transactions.read((state) => state.credentialClients.find(clientId));
     const registration = ownedTokenServiceDriver().githubAppRegistration;
+    const live = dependencies.liveRepositoryPolicy() !== undefined;
+    const approved =
+      client?.kind === "github-app"
+        ? client.installations?.find((i) => i.installationId === installationId)
+        : undefined;
+    const eligible =
+      client?.kind === "github-app" &&
+      (live
+        ? approved && !approved.suspended && client.allowedTokenUrls.includes(approved.tokenUrl)
+        : !client.installations &&
+          registration &&
+          client.appId === registration.appId &&
+          client.allowedTokenUrls.includes(registration.tokenUrl));
     if (
       client?.kind !== "github-app" ||
-      !registration ||
-      client.appId !== registration.appId ||
-      !client.allowedTokenUrls.includes(registration.tokenUrl) ||
+      !eligible ||
       (appId !== undefined && client.appId !== appId) ||
       (client.namespaceId !== undefined && client.namespaceId !== namespaceId) ||
       client.tokenServiceInstanceId !== currentTokenServiceInstanceId()
@@ -396,11 +475,19 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
       readonly installationId: string;
       readonly repositoryRefs: readonly string[];
       readonly permissions: Readonly<Record<string, string>>;
+      readonly live?: true;
+      readonly policyVersion?: string;
       readonly matches: (source: Readonly<GitHubAppInstallationCredentialSource>) => boolean;
     },
   ): Promise<string> {
     const instanceId = currentTokenServiceInstanceId();
-    await validateDeploymentGitHubAppClient(namespaceId, input.clientId, input.appId);
+    await validateDeploymentGitHubAppClient(
+      namespaceId,
+      input.clientId,
+      input.appId,
+      undefined,
+      input.live ? input.installationId : undefined,
+    );
     const eligibleSources = await dependencies.transactions.read(async (state) =>
       (await state.credentialSources.listCredentialSources(namespaceId)).filter(
         (source) =>
@@ -451,6 +538,10 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
         type: "github-app-installation",
         clientId: input.clientId,
         name: `GitHub repository access ${crypto.randomUUID()}`,
+        ...(input.live && {
+          installationId: input.installationId,
+          policyVersion: input.policyVersion!,
+        }),
         repositoryRefs: input.repositoryRefs,
       },
       (resource, phase) => ({

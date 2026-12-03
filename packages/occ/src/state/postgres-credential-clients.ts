@@ -1,6 +1,10 @@
 import { immutableCopy } from "@openclaw-enterprise/utils";
-import type { OAuthClient } from "@openclaw-enterprise/contracts";
-import { DependencyUnavailableError } from "../errors.ts";
+import type {
+  OAuthClient,
+  GitHubAppInstallation,
+  GitHubRepositoryLimit,
+} from "@openclaw-enterprise/contracts";
+import { DependencyUnavailableError, ResourceStateConflictError } from "../errors.ts";
 import type {
   CredentialClientRepository,
   StoredCredentialClient,
@@ -43,11 +47,22 @@ function registrationFromRow(row: Row): Readonly<StoredCredentialClient> {
     ...(row.backend_ref === null ? {} : { backendRef: row.backend_ref as Record<string, string> }),
   };
   if (row.kind === "github-app") {
+    const installations = (row.approvals ?? []) as GitHubAppInstallation[];
     return immutableCopy({
       ...common,
       kind: "github-app",
       appId: text(row, "app_id"),
-      allowedTokenUrls: row.allowed_token_urls as string[],
+      ...(row.github_registration_id != null && {
+        registrationId: text(row, "github_registration_id"),
+        githubOrigin: text(row, "github_origin"),
+        installations,
+      }),
+      // Only the external store has an immutable URL set. For a live OCC key
+      // the approvals are the single authority for the exact mint destinations.
+      allowedTokenUrls:
+        row.github_registration_id !== null && row.registration_ref === null
+          ? installations.map((i) => i.tokenUrl)
+          : (row.allowed_token_urls as string[]),
     });
   }
   if (row.kind !== "oauth2") {
@@ -64,6 +79,10 @@ function registrationFromRow(row: Row): Readonly<StoredCredentialClient> {
   });
 }
 
+const registrations = `SELECT c.*,
+  (SELECT jsonb_agg(approval ORDER BY installation_id) FROM occ.github_installations WHERE client_id=c.id) AS approvals
+  FROM occ.oauth_clients c`;
+
 const unreferenced = `NOT EXISTS(SELECT 1 FROM occ.credential_sources s
                             WHERE s.oauth_client_id=r.id OR s.github_app_client_id=r.id)
   AND NOT EXISTS(SELECT 1 FROM occ.authentication_states a WHERE a.oauth_client_id=r.id)
@@ -74,14 +93,129 @@ export function postgresCredentialClients(
   client: PostgresQueryClient,
   requireInitialized: () => Promise<unknown>,
 ): CredentialClientRepository {
+  // READ COMMITTED takes a snapshot before a lock wait. Read the child rows
+  // after acquiring the Client so a concurrent removal cannot survive the wait.
+  async function lockedRegistration(row: Row) {
+    if (row.github_registration_id === null) {
+      return registrationFromRow(row);
+    }
+    const { rows } = await client.query(
+      "SELECT approval FROM occ.github_installations WHERE client_id=$1 ORDER BY installation_id",
+      [row.id],
+    );
+    return registrationFromRow({ ...row, approvals: (rows as Row[]).map((r) => r.approval) });
+  }
+  async function lock(id: string) {
+    const [row] = (
+      await client.query(
+        "SELECT * FROM occ.oauth_clients WHERE id=$1 AND cleanup_after IS NULL FOR UPDATE",
+        [id],
+      )
+    ).rows as Row[];
+    return row && lockedRegistration(row);
+  }
+  async function writeApprovals(id: string, approvals: readonly GitHubAppInstallation[]) {
+    await client.query(
+      "DELETE FROM occ.github_installations WHERE client_id=$1 AND NOT (installation_id=ANY($2::text[]))",
+      [id, approvals.map((a) => a.installationId)],
+    );
+    await client.query(
+      `INSERT INTO occ.github_installations(client_id,installation_id,approval)
+      SELECT $1, approval->>'installationId',approval FROM jsonb_array_elements($2::jsonb) approval
+      ON CONFLICT (client_id,installation_id) DO UPDATE SET approval=excluded.approval`,
+      [id, JSON.stringify(approvals)],
+    );
+  }
   return {
+    githubPolicy: async (id, installation, includeUnassigned = false) => {
+      const [row] = (
+        await client.query(
+          `SELECT github_policy_version AS version,
+        COALESCE((SELECT jsonb_agg(jsonb_build_object('repositoryId',l.repository_id,'repository',l.repository,
+          'access',l.access,'namespaces',COALESCE(a.assignments,'[]'::jsonb)) ORDER BY l.repository_id)
+          FROM occ.github_repository_limits l
+          LEFT JOIN LATERAL (
+            SELECT jsonb_agg(jsonb_build_object('namespaceId',namespace_id,'access',access)
+              || CASE WHEN publish_pull_request THEN '{"apiLimits":{"pull_requests":"write"}}'::jsonb ELSE '{}'::jsonb END
+              ORDER BY namespace_id) AS assignments
+            FROM occ.github_repository_assignments
+            WHERE client_id=$1 AND installation_id=$2 AND repository_id=l.repository_id
+          ) a ON true WHERE $3 OR a.assignments IS NOT NULL),'[]'::jsonb) AS repositories
+        FROM occ.installation`,
+          [id, installation, includeUnassigned],
+        )
+      ).rows as Row[];
+      if (!row) {
+        return invalid();
+      }
+      return immutableCopy({
+        version: text(row, "version"),
+        repositories: row.repositories as GitHubRepositoryLimit[],
+      });
+    },
+    lockGitHubPolicy: async () =>
+      text(
+        (await client.query("SELECT github_policy_version FROM occ.installation FOR UPDATE"))
+          .rows[0] as Row,
+        "github_policy_version",
+      ),
+    advanceGitHubPolicy: async () =>
+      text(
+        (
+          await client.query(
+            "UPDATE occ.installation SET github_policy_version=gen_random_uuid() RETURNING github_policy_version",
+          )
+        ).rows[0] as Row,
+        "github_policy_version",
+      ),
+    githubAssignments: async (ids) =>
+      (
+        await client.query(
+          `SELECT DISTINCT client_id AS "clientId",installation_id AS "installationId"
+      FROM occ.github_repository_assignments WHERE repository_id=ANY($1::text[])`,
+          [ids],
+        )
+      ).rows as { clientId: string; installationId: string }[],
+    setGitHubInstallations: writeApprovals,
+    setGitHubLimit: async ({ repositoryId, repository, access }) => {
+      // A reviewed path change must never carry another Client's grants to the new path.
+      await client.query(
+        "DELETE FROM occ.github_repository_limits WHERE repository_id=$1 AND (repository<>$2 OR $3='none')",
+        [repositoryId, repository, access],
+      );
+      if (access === "none") {
+        return;
+      }
+      if (access === "read") {
+        await client.query(
+          "UPDATE occ.github_repository_assignments SET access='read',publish_pull_request=false WHERE repository_id=$1 AND access='write'",
+          [repositoryId],
+        );
+      }
+      await client.query(
+        `INSERT INTO occ.github_repository_limits(repository_id,repository,access) VALUES ($1,$2,$3)
+        ON CONFLICT (repository_id) DO UPDATE SET access=excluded.access`,
+        [repositoryId, repository, access],
+      );
+    },
+    setGitHubAssignments: async (id, installation, repo, assignments) => {
+      await client.query(
+        "DELETE FROM occ.github_repository_assignments WHERE client_id=$1 AND installation_id=$2 AND repository_id=$3",
+        [id, installation, repo],
+      );
+      if (assignments.length) {
+        await client.query(
+          `INSERT INTO occ.github_repository_assignments
+          (client_id,installation_id,repository_id,namespace_id,access,publish_pull_request)
+          SELECT $1,$2,$3,a->>'namespaceId',a->>'access',a ? 'apiLimits' FROM jsonb_array_elements($4::jsonb) a`,
+          [id, installation, repo, JSON.stringify(assignments)],
+        );
+      }
+    },
     list: async () =>
       Object.freeze(
         (
-          await client.query(
-            "SELECT * FROM occ.oauth_clients WHERE cleanup_after IS NULL ORDER BY id",
-            [],
-          )
+          await client.query(`${registrations} WHERE cleanup_after IS NULL ORDER BY id`, [])
         ).rows.map((row) => registrationFromRow(row as Row)),
       ),
     countNamespace: async (namespaceId) =>
@@ -95,21 +229,36 @@ export function postgresCredentialClients(
       ),
     find: async (registrationId) => {
       const [row] = (
-        await client.query(
-          `SELECT * FROM occ.oauth_clients WHERE id = $1 AND cleanup_after IS NULL`,
-          [registrationId],
-        )
+        await client.query(`${registrations} WHERE id = $1 AND cleanup_after IS NULL`, [
+          registrationId,
+        ])
       ).rows;
       return row === undefined ? undefined : registrationFromRow(row as Row);
     },
-    lock: async (id) => {
-      const [row] = (
-        await client.query(
-          "SELECT * FROM occ.oauth_clients WHERE id=$1 AND cleanup_after IS NULL FOR UPDATE",
-          [id],
-        )
-      ).rows;
-      return row === undefined ? undefined : registrationFromRow(row as Row);
+    lock,
+    async lockForGitHubReview(id, changes) {
+      // Withdrawal inserts work with a Namespace foreign key. Take its key lock
+      // before the Client, as draft saves and deployment do. A shared limit edit
+      // can affect other Clients and also needs to validate new target Namespaces.
+      const affected = `SELECT namespace_id FROM occ.github_repository_assignments
+        WHERE client_id=$1 OR repository_id=ANY($2::text[])`;
+      const repositories = changes?.map((r) => r.repositoryId) ?? [];
+      const targets = changes?.flatMap((r) => r.namespaces.map((n) => n.namespaceId)) ?? [];
+      const held = await client.query(
+        `SELECT id FROM occ.namespaces WHERE id IN (${affected}) OR id=ANY($3::text[])
+         ORDER BY id FOR ${changes ? "UPDATE" : "KEY SHARE"}`,
+        [id, repositories, targets],
+      );
+      const registration = await lock(id);
+      // A new assignment can commit during either wait. Refuse before signing.
+      const added = await client.query(
+        `SELECT 1 FROM (${affected}) a WHERE NOT (namespace_id=ANY($3::text[])) LIMIT 1`,
+        [id, repositories, held.rows.map((r) => text(r as Row, "id"))],
+      );
+      if (added.rows.length) {
+        throw new ResourceStateConflictError("GitHub assignments changed. Refresh and retry.");
+      }
+      return registration;
     },
     listCleanups: async (limit) =>
       (
@@ -125,7 +274,7 @@ export function postgresCredentialClients(
           [id],
         )
       ).rows;
-      return row === undefined ? undefined : registrationFromRow(row as Row);
+      return row === undefined ? undefined : lockedRegistration(row as Row);
     },
     publish: async (id, backendRef) => {
       const result = await client.query(
@@ -160,7 +309,7 @@ export function postgresCredentialClients(
     lockForCleanup: async (id) => {
       const [row] = (
         await client.query(
-          `SELECT * FROM occ.oauth_clients WHERE id=$1 AND cleanup_after<=now()
+          `${registrations} WHERE id=$1 AND cleanup_after<=now()
          AND registration_state<>'teardown' FOR UPDATE SKIP LOCKED`,
           [id],
         )
@@ -196,10 +345,9 @@ export function postgresCredentialClients(
     },
     lockNamespaceCleanups: async (namespaceId) => {
       const rows = (
-        await client.query(
-          "SELECT * FROM occ.oauth_clients WHERE namespace_id=$1 ORDER BY id FOR UPDATE",
-          [namespaceId],
-        )
+        await client.query(`${registrations} WHERE namespace_id=$1 ORDER BY id FOR UPDATE`, [
+          namespaceId,
+        ])
       ).rows as Row[];
       return rows.map((row) =>
         row.registration_state === "teardown" ? registrationFromRow(row) : invalid(),
@@ -211,8 +359,8 @@ export function postgresCredentialClients(
       await client.query(
         `INSERT INTO occ.oauth_clients
          (id, kind, namespace_id, issuer, client_id, token_service_instance_id, created_at, display_name,
-          token_endpoint_auth_method, app_id, cleanup_after, registration_state, registration_ref, allowed_token_urls)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+          token_endpoint_auth_method, app_id, cleanup_after, registration_state, registration_ref, allowed_token_urls,github_registration_id,github_origin)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,$15,$16)`,
         [
           registration.id,
           registration.kind,
@@ -227,9 +375,18 @@ export function postgresCredentialClients(
           cleanupAfter ?? null,
           cleanupAfter === undefined ? "published" : "reserved",
           registration.registrationRef ?? null,
-          registration.allowedTokenUrls,
+          registration.kind === "github-app" &&
+          registration.installations &&
+          !registration.registrationRef
+            ? []
+            : registration.allowedTokenUrls,
+          registration.kind === "github-app" ? (registration.registrationId ?? null) : null,
+          registration.githubOrigin ?? null,
         ],
       );
+      if (registration.kind === "github-app" && registration.installations) {
+        await writeApprovals(registration.id, registration.installations);
+      }
       return immutableCopy(registration);
     },
     delete: async (id, retainForCleanup) => {

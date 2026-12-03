@@ -7,6 +7,7 @@ import { refusedAsNonAdministrator, requestFailure } from "./api-client.mjs";
 import { button, element, field, validateFields } from "./dom.mjs";
 import { oauthCatalog } from "./oauth-catalog.mjs";
 import { oauthDeleteButton } from "./oauth-deletion.mjs";
+import { openGitHubAccess } from "./github-app-access.mjs";
 import type { ConsolePageContext } from "./page-context.mjs";
 import {
   availabilityLabel,
@@ -25,11 +26,23 @@ export async function loadCredentialClients(context: Pick<ConsolePageContext, "r
     installationAdministration: "required",
     expectedStatus: 200,
     includeMeta: true,
-  })) as { data: CredentialClient[]; meta: { githubAppRegistration?: GitHubAppRegistration } };
+  })) as {
+    data: CredentialClient[];
+    meta: {
+      githubAppRegistration?: GitHubAppRegistration;
+      githubAppCustody?: "occ" | "openshell";
+      githubAppScopes?: ("namespace" | "installation")[];
+    };
+  };
   if (!Array.isArray(data)) {
     throw new Error("Invalid Client catalog response.");
   }
-  return { clients: data, githubApp: meta.githubAppRegistration };
+  return {
+    clients: data,
+    githubApp: meta.githubAppRegistration,
+    custody: meta.githubAppCustody,
+    scopes: meta.githubAppScopes ?? [],
+  };
 }
 
 function issuerDetails(client: CredentialClient) {
@@ -43,9 +56,11 @@ function issuerDetails(client: CredentialClient) {
       element(
         "p",
         { className: "hint" },
-        github
-          ? "Register a new client for the configured GitHub installation before deploying."
-          : "This client has no allowed token URLs. Retire dependent Sources, delete this client and register it again to connect or renew accounts.",
+        github && client.installations
+          ? "No GitHub installations approved. Review installations to grant access."
+          : github
+            ? "Register a new client for the configured GitHub installation before deploying."
+            : "This client has no allowed token URLs. Retire dependent Sources, delete this client and register it again to connect or renew accounts.",
       ),
     );
   }
@@ -59,7 +74,20 @@ function issuerDetails(client: CredentialClient) {
     ),
     ...client.allowedTokenUrls.map((url) => element("div", {}, url)),
   );
-  return element("div", {}, identity, urls);
+  return element(
+    "div",
+    {},
+    identity,
+    github && client.installations
+      ? element(
+          "div",
+          {},
+          client.installations.map((item) => item.accountLogin).join(", ") ||
+            "No approved installations",
+        )
+      : null,
+    urls,
+  );
 }
 
 export function renderCredentialClients(
@@ -76,6 +104,8 @@ export function renderCredentialClients(
   ]);
   section.classList.add("credential-client-catalog");
   let githubApp: GitHubAppRegistration | undefined;
+  let custody: "occ" | "openshell" | undefined;
+  let scopes: ("namespace" | "installation")[] = [];
   async function refresh(message?: string) {
     create.disabled = true;
     list.replaceChildren();
@@ -86,6 +116,8 @@ export function renderCredentialClients(
         return;
       }
       githubApp = catalog.githubApp;
+      custody = catalog.custody;
+      scopes = catalog.scopes;
       const visible = catalog.clients.filter((item) =>
         availableInNamespace(item, currentNamespace),
       );
@@ -94,9 +126,30 @@ export function renderCredentialClients(
           const scope = availabilityLabel(item, namespaces);
           const github = item.kind === "github-app";
           const actions = [];
+          if (github && item.installations) {
+            actions.push(
+              button(
+                "Manage repositories",
+                () =>
+                  openGitHubAccess(
+                    context,
+                    section,
+                    item,
+                    namespaces,
+                    custody === "openshell",
+                    () => void refresh(),
+                  ),
+                {
+                  size: "sm",
+                  "aria-label": "Manage repositories for " + item.displayName,
+                },
+              ),
+            );
+          }
           if (
-            item.allowedTokenUrls.length > 0 &&
-            (github || item.tokenEndpointAuthMethod !== "none")
+            (github && !!item.installations) ||
+            (item.allowedTokenUrls.length > 0 &&
+              (github || item.tokenEndpointAuthMethod !== "none"))
           ) {
             actions.push(rotationButton(item));
           }
@@ -139,8 +192,22 @@ export function renderCredentialClients(
       parent: section,
       namespaces,
       ...(githubApp && { githubApp }),
+      ...(custody && { githubAppCustody: custody }),
+      githubAppScopes: scopes,
+      currentNamespace,
       onClose(client) {
         void refresh(client ? "Registered " + client.displayName + "." : undefined);
+        if (client?.kind === "github-app" && client.installations) {
+          openGitHubAccess(
+            context,
+            section,
+            client,
+            namespaces,
+            custody === "openshell",
+            () => void refresh(),
+            true,
+          );
+        }
       },
     });
   }

@@ -4,6 +4,7 @@ import {
   validateOAuthUrl,
   type AuditEvent,
   type CredentialClient,
+  type GitHubAppInstallation,
   type OAuthClient,
   type TokenServiceDriver,
 } from "@openclaw-enterprise/contracts";
@@ -17,6 +18,8 @@ import {
   clientRegistration,
   oauthClientInstance,
 } from "./credential-client-instance.ts";
+import { createGitHubAdministration } from "./github-administration.ts";
+import { reviewedInstallations, suppliedApp } from "./github-discovery.ts";
 import { driverOperation } from "./driver-operation.ts";
 import {
   ClientRegistrationRefusedError,
@@ -40,6 +43,8 @@ export type CreateCredentialClientInput = Pick<CredentialClient, "displayName" |
         readonly kind: "github-app";
         readonly appId: string;
         readonly expectedTokenUrl?: string;
+        readonly installations?: readonly GitHubAppInstallation[];
+        readonly registrationId?: string;
         readonly privateKey: string;
       }
   );
@@ -51,6 +56,7 @@ export function clientMetadata(client: StoredCredentialClient & OAuthClient): OA
 export function clientMetadata(client: StoredCredentialClient): CredentialClient;
 export function clientMetadata({
   tokenServiceInstanceId: _owner,
+  githubOrigin: _origin,
   registrationRef: _registrationRef,
   backendRef: _backendRef,
   ...metadata
@@ -64,7 +70,8 @@ interface CredentialClientAdministrationDependencies {
     ControllerTransactions,
     "read" | "transact" | "requireIndependentMutation"
   >;
-  readonly authority: Pick<ControllerAuthority, "authorize">;
+  readonly authority: Pick<ControllerAuthority, "authorize" | "holdAuthority">;
+  readonly liveGitHub: () => boolean;
   readonly tokenServiceDriver: (expectedInstanceId?: string) => TokenServiceDriver;
   readonly tokenServiceInstanceId: () => string;
   readonly tokenServiceTimeoutMs: number;
@@ -74,6 +81,7 @@ interface CredentialClientAdministrationDependencies {
 
 export function createCredentialClientAdministration({
   installationId,
+  liveGitHub,
   transactions,
   authority,
   tokenServiceDriver,
@@ -112,6 +120,52 @@ export function createCredentialClientAdministration({
     return AbortSignal.timeout(tokenServiceTimeoutMs);
   }
 
+  async function authorizeDiscovery(
+    actor: string,
+    state?: PlatformUnitOfWork,
+    hold?: (unit: PlatformUnitOfWork) => Promise<void>,
+  ) {
+    await authorizeAdministration(actor);
+    if (!liveGitHub()) {
+      throw new ResourceStateConflictError(
+        "This Installation does not use live GitHub repository policy.",
+      );
+    }
+    if (state) {
+      await hold?.(state);
+    }
+  }
+  const github = createGitHubAdministration(
+    transactions,
+    authorizeDiscovery,
+    authority.holdAuthority,
+    tokenServiceDriver,
+    signal,
+  );
+
+  async function previewGitHubApp(
+    actor: string,
+    input: { appId: string; privateKey: string; namespaceId?: string },
+    hold?: (unit: PlatformUnitOfWork) => Promise<void>,
+  ) {
+    await authorizeDiscovery(actor);
+    const driver = selectedClientOwner("github-app", input.namespaceId);
+    const check = () =>
+      transact(async (state) => {
+        await authorizeDiscovery(actor, state, hold);
+        if (
+          input.namespaceId &&
+          (await lockNamespace(state, input.namespaceId)).status !== "ready"
+        ) {
+          throw new ResourceStateConflictError("Choose a ready Namespace.");
+        }
+      });
+    await check();
+    const discovery = await suppliedApp(driver, input, signal());
+    await check();
+    return discovery;
+  }
+
   async function createCredentialClient(
     principalId: string,
     input: CreateCredentialClientInput,
@@ -136,6 +190,7 @@ export function createCredentialClientAdministration({
     };
     const selected = selectedClientOwner(input.kind, input.namespaceId);
     let client: CredentialClient;
+    let githubOrigin: string | undefined;
     let material: string | undefined;
     if (input.kind === "github-app") {
       if (!/^[1-9][0-9]{0,15}$/.test(input.appId) || !Number.isSafeInteger(Number(input.appId))) {
@@ -144,26 +199,68 @@ export function createCredentialClientAdministration({
       if (!isNonEmptyString(input.privateKey)) {
         throw new ConnectionTemplateValidationError("privateKey", "Provide the App private key.");
       }
-      const registration = selected.githubAppRegistration;
-      if (!registration) {
-        throw new ResourceStateConflictError(
-          "Configure the GitHub repository registry before registering an App.",
+      if (liveGitHub()) {
+        const { installations, registrationId } = input;
+        if (
+          !installations?.length ||
+          !registrationId ||
+          input.expectedTokenUrl !== undefined ||
+          (selected.githubAppCustody === "openshell" && installations.length > 16)
+        ) {
+          throw new ResourceStateConflictError(
+            "Review and select the GitHub installations before saving. OpenShell accepts up to 16 installations.",
+          );
+        }
+        await transact(async (state) => {
+          await authorizeDiscovery(principalId, state, holdSession);
+          if (
+            input.namespaceId &&
+            (await lockNamespace(state, input.namespaceId)).status !== "ready"
+          ) {
+            throw new ResourceStateConflictError("Choose a ready Namespace.");
+          }
+        });
+        const current = await suppliedApp(
+          selected,
+          input,
+          signal(),
+          installations.map((i) => i.installationId),
         );
+        const approved = reviewedInstallations(installations, current.installations);
+        githubOrigin = new URL(approved[0]!.tokenUrl).origin;
+        client = {
+          ...common,
+          kind: "github-app",
+          appId: current.appId,
+          registrationId,
+          installations: approved,
+          allowedTokenUrls: approved.map((i) => i.tokenUrl),
+        };
+      } else {
+        if (input.installations || input.registrationId) {
+          throw new ResourceStateConflictError("This Installation uses configured GitHub access.");
+        }
+        const registration = selected.githubAppRegistration;
+        if (!registration) {
+          throw new ResourceStateConflictError(
+            "Configure the GitHub repository registry before registering an App.",
+          );
+        }
+        if (
+          input.appId !== registration.appId ||
+          (input.expectedTokenUrl !== undefined && input.expectedTokenUrl !== registration.tokenUrl)
+        ) {
+          throw new ResourceStateConflictError(
+            "The GitHub App or installation does not match the repository registry. Reload the Client list and review the configuration.",
+          );
+        }
+        client = {
+          ...common,
+          kind: "github-app",
+          appId: registration.appId,
+          allowedTokenUrls: [registration.tokenUrl],
+        };
       }
-      if (
-        input.appId !== registration.appId ||
-        (input.expectedTokenUrl !== undefined && input.expectedTokenUrl !== registration.tokenUrl)
-      ) {
-        throw new ResourceStateConflictError(
-          "The GitHub App or installation does not match the repository registry. Reload the Client list and review the configuration.",
-        );
-      }
-      client = {
-        ...common,
-        kind: "github-app",
-        appId: registration.appId,
-        allowedTokenUrls: [registration.tokenUrl],
-      };
       material = input.privateKey;
     } else {
       const oauth = input;
@@ -216,7 +313,11 @@ export function createCredentialClientAdministration({
     const registration: StoredCredentialClient =
       secret === undefined
         ? client
-        : { ...client, tokenServiceInstanceId: tokenServiceInstanceId() };
+        : {
+            ...client,
+            tokenServiceInstanceId: tokenServiceInstanceId(),
+            ...(githubOrigin && { githubOrigin }),
+          };
     let outcome: "no_write" | "unknown" | undefined;
     const reserve = async (state: PlatformUnitOfWork) => {
       await authorizeAdministration(principalId);
@@ -280,6 +381,17 @@ export function createCredentialClientAdministration({
             }
             throw error;
           });
+          if (reserved.kind === "github-app" && reserved.installations) {
+            await authority.holdAuthority(state);
+            await authorizeAdministration(principalId);
+            await holdSession?.(state);
+            if (
+              reserved.namespaceId &&
+              (await lockNamespace(state, reserved.namespaceId)).status !== "ready"
+            ) {
+              throw new ResourceStateConflictError("The Namespace is no longer ready.");
+            }
+          }
           await state.credentialClients.publish(id, receipt ?? undefined);
           if (audit) {
             await state.audit.append(audit(id));
@@ -409,6 +521,15 @@ export function createCredentialClientAdministration({
 
   return {
     listCredentialClients,
+    previewGitHubApp,
+    listGitHubAppInstallations: github.listGitHubAppInstallations,
+    listGitHubAppRepositories: github.listGitHubAppRepositories,
+    updateGitHubAppRepositories: github.updateGitHubAppRepositories,
+    async updateGitHubAppInstallations(
+      ...args: Parameters<typeof github.updateGitHubAppInstallations>
+    ) {
+      return clientMetadata(await github.updateGitHubAppInstallations(...args));
+    },
     createCredentialClient,
     rotateCredentialClient,
     deleteCredentialClient,

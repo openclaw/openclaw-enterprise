@@ -87,7 +87,35 @@ Missing, conflicting, or unselected members reject configuration.
 
 ### GitHub repository credentials
 
-The GitHub Backend selects one canonical nonsecret JSON registry:
+To manage GitHub Apps in the Console, select the built-in GitHub Backend on
+the API and Worker. Keep the TokenService, Sandbox, Credential Proxy and
+Sandbox network ceiling for your deployment.
+
+```yaml
+backend:
+  - id: github-primary
+    type: github
+    configuration: {}
+    drivers:
+      repo: repository-credentials
+repository:
+  id: repository-credentials
+  configuration:
+    sessionDurationSeconds: 600
+```
+
+Omit `registryPath`, `repositoryNetworkPolicyCeiling` (even an empty list)
+and prepared sender settings. In Helm, leave
+`repositoryCredentials.registryConfigMapName` empty. Start both processes
+with the same settings. An Installation administrator can now
+[register Apps and assign repositories](../guides/repository-credentials.md#register-the-app)
+without restarting either process. OCC starts with no grants. It does not
+import an existing registry. Retire its revisions before switching.
+
+#### Configured Git and the prepared sender
+
+To keep repository policy in a file, supply `registryPath` and the Installation
+repository ceiling. The following example also enables the prepared sender.
 
 ```yaml
 backend:
@@ -235,8 +263,8 @@ Existing Driver lifecycle, controller/state injection, Compute credential
 storage, installed factory signatures, and package trust rules remain unchanged.
 
 For GitHub, the API and worker bind `GitHubRepositoryPolicy` to the configured
-Backend, validated registry and selected duration. API resolution uses local
-policy. For native delivery, the worker invokes session operations through the
+Backend and selected duration. With Console management, OCC builds the
+policy for each request from approved assignments and checks GitHub. For native delivery, the worker invokes session operations through the
 selected native sender and its private control socket.
 Only the separate service owns the App key, private TLS material, token
 acquisition, and forwarding engine.

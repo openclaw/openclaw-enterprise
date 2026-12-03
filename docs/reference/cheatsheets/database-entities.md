@@ -19,6 +19,7 @@ for how OCC reads and writes its data.
 
 Stores the single OCC Installation record.
 
+- `github_policy_version` guards concurrent GitHub approval changes.
 - `id`
 - `name`
 - `created_at`
@@ -199,6 +200,25 @@ Stores Installation- or Namespace-scoped OAuth2 and GitHub App Client metadata. 
 - `token_endpoint_auth_method`, `allowed_token_urls`
 - `app_id`, `token_service_instance_id`, `created_at`
 - `registration_state`, `cleanup_after`, `registration_ref`, `backend_ref`
+- `github_registration_id`, `github_origin`
+
+### `github_installations`
+
+Stores each approved GitHub account, permissions and exact mint URL.
+
+- `client_id`, `installation_id`, `approval`
+
+### `github_repository_limits`
+
+Sets the Installation maximum across Clients for one repository ID.
+
+- `repository_id`, `repository`, `access`
+
+### `github_repository_assignments`
+
+Grants a Namespace access within its Client, approved account and repository limit.
+
+- `client_id`, `installation_id`, `repository_id`, `namespace_id`, `access`, `publish_pull_request`
 
 ### `connection_token_custody`
 

@@ -1643,6 +1643,8 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       Object.keys(request.query as Record<string, unknown>).length > 0 &&
       operation.operationId !== "listRepositoryOptions" &&
       operation.operationId !== "listAgentRepositoryOptions" &&
+      operation.operationId !== "listGitHubAppInstallations" &&
+      operation.operationId !== "listGitHubAppRepositories" &&
       operation.operationId !== "getAgentDeploymentRuntimeLogs" &&
       operation.operationId !== "deleteServiceAccount" &&
       operation.operationId !== "stopAgent" &&
@@ -1958,27 +1960,6 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         extraLevelBelow === undefined
           ? undefined
           : `/${extraLevelBelow.map(jsonPointer).join("/")}`,
-      );
-    }
-
-    // TODO(#8063): Remove when discovery and live Agent admission ship together.
-    // Never interpret an explicit installation choice as configured Git access.
-    const access = body?.repositoryAccess;
-    if (
-      operation.action.startsWith("openclaw.credential_clients.github_app.") ||
-      (operation.operationId === "createCredentialClient" && body && "installations" in body) ||
-      (operation.operationId === "createCredentialSource" &&
-        body?.type === "github-app-installation" &&
-        ("installationId" in body || "policyVersion" in body)) ||
-      (access && typeof access === "object" && "githubInstallationId" in access) ||
-      ((operation.operationId === "listRepositoryOptions" ||
-        operation.operationId === "listAgentRepositoryOptions") &&
-        Object.keys(request.query as object).length > 0)
-    ) {
-      throw failure(
-        503,
-        "DEPENDENCY_UNAVAILABLE",
-        "GitHub App discovery is unavailable on this controller.",
       );
     }
 

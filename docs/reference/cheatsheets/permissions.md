@@ -147,8 +147,10 @@ operation was not authorized.`
   bound Secret and `credential_source:operate` on each source. The deploy
   [writes the missing grants](../authorization/default-users.md#grant-an-agent-its-credentials-at-deployment)
   for each source the caller can operate.
-- Selecting or changing an Agent's GitHub App Client requires
-  `installation:administer`. Deploying the saved GitHub access also requires
+- GitHub App discovery for administration, Installation limits, Namespace assignments
+  and selecting or changing an Agent's Client or GitHub installation require
+  `installation:administer`. An authorized Agent editor can choose repositories
+  for the assigned Client and account within Namespace policy. Deploying the saved GitHub access also requires
   `agent:manage_policy` and `sandbox_policy:read` and `update`. The caller needs
   `credential_source:operate` on the Source and `credential_source:create` in the
   Namespace if deployment needs to create one.

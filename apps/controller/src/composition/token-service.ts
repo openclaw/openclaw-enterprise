@@ -118,6 +118,7 @@ export async function installTokenServiceDriver(
     return;
   }
   const delivery = drivers.credentialDeliveryRegistration?.require("credential_proxy_delivery");
+  const live = drivers.repositoryAdmission?.live;
   const githubApp = drivers.repositoryRegistry && {
     registry: drivers.repositoryRegistry,
     repositoryNetworkPolicyCeiling: drivers.installation.repositoryNetworkPolicyCeiling ?? [],
@@ -146,6 +147,7 @@ export async function installTokenServiceDriver(
         githubAppIssuerOptions: options.githubAppIssuerOptions,
       }),
       ...(githubApp && { githubApp }),
+      ...(live && { githubAppPolicy: live }),
       resolveConnectionClient: controller.resolveConnectionClient.bind(controller),
       resolveNamespace: async (namespace) => {
         const placed = await drivers.computeDriver.resolveSandboxNamespace?.(namespace);
@@ -221,6 +223,7 @@ export async function installTokenServiceDriver(
     ),
     options.githubAppIssuerOptions,
     githubApp,
+    live,
   );
   controller.registerDriver(owner);
   controller.selectDriver("token_service", owner.id);
@@ -395,12 +398,20 @@ export async function installTokenServiceDriver(
           }
           // A token can still fit the registry after an Installation narrows a repository route.
           // Check the same routes as the Worker before refreshing a running Box.
-          const approved = admitStrandsBoxRepositoryCredentials(drivers.repositoryRegistry, {
+          const current = live
+            ? await state.read((view) =>
+                live(view, source.namespaceId, source.clientId, source.scope.installationId),
+              )
+            : githubApp;
+          if (!current) {
+            return false;
+          }
+          const approved = admitStrandsBoxRepositoryCredentials(current.registry, {
             namespaceId: sourceRef.namespaceId,
             source,
             bindings: revision.repositoryCredentials?.bindings ?? [],
             grants: revision.sandboxPolicy?.repositoryNetworkPolicy?.grants ?? [],
-            ceiling: drivers.installation.repositoryNetworkPolicyCeiling ?? [],
+            ceiling: current.repositoryNetworkPolicyCeiling,
             sandbox,
           });
           if (
@@ -662,12 +673,21 @@ export async function installTokenServiceDriver(
           // A repository can lose write or PR access while the shared token's
           // aggregate permissions stay the same. Check each OCC delivery route.
           const { repositoryCredentials, sandboxPolicy, credentialDeployment } = resolved.revision;
-          const approved = admitOpenShellRepositoryCredentials(drivers.repositoryRegistry, {
+          const source = resolved.source;
+          const current = live
+            ? await state.read((view) =>
+                live(view, source.namespaceId, source.clientId, source.scope.installationId),
+              )
+            : githubApp;
+          if (!current) {
+            return refuseDelivery("repository_policy_changed");
+          }
+          const approved = admitOpenShellRepositoryCredentials(current.registry, {
             namespaceId: sourceRef.namespaceId,
             source: resolved.source,
             bindings: repositoryCredentials?.bindings ?? [],
             grants: sandboxPolicy?.repositoryNetworkPolicy?.grants ?? [],
-            ceiling: drivers.installation.repositoryNetworkPolicyCeiling ?? [],
+            ceiling: current.repositoryNetworkPolicyCeiling,
           });
           if (
             !credentialDeployment ||

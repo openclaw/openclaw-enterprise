@@ -1,10 +1,23 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
+import { createServer } from "node:https";
+import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
+import { installationControllerOptions } from "../../apps/controller/src/composition/installation-config.ts";
+import { createControlledClock } from "../fixtures/repository-credentials/clock.ts";
+import { createTlsMaterial, listen } from "../fixtures/repository-credentials/process.ts";
+import {
+  createGitHubProtocol,
+  fixtureAppId,
+  fixtureInstallationId,
+} from "../fixtures/repository-credentials/github/protocol.ts";
+import { loadedProxyInstallation } from "../helpers/loaded-proxy-installation.ts";
+import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
 import type { ConnectionTemplate } from "../../packages/contracts/src/index.ts";
 import {
   DependencyUnavailableError,
   PostgresCommitOutcomeUnknownError,
+  verifyGitHubMembership,
   type PostgresPlatformState,
   ResourceConflictError,
 } from "../../packages/occ/src/index.ts";
@@ -13,7 +26,7 @@ import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.ts";
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import { waitFor } from "../helpers/wait-for.ts";
-import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
+import { waitForLockWaiter, withNamespaceLockHeld } from "../helpers/postgres-locks.ts";
 import { createPostgresControllerAuth } from "../helpers/password-hasher.ts";
 import { signedInHeaders } from "../helpers/production-sign-in.mjs";
 import {
@@ -1525,5 +1538,299 @@ test(
       });
       assert.equal(rejected.statusCode, 400, `${JSON.stringify(destinations)}: ${rejected.body}`);
     }
+  },
+);
+
+test(
+  "GitHub discovery publishes only reviewed accounts and enforces shared limits across Clients",
+  requiresPostgres,
+  async (t) => {
+    const runtime = await loadedProxyInstallation(t, {
+      profile: "repository",
+      id: "github-review",
+      tokenService: true,
+      liveBackendId: "github-review-backend",
+      createOpenShellBackend: (definition) =>
+        createOpenShellBackend(definition, { gatewayClient: completeOpenShellGatewayClient({}) }),
+    });
+    t.after(() => runtime.credentialDeliveryRegistration?.close());
+    const admission = runtime.repositoryAdmission;
+    assert.ok(admission?.live);
+    const { controller, inject, state, principal, pool } = await createPostgresAgentApp(t, {
+      ...options,
+      requestAudit: true,
+      repositoryAdmission: admission,
+      controllerOptions: {
+        ...installationControllerOptions(runtime.installation),
+        backends: runtime.installation.backend,
+      },
+    });
+    const { driver } = useInstallationSecretDriver(controller);
+    assert.ok(driver.privateSecrets);
+    const clock = createControlledClock();
+    const tls = await createTlsMaterial(t);
+    let cancelOnRevoke: AbortController | undefined;
+    const github = createGitHubProtocol({
+      clock,
+      revokeResponseGate: () => cancelOnRevoke?.abort(),
+      additionalPermissions: [{ metadata: "read", contents: "read" }],
+    });
+    const apiOrigin = await listen(t, createServer(tls, github.handleRequest));
+    const ownerId = "template-client-token-service";
+    const instanceId = await controller.activateTokenServiceInstance(ownerId, clientStoreIdentity);
+    const owner = new OCCTokenServiceDriver(
+      ownerId,
+      controller.installation.id,
+      driver.privateSecrets,
+      instanceId,
+      state,
+      undefined,
+      undefined,
+      { apiOrigin, ca: tls.cert, clock },
+      undefined,
+      admission.live,
+    );
+    controller.registerDriver(owner);
+    controller.selectDriver("token_service", owner.id);
+    const namespace = await inject("POST", "/namespaces", { name: `Git access ${randomUUID()}` });
+    assert.equal(namespace.statusCode, 201, namespace.body);
+    const namespaceId: string = namespace.json().data.id;
+    await controller.handleNamespaceLifecycle(principal.id, namespaceId, "ready");
+    const root = "/credential-clients";
+    const app = {
+      appId: fixtureAppId,
+      privateKey: github.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+    };
+    const preview = await inject("POST", root + "/github-app/preview", app);
+    assert.equal(preview.statusCode, 200, preview.body);
+    const [first] = preview.json().data.installations;
+    const request = {
+      ...app,
+      kind: "github-app",
+      displayName: "Review",
+      registrationId: randomUUID(),
+      installations: [first],
+    };
+    // Tampering with the reviewed destination must fail before reservation or custody.
+    assert.equal(
+      (
+        await inject("POST", root, {
+          ...request,
+          installations: [{ ...first, tokenUrl: apiOrigin + "/elsewhere" }],
+        })
+      ).statusCode,
+      409,
+    );
+    const created = await inject("POST", root, request);
+    assert.equal(created.statusCode, 201, created.body);
+    assert.ok(!created.body.includes("PRIVATE KEY"));
+    const client = created.json().data;
+    const accounts = root + "/" + client.id + "/github-app/installations";
+    const path = accounts + "/" + fixtureInstallationId + "/repositories";
+    // A newly installed account appears without another key upload and starts unapproved.
+    const original = github.installations[0]!;
+    // Keep the reviewed permissions on the first account even if GitHub now offers more.
+    original.permissions.checks = "write";
+    github.installations.push({
+      ...original,
+      id: 42,
+      account: { ...original.account, id: 2, login: "second" },
+      target_id: 2,
+    });
+    const listed = await inject("GET", accounts);
+    assert.equal(listed.statusCode, 200, listed.body);
+    const inventory = listed.json().data;
+    assert.deepEqual(inventory.approved, [first]);
+    assert.equal(inventory.installations[1].accountLogin, "second");
+    const expanded = await inject("PUT", accounts, {
+      version: inventory.version,
+      installations: [first, inventory.installations[1]],
+    });
+    assert.equal(expanded.statusCode, 200, expanded.body);
+    assert.deepEqual(
+      expanded.json().data.allowedTokenUrls,
+      inventory.installations.map((i: { tokenUrl: string }) => i.tokenUrl),
+    );
+    assert.deepEqual(expanded.json().data.installations, [first, inventory.installations[1]]);
+    const catalog = await inject("GET", path);
+    assert.equal(catalog.statusCode, 200, catalog.body);
+    const { version, repositories, limits } = catalog.json().data;
+    assert.deepEqual(limits, []);
+    const grant = {
+      ...repositories[0],
+      access: "write",
+      namespaces: [{ namespaceId, access: "write" }],
+    };
+    const save = await inject("PUT", path, { version, changes: [grant] });
+    assert.equal(save.statusCode, 200, save.body);
+    assert.equal((await inject("PUT", path, { version, changes: [grant] })).statusCode, 409);
+    const other = await inject("POST", root, {
+      ...request,
+      installations: [inventory.installations[0]],
+      registrationId: randomUUID(),
+      namespaceId,
+    });
+    assert.equal(other.statusCode, 201, other.body);
+    const otherPath =
+      root +
+      "/" +
+      other.json().data.id +
+      "/github-app/installations/" +
+      fixtureInstallationId +
+      "/repositories";
+    const otherView = await inject("GET", otherPath);
+    assert.equal(otherView.statusCode, 200, otherView.body);
+    assert.deepEqual(otherView.json().data.limits, [{ ...grant, namespaces: [] }]);
+    // Lowering the shared ceiling with GitHub offline must narrow the first Client too.
+    github.setIssueStatus(503);
+    const narrowed = await inject("PUT", otherPath, {
+      version: otherView.json().data.version,
+      changes: [{ ...grant, access: "read", namespaces: [] }],
+    });
+    assert.equal(narrowed.statusCode, 200, narrowed.body);
+    const saved = await inject("GET", path + "?savedOnly=true");
+    assert.equal(saved.statusCode, 200, saved.body);
+    assert.deepEqual(saved.json().data.limits, [
+      { ...grant, access: "read", namespaces: [{ namespaceId, access: "read" }] },
+    ]);
+    assert.equal(
+      (await inject("PUT", path, { version: saved.json().data.version, changes: [grant] }))
+        .statusCode,
+      503,
+    );
+    github.setIssueStatus(201);
+    // Manual enrollment must pin the reviewed installation and policy too.
+    const source = {
+      type: "github-app-installation",
+      clientId: client.id,
+      installationId: fixtureInstallationId,
+      policyVersion: saved.json().data.version,
+      name: "Reviewed source",
+      repositoryRefs: [grant.repositoryId],
+    };
+    const sourcePath = `/namespaces/${namespaceId}/credential-sources`;
+    assert.equal(
+      (await inject("POST", sourcePath, { ...source, policyVersion: version })).statusCode,
+      409,
+    );
+    const issued = await inject("POST", sourcePath, source);
+    assert.equal(issued.statusCode, 201, issued.body);
+    assert.equal(issued.json().data.scope.permissions.contents, "read");
+    // A concurrent draft save holds the Namespace before locking the Client.
+    // Discovery may need that Namespace to record a withdrawal after calling GitHub.
+    const { lookup } = await withNamespaceLockHeld(
+      pool,
+      namespaceId,
+      async ({ waitForBlocked, assertNotHeld }) => {
+        const lookup = inject("GET", path);
+        await waitForBlocked("discovery waiting for the assigned Namespace");
+        await assertNotHeld(
+          "SELECT id FROM occ.oauth_clients WHERE id=$1 FOR UPDATE NOWAIT",
+          [client.id],
+          "the draft save must be able to finish before discovery reads GitHub",
+        );
+        return { lookup };
+      },
+    );
+    const refreshed = await lookup;
+    assert.equal(refreshed.statusCode, 200, refreshed.body);
+    // Cancellation after a complete observation must refuse the caller and
+    // preserve the removal, even if token cleanup succeeds after cancellation.
+    github.setRepositories([]);
+    cancelOnRevoke = new AbortController();
+    await assert.rejects(
+      verifyGitHubMembership(
+        (work, options) => state.transact(work, options),
+        () => owner,
+        client.id,
+        fixtureInstallationId,
+        cancelOnRevoke.signal,
+        principal.id,
+      ),
+      DependencyUnavailableError,
+    );
+    assert.equal(cancelOnRevoke.signal.aborted, true);
+    cancelOnRevoke = undefined;
+    const lost = (await inject("GET", path + "?savedOnly=true")).json().data;
+    assert.deepEqual(lost.limits[0].namespaces, []);
+
+    // Suspension between listing and approval must survive rejection of the new permissions.
+    original.suspended_at = new Date().toISOString();
+    assert.equal(
+      (
+        await inject("PUT", accounts, {
+          version: lost.version,
+          installations: inventory.installations,
+        })
+      ).statusCode,
+      409,
+    );
+    const after = await inject("GET", accounts + "?savedOnly=true");
+    assert.equal(after.statusCode, 200, after.body);
+    assert.deepEqual(after.json().data.approved, [inventory.installations[1]]);
+    // Pause an actual removal after it locks the Client. A waiting reader must
+    // return the new approvals together with the new version.
+    const lock = await pool.connect();
+    let removal;
+    let reader;
+    try {
+      await lock.query("BEGIN");
+      const held = await lock.query(
+        "SELECT pg_backend_pid() AS pid FROM occ.installation FOR UPDATE",
+      );
+      removal = inject("PUT", accounts, { version: after.json().data.version, installations: [] });
+      const removing = await waitForLockWaiter(
+        pool,
+        held.rows[0].pid,
+        "removal waiting for the policy",
+      );
+      reader = inject("GET", accounts + "?savedOnly=true");
+      await waitForLockWaiter(pool, removing, "reader waiting for removal");
+    } finally {
+      await lock.query("ROLLBACK");
+      lock.release();
+    }
+    const removed = await removal;
+    assert.equal(removed.statusCode, 200, removed.body);
+    const latest = await reader;
+    assert.equal(latest.statusCode, 200, latest.body);
+    assert.deepEqual(latest.json().data.approved, []);
+    assert.notEqual(latest.json().data.version, after.json().data.version);
+
+    await t.test(
+      "reject a cumulative assignment that would make the entire catalog unusable",
+      async () => {
+        original.suspended_at = null;
+        const available = Array.from({ length: 1001 }, (_, i) => ({
+          repositoryId: String(10000 + i),
+          repository: original.account.login + "/repo-" + i,
+        }));
+        github.setRepositories(available);
+        const catalog = await inject("GET", otherPath);
+        assert.equal(catalog.statusCode, 200, catalog.body);
+        let version = catalog.json().data.version;
+        const assign = (items: typeof available) =>
+          inject("PUT", otherPath, {
+            version,
+            changes: items.map((repo) => ({ ...grant, ...repo })),
+          });
+        // Separate valid requests can exceed the built-in policy's total capacity.
+        for (let i = 0; i < 1000; i += 250) {
+          const saved = await assign(available.slice(i, i + 250));
+          assert.equal(saved.statusCode, 200, saved.body);
+          version = saved.json().data.version;
+        }
+        assert.equal((await assign(available.slice(1000))).statusCode, 409);
+        const intact = await inject("GET", otherPath + "?savedOnly=true");
+        assert.equal(intact.json().data.version, version);
+        assert.equal(
+          intact
+            .json()
+            .data.limits.filter((limit: { namespaces: unknown[] }) => limit.namespaces.length)
+            .length,
+          1000,
+        );
+      },
+    );
   },
 );
