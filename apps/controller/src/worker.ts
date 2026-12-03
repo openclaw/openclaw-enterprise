@@ -764,9 +764,6 @@ class CredentialDeploymentAuthorizationError extends Error {
   }
 }
 
-/** A pending withdrawal of one staged Source blocks this revision's credential deployment. */
-class PendingCredentialWithdrawalError extends DependencyUnavailableError {}
-
 type RevisionTransition =
   | { readonly kind: "attempt-recorded" }
   | { readonly kind: "active-revision-changed" }
@@ -2671,25 +2668,9 @@ export class ControllerWorker {
         context.existingHarnessOnly &&
         revision.credentialDeployment.driver.implementation === "strands-box"
       ) {
-        await this.withClaimHeartbeat(claim, async (signal) => {
-          try {
-            await this.authorizedCredentialDeployment(claim, revision, signal);
-          } catch (error) {
-            // Box drops a withdrawn binding only at Stop. Meanwhile, read whether a rotating
-            // token in the Pod expired without a newer delivery; that fails the revision as
-            // the unblocked pass would. Nothing is refreshed, delivered or released here.
-            if (error instanceof PendingCredentialWithdrawalError) {
-              const status = await this.compute
-                .observeCredentialDeployment?.(revision, signal)
-                .catch(() => undefined);
-              signal.throwIfAborted();
-              if (status?.state === "failed") {
-                throw new CredentialDeploymentFailedError(status.code);
-              }
-            }
-            throw error;
-          }
-        });
+        await this.withClaimHeartbeat(claim, (signal) =>
+          this.authorizedCredentialDeployment(claim, revision, signal),
+        );
       }
       prepared = {
         ...prepared,
@@ -5498,11 +5479,15 @@ export class ControllerWorker {
         await this.processRepositoryCleanup(claim, revision);
         return;
       }
+      const activeMaintenance = active && maintenance;
+      if (activeMaintenance) {
+        // Before the repository authority check, which a pending withdrawal also refuses.
+        await this.assertBoxDeliveryUnexpiredBehindWithdrawal(claim, revision);
+      }
       if (revision.repositoryCredentials !== undefined) {
         await this.assertCurrentRepositoryAuthority(claim, revision);
         this.repositoryCredentials.validate(revision);
       }
-      const activeMaintenance = active && maintenance;
       if (activeMaintenance && revision.harnessAuth.method === "credential_source") {
         if (await this.requiredModelCredentialWithdrawn(revision)) {
           await this.completeWithdrawnRevisionMaintenance(claim, revision);
@@ -6112,6 +6097,59 @@ export class ControllerWorker {
       });
     }
     return completed;
+  }
+
+  /**
+   * Box drops a withdrawn binding only at Stop, so a pending withdrawal of one of the revision's
+   * staged Sources refuses its maintenance until then. Meanwhile, read only whether a rotating
+   * token in the Pod expired without a newer delivery: that fails the revision as the unblocked
+   * pass does. Nothing is delivered, pushed, refreshed, released or authorized, and a read that
+   * fails changes nothing.
+   */
+  private async assertBoxDeliveryUnexpiredBehindWithdrawal(
+    claim: ClaimedWork,
+    revision: Readonly<AgentRevision>,
+  ): Promise<void> {
+    const policy = revision.credentialDeployment;
+    if (
+      policy?.driver.implementation !== "strands-box" ||
+      this.compute.observeCredentialDeployment === undefined
+    ) {
+      return;
+    }
+    // The model Source keeps its own withdrawal path (requiredModelCredentialWithdrawn).
+    const harnessSourceId = revisionHarnessSourceId(revision);
+    const sourceIds = new Set(
+      policy.bindings.map(({ sourceRef }) => sourceRef.id).filter((id) => id !== harnessSourceId),
+    );
+    if (sourceIds.size === 0) {
+      return;
+    }
+    const withdrawals = await this.state.read((view) =>
+      view.credentialSources.listCredentialWithdrawals(revision.namespaceId, revision.id),
+    );
+    if (
+      !withdrawals.some(
+        ({ state, credentialSourceId }) => state === "pending" && sourceIds.has(credentialSourceId),
+      )
+    ) {
+      return;
+    }
+    const status = await this.withClaimHeartbeat(claim, (signal) =>
+      this.compute.observeCredentialDeployment!(
+        revision,
+        AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
+      ),
+    ).catch((error: unknown) => {
+      if (error instanceof WorkClaimLostError) {
+        throw error;
+      }
+      // An unavailable status keeps today's outcome for the pending withdrawal.
+      return undefined;
+    });
+    if (status?.state === "failed") {
+      throw new CredentialDeploymentFailedError(status.code);
+    }
   }
 
   private async requiredModelCredentialWithdrawn(
@@ -6849,11 +6887,6 @@ export class ControllerWorker {
           consumer.kind === "credential_source")
       ) {
         continue;
-      }
-      if (withdrawal?.state === "pending") {
-        throw new PendingCredentialWithdrawalError(
-          "The staged source is unavailable or withdrawn.",
-        );
       }
       if (
         withdrawal !== undefined ||

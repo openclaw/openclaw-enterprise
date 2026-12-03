@@ -4009,6 +4009,88 @@ test(
           "Withdrawing a non-model direct Source must keep POST /chat unblocked",
         );
 
+        // 5b. While the withdrawal waits for Stop, active maintenance only reads the retained
+        // deployment's status. A still-valid token or an unavailable read keeps the pending
+        // withdrawal's outcome; an expired delivery fails the revision as the unblocked pass does.
+        const maintenanceQueue = new PostgresWorkQueue(pool);
+        const boxCompute = box.drivers.computeDriver as KubernetesComputeDriver;
+        type MaintenanceWork = { state: string; reason_code: string | null };
+        const maintainBehindWithdrawal = async (
+          name: string,
+          observe: () => ReturnType<KubernetesComputeDriver["observeCredentialDeployment"]>,
+          settled: (work: MaintenanceWork) => boolean,
+        ) => {
+          const key = `agent_revision:${revision.id}:maintenance:${name}`;
+          await maintenanceQueue.enqueue({
+            idempotencyKey: key,
+            namespaceId,
+            agentId: directBoxAgent.id,
+            revisionId: revision.id,
+            actorId: principal.id,
+          });
+          const observed = subtest.mock.method(boxCompute, "observeCredentialDeployment", observe);
+          const prepare = subtest.mock.method(boxCompute, "prepareRevision");
+          try {
+            const work = await withWorker(box.drivers, () =>
+              waitFor(`maintenance ${name} behind the pending withdrawal`, async () => {
+                const { rows } = await pool.query<MaintenanceWork>(
+                  "SELECT state, reason_code FROM occ.controller_work WHERE idempotency_key=$1",
+                  [key],
+                );
+                return observed.mock.callCount() > 0 && rows[0] && settled(rows[0])
+                  ? rows[0]
+                  : undefined;
+              }),
+            );
+            assert.ok(
+              observed.mock.calls.every(({ arguments: [read] }) => read.id === revision.id),
+            );
+            assert.equal(
+              prepare.mock.calls.filter(({ arguments: [read] }) => read.id === revision.id).length,
+              0,
+              "a pending withdrawal must keep maintenance from preparing or delivering",
+            );
+            return work;
+          } finally {
+            observed.mock.restore();
+            prepare.mock.restore();
+            // A deferred pass would otherwise be claimed again by the next Worker.
+            await pool.query(
+              "UPDATE occ.controller_work SET state='succeeded', completed_at=now() WHERE idempotency_key=$1 AND state<>'failed_permanent'",
+              [key],
+            );
+          }
+        };
+        const withdrawalPending = (work: MaintenanceWork) =>
+          work.reason_code === "CREDENTIAL_WITHDRAWAL_PENDING";
+        for (const [name, observe] of [
+          ["valid-token", async () => ({ state: "pending" as const })],
+          [
+            "status-unavailable",
+            async () => {
+              throw new Error("status unavailable");
+            },
+          ],
+        ] as const) {
+          await maintainBehindWithdrawal(name, observe, withdrawalPending);
+          assert.equal(
+            (await request("GET", directAgentPath, undefined, 200, box.app)).activeRevisionId,
+            revision.id,
+            `${name}: the revision must stay active`,
+          );
+        }
+        const expired = await maintainBehindWithdrawal(
+          "expired-token",
+          async () => ({ state: "failed" as const, code: "CREDENTIAL_SOURCE_VERSION_CHANGED" }),
+          (work) => work.state === "failed_permanent",
+        );
+        assert.equal(expired.reason_code, "CREDENTIAL_SOURCE_VERSION_CHANGED");
+        assert.equal(
+          (await request("GET", directAgentPath, undefined, 200, box.app)).activeRevisionId,
+          undefined,
+          "an expired delivery behind the withdrawal must end the active revision",
+        );
+
         // 6. Stop retires the Pod/ConfigMap, closes withdrawal as revoked, and unblocks static PATCH (200)!
         await withWorker(
           box.drivers,
