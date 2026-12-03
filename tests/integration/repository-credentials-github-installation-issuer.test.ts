@@ -414,6 +414,7 @@ test("GitHub App Source rejects and revokes Actions tokens for a transferred rep
   const key = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
   const mint = () => issuer.mintInstallationToken(scope, key, t.signal);
   const approved = await mint();
+  assert.equal(approved.disposition, "mint");
   assert.deepEqual(approved.repositories, [repository]);
 
   // A transfer preserves the numeric ID, so the returned full name must also match the saved grant.

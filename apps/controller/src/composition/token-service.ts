@@ -220,7 +220,10 @@ export async function installTokenServiceDriver(
       role,
     ),
     options.githubAppIssuerOptions,
-    githubApp,
+    githubApp && {
+      ...githubApp,
+      projectedDelivery: delivery instanceof StrandsBoxCredentialProxyDriver,
+    },
   );
   controller.registerDriver(owner);
   controller.selectDriver("token_service", owner.id);
