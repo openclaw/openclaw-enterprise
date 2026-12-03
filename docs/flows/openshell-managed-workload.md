@@ -113,7 +113,7 @@ attached Provider. Compute checks the loaded policy and Provider readiness
 before it reports preparation complete. The Worker then activates the revision.
 See the [repository flow](agent-repository-credentials.md).
 
-`openshell-gateway-client.ts:updateSandbox` sends the latest resource version.
+`apps/controller/src/backends/openshell/gateway-client.ts:updateSandbox` sends the latest resource version.
 Before starting the Sandbox, the Driver verifies the workload and reads back the
 stored policy separately because the specification retains the creation policy.
 

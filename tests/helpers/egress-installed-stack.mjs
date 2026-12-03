@@ -13,7 +13,7 @@ import {
 } from "./egress-observation-values.ts";
 import { createManagedWorkloadExec } from "./egress-managed-workload-exec.ts";
 import { enforcementCapabilities } from "./egress-installed-agent.mjs";
-import { OpenShellGateway } from "../../apps/controller/src/backends/openshell.ts";
+import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/backend.ts";
 import { createRealKubernetesFixture } from "./kubernetes-real.ts";
 import { createOpenShellKubernetesFixture } from "./openshell-kubernetes-real.mjs";
 import {

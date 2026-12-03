@@ -8,7 +8,7 @@ import {
   type DeploymentRequestMatch,
   type SandboxHarnessContext,
 } from "@openclaw-enterprise/contracts";
-import type { StrandsBoxOptions } from "./strands-box.ts";
+import type { StrandsBoxOptions } from "./driver.ts";
 import { SandboxRevisionUnsupportedError } from "@openclaw-enterprise/occ";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -18,7 +18,7 @@ import {
   PLUGIN_RUNTIME_MANIFEST_ENVIRONMENT,
   pluginRuntimeSpecForRevision,
   pluginRuntimeConfigMapData,
-} from "../compute/plugin-runtime.ts";
+} from "../../compute/plugin-runtime.ts";
 import {
   compileStockRoutes,
   OPENAI_RESPONSES,
@@ -26,8 +26,8 @@ import {
   STOCK_HTTP_METHODS,
   workspacePolicy,
   type StockStagedSourceDescriptor,
-} from "./strands-box-config.ts";
-import { DEFAULT_MODEL_BASE_URL, savedModelProvider } from "../compute/model-provider.ts";
+} from "./config.ts";
+import { DEFAULT_MODEL_BASE_URL, savedModelProvider } from "../../compute/model-provider.ts";
 
 export {
   compileStockPolicy,
@@ -37,7 +37,7 @@ export {
   responsesRoute,
   receiverEndpointPermits,
   type StockStagedSourceDescriptor,
-} from "./strands-box-config.ts";
+} from "./config.ts";
 
 const MODEL_WORKLOAD_ENVIRONMENT = new Set([
   "CODEX_LOGIN_MODE",

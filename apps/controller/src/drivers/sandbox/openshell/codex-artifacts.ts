@@ -4,7 +4,7 @@ import { ConfigurationValidationError } from "@openclaw-enterprise/contracts";
 import type { OpenClawConfigurationDocument } from "@openclaw-enterprise/contracts";
 import { asRecord, immutableCopy } from "@openclaw-enterprise/utils";
 
-import { AGENT_POLICY_PREFIX } from "./openshell-policy.ts";
+import { AGENT_POLICY_PREFIX } from "./policy.ts";
 
 // These are the two native entrypoints shipped by the qualified bundled Codex release.
 export const OPEN_SHELL_CODEX_BINARIES = [

@@ -6,7 +6,7 @@ import {
   type DeploymentRequestMatch,
   type RepositoryNetworkGrant,
 } from "@openclaw-enterprise/contracts";
-import type { StrandsBoxOptions } from "./strands-box.ts";
+import type { StrandsBoxOptions } from "./driver.ts";
 
 // Reviewed whole-workload route. Box 0.3.3 formats env:// phantom
 // credentials as Authorization: Bearer <key> unless configured otherwise.

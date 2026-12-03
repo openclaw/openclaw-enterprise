@@ -1,7 +1,7 @@
 import type { KubernetesComputeDriverOptions } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import type { KubernetesConfigurationDriverOptions } from "../../apps/controller/src/drivers/configuration/kubernetes/index.ts";
 import type { KubernetesAuthentication } from "../../apps/controller/src/drivers/kubernetes/authentication.ts";
-import type { OpenShellSandboxDriverOptions } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+import type { OpenShellSandboxDriverOptions } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import type { KubernetesSecretDriverOptions } from "../../apps/controller/src/drivers/secret/kubernetes/index.ts";
 import type { OpenShellBackendDefinition } from "../../packages/contracts/src/index.ts";
 

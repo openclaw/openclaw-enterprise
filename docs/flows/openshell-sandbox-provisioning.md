@@ -13,8 +13,8 @@ See [managed service provisioning](openshell-managed-workload.md).
 ## Entry Points
 
 - Trigger: worker reconciliation with OpenShell Sandbox and Kubernetes Compute.
-- Source: `apps/controller/src/drivers/sandbox/openshell.ts:ensureNamespace`
-- Source: `apps/controller/src/drivers/sandbox/openshell.ts:provisionHarness`
+- Source: `apps/controller/src/drivers/sandbox/openshell/driver.ts:ensureNamespace`
+- Source: `apps/controller/src/drivers/sandbox/openshell/driver.ts:provisionHarness`
 - Source: `apps/controller/src/drivers/compute/kubernetes/index.ts:prepareRevision`
 - Assumptions: `openshell` Backend; ready operator-mode Gateway; Namespace isolation
   [excludes Gateway authority](../reference/drivers/openshell-sandbox.md#gateway-kubernetes-authority).
@@ -149,10 +149,10 @@ Status reads the stored revision result.
 `apps/controller/src/composition/namespace-lifecycle.ts:sandboxNamespaceLifecycleBinding`
 
 After Compute isolation, OCC invokes Sandbox with placement and cancellation.
-`openshell-namespace-gateway.ts:reconcileNamespaceGateway` prepares configured gateways;
+`apps/controller/src/drivers/sandbox/openshell/namespace-gateway.ts:reconcileNamespaceGateway` prepares configured gateways;
 operator mode checks health and owns the Workspace.
 
-`apps/controller/src/backends/openshell.ts:clientForNamespace` passes raw endpoints (including
+`apps/controller/src/backends/openshell/backend.ts:clientForNamespace` passes raw endpoints (including
 bracketed IPv6) unchanged to gRPC. HTTP retains explicit port 80; HTTPS and nondefault ports are unchanged.
 
 Compute names Workspaces `oce-` plus a 15-character digest (19 characters total).
@@ -193,7 +193,7 @@ matches the selected Harness.
 
 ### 3. Validate and serialize the Sandbox
 
-`apps/controller/src/drivers/sandbox/openshell.ts:provisionHarness`
+`apps/controller/src/drivers/sandbox/openshell/driver.ts:provisionHarness`
 
 `apps/controller/src/drivers/compute/kubernetes/index.ts:admitRevision` freezes
 [scratch](../reference/drivers/kubernetes-compute/configuration.md#scratch-volumes).
@@ -265,7 +265,7 @@ See [document initialization](workspace-files.md#2-deployment-initializes-storag
 
 ### 4. Call the versioned gateway contract
 
-`apps/controller/src/drivers/sandbox/openshell-gateway-client.ts:createSandbox`
+`apps/controller/src/backends/openshell/gateway-client.ts:createSandbox`
 
 Send Workspace-scoped identity/spec, a unique name and `request_id` (revision UUID, then 15 derived IDs).
 After `REQUEST_OUTCOME_UNCERTAIN`, `REQUEST_ID_PAYLOAD_MISMATCH` or `REQUEST_REPLAY_UNAVAILABLE`,
@@ -292,8 +292,8 @@ After dispatch it stops local gRPC, but remote mutations may require recovery.
 origin and `sandboxDataMount.mountPath` (default `/sandbox/enterprise`). Native hooks
 use `harnessHome` (`0700`). Invalid or changed exposure fails closed.
 
-`apps/controller/src/drivers/sandbox/openshell.ts:harnessStatus` calls
-`apps/controller/src/drivers/sandbox/openshell-service-transport.ts:serviceCodexReadinessStatus`
+`apps/controller/src/drivers/sandbox/openshell/driver.ts:harnessStatus` calls
+`apps/controller/src/backends/openshell/service-transport.ts:serviceCodexReadinessStatus`
 on the exact Harness exposure. After bearer-authenticated initialization, `configRequirements/read`
 denials fail preparation or activation with `RUNTIME_CODEX_PERMISSION_POLICY_INCOMPATIBLE`.
 `worker.completed.failure` records fixed categories even when candidate stop defers.
@@ -356,7 +356,7 @@ Compute deletes the Kubernetes namespace only after cleanup succeeds.
 resolves the Repository binding's exact TokenService Source and rechecks its owner.
 Compute asks the native Credential Proxy to remove delivery for that binding.
 
-[`withdrawRepositoryDeploymentRoute`](../../apps/controller/src/drivers/credential-proxy/openshell.ts)
+[`withdrawRepositoryDeploymentRoute`](../../apps/controller/src/drivers/credential-proxy/openshell/driver.ts)
 checks the loaded Sandbox policy against the admitted revision. It removes the
 rules bound to the Repository Provider and verifies the reduced policy before
 detaching the Provider. Other credential routes and the credential-free public

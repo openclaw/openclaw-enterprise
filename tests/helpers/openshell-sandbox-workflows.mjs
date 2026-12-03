@@ -13,7 +13,7 @@ import { defaultAgentModel } from "../../apps/controller/src/console/agents/star
 import { RUNTIME_WRAPPER_COMMAND } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import { nodeProgramArguments } from "../../apps/controller/src/drivers/compute/node-program.ts";
 import { normalizeOpenAiBaseUrl } from "../../apps/controller/src/drivers/openai-endpoint.ts";
-import { openShellProviderName } from "../../apps/controller/src/backends/openshell.ts";
+import { openShellProviderName } from "../../apps/controller/src/backends/openshell/backend.ts";
 import { resolveModelCredentialPreset } from "../../apps/controller/src/composition/model-credential-presets.ts";
 import {
   failureSecrets,
@@ -2105,9 +2105,9 @@ async function prepareProductionInstallation(
     import("../../apps/controller/src/composition/production.ts"),
     import("../../apps/controller/src/worker.ts"),
     import("../../apps/controller/src/drivers/compute/kubernetes/index.ts"),
-    import("../../apps/controller/src/drivers/sandbox/openshell.ts"),
-    import("../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts"),
-    import("../../apps/controller/src/backends/openshell.ts"),
+    import("../../apps/controller/src/drivers/sandbox/openshell/driver.ts"),
+    import("../../apps/controller/src/backends/openshell/gateway-client.ts"),
+    import("../../apps/controller/src/backends/openshell/backend.ts"),
     import(controllerRequire.resolve("@kubernetes/client-node")),
   ]);
 

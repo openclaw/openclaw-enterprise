@@ -29,8 +29,8 @@ import {
 } from "@openclaw-enterprise/occ";
 import { asRecord, numericErrorStatus } from "@openclaw-enterprise/utils";
 import { Check } from "typebox/value";
-import { withComputeAbortSignal } from "../compute/operation-context.ts";
-import type { StrandsBoxSandboxDriver } from "../sandbox/strands-box.ts";
+import { withComputeAbortSignal } from "../../compute/operation-context.ts";
+import type { StrandsBoxSandboxDriver } from "../../sandbox/strands-box/driver.ts";
 
 type Projection = { version: string; credential: string };
 type ProjectionFailure = { conflict: string } | { unavailable: string };

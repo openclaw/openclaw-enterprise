@@ -15,7 +15,7 @@ import {
   type OpenShellRefreshClient,
   type OpenShellRefreshStatus,
   type OpenShellStoredProviderProfile,
-} from "../../sandbox/openshell-gateway-client.ts";
+} from "../../../backends/openshell/gateway-client.ts";
 
 export function requireRefreshSupport(
   client: OpenShellGatewayClient,

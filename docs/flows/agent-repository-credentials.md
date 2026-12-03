@@ -270,7 +270,7 @@ See the [service exchange flow](repository-credentials.md#4-reserve-acquire-and-
 
 ### 6. Maintain, recover and retire ownership
 
-For Strands Box, [Credential Proxy](../../apps/controller/src/drivers/credential-proxy/strands-box.ts)
+For Strands Box, [Credential Proxy](../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts)
 checks authority and reads the revision's refresh Secret before resolving the
 Source token. On a write conflict it repeats all three steps. An authorized
 write can finish after withdrawal starts.

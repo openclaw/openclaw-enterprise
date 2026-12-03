@@ -9,8 +9,8 @@ import { join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
 import { OpenClawController, ResourceStateConflictError } from "../../packages/occ/src/index.ts";
-import { OpenShellGateway } from "../../apps/controller/src/backends/openshell.ts";
-import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/backend.ts";
+import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import {
   editStoredRepositoryGrants,

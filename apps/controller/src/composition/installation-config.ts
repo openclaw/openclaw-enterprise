@@ -25,16 +25,16 @@ import {
   strandsBoxAgentModelGrant,
   supportsStrandsBoxCredentialDeployment,
 } from "./strands-box-credential-admission.ts";
-import { StrandsBoxCredentialProxyDriver } from "../drivers/credential-proxy/strands-box.ts";
-import { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/openshell.ts";
+import { StrandsBoxCredentialProxyDriver } from "../drivers/credential-proxy/strands-box/driver.ts";
+import { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/openshell/driver.ts";
 import type { NamespaceLifecycleBinding } from "@openclaw-enterprise/occ";
 import { githubRepositoryConfiguration } from "../drivers/repo/github/installation.ts";
 import type { GitHubRepositoryRegistry } from "../drivers/repo/github/access/registry.ts";
 import {
   OpenShellSandboxDriver,
   type OpenShellSandboxDriverSelection,
-} from "../drivers/sandbox/openshell.ts";
-import type { OpenShellSandboxDriverOptions } from "../drivers/sandbox/openshell.ts";
+} from "../drivers/sandbox/openshell/driver.ts";
+import type { OpenShellSandboxDriverOptions } from "../drivers/sandbox/openshell/driver.ts";
 import type { CredentialProxyDriver } from "@openclaw-enterprise/contracts";
 import {
   ChartListenerMismatchError,
@@ -103,7 +103,10 @@ import {
   PreprovisionedKubernetesNamespace,
   type KubernetesComputeDriverOptions,
 } from "../drivers/compute/kubernetes/index.ts";
-import { StrandsBoxSandboxDriver, type StrandsBoxOptions } from "../drivers/sandbox/strands-box.ts";
+import {
+  StrandsBoxSandboxDriver,
+  type StrandsBoxOptions,
+} from "../drivers/sandbox/strands-box/driver.ts";
 import { ManagedOpenShellSandbox } from "../drivers/sandbox/openshell/managed.ts";
 import { refuseRewrittenIpv4Host, refuseWrittenUserinfo } from "../auth/configuration.ts";
 import {
@@ -138,7 +141,7 @@ import {
   createOpenShellBackend,
   isOpenShellGatewayEligible,
   type OpenShellGateway,
-} from "../backends/openshell.ts";
+} from "../backends/openshell/backend.ts";
 import { OCCTokenServiceDriver } from "../drivers/token-service/occ/driver.ts";
 import { OpenShellTokenServiceDriver } from "../drivers/token-service/openshell/driver.ts";
 
@@ -1126,7 +1129,7 @@ async function composeInstallationConfiguration(
         );
   const boxPackage =
     sandboxSelection?.id === "strands-box-sandbox" && sandboxPackage === undefined
-      ? await import("../drivers/sandbox/strands-box.ts")
+      ? await import("../drivers/sandbox/strands-box/driver.ts")
       : undefined;
   const bundledSandboxPackage =
     sandboxSelection !== undefined && sandboxPackage === undefined && boxPackage === undefined
@@ -1701,7 +1704,7 @@ async function composeInstallationConfiguration(
 }
 
 async function loadBundledOpenShellSandboxDriver(): Promise<BundledOpenShellSandboxDriverModule> {
-  const modulePath = "../drivers/sandbox/openshell.ts";
+  const modulePath = "../drivers/sandbox/openshell/driver.ts";
   let imported: unknown;
   try {
     imported = await import(modulePath);

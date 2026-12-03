@@ -1,9 +1,6 @@
 import type { AgentRevision } from "@openclaw-enterprise/contracts";
-import { decodeReplacementRuntime } from "../compute/kubernetes/replacement-runtime.ts";
-import {
-  inspectedWorkspaceNodeRoute,
-  workspaceNodePathFor,
-} from "./openshell-workspace-node-policy.ts";
+import { decodeReplacementRuntime } from "../../compute/kubernetes/replacement-runtime.ts";
+import { inspectedWorkspaceNodeRoute, workspaceNodePathFor } from "./workspace-node-policy.ts";
 
 type WorkspaceAgent = Pick<AgentRevision, "namespaceId" | "agentId" | "gatewayManagedMode">;
 

@@ -11,8 +11,8 @@ import {
 import {
   OpenShellExtensionJwtVerifier,
   type OpenShellExtensionIdentityOptions,
-} from "./openshell-identity.ts";
-import { loadOpenShellMiddleware } from "./openshell-exchange-binding.ts";
+} from "./identity.ts";
+import { loadOpenShellMiddleware } from "./binding.ts";
 
 type Wire = Record<string, unknown>;
 const record = (input: unknown): Wire => asRecord(input) ?? {};

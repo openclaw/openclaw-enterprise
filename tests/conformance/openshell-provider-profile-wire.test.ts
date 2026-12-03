@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { waitForStockSupervisor } from "../helpers/openshell-stock-supervisor-image.ts";
-import { ensureOpenShellProviderProfile } from "../../apps/controller/src/backends/openshell.ts";
+import { ensureOpenShellProviderProfile } from "../../apps/controller/src/backends/openshell/backend.ts";
 import {
   GrpcOpenShellGatewayClient,
   type OpenShellProviderProfile,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { grpc, loader, openShellService, type Grpc } from "../helpers/openshell-grpc-sdk.ts";
 import { bindWireServer } from "./openshell-gateway-wire-fixture.ts";
 
@@ -66,7 +66,7 @@ test("reconciles a Workspace provider profile without replaying a failed write",
     },
   };
   const proto = new URL(
-    "../../apps/controller/src/drivers/sandbox/proto/openshell-gateway.proto",
+    "../../apps/controller/src/backends/openshell/proto/gateway.proto",
     import.meta.url,
   );
   const service = openShellService(

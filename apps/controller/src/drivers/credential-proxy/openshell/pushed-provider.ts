@@ -17,7 +17,7 @@ import {
   openShellBearerProfile,
   openShellProviderName,
   openShellStaticBearerProfileVersion,
-} from "../../backends/openshell.ts";
+} from "../../../backends/openshell/backend.ts";
 import {
   OpenShellProviderAlreadyExistsError,
   type OpenShellGatewayClient,
@@ -25,19 +25,19 @@ import {
   type OpenShellProviderResponse,
   type OpenShellStoredProviderProfile,
   type OpenShellSandboxResponse,
-} from "../sandbox/openshell-gateway-client.ts";
+} from "../../../backends/openshell/gateway-client.ts";
 import {
   openShellNetworkRouteMayOverlap,
   sameOpenShellPolicy,
-} from "../sandbox/openshell-policy.ts";
-import { statusCode } from "../sandbox/openshell-gateway-errors.ts";
+} from "../../sandbox/openshell/policy.ts";
+import { statusCode } from "../../../backends/openshell/gateway-errors.ts";
 import {
   openShellCredentialProviderName,
   openShellHostedPluginMethodLimits,
   openShellNetworksOverlappingCredentialPath,
   openShellProjectedCredentialProviderName,
   type OpenShellCredentialRoute,
-} from "../sandbox/openshell-credential-policy.ts";
+} from "../../sandbox/openshell/credential-policy.ts";
 
 const NAMESPACE_ID = "openclaw.dev/namespace-id";
 const GRPC_FAILED_PRECONDITION = 9;

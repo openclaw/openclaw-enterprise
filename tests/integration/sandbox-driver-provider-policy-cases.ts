@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { openShellProviderName } from "../../apps/controller/src/backends/openshell.ts";
+import { openShellProviderName } from "../../apps/controller/src/backends/openshell/backend.ts";
 import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
 import {
   managedMcpInstalls,
@@ -9,8 +9,8 @@ import {
 import type {
   OpenShellGatewayClient,
   OpenShellSandboxCreateRequest,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
-import { openShellPluginPolicy } from "../../apps/controller/src/drivers/sandbox/openshell-plugin-policy.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
+import { openShellPluginPolicy } from "../../apps/controller/src/drivers/sandbox/openshell/plugin-policy.ts";
 import type {
   AgentRevision,
   HarnessWorkloadRequirements,

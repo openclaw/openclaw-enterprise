@@ -44,10 +44,7 @@ export function registerSandboxDriverHookProbeCases(): void {
       options,
     );
     const product = await loader.load(
-      join(
-        import.meta.dirname,
-        "../../apps/controller/src/drivers/sandbox/proto/openshell-gateway.proto",
-      ),
+      join(import.meta.dirname, "../../apps/controller/src/backends/openshell/proto/gateway.proto"),
       options,
     );
     verifyStockReadinessEvidence(product, stock);
