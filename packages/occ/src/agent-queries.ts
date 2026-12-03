@@ -196,15 +196,19 @@ export function createAgentQueries(deps: AgentQueryDependencies) {
       ) {
         return { agent, endpoint: { status: "unavailable" } };
       }
-      // A recorded withdrawal denies new model use before the Worker can
-      // detach the credential. Optional Sources do not gate inference.
+      // Box cannot detach its model key in place, so a pending withdrawal of
+      // that required binding denies new chats until Stop retires the Pod.
+      // Other Drivers and optional Sources keep their existing chat behavior.
       if (
+        revision.credentialDeployment?.driver.implementation === "strands-box" &&
         revision.harnessAuth.method === "credential_source" &&
-        (await state.credentialSources.findCredentialWithdrawal(
-          agent.namespaceId,
-          revision.id,
-          revision.harnessAuth.sourceId,
-        ))
+        (
+          await state.credentialSources.findCredentialWithdrawal(
+            agent.namespaceId,
+            revision.id,
+            revision.harnessAuth.sourceId,
+          )
+        )?.state === "pending"
       ) {
         return { agent, endpoint: { status: "unavailable" } };
       }

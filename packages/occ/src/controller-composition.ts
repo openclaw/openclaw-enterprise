@@ -572,6 +572,7 @@ function createCredentialServices({
       publicController.refreshTokenServiceSource(namespaceId, sourceId),
   });
   const deviceAuthorization = createDeviceAuthorizationFlow({
+    holdNamespaceAuthority: iamPolicy.holdNamespaceAuthority,
     installationId,
     cipher: deviceCipher,
     nextSessionId: resourceValues.nextDeviceAuthorizationSessionId,
@@ -643,6 +644,7 @@ function createCredentialServices({
     timestamp: resourceValues.timestamp,
   });
   const oauthConsent = createOAuthConsent({
+    holdNamespaceAuthority: iamPolicy.holdNamespaceAuthority,
     read: transactions.read,
     transact: transactions.transact,
     authorize: authority.authorize,

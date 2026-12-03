@@ -24,7 +24,12 @@ export async function driverOperation<T>(
         throw new CredentialDeliveryFailedError();
       }
       if (error instanceof TokenServiceSourceInputError) {
-        const reason = error.reason === "line_break_not_allowed" ? error.reason : undefined;
+        const reason =
+          error.reason === "line_break_not_allowed" ||
+          error.reason === "client_secret_invalid" ||
+          error.reason === "client_endpoints_invalid"
+            ? error.reason
+            : undefined;
         throw new TokenServiceSourceInputError(
           "The TokenService rejected the source input.",
           reason,

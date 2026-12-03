@@ -487,7 +487,8 @@ export class RecoveryPasswordPolicyError extends ScopeViolationError {
   }
 }
 
-export type TokenServiceSourceInputReason = "line_break_not_allowed";
+export type TokenServiceSourceInputReason =
+  "line_break_not_allowed" | "client_secret_invalid" | "client_endpoints_invalid";
 
 /** A submitted source field failed validation by the selected TokenService. */
 export class TokenServiceSourceInputError extends ScopeViolationError {

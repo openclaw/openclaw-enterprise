@@ -59,6 +59,7 @@ console uses the current origin and has no separate environment settings.
 - `OCC_CA_SOURCES`, `OCC_DATABASE_CA_SOURCE` — Chart-set labels (value, Secret and key) that the OIDC CA startup checks print in their errors instead of mount paths. Helm sets them with OIDC CA values; not operator inputs.
 - `OCC_CHART_RUNTIME_AUDIT` — Chart-set service identity and ports for the private runtime audit listener when audit and Gateway routing are enabled; not an operator input. See [production settings](../settings/production.md#control-plane-audit).
 - `OCC_CHART_GATEWAY_ROUTING` — Chart-set private Gateway identity and hostnames. Startup refuses conflicting bundled Kubernetes Compute routing; not an operator input. See [production settings](../settings/production.md).
+- `OCC_CHART_STRANDS_BOX_WORKER_READINESS` — Helm sets `enabled` when both `strandsBox.workerReadiness` and `gatewayRouting.enabled` are true. Otherwise it sets `disabled` and startup refuses the bundled [Strands Box Driver](../drivers/strands-box.md).
 
 ## PostgreSQL and migrations
 

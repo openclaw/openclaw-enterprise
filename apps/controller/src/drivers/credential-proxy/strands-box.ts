@@ -34,15 +34,18 @@ import type { StrandsBoxSandboxDriver } from "../sandbox/strands-box.ts";
 
 type Projection = { version: string; credential: string };
 type ProjectionFailure = { conflict: string } | { unavailable: string };
+type GitDelivery = { version: string; pending: boolean };
 type ProjectionCheck =
   | {
       version: "current" | "changed";
       expiresAt?: string;
+      gitDelivery?: GitDelivery;
       checkSelection: () => { unavailable: string } | undefined;
     }
   | ProjectionFailure;
 type ProjectionStatus = {
   current: boolean;
+  gitDelivery: GitDelivery | undefined;
   expiresAt: string | undefined;
   requireOwner: () => undefined;
 };
@@ -381,6 +384,68 @@ function requireProjectionStatus(check: ProjectionStatus | ProjectionFailure | "
   throw new DependencyUnavailableError(check.unavailable);
 }
 
+type Rotation = {
+  sourceRef: CredentialSourceReference;
+  delivery: DeliveryEntry;
+  before: GitDelivery | undefined;
+};
+type DeliveryState = "current" | "pending" | "changed";
+
+function observedRefreshTokens(target: Target, secret: V1Secret | undefined) {
+  if (secret) {
+    const { metadata } = secret;
+    if (
+      secret.type !== "Opaque" ||
+      metadata?.deletionTimestamp ||
+      !Object.entries(target.labels).every(([key, value]) => metadata?.labels?.[key] === value) ||
+      (metadata?.ownerReferences?.length && !matchesPodOwner(metadata, target))
+    ) {
+      refuse();
+    }
+  }
+  return readRefreshTokens(secret);
+}
+
+function rotationState(
+  context: CredentialDeploymentContext,
+  { sourceRef, before }: Rotation,
+  secret: V1Secret | undefined,
+  refreshed: RefreshTokenRecord | undefined,
+  status: ProjectionStatus,
+): DeliveryState {
+  if (refreshed && status.current) {
+    return status.expiresAt === refreshed.expiresAt ? "current" : "changed";
+  }
+  const after = status.gitDelivery;
+  if (!before || !after || (!before.pending && before.version === after.version)) {
+    return "changed";
+  }
+  if (secret && !secret.data?.["tokens.json"]) {
+    return "changed";
+  }
+  const onlyRepositories = context.revision.credentialDeployment!.bindings.every(
+    (binding) => binding.sourceRef.id !== sourceRef.id || binding.consumer.kind === "repository",
+  );
+  return onlyRepositories ? "pending" : "changed";
+}
+
+type SeedDeadline = number | "mismatch";
+
+function seedReleaseError(deadline: SeedDeadline) {
+  if (deadline === "mismatch") {
+    return new ResourceStateConflictError(
+      "The projected Box credential expiry differs from its Source.",
+    );
+  }
+  if (deadline <= Date.now()) {
+    return new ActivationPendingError(
+      "CREDENTIAL_ACTIVATION_PENDING",
+      "The held Box credential has expired.",
+    );
+  }
+  return undefined;
+}
+
 export function stockCredentialProjection(
   binding: DeploymentCredentialBinding,
 ): CredentialProjection {
@@ -490,6 +555,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     }
     return {
       current: check.version === "current",
+      gitDelivery: check.gitDelivery,
       expiresAt: check.expiresAt,
       requireOwner: () => {
         if (!bound()) {
@@ -524,11 +590,10 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
         sourceById.set(binding.sourceRef.id, binding.sourceRef);
       }
     }
-    let refreshTokens: Record<string, RefreshTokenRecord> | undefined;
+    const rotations: Rotation[] = [];
     const ownerChecks: (() => undefined)[] = [];
-    let current = true;
-    let expiryMatches = true;
-    let releaseBefore = Infinity;
+    const states: DeliveryState[] = [];
+    let releaseBefore: SeedDeadline = Infinity;
     for (const delivery of projected.deliveries) {
       const sourceRef = sourceById.get(delivery.sourceId);
       if (!sourceRef) {
@@ -542,82 +607,65 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
       );
       ownerChecks.push(status.requireOwner);
       if (status.current) {
-        expiryMatches &&= status.expiresAt === delivery.expiresAt;
-        if (status.expiresAt !== undefined) {
+        if (status.expiresAt !== delivery.expiresAt) {
+          releaseBefore = "mismatch";
+        } else if (releaseBefore !== "mismatch" && status.expiresAt !== undefined) {
           releaseBefore = Math.min(releaseBefore, Date.parse(status.expiresAt));
         }
         continue;
       }
-      // Pre-release held-launcher readiness (`target.status?.released !== true`) must ONLY be
-      // satisfied by the pinned launcher receipt confirming the exact immutable `-material`
-      // version, so Compute can never release a held launcher on a stale v1 receipt while v2
-      // exists only in `-refresh`. Post-release, stock-credsd hot-reloads `/run/strands-refresh/tokens.json`
-      // for rotating Sources without restarting the Pod.
+      // A held launcher needs its exact immutable seed. Only a released launcher reloads Git.
       if (
         target.status?.released === true &&
         isRotatingSourceType(bindingSourceType(context, delivery.sourceId))
       ) {
-        if (refreshTokens === undefined) {
-          const refreshSecret = await readSecret(target, "-refresh");
-          context.signal.throwIfAborted();
-          if (refreshSecret) {
-            const owner = refreshSecret.metadata?.ownerReferences?.[0];
-            const validOwner =
-              !refreshSecret.metadata?.ownerReferences?.length ||
-              (refreshSecret.metadata.ownerReferences.length === 1 &&
-                owner?.apiVersion === "v1" &&
-                owner.kind === "Pod" &&
-                owner.name === target.podName &&
-                owner.uid === target.podUid);
-            const labelsMatch = Object.entries(target.labels).every(
-              ([k, v]) => refreshSecret.metadata?.labels?.[k] === v,
-            );
-            if (
-              refreshSecret.type !== "Opaque" ||
-              refreshSecret.metadata?.deletionTimestamp ||
-              !labelsMatch ||
-              !validOwner
-            ) {
-              refuse();
-            }
-          }
-          refreshTokens = readRefreshTokens(refreshSecret);
-        }
-        const refreshed = refreshTokens[delivery.sourceId];
-        if (refreshed) {
-          const refreshStatus = requireProjectionStatus(
-            await this.checkProjection(context, sourceRef, {
-              version: refreshed.version,
-              credential: refreshed.value,
-            }),
-          );
-          ownerChecks.push(refreshStatus.requireOwner);
-          if (refreshStatus.current) {
-            continue;
-          }
-        }
+        rotations.push({ sourceRef, delivery, before: status.gitDelivery });
+      } else {
+        states.push("changed");
       }
-      current = false;
+    }
+    // Sample custody for every Source before reading the shared Secret. A notification
+    // writes the Secret before clearing pending, and a new mint always changes version.
+    if (rotations.length > 0) {
+      const secret = await readSecret(target, "-refresh");
+      context.signal.throwIfAborted();
+      const tokens = observedRefreshTokens(target, secret);
+      for (const rotation of rotations) {
+        const { sourceRef, delivery } = rotation;
+        // Without an entry, recheck the seed to bracket even an absent first refresh.
+        const refreshed = tokens[sourceRef.id];
+        const candidate = refreshed ?? delivery;
+        const status = requireProjectionStatus(
+          await this.checkProjection(context, sourceRef, {
+            version: candidate.version,
+            credential: candidate.value,
+          }),
+        );
+        ownerChecks.push(status.requireOwner);
+        states.push(rotationState(context, rotation, secret, refreshed, status));
+      }
+    }
+    const changed = states.includes("changed");
+    const pending = !changed && states.includes("pending");
+    const requireOwners = () => {
+      for (const check of ownerChecks) {
+        check();
+      }
+    };
+    if (pending) {
+      requireOwners();
     }
     return {
       uid: projected.uid,
-      current,
+      current: !changed && !pending,
+      pending,
       requireOwner: () => {
-        for (const check of ownerChecks) {
-          check();
-        }
+        requireOwners();
         // Only a new release invokes this callback. Recovery and maintenance
         // can still observe an existing release after the immutable seed expires.
-        if (!expiryMatches) {
-          throw new ResourceStateConflictError(
-            "The projected Box credential expiry differs from its Source.",
-          );
-        }
-        if (releaseBefore <= Date.now()) {
-          throw new ActivationPendingError(
-            "CREDENTIAL_ACTIVATION_PENDING",
-            "The held Box credential has expired.",
-          );
+        const error = seedReleaseError(releaseBefore);
+        if (error) {
+          throw error;
         }
         return undefined;
       },
@@ -760,7 +808,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     const observed = target.status
       ? await this.observedMaterial(context, expected, target)
       : undefined;
-    if (!observed) {
+    if (!observed || observed.pending) {
       return { state: "pending" };
     }
     return observed.current
@@ -908,30 +956,27 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     if (rotatingTargets.length === 0) {
       return;
     }
-    // Fail closed if any attached rotating target has pending withdrawal, Stop intent,
-    // or revoked IAM/grant access (including while the Worker is offline), before resolving
-    // or projecting fresh tokens.
-    await this.assertRenewalAuthorized(source, rotatingTargets, signal);
-    const resolved = await resolve();
-    signal.throwIfAborted();
-    if (
-      !isValidVersion(resolved.version) ||
-      !isValidSecretValue(resolved.credential) ||
-      !isValidExpiry(resolved.expiresAt)
-    ) {
-      refuse();
-    }
     const maxRefreshWriteAttempts = 8;
     for (const copy of rotatingTargets) {
       const base = copy.metadata!.name!;
       const labels = copy.metadata?.labels ?? scope.labels;
       let written = false;
       for (let attempt = 0; attempt < maxRefreshWriteAttempts; attempt += 1) {
-        // Re-authorize on every attempt so late completions or conflict retries cannot
-        // deliver fresh tokens after a Stop, withdrawal, or IAM revocation persisted in-flight.
-        await this.assertRenewalAuthorized(source, [copy], signal);
+        await this.assertRenewalAuthorized(source, rotatingTargets, signal);
         const existing = await readSecret({ ...scope, name: base }, "-refresh");
         signal.throwIfAborted();
+        // Read the Secret before resolving. A competing delivery then conflicts on create
+        // or resourceVersion, and the retry resolves current material instead of replaying it.
+        await this.assertRenewalAuthorized(source, rotatingTargets, signal);
+        const resolved = await resolve();
+        signal.throwIfAborted();
+        if (
+          !isValidVersion(resolved.version) ||
+          !isValidSecretValue(resolved.credential) ||
+          !isValidExpiry(resolved.expiresAt)
+        ) {
+          refuse();
+        }
         const tokens = {
           ...readRefreshTokens(existing),
           [source.id]: {

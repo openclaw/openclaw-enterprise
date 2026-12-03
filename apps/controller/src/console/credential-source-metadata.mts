@@ -1,4 +1,7 @@
-import type { CredentialSourceReference } from "@openclaw-enterprise/contracts";
+import type {
+  CredentialSourceReference,
+  CredentialSourceState,
+} from "@openclaw-enterprise/contracts";
 import { responseFields } from "./api-client.mjs";
 
 export type CredentialSourceSummary = {
@@ -6,7 +9,7 @@ export type CredentialSourceSummary = {
   namespaceId: string;
   name: string;
   type: "static" | "oauth2-refresh-token" | "github-app-installation";
-  state: "ready" | "deleting";
+  state: CredentialSourceState;
   createdAt: string;
   ref: CredentialSourceReference;
   connectionTemplateId?: string;
@@ -32,7 +35,9 @@ export function readCredentialSourceMetadata(
       data.type !== "oauth2-refresh-token" &&
       data.type !== "github-app-installation") ||
     Object.hasOwn(data, "ownerCapability") ||
-    (data.state !== "ready" && data.state !== "deleting") ||
+    (data.state !== "ready" &&
+      data.state !== "deleting" &&
+      !(data.type === "oauth2-refresh-token" && data.state === "registering")) ||
     typeof data.createdAt !== "string" ||
     !data.createdAt ||
     ref.kind !== "credential_source" ||

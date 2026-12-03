@@ -1,7 +1,7 @@
 ---
 created: "2026-11-04"
 updated: 2026-12-02
-last_updated_session: authoring-run/ecafa18f-a2df-4c9d-aa4b-9563056aed3f
+last_updated_session: authoring-run/10348763-bd20-43ed-ac7e-d8ff4c10794e
 ---
 
 # How OCC saves a connection template
@@ -141,6 +141,11 @@ checks availability, authentication method and TokenService ownership. Before
 consent and again before exchange, OCC checks that the IAM Driver can grant the
 creator read and operate access to the new Source.
 
+`apps/controller/src/composition/token-service.ts:oauthIssuerForTokenService`
+identifies which grants the selected owner can renew. OCC checks this when
+listing Clients, starting consent and authorizing the code exchange. A Client
+can remain available for administration even if the owner cannot renew its grant.
+
 OCC verifies the person's Namespace permission and selected TokenService, then saves the chosen client and Template version in an `oauth_connection` row in `occ.authentication_states`. The row contains the state hash, callback URL, browser session, principal, requested scopes, and Proof Key for Code Exchange (PKCE) verifier. The provider receives the state and the challenge derived from the verifier. OCC includes the OAuth resource for MCP consent and omits the scope parameter when the person requests provider defaults. The worker removes expired attempts. Device login uses the same store with a different kind and lifecycle.
 
 ### 4. Exchange the code and save the account
@@ -159,7 +164,14 @@ including issuer reporting. It sends the code, verifier and saved redirect URI
 only to the allowed token URL and includes the MCP resource when applicable.
 If exchange times out, the person starts a new attempt.
 
-After exchange, OCC sends the grant and consent details to the selected TokenService. TokenService allocates the Source ID and writes the access token and refresh grant to private storage. It then saves the ready OAuth Source, its custody reference, and its renewal schedule in one transaction. OCC grants the creator access and records completion against the Source and the authorized Namespace create operation. OCC records the requested scopes and the issuer’s valid initial granted scopes separately, even when the issuer grants more than requested. If the issuer omits `scope`, OCC records the requested scopes as granted. The refresh parser refuses any scope outside the prior grant.
+After exchange, OCC sends the grant and consent details to the selected
+TokenService. A Driver may create a ready Source or return one in `registering`.
+In `packages/occ/src/oauth-consent.ts:publishOAuthSource`, OCC publishes a
+registering Source in the transaction that grants creator access and records
+completion. A Source left in `registering` cannot supply credentials. See
+[Source recovery](../reference/credential-sources.md#read-and-list-sources).
+
+OCC records the requested scopes and the issuer’s valid initial granted scopes separately, even when the issuer grants more than requested. If the issuer omits `scope`, OCC records the requested scopes as granted. The refresh parser refuses any scope outside the prior grant.
 
 ### 5. Renew the grant
 
@@ -199,6 +211,10 @@ Built-in Codex device login uses no Connection Template. See the [Credential sou
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-02 20:17: Explain when consent publishes an OAuth Source and how to recover an interrupted enrollment. (authoring-run/10348763-bd20-43ed-ac7e-d8ff4c10794e - 3d5ebad2b1888b941421eb4d0d415f5d300dc75d)
+
+- 2026-12-02 10:01: Check renewal eligibility before offering a Client for consent. (authoring-run/1779993d-46f4-4d7f-bd0c-b44114a21016 - 2061d9d86fcebc07a56e31a4e4073f6de1c69764)
 
 - 2026-12-02 20:11: Trace the saved manual or MCP callback choice, issuer checks and recovery for incompatible grants. (authoring-run/ecafa18f-a2df-4c9d-aa4b-9563056aed3f - dfa0303238612a9caf9003967edafe0e67b8758c)
 

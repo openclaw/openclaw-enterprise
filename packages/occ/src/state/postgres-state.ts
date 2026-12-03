@@ -726,7 +726,7 @@ function credentialSourceFromRow(row: PostgresRow): Readonly<CredentialSource> {
     createdAt: timestamp(row, "created_at"),
   };
   if (ownerCapability === "token_service") {
-    if ((state !== "ready" && state !== "deleting") || Object.keys(secretIds).length !== 0) {
+    if (Object.keys(secretIds).length !== 0) {
       throw new PersistedStateInvalidError("Persisted TokenService Source is invalid.");
     }
     const owned = {
@@ -736,21 +736,25 @@ function credentialSourceFromRow(row: PostgresRow): Readonly<CredentialSource> {
       ...(row.backend_ref == null
         ? {}
         : { backendRef: jsonObject(row.backend_ref) as Record<string, string> }),
-      state,
     } as const;
-    if (type === "static") {
+    if (type === "static" || type === "github-app-installation") {
+      if (state === "registering") {
+        throw new PersistedStateInvalidError("Only OAuth TokenService Sources may be registering.");
+      }
+      if (type === "static") {
+        return immutableCopy({
+          ...owned,
+          state,
+          type,
+          config: config as Record<string, string>,
+          ...(row.connection_template_id == null
+            ? {}
+            : { connectionTemplateId: text(row, "connection_template_id") }),
+        });
+      }
       return immutableCopy({
         ...owned,
-        type,
-        config: config as Record<string, string>,
-        ...(row.connection_template_id == null
-          ? {}
-          : { connectionTemplateId: text(row, "connection_template_id") }),
-      });
-    }
-    if (type === "github-app-installation") {
-      return immutableCopy({
-        ...owned,
+        state,
         type,
         clientId: text(row, "github_app_client_id"),
         scope: jsonObject(row.github_app_scope) as unknown as GitHubAppInstallationScope,
@@ -778,6 +782,7 @@ function credentialSourceFromRow(row: PostgresRow): Readonly<CredentialSource> {
     ) {
       return immutableCopy({
         ...owned,
+        state,
         type,
         connectionTemplateId: text(row, "connection_template_id"),
         consent: {
@@ -802,6 +807,7 @@ function credentialSourceFromRow(row: PostgresRow): Readonly<CredentialSource> {
       }
       return immutableCopy({
         ...owned,
+        state,
         type,
         consent: {
           ...consent,

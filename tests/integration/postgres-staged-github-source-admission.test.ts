@@ -22,6 +22,7 @@ import {
   narrowOpenShellRepositoryRoutes,
   openShellRepositoryDeploymentPolicy,
 } from "../../apps/controller/src/drivers/credential-proxy/openshell-repository-policy.ts";
+import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box.ts";
 import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
 import { installTokenServiceDriver } from "../../apps/controller/src/composition/token-service.ts";
 import {
@@ -45,8 +46,13 @@ import {
   type AgentRevision,
   type ComputeRevisionContext,
   type CredentialSource,
+  type PrivateSecretStore,
 } from "../../packages/contracts/src/index.ts";
-import { ActivationPendingError, OpenClawController } from "../../packages/occ/src/index.ts";
+import {
+  ActivationPendingError,
+  OpenClawController,
+  ResourceStateConflictError,
+} from "../../packages/occ/src/index.ts";
 import { repositoryRemovalWorkKey } from "../../packages/occ/src/repository-withdrawal.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { createControlledClock } from "../fixtures/repository-credentials/clock.ts";
@@ -2933,23 +2939,8 @@ test(
     nativeController.selectDriver("compute", runtime.computeDriver.id);
     installSelectedSandboxDrivers(nativeController, runtime);
     // Wire TokenService through the real composition helper so installation.repositoryNetworkPolicyCeiling
-    // flows through the production path into OCCTokenServiceDriver. When sharing a fixture database with
-    // earlier tests, seed the existing store identity marker as a restarted API would read from Kubernetes.
-    const existingStoreIdentity = (
-      await pool.query<{ store_identity: string }>(
-        "SELECT store_identity FROM occ.token_service_instances WHERE driver_id=$1",
-        ["occ"],
-      )
-    ).rows[0]?.store_identity;
-    if (existingStoreIdentity !== undefined) {
-      await store.create(
-        {
-          installationId: controller.installation.id,
-          id: `token-service-store-identity:${driver.id}`,
-        },
-        existingStoreIdentity,
-      );
-    }
+    // flows through the production path into OCCTokenServiceDriver.
+    await seedTokenServiceStoreIdentity(pool, store, controller.installation.id, driver.id);
     const owner = await installTokenServiceDriver(
       nativeController,
       { ...runtime, secretDriver: driver },
@@ -3353,6 +3344,24 @@ test(
   },
 );
 
+// When sharing a fixture database, seed the identity a restarted API would read from Kubernetes.
+async function seedTokenServiceStoreIdentity(
+  pool: pg.Pool,
+  store: PrivateSecretStore,
+  installationId: string,
+  driverId: string,
+) {
+  const result = await pool.query<{ store_identity: string }>(
+    "SELECT store_identity FROM occ.token_service_instances WHERE driver_id=$1",
+    ["occ"],
+  );
+  const identity = result.rows[0]?.store_identity;
+  if (identity !== undefined) {
+    const id = `token-service-store-identity:${driverId}`;
+    await store.create({ installationId, id }, identity);
+  }
+}
+
 function withInstallationSecret(
   runtime: NonNullable<Awaited<ReturnType<typeof loadInstallationFile>>>,
   driver: ReturnType<typeof useInstallationSecretDriver>["driver"],
@@ -3374,23 +3383,34 @@ const boxGitOptions = {
   skip: databaseUrl ? false : "Set OCC_TEST_DATABASE_URL to a migrated PostgreSQL fixture.",
 };
 
-test(
-  "Strands Box whole-Agent deployment admits GitHub Git + PR publication and offline renewal authorization",
-  boxGitOptions,
-  boxGitCase("renewal"),
-);
-test(
-  "Strands Box whole-Agent deployment releases just before Git expiry and recovers the same release",
-  boxGitOptions,
-  boxGitCase("valid"),
-);
-test(
-  "Strands Box whole-Agent deployment refuses first release at effective Git expiry",
-  boxGitOptions,
-  boxGitCase("expired"),
-);
+const boxGitCases = [
+  [
+    "Strands Box whole-Agent deployment admits GitHub Git + PR publication and offline renewal authorization",
+    { kind: "renewal" },
+  ],
+  [
+    "Strands Box whole-Agent deployment releases just before Git expiry and recovers the same release",
+    { kind: "expiry", firstRelease: "before", expectedCreates: 1 },
+  ],
+  [
+    "Strands Box whole-Agent deployment refuses first release at effective Git expiry",
+    { kind: "expiry", firstRelease: "at", expectedCreates: 0 },
+  ],
+  [
+    "Strands Box keeps a released revision active when Git rotation overlaps maintenance",
+    { kind: "rotation", during: "maintenance", reason: "REVISION_INCOMPLETE" },
+  ],
+  [
+    "Strands Box keeps a released revision active when Git rotation starts after maintenance preparation",
+    { kind: "rotation", during: "activation", reason: "REVISION_FINALIZATION_INCOMPLETE" },
+  ],
+] as const;
 
-function boxGitCase(scenario: "renewal" | "valid" | "expired") {
+for (const [name, scenario] of boxGitCases) {
+  test(name, boxGitOptions, boxGitCase(scenario));
+}
+
+function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
   return async (t: TestContext) => {
     const { controller, createApp, inject, principal, state, pool } = await createPostgresAgentApp(
       t,
@@ -3482,22 +3502,7 @@ function boxGitCase(scenario: "renewal" | "valid" | "expired") {
     assert.ok(namespaceObject);
     Object.assign(namespaceObject, { apiVersion: "v1", kind: "Namespace" });
 
-    // Seed TokenService store identity if reusing fixture DB.
-    const existingStoreIdentity = (
-      await pool.query<{ store_identity: string }>(
-        "SELECT store_identity FROM occ.token_service_instances WHERE driver_id=$1",
-        ["occ"],
-      )
-    ).rows[0]?.store_identity;
-    if (existingStoreIdentity !== undefined) {
-      await store.create(
-        {
-          installationId: controller.installation.id,
-          id: `token-service-store-identity:${driver.id}`,
-        },
-        existingStoreIdentity,
-      );
-    }
+    await seedTokenServiceStoreIdentity(pool, store, controller.installation.id, driver.id);
 
     const baseInstallation = buildSandboxInstallation();
     Reflect.deleteProperty(baseInstallation.drivers, "credential_gateway");
@@ -3787,7 +3792,7 @@ function boxGitCase(scenario: "renewal" | "valid" | "expired") {
     };
     const readReceipt = () =>
       store.withValue(storage, async (value) => decodeGitHubAppSourceCredential(value));
-    if (scenario !== "renewal") {
+    if (scenario.kind !== "renewal") {
       const harness = await attachHarness();
       const receipt = await readReceipt();
       assert.equal(receipt.version, repoVersion);
@@ -3797,27 +3802,244 @@ function boxGitCase(scenario: "renewal" | "valid" | "expired") {
       const materialName = `${harness.harnessName}-material`;
       const release = () => harness.getObject("ConfigMap", releaseName);
       const materialUid = () => harness.getObject("Secret", materialName)?.metadata?.uid;
-      const activate = sandbox.activateStagedHarness.bind(sandbox);
-      const first = callbackGate<{ result: Promise<void> }>("first Worker Box release");
-      // Compute has checked ready. Exercise the real release with both clocks on the boundary.
-      const exercise = async (context: Parameters<typeof activate>[0]) => {
-        const uid = materialUid();
-        assert.ok(uid);
+      const assertSeed = () => {
         const material = harness.getObject("Secret", materialName);
         assert.ok(material && "data" in material);
-        const payload = asRecord(material.data)?.["material.json"];
-        assert.ok(typeof payload === "string");
-        const deliveries = asRecord(
-          JSON.parse(Buffer.from(payload, "base64").toString("utf8")),
-        )?.deliveries;
+        const data = asRecord(material.data);
+        const payload = data?.["material.json"];
+        assert.ok(data && typeof payload === "string");
+        const seed = asRecord(JSON.parse(Buffer.from(payload, "base64").toString("utf8")));
+        assert.ok(seed);
+        const deliveries = seed.deliveries;
         assert.ok(Array.isArray(deliveries) && deliveries.length === 2);
         const [git, model] = [sourceId, modelSourceId].map((id) =>
           deliveries.map(asRecord).find((delivery) => delivery?.sourceId === id),
         );
         assert.equal(git?.version, receipt.version);
-        assert.equal(git?.expiresAt, receipt.expiresAt);
+        assert.ok(git && git.value === receipt.credential);
+        assert.equal(git.expiresAt, receipt.expiresAt);
         assert.equal(model?.version, modelVersion);
         assert.equal(model?.expiresAt, undefined);
+        return { data, payload, seed, git };
+      };
+      const worker = createControllerWorker({
+        pool: new pg.Pool({ connectionString: databaseUrl }),
+        drivers: withInstallationSecret(active.runtime, driver),
+        pollIntervalMs: 15,
+        maxAttempts: 5,
+        emit() {},
+      });
+      if (scenario.kind === "rotation") {
+        const proxy = active.boxed.selectedDriver("credential_proxy_delivery");
+        assert.ok(proxy instanceof StrandsBoxCredentialProxyDriver);
+        const notify = proxy.notifyCredentialUpdated.bind(proxy);
+        const name = harness.harnessName;
+        const refreshName = `${name}-refresh`;
+        const prefix = `agent_revision:${revisionId}:`;
+        const settled = (key: string) =>
+          waitFor(key, async () => {
+            const work = await state.read((view) => view.operations.findWork(key));
+            return work && work.state !== "queued" && work.state !== "claimed" ? work : undefined;
+          });
+        // Advance only the time at which the Worker's own maintenance row can be claimed.
+        const runMaintenance = async () => {
+          const due = await pool.query<{ idempotency_key: string }>(
+            `UPDATE occ.controller_work SET available_at=clock_timestamp()
+             WHERE namespace_id=$1 AND revision_id=$2
+               AND starts_with(idempotency_key,$3) AND state='queued'
+             RETURNING idempotency_key`,
+            [namespaceId, revisionId, `${prefix}maintenance:`],
+          );
+          assert.equal(due.rowCount, 1);
+          return settled(due.rows[0]!.idempotency_key);
+        };
+        const releases = t.mock.method(sandbox, "activateStagedHarness");
+        try {
+          await worker.start();
+          const initial = await settled(`${prefix}reconcile`);
+          assert.equal(initial.state, "succeeded", initial.reasonCode ?? "initial release");
+          const releaseUid = release()?.metadata?.uid;
+          const seedUid = materialUid();
+          assert.ok(releaseUid && seedUid);
+          assertSeed();
+          const listener = harness.getObject("ConfigMap", `${name}-listener`);
+          assert.ok(listener && "data" in listener);
+          assert.equal(asRecord(listener.data)?.podUid, harness.podUid);
+          const mints = github.issuesOfTokens.length;
+          // In the late overlap, start maintenance first and pause after preparation is ready.
+          // Let the real activation recheck custody while the first refresh is still blocked.
+          const compute = active.runtime.computeDriver;
+          assert.ok(compute instanceof KubernetesComputeDriver);
+          const activate = compute.activateRevision.bind(compute);
+          const entered =
+            scenario.during === "activation"
+              ? callbackGate<void>("retained activation")
+              : undefined;
+          const resume = Promise.withResolvers<void>();
+          const activation = entered
+            ? t.mock.method(
+                compute,
+                "activateRevision",
+                async (...args: Parameters<typeof activate>) => {
+                  assert.equal(args[0].id, revisionId);
+                  assert.equal(args[1]?.existingHarnessOnly, true);
+                  entered.resolve(undefined);
+                  await resume.promise;
+                  return activate(...args);
+                },
+              )
+            : undefined;
+          let maintenance: ReturnType<typeof runMaintenance> | undefined;
+          const observed = callbackGate<Awaited<ReturnType<typeof runMaintenance>>>("overlap");
+          const hook = t.mock.method(
+            proxy,
+            "notifyCredentialUpdated",
+            async (...args: Parameters<typeof notify>) => {
+              await observed.run(async () => {
+                const [event] = args;
+                assert.equal(event.sourceRef.id, sourceId);
+                const pending = await readReceipt();
+                assert.ok(event.version && pending.version === event.version);
+                assert.notEqual(event.version, receipt.version);
+                assert.equal(pending.deliveryPending, true);
+                assert.ok(Date.now() < deadline && Date.now() < Date.parse(pending.expiresAt));
+                assert.equal(harness.hasObject("Secret", refreshName), false);
+                resume.resolve();
+                const work = await (maintenance ?? runMaintenance());
+                assert.equal(harness.hasObject("Secret", refreshName), false);
+                assert.equal((await readReceipt()).deliveryPending, true);
+                observed.resolve(work);
+              });
+              return notify(...args);
+            },
+          );
+          const rotate = async () => {
+            try {
+              if (entered) {
+                maintenance = runMaintenance();
+                await Promise.race([
+                  entered.reached(),
+                  maintenance.then((work) =>
+                    assert.fail(
+                      `Maintenance ended before activation: ${work.state}/${work.reasonCode}`,
+                    ),
+                  ),
+                ]);
+              }
+              return await active.request("POST", `${base}/credential-sources/${sourceId}/rotate`);
+            } finally {
+              resume.resolve();
+              activation?.mock.restore();
+              hook.mock.restore();
+              await maintenance;
+            }
+          };
+          const response = await rotate();
+          assert.equal(hook.mock.callCount(), 1);
+          const overlap = await observed.reached();
+          assert.equal(
+            response.statusCode,
+            200,
+            `Rotation after ${overlap.state}/${overlap.reasonCode}`,
+          );
+          assert.equal(overlap.state, "failed_permanent");
+          assert.equal(overlap.reasonCode, scenario.reason);
+          const stored = await readReceipt();
+          assert.equal(stored.version, hook.mock.calls[0]!.arguments[0].version);
+          assert.equal(stored.deliveryPending, undefined);
+          const refresh = harness.getObject("Secret", refreshName);
+          assert.ok(refresh && "data" in refresh);
+          const encoded = asRecord(refresh.data)?.["tokens.json"];
+          assert.ok(typeof encoded === "string");
+          const tokens = asRecord(
+            JSON.parse(Buffer.from(encoded, "base64").toString("utf8")),
+          )?.tokens;
+          const token = asRecord(asRecord(tokens)?.[sourceId]);
+          assert.ok(
+            token?.version === stored.version &&
+              token.value === stored.credential &&
+              token.expiresAt === stored.expiresAt,
+          );
+
+          if (scenario.during === "activation") {
+            // Recheck the actual release after changing only the acknowledged refresh expiry.
+            const call = releases.mock.calls[0];
+            assert.ok(call);
+            const context = { ...call.arguments[0], signal: t.signal };
+            const data = asRecord(refresh.data);
+            assert.ok(data && token);
+            assert.ok(Date.parse(stored.providerExpiresAt) > Date.parse(stored.expiresAt));
+            await sandbox.activateStagedHarness(context);
+            token.expiresAt = stored.providerExpiresAt;
+            data["tokens.json"] = Buffer.from(JSON.stringify({ tokens })).toString("base64");
+            try {
+              await assert.rejects(
+                sandbox.activateStagedHarness(context),
+                /The projected Box credential version changed/,
+              );
+            } finally {
+              data["tokens.json"] = encoded;
+            }
+            await sandbox.activateStagedHarness(context);
+          }
+
+          // A stale delivery observation must preserve the release and its next maintenance.
+          const next = await runMaintenance();
+          assert.equal(next.state, "succeeded");
+          assert.equal(next.reasonCode, "REVISION_ALREADY_ACTIVE");
+          const inventory = await pool.query<{ idempotency_key: string }>(
+            `SELECT idempotency_key FROM occ.controller_work WHERE namespace_id=$1 AND revision_id=$2
+             AND ((starts_with(idempotency_key,$3) AND state='queued') OR starts_with(idempotency_key,$4))`,
+            [namespaceId, revisionId, `${prefix}maintenance:`, `${prefix}repository_cleanup:`],
+          );
+          assert.equal(inventory.rowCount, 1);
+          assert.ok(inventory.rows[0]!.idempotency_key.startsWith(`${prefix}maintenance:`));
+          const agent = await state.read((view) => view.agents.findAgent(namespaceId, agentId));
+          assert.equal(agent?.activeRevisionId, revisionId);
+          assert.equal(agent?.desiredRuntimeState, "running");
+          assert.equal(release()?.metadata?.uid, releaseUid);
+          assert.equal(materialUid(), seedUid);
+          assertSeed();
+          assert.equal(harness.releaseCreates(), 1);
+          assert.equal(github.issuesOfTokens.length, mints + 1);
+        } finally {
+          await worker.stop();
+        }
+        return;
+      }
+      const activate = sandbox.activateStagedHarness.bind(sandbox);
+      const first = callbackGate<{ result: Promise<void> }>("first Worker Box release");
+      const rejectMismatchedExpiry = async (
+        attempt: () => Promise<void>,
+        { data, payload, seed, git }: ReturnType<typeof assertSeed>,
+        uid: string,
+        issued: number,
+      ) => {
+        // Both deadlines are still ahead. The seed must match the exact Source expiry.
+        git.expiresAt = receipt.providerExpiresAt;
+        data["material.json"] = Buffer.from(JSON.stringify(seed)).toString("base64");
+        try {
+          await assert.rejects(
+            attempt(),
+            (error: unknown) =>
+              error instanceof ResourceStateConflictError &&
+              error.message === "The projected Box credential expiry differs from its Source.",
+          );
+          assert.equal(harness.releaseCreates(), 0);
+          assert.equal(harness.hasObject("ConfigMap", releaseName), false);
+          assert.equal(materialUid(), uid);
+          assert.equal(github.issuesOfTokens.length, issued);
+        } finally {
+          data["material.json"] = payload;
+        }
+        assertSeed();
+      };
+
+      // Compute has checked ready. Exercise the real release with both clocks on the boundary.
+      const exercise = async (context: Parameters<typeof activate>[0]) => {
+        const uid = materialUid();
+        assert.ok(uid);
+        const original = assertSeed();
         assert.equal(harness.hasObject("ConfigMap", releaseName), false);
         assert.equal(harness.releaseCreates(), 0);
         const issued = github.issuesOfTokens.length;
@@ -3830,7 +4052,9 @@ function boxGitCase(scenario: "renewal" | "valid" | "expired") {
             (await active.owner.resolveCredential(source, t.signal)).version,
             repoVersion,
           );
-          if (scenario === "valid") {
+          if (scenario.firstRelease === "before") {
+            await rejectMismatchedExpiry(() => activate(context), original, uid, issued);
+            assert.equal(Date.now(), deadline - 1);
             await activate(context);
             assert.equal(harness.releaseCreates(), 1);
             assert.ok(release()?.metadata?.uid);
@@ -3850,14 +4074,14 @@ function boxGitCase(scenario: "renewal" | "valid" | "expired") {
           // Count attempts even when CREATE throws or a later cleanup removes the object.
           assert.equal(
             harness.releaseCreates(),
-            scenario === "valid" ? 1 : 0,
+            scenario.expectedCreates,
             "No Box release may be written at effective Git expiry",
           );
-          assert.equal(harness.hasObject("ConfigMap", releaseName), scenario === "valid");
+          assert.equal(harness.hasObject("ConfigMap", releaseName), scenario.expectedCreates === 1);
           assert.ok(isDeepStrictEqual(release(), previous), "Release changed at expiry");
           assert.equal(materialUid(), uid);
           assert.equal(github.issuesOfTokens.length, issued);
-          if (scenario === "expired") {
+          if (scenario.firstRelease === "at") {
             assert.ok(
               outcome.status === "rejected" && outcome.reason instanceof ActivationPendingError,
             );
@@ -3874,7 +4098,11 @@ function boxGitCase(scenario: "renewal" | "valid" | "expired") {
         sandbox,
         "activateStagedHarness",
         (context: Parameters<typeof activate>[0]) => {
-          assert.equal(scenario, "valid", "A held revision may not be released on a later pass");
+          assert.equal(
+            scenario.firstRelease,
+            "before",
+            "A held revision may not be released on a later pass",
+          );
           return activate(context);
         },
       );
@@ -3883,17 +4111,10 @@ function boxGitCase(scenario: "renewal" | "valid" | "expired") {
         // Both observers see a failed check. Otherwise the Worker gets the original release outcome.
         return (await first.reached()).result;
       });
-      const worker = createControllerWorker({
-        pool: new pg.Pool({ connectionString: databaseUrl }),
-        drivers: withInstallationSecret(active.runtime, driver),
-        pollIntervalMs: 15,
-        maxAttempts: 5,
-        emit() {},
-      });
       try {
         await worker.start();
         await first.reached();
-        if (scenario === "valid") {
+        if (scenario.firstRelease === "before") {
           await waitFor("the released two-Source revision to activate", async () => {
             const work = await state.read((view) =>
               view.operations.findWork(`agent_revision:${revisionId}:reconcile`),
@@ -3907,7 +4128,7 @@ function boxGitCase(scenario: "renewal" | "valid" | "expired") {
       } finally {
         await worker.stop();
       }
-      assert.equal(harness.releaseCreates(), scenario === "valid" ? 1 : 0);
+      assert.equal(harness.releaseCreates(), scenario.expectedCreates);
       return;
     }
 
@@ -3922,20 +4143,21 @@ function boxGitCase(scenario: "renewal" | "valid" | "expired") {
           signal: AbortSignal,
         ) => Promise<boolean>)
       | undefined;
-    assert.equal(typeof renewalAuthorizer, "function");
-
-    // Mark the revision active so it represents a running Strands Box execution.
-    await pool.query(
-      `UPDATE occ.agents
+    assert.ok(typeof renewalAuthorizer === "function");
+    const assertRenewal = async (expected: boolean, reason?: string) => {
+      const allowed = await renewalAuthorizer(repoBinding.sourceRef, agentId, revisionId, t.signal);
+      assert.equal(allowed, expected, reason ?? "Unexpected Git renewal decision");
+    };
+    const markRevisionRunning = () =>
+      pool.query(
+        `UPDATE occ.agents
          SET active_revision_id = $1, desired_runtime_state = 'running'
        WHERE namespace_id = $2 AND id = $3`,
-      [revisionId, namespaceId, agentId],
-    );
-    assert.equal(
-      await renewalAuthorizer!(repoBinding.sourceRef, agentId, revisionId, t.signal),
-      true,
-      "Active running revision with ready Source and IAM grant must authorize renewal",
-    );
+        [revisionId, namespaceId, agentId],
+      );
+
+    await markRevisionRunning();
+    await assertRenewal(true, "Running revision, ready Source and IAM grant must allow renewal");
 
     // (a) Revoked IAM grant immediately blocks renewal while Worker is offline.
     const iamDriver = active.boxed.selectedDriver("iam");
@@ -3948,37 +4170,18 @@ function boxGitCase(scenario: "renewal" | "valid" | "expired") {
         return originalAuthorize(input);
       },
     });
-    assert.equal(
-      await renewalAuthorizer!(repoBinding.sourceRef, agentId, revisionId, t.signal),
-      false,
-      "Revoked IAM access must block renewal while Worker is offline",
-    );
+    await assertRenewal(false, "Revoked IAM access must block renewal while Worker is offline");
     Object.assign(iamDriver, { authorize: originalAuthorize });
-    assert.equal(
-      await renewalAuthorizer!(repoBinding.sourceRef, agentId, revisionId, t.signal),
-      true,
-    );
+    await assertRenewal(true);
 
     // (b) Persisted Agent Stop while Worker is offline immediately blocks renewal.
     const stopRes = await active.request("POST", `${base}/agents/${agentId}/stop`);
     assert.equal(stopRes.statusCode, 202, stopRes.body);
-    assert.equal(
-      await renewalAuthorizer!(repoBinding.sourceRef, agentId, revisionId, t.signal),
-      false,
-      "Persisted Agent Stop must block renewal while Worker is offline",
-    );
+    await assertRenewal(false, "Persisted Agent Stop must block renewal while Worker is offline");
 
     // Restore running state so the append-only withdrawal check isolates Source withdrawal.
-    await pool.query(
-      `UPDATE occ.agents
-         SET active_revision_id = $1, desired_runtime_state = 'running'
-       WHERE namespace_id = $2 AND id = $3`,
-      [revisionId, namespaceId, agentId],
-    );
-    assert.equal(
-      await renewalAuthorizer!(repoBinding.sourceRef, agentId, revisionId, t.signal),
-      true,
-    );
+    await markRevisionRunning();
+    await assertRenewal(true);
 
     // With the Worker offline, seed the Box target from the saved revision.
     const harness = await attachHarness();
@@ -4078,11 +4281,7 @@ function boxGitCase(scenario: "renewal" | "valid" | "expired") {
       (await active.boxed.resolveAgentChat(principal.id, agentId, namespaceId)).revision?.id,
       revisionId,
     );
-    assert.equal(
-      await renewalAuthorizer!(repoBinding.sourceRef, agentId, revisionId, t.signal),
-      false,
-      "Pending Source withdrawal must block renewal while Worker is offline",
-    );
+    await assertRenewal(false, "Pending Source withdrawal must block offline renewal");
   };
 }
 
@@ -4312,21 +4511,7 @@ test(
     nativeController.registerDriver(runtime.computeDriver);
     nativeController.selectDriver("compute", runtime.computeDriver.id);
     installSelectedSandboxDrivers(nativeController, runtime);
-    const existingStoreIdentity = (
-      await pool.query<{ store_identity: string }>(
-        "SELECT store_identity FROM occ.token_service_instances WHERE driver_id=$1",
-        ["occ"],
-      )
-    ).rows[0]?.store_identity;
-    if (existingStoreIdentity !== undefined) {
-      await store.create(
-        {
-          installationId: controller.installation.id,
-          id: `token-service-store-identity:${driver.id}`,
-        },
-        existingStoreIdentity,
-      );
-    }
+    await seedTokenServiceStoreIdentity(pool, store, controller.installation.id, driver.id);
     const owner = await installTokenServiceDriver(
       nativeController,
       { ...runtime, secretDriver: driver },
