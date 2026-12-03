@@ -125,10 +125,10 @@ Check v7’s failed record, pending cleanup and v6 selection. One check changes
 Cleanup triggers no more checks. Refocus **View deployment**. After cleanup,
 Enter opens v7.
 
-Both “A parked click” tests in `tests/browser/console-agent-overview.test.ts`
-scroll v1’s **Configuration**. When the fixture activates v2, click near
-**Deployment**’s top edge without moving. v1’s tab opens. Repeat over
-**Draft credentials**.
+Try the [first activation previews](agent-tabs-keyboard-workflow.md#keep-tab-focus-through-a-first-deployment).
+Pointer tests in `tests/browser/console-agent-overview.test.ts` scroll v1’s
+**Configuration**, activate v2, and click near **Deployment**’s top edge without moving.
+v1’s tab opens. Repeat over **Draft credentials**.
 
 On a disposable Controller, copy v1’s **Draft credentials** link. Open signed out,
 sign in, reselect v1 and press Enter. Slow reads keep v1 and “Still checking…”

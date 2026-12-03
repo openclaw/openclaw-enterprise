@@ -74,6 +74,7 @@ import {
   STOP_RUNNING_VERSION,
   STOP_UNKNOWN_DEPLOYMENT_CONFIRMATION,
   NO_TEST_REQUEST,
+  POD_QUOTA_FULL,
 } from "../helpers/refusal-text.mjs";
 import { LOG_TEXT_DENIED, NEW_VERSIONS_READ } from "../helpers/refusal-access.ts";
 import { importConsoleModule } from "../helpers/console-browser-module.ts";
@@ -127,6 +128,7 @@ type Revision = Awaited<ReturnType<Fixture["deployAgent"]>>;
 
 // One Chromium for the file; each test still gets its own context.
 const browser = fileBrowser();
+const [desktop, phone] = consoleViewports;
 // One app for the tests that pass no fixture options; each makes its own Namespace.
 const overviewApp = fileConsoleApp();
 async function readyNamespace(t: TestContext, name: string, options?: object) {
@@ -301,11 +303,11 @@ test("the Agent summary's loading text follows the 250 ms rule", async (t) => {
   ]);
   const note = summary.locator(":scope > div:nth-child(2) > p");
   assert.deepEqual(await note.evaluate(delayed), [
-    { text: "Reading recorded deployment status.", animation: "loading-delay 0.25s" },
+    { text: "Reading recorded status.", animation: "loading-delay 0.25s" },
   ]);
 
   record.release();
-  await summary.getByText("v1 · Completed", { exact: true }).waitFor();
+  await summary.getByText("Deployment v1 · Completed", { exact: true }).waitFor();
 });
 
 // While an Agent was deleting, every 3 s poll flipped "Refresh deletion status" to a disabled
@@ -808,7 +810,7 @@ test("Stop stays enabled and says it cancels a first deployment that is queued",
 
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"));
   const summary = page.locator(".agent-current-summary");
-  await summary.getByText("v1 · Queued", { exact: true }).waitFor();
+  await summary.getByText("Deployment v1 · Queued", { exact: true }).waitFor();
   const stopRegion = page.getByRole("region", { name: "Stop Agent", exact: true });
   const stop = stopRegion.getByRole("button", { name: "Stop Agent", exact: true });
   await waitForEnabled(stop);
@@ -942,7 +944,7 @@ test("Agent detail keeps Stop when its Agent reread fails after a first deployme
 
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"));
   const summary = page.locator(".agent-current-summary");
-  await summary.getByText("v1 · Queued", { exact: true }).waitFor();
+  await summary.getByText("Deployment v1 · Queued", { exact: true }).waitFor();
   const stopRegion = page.getByRole("region", { name: "Stop Agent", exact: true });
   await waitForEnabled(stopRegion.getByRole("button", { name: "Stop Agent", exact: true }));
 
@@ -3191,9 +3193,13 @@ test("a late first deployment read moves nothing above the version tabs", async 
   const record = page.locator(".version-deployment-record");
   // Positions in the page at each width: the version tabs, the overview (the facts and
   // Deployment activity) and the viewed version's record.
+  const viewports = [
+    ...consoleViewports,
+    ...[920, 320, 761, 775, 1101].map((width) => ({ width, height: 900 })),
+  ];
   const measure = async () => {
     const sizes = [];
-    for (const viewport of consoleViewports) {
+    for (const viewport of viewports) {
       await page.setViewportSize(viewport);
       await nextFrames(page);
       sizes.push(
@@ -3262,6 +3268,8 @@ test("a late first deployment read moves nothing above the version tabs", async 
         .getByText("Loading the most recent visible deployment…")
         .waitFor({ state: "attached" });
       assert.equal(await activity.getByRole("button").count(), 0);
+      await summary.getByText("Reading recorded status.", { exact: true }).waitFor();
+      assert.equal(await summary.getByRole("link", { name: "Deployment v1" }).count(), 0);
       const before = await measure();
 
       assert.ok(respond);
@@ -3276,7 +3284,7 @@ test("a late first deployment read moves nothing above the version tabs", async 
                   : null,
             }),
       );
-      await summary.getByText(`v1 · ${c.label}`, { exact: true }).waitFor();
+      await summary.getByText(new RegExp(`(?:^| )v1 · ${c.label}$`)).waitFor();
       await activity
         .getByRole("button", { name: "Refresh deployment", includeHidden: true })
         .waitFor({ state: "attached" });
@@ -3284,22 +3292,17 @@ test("a late first deployment read moves nothing above the version tabs", async 
         // Folded, so hidden.
         await activity.getByRole("alert", { includeHidden: true }).waitFor({ state: "attached" });
       } else {
-        await expectDeploymentOutcome(page, c.label, { folded: true });
+        await expectDeploymentOutcome(page, c.label, { folded: true, reveal: false });
       }
       if (c.status === "failed") {
         await page.getByRole("region", { name: "Deployment needs attention" }).waitFor();
-      }
-      if (view !== "draft") {
-        await (c.status === "read error"
-          ? record.getByRole("alert", { includeHidden: true }).waitFor({ state: "attached" })
-          : expectVersionRecord(page, c.label));
       }
       await waitForIdleFetches(page);
       assert.equal(await deploymentDetailsOpen(page), false, `${name}: the details stay folded`);
       assert.equal(await activity.count(), 1);
       const after = await measure();
       t.diagnostic(`${name}: ${JSON.stringify({ before, after })}`);
-      for (const [index, { width }] of consoleViewports.entries()) {
+      for (const [index, { width }] of viewports.entries()) {
         const [was, is] = [before[index], after[index]];
         assert.ok(was && is && was.overview && is.overview);
         assert.ok(typeof was.tabs === "number" && typeof is.tabs === "number");
@@ -3317,8 +3320,57 @@ test("a late first deployment read moves nothing above the version tabs", async 
           near(is.tabs, was.tabs, "the tabs stay");
         }
       }
+      // Opening Deployment changes the summary. Check the record only after both
+      // measurements have captured the tab the reader was using when the read landed.
+      if (view !== "draft") {
+        await (c.status === "read error"
+          ? record.getByRole("alert", { includeHidden: true }).waitFor({ state: "attached" })
+          : expectVersionRecord(page, c.label));
+      }
     }
   }
+});
+
+test("A late running first deployment keeps a parked phone click on Deployment", async (t) => {
+  const { FIRST_ACTIVITY_WAIT_MS } = await importConsoleModule("agents/detail.mjs");
+  const { fixture, namespace, agent, page } = await agentPage(t, "Late first read", "Parked tab");
+  const revision = await fixture.deployAgent(namespace.id, agent.id);
+  const record = await holdRequests(
+    t,
+    page,
+    deploymentRecordUrl(fixture, namespace.id, agent.id, revision.id),
+    {
+      fulfill: deploymentStatusResponse(revision, { status: "running" }),
+    },
+  );
+  await page.setViewportSize(phone);
+  await page.clock.install();
+  await login(
+    page,
+    fixture,
+    detailUrl(fixture, namespace.id, agent.id, revision.id, "configuration"),
+  );
+  await record.requested;
+  await page.clock.fastForward(FIRST_ACTIVITY_WAIT_MS);
+  await page.getByText("Reading recorded status.", { exact: true }).waitFor();
+  await page.evaluate(() => globalThis.document.fonts.ready);
+  const deployment = page.getByRole("tab", { name: "Deployment", exact: true });
+  await deployment.scrollIntoViewIfNeeded();
+  const box = required(await deployment.boundingBox());
+  // A small downward shift would move the tab out from under this click.
+  await page.mouse.move(box.x + box.width / 2, Math.ceil(box.y) + 3);
+  assert.equal(await deployment.evaluate((node) => node.matches(":hover")), true);
+  record.release();
+  await expectDeploymentOutcome(page, "In progress", { folded: true, reveal: false });
+  await nextFrames(page);
+  await page.mouse.down();
+  await page.mouse.up();
+  assert.equal(await deployment.getAttribute("aria-selected"), "true");
+  assert.equal(await versionChooser(page).inputValue(), revision.id);
+  await page
+    .getByRole("tabpanel", { name: "Deployment", exact: true })
+    .getByText("Recorded outcome: In progress", { exact: true })
+    .waitFor();
 });
 
 // The version's detail is in view: its top edge at (or, where the page cannot scroll that far,
@@ -3605,11 +3657,14 @@ async function pendingDeploy(
   viewport: { width: number; height: number },
   name: string,
   fixtureOptions?: object,
+  version: "first" | "replacement" = "replacement",
 ) {
   const size = `${viewport.width}x${viewport.height}`;
   const { fixture, namespace } = await readyNamespace(t, `${name} deploy ${size}`, fixtureOptions);
   const agent = await fixture.createAgent(namespace.id, `${name} Deploy`, nativeValues("v1"));
-  await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+  if (version === "replacement") {
+    await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+  }
   const pending = await fixture.deployAgent(namespace.id, agent.id);
   const { page } = await newPage(t, fixture, { browser, context: { viewport } });
   await trackSettledFetches(page);
@@ -4246,12 +4301,176 @@ test("Workspace preserves focus on Deployment when the first version activates",
   assert.deepEqual(writeRequests(writes), []);
 });
 
+for (const { tab, viewport, action, quota } of [
+  { tab: "workspace", viewport: desktop, action: "Deployment", quota: false },
+  {
+    tab: "configuration",
+    viewport: { width: 920, height: 900 },
+    action: "Deployment",
+    quota: true,
+  },
+  { tab: "workspace", viewport: phone, action: "summary", quota: true },
+  { tab: "configuration", viewport: desktop, action: "Draft credentials", quota: true },
+] as const) {
+  const { width } = viewport;
+  test(`First activation keeps a parked click on ${action} from ${tab} at ${width}`, async (t) => {
+    const { DEPLOYMENT_POLL_MS } = await importConsoleModule("agents/deployment-evidence.mjs");
+    const { fixture, namespace, agent, page } = await agentPage(
+      t,
+      `First activation ${tab} ${width}`,
+      "Parked click",
+    );
+    await page.setViewportSize(viewport);
+    const pending = await fixture.deployAgent(namespace.id, agent.id);
+    const recordUrl = deploymentRecordUrl(fixture, namespace.id, agent.id, pending.id);
+    let record = deploymentStatusResponse(pending, {
+      status: quota ? "running" : "queued",
+      ...(quota
+        ? {
+            attempt: { at: new Date("2026-10-16T12:00:00Z"), code: "NAMESPACE_POD_QUOTA_EXCEEDED" },
+            nextAttemptAt: "2026-10-16T12:00:01Z",
+          }
+        : {}),
+    });
+    await page.route(recordUrl, (route) => route.fulfill(record));
+    await trackSettledFetches(page);
+    await page.clock.install({ time: new Date("2026-10-16T12:00:00Z") });
+    await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, pending.id, tab));
+    await page.locator(settledView).waitFor();
+    await expectDeploymentOutcome(page, quota ? "In progress" : "Queued", { reveal: false });
+    await waitForIdleFetches(page);
+    const writes = apiRequests(page, fixture.origin);
+    const summary = page.getByRole("region", { name: "Agent state at a glance" });
+    if (quota) {
+      await page.getByText(POD_QUOTA_FULL).filter({ visible: true }).waitFor();
+    }
+    const target = {
+      summary: summary.getByRole("link"),
+      "Draft credentials": page.getByRole("link", { name: "Draft credentials", exact: true }),
+      Deployment: page.getByRole("tab", { name: "Deployment", exact: true }),
+    }[action];
+    await page.evaluate(() => globalThis.document.fonts.ready);
+    await target.evaluate((node) =>
+      node.scrollIntoView({ block: "nearest", inline: "center", behavior: "instant" }),
+    );
+    await nextFrames(page);
+    assert.equal(await page.evaluate(() => globalThis.scrollY), 0);
+    const box = required(await target.boundingBox());
+    const point = { x: Math.floor(box.x + box.width / 2), y: Math.floor(box.y + box.height / 2) };
+    await page.mouse.move(point.x, point.y);
+    const hitsTarget = () =>
+      target.evaluate(
+        (node, { x, y }) => node.contains(node.ownerDocument.elementFromPoint(x, y)),
+        point,
+      );
+    assert.equal(await hitsTarget(), true);
+    const originalUrl = page.url();
+    await pauseDeploymentClock(page);
+
+    // Only the worker record is modeled. Hold the real selection read to check both paints
+    // at the same pointer coordinates, including when the full quota remedy goes away.
+    const reread = await holdRequests(
+      t,
+      page,
+      `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}`,
+      {
+        method: "GET",
+        once: true,
+        afterServer: true,
+      },
+    );
+    await fixture.activateRevision(namespace.id, agent.id, pending.id);
+    record = deploymentStatusResponse(pending, { status: "succeeded" });
+    await pollDeployment(page, recordUrl, DEPLOYMENT_POLL_MS);
+    assert.equal(required(await reread.requested).status(), 200);
+    await summary.getByText("Completed", { exact: true }).waitFor();
+    assert.equal(await hitsTarget(), true, "the terminal record leaves the pointer on its target");
+    assert.equal(page.url(), originalUrl);
+    reread.release();
+    await page.clock.resume();
+    await summary
+      .getByText("Selected for service", { exact: true })
+      .locator("..")
+      .getByText("v1", { exact: true })
+      .waitFor();
+    await waitForIdleFetches(page);
+    await nextFrames(page);
+    assert.equal(await hitsTarget(), true, "the selection update leaves the pointer on its target");
+    assert.equal(page.url(), originalUrl);
+
+    // A locator click would move the pointer to follow a displaced control.
+    await page.mouse.down();
+    await page.mouse.up();
+    const draft = action === "Draft credentials";
+    if (draft) {
+      await page
+        .getByRole("tabpanel", { name: "Credentials", exact: true })
+        .getByRole("button", { name: "Save authentication source", exact: true })
+        .waitFor();
+    } else {
+      await page
+        .getByRole("tabpanel", { name: "Deployment", exact: true })
+        .getByText("Recorded outcome: Completed", { exact: true })
+        .waitFor();
+    }
+    assert.equal(new URL(page.url()).searchParams.get("revision"), draft ? "draft" : pending.id);
+    assert.equal(new URL(page.url()).searchParams.get("tab"), draft ? "credentials" : "deployment");
+    await waitForIdleFetches(page);
+    assert.deepEqual(writeRequests(writes), []);
+  });
+}
+
 test("A failed deployment keeps a parked click on its Deployment tab", async (t) => {
+  await checkParkedFailure(t, "replacement");
+});
+
+test("A failed first deployment stays visible while recovery waits for permissions", async (t) => {
+  await checkParkedFailure(t, "first");
+});
+
+test("A failed first deployment restores its notice after visiting Deployment while permissions load", async (t) => {
+  const { page, pending, configuration, deployment, notice, recovery, showRecovery } =
+    await failWhilePermissionsLoad(t, "first", "Return to failed deployment");
+  const shortcut = notice.getByRole("link", { name: "View deployment", exact: true });
+  const href = required(await shortcut.getAttribute("href"));
+  const destination = new URL(href, page.url());
+  assert.equal(destination.searchParams.get("revision"), pending.id);
+  assert.equal(destination.searchParams.get("tab"), "deployment");
+  await deployment.click();
+  await page
+    .getByRole("tabpanel", { name: "Deployment", exact: true })
+    .getByText("Recorded outcome: Failed", { exact: true })
+    .waitFor();
+  assert.equal(await notice.isVisible(), false);
+  await configuration.click();
+  await page.getByRole("tabpanel", { name: "Configuration", exact: true }).waitFor();
+  assert.equal(await configuration.getAttribute("aria-selected"), "true");
+  assert.equal(await versionChooser(page).inputValue(), pending.id);
+  assert.equal(
+    await notice.getByText("The latest visible deployment failed.", { exact: true }).isVisible(),
+    true,
+  );
+  assert.equal(await shortcut.getAttribute("href"), href);
+  assert.equal(await recovery.isVisible(), false);
+
+  await showRecovery();
+  assert.equal(await notice.isVisible(), false);
+  await recovery.getByRole("link", { name: "Deploy again", exact: true }).waitFor();
+  await recovery.getByRole("link", { name: "Open v1 Logs", exact: true }).waitFor();
+});
+
+async function failWhilePermissionsLoad(
+  t: TestContext,
+  version: "first" | "replacement",
+  namespaceName: string,
+) {
   const { DEPLOYMENT_POLL_MS } = await importConsoleModule("agents/deployment-evidence.mjs");
   const { page, recordUrl, pending, open } = await pendingDeploy(
     t,
     { width: 920, height: 900 },
-    "Parked Deployment tab",
+    namespaceName,
+    undefined,
+    version,
   );
   let record = deploymentStatusResponse(pending, { status: "queued" });
   await page.route(recordUrl, (route) => route.fulfill(record));
@@ -4269,7 +4488,12 @@ test("A failed deployment keeps a parked click on its Deployment tab", async (t)
   const recovery = page.getByRole("region", { name: "Deployment needs attention" });
   const notice = page.locator(".agent-deployment-attention");
   const queuedNotice = notice.getByText("A deployment is queued or in progress.", { exact: true });
-  await queuedNotice.waitFor();
+  if (version === "first") {
+    await page.getByRole("link", { name: "Deployment v1", exact: true }).waitFor();
+    assert.equal(await notice.isVisible(), false);
+  } else {
+    await queuedNotice.waitFor();
+  }
   await page.evaluate(() => globalThis.document.fonts.ready);
   await deployment.hover();
   assert.equal(await page.evaluate(() => globalThis.scrollY), 0);
@@ -4285,20 +4509,40 @@ test("A failed deployment keeps a parked click on its Deployment tab", async (t)
   await page.clock.resume();
   await versionChooser(page)
     .locator("option:checked")
-    .filter({ hasText: /^v2 · Failed$/ })
+    .filter({ hasText: new RegExp(`^v${pending.revision} · Failed$`) })
     .waitFor({ state: "attached" });
   await waitForIdleFetches(page, { except: permissionsUrl.pathname });
   assert.equal(await settledFetches(page, permissionsUrl.pathname), 0);
   assert.equal(await recovery.isVisible(), false);
   assert.equal(await queuedNotice.isVisible(), false);
   const interimFailure = notice.getByText("The latest visible deployment failed.", { exact: true });
-  const showedInterimFailure = await interimFailure.isVisible();
+  assert.equal(
+    await interimFailure.isVisible(),
+    true,
+    "the notice shows the failure while permissions load",
+  );
 
-  permissions.release();
-  const failure = recovery.getByRole("heading", { name: "v2 deployment failed", exact: true });
-  await failure.waitFor();
-  await waitForIdleFetches(page);
-  await nextFrames(page);
+  const showRecovery = async () => {
+    permissions.release();
+    const failure = recovery.getByRole("heading", {
+      name: `v${pending.revision} deployment failed`,
+      exact: true,
+    });
+    await failure.waitFor();
+    await waitForIdleFetches(page);
+    await nextFrames(page);
+    return failure;
+  };
+  return { page, pending, configuration, deployment, notice, recovery, showRecovery };
+}
+
+async function checkParkedFailure(t: TestContext, version: "first" | "replacement") {
+  const { page, pending, configuration, deployment, showRecovery } = await failWhilePermissionsLoad(
+    t,
+    version,
+    `Parked Deployment tab ${version}`,
+  );
+  const failure = await showRecovery();
   assert.equal(await configuration.getAttribute("aria-selected"), "true");
 
   // A locator click would find and scroll to the moved tab, hiding a missed physical click.
@@ -4309,13 +4553,12 @@ test("A failed deployment keeps a parked click on its Deployment tab", async (t)
     "true",
     "the original click still opens Deployment after the failure appears",
   );
-  assert.equal(showedInterimFailure, true, "the notice shows the failure while permissions load");
   assert.equal(await focusedTab(page), "Deployment");
   const panel = page.getByRole("tabpanel", { name: "Deployment", exact: true });
   await panel.getByText("Recorded outcome: Failed", { exact: true }).waitFor();
   assert.equal(await versionChooser(page).inputValue(), pending.id);
   assert.equal(await failure.isVisible(), true);
-});
+}
 
 async function queuedReplacement(
   t: TestContext,

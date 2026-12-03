@@ -57,6 +57,7 @@ type AgentDetailScenario = {
   oauthCatalog?: string;
   pluginDiscoveryCredential?: "none";
   firstDeploymentFailed?: true;
+  firstDeploymentQueued?: true;
   scrollToTabs?: false;
   readOnlyPermissionSummary?: true;
   revisionHistory?: number;
@@ -166,6 +167,31 @@ export function createAgentDetailScenarios({
     deploymentStatus: "queued",
     deploymentErrorCode: null,
   };
+
+  const firstDeploymentActivates = {
+    group: "Pages/Agent detail",
+    name: "First deployment activates from Workspace files",
+    path: `${revision}&tab=workspace`,
+    deployed: true,
+    firstDeploymentQueued: true,
+    candidateActivates: true,
+    scrollToTabs: false,
+    rules: [
+      {
+        suffix: "/agents/agt_00000000-0000-4000-8000-000000000001",
+        skip: 1,
+        delayMs: 4000,
+        once: true,
+      },
+    ],
+    description:
+      "The first deployment is queued with no version selected for service. The next simulated poll records completion, then the delayed Agent read selects v1.",
+    steps: [
+      "At the top of the page, rest the pointer on Deployment. On a phone, scroll the tab strip sideways if needed.",
+      "Wait for Completed, then for Selected for service to show v1. Click without moving the pointer. Deployment opens the completed v1 record.",
+      "Reset and repeat with the Deployment v1 link in Latest visible deployment. Repeat using Tab and Enter.",
+    ],
+  } satisfies AgentDetailScenario;
 
   const repositoryPermissionsDraft = {
     group: "Pages/Agent detail",
@@ -2241,6 +2267,12 @@ export function createAgentDetailScenarios({
           'Selected for service reads v6. v7\'s Configuration tab notice reads "Deploying version · read-only admitted snapshot."',
           "Open draft and select the text “v7 was in progress at the last check.” beside the enabled Deploy new version button. Leave it selected through a status poll (about 5 s) and check that the selection stays. Repeat at desktop and phone widths.",
         ],
+      },
+      firstDeploymentActivates,
+      firstDeploymentActivatesConfiguration: {
+        ...firstDeploymentActivates,
+        name: "First deployment activates from Configuration",
+        path: `${revision}&tab=configuration`,
       },
       deploymentRunningActivates: {
         group: "Pages/Agent detail",

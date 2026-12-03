@@ -90,7 +90,7 @@ unless a newer response, including Stop, confirmed it. History warnings persist.
 Cleanup warnings preserve selection. Only post-success reads confirm
 newer hidden selections. Failures preserve that ordering for the same selection.
 Refusals clear caches/reads, opening details. Matching errors share alerts. `401` expires sessions.
-Revision changes replace **View deployment**. Otherwise focus stays.
+Revision changes replace deployment links. Otherwise focus stays.
 
 Each surface shows revision-specific `repositoryAccess.message` beside unchanged outcomes.
 Conditions reveal details without deploying. Missing guidance leaves repository health unknown.

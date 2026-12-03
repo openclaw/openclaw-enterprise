@@ -3653,7 +3653,7 @@ test("Agent detail reads the selected version's deployment record once on load",
   await trackSettledFetches(page);
   const url = detailUrl(fixture, namespace.id, agent.id, revision.id, "configuration");
   await login(page, fixture, url);
-  await page.getByText("v1 · Completed", { exact: true }).waitFor();
+  await page.getByText("Deployment v1 · Completed", { exact: true }).waitFor();
   await expectVersionRecord(page, "Completed");
   await waitForIdleFetches(page);
   // Deployment activity and the version's record panel show the same record.
@@ -3715,7 +3715,7 @@ test("Agent detail does not move shown sections when Deployment activity first s
   assert.ok(loadShift < 0.01, `load shift ${loadShift}: ${JSON.stringify(loadShifts)}`);
 
   record.release();
-  await page.getByText("v1 · Completed", { exact: true }).waitFor();
+  await page.getByText("Deployment v1 · Completed", { exact: true }).waitFor();
   await page.locator(".agent-version-layout").waitFor();
   await new Promise((resolve) => setTimeout(resolve, 300));
   const { shift, shifts } = await takeLayoutShifts(page);

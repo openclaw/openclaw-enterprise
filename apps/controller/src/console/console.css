@@ -2595,6 +2595,31 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   text-decoration: underline;
   text-underline-offset: 3px;
 }
+/* In the first deployment summary the link sits above its badge. The loading
+   value keeps those two lines, their gap and the badge's vertical padding. */
+.agent-current-summary .stat-value.agent-first-deployment {
+  font-size: var(--text-sm);
+  line-height: var(--text-sm--line-height);
+  min-height: calc(2 * var(--text-sm) * var(--text-sm--line-height) + 3 * var(--space-1));
+}
+.agent-first-deployment:has(> a) {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-1);
+}
+/* Beside the sidebar, the read in progress can take two lines while the
+   freshness note that replaces it takes one. */
+@media (760px < width <= 1100px) {
+  .agent-first-deployment + .stat-help {
+    min-height: 2lh;
+  }
+}
+.agent-deployment-wait {
+  overflow-wrap: anywhere;
+}
+.agent-deployment-wait:empty {
+  display: none;
+}
 .agent-stat-card {
   padding: var(--space-4) var(--space-5);
 }
@@ -2605,6 +2630,10 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   font-size: var(--text-lg);
 }
 @media (max-width: 760px) {
+  /* Let the label wrap beside the two rows, even on a narrow phone. */
+  .stat:has(> .agent-first-deployment) > .stat-label {
+    flex: 1;
+  }
   .agent-version-control {
     width: 100%;
     flex-wrap: wrap;
@@ -4554,7 +4583,7 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 }
 /* A version's heading row holds the draft links and a short heading margin, so the grid keeps
    the gap a card heading gives it. */
-.agent-version-heading + .configuration-summary-grid {
+.agent-deployment-wait + .configuration-summary-grid {
   margin-top: var(--space-3);
 }
 .configuration-summary-grid > div {
