@@ -677,19 +677,30 @@ export class OAuthAccountTokens {
             return;
           }
           const { phase, status: actual } = await this.grants.observe(custody, signal);
-          // Keep the newer grant's renewal deadline without acknowledging its delivery.
-          if (
-            phase === "ready" &&
-            actual.schedule &&
-            actual.schedule.version !== outcome.schedule?.version
-          ) {
-            await unit.oauthCredentials.bringForwardTokenRefresh(
-              ref.namespaceId,
-              ref.sourceId,
-              actual.schedule.version,
-              actual.schedule.nextRefreshAt,
-            );
-            return;
+          if (phase === "ready" && actual.schedule) {
+            const { version, nextRefreshAt } = actual.schedule;
+            let unacknowledged = version !== outcome.schedule?.version;
+            if (!unacknowledged && this.notifyRenewed && version === expectedVersion) {
+              // A read can rotate only the refresh token while delivery of the
+              // unchanged access version is still due. It sent no notification.
+              const schedule = await unit.oauthCredentials.findTokenCustody(
+                ref.namespaceId,
+                ref.sourceId,
+              );
+              if (!schedule?.nextRefreshAt) {
+                return;
+              }
+              unacknowledged = schedule.scheduledVersion !== version;
+            }
+            if (unacknowledged) {
+              await unit.oauthCredentials.bringForwardTokenRefresh(
+                ref.namespaceId,
+                ref.sourceId,
+                version,
+                nextRefreshAt,
+              );
+              return;
+            }
           }
           if (actual.schedule || actual.state === "failed") {
             await unit.oauthCredentials.recordTokenSchedule(

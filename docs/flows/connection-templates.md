@@ -1,7 +1,7 @@
 ---
 created: "2026-11-04"
-updated: 2026-12-02
-last_updated_session: authoring-run/c66b80f9-a0a6-4d09-ae75-e572429c5efc
+updated: 2026-12-03
+last_updated_session: authoring-run/9ef41e15-9fb8-4c21-a0c9-3771d825aa89
 ---
 
 # How OCC saves a connection template
@@ -167,7 +167,11 @@ The API checks for due OAuth Sources on a five-second schedule independent of Gi
 
 TokenService sends a configured delivery notification before it records the new grant’s schedule. If delivery fails, it can make an active schedule due so maintenance can redeliver the valid grant without another issuer exchange. It leaves an acknowledged grant alone. If a newer renewal stopped the timer, the late failure leaves it stopped. If the schedule no longer matches the version that renewal started from, TokenService first checks that the failed notification still refers to the current ready grant.
 
-Before recording a renewal, TokenService locks the Source and reads the private grant again. If it finds a different ready grant, it leaves the scheduled version and granted scopes unchanged. If delivery of that grant is still unacknowledged, it can move a later future check forward to the grant’s renewal time. It leaves stopped, due, and earlier checks unchanged. If the failure handler cannot record a retry and no owner observes the grant, the old timer can remain in place.
+Before recording a renewal, TokenService locks the Source and reads the private grant again. If it finds a different ready grant, it leaves the scheduled version and granted scopes unchanged. If delivery of that grant is still unacknowledged, it can move a later future check forward to the grant’s renewal time. It leaves stopped, due, and earlier checks unchanged.
+
+A Codex refresh can rotate just the refresh token while the access token is still usable. A read that renews the same access version skips the delivery notification. When delivery is configured, TokenService checks the scheduled version under the Source lock. If the current version is already acknowledged, it advances the normal schedule. Otherwise it preserves the delivery retry. Maintenance can deliver that version without another issuer exchange.
+
+If access is unavailable or expired, TokenService schedules another attempt to obtain usable access. If the failure handler cannot record a retry and no owner observes the grant, the old timer can remain in place.
 
 The upgrade to explicit Client URLs expires older Template consent attempts.
 It leaves prior versions unconfigured and prior Client lists empty. In
@@ -201,6 +205,8 @@ Built-in Codex device login uses no Connection Template. See the [Credential sou
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-03 02:03: Preserve an outstanding delivery retry when a partial Codex refresh keeps the access version. (authoring-run/9ef41e15-9fb8-4c21-a0c9-3771d825aa89 - 1a4bf83ed2bee237793fbfb3d05605b07b5f2177)
 
 - 2026-12-02 22:13: Keep notification retry timing in the flow for pinned OAuth endpoints. (authoring-run/c66b80f9-a0a6-4d09-ae75-e572429c5efc - 84dfc8dd848e39632467ca71434b1c2e8df61fe4)
 
