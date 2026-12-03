@@ -6,7 +6,9 @@ import { setTimeout as delay } from "node:timers/promises";
 import Type, { type Static, type TSchema } from "typebox";
 import { Check } from "typebox/value";
 import {
+  AgentId,
   CredentialSourceId,
+  IAMRoleId,
   NamespaceId,
   NamespaceSchema,
   RevisionId,
@@ -365,7 +367,13 @@ async function prepareInstallation(
     let response: Response | undefined;
     try {
       response = await request("POST", `${base}/${collection}`, body);
-      return checked(resourceId, await responseData(response, collection), collection);
+      const schema = Type.Object({ id: collection === "agents" ? AgentId : IAMRoleId });
+      const created = checked(schema, await responseData(response, collection), collection);
+      // Cleanup interpolates this ID as one path segment.
+      assert.ok(
+        created.id !== "." && created.id !== ".." && encodeURIComponent(created.id) === created.id,
+      );
+      return created;
     } catch {
       const status = response ? ` (HTTP ${response.status})` : "";
       const digest = createHash("sha256").update(body.name).digest("hex");
