@@ -1,7 +1,7 @@
 ---
 created: 2026-08-19
 updated: "2026-12-03"
-last_updated_session: "authoring-run/5691efe0-8ef0-4d59-85b0-e8001e4eb970"
+last_updated_session: "authoring-run/c3fc7a42-b93f-4576-b78e-f624d66701cc"
 ---
 
 # Configuration Driver and Agent Revision Flow
@@ -103,52 +103,51 @@ the exact Configuration.
 
 `packages/occ/src/configuration-operations.ts:createConfiguration`
 
-[Configuration route contracts](../../packages/contracts/src/api/routes.ts)
-define requests the [controller request handler](../../apps/controller/src/index.ts)
-dispatches to `createConfiguration`, `getConfiguration`, `updateConfiguration`,
-or `deleteConfiguration` in [OCC](../../packages/occ/src/configuration-operations.ts). OCC resolves
-the server-owned Namespace and checks the selected IAM Driver before accessing
-tenant data. Create checks Configuration permission at Namespace scope. Read,
-update, and delete target the exact Configuration in that Namespace.
+The [controller handler](../../apps/controller/src/index.ts) dispatches
+[Configuration routes](../../packages/contracts/src/api/routes.ts) to
+[OCC](../../packages/occ/src/configuration-operations.ts). OCC resolves the
+server-owned Namespace and checks the selected IAM Driver before data access.
+Create checks Namespace-scoped permission. Read, update, and delete target
+the exact Configuration.
 
-POST and PATCH accept up to 6 × (1 MiB + 32 KiB) for the Kubernetes Driver's
-1 MiB of values and the envelope in six-byte JSON escapes. `onRequest` runs
-`authorizeConfigurationWrite` before reading the body. Without the grant, callers get `403`
-before body errors. OCC rechecks in the transaction.
-For every JSON route, `createFastifyApp` registers
-`apps/controller/src/http/json-depth.ts:tooDeepJsonPath` to scan raw text once.
-The depth limit is 24 levels below the request root. Within its 448 KiB body
-limit, Agent create preflight skips the `configuration` wrapper when counting
-depth under `/configuration/values`, so those values can reach the same depth
-as in a Configuration write. A value beyond its depth limit gets
-`400 INVALID_REQUEST` with `TOO_DEEP` before Fastify parses the JSON.
-The text validator visits one entry at a time and checks each key before its
-value. It stops at the first NUL (`INVALID_FORMAT`) or unpaired UTF-16 surrogate
-(`INVALID_VALUE`) and returns `400 INVALID_REQUEST` with a capped JSON Pointer.
-To identify caller-supplied IDs for a denial, the controller checks at most 4,096
-path, query, and body entries, including reference-list items.
+POST and PATCH accept 6 × (1 MiB + 32 KiB) for 1 MiB of Kubernetes Driver
+values and the envelope in six-byte JSON escapes. `onRequest` runs
+`authorizeConfigurationWrite` before reading the body, so denied callers get
+`403` first. OCC repeats the check in the transaction.
 
-Creation requires `kind: "agent"` and a native JSON object. Missing or unknown
-kinds and malformed requests fail with `400`. Updates require the complete replacement
-`values` document and accept optional `secretBindings` and `expectedGeneration`, refusing
-a stale one under the row lock with an `/expectedGeneration` `409` detail.
-On Kubernetes Compute, `requireChannelSecretBindings` rejects enabled channels'
-unbound credential references and Slack token SecretRefs unreadable by the Slack
-Channel Driver. `kind`, `generation`, and ownership remain server-owned.
+`createFastifyApp` uses `apps/controller/src/http/json-depth.ts:tooDeepJsonPath`
+to check the 24-level limit before parsing JSON. Within its 448 KiB body limit,
+Agent create preflight skips the `configuration` wrapper when counting depth
+under `/configuration/values`. Values beyond their limit return
+`400 INVALID_REQUEST` with `TOO_DEEP`.
+
+Text validation checks keys before values. The first NUL (`INVALID_FORMAT`)
+or unpaired UTF-16 surrogate (`INVALID_VALUE`) returns `400 INVALID_REQUEST`
+with a capped JSON Pointer. To identify caller-supplied IDs in a denial, the
+controller checks up to 4,096 path, query, and body entries, including
+reference-list items.
+
+Create requires `kind: "agent"` and a native JSON object. Missing or unknown
+kinds and malformed requests return `400`. Update replaces `values` and
+accepts optional `secretBindings` and `expectedGeneration`. A stale generation
+returns `409` with an `/expectedGeneration` detail under the row lock.
+On Kubernetes Compute, `requireChannelSecretBindings` rejects unbound
+credentials for enabled channels and Slack token SecretRefs the Slack Channel
+Driver cannot read. `kind`, `generation`, and ownership remain server-owned.
 [Preset admission](agent-presets.md) defers renderer-located whole-string
-Gateway-password variables; Configuration writes
-and deployment require concrete references. Malformed, generation-mismatched,
-or ownership-invalid ConfigMaps fail with `503`.
-Authorization denial fails with `403`, a missing exact resource with `404`, an
-Agent dependency conflict with `409`, and unavailable IAM or storage with
-`503`. OCC checks `operate` on each bound Secret, including bindings retained when
-PATCH omits `secretBindings`. An empty object (`{}`) clears the bindings. A binding
-with a reserved or invalid destination, or a Secret reference to another Namespace, fails
-with `400 INVALID_REQUEST` and a message naming the rule. A reserved destination
-is also named, with a `/secretBindings/<key>` detail; a malformed one is not
-echoed. A Secret the Namespace does not hold stays `404`. The
-[Configuration reference](../reference/configuration/secrets.md#secret-bindings) owns
-the binding contract, and the [Secret flow](secret-storage-and-delivery.md)
+Gateway-password variables. Configuration writes and deployment require concrete
+references. Malformed, generation-mismatched, or ownership-invalid ConfigMaps
+return `503`.
+
+The API returns `403` for denied access, `404` for a missing resource, `409`
+for an Agent dependency conflict, and `503` for unavailable IAM or storage.
+OCC checks `operate` on each bound Secret, including bindings retained when
+PATCH omits `secretBindings`. `{}` clears bindings. Invalid destinations and
+cross-Namespace Secret references return `400 INVALID_REQUEST` naming the rule.
+The API names a reserved destination with a `/secretBindings/<key>` detail
+and omits a malformed destination. An absent Secret returns `404`. The
+[Configuration reference](../reference/configuration/secrets.md#secret-bindings)
+defines the binding contract. The [Secret flow](secret-storage-and-delivery.md)
 traces storage and delivery. Secret Broker substitution remains unimplemented.
 
 <a id="45-persist-configuration-and-freeze-its-revision" class="anchor-alias"></a>
@@ -229,6 +228,8 @@ its optional integration is skipped.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-03 07:52: Condense Configuration admission wording. (authoring-run/c3fc7a42-b93f-4576-b78e-f624d66701cc - 5bcad2cf)
 
 - 2026-12-03 07:44: Clarify the depth limit for inline Configuration values on Agent create preflight. (authoring-run/5691efe0-8ef0-4d59-85b0-e8001e4eb970 - b7c3c3ef)
 
