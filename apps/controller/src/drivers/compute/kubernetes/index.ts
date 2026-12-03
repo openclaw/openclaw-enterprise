@@ -14444,13 +14444,17 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       return false;
     }
     const port = this.options.network.gatewayPort;
+    // HTTPRoute selects by number. A second protocol on the same number
+    // can make the route and this check select different Service ports.
     const servicePorts = Array.isArray(service.spec?.ports)
-      ? service.spec.ports
-          .map(asRecord)
-          .filter((entry) => entry?.port === port && (entry.protocol ?? "TCP") === "TCP")
+      ? service.spec.ports.map(asRecord).filter((entry) => entry?.port === port)
       : [];
     const portName = servicePorts[0]?.name;
-    if (servicePorts.length !== 1 || !isNonEmptyString(portName)) {
+    if (
+      servicePorts.length !== 1 ||
+      (servicePorts[0]?.protocol ?? "TCP") !== "TCP" ||
+      !isNonEmptyString(portName)
+    ) {
       return false;
     }
     const addresses = new Set<string>();

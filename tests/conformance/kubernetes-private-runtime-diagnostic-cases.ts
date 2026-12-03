@@ -104,10 +104,13 @@ type EndpointList = InstanceType<KubernetesSdk["V1EndpointSliceList"]>;
 type EndpointCase = {
   name: string;
   state: "running" | "unknown";
-  change(list: EndpointList, slice: EndpointSlice, endpoint: Endpoint): void;
+  extraPort?: { name: string; protocol: "TCP" | "UDP"; port: number; targetPort: number };
+  change?(list: EndpointList, slice: EndpointSlice, endpoint: Endpoint): void;
 };
 
-function withPeer(conditions: NonNullable<Endpoint["conditions"]>): EndpointCase["change"] {
+function withPeer(
+  conditions: NonNullable<Endpoint["conditions"]>,
+): NonNullable<EndpointCase["change"]> {
   return (_list, slice, current) => {
     const peer: Endpoint = {
       ...current,
@@ -120,6 +123,16 @@ function withPeer(conditions: NonNullable<Endpoint["conditions"]>): EndpointCase
 }
 
 const endpointCases: EndpointCase[] = [
+  {
+    name: "the numeric Gateway port also names a UDP port",
+    state: "unknown",
+    extraPort: { name: "other", protocol: "UDP", port: 8080, targetPort: 19090 },
+  },
+  {
+    name: "the sandbox has its own port",
+    state: "running",
+    extraPort: { name: "sandbox", protocol: "TCP", port: 8081, targetPort: 8081 },
+  },
   {
     name: "stale Gateway endpoint",
     state: "unknown",
@@ -346,6 +359,10 @@ export async function checkPreparedNativeRuntimeReadback(context: TestContext) {
         async readNamespacedService({ name }: { name: string }) {
           assert.equal(name, gateway);
           const service = driver["service"](name, owner, address, pod("gateway").metadata.labels);
+          if (endpointCase?.extraPort) {
+            assert.ok(Array.isArray(service.spec?.ports));
+            service.spec.ports.unshift(endpointCase.extraPort);
+          }
           return { ...service, metadata: { ...service.metadata, uid: `${name}-uid` } };
         },
         async readNamespacedSecret({ name }: { name: string }) {
@@ -459,7 +476,12 @@ export async function checkPreparedNativeRuntimeReadback(context: TestContext) {
                 endpoints: [endpoint],
               };
               const list: EndpointList = { items: [slice] };
-              endpointCase?.change(list, slice, endpoint);
+              if (endpointCase?.extraPort) {
+                const { name, protocol, targetPort } = endpointCase.extraPort;
+                assert.ok(slice.ports);
+                slice.ports.unshift({ name, protocol, port: targetPort });
+              }
+              endpointCase?.change?.(list, slice, endpoint);
               return list;
             },
           },
