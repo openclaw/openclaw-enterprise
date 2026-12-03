@@ -112,6 +112,31 @@ test("hook installation refuses to replace an existing unmanaged native hook", a
   assert.notEqual((await stat(nativeHookPath)).mode & 0o111, 0);
 });
 
+test("hook installation preserves a pre-existing temporary hook on collision", async (t) => {
+  const fixtureRoot = await createRepositoryFixture(t);
+
+  // exec keeps the shell's PID so the installer encounters the file we just created.
+  const result = spawnSync(
+    "sh",
+    [
+      "-c",
+      'printf collision > ".git/hooks/pre-push.openclaw-enterprise-$$" && exec "$1" scripts/install-git-hooks.mjs',
+      "sh",
+      process.execPath,
+    ],
+    { cwd: fixtureRoot, encoding: "utf8" },
+  );
+
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /EEXIST/);
+  const nativeHookPath = join(fixtureRoot, ".git/hooks/pre-push");
+  assert.equal(
+    await readFile(`${nativeHookPath}.openclaw-enterprise-${result.pid}`, "utf8"),
+    "collision",
+  );
+  await assert.rejects(stat(nativeHookPath), { code: "ENOENT" });
+});
+
 test("the native pre-push hook runs the pinned formatter and blocks formatting failures", async (t) => {
   const installationRoot = await createRepositoryFixture(t);
   const install = installHooks(installationRoot);
