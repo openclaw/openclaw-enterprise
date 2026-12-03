@@ -435,7 +435,7 @@ async function defaultCatalogAgent(t: TestContext) {
     controller(fixture).registerDriver(driver);
     controller(fixture).selectDriver(driver.capability, driver.id);
   }
-  const agent = entity(
+  const agent = agentEntity(
     await fixture.createAgent(
       namespace.id,
       "Default catalog Agent",
@@ -539,9 +539,21 @@ test("A dedicated Agent with empty configuration can browse the default OpenClaw
   assert.deepEqual(writesOrCatalogReads(), [read, read], "one retry and no writes");
 });
 
-async function openPendingDefaultCatalog(t: TestContext) {
+async function openPendingDefaultCatalog(t: TestContext, configuredPlugin?: string) {
   const { fixture, namespace, agent, catalogPath, catalogUrl } = await defaultCatalogAgent(t);
+  if (configuredPlugin) {
+    const saved = record(
+      await fixture.request("PATCH", `/namespaces/${namespace.id}/agents/${agent.id}`, {
+        body: {
+          configurationId: agent.configurationId,
+          plugins: { [configuredPlugin]: { enabled: false } },
+        },
+      }),
+    );
+    assert.equal(saved.status, 200, "saved Agent plugin selection");
+  }
   const { page } = await newPage(t, fixture, { browser });
+  await page.clock.install();
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"));
   const capabilitiesUrl = `${catalogUrl}/capabilities`;
@@ -561,15 +573,18 @@ async function openPendingDefaultCatalog(t: TestContext) {
     .locator("dialog.plugin-dialog .plugin-browser-status [role=status]")
     .filter({ hasText: "Checking plugin catalog availability…" });
   await configure.click();
-  await checkingCatalog.waitFor({ state: "visible" });
+  if (!configuredPlugin) {
+    await checkingCatalog.waitFor({ state: "visible" });
+  }
 
   async function releaseCapabilities() {
-    await page.clock.install();
     await page.clock.pauseAt(Date.now() + 1000);
     const response = responseTo(page, "GET", capabilitiesUrl);
     capabilities.release();
     assert.equal((await response).status(), 200, "browser received plugin capabilities");
-    await checkingCatalog.waitFor({ state: "detached" });
+    if (!configuredPlugin) {
+      await checkingCatalog.waitFor({ state: "detached" });
+    }
     await page.clock.runFor(400);
     await page.clock.resume();
     await settlePageRequests(page);
@@ -579,6 +594,86 @@ async function openPendingDefaultCatalog(t: TestContext) {
     pathRequests(requests, "POST", catalogPath).map(({ body }) => record(body).q);
   return { page, configure, dialog, search, catalogUrl, releaseCapabilities, catalogQueries };
 }
+
+async function openPendingConfiguredCatalog(t: TestContext) {
+  const id = "occ-plugin:google@1.0.0";
+  const picker = await openPendingDefaultCatalog(t, id);
+  const { page, dialog, configure, catalogUrl, releaseCapabilities } = picker;
+  const configured = dialog.getByRole("button", { name: "Configured plugins", exact: true });
+  const filter = dialog.getByRole("searchbox", { name: "Filter configured plugins" });
+  const row = dialog.getByRole("button", { name: id, exact: true });
+  assert.equal(await configured.getAttribute("aria-pressed"), "true");
+  await row.waitFor();
+
+  async function reopen() {
+    await dialog.getByRole("button", { name: "Done", exact: true }).click();
+    await configure.and(page.locator(":focus")).waitFor();
+    await configure.click();
+  }
+
+  async function loadCatalog() {
+    await discoveryResponse(page, catalogUrl, releaseCapabilities);
+    // Both tabs show the enriched name. Wait for the redraw before checking which tab won.
+    await dialog.getByRole("button", { name: "Google Workspace", exact: true }).waitFor();
+  }
+
+  return { ...picker, configured, filter, row, reopen, loadCatalog };
+}
+
+for (const action of ["typing", "clearing", "reopening"] as const) {
+  test(`The configured plugin filter keeps focus across catalog arrival after ${action}`, async (t) => {
+    const { page, configured, filter, reopen, loadCatalog, catalogQueries } =
+      await openPendingConfiguredCatalog(t);
+    await page.keyboard.type("goo");
+    assert.equal(await filter.inputValue(), "goo");
+    if (action === "clearing") {
+      await filter.fill("");
+    } else if (action === "reopening") {
+      await reopen();
+      await page.keyboard.press("End");
+    }
+    await loadCatalog();
+    assert.equal(
+      await configured.getAttribute("aria-pressed"),
+      "true",
+      "still filtering Configured",
+    );
+    assert.ok(
+      await filter.and(page.locator(":focus")).count(),
+      "the configured filter keeps focus",
+    );
+    await page.keyboard.type("gle");
+    assert.equal(await filter.inputValue(), action === "clearing" ? "gle" : "google");
+    await page.clock.fastForward(400);
+    await settlePageRequests(page);
+    assert.deepEqual(catalogQueries(), [undefined], "only the unfiltered metadata read runs");
+  });
+}
+
+for (const reopenPicker of [false, true]) {
+  test(`Configured plugin details survive catalog arrival${reopenPicker ? " after reopening" : ""}`, async (t) => {
+    const { page, dialog, configured, row, reopen, loadCatalog } =
+      await openPendingConfiguredCatalog(t);
+    await row.click();
+    if (reopenPicker) {
+      await reopen();
+    }
+    await loadCatalog();
+    assert.equal(await configured.getAttribute("aria-pressed"), "true", "still viewing Configured");
+    const heading = dialog.getByRole("heading", { name: "Google Workspace", exact: true });
+    assert.ok(await heading.isVisible(), "the configured plugin details gain the catalog name");
+    if (!reopenPicker) {
+      assert.ok(await heading.and(page.locator(":focus")).count(), "the heading keeps focus");
+    }
+  });
+}
+
+test("An untouched configured plugin picker still opens Available when the catalog arrives", async (t) => {
+  const { dialog, loadCatalog } = await openPendingConfiguredCatalog(t);
+  await loadCatalog();
+  const available = dialog.getByRole("button", { name: "Available plugins", exact: true });
+  assert.equal(await available.getAttribute("aria-pressed"), "true");
+});
 
 async function expectWorkspaceCatalog(dialog: Locator, search: Locator) {
   assert.equal(await search.inputValue(), workspaceQuery);
