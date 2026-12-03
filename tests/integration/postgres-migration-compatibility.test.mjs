@@ -1707,6 +1707,7 @@ async function canonicalData(db) {
     ],
     agent_revisions: ["gateway_managed_mode"],
     controller_work: ["work_kind", "audit_attempt_id"],
+    installation: ["github_policy_version"],
     namespaces: ["participants_ran"],
   };
   const hasPresets =
@@ -3494,6 +3495,17 @@ test(
         }
         if (history === "preHumanAuthenticationResults") {
           await assertSignInResultStorage(db.app);
+        }
+        if (history === "preGitHubDiscovery") {
+          // The upgrade gives the existing Installation a review version.
+          // Reapplying migrations must keep a pending administrator review valid.
+          const readVersion = async () =>
+            (await db.app.query("SELECT github_policy_version FROM occ.installation")).rows[0]
+              .github_policy_version;
+          const version = await readVersion();
+          assert.equal(typeof version, "string");
+          assert.deepEqual(await runHistoryMigration(db), { ok: true, history: "completed" });
+          assert.equal(await readVersion(), version);
         }
         if (history === "preGatewayManagedMode") {
           await db.app.query(
