@@ -1,7 +1,7 @@
 ---
 created: 2026-10-15
-updated: "2026-11-26"
-last_updated_session: "authoring-run/7d89351c-291e-4e5a-828d-3c7c81cdb253"
+updated: "2026-12-03"
+last_updated_session: "authoring-run/90ae7158-257c-416f-9617-c3d64a444480"
 ---
 
 # Agent sandbox policy flow
@@ -234,10 +234,12 @@ counters, controls and empty rows.
 
 ## Debugging and Verification
 
-- Inspect the desired policy and application with `occ agent policy get`.
-  `pending` or `failed` never establishes a successful retry.
-- Compare the application revision with the active Agent revision and inspect
-  attributable audit evidence before retrying a stale or unconfirmed request.
+- Before retrying, compare `occ agent policy get`, the active revision and its audit
+  records. Pending and failed applications remain unconfirmed.
+- Before a controller return, [check the saved OpenShell policy](../guides/deploy/upgrade-dispositions.md#check-a-saved-openshell-policy).
+  `scripts/check-openshell-return-policy.ts:run` reads the active revision on a
+  restored copy. It tests compilation and rendering in the return controller.
+  Verify effective policy and withdrawal separately.
 - [PostgreSQL admission integration](../../tests/integration/postgres-agent-sandbox-policy.test.mjs)
   exercises HTTP/IAM/storage, application-role refusal of pending application
   removal, and worker settlement. [Protected execution tests](../../tests/integration/static-egress.test.mjs)
@@ -245,11 +247,9 @@ counters, controls and empty rows.
   The [archived OpenShell scenario](https://github.com/openclaw/openclaw-enterprise/blob/bfe2cc4cac1ba1de94a471a0c24e1f47ef0247db/docs/testing/openshell-coverage.md#agent-network-policy)
   records the pre-cutover live enforcement checks.
 - [Console batch browser tests](../../tests/browser/console-policy-denials.test.ts)
-  cover selection across pages, stable Follow, deduplication, preservation of saved
-  rules, and ceiling rejection through real controller routes. They use in-memory
-  storage and test Drivers with simulated log input. A simulated failed-application
-  view covers explicit inspection and retry against the real API refusal; neither
-  case proves provider enforcement.
+  exercise pagination, Follow, deduplication, saved rules, ceiling rejection
+  and failed-application retry. They use real routes with simulated logs,
+  storage and Drivers. Verify enforcement at the provider.
 
 ## Related docs
 
@@ -261,6 +261,8 @@ counters, controls and empty rows.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-03 19:38: Check retained OpenShell policies on return. (authoring-run/90ae7158-257c-416f-9617-c3d64a444480 - 81652bb359db300f0fbe213d94cbfcad501e5e39)
 
 - 2026-11-26 04:30: Trace public metadata routes derived from Repository grants. (authoring-run/7d89351c-291e-4e5a-828d-3c7c81cdb253 - 28b1973112c415befd20b168336bbfaa6cbc09fb)
 
