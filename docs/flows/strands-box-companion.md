@@ -182,8 +182,8 @@ reads `-refresh` on each rotating token lookup. Git and draft requests share
 per-Source state. After rotation, expiry or a missing or malformed projection
 returns `REAUTH_REQUIRED`. The process rejects previously superseded versions,
 but cannot order unseen versions or revoke cached tokens. Each rotating answer carries
-an `expires_at` at most 30 seconds ahead, never past the token's expiry, so Box asks again
-soon after a renewal.
+an `expires_at` at most 30 seconds ahead, never past the token's expiry. Box's next request
+after that asks again and picks up a renewal only if it has reached the Pod.
 
 ## Kubernetes startup convergence
 

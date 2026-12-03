@@ -5,9 +5,10 @@ const MAX_REQUEST_BYTES = 64 * 1024;
 const MAX_REFRESH_BYTES = 64 * 1024;
 const PROTOCOL_VERSION = 1;
 // Box v0.3.3 keeps a credsd token until its expires_at (refreshing in the last fifth of the
-// remaining time), so a rotating token is leased for at most this long. Box then asks the socket
-// again and picks up a renewal from the refresh file instead of holding a token the issuer may
-// already have revoked. The real expiry still decides REAUTH_REQUIRED.
+// remaining time), so a rotating token is leased for at most this long. Box's next request after
+// its refresh point asks the socket again and picks up a renewal already projected into the
+// refresh file instead of holding a token the issuer may have revoked. This caps the reuse of one
+// answer; it is not a deadline from renewal. The real expiry still decides REAUTH_REQUIRED.
 const ROTATING_LEASE_MS = 30_000;
 
 function validString(value, maxLen = 4096) {
