@@ -48,8 +48,10 @@ the Agent access transactionally when saving an eligible selection.
 
 1. Open the Agent in Console and choose **Open draft** → **Plugins** → **Configure plugins**. The same picker is available when creating an Agent.
 2. Add **Google Workspace** for the worker's pinned `gog` CLI, or **Slack** for a hosted MCP server.
-3. Select a compatible account in the Plugin's credential slot. For OAuth, choose **Connect account**, select the Connection Template and OAuth client, and complete provider consent. Console returns the created Source to the Plugin editor. For a static bearer, select an existing compatible Source.
-4. Save the Plugin selection. Selecting the Source in the slot contributes it to deployment admission; do not create a separate Agent credential attachment for the Plugin.
+3. Select a compatible Source in the Plugin's credential slot. For OAuth, choose **Connect account**, select the Connection Template and OAuth client, and complete sign-in. For a static bearer, select an existing Source.
+4. For an unchanged, saved Plugin, **Connect and attach** can grant the Agent access immediately. For a new or edited Plugin, save the selection or create the Agent to grant access. The selected Source is included in deployment admission. You do not need a separate Agent credential attachment.
+
+On a saved Agent, **Try again**, changing the account, or saving the selection stops an earlier attachment if Console hasn't sent the update yet. The account itself may already be in the list. If Console couldn't confirm an update it sent, check the Agent's saved selection before trying again.
 
 Google Workspace executes `gog` on the dedicated worker. Slack connects to its reviewed MCP endpoint. Neither Plugin needs its account's real token in Gateway configuration.
 
