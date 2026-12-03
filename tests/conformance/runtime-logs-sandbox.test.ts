@@ -1371,10 +1371,15 @@ test("the OpenShell Sandbox Driver names only its own revision's supervisor as t
     ...gateway.state.sandbox,
     annotations: { "openclaw.dev/revision-id": "rev_other" },
   };
+  const beforeForeign = gateway.requests.length;
+  const expectedRequest = { getSandbox: { name, workspace: context.namespace.name } };
   await assert.rejects(
     driver.workspaceNodePeerLabels(context),
     /without exact AgentRevision ownership/,
   );
+  assert.deepEqual(gateway.requests.slice(beforeForeign), [expectedRequest]);
+  await assert.rejects(driver.observeHarness(context), /without exact AgentRevision ownership/);
+  assert.deepEqual(gateway.requests.slice(beforeForeign + 1), [expectedRequest]);
   for (const id of [undefined, "", "not a label value", "x".repeat(64)]) {
     gateway.state.sandbox = sandboxRecord(context.revision.id, {
       name,
