@@ -8,6 +8,10 @@ This record preserves the dated changes to the credential source lifecycle flow.
 
 ## Changelog
 
+- 2026-12-03 08:56: Trace the approved installation token URL from the repository registry to Client registration. (authoring-run/5e3164d1-7ff9-4777-8588-081cd3fa72bc - 1ad5d6d7c27efdd73a3bfee3a1d0a6c6d6b9fb29)
+
+- 2026-12-03 07:53: Trace deployment permissions, Gateway issuance and automatic Git Source retirement. (authoring-run/1df9af31-ad00-4980-99f9-a98a64c3a53c - a49aabc680728be16bcb703c534cad00a3a0b664)
+
 - 2026-12-03 06:13: Trace shared GitHub issuance and the OpenShell Provider update. (authoring-run/10891fbc-d5e7-49c9-9674-5aebbfa004a2 - a811b7df5651ce95a7d2f9b923ad598d36c77ae9)
 
 - 2026-12-02 10:16: Trace GitHub App signing, recipient checks, scheduled renewal and retirement under OpenShell custody. (authoring-run/505aeca0-2a60-49f4-8304-5713900ce665 - 53ccc55cdd46c08cfcaccabdd042c678198a21cd)

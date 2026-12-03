@@ -118,7 +118,7 @@ OCC selects the model Source by `harnessAuth.sourceId`, regardless of binding or
 
 OCC saves the integration’s [credential header](../reference/drivers/credential-proxy.md#properties) on each approved request and keeps network grants separate.
 
-- [OpenShell](../../apps/controller/src/composition/openshell-credential-admission.ts) requires one executable grant per direct destination. HTTP rules replace the port grant and retain approved model requests. The compiler denies `HEAD` on direct `GET`-only routes, including subtree bases. Admission rejects conflicting `HEAD` grants on new revisions. Saved policies still compile for withdrawal and Stop. Proxy verifies the denials. A REST Plugin `GET` also permits `HEAD`. A Static Template or manual OAuth Template with `methods` must cover `HEAD` on that host, port and full path.
+- [OpenShell](../../apps/controller/src/composition/openshell-credential-admission.ts) renders direct destinations with `binary: "/**"`, so any process may use them without a saved Agent rule. HTTP rules replace port 443 of exact saved rules and keep approved model requests; a wildcard rule covering the host on port 443 is refused. The compiler denies `HEAD` on direct `GET`-only routes, including subtree bases. Admission rejects conflicting `HEAD` grants on new revisions. Saved policies still compile for withdrawal and Stop. Proxy verifies the denials. A REST Plugin `GET` also permits `HEAD`. A Static Template or manual OAuth Template with `methods` must cover `HEAD` on that host, port and full path.
 - [Strands Box](strands-box-companion.md#managed-source-startup) pairs a dedicated Codex Agent with its static OpenAI preset Source through `agentGrants`. The only model route is `POST api.openai.com:443/v1/responses`. The [Box qualifier](../../apps/controller/src/composition/strands-box-credential-admission.ts) admits direct routes on configured port-443 endpoints. It rejects prefixes overlapping another binding or public route. Network and injection policies both use `subject: "agent"`.
 
 OCC rechecks model, Plugin and direct Template versions together. A mismatch returns `409`. After the final Template read, OCC rechecks the selected Drivers before asking State to create the revision. [PostgreSQL State](../../packages/occ/src/state/postgres-state.ts) locks every frozen Template version through commit or returns `409`. The revision saves the versions and approved requests. Later Template edits require a new deployment to change those requests.
@@ -267,14 +267,12 @@ For retry failures, check the audit and `credential.resolution_failed` or `crede
 
 - 2026-12-03 17:35: Clarify what a delivery retry verifies for each TokenService. (authoring-run/1fa47705-5132-4510-876f-a163fea555c9 - da849b9147d313e5fa49f0ee6faecdaffc4c4d19)
 
+- 2026-12-03 17:00: Let every OpenShell process use direct routes.
+
 - 2026-12-03 11:04: Recheck active recipients on matching-version retries. (authoring-run/e311de7b-430e-4a8f-9e10-0c0a271d380f - 0df7f022171eb01df60c77b5e5d4492b519cb353)
 
 - 2026-12-03 11:03: Document GitHub renewal alongside direct credential delivery. (authoring-run/dadfde48-c28d-42ac-bd22-79445950d6f7 - 0df7f022171eb01df60c77b5e5d4492b519cb353)
 
 - 2026-12-03 10:48: Explain Client registration before repository selection. (authoring-run/f53865e8-8afd-45ed-9d35-7c6504394e4d - 6cf4e275a255a92f477b3277d00f6d157855929e)
-
-- 2026-12-03 08:56: Trace the approved installation token URL from the repository registry to Client registration. (authoring-run/5e3164d1-7ff9-4777-8588-081cd3fa72bc - 1ad5d6d7c27efdd73a3bfee3a1d0a6c6d6b9fb29)
-
-- 2026-12-03 07:53: Trace deployment permissions, Gateway issuance and automatic Git Source retirement. (authoring-run/1df9af31-ad00-4980-99f9-a98a64c3a53c - a49aabc680728be16bcb703c534cad00a3a0b664)
 
 Earlier entries are preserved in [credential source lifecycle documentation history](credential-source-lifecycle/history.md).
