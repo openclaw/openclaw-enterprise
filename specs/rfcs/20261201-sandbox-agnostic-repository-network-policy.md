@@ -54,19 +54,21 @@ A general GitHub proxy, arbitrary GraphQL passthrough, a new public Repo Driver,
 
 Native Git and REST traffic flows directly from Workload through Sandbox and Credential Proxy via `gh api` or HTTPS. Paths are relative to `/repos/{owner}/{repo}`:
 
-| Task               | GitHub REST operation                            | Minimum effective access                                   |
-| ------------------ | ------------------------------------------------ | ---------------------------------------------------------- |
-| Metadata           | Existing `GET /repos/{o}/{r}`                    | Selected grant (public metadata baseline)                  |
-| Read issue         | `GET /issues/{n}`                                | Read-only + Issues read                                    |
-| Read/post comments | `GET` or `POST /issues/{n}/comments`             | Read-only to read, Contributor to post (shared with PRs)   |
-| Open PR            | Existing `POST /pulls`                           | Contributor + `pull_requests:write` + full Source coverage |
-| Read PR            | `GET /pulls/{n}`                                 | Read-only + PR read                                        |
-| CI runs / checks   | `GET /actions/runs`, `/commits/{sha}/check-runs` | Read-only + Actions/Checks read (logs `302` stay in G3)    |
+| Task               | GitHub REST operation                            | Minimum effective access                                     |
+| ------------------ | ------------------------------------------------ | ------------------------------------------------------------ |
+| Metadata           | Existing `GET /repos/{o}/{r}`                    | Selected grant (public metadata baseline)                    |
+| Read issue         | `GET /issues/{n}`                                | Read-only + Issues read                                      |
+| Create issue       | `POST /issues`                                   | Contributor + Issues write across the token's repository set |
+| Read/post comments | `GET` or `POST /issues/{n}/comments`             | Read-only to read, Contributor to post (shared with PRs)     |
+| Open PR            | Existing `POST /pulls`                           | Contributor + `pull_requests:write` + full Source coverage   |
+| Read PR            | `GET /pulls/{n}`                                 | Read-only + PR read                                          |
+| CI runs / checks   | `GET /actions/runs`, `/commits/{sha}/check-runs` | Read-only + Actions/Checks read (logs `302` stay in G3)      |
 
 Safety invariants:
 
 - **Shared routes & `HEAD`:** Equate `HEAD` with `GET` where the backend does. Because `/issues/{n}` and `/issues/{n}/comments` overlap issues and PRs, display them together and withhold shared routes if either resource is explicitly denied. Never grant recursive subtrees (`/*` across `/`) for `{n}` or `{sha}`.
-- **Cross-repo bodies:** Require full-Source read coverage for `POST /pulls` (`head` repository); keep `POST /issues` deferred until cross-repository `parent_issue_id` cannot exceed grants.
+- **Issue creation.** Contributor includes GitHub's [full create operation](https://docs.github.com/en/rest/issues/issues#create-an-issue). GitHub enforces its own field permissions, including labels, assignees, milestones and parent links. OCE grants the exact method and path without filtering JSON fields. Admit it only when the issued token's repository IDs are verified and the Agent has effective Issues write on every one, including any parent repository the token can modify. Honor Namespace limits and Agent opt-outs. If the set is unknown or mixed, omit only issue creation for that token and show why. Recheck on renewal. No automatic token splitting, new toggle or body proxy.
+- **PR creation.** Keep the existing full-Source read coverage check for `POST /pulls` (`head` repository).
 - **ID pinning & fail-closed checks:** Bind to verified installation, owner, and numeric repository ID so slug reuse cannot swap repositories and same-ID transfers re-verify authority. Verify mixed-grant scope, omit unsupported optional routes at deploy, refuse activation/renewal if protections drop, and withdraw without disrupting peers.
 
 ## How the architecture works
@@ -166,6 +168,8 @@ One Repository selection and compatible Source back Git and scoped REST via the 
 - **AC-3 (G2):** Verify the Agent boundary and its limits.
   - Read the same private PR with `gh` and an independent HTTPS client in the granted Agent. Neither client can read the credential.
   - Deny the same request from an ungranted Agent, a revision of the same Agent without that grant, or an unidentified caller, even with the same `gh` binary. Denied calls never reach the target endpoint.
+  - On live GitHub, create and read back an issue on B with a B-only App token. Try a parent in C (same installation, outside the token) and verify neither side gained a parent/child link.
+  - With one token and effective Issues write on A and B, verify creation on both. Limit Issues on A to read, keeping both Git grants at Contributor. On the next deployment, neither POST is available through that token. Verify other eligible operations still work and renewal preserves the limits.
   - Exercise `Read-only` vs `Contributor`, ungranted repositories, mixed scope, `parent_issue_id`, slug reuse, same-ID transfer, plaintext port 443, and wrong method/path/query. Verify renewal, revoked scope, lost protection, and peer survival on withdrawal.
 - **AC-4 (G3):** In an isolated prototype with authenticated caller and real provider checks, list, reply to, and resolve a review thread; reject arbitrary GraphQL, foreign IDs, and unauthenticated callers while keeping native work usable on prototype failure.
 - **AC-5 (G3):** From a failing private PR check, identify the tested commit and failing assertion; deny other repositories, strip GitHub credentials from storage fetches, and omit signed URLs from diagnostics.
@@ -182,7 +186,6 @@ Public Repo Drivers couple core contracts to provider endpoints; duplicate Plugi
 
 ## Unresolved questions
 
-- **Security and repository owners:** Which mixed grants and `parent_issue_id` checks make native `POST /issues` safe?
 - **Runtime owners:** Which released Sandbox and Credential Proxy pairs enforce Agent identity, TLS, and the request limits for each new operation?
 - **Prototype owners:** Which Pod caller-auth and custody model justifies promoting the GraphQL/redirect MCP prototype?
 
