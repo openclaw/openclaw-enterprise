@@ -4564,10 +4564,40 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         deployOverlap.json().error.message,
         access === "read"
           ? /public repository request/u
-          : /cannot enforce the credential source policy/u,
+          : /overlaps the model route, a repository route or another binding/u,
         deployOverlap.body,
       );
     }
+
+    // A host the Box Driver does not list names the setting an administrator must change.
+    const unlistedTemplate = await coexistBox.request("POST", "/connection-templates", {
+      namespaceId,
+      displayName: "Unlisted Direct API",
+      mode: "static",
+      destinations: [{ host: "api.unlisted.example", port: 443, path: "/v1/**", method: "GET" }],
+    });
+    assert.equal(unlistedTemplate.statusCode, 201, unlistedTemplate.body);
+    const unlistedSource = await coexistBox.request("POST", `${base}/credential-sources`, {
+      name: "Unlisted Direct Source",
+      type: "static",
+      connectionTemplateId: unlistedTemplate.json().data.id,
+      secret: `unlisted-direct-${randomUUID()}`,
+    });
+    assert.equal(unlistedSource.statusCode, 201, unlistedSource.body);
+    const patchUnlisted = await coexistBox.request("PATCH", `${base}/agents/${agentId}`, {
+      configurationId: configRes.json().data.id,
+      credentialSources: [
+        { sourceId: modelSourceId },
+        { sourceId: unlistedSource.json().data.id, environment: "DIRECT_UNLISTED_TOKEN" },
+      ],
+    });
+    assert.equal(patchUnlisted.statusCode, 200, patchUnlisted.body);
+    const deployUnlisted = await coexistBox.request("POST", `${base}/agents/${agentId}/deploy`, {});
+    assert.equal(deployUnlisted.statusCode, 409, deployUnlisted.body);
+    assert.equal(
+      deployUnlisted.json().error.message,
+      "Strands Box does not list api.unlisted.example:443 in policy.network.endpoints. An Installation administrator must add it to the Strands Box Driver configuration.",
+    );
 
     // Direct /user coexists with PR creation and public metadata.
     const patchDisjoint = await coexistBox.request("PATCH", `${base}/agents/${agentId}`, {

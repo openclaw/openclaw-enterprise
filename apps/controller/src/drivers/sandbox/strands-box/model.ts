@@ -156,6 +156,8 @@ export const STOCK_RESPONSES_MATCH = immutableCopy({
 export interface StockPolicyCapabilities {
   readonly endpoints?: StrandsBoxOptions["policy"]["network"]["endpoints"];
   readonly allowRepositoryAccess?: boolean;
+  /** Receives the reason for the refusals an Agent's owner can act on. */
+  readonly explain?: (reason: string) => void;
 }
 
 function isAgentHttpMatch(
@@ -239,6 +241,10 @@ function destinationPrefixOf(match: DeploymentRequestMatch): DestinationPrefix |
   return { host: match.host, port, path: pattern.slice(authority.length) };
 }
 
+function overlapReason({ host, path }: DestinationPrefix) {
+  return `On Strands Box, a credential path on ${host} overlaps the model route, a repository route or another binding at ${path || "/"}. Remove one of the overlapping bindings or narrow its path.`;
+}
+
 // All matches must authorize every contained process (subject: "agent") on configured endpoints.
 export function supportsStockPolicy(
   policy: DeploymentPolicy,
@@ -289,6 +295,18 @@ export function supportsStockPolicy(
     policy.networkAccessPolicy.allowed.length === 0 ||
     !policy.networkAccessPolicy.allowed.every((match) => isAgentHttpMatch(match, endpoints))
   ) {
+    const unlisted = policy.networkAccessPolicy.allowed.find(
+      ({ host, ports }) =>
+        ports.length === 1 &&
+        !endpoints.some(
+          (endpoint) => endpoint.host === host && endpoint.ports.includes(ports[0]!.from),
+        ),
+    );
+    if (unlisted) {
+      capabilities.explain?.(
+        `Strands Box does not list ${unlisted.host}:${unlisted.ports[0]!.from} in policy.network.endpoints. An Installation administrator must add it to the Strands Box Driver configuration.`,
+      );
+    }
     return false;
   }
   const injections = new Map(
@@ -363,6 +381,7 @@ export function supportsStockPolicy(
             left.port === right.port &&
             (pathPrefixCovers(left.path, right.path) || pathPrefixCovers(right.path, left.path))
           ) {
+            capabilities.explain?.(overlapReason(left));
             return false;
           }
         }
@@ -414,6 +433,7 @@ export function supportsStockPolicy(
             pathPrefixCovers(cred.path, pubPrefix.path),
         )
       ) {
+        capabilities.explain?.(overlapReason(pubPrefix));
         return false;
       }
     }

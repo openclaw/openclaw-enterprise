@@ -1770,15 +1770,21 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
     }),
     true,
   );
+  const reasons: string[] = [];
+  const explain = (reason: string) => reasons.push(reason);
   assert.equal(
     supportsStockPolicy(combinedDeployment, {
       endpoints: [
         { host: "api.openai.com", ports: [443] },
         { host: "api.stripe.com", ports: [443] },
       ],
+      explain,
     }),
     false,
   );
+  assert.deepEqual(reasons.splice(0), [
+    "Strands Box does not list api.linear.app:443 in policy.network.endpoints. An Installation administrator must add it to the Strands Box Driver configuration.",
+  ]);
   // A saved policy is checked by name shape only: a name the reserved-name rule now blocks still
   // passes (admission refuses it first), while a malformed name is refused.
   assert.equal(isAllowedDirectCredentialEnvironment("OCE_RESERVED"), false);
@@ -1866,10 +1872,18 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
             allowed: [{ ...route, subject: "agent" as const }, reports, other],
           },
         },
-        { endpoints: apiOptions.policy.network.endpoints },
+        { endpoints: apiOptions.policy.network.endpoints, explain },
       ),
       expected,
       path,
+    );
+    assert.deepEqual(
+      reasons.splice(0),
+      expected
+        ? []
+        : [
+            "On Strands Box, a credential path on api.stripe.com overlaps the model route, a repository route or another binding at /v1/reports. Remove one of the overlapping bindings or narrow its path.",
+          ],
     );
   }
   // Direct binding overlapping model prefix on api.openai.com is refused.
