@@ -36,7 +36,12 @@ export type CreateCredentialClientInput = Pick<CredentialClient, "displayName" |
       > & {
         readonly clientSecret?: string;
       })
-    | { readonly kind: "github-app"; readonly appId: string; readonly privateKey: string }
+    | {
+        readonly kind: "github-app";
+        readonly appId: string;
+        readonly expectedTokenUrl?: string;
+        readonly privateKey: string;
+      }
   );
 export type RotateCredentialClientInput =
   | { readonly kind: "oauth2"; readonly clientSecret: string }
@@ -129,6 +134,7 @@ export function createCredentialClientAdministration({
       createdAt: timestamp(),
       ...(input.namespaceId !== undefined && { namespaceId: input.namespaceId }),
     };
+    const selected = selectedClientOwner(input.kind, input.namespaceId);
     let client: CredentialClient;
     let material: string | undefined;
     if (input.kind === "github-app") {
@@ -138,10 +144,25 @@ export function createCredentialClientAdministration({
       if (!isNonEmptyString(input.privateKey)) {
         throw new ConnectionTemplateValidationError("privateKey", "Provide the App private key.");
       }
+      const registration = selected.githubAppRegistration;
+      if (!registration) {
+        throw new ResourceStateConflictError(
+          "Configure the GitHub repository registry before registering an App.",
+        );
+      }
+      if (
+        input.appId !== registration.appId ||
+        (input.expectedTokenUrl !== undefined && input.expectedTokenUrl !== registration.tokenUrl)
+      ) {
+        throw new ResourceStateConflictError(
+          "The GitHub App or installation does not match the repository registry. Reload the Client list and review the configuration.",
+        );
+      }
       client = {
         ...common,
         kind: "github-app",
-        appId: input.appId,
+        appId: registration.appId,
+        allowedTokenUrls: [registration.tokenUrl],
       };
       material = input.privateKey;
     } else {
@@ -191,7 +212,6 @@ export function createCredentialClientAdministration({
       };
       material = oauth.clientSecret;
     }
-    const selected = selectedClientOwner(client.kind, client.namespaceId);
     const secret = material;
     const registration: StoredCredentialClient =
       secret === undefined

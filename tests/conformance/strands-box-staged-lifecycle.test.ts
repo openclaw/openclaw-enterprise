@@ -2730,6 +2730,7 @@ test("Strands Box renewal authorizer denies direct OAuth renewal when a pending 
       kind: "github-app",
       displayName: "GitHub App Client",
       appId: "12345",
+      allowedTokenUrls: ["https://api.github.com/app/installations/67890/access_tokens"],
       tokenServiceInstanceId: instanceId,
       createdAt: now,
     });

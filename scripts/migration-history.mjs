@@ -213,6 +213,9 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 111 && completedCount > 111) {
     return "preSandboxAudit";
   }
+  if (count === 112 && completedCount > 112) {
+    return "preGitHubSourceLifecycle";
+  }
   if (count === completedCount) {
     return "completed";
   }
