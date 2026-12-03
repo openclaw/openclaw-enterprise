@@ -4,11 +4,11 @@ import {
   disjointRequests,
   hostCovered,
   intersectPorts,
-  pathCovered,
   portsCovered,
   validateMatches,
   validateInjectionRules,
 } from "./deployment-request-match.ts";
+import { compiledPathCovered, numberedRequestPath } from "./request-path.ts";
 import { isIP } from "node:net";
 import { isDeepStrictEqual } from "node:util";
 import { publicCaBundle } from "@openclaw-enterprise/utils";
@@ -39,10 +39,33 @@ function supported(check: () => boolean | undefined): boolean {
   }
 }
 
-/** A selected Sandbox offering these capabilities enforces the subject, destination and port. */
-export interface NetworkPolicyCapabilities {
-  /** The Sandbox isolates each Agent execution and can enforce grants to all its processes. */
+/** Only trusted Drivers can attest to the enforcement of a compiled numbered route. */
+interface NumberedRequestCapabilities {
   readonly supportsAgentSubject?: boolean;
+  readonly supportsNumericPathSegments?: boolean;
+  readonly enforcesTls?: boolean;
+  readonly distinguishesExecutable?: boolean;
+}
+
+function isNumbered(rule: DeploymentRequestMatch): boolean {
+  return rule.requestPolicy?.type === "http" && numberedRequestPath(rule.requestPolicy.path);
+}
+
+function supportsNumberedRequest(
+  rule: DeploymentRequestMatch,
+  capabilities: NumberedRequestCapabilities,
+): boolean {
+  return (
+    capabilities.supportsNumericPathSegments === true &&
+    capabilities.enforcesTls === true &&
+    (rule.subject === "agent"
+      ? capabilities.supportsAgentSubject === true
+      : capabilities.distinguishesExecutable === true)
+  );
+}
+
+/** A selected Sandbox offering these capabilities enforces the subject, destination and port. */
+export interface NetworkPolicyCapabilities extends NumberedRequestCapabilities {
   readonly wildcards: boolean;
   readonly portRanges: boolean;
   /** Qualifies the complete allowlist, including default routes, request restrictions and executable/port isolation. */
@@ -74,7 +97,12 @@ export function networkGrantAdmissionDetails(
     ) {
       details.push(invalid(path, "The Sandbox cannot enforce an Agent-wide grant."));
     }
-    if (!requestCovered(grant, ceiling)) {
+    // A literal can be covered by a numbered ceiling. Ignore that authority on
+    // an unqualified Driver without discarding independent literal grants.
+    const numbered = supportsNumberedRequest(grant, capabilities);
+    if (
+      !requestCovered(grant, numbered ? ceiling : ceiling.filter((limit) => !isNumbered(limit)))
+    ) {
       details.push({
         path,
         code: "OUTSIDE_CEILING",
@@ -90,6 +118,14 @@ export function networkGrantAdmissionDetails(
         code: "INVALID_VALUE",
         message: "The Driver does not support the requested wildcard or port range.",
       });
+    }
+    if (!numbered && isNumbered(grant)) {
+      details.push(
+        invalid(
+          path,
+          "Numbered requests require verified TLS, subject and numeric path enforcement.",
+        ),
+      );
     }
     if (grant.requestPolicy && !capabilities.supportsNetworkPolicy) {
       details.push(
@@ -135,9 +171,7 @@ function deploymentNetworkAccessDetails(
 }
 
 /** From the selected enforcing implementation. Source, Plugin and workload input cannot declare capabilities. */
-export interface CredentialInjectionCapabilities {
-  /** Injection can be bound to one Agent execution for all its processes. */
-  readonly supportsAgentSubject?: boolean;
+export interface CredentialInjectionCapabilities extends NumberedRequestCapabilities {
   readonly distinguishesExecutable: boolean;
   readonly distinguishesPort: boolean;
   readonly rejectsStaleAndMisplacedPlaceholders: boolean;
@@ -200,6 +234,7 @@ function invalid(path: string, message: string): ErrorDetail {
 function sourceCoversRequest(
   destinations: CredentialBindingAuthority["destinations"],
   rule: DeploymentRequestMatch,
+  numbered: boolean,
 ): boolean {
   // A transport-only grant can reach any path. An exact source host and all requested
   // ports must authorize that reach, even if network access was independently approved.
@@ -215,7 +250,8 @@ function sourceCoversRequest(
         Number.isInteger(endpoint.port) &&
         (endpoint.method === null ||
           (policy?.type === "http" && endpoint.method === policy.method)) &&
-        pathCovered(path, endpoint.path),
+        (numbered || !numberedRequestPath(endpoint.path)) &&
+        compiledPathCovered(path, endpoint.path),
     )
     .map(({ port }) => ({ from: port, to: port }));
   return portsCovered(rule.ports, approvedPorts);
@@ -364,9 +400,17 @@ export function validateDeploymentPolicy(
       const pointer = `${path}/allowedRequests/${i}`;
       const sameHeader = (other: CredentialInjectionRule) =>
         other.presentation.header.toLowerCase() === rule.presentation.header.toLowerCase();
+      const numbered =
+        supportsNumberedRequest(rule, context.sandbox) && supportsNumberedRequest(rule, proxy);
+      const usable = (candidate: DeploymentRequestMatch) => numbered || !isNumbered(candidate);
       if (
-        !sourceCoversRequest(authority.destinations, rule) ||
-        !requestCovered(rule, authority.allowedRequests.filter(sameHeader))
+        !sourceCoversRequest(authority.destinations, rule, numbered) ||
+        !requestCovered(
+          rule,
+          authority.allowedRequests.filter(
+            (candidate) => sameHeader(candidate) && usable(candidate),
+          ),
+        )
       ) {
         return [
           invalid(
@@ -375,7 +419,12 @@ export function validateDeploymentPolicy(
           ),
         ];
       }
-      if (!requestCovered(rule, networkAccessPolicy.allowed)) {
+      // A literal network route may itself rely on a numbered Installation
+      // ceiling. Check the original ceiling as well as the effective network.
+      if (
+        (!numbered && !requestCovered(rule, context.ceiling.filter(usable))) ||
+        !requestCovered(rule, networkAccessPolicy.allowed.filter(usable))
+      ) {
         return [
           invalid(
             pointer,
@@ -385,6 +434,7 @@ export function validateDeploymentPolicy(
       }
       if (
         (rule.subject === "agent" && proxy.supportsAgentSubject !== true) ||
+        !usable(rule) ||
         !supported(() => proxy.supportsBindingRequest(binding, rule, policy)) ||
         !safelyComposed(rule, allowedRequests.filter(sameHeader), networkAccessPolicy, proxy)
       ) {

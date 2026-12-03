@@ -8,7 +8,12 @@ import type {
   DeploymentRequestPolicy,
 } from "./credential-deployment.ts";
 import { networkMatchDetails, SandboxNetworkGrantSchema, validDnsHost } from "./sandbox-policy.ts";
-import { validRequestPath } from "./request-path.ts";
+import {
+  compiledPathCovered,
+  compiledPathsOverlap,
+  numberedRequestPath,
+  validRequestPath,
+} from "./request-path.ts";
 
 type Destination = Pick<DeploymentRequestMatch, "host" | "ports">;
 type PortRanges = DeploymentRequestMatch["ports"];
@@ -125,7 +130,7 @@ export function requestPolicyCovered(
     return true;
   }
   if (allowed.type === "http" && policy?.type === "http") {
-    return policy.method === allowed.method && pathCovered(policy.path, allowed.path);
+    return policy.method === allowed.method && compiledPathCovered(policy.path, allowed.path);
   }
   return sameRequest(policy, allowed);
 }
@@ -199,7 +204,7 @@ export function disjointRequests(
   if (!a || !b) {
     return false;
   }
-  if (!pathCovered(a.path, b.path) && !pathCovered(b.path, a.path)) {
+  if (!compiledPathsOverlap(a.path, b.path)) {
     return true;
   }
   // The contract distinguishes HTTP from MCP operations. Different selectors on the
@@ -241,11 +246,16 @@ export function validateMatches(
     }
     details.push(...networkMatchDetails(rule, path));
     const policy = rule.requestPolicy;
-    if (policy && !validRequestPath(policy.path, policy.type === "http")) {
+    if (
+      policy &&
+      !validRequestPath(policy.path, policy.type === "http") &&
+      !(policy.type === "http" && numberedRequestPath(policy.path))
+    ) {
       details.push({
         path,
         code: "INVALID_VALUE",
-        message: "Use a canonical request path. Only HTTP paths can end in a subtree wildcard.",
+        message:
+          "Use a canonical request path. Only HTTP paths can have a numbered segment or end in a subtree wildcard.",
       });
     }
     if (

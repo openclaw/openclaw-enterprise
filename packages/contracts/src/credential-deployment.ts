@@ -14,7 +14,7 @@ export type DeploymentRequestPolicy =
   | {
       readonly type: "http";
       readonly method: string;
-      /** Match exactly unless the path ends in /**, which includes the base path and descendants. */
+      /** Exact, terminal subtree, or a compiled path with one {number} segment (1–19 positive decimal digits, no leading zero). */
       readonly path: string;
     }
   | {

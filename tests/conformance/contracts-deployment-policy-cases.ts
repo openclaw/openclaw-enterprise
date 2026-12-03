@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   conflictingAllowances,
+  disjointRequests,
+  requestPolicyCovered,
   validateMatches,
 } from "../../packages/contracts/src/deployment-request-match.ts";
 import {
@@ -11,6 +13,7 @@ import {
   credentialSourceMatchesSnapshot,
   protectedRepositoryGitAdmission,
   validateDeploymentPolicy,
+  validRequestPath,
   type CredentialSource,
   type CredentialInjectionRule,
   type DeploymentPolicy,
@@ -79,6 +82,204 @@ function policyRefusals(policy: DeploymentPolicy, context: DeploymentPolicyValid
 }
 
 export function registerDeploymentPolicyCases(): void {
+  test("Numbered HTTP paths need qualified network and injection enforcement", () => {
+    const path = "/repositories/10/issues/{number}/comments";
+    const { context, authority, policy, request } = credentialPolicyFixture({
+      type: "http",
+      method: "GET",
+      path,
+    });
+    const transport = {
+      supportsNumericPathSegments: true,
+      enforcesTls: true,
+      distinguishesExecutable: true,
+    };
+    const qualified = {
+      ...context,
+      sandbox: { ...context.sandbox, ...transport },
+      proxy: { ...context.proxy, ...transport },
+    };
+    assert.deepEqual(validateDeploymentPolicy(policy, qualified), []);
+    for (const key of [
+      "supportsNumericPathSegments",
+      "enforcesTls",
+      "distinguishesExecutable",
+    ] as const) {
+      for (const side of ["sandbox", "proxy"] as const) {
+        assert.ok(
+          validateDeploymentPolicy(policy, {
+            ...qualified,
+            [side]: { ...qualified[side], [key]: false },
+          }).length,
+          side + " " + key,
+        );
+      }
+    }
+    const { requestPolicy: _policy, ...hostOnly } = request;
+    assert.ok(
+      validateDeploymentPolicy(
+        { ...policy, networkAccessPolicy: { allowed: [hostOnly] } },
+        { ...qualified, sandbox: { ...qualified.sandbox, enforcesTls: false } },
+      ).length,
+      "a broad network grant cannot replace the Sandbox transport check",
+    );
+    const agent = {
+      subject: "agent" as const,
+      host: request.host,
+      ports: request.ports,
+      requestPolicy: request.requestPolicy,
+    };
+    const agentRule = { ...agent, presentation: { header: "authorization" } };
+    const agentPolicy = {
+      ...policy,
+      networkAccessPolicy: { allowed: [agent] },
+      injectionPolicies: [
+        { bindingRef: policy.bindings[0]!.bindingRef, allowedRequests: [agentRule] },
+      ],
+    };
+    const agentContext = {
+      ...qualified,
+      ceiling: [agent],
+      sandbox: { ...qualified.sandbox, supportsAgentSubject: true, distinguishesExecutable: false },
+      proxy: { ...qualified.proxy, supportsAgentSubject: true, distinguishesExecutable: false },
+      authorityForBinding: () => ({ ...authority, allowedRequests: [agentRule] }),
+    };
+    assert.deepEqual(validateDeploymentPolicy(agentPolicy, agentContext), []);
+    assert.ok(
+      validateDeploymentPolicy(agentPolicy, {
+        ...agentContext,
+        proxy: { ...agentContext.proxy, supportsAgentSubject: false },
+      }).length,
+    );
+    const withPath = (p: string) => ({
+      ...request,
+      requestPolicy: { ...request.requestPolicy, path: p },
+    });
+    const literal = withPath("/repositories/10/issues/42/comments");
+    const literalInjection = { ...literal, presentation: { header: "authorization" } };
+    const narrowed = {
+      ...policy,
+      networkAccessPolicy: { allowed: [literal] },
+      injectionPolicies: [
+        { bindingRef: policy.bindings[0]!.bindingRef, allowedRequests: [literalInjection] },
+      ],
+    };
+    assert.deepEqual(validateDeploymentPolicy(narrowed, qualified), []);
+    // Each source of numbered authority must retain its own safeguards even
+    // when the final request names one literal. An independent literal grant
+    // can still authorize it.
+    const literalDestination = { ...authority.destinations[0]!, path: literal.requestPolicy.path };
+    for (const origin of ["ceiling", "destination", "reviewed"] as const) {
+      for (const independent of [false, true]) {
+        const choices = <T>(key: typeof origin, pattern: T, exact: T): T[] =>
+          origin !== key ? [exact] : independent ? [pattern, exact] : [pattern];
+        for (const sandboxTls of [false, true]) {
+          for (const proxyTls of [false, true]) {
+            const result = validateDeploymentPolicy(narrowed, {
+              ...qualified,
+              ceiling: choices("ceiling", request, literal),
+              sandbox: { ...qualified.sandbox, enforcesTls: sandboxTls },
+              proxy: { ...qualified.proxy, enforcesTls: proxyTls },
+              authorityForBinding: () => ({
+                ...authority,
+                destinations: choices(
+                  "destination",
+                  authority.destinations[0]!,
+                  literalDestination,
+                ),
+                allowedRequests: choices(
+                  "reviewed",
+                  authority.allowedRequests[0]!,
+                  literalInjection,
+                ),
+              }),
+            });
+            assert.equal(
+              result.length === 0,
+              independent || (sandboxTls && proxyTls),
+              JSON.stringify({ origin, independent, sandboxTls, proxyTls }),
+            );
+          }
+        }
+      }
+    }
+    assert.ok(
+      validateDeploymentPolicy(
+        { ...narrowed, networkAccessPolicy: { allowed: [request] } },
+        {
+          ...qualified,
+          proxy: { ...qualified.proxy, enforcesTls: false },
+          authorityForBinding: () => ({
+            ...authority,
+            destinations: [literalDestination],
+            allowedRequests: [literalInjection],
+          }),
+        },
+      ).length,
+      "numbered network authority still needs a qualified proxy",
+    );
+    for (const bad of [
+      "/repositories/11/issues/{number}/comments",
+      "/repositories/10/issues/{number}/events",
+      "/repositories/10/issues/42/comments",
+    ]) {
+      const wrong = withPath(bad);
+      assert.ok(
+        validateDeploymentPolicy(policy, {
+          ...qualified,
+          authorityForBinding: () => ({
+            ...authority,
+            destinations: [{ ...authority.destinations[0]!, path: bad }],
+          }),
+        }).length,
+        "source " + bad,
+      );
+      assert.ok(
+        validateDeploymentPolicy(
+          { ...policy, networkAccessPolicy: { allowed: [wrong] } },
+          { ...qualified, ceiling: [request] },
+        ).length,
+        "network " + bad,
+      );
+    }
+  });
+
+  test("Numbered HTTP paths distinguish containment from partial overlap", () => {
+    const get = (path: string) => ({ type: "http" as const, method: "GET", path });
+    const numbered = get("/a/{number}/comments");
+    for (const n of ["1", "42", "9999999999999999999"]) {
+      assert.equal(requestPolicyCovered(get("/a/" + n + "/comments"), numbered), true);
+    }
+    for (const n of ["", "0", "01", "-1", "1.0", "%31", "１", "1/2", "10000000000000000000"]) {
+      assert.equal(requestPolicyCovered(get("/a/" + n + "/comments"), numbered), false, n);
+    }
+    assert.equal(requestPolicyCovered(numbered, get("/a/**")), true);
+    assert.equal(requestPolicyCovered(get("/a/**"), numbered), false);
+    assert.equal(disjointRequests(numbered, get("/a/42/**")), false);
+    assert.equal(disjointRequests(numbered, get("/a/042/**")), true);
+    assert.equal(disjointRequests(numbered, get("/a/{number}/events")), true);
+    assert.equal(disjointRequests(numbered, get("/a/42/comments/extra")), true);
+    const crossing = get("/a/42/{number}");
+    assert.equal(disjointRequests(get("/a/{number}/7"), crossing), false);
+    assert.equal(requestPolicyCovered(get("/a/{number}/7"), crossing), false);
+    assert.equal(requestPolicyCovered(crossing, get("/a/{number}/7")), false);
+    for (const path of [
+      "/x/{number}/**",
+      "/x/{number}/{number}",
+      "/x/p{number}",
+      "/x/{id}",
+      "/x/[1-9]",
+    ]) {
+      const { request } = credentialPolicyFixture(get(path));
+      assert.ok(validateMatches([request], "/test").length, path);
+    }
+    assert.equal(
+      validRequestPath(numbered.path, true),
+      false,
+      "user-authored destinations remain literal or subtree",
+    );
+  });
+
   test("Agent-wide injection needs independent network and consumer authority and both Drivers", () => {
     const { context, authority, binding, request } = credentialPolicyFixture({
       type: "http",

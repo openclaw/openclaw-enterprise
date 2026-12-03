@@ -59,7 +59,8 @@ Submitted additions cannot select a Driver.
 `validateAgentSandboxPolicy` checks Agent and policy authorization, editing, version,
 pending work, grant schemas and Driver rules. `networkGrantAdmissionDetails` in
 `packages/contracts/src/deployment-policy.ts` checks executables, hosts and ports against the
-Installation ceiling and Sandbox wildcard and range support. Preview writes nothing; save and deploy repeat admission.
+Installation ceiling, Sandbox capabilities and [numbered path requirements](../reference/drivers/credential-proxy.md#properties).
+Preview writes nothing. Save and deploy repeat admission.
 
 Validation names failed fields and checks. Stale or denied requests retain resource errors.
 `internal/occclient/transport.go:APIError.Error` prints up to 32 escaped details without Unicode controls.

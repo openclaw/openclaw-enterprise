@@ -42,6 +42,12 @@ Each staged [request match](../../../packages/contracts/src/deployment-request-m
 
 Both Drivers must declare [`supportsAgentSubject: true`](../../../packages/contracts/src/deployment-policy.ts) for Agent grants. Sandbox enforces the full network policy and Proxy enforces each binding's request limits. OpenShell requires executable grants. The [Strands Box preview](strands-box.md#use-a-managed-openai-source) accepts Agent grants for OpenAI Responses and, when opted in, GitHub repository access.
 
+A compiled HTTP rule can match one `{number}` segment, for example
+`/items/{number}/comments`. It matches 1–19 ASCII decimal digits without a
+leading zero. Both Drivers must support numeric segments and enforce TLS and
+the selected subject. Narrowing the rule to one item keeps these requirements.
+An independently authorized literal path keeps its existing requirements.
+
 For each binding, `injectionPolicies[].allowedRequests` pairs a request with
 `presentation.header`. The model preset, Plugin Driver or Repository integration
 chooses that header. OCC saves its lowercase name. The caller, destination,
