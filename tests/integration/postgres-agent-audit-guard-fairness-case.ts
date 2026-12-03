@@ -21,7 +21,7 @@ export async function checkGuardFairness(
 ) {
   await t.test("a full revision cannot delay revocations for another revision", async (child) => {
     const { createAuditDelivery } = await import(new URL("sink.mjs", runtime).href);
-    const { createToolAudit } = await import(new URL("tools.mjs", runtime).href);
+    const { createToolAudit } = await import("../../deploy/runtime/managed-runtime-audit/tools.ts");
     const directory = await privateBootstrapDirectory(child, "review-guard-fairness-");
     const { revisionId, token, agentId } = input.codex;
     // Keep the synthetic writer local. Its ID sorts before the live revision

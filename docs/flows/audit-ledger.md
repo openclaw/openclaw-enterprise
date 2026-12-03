@@ -275,9 +275,12 @@ message IDs.
 
 ### 9. The Gateway records tools and approvals
 
-`deploy/runtime/managed-runtime-audit/tools.mjs:createToolAudit`,
-`deploy/runtime/managed-runtime-audit/guardian.mjs:registerCodexGuardianSubscription`
-and `deploy/runtime/managed-runtime-audit/tool-content.mjs:createToolContentLinks`
+`deploy/runtime/managed-runtime-audit/tools.ts:createToolAudit`,
+`deploy/runtime/managed-runtime-audit/guardian.ts:registerCodexGuardianSubscription`
+and `deploy/runtime/managed-runtime-audit/tool-content.ts:createToolContentLinks`
+
+The image copies the plugin directory. Node.js loads these modules directly.
+CI checks their types through `tests/tsconfig.json`.
 
 Gateway-run tools need saved admission. Dedicated OpenClaw Sandbox tools are
 only observed. Replay cannot release a tool.

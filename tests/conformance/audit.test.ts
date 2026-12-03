@@ -33,12 +33,15 @@ import {
 } from "../../packages/contracts/src/index.ts";
 import { DependencyUnavailableError } from "../../packages/occ/src/index.ts";
 import { subscribeDedicatedCalls } from "../../deploy/runtime/managed-runtime-audit/dedicated.mjs";
-import { registerCodexGuardianSubscription } from "../../deploy/runtime/managed-runtime-audit/guardian.mjs";
+import {
+  registerCodexGuardianSubscription,
+  type GuardianEvent,
+} from "../../deploy/runtime/managed-runtime-audit/guardian.ts";
 import {
   createAuditDelivery,
   createAuditSink,
 } from "../../deploy/runtime/managed-runtime-audit/sink.mjs";
-import { createToolAudit } from "../../deploy/runtime/managed-runtime-audit/tools.mjs";
+import { createToolAudit } from "../../deploy/runtime/managed-runtime-audit/tools.ts";
 import { selfSigned } from "../helpers/certificates.ts";
 import { listen } from "../helpers/listen.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
@@ -471,6 +474,8 @@ test("Codex shell commands link their arguments only for a simple file command",
     },
     pendingReviewIds: () => [],
     updateReview: () => {},
+    requireRecord: async () => assert.fail("Expected observation without tool admission"),
+    recordNativeAttempt: () => assert.fail("Expected observation without native attempt admission"),
   });
   // The Codex transcript mirror writes this shape for a native command item.
   const sessionId = randomUUID();
@@ -1104,10 +1109,11 @@ test("tool audit tracks 8 distinct human approvals without dropping resolutions 
     },
     pendingReviewIds: () => [],
     updateReview: () => {},
+    requireRecord: async () => assert.fail("Expected observation without tool admission"),
+    recordNativeAttempt: () => assert.fail("Expected observation without native attempt admission"),
   };
   const tools = createToolAudit(sink);
-  const recordApproval = (input: Record<string, unknown>) =>
-    (tools.recordApproval as unknown as (arg: Record<string, unknown>) => void)(input);
+  const { recordApproval } = tools;
   const scope = { sessionId: "ses_1", runId: "run_1", toolCallId: "call_1" };
   tools.observeAgentEvent({
     ...scope,
@@ -1152,7 +1158,8 @@ test("tool audit tracks 8 distinct human approvals without dropping resolutions 
 
   // Guardian subscription must ignore missing data and normalize invalid timestamps safely.
   const recordedGuardian: Record<string, unknown>[] = [];
-  let handleGuardian!: (event: Record<string, unknown>) => void;
+  let handleGuardian: (event: GuardianEvent) => void = () =>
+    assert.fail("Expected Guardian subscription before delivering an event");
   registerCodexGuardianSubscription(
     {
       agent: {
@@ -1242,8 +1249,7 @@ test("review_outbox rotates across more than 16 blocked scopes without starving 
   );
   t.after(() => sink.close());
   const tools = createToolAudit(sink);
-  const recordApproval = (input: Record<string, unknown>) =>
-    (tools.recordApproval as unknown as (arg: Record<string, unknown>) => void)(input);
+  const { recordApproval } = tools;
 
   // Trigger review-links.sqlite creation, then pre-seed 20 blocked scopes ahead of liveRevision.
   const warmupCall = randomUUID();

@@ -479,8 +479,9 @@ export async function checkClassifierReads(
   // The transcript peer supplies Gateway notifications and history only.
   const runtime = new URL("../../deploy/runtime/managed-runtime-audit/", import.meta.url);
   const { createAuditDelivery } = await import(new URL("sink.mjs", runtime).href);
-  const { createToolAudit } = await import(new URL("tools.mjs", runtime).href);
-  const { registerCodexGuardianSubscription } = await import(new URL("guardian.mjs", runtime).href);
+  const { createToolAudit } = await import("../../deploy/runtime/managed-runtime-audit/tools.ts");
+  const { registerCodexGuardianSubscription } =
+    await import("../../deploy/runtime/managed-runtime-audit/guardian.ts");
   const directory = await temporaryDirectory(t, "audit-reason-recovery-");
   const writer = () => {
     const sink = createAuditDelivery(

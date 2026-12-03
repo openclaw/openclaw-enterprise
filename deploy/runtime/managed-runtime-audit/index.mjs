@@ -7,8 +7,8 @@ import { getPluginRuntimeGatewayRequestScope } from "openclaw/plugin-sdk/plugin-
 
 import { subscribeCodexResponses } from "./codex.mjs";
 import { recordDedicatedModel, subscribeDedicatedCalls } from "./dedicated.mjs";
-import { registerCodexGuardianSubscription } from "./guardian.mjs";
-import { registerManagedMcpAudit } from "./managed-mcp.mjs";
+import { registerCodexGuardianSubscription } from "./guardian.ts";
+import { registerManagedMcpAudit } from "./managed-mcp.ts";
 import { subscribeOpenClawAttempts } from "./openclaw.mjs";
 import { createAuditSink, hasAuditDestination } from "./sink.mjs";
 import {
@@ -17,7 +17,7 @@ import {
   toolAdmissionRefused,
   toolAuditStartedMessage,
   toolDiagnosticTypes,
-} from "./tools.mjs";
+} from "./tools.ts";
 import { isoTimestamp, remember } from "./util.mjs";
 
 const id = "oce-runtime-audit";

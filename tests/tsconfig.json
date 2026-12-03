@@ -202,6 +202,7 @@
     "browser/console-agent-detail-deployment.ts",
     "../scripts/verify-console-release.ts",
     "../deploy/runtime/google/install-gog.mts",
+    "../deploy/runtime/managed-runtime-audit/*.ts",
     "../scripts/console-storybook/*.stories.ts",
     "../scripts/console/record-walkthrough.ts",
     "../packages/contracts/prepack.ts",

@@ -29,7 +29,8 @@ export async function checkReviewDelivery(
     "Gateway delivery recovers pending reviews and withholds ambiguous links",
     async (child) => {
       const { createAuditDelivery } = await import(new URL("sink.mjs", runtime).href);
-      const { createToolAudit } = await import(new URL("tools.mjs", runtime).href);
+      const { createToolAudit } =
+        await import("../../deploy/runtime/managed-runtime-audit/tools.ts");
       const directory = await privateBootstrapDirectory(child, "audit-review-live-");
       const { agentId, revisionId, token } = input.openclaw;
       // Advance the real poll callback without waiting 15 seconds. SQLite, TLS

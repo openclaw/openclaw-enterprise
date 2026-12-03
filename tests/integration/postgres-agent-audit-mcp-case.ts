@@ -39,9 +39,8 @@ export async function checkManagedMcpAudit(
   const { createAuditDelivery } = await import(
     new URL("managed-runtime-audit/sink.mjs", runtime).href
   );
-  const { registerManagedMcpAudit } = await import(
-    new URL("managed-runtime-audit/managed-mcp.mjs", runtime).href
-  );
+  const { registerManagedMcpAudit } =
+    await import("../../deploy/runtime/managed-runtime-audit/managed-mcp.ts");
   const { default: plugin } = await import(new URL("managed-mcp-policy/index.mjs", runtime).href);
   const directory = await privateBootstrapDirectory(t, "mcp-audit-");
   const sink = createAuditDelivery({ url, source: "openclaw", revisionId }, ca, token, directory);

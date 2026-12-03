@@ -3,6 +3,51 @@ import { createHash, randomUUID } from "node:crypto";
 import { runtimeAuditReference } from "./runtime-reference.ts";
 import { permittedRuntimeToolText, runtimeToolArgumentSummary } from "./runtime-tool-content.ts";
 
+import type {
+  ReviewCandidate,
+  ReviewClaim,
+  ReviewStatus,
+  RuntimeToolRow,
+  ToolIdentity,
+  ToolReviewSink,
+} from "./tool-audit-types.ts";
+
+type ResolvedApproval = {
+  approvalId: string;
+  decision: string;
+  reviewTrigger: string | undefined;
+  occurredAt: string | undefined;
+};
+
+type TranscriptBlock = {
+  type?: string;
+  id?: unknown;
+  name?: unknown;
+  arguments?: Record<string, unknown>;
+};
+
+type TranscriptReview = {
+  id?: unknown;
+  label?: unknown;
+  status?: unknown;
+  rationale?: unknown;
+};
+
+type TranscriptCommit = {
+  target?: { sessionId?: string };
+  messageId?: string;
+  runId?: string;
+  sessionId?: string;
+  message?: {
+    __openclaw?: { runId?: string; truncated?: boolean };
+    role?: string;
+    content?: string | (TranscriptBlock | null)[];
+    details?: { approvalReviews?: (TranscriptReview | null)[] };
+    toolCallId?: unknown;
+    toolName?: unknown;
+  };
+};
+
 const toolNamePattern = /^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}$/u;
 const maxLinks = 4096;
 const maxUnconfirmedNames = 8;
@@ -10,29 +55,32 @@ const maxUnconfirmedNames = 8;
 // for field limits and discards any review without a label and valid status.
 const displayedReviewCount = 16;
 const maxRationaleUnits = 2000;
-const verdictStatus = new Map([
+const verdictStatus = new Map<string, ReviewStatus>([
   ["allow-once", "approved"],
   ["deny", "denied"],
   ["expired", "timed_out"],
   ["cancelled", "aborted"],
 ]);
 // A request for human approval is not a terminal classifier verdict.
-const reviewStatuses = new Set([...verdictStatus.values(), "in_progress"]);
+const reviewStatuses = new Set<unknown>([...verdictStatus.values(), "in_progress"]);
 
-function exact(value) {
+function exact(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && runtimeAuditReference(value) === value;
 }
 
 // Only committed history can supply an address for a later authorized read.
 // Do not keep the command, arguments or classifier text in memory or the queue.
-export function createToolContentLinks(sink, normalizeToolName) {
-  const sent = new Set();
+export function createToolContentLinks(
+  sink: ToolReviewSink,
+  normalizeToolName: (name: string) => string,
+) {
+  const sent = new Set<string>();
 
-  function reviewScope({ sessionId, turnId, toolCallId }) {
+  function reviewScope({ sessionId, turnId, toolCallId }: ToolIdentity) {
     return [sessionId, turnId, toolCallId].map(runtimeAuditReference);
   }
 
-  function emitLink(row) {
+  function emitLink(row: RuntimeToolRow) {
     const key = JSON.stringify([
       row.sessionId,
       row.turnId,
@@ -45,13 +93,16 @@ export function createToolContentLinks(sink, normalizeToolName) {
       return;
     }
     if (sent.size >= maxLinks) {
-      sent.delete(sent.keys().next().value);
+      const oldest = sent.keys().next();
+      if (!oldest.done) {
+        sent.delete(oldest.value);
+      }
     }
     sent.add(key);
     sink.emit(row);
   }
 
-  function addCandidate(claim, candidate) {
+  function addCandidate(claim: ReviewClaim, candidate: ReviewCandidate) {
     const first = claim.first;
     if (
       candidate.ambiguous ||
@@ -65,7 +116,13 @@ export function createToolContentLinks(sink, normalizeToolName) {
   // The sink hashes the review key before persistence. Until the runtime
   // supplies a verified tool name, keep transcript addresses separate by
   // name hash. An orphan cannot supply the identity for an approval.
-  function observeReview(identity, reportedId, approval, candidate, bindPending = false) {
+  function observeReview(
+    identity: ToolIdentity,
+    reportedId: string,
+    approval?: ResolvedApproval,
+    candidate?: ReviewCandidate,
+    bindPending = false,
+  ) {
     const { sessionId, turnId, toolCallId, toolName } = identity;
     // Only the pending index returns a projected ID. Project incoming IDs
     // exactly once. An input that looks like a digest must get its own hash.
@@ -84,6 +141,9 @@ export function createToolContentLinks(sink, normalizeToolName) {
         if (candidate && !state.toolName) {
           if (state.ambiguous) {
             return false;
+          }
+          if (toolName === undefined) {
+            throw new Error("A transcript candidate requires a tool name.");
           }
           const hash = createHash("sha256").update(toolName).digest("hex");
           const names = (state.pending ??= {});
@@ -142,19 +202,26 @@ export function createToolContentLinks(sink, normalizeToolName) {
         // Revoke an already issued link even if a second message contains
         // only redacted text or a status different from the verified verdict.
         const conflict = state.ambiguous && state.delivery && state.delivery.status !== "conflict";
-        const ready =
-          canLink &&
-          !state.ambiguous &&
-          !state.delivery &&
-          first?.eligible &&
-          verdictStatus.get(state.verdicts[0].decision) === first.status;
-        if (conflict || ready) {
-          state.delivery = {
-            status: conflict ? "conflict" : first.status,
-            eventId: randomUUID(),
-            occurredAt: new Date().toISOString(),
-          };
+        let deliveryStatus: ReviewStatus | "conflict" | undefined;
+        if (conflict) {
+          deliveryStatus = "conflict";
+        } else if (canLink && !state.ambiguous && !state.delivery && first?.eligible) {
+          const verdict = state.verdicts?.[0];
+          if (!verdict) {
+            throw new Error("A review link requires a recorded verdict.");
+          }
+          if (verdictStatus.get(verdict.decision) !== first.status) {
+            return;
+          }
+          deliveryStatus = first.status;
+        } else {
+          return;
         }
+        state.delivery = {
+          status: deliveryStatus,
+          eventId: randomUUID(),
+          occurredAt: new Date().toISOString(),
+        };
       },
       ({ toolName: verifiedName, verdicts = [], first, delivery }) => {
         if (!verifiedName) {
@@ -168,13 +235,16 @@ export function createToolContentLinks(sink, normalizeToolName) {
           observedBy: "runtime",
           approvalId,
         };
-        const events = verdicts.map((verdict) => ({
+        const events = verdicts.map<RuntimeToolRow>((verdict) => ({
           action: "openclaw.runtime.approval.resolved",
           ...header,
           reviewerType: "auto",
           ...verdict,
         }));
         if (delivery && canLink) {
+          if (!first) {
+            throw new Error("A review link requires a transcript candidate.");
+          }
           events.push({
             action: "openclaw.runtime.tool_content.linked",
             ...header,
@@ -191,49 +261,60 @@ export function createToolContentLinks(sink, normalizeToolName) {
     );
   }
 
-  function acceptReview(identity, approval) {
+  function acceptReview(identity: ToolIdentity, approval: ResolvedApproval) {
     observeReview(identity, approval.approvalId, approval);
   }
 
-  function bindPendingReviews(identity) {
+  function bindPendingReviews(identity: ToolIdentity) {
     const callKey = JSON.stringify(reviewScope(identity));
     for (const approvalId of sink.pendingReviewIds(callKey)) {
       observeReview(identity, approvalId, undefined, undefined, true);
     }
   }
 
-  function observeTranscript({ target, messageId, message, runId, sessionId: reportedSession }) {
+  function observeTranscript({
+    target,
+    messageId,
+    message,
+    runId,
+    sessionId: reportedSession,
+  }: TranscriptCommit) {
     const sessionId = target?.sessionId;
     const turnId = message?.__openclaw?.runId;
     if (
       !exact(sessionId) ||
       !exact(turnId) ||
       !exact(messageId) ||
-      message?.__openclaw?.truncated === true ||
+      !message ||
+      message.__openclaw?.truncated === true ||
       (reportedSession !== undefined && reportedSession !== sessionId) ||
       (runId !== undefined && runId !== turnId)
     ) {
       return;
     }
 
-    function link(kind, id, name, approvalId, candidate) {
-      if (
-        !exact(id) ||
-        !exact(name) ||
-        !toolNamePattern.test(name) ||
-        (kind === "classifierReason" && !exact(approvalId))
-      ) {
+    const identity = { sessionId, turnId };
+    function link(
+      kind: "arguments" | "classifierReason",
+      id: unknown,
+      name: unknown,
+      approvalId?: string,
+      candidate?: ReviewCandidate,
+    ) {
+      if (!exact(id) || !exact(name) || !toolNamePattern.test(name)) {
         return;
       }
       const toolName = normalizeToolName(name);
-      const identity = { sessionId, turnId, toolCallId: id, toolName };
+      const call = { ...identity, toolCallId: id, toolName };
       if (kind === "classifierReason") {
-        observeReview(identity, approvalId, undefined, candidate);
+        if (exact(approvalId)) {
+          observeReview(call, approvalId, undefined, candidate);
+        }
         return;
       }
       emitLink({
         action: "openclaw.runtime.tool_content.linked",
-        ...identity,
+        ...call,
         observedBy: "runtime",
         transcriptMessageId: messageId,
         contentKind: kind,
@@ -241,7 +322,7 @@ export function createToolContentLinks(sink, normalizeToolName) {
     }
 
     if (message.role === "assistant" && Array.isArray(message.content)) {
-      const ids = new Map();
+      const ids = new Map<string, TranscriptBlock | null>();
       for (const block of message.content) {
         if (block?.type === "toolCall" && exact(block.id)) {
           ids.set(block.id, ids.has(block.id) ? null : block);
@@ -250,6 +331,7 @@ export function createToolContentLinks(sink, normalizeToolName) {
       for (const block of ids.values()) {
         if (
           block &&
+          typeof block.name === "string" &&
           block.arguments &&
           typeof block.arguments === "object" &&
           !Array.isArray(block.arguments) &&
@@ -264,16 +346,22 @@ export function createToolContentLinks(sink, normalizeToolName) {
     if (message.role !== "toolResult" || !Array.isArray(message.details?.approvalReviews)) {
       return;
     }
-    const reviews = new Map();
+    const reviews = new Map<string, { status: ReviewStatus; rationale: unknown } | null>();
+    function isReviewStatus(status: unknown): status is ReviewStatus {
+      return reviewStatuses.has(status);
+    }
     for (const review of message.details.approvalReviews.slice(-displayedReviewCount)) {
       if (
         exact(review?.id) &&
         review.id.length <= 256 &&
         typeof review.label === "string" &&
         review.label.trim() &&
-        reviewStatuses.has(review.status)
+        isReviewStatus(review.status)
       ) {
-        reviews.set(review.id, reviews.has(review.id) ? null : review);
+        reviews.set(
+          review.id,
+          reviews.has(review.id) ? null : { status: review.status, rationale: review.rationale },
+        );
       }
     }
     for (const [id, review] of reviews) {

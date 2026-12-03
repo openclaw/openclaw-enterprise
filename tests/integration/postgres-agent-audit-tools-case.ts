@@ -69,10 +69,10 @@ export async function checkToolAudit(
   },
 ) {
   const { createAuditDelivery } = await import(new URL("sink.mjs", runtime).href);
-  const { createToolAudit, toolAuditStartedMessage } = await import(
-    new URL("tools.mjs", runtime).href
-  );
-  const { registerCodexGuardianSubscription } = await import(new URL("guardian.mjs", runtime).href);
+  const { createToolAudit, toolAuditStartedMessage } =
+    await import("../../deploy/runtime/managed-runtime-audit/tools.ts");
+  const { registerCodexGuardianSubscription } =
+    await import("../../deploy/runtime/managed-runtime-audit/guardian.ts");
   const sessionId = randomUUID();
   const runId = randomUUID();
   const scope = { sessionId, runId };
@@ -88,7 +88,7 @@ export async function checkToolAudit(
     );
     t.after(() => sink.close());
     const create = () =>
-      createToolAudit(sink, undefined, undefined, undefined, (id: string) =>
+      createToolAudit(sink, undefined, undefined, undefined, (id) =>
         id === runId ? sessionId : undefined,
       );
     return Object.assign(create, { directory, close: () => sink.close(), sink });
@@ -390,10 +390,12 @@ export async function checkToolAudit(
   };
   oc.observeTranscript({ ...update, runId: randomUUID() });
   oc.observeTranscript({ ...update, messageId: "unsafe message id" });
+  const [firstBlock] = update.message.content;
+  assert.ok(firstBlock);
   oc.observeTranscript({
     ...update,
     messageId: randomUUID(),
-    message: { ...update.message, content: [update.message.content[0], update.message.content[0]] },
+    message: { ...update.message, content: [firstBlock, firstBlock] },
   });
   // Unsupported commands and credential-bearing rationale cannot be opened.
   // Advertising such a link would give the analyst an unusable event.
@@ -833,7 +835,7 @@ export async function checkToolAudit(
     undefined,
     undefined,
     undefined,
-    (id: string) => (id === workerScope.runId ? workerScope.sessionId : undefined),
+    (id) => (id === workerScope.runId ? workerScope.sessionId : undefined),
     true,
   );
   const outerCall = "call_outer|fc_outer";

@@ -30,10 +30,10 @@ export async function checkAuditIdentifiers(
     "the Gateway protects sensitive IDs before binding and on delivery",
     async (child) => {
       const { createAuditDelivery } = await import(new URL("sink.mjs", runtime).href);
-      const { createToolAudit } = await import(new URL("tools.mjs", runtime).href);
-      const { registerCodexGuardianSubscription } = await import(
-        new URL("guardian.mjs", runtime).href
-      );
+      const { createToolAudit } =
+        await import("../../deploy/runtime/managed-runtime-audit/tools.ts");
+      const { registerCodexGuardianSubscription } =
+        await import("../../deploy/runtime/managed-runtime-audit/guardian.ts");
       const directory = await privateBootstrapDirectory(child, "audit-review-identifiers-");
       const { agentId, revisionId, token } = input.codex;
       const sessionId = randomUUID();

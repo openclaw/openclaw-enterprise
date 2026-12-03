@@ -1,12 +1,46 @@
-const guardianActionTypes = new Set(["command", "applyPatch", "mcpToolCall"]);
-const guardianDecisions = new Map([
+import type { ToolApprovalInput } from "./tool-audit-types.ts";
+
+export type GuardianEvent = {
+  sessionId?: string;
+  runId?: string;
+  ts?: number;
+  data?: {
+    phase?: string;
+    method?: string;
+    status?: unknown;
+    actionType?: unknown;
+    pluginId?: string;
+    reviewId?: unknown;
+    targetItemId?: string;
+  };
+};
+
+type GuardianApi = {
+  agent: {
+    events: {
+      registerAgentEventSubscription(subscription: {
+        id: string;
+        streams: string[];
+        phases: string[];
+        payload: "metadata";
+        handle(event: GuardianEvent): void;
+      }): void;
+    };
+  };
+};
+
+const guardianActionTypes = new Set<unknown>(["command", "applyPatch", "mcpToolCall"]);
+const guardianDecisions = new Map<unknown, "allow-once" | "deny" | "expired" | "cancelled">([
   ["approved", "allow-once"],
   ["denied", "deny"],
   ["timedOut", "expired"],
   ["aborted", "cancelled"],
 ]);
 
-export function registerCodexGuardianSubscription(api, getToolAudit) {
+export function registerCodexGuardianSubscription(
+  api: GuardianApi,
+  getToolAudit: () => { recordApproval(approval: ToolApprovalInput): void } | undefined,
+) {
   api.agent.events.registerAgentEventSubscription({
     id: "oce-runtime-audit-guardian",
     streams: ["codex_app_server.guardian"],
@@ -37,7 +71,7 @@ export function registerCodexGuardianSubscription(api, getToolAudit) {
         return;
       }
       const occurredAt =
-        Number.isFinite(ts) && ts > 0 && ts < 253402300800000
+        ts !== undefined && Number.isFinite(ts) && ts > 0 && ts < 253402300800000
           ? new Date(ts).toISOString()
           : new Date().toISOString();
       // A command type identifies the action, not the rule that required review.
