@@ -13050,6 +13050,7 @@ Create a reusable Namespace-owned Agent Preset
 | `template` | `object` | Yes | Reusable partial Agent launch settings. Scalar values may use {{ vars.name }}. Admission validates template syntax and credential boundaries. Ordinary creation APIs validate concrete launch settings. |
 | `template.agent` | `object` | No | — |
 | `template.agent.backendId` | `SafeJsonValue` | No | — |
+| `template.agent.credentialSources` | `SafeJsonValue` | No | — |
 | `template.agent.executionMode` | `SafeJsonValue` | No | — |
 | `template.agent.harnessAuth` | `SafeJsonValue` | No | — |
 | `template.agent.initialWorkspaceFiles` | `object` | No | — |
@@ -13176,6 +13177,7 @@ Example request
 | `data.template` | `object` | Yes | Reusable partial Agent launch settings. Scalar values may use {{ vars.name }}. Admission validates template syntax and credential boundaries. Ordinary creation APIs validate concrete launch settings. |
 | `data.template.agent` | `object` | No | — |
 | `data.template.agent.backendId` | `SafeJsonValue` | No | — |
+| `data.template.agent.credentialSources` | `SafeJsonValue` | No | — |
 | `data.template.agent.executionMode` | `SafeJsonValue` | No | — |
 | `data.template.agent.harnessAuth` | `SafeJsonValue` | No | — |
 | `data.template.agent.initialWorkspaceFiles` | `object` | No | — |
@@ -13364,6 +13366,7 @@ Read one exact Namespace-owned Preset
 | `data.template` | `object` | Yes | Reusable partial Agent launch settings. Scalar values may use {{ vars.name }}. Admission validates template syntax and credential boundaries. Ordinary creation APIs validate concrete launch settings. |
 | `data.template.agent` | `object` | No | — |
 | `data.template.agent.backendId` | `SafeJsonValue` | No | — |
+| `data.template.agent.credentialSources` | `SafeJsonValue` | No | — |
 | `data.template.agent.executionMode` | `SafeJsonValue` | No | — |
 | `data.template.agent.harnessAuth` | `SafeJsonValue` | No | — |
 | `data.template.agent.initialWorkspaceFiles` | `object` | No | — |
@@ -13506,6 +13509,7 @@ Update a Preset without changing existing Agents
 | `template` | `object` | No | Reusable partial Agent launch settings. Scalar values may use {{ vars.name }}. Admission validates template syntax and credential boundaries. Ordinary creation APIs validate concrete launch settings. |
 | `template.agent` | `object` | No | — |
 | `template.agent.backendId` | `SafeJsonValue` | No | — |
+| `template.agent.credentialSources` | `SafeJsonValue` | No | — |
 | `template.agent.executionMode` | `SafeJsonValue` | No | — |
 | `template.agent.harnessAuth` | `SafeJsonValue` | No | — |
 | `template.agent.initialWorkspaceFiles` | `object` | No | — |
@@ -13632,6 +13636,7 @@ Example request
 | `data.template` | `object` | Yes | Reusable partial Agent launch settings. Scalar values may use {{ vars.name }}. Admission validates template syntax and credential boundaries. Ordinary creation APIs validate concrete launch settings. |
 | `data.template.agent` | `object` | No | — |
 | `data.template.agent.backendId` | `SafeJsonValue` | No | — |
+| `data.template.agent.credentialSources` | `SafeJsonValue` | No | — |
 | `data.template.agent.executionMode` | `SafeJsonValue` | No | — |
 | `data.template.agent.harnessAuth` | `SafeJsonValue` | No | — |
 | `data.template.agent.initialWorkspaceFiles` | `object` | No | — |

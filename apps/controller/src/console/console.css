@@ -3429,7 +3429,11 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   width: min(38rem, calc(100% - 2 * var(--space-4)));
 }
 .connection-template-dialog {
-  width: min(46rem, calc(100% - 2 * var(--space-4)));
+  width: min(54rem, calc(100% - 2 * var(--space-4)));
+}
+.connection-template-details {
+  display: grid;
+  gap: var(--space-1);
 }
 .connection-template-fields {
   min-inline-size: 0;
@@ -3500,6 +3504,9 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 .connection-destination-table :is(th, td):nth-child(2) {
   width: 5.5rem;
 }
+.connection-destination-table--oauth :is(th, td):nth-child(4) {
+  width: 13.5rem;
+}
 .connection-destination-table--static :is(th, td):nth-child(2) {
   width: auto;
 }
@@ -3511,7 +3518,7 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   padding-inline-end: 0;
   text-align: end;
 }
-.connection-destination-table input {
+.connection-destination-table input:not([type="checkbox"]) {
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
@@ -3522,6 +3529,65 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   background: var(--color-surface);
   color: inherit;
   font: inherit;
+}
+.connection-destination-methods {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  align-items: center;
+}
+.connection-destination-method {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.connection-destination-method input[type="checkbox"] {
+  width: auto;
+  min-height: auto;
+  margin: 0;
+}
+.direct-credential-rows {
+  display: grid;
+  gap: var(--space-3);
+  margin-block: var(--space-3);
+}
+.direct-credential-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) auto;
+  gap: var(--space-2) var(--space-3);
+  align-items: end;
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+.direct-credential-row .form-field {
+  margin: 0;
+}
+.direct-credential-row .field-error {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+.direct-credential-row .code-input {
+  font-family: var(--font-mono);
+}
+.direct-credential-row-action {
+  display: flex;
+  align-items: flex-end;
+}
+.direct-credential-status-detail {
+  margin-block-start: var(--space-1);
+  margin-block-end: 0;
+}
+.direct-credentials-summary code {
+  font-family: var(--font-mono);
+}
+@media (max-width: 44rem) {
+  .direct-credential-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 @media (max-width: 38rem) {
   .connection-destination-table thead {
@@ -3536,9 +3602,13 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   }
   .connection-destination-table td,
   .connection-destination-table td:nth-child(2),
+  .connection-destination-table--oauth td:nth-child(4),
   .connection-destination-table td:last-child {
     width: auto;
     padding: 0;
+  }
+  .connection-destination-table--oauth td.connection-destination-methods-cell {
+    grid-column: 1 / -1;
   }
   .connection-destination-table--static td:is(:first-child, :nth-child(3)) {
     width: auto;

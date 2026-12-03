@@ -79,6 +79,8 @@ Drive both use `www.googleapis.com:443`, with paths `/calendar/**` and
 `/drive/**`. Save the full settings before connecting an account. Google
 connections request offline access for refresh after consent.
 
+In the Console editor for a manual OAuth template, each **API destinations** row includes HTTP method checkboxes (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`). Select allowed methods for direct API attachment, or leave all unchecked for Plugin-only templates; the catalog summarizes configured methods or **Plugin-only**. Entering `github.com` or `api.github.com` shows a non-blocking hint recommending GitHub App Repository Access for repository workflows.
+
 A new OAuth Template starts with **No template limit** (`scopes: []`).
 To restrict requests, select **Limit to allowed scopes** and enter the
 **Allowed OAuth scopes**. A manual Template requests every listed scope.
@@ -93,6 +95,8 @@ Create a Template with `POST /connection-templates`. Choose a setup method.
 - With `mode: static`, supply 1 to 128 allowed HTTP destinations. Each row needs
   an exact DNS host or private IPv4 address, port, absolute path and uppercase
   method, such as `{"host":"service.example.test","port":443,"path":"/reports/**","method":"GET"}`.
+  A path cannot contain a query; each destination allows its method and path with
+  any query string, so approve a path only if every query on it is acceptable.
   OCC rejects dot segments and wildcards other than a terminal `/**`. API callers must
   use `static`; OCC rejects `static_bearer`.
 - With `mode: manual`, enter the **Issuer URL**, **Authorization URL**, **Token URL**

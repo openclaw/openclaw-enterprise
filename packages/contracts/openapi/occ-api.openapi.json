@@ -48385,6 +48385,7 @@
                         "additionalProperties": false,
                         "properties": {
                           "backendId": { "$ref": "#/components/schemas/def-0" },
+                          "credentialSources": { "$ref": "#/components/schemas/def-0" },
                           "executionMode": { "$ref": "#/components/schemas/def-0" },
                           "harnessAuth": { "$ref": "#/components/schemas/def-0" },
                           "initialWorkspaceFiles": {
@@ -48582,6 +48583,7 @@
                               "additionalProperties": false,
                               "properties": {
                                 "backendId": { "$ref": "#/components/schemas/def-0" },
+                                "credentialSources": { "$ref": "#/components/schemas/def-0" },
                                 "executionMode": { "$ref": "#/components/schemas/def-0" },
                                 "harnessAuth": { "$ref": "#/components/schemas/def-0" },
                                 "initialWorkspaceFiles": {
@@ -49032,6 +49034,7 @@
                               "additionalProperties": false,
                               "properties": {
                                 "backendId": { "$ref": "#/components/schemas/def-0" },
+                                "credentialSources": { "$ref": "#/components/schemas/def-0" },
                                 "executionMode": { "$ref": "#/components/schemas/def-0" },
                                 "harnessAuth": { "$ref": "#/components/schemas/def-0" },
                                 "initialWorkspaceFiles": {
@@ -49320,6 +49323,7 @@
                         "additionalProperties": false,
                         "properties": {
                           "backendId": { "$ref": "#/components/schemas/def-0" },
+                          "credentialSources": { "$ref": "#/components/schemas/def-0" },
                           "executionMode": { "$ref": "#/components/schemas/def-0" },
                           "harnessAuth": { "$ref": "#/components/schemas/def-0" },
                           "initialWorkspaceFiles": {
@@ -49516,6 +49520,7 @@
                               "additionalProperties": false,
                               "properties": {
                                 "backendId": { "$ref": "#/components/schemas/def-0" },
+                                "credentialSources": { "$ref": "#/components/schemas/def-0" },
                                 "executionMode": { "$ref": "#/components/schemas/def-0" },
                                 "harnessAuth": { "$ref": "#/components/schemas/def-0" },
                                 "initialWorkspaceFiles": {

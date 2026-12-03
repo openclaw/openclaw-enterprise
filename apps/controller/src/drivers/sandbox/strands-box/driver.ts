@@ -207,7 +207,7 @@ export function validateConfiguration(input: Readonly<StrandsBoxOptions>): reado
       path: "/kubernetes/stockLauncher",
       code: "INVALID_VALUE",
       message:
-        "Stock Box requires a tenant namespace, oce-strands-box-v0.3.1.json and only api.openai.com:443.",
+        "Stock Box requires a tenant namespace, oce-strands-box-v0.3.1.json, and approved HTTPS endpoints (only api.openai.com:443 unless agentGrants is configured).",
     });
   }
   const profile = input.kubernetes?.seccompProfile;
@@ -989,7 +989,11 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
       metadata: { name: ref.resourceName, namespace: ref.namespaceName },
     });
     const data = asRecord(asRecord(config)?.data);
-    const policy = compileStockPolicy(context.revision.credentialDeployment!);
+    const policy = compileStockPolicy(
+      context.revision.credentialDeployment!,
+      undefined,
+      context.revision.credentialSources,
+    );
     if (
       !config ||
       config.metadata?.deletionTimestamp ||
