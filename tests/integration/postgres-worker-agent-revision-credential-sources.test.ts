@@ -2006,9 +2006,9 @@ cases.revisionTest(
     );
     const { controller, source, owner, namespaceId, actorId, secretDriver, core } = scenario;
     const compareAndSwap = context.mock.method(
-      secretDriver.privateSecrets,
+      secretDriver,
       "compareAndSwap",
-      secretDriver.privateSecrets.compareAndSwap.bind(secretDriver.privateSecrets),
+      secretDriver.compareAndSwap.bind(secretDriver),
     );
     assert.equal(source.type, "oauth2-refresh-token");
     const custody = await fixture.state.read((view) =>
@@ -2025,14 +2025,14 @@ cases.revisionTest(
         source.id,
       ]),
     });
-    const registeredGrant = await secretDriver.privateSecrets.withValue(
+    const registeredGrant = await secretDriver.withValue(
       custody.secret,
       async (value) => JSON.parse(value) as Record<string, unknown>,
     );
     assert.equal(registeredGrant.accessToken, scenario.enrolledCredential);
     // Renewal is due in both custody and PostgreSQL, but the access grant is still
     // eligible. Worker activation must read it without claiming API-owned renewal.
-    await secretDriver.privateSecrets.update(
+    await secretDriver.update(
       custody.secret,
       JSON.stringify({ ...registeredGrant, renewAt: new Date(Date.now() - 1_000).toISOString() }),
     );
@@ -2107,7 +2107,7 @@ cases.revisionTest(
       expiresAt: new Date(Date.now() - 1_000).toISOString(),
       renewAt: new Date(Date.now() - 2_000).toISOString(),
     });
-    await secretDriver.privateSecrets.update(custody.secret, expiredGrant);
+    await secretDriver.update(custody.secret, expiredGrant);
     const writesAfterExpiry = core.calls.replaceNamespacedSecret;
     const waitForPending = (key: string) =>
       waitFor("expired OAuth Work to be refused", async () => {
@@ -2149,7 +2149,7 @@ cases.revisionTest(
     assert.equal(compareAndSwap.mock.callCount(), 0);
     assert.equal(issuer.mock.callCount(), 0);
     assert.equal(
-      await secretDriver.privateSecrets.withValue(custody.secret, async (value) => value),
+      await secretDriver.withValue(custody.secret, async (value) => value),
       expiredGrant,
     );
   },

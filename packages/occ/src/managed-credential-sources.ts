@@ -16,7 +16,6 @@ import {
   type SourceProviderPresetId,
   type SourceRegistrationInput,
   type SourceUpdate,
-  type SecretDriver,
   type TokenServiceDriver,
 } from "@openclaw-enterprise/contracts";
 import { isNonEmptyString } from "@openclaw-enterprise/utils";
@@ -117,7 +116,6 @@ interface ManagedCredentialSourceDependencies {
   readonly preparedIssuer: (ref: EgressRef) => NonNullable<ReturnType<TokenService["issuer"]>>;
   readonly clock: () => Date;
   readonly selectedTokenServiceDriver: () => TokenServiceDriver;
-  readonly secretDriver: (driverId: string) => SecretDriver;
   readonly pluginDrivers: () => readonly PluginDriver[];
   readonly retireDelivery: (
     namespace: Readonly<Namespace>,

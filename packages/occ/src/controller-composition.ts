@@ -593,7 +593,6 @@ function createCredentialServices({
     preparedIssuer,
     clock: resourceValues.now,
     selectedTokenServiceDriver: () => publicController.selectedDriver("token_service"),
-    secretDriver,
     pluginDrivers: () => drivers.enabledPluginDrivers(),
     retireDelivery: async (namespace, source, signal) => {
       if (!drivers.hasSelection("credential_proxy_delivery")) {

@@ -1140,9 +1140,10 @@ function validSecretDriver(driver: SecretDriver): boolean {
     driver.implementation.trim().length > 0 &&
     typeof driver.create === "function" &&
     typeof driver.update === "function" &&
+    typeof driver.compareAndSwap === "function" &&
     typeof driver.delete === "function" &&
     typeof driver.resolve === "function" &&
-    (driver.withValue === undefined || typeof driver.withValue === "function")
+    typeof driver.withValue === "function"
   );
 }
 

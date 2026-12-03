@@ -521,8 +521,7 @@ export async function enrollStaticSource(
   assert(occ && state);
   let owner = sourceOwners.get(occ);
   if (!owner) {
-    const store = occ.selectedDriver("secret").privateSecrets;
-    assert(store);
+    const store = occ.selectedDriver("secret");
     const instance = await occ.activateTokenServiceInstance("fixture-tokens", randomUUID());
     owner = new OCCTokenServiceDriver(
       "fixture-tokens",

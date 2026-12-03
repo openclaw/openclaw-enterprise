@@ -74,7 +74,7 @@ async function createDirectorySource(
   const owner = new OCCTokenServiceDriver(
     "directory-owner",
     ownerController.installation.id,
-    secretDriver.privateSecrets,
+    secretDriver,
     instanceId,
     state,
   );
@@ -150,11 +150,12 @@ test("Channel directory accepts Slack's null terminal cursor without losing prio
 test("Channel directory lookup reaches only the named provider's Driver", async () => {
   // Count credential reads: refused lookups must not resolve the Source at all.
   const secretDriver = createTestSecretDriver();
-  const store = secretDriver.privateSecrets;
-  const withValue = store.withValue.bind(store);
+  const withValue = secretDriver.withValue.bind(secretDriver);
   let secretReads = 0;
-  store.withValue = (ref, use) => {
-    secretReads += 1;
+  secretDriver.withValue = (ref, use) => {
+    if ("installationId" in ref) {
+      secretReads += 1;
+    }
     return withValue(ref, use);
   };
   const { controller, fixture, namespace } = await readyNamespaceFixture(
@@ -345,14 +346,17 @@ test("Slack directory refuses a non-bot Source before sending its value to Slack
 test("Channel directory lookup checks the exact edit target and Source before and after resolution", async () => {
   const token = "synthetic-channel-directory-token";
   const secretDriver = createTestSecretDriver({ id: "secret-directory-integration" });
-  const originalWithValue = secretDriver.privateSecrets.withValue.bind(secretDriver.privateSecrets);
+  const originalWithValue = secretDriver.withValue.bind(secretDriver);
   let revokeOnRead: Restriction | undefined;
   let qualified = true;
   const controller = await configuredController(secretDriver, () => qualified);
   const fixture = controller.fixture;
   let custodyReads = 0;
-  secretDriver.privateSecrets.withValue = (ref, use) =>
-    originalWithValue(ref, (value) => {
+  secretDriver.withValue = (ref, use) => {
+    if (!("installationId" in ref)) {
+      return originalWithValue(ref, use);
+    }
+    return originalWithValue(ref, (value) => {
       custodyReads += 1;
       if (revokeOnRead !== undefined) {
         fixture.state.restrictions.push(revokeOnRead);
@@ -360,6 +364,7 @@ test("Channel directory lookup checks the exact edit target and Source before an
       }
       return use(value);
     });
+  };
   await bootstrapInstallation(controller);
   const namespace = await createNamespace(controller, "channel-directory-api");
   const configuration = await createConfiguration(controller, namespace.id);

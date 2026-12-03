@@ -401,17 +401,19 @@ test("kubernetes-secret-driver conditional writes preserve concurrent changes an
 
 test("private custody admits one replacement of an observed credential", async () => {
   const { driver } = namespacedDriver();
-  const store = driver.privateSecrets;
   const ref = { installationId: `ins_${randomUUID()}`, id: "fixture-grant" };
-  await store.create(ref, "current");
-  assert.equal(await store.compareAndSwap(ref, "stale", "refused"), false);
+  await driver.create(ref, "current");
+  assert.equal(await driver.compareAndSwap(ref, "stale", "refused"), false);
   // Both writes start from the same value. The Driver supplies Kubernetes' version precondition.
   const results = await Promise.all([
-    store.compareAndSwap(ref, "current", "first"),
-    store.compareAndSwap(ref, "current", "second"),
+    driver.compareAndSwap(ref, "current", "first"),
+    driver.compareAndSwap(ref, "current", "second"),
   ]);
   assert.deepEqual([...results].sort(), [false, true]);
-  assert.equal(await store.withValue(ref, async (value) => value), results[0] ? "first" : "second");
+  assert.equal(
+    await driver.withValue(ref, async (value) => value),
+    results[0] ? "first" : "second",
+  );
 });
 
 test("kubernetes-secret-driver delete reports inaccessible backends instead of idempotent success", async (t) => {

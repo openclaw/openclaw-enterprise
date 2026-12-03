@@ -213,10 +213,7 @@ test("deleting a completed Codex Source retires native delivery before erasing T
     ),
     "failed delivery retirement retains refresh custody for the normal retry",
   );
-  assert.equal(
-    await fixture.secretDriver.privateSecrets.withValue(custody.secret, async () => true),
-    true,
-  );
+  assert.equal(await fixture.secretDriver.withValue(custody.secret, async () => true), true);
   unavailable = false;
   const retry = await fixture.request("DELETE", path);
   assert.equal(retry.status, 204, JSON.stringify({ body: retry.body, calls }));
@@ -228,7 +225,7 @@ test("deleting a completed Codex Source retires native delivery before erasing T
     undefined,
   );
   await assert.rejects(
-    fixture.secretDriver.privateSecrets.withValue(custody.secret, async () => true),
+    fixture.secretDriver.withValue(custody.secret, async () => true),
     { message: /Secret does not exist\./u },
   );
   assert.ok(calls.includes("providers") && calls.includes("profiles"));

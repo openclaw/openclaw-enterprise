@@ -42,7 +42,6 @@ import {
   type CredentialProxyDriver,
   type CredentialSourceReference,
   type CredentialUpdateNotification,
-  type PrivateSecretStore,
   type ResolvedCredential,
 } from "../../packages/contracts/src/index.ts";
 import { sha256Hex } from "../../packages/utils/src/index.ts";
@@ -435,33 +434,6 @@ test(
     await controller.applyIAMConfiguration();
     // The selected owner and Secret Driver are concrete; only the Kubernetes API transport is simulated.
     const { core, driver } = useInstallationSecretDriver(controller);
-    // Controlled pre-write supplier failures exercise the privacy boundary; normal custody uses the concrete Secret Driver.
-    const privateStore = driver.privateSecrets;
-    assert.ok(privateStore);
-    let controlledStoreFailure: Error | undefined;
-    const sourceCountsBeforeCustody: number[] = [];
-    const ownerStore: PrivateSecretStore = {
-      create: async (ref, value) => {
-        // An independent connection must not see an OCC reservation before TokenService takes custody.
-        const existing = await pool.query(
-          "SELECT count(*)::int AS count FROM occ.credential_sources WHERE namespace_id=$1",
-          [namespaceId],
-        );
-        sourceCountsBeforeCustody.push(existing.rows[0].count);
-        await privateStore.create(ref, value);
-      },
-      update: async (ref, value) => {
-        if (controlledStoreFailure !== undefined) {
-          const failure = controlledStoreFailure;
-          controlledStoreFailure = undefined;
-          throw failure;
-        }
-        await privateStore.update(ref, value);
-      },
-      compareAndSwap: (ref, expected, value) => privateStore.compareAndSwap(ref, expected, value),
-      withValue: (ref, use) => privateStore.withValue(ref, use),
-      delete: (ref) => privateStore.delete(ref),
-    };
     const storeIdentity = randomUUID();
     const instanceId = await controller.activateTokenServiceInstance(
       "selected-owner",
@@ -488,13 +460,13 @@ test(
     const owner = new OCCTokenServiceDriver(
       "selected-owner",
       controller.installation.id,
-      ownerStore,
+      driver,
       instanceId,
       state,
       { notifyCredentialUpdated: notify },
       new OAuthAccountTokens(
         state,
-        ownerStore,
+        driver,
         controller.resolveConnectionClient.bind(controller),
         refreshCodexOAuthGrant,
       ),
@@ -516,6 +488,21 @@ test(
     assert.equal(configuration.statusCode, 201, configuration.body);
     const configurationId: string = configuration.json().data.id;
 
+    const sourceCountsBeforeCustody: number[] = [];
+    const createSecret = core.createNamespacedSecret.bind(core);
+    const observer = t.mock.method(
+      core,
+      "createNamespacedSecret",
+      async (request: Parameters<typeof createSecret>[0]) => {
+        // An independent connection must not see an OCC reservation before TokenService takes custody.
+        const existing = await pool.query(
+          "SELECT count(*)::int AS count FROM occ.credential_sources WHERE namespace_id=$1",
+          [namespaceId],
+        );
+        sourceCountsBeforeCustody.push(existing.rows[0].count);
+        return createSecret(request);
+      },
+    );
     const enrollmentMaterial = randomUUID();
     const material = [enrollmentMaterial];
     const publicResponses: string[] = [];
@@ -737,6 +724,7 @@ test(
     );
     assert.equal(createdSource.statusCode, 201, createdSource.body);
     assert.deepEqual(sourceCountsBeforeCustody, [0]);
+    observer.mock.restore();
     const source = createdSource.json().data;
     const sourceId = source.id;
     // Nor can the application role attach a Template to an existing model-preset Source.
@@ -1070,15 +1058,18 @@ test(
         await pool.query("SELECT config FROM occ.credential_sources WHERE id=$1", [sourceId])
       ).rows[0].config;
       const logOffset = logs.length;
-      controlledStoreFailure = new errorType(`Controlled supplier failure ${submittedMaterial}`);
+      const rejectedUpdate = t.mock.method(
+        driver,
+        "update",
+        async () => {
+          throw new errorType(`Controlled supplier failure ${submittedMaterial}`);
+        },
+        { times: 1 },
+      );
       const refused = remember(
         await memberRequest("PATCH", sourcePath, { secret: submittedMaterial }),
       );
-      assert.equal(
-        controlledStoreFailure,
-        undefined,
-        "the controlled store failure must be reached",
-      );
+      assert.equal(rejectedUpdate.mock.callCount(), 1);
       assert.equal(refused.statusCode, status, refused.body);
       assert.equal(refused.body.includes(submittedMaterial), false);
       assert.equal(await resolve(), deliveryFailureMaterial);
@@ -1352,7 +1343,7 @@ test(
     const replacement = new OCCTokenServiceDriver(
       "replacement-owner",
       controller.installation.id,
-      driver.privateSecrets,
+      driver,
       instanceId,
       state,
     );
@@ -1372,7 +1363,14 @@ test(
     assert.equal(metadata.rowCount, 1);
     // A failed owner removal leaves the admitted Source deleting. New IAM grants must
     // not target that Source while an authorized retry can still finish retirement.
-    controlledStoreFailure = new Error("Controlled retirement failure");
+    t.mock.method(
+      driver,
+      "update",
+      async () => {
+        throw new Error("Controlled retirement failure");
+      },
+      { times: 1 },
+    );
     const retirementFailed = remember(await inject("DELETE", sourcePath));
     assert.equal(retirementFailed.statusCode, 503, retirementFailed.body);
     assert.equal((await inject("GET", sourcePath)).json().data.state, "deleting");
@@ -2097,7 +2095,7 @@ test(
       state.read((view) => view.oauthCredentials.findTokenCustody(namespaceId, oauth.id));
     const custody = await readCustody();
     assert.ok(custody);
-    const storedGrant = await privateStore.withValue(custody.secret, async (value) => value);
+    const storedGrant = await driver.withValue(custody.secret, async (value) => value);
     nativeTransport.seed(oauth.id);
 
     nativeTransport.refused = true;
@@ -2112,7 +2110,7 @@ test(
     assert.equal(retiringOAuth.json().data.consent.revokedAt, undefined);
     assert.deepEqual(await readCustody(), custody);
     assert.equal(
-      await privateStore.withValue(custody.secret, async (value) => value === storedGrant),
+      await driver.withValue(custody.secret, async (value) => value === storedGrant),
       true,
     );
     assert.ok(await readProvider(oauthDeliveryName));
@@ -2128,7 +2126,7 @@ test(
     assert.equal(remember(await inject("GET", oauthPath, undefined, nativeApp)).statusCode, 404);
     assert.equal(await readCustody(), undefined);
     await assert.rejects(
-      privateStore.withValue(custody.secret, async () => true),
+      driver.withValue(custody.secret, async () => true),
       {
         message: "The Kubernetes Secret backend is unavailable.",
       },
@@ -2627,7 +2625,7 @@ test(
     }
     // The original test selected this TokenService owner directly. Give worker composition the
     // same private-store identity that production startup reads before selecting that owner.
-    await privateStore.create(
+    await driver.create(
       {
         installationId: controller.installation.id,
         id: `token-service-store-identity:${driver.id}`,

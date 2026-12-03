@@ -1244,7 +1244,7 @@ test("Gateway Source bindings use exact grants, preserve reusable static Sources
     const owner = new OCCTokenServiceDriver(
       "gateway-source-owner",
       controller.installation.id,
-      fixture.secretDriver.privateSecrets,
+      fixture.secretDriver,
       instanceId,
       fixture.platformState,
     );
@@ -1555,7 +1555,7 @@ test("Gateway Source bindings use exact grants, preserve reusable static Sources
     permissions: { secret: ["operate"] },
     resource: { kind: "secret", id: unsupported.modelKey.id },
   });
-  const ownerReads = t.mock.method(unsupported.fixture.secretDriver.privateSecrets, "withValue");
+  const ownerReads = t.mock.method(unsupported.fixture.secretDriver, "withValue");
   const unsupportedDeploy = await request(
     unsupported.fixture.app,
     "POST",
@@ -1563,14 +1563,18 @@ test("Gateway Source bindings use exact grants, preserve reusable static Sources
   );
   assert.equal(unsupportedDeploy.status, 409, JSON.stringify(unsupportedDeploy.body));
   assert.match(responseError(unsupportedDeploy).message, /do not support Gateway Source delivery/);
-  assert.equal(ownerReads.mock.callCount(), 0, "unqualified delivery must not read Source custody");
+  assert.equal(
+    ownerReads.mock.calls.filter((call) => "installationId" in call.arguments[0]).length,
+    0,
+    "unqualified delivery must not read Source custody",
+  );
 });
 
 test("credential source writes commit one value-free audit row each", async (t) => {
   const fixture = await createFixture();
   const namespace = await bootstrapNamespace(fixture);
   const controller = fixture.controller();
-  const store = fixture.secretDriver.privateSecrets;
+  const store = fixture.secretDriver;
   const instanceId = await controller.activateTokenServiceInstance("audit-owner", randomUUID());
   const owner = new OCCTokenServiceDriver(
     "audit-owner",
@@ -1654,7 +1658,7 @@ test("HTTP static source POST and PATCH surface TokenService CR/LF refusals whil
   const baseOwner = new OCCTokenServiceDriver(
     "single-line-owner",
     singleLineController.installation.id,
-    singleLineFixture.secretDriver.privateSecrets,
+    singleLineFixture.secretDriver,
     singleLineInstanceId,
     singleLineFixture.platformState,
   );
@@ -1739,7 +1743,7 @@ test("HTTP static source POST and PATCH surface TokenService CR/LF refusals whil
   const occOwner = new OCCTokenServiceDriver(
     "occ-multiline",
     occController.installation.id,
-    occFixture.secretDriver.privateSecrets,
+    occFixture.secretDriver,
     occInstanceId,
     occFixture.platformState,
   );

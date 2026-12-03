@@ -983,8 +983,7 @@ async function createScopedDeployment(fixture: PolicyApp) {
   const root = "/namespaces/" + namespace.id;
   const config = await inject("GET", root + "/configurations/" + starter.agent.configurationId);
   assert.equal(config.statusCode, 200);
-  const store = controller.selectedDriver("secret").privateSecrets;
-  assert.ok(store);
+  const store = controller.selectedDriver("secret");
   const ownerId = "policy-source-owner";
   const instanceId = await controller.activateTokenServiceInstance(ownerId, "policy-fixture-store");
   const owner = new OCCTokenServiceDriver(

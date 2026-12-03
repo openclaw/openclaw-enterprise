@@ -10,7 +10,7 @@ import type {
   TokenResolveOptions,
   OAuthConnectionStatus,
   PrivateSecretRef,
-  PrivateSecretStore,
+  SecretDriver,
 } from "@openclaw-enterprise/contracts";
 import {
   BrowserAuthorizationError,
@@ -266,9 +266,9 @@ function renewalResult(
 
 /** The TokenService uses one private store. Its CAS fences refresh across API replicas. */
 export class OAuthGrantStore {
-  private readonly secrets: PrivateSecretStore;
+  private readonly secrets: SecretDriver;
 
-  constructor(secrets: PrivateSecretStore) {
+  constructor(secrets: SecretDriver) {
     this.secrets = secrets;
   }
 
@@ -438,7 +438,7 @@ export class OAuthAccountTokens {
 
   constructor(
     state: PlatformStateStore,
-    secrets: PrivateSecretStore,
+    secrets: SecretDriver,
     resolveClient: (
       ref: OAuthAccountRef,
       registrationSource?: Readonly<OAuthCredentialSource>,

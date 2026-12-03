@@ -67,10 +67,9 @@ export function driverHasCapabilityContract(driver: Driver): boolean {
   }
   if (driver.capability === "secret") {
     return (
-      ["create", "update", "delete", "resolve"].every(
+      ["create", "update", "compareAndSwap", "delete", "resolve", "withValue"].every(
         (operation) => typeof candidate[operation] === "function",
       ) &&
-      (candidate.withValue === undefined || typeof candidate.withValue === "function") &&
       (candidate.readCredentialInput === undefined ||
         typeof candidate.readCredentialInput === "function")
     );

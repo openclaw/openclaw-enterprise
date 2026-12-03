@@ -166,8 +166,7 @@ async function createEnvSourceBinding(
   name: string,
 ): Promise<SecretBinding> {
   if (!sourceOwners.has(context.controller)) {
-    const store = context.controller.selectedDriver("secret").privateSecrets;
-    assert.ok(store);
+    const store = context.controller.selectedDriver("secret");
     const instanceId = await context.controller.activateTokenServiceInstance(
       "configuration-source-owner",
       randomUUID(),
