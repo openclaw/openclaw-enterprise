@@ -681,7 +681,7 @@ test("An untouched configured plugin picker still opens Available when the catal
 
 test("Choosing Available while checking the catalog keeps the first page", async (t) => {
   // This catalog has no background prefetch to mask a lost request from the picker.
-  const { dialog, releaseCapabilities, catalogQueries } = await openPendingCatalog(
+  const { page, dialog, releaseCapabilities, catalogQueries } = await openPendingCatalog(
     t,
     "curated",
     "codex-plugin:linear@openai-curated-remote",
@@ -689,6 +689,9 @@ test("Choosing Available while checking the catalog keeps the first page", async
   await dialog.getByRole("searchbox", { name: "Filter configured plugins" }).fill("linear");
   const available = dialog.getByRole("button", { name: "Available plugins", exact: true });
   await available.click();
+  await page.clock.fastForward(400);
+  await settlePageRequests(page);
+  assert.deepEqual(catalogQueries(), [], "the picker waits for the capability reply");
   await releaseCapabilities();
   assert.deepEqual(catalogQueries(), [undefined], "the picker requests the first page once");
   await dialog.getByRole("button", { name: "Slack", exact: true }).waitFor();

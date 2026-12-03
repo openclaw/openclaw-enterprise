@@ -153,10 +153,11 @@ Read-only drafts say so and omit the checklist without `deploy`.
 immediately. Unsupported-policy warnings and JSON guidance wait until
 **Checking plugin catalog availability…** ends.
 
-An untouched picker can switch to **Available**. Choosing **Available** during
-the check still loads the first page. Searches wait for the catalog. Closing
-keeps the query, though discovery can prefetch an empty query. On **Configured**,
-filters and open plugins survive name updates and reopening.
+An untouched picker can switch to **Available**. Choosing **Available** keeps
+an outstanding first-page load. Choosing **Configured** cancels it. Searches
+wait for the catalog. Closing keeps the query, though discovery can prefetch
+an empty query. On **Configured**, filters and open plugins survive name updates
+and reopening.
 
 `agents/plugins.mts:savePlugins` rereads the Agent before PATCH without locking it.
 If Agent, Namespace, Configuration, selections, or approvers differ from the editor
