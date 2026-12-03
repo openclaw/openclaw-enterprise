@@ -34,6 +34,7 @@ import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import { compileOpenShellCredentialPolicy } from "../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts";
 import type { OpenShellSandboxProviderStatus } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
+import type { GitHubRepositoryRegistry } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 import { stagedCredentialPolicies } from "../../apps/controller/src/drivers/sandbox/openshell/staged-credential-policy.ts";
 import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
 import { validateStockRevision } from "../../apps/controller/src/drivers/sandbox/strands-box/model.ts";
@@ -47,7 +48,10 @@ import {
   type AgentRevision,
   type ComputeRevisionContext,
   type CredentialSource,
+  type GitHubRepositoryCredentialBackendDefinition,
   type PrivateSecretStore,
+  type RepositoryApiLimits,
+  type SourceRegistrationInput,
 } from "../../packages/contracts/src/index.ts";
 import {
   ActivationPendingError,
@@ -86,40 +90,11 @@ test(
     skip: databaseUrl ? false : "Set OCC_TEST_DATABASE_URL to a migrated PostgreSQL fixture.",
   },
   async (t) => {
-    const { controller, createApp, inject, principal, state, pool } = await createPostgresAgentApp(
-      t,
-      {
-        label: "staged-repository-source-admission",
-        authSecret: "staged-repository-source-admission-secret",
-        requestAudit: true,
-        controllerOptions: {
-          ...installationControllerOptions(undefined),
-          iamConfiguration: controllerIAMConfiguration(defaultUsersIAM()),
-        },
-        appOptions: {
-          provisionAuthAccount: (
-            ...args: Parameters<ReturnType<typeof createPostgresAuthAccountProvisioner>>
-          ) => provision(...args),
-        },
-      },
-    );
-    const provision = createPostgresAuthAccountProvisioner({
-      state,
-      installationId: controller.installation.id,
-    });
+    const fixture = await createProvisionedRepositoryApp(t, "staged-repository-source-admission");
+    const { controller, createApp, inject, principal, state, pool } = fixture;
     await controller.applyIAMConfiguration();
-    const createdNamespace = await inject("POST", "/namespaces", {
-      name: `Repository ${randomUUID()}`,
-    });
-    assert.equal(createdNamespace.statusCode, 201, createdNamespace.body);
-    const namespaceId: string = createdNamespace.json().data.id;
-    await controller.handleNamespaceLifecycle(principal.id, namespaceId, "ready");
-    const otherNamespace = await inject("POST", "/namespaces", {
-      name: `Other repository ${randomUUID()}`,
-    });
-    assert.equal(otherNamespace.statusCode, 201, otherNamespace.body);
-    const otherNamespaceId: string = otherNamespace.json().data.id;
-    await controller.handleNamespaceLifecycle(principal.id, otherNamespaceId, "ready");
+    const namespaceId = await createReadyNamespace(fixture, "Repository");
+    const otherNamespaceId = await createReadyNamespace(fixture, "Other repository");
     const base = `/namespaces/${namespaceId}`;
     const { core, driver } = useInstallationSecretDriver(controller);
     const store = driver.privateSecrets;
@@ -149,37 +124,24 @@ test(
       repository: "fixture/third",
     };
     const registryRepositories = [...repositories, ungranted];
-    const registryPath = join(await temporaryDirectory(t, "occ-git-registry-"), "registry.json");
-    const backend = {
-      id: "repository-admission-github",
-      type: "github" as const,
-      configuration: { registryPath },
-      drivers: { repo: "repository-admission-policy" },
-    };
-    await writeFile(
-      registryPath,
-      JSON.stringify({
-        version: 1,
-        backendId: backend.id,
-        providerInstanceId: "repository-admission-provider",
-        appId: fixtureAppId,
-        githubInstallationId: fixtureInstallationId,
-        maximumDurationSeconds: 600,
-        repositories: registryRepositories.map(({ repository, repositoryRef }) => ({
-          repository: repository.split("/")[1]!.toUpperCase(),
-          repositoryRef,
-          namespaces: [namespaceId, otherNamespaceId].map((approvedNamespaceId) => ({
-            namespaceId: approvedNamespaceId,
-            profiles: ["github-repository"],
-            nativeGit: "v1",
+    const backend = await writeGitHubRegistry({
+      directory: await temporaryDirectory(t, "occ-git-registry-"),
+      backendId: "repository-admission-github",
+      repoDriverId: "repository-admission-policy",
+      providerInstanceId: "repository-admission-provider",
+      repositories: registryRepositories.map(({ repository, repositoryRef }) => ({
+        repository: repository.split("/")[1]!.toUpperCase(),
+        repositoryRef,
+        namespaces: [
+          repositoryGrant(namespaceId, permissions),
+          repositoryGrant(
+            otherNamespaceId,
             permissions,
-            ...(approvedNamespaceId === otherNamespaceId &&
-              repositoryRef === "second" && { apiLimits: { pull_requests: "read" } }),
-          })),
-        })),
-      }),
-      { mode: 0o644 },
-    );
+            repositoryRef === "second" ? { pull_requests: "read" } : undefined,
+          ),
+        ],
+      })),
+    });
 
     // Observe the controlled provider's actual signed TLS issuance, rather than returning an
     // invented Source credential. Both Agent admissions must reuse this single finite token.
@@ -712,27 +674,7 @@ test(
     corruptedReply = undefined;
     // The provider grant is synthetic; custody and the Agent admission path are real.
     const modelSource = await owner.createSource(
-      {
-        type: "oauth2-refresh-token",
-        namespaceId,
-        name: "Codex account",
-        consent: {
-          kind: "builtin_codex",
-          ownerPrincipalId: principal.id,
-          account: {
-            accountId: "fixture-model-account",
-            planType: "plus",
-            isFedramp: false,
-          },
-        },
-        grant: {
-          accessToken: randomUUID(),
-          refreshToken: randomUUID(),
-          expiresAt: new Date(Date.now() + 3600000).toISOString(),
-          requestedScopes: ["openid"],
-          grantedScopes: ["openid"],
-        },
-      },
+      codexSourceInput(namespaceId, principal.id, "fixture-model-account"),
       t.signal,
     );
     const config = await request("POST", `${base}/configurations`, {
@@ -1381,8 +1323,17 @@ test(
     );
 
     // A short registry name can be selected under its matching full-name Installation ceiling.
-    // Neither saving nor changing this intent creates a Source or calls the provider.
-    const beforeMixedSave = github.issuesOfTokens.length;
+    // Saving and changing this intent must leave the persisted Source IDs unchanged and make no
+    // requests to GitHub.
+    const repositoryActivity = () =>
+      state.read(async (view) => ({
+        sourceIds: (await view.credentialSources.listCredentialSources(namespaceId))
+          .map(({ id }) => id)
+          .sort(),
+        requests: github.trace.length,
+        mints: github.issuesOfTokens.length,
+      }));
+    const beforeMixedSave = await repositoryActivity();
     const mixed = await request("POST", `${base}/agents`, {
       name: `Mixed selector ${randomUUID()}`,
       configurationId: config.json().data.id,
@@ -1396,6 +1347,11 @@ test(
       },
     });
     assert.equal(mixed.statusCode, 201, mixed.body);
+    assert.deepEqual(
+      await repositoryActivity(),
+      beforeMixedSave,
+      "saving the mixed selector draft",
+    );
     const mixedId = mixed.json().data.id;
     const options = await request("GET", `${base}/agents/${mixedId}/repository-options`);
     assert.equal(options.statusCode, 200, options.body);
@@ -1417,7 +1373,11 @@ test(
       },
     });
     assert.equal(mixedUpdated.statusCode, 200, mixedUpdated.body);
-    assert.equal(github.issuesOfTokens.length, beforeMixedSave);
+    assert.deepEqual(
+      await repositoryActivity(),
+      beforeMixedSave,
+      "inspecting and changing the mixed selector draft",
+    );
 
     // Another caller may create Sources but cannot operate the first caller's exact Git Source.
     // It must receive its own finite Source instead of reusing or gaining access to that Source.
@@ -2798,25 +2758,13 @@ test(
     skip: databaseUrl ? false : "Set OCC_TEST_DATABASE_URL to a migrated PostgreSQL fixture.",
   },
   async (t) => {
-    const { controller, createApp, inject, principal, state, pool } = await createPostgresAgentApp(
+    const fixture = await createPostgresAgentApp(
       t,
-      {
-        label: "staged-repository-ceiling-refusal",
-        authSecret: "staged-repository-ceiling-refusal-secret",
-        requestAudit: true,
-        controllerOptions: {
-          ...installationControllerOptions(undefined),
-          iamConfiguration: controllerIAMConfiguration(defaultUsersIAM()),
-        },
-      },
+      repositoryAppOptions("staged-repository-ceiling-refusal"),
     );
+    const { controller, createApp, inject, principal, state, pool } = fixture;
     await controller.applyIAMConfiguration();
-    const createdNamespace = await inject("POST", "/namespaces", {
-      name: `Ceiling ${randomUUID()}`,
-    });
-    assert.equal(createdNamespace.statusCode, 201, createdNamespace.body);
-    const namespaceId: string = createdNamespace.json().data.id;
-    await controller.handleNamespaceLifecycle(principal.id, namespaceId, "ready");
+    const namespaceId = await createReadyNamespace(fixture, "Ceiling");
     const base = `/namespaces/${namespaceId}`;
     const { core, driver } = useInstallationSecretDriver(controller);
     const store = driver.privateSecrets;
@@ -2826,42 +2774,19 @@ test(
       metadata: "read",
       contents: "read",
     };
-    const registryPath = join(
-      await temporaryDirectory(t, "occ-git-ceiling-registry-"),
-      "registry.json",
-    );
-    const backend = {
-      id: "repository-ceiling-github",
-      type: "github" as const,
-      configuration: { registryPath },
-      drivers: { repo: "repository-ceiling-policy" },
-    };
     // Both registry entries use short repository names; the Installation ceiling pins "app"
     // to org-a/app and omits "other" entirely.
-    await writeFile(
-      registryPath,
-      JSON.stringify({
-        version: 1,
-        backendId: backend.id,
-        providerInstanceId: "repository-ceiling-provider",
-        appId: fixtureAppId,
-        githubInstallationId: fixtureInstallationId,
-        maximumDurationSeconds: 600,
-        repositories: ["app", "other"].map((name) => ({
-          repository: name,
-          repositoryRef: name,
-          namespaces: [
-            {
-              namespaceId,
-              profiles: ["github-repository"],
-              nativeGit: "v1",
-              permissions,
-            },
-          ],
-        })),
-      }),
-      { mode: 0o644 },
-    );
+    const backend = await writeGitHubRegistry({
+      directory: await temporaryDirectory(t, "occ-git-ceiling-registry-"),
+      backendId: "repository-ceiling-github",
+      repoDriverId: "repository-ceiling-policy",
+      providerInstanceId: "repository-ceiling-provider",
+      repositories: ["app", "other"].map((name) => ({
+        repository: name,
+        repositoryRef: name,
+        namespaces: [repositoryGrant(namespaceId, permissions)],
+      })),
+    });
 
     // The GitHub App installation genuinely belongs to org-b, so GET /app/installations reports
     // account.login "org-b" and minting "app"/"other" returns org-b/app and org-b/other.
@@ -2999,27 +2924,7 @@ test(
     const clientId: string = client.json().data.id;
 
     const modelSource = await owner.createSource(
-      {
-        type: "oauth2-refresh-token",
-        namespaceId,
-        name: "Codex account",
-        consent: {
-          kind: "builtin_codex",
-          ownerPrincipalId: principal.id,
-          account: {
-            accountId: "fixture-ceiling-model-account",
-            planType: "plus",
-            isFedramp: false,
-          },
-        },
-        grant: {
-          accessToken: randomUUID(),
-          refreshToken: randomUUID(),
-          expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
-          requestedScopes: ["openid"],
-          grantedScopes: ["openid"],
-        },
-      },
+      codexSourceInput(namespaceId, principal.id, "fixture-ceiling-model-account"),
       t.signal,
     );
     const config = await request("POST", `${base}/configurations`, {
@@ -3440,6 +3345,113 @@ test(
   },
 );
 
+function repositoryAppOptions(label: string) {
+  return {
+    label,
+    authSecret: `${label}-secret`,
+    requestAudit: true,
+    controllerOptions: {
+      ...installationControllerOptions(undefined),
+      iamConfiguration: controllerIAMConfiguration(defaultUsersIAM()),
+    },
+  };
+}
+
+async function createProvisionedRepositoryApp(t: TestContext, label: string) {
+  const fixture = await createPostgresAgentApp(t, {
+    ...repositoryAppOptions(label),
+    appOptions: {
+      provisionAuthAccount: (
+        ...args: Parameters<ReturnType<typeof createPostgresAuthAccountProvisioner>>
+      ) => provision(...args),
+    },
+  });
+  const provision = createPostgresAuthAccountProvisioner({
+    state: fixture.state,
+    installationId: fixture.controller.installation.id,
+  });
+  return fixture;
+}
+
+async function createReadyNamespace(
+  { controller, inject, principal }: Awaited<ReturnType<typeof createPostgresAgentApp>>,
+  name: string,
+) {
+  const created = await inject("POST", "/namespaces", { name: `${name} ${randomUUID()}` });
+  assert.equal(created.statusCode, 201, created.body);
+  const namespaceId: string = created.json().data.id;
+  await controller.handleNamespaceLifecycle(principal.id, namespaceId, "ready");
+  return namespaceId;
+}
+
+function repositoryGrant(
+  namespaceId: string,
+  permissions: Readonly<Record<string, string>>,
+  apiLimits?: RepositoryApiLimits,
+) {
+  return {
+    namespaceId,
+    profiles: ["github-repository"],
+    nativeGit: "v1",
+    permissions,
+    ...(apiLimits && { apiLimits }),
+  } as const;
+}
+
+async function writeGitHubRegistry(options: {
+  readonly directory: string;
+  readonly backendId: string;
+  readonly repoDriverId: string;
+  readonly providerInstanceId: string;
+  readonly repositories: GitHubRepositoryRegistry["repositories"];
+}): Promise<GitHubRepositoryCredentialBackendDefinition> {
+  const registryPath = join(options.directory, "registry.json");
+  const registry: GitHubRepositoryRegistry = {
+    version: 1,
+    backendId: options.backendId,
+    providerInstanceId: options.providerInstanceId,
+    appId: fixtureAppId,
+    githubInstallationId: fixtureInstallationId,
+    maximumDurationSeconds: 600,
+    repositories: options.repositories,
+  };
+  await writeFile(registryPath, JSON.stringify(registry), { mode: 0o644 });
+  return {
+    id: options.backendId,
+    type: "github",
+    configuration: { registryPath },
+    drivers: { repo: options.repoDriverId },
+  };
+}
+
+function codexSourceInput(
+  namespaceId: string,
+  ownerPrincipalId: string,
+  accountId: string,
+): SourceRegistrationInput {
+  return {
+    type: "oauth2-refresh-token",
+    namespaceId,
+    name: "Codex account",
+    consent: {
+      kind: "builtin_codex",
+      ownerPrincipalId,
+      account: {
+        accountId,
+        planType: "plus",
+        isFedramp: false,
+      },
+    },
+    grant: {
+      accessToken: randomUUID(),
+      refreshToken: randomUUID(),
+      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      requestedScopes: ["openid"],
+      grantedScopes: ["openid"],
+    },
+  };
+}
+
 // When sharing a fixture database, seed the identity a restarted API would read from Kubernetes.
 async function seedTokenServiceStoreIdentity(
   pool: pg.Pool,
@@ -3521,34 +3533,10 @@ for (const [name, scenario] of boxGitCases) {
 
 function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
   return async (t: TestContext) => {
-    const { controller, createApp, inject, principal, state, pool } = await createPostgresAgentApp(
-      t,
-      {
-        label: "strands-box-github-pr-and-apis",
-        authSecret: "strands-box-github-pr-and-apis-secret",
-        requestAudit: true,
-        controllerOptions: {
-          ...installationControllerOptions(undefined),
-          iamConfiguration: controllerIAMConfiguration(defaultUsersIAM()),
-        },
-        appOptions: {
-          provisionAuthAccount: (
-            ...args: Parameters<ReturnType<typeof createPostgresAuthAccountProvisioner>>
-          ) => provision(...args),
-        },
-      },
-    );
-    const provision = createPostgresAuthAccountProvisioner({
-      state,
-      installationId: controller.installation.id,
-    });
+    const fixture = await createProvisionedRepositoryApp(t, "strands-box-github-pr-and-apis");
+    const { controller, createApp, inject, principal, state, pool } = fixture;
     await controller.applyIAMConfiguration();
-    const createdNamespace = await inject("POST", "/namespaces", {
-      name: `Strands Box PR ${randomUUID()}`,
-    });
-    assert.equal(createdNamespace.statusCode, 201, createdNamespace.body);
-    const namespaceId: string = createdNamespace.json().data.id;
-    await controller.handleNamespaceLifecycle(principal.id, namespaceId, "ready");
+    const namespaceId = await createReadyNamespace(fixture, "Strands Box PR");
     const base = `/namespaces/${namespaceId}`;
     const { core, driver } = useInstallationSecretDriver(controller);
     const store = driver.privateSecrets;
@@ -3560,42 +3548,19 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       issues: "read",
       pull_requests: "write",
     };
-    const registryPath = join(
-      await temporaryDirectory(t, "occ-box-git-registry-"),
-      "registry.json",
-    );
-    const backend = {
-      id: "box-github-backend",
-      type: "github" as const,
-      configuration: { registryPath },
-      drivers: { repo: "box-github-repo-policy" },
-    };
-    await writeFile(
-      registryPath,
-      JSON.stringify({
-        version: 1,
-        backendId: backend.id,
-        providerInstanceId: "box-github-provider",
-        appId: fixtureAppId,
-        githubInstallationId: fixtureInstallationId,
-        maximumDurationSeconds: 600,
-        repositories: [
-          {
-            repository: fixtureRepository.split("/")[1]!.toUpperCase(),
-            repositoryRef: "app",
-            namespaces: [
-              {
-                namespaceId,
-                profiles: ["github-repository"],
-                nativeGit: "v1",
-                permissions,
-              },
-            ],
-          },
-        ],
-      }),
-      { mode: 0o644 },
-    );
+    const backend = await writeGitHubRegistry({
+      directory: await temporaryDirectory(t, "occ-box-git-registry-"),
+      backendId: "box-github-backend",
+      repoDriverId: "box-github-repo-policy",
+      providerInstanceId: "box-github-provider",
+      repositories: [
+        {
+          repository: fixtureRepository.split("/")[1]!.toUpperCase(),
+          repositoryRef: "app",
+          namespaces: [repositoryGrant(namespaceId, permissions)],
+        },
+      ],
+    });
 
     const clock = createControlledClock();
     const tls = await createTlsMaterial(t);
@@ -4596,25 +4561,13 @@ test(
     skip: databaseUrl ? false : "Set OCC_TEST_DATABASE_URL to a migrated PostgreSQL fixture.",
   },
   async (t) => {
-    const { controller, createApp, inject, principal, state, pool } = await createPostgresAgentApp(
+    const fixture = await createPostgresAgentApp(
       t,
-      {
-        label: "staged-repository-pre-change-source-upgrade",
-        authSecret: "staged-repository-pre-change-source-upgrade-secret",
-        requestAudit: true,
-        controllerOptions: {
-          ...installationControllerOptions(undefined),
-          iamConfiguration: controllerIAMConfiguration(defaultUsersIAM()),
-        },
-      },
+      repositoryAppOptions("staged-repository-pre-change-source-upgrade"),
     );
+    const { controller, createApp, inject, principal, state, pool } = fixture;
     await controller.applyIAMConfiguration();
-    const createdNamespace = await inject("POST", "/namespaces", {
-      name: `Pre-change Source ${randomUUID()}`,
-    });
-    assert.equal(createdNamespace.statusCode, 201, createdNamespace.body);
-    const namespaceId: string = createdNamespace.json().data.id;
-    await controller.handleNamespaceLifecycle(principal.id, namespaceId, "ready");
+    const namespaceId = await createReadyNamespace(fixture, "Pre-change Source");
     const base = `/namespaces/${namespaceId}`;
     const { core, driver } = useInstallationSecretDriver(controller);
     const store = driver.privateSecrets;
@@ -4643,55 +4596,24 @@ test(
       workflows: "write",
     } as const;
     const prEnabledRepo = { repositoryId: "74", repository: "fixture/pr-enabled" };
-    const registryPath = join(
-      await temporaryDirectory(t, "occ-git-pre-change-source-registry-"),
-      "registry.json",
-    );
-    const backend = {
-      id: "repository-pre-change-source-github",
-      type: "github" as const,
-      configuration: { registryPath },
-      drivers: { repo: "repository-pre-change-source-policy" },
-    };
-    await writeFile(
-      registryPath,
-      JSON.stringify({
-        version: 1,
-        backendId: backend.id,
-        providerInstanceId: "repository-pre-change-source-provider",
-        appId: fixtureAppId,
-        githubInstallationId: fixtureInstallationId,
-        maximumDurationSeconds: 600,
-        repositories: [
-          {
-            repository: fixtureRepository,
-            repositoryRef: "app",
-            namespaces: [
-              {
-                namespaceId,
-                profiles: ["github-repository"],
-                nativeGit: "v1",
-                permissions: broadPermissions,
-                apiLimits: { pull_requests: "read" },
-              },
-            ],
-          },
-          {
-            repository: prEnabledRepo.repository,
-            repositoryRef: "pr-enabled",
-            namespaces: [
-              {
-                namespaceId,
-                profiles: ["github-repository"],
-                nativeGit: "v1",
-                permissions: broadPermissions,
-              },
-            ],
-          },
-        ],
-      }),
-      { mode: 0o644 },
-    );
+    const backend = await writeGitHubRegistry({
+      directory: await temporaryDirectory(t, "occ-git-pre-change-source-registry-"),
+      backendId: "repository-pre-change-source-github",
+      repoDriverId: "repository-pre-change-source-policy",
+      providerInstanceId: "repository-pre-change-source-provider",
+      repositories: [
+        {
+          repository: fixtureRepository,
+          repositoryRef: "app",
+          namespaces: [repositoryGrant(namespaceId, broadPermissions, { pull_requests: "read" })],
+        },
+        {
+          repository: prEnabledRepo.repository,
+          repositoryRef: "pr-enabled",
+          namespaces: [repositoryGrant(namespaceId, broadPermissions)],
+        },
+      ],
+    });
 
     const clock = createControlledClock();
     const tls = await createTlsMaterial(t);
@@ -5003,27 +4925,7 @@ test(
     // Supported Agent deployment skips the rejected Source, enrolls a replacement Source
     // omitting pull_requests, and binds the revision to the replacement.
     const modelSource = await owner.createSource(
-      {
-        type: "oauth2-refresh-token",
-        namespaceId,
-        name: "Codex account",
-        consent: {
-          kind: "builtin_codex",
-          ownerPrincipalId: principal.id,
-          account: {
-            accountId: "fixture-pre-change-upgrade-account",
-            planType: "plus",
-            isFedramp: false,
-          },
-        },
-        grant: {
-          accessToken: randomUUID(),
-          refreshToken: randomUUID(),
-          expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
-          requestedScopes: ["openid"],
-          grantedScopes: ["openid"],
-        },
-      },
+      codexSourceInput(namespaceId, principal.id, "fixture-pre-change-upgrade-account"),
       t.signal,
     );
     const config = await request("POST", `${base}/configurations`, {
