@@ -70,7 +70,8 @@ Responses include `deploymentId`, `namespaceId`, `agentId`, `status`, nullable
 - `queued`: not claimed yet.
 - `running`: claimed, no result yet, also between attempts.
 - `succeeded`: original work activated the version or found it already selected.
-- `failed`: terminal failure or completion without activation.
+- `failed`: terminal failure or completion without activation. A version that a
+  permanent maintenance failure later retired reports that failure's code.
 
 Pending `progress.lastAttempt` contains the latest exact-work result's
 allowlisted `code`, fixed `message`, and `at`; repeated deferrals record once,
