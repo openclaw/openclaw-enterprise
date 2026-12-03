@@ -244,10 +244,7 @@ test("audit event kinds default to their own outcome", () => {
     kinds.map((kind) => factory.create({ ...base, kind }).outcome),
     ["success", "success", "success", "denied"],
   );
-  assert.equal(
-    factory.create({ ...base, kind: "access", outcome: "failure" }).outcome,
-    "failure",
-  );
+  assert.equal(factory.create({ ...base, kind: "access", outcome: "failure" }).outcome, "failure");
 });
 
 test("audit redaction matches real GitHub token spellings", () => {
@@ -258,10 +255,7 @@ test("audit redaction matches real GitHub token spellings", () => {
   };
   assert.equal(sanitized.note, "used [REDACTED] here");
   assert.equal(redactAuditDetails(oauth), "[REDACTED]");
-  assert.equal(
-    redactAuditDetails("ghp-aaaaaaaaaaaaaaaa"),
-    "ghp-aaaaaaaaaaaaaaaa",
-  );
+  assert.equal(redactAuditDetails("ghp-aaaaaaaaaaaaaaaa"), "ghp-aaaaaaaaaaaaaaaa");
 });
 
 test("tool content withholds assignments but keeps a reason that names a variable", () => {
@@ -397,24 +391,13 @@ test("tool content withholds secrets that have no known prefix", () => {
   ]) {
     assert.equal(permittedRuntimeToolText(value), value);
   }
-  assert.deepEqual(
-    runtimeToolArgumentSummary("exec", { command: "cat notes/todo-2026.txt" }),
-    {
-      command: "cat notes/todo-2026.txt",
-    },
-  );
+  assert.deepEqual(runtimeToolArgumentSummary("exec", { command: "cat notes/todo-2026.txt" }), {
+    command: "cat notes/todo-2026.txt",
+  });
   // A path or a command is withheld for a credential word inside a name too.
-  for (const path of [
-    "/workspace/api_token.txt",
-    "/workspace/dbPassword.txt",
-    "ACCESS_KEY.pem",
-  ]) {
+  for (const path of ["/workspace/api_token.txt", "/workspace/dbPassword.txt", "ACCESS_KEY.pem"]) {
     assert.equal(runtimeToolArgumentSummary("read", { path }), undefined, path);
-    assert.equal(
-      runtimeToolArgumentSummary("exec", { command: `cat ${path}` }),
-      undefined,
-      path,
-    );
+    assert.equal(runtimeToolArgumentSummary("exec", { command: `cat ${path}` }), undefined, path);
   }
   assert.deepEqual(
     runtimeToolArgumentSummary("exec", {
@@ -433,11 +416,7 @@ test("tool content withholds credential flags, token formats, and Unicode dash l
   ]) {
     assert.equal(permittedRuntimeToolText(safe), safe);
   }
-  const jwt = [
-    "eyJhbGciOiJIUzI1NiJ9",
-    "eyJzdWIiOiJ0ZXN0In0",
-    "signature123456",
-  ].join(".");
+  const jwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiJ0ZXN0In0", "signature123456"].join(".");
   const awsAccessKey = ["AKIA", "0123456789ABCDEF"].join("");
   const awsSessionKey = ["ASIA", "FEDCBA9876543210"].join("");
   const googleApiKey = ["AIza", "SyFixtureExampleKey12345"].join("");
@@ -458,13 +437,7 @@ test("tool content withholds credential flags, token formats, and Unicode dash l
       token,
     );
   }
-  for (const redacted of [
-    jwt,
-    awsAccessKey,
-    awsSessionKey,
-    googleApiKey,
-    gitlabPat,
-  ]) {
+  for (const redacted of [jwt, awsAccessKey, awsSessionKey, googleApiKey, gitlabPat]) {
     assert.equal(redactAuditDetails(redacted), "[REDACTED]", redacted);
   }
   for (const flag of [
@@ -485,10 +458,7 @@ test("tool content withholds credential flags, token formats, and Unicode dash l
     "--custom-auth fixture-value",
     '["--access-token", "fixture-value"]',
   ]) {
-    assert.ok(
-      permittedRuntimeToolText(`Denied: command uses ${flag}`) === undefined,
-      flag,
-    );
+    assert.ok(permittedRuntimeToolText(`Denied: command uses ${flag}`) === undefined, flag);
   }
 });
 
@@ -522,13 +492,10 @@ test("Codex shell commands link their arguments only for a simple file command",
   };
   const command = "/usr/bin/bash -c 'cat AuditDir/ReadMe-Notes.txt'";
   const messageId = call("exec-1", "bash", { command, cwd: "/sandbox/work" });
-  assert.deepEqual(
-    runtimeToolArgumentSummary("exec", { command, cwd: "/sandbox/work" }),
-    {
-      command,
-      cwd: "/sandbox/work",
-    },
-  );
+  assert.deepEqual(runtimeToolArgumentSummary("exec", { command, cwd: "/sandbox/work" }), {
+    command,
+    cwd: "/sandbox/work",
+  });
   // A script, a second command, nested quotes, another interpreter, or a
   // credential word in the quoted text stays closed.
   for (const unsupported of [
@@ -572,11 +539,7 @@ test("Codex shell commands link their arguments only for a simple file command",
 test("standalone runtime audit modules stay self-contained and hash empty references", async (t) => {
   // Match the package modules copied into the Gateway image's plugin directory.
   const directory = await temporaryDirectory(t, "runtime-audit-modules-");
-  const modules = [
-    "runtime-reference.ts",
-    "runtime-replay.ts",
-    "runtime-tool-content.ts",
-  ];
+  const modules = ["runtime-reference.ts", "runtime-replay.ts", "runtime-tool-content.ts"];
   for (const file of modules) {
     await copyFile(
       new URL(`../../packages/audit/src/${file}`, import.meta.url),
@@ -592,9 +555,7 @@ test("standalone runtime audit modules stay self-contained and hash empty refere
 
 test("dedicated runtime model attempt subscriber accepts HTTP status codes 100..599", async () => {
   const events: Record<string, unknown>[] = [];
-  const close = subscribeDedicatedCalls((event: Record<string, unknown>) =>
-    events.push(event),
-  );
+  const close = subscribeDedicatedCalls((event: Record<string, unknown>) => events.push(event));
   try {
     for (const httpStatus of [99, 100, 599, 600]) {
       channel("openclaw.worker.model").publish({
@@ -641,9 +602,7 @@ async function runtimeAuditSinkFixture(
       const chunks: Buffer[] = [];
       request.on("data", (chunk: Buffer) => chunks.push(chunk));
       request.on("end", () => {
-        const body = JSON.parse(
-          Buffer.concat(chunks).toString("utf8"),
-        ) as Record<string, unknown>;
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
         response.writeHead(respond(request.url, body)).end();
       });
     },
@@ -658,9 +617,7 @@ async function runtimeAuditSinkFixture(
   const openSinks: Array<{ close(): Promise<void> }> = [];
   // Close sinks and keep-alive connections before waiting for the server to close.
   t.after(async () => {
-    const results = await Promise.allSettled(
-      openSinks.map((entry) => entry.close()),
-    );
+    const results = await Promise.allSettled(openSinks.map((entry) => entry.close()));
     server.closeAllConnections();
     await new Promise<void>((resolve, reject) => {
       server.close((error) => (error ? reject(error) : resolve()));
@@ -700,11 +657,13 @@ test("runtime audit sink holds invalid queue rows without blocking subsequent va
     body: Record<string, unknown>;
   }[] = [];
   let replayStatus = 204;
-  const { endpointUrl, queueDirectory, openRevisionSink } =
-    await runtimeAuditSinkFixture(t, (path, body) => {
+  const { endpointUrl, queueDirectory, openRevisionSink } = await runtimeAuditSinkFixture(
+    t,
+    (path, body) => {
       received.push({ path, body });
       return path === "/internal/runtime-audit/replay" ? replayStatus : 204;
-    });
+    },
+  );
   const revisionId = "rev_current";
   const source = "openclaw";
   const token = randomBytes(32).toString("base64url");
@@ -764,12 +723,9 @@ test("runtime audit sink holds invalid queue rows without blocking subsequent va
     sessionId: "valid-session",
     eventId: validEventId,
   });
-  const observer = new DatabaseSync(
-    join(queueDirectory, "observations.sqlite"),
-    {
-      readOnly: true,
-    },
-  );
+  const observer = new DatabaseSync(join(queueDirectory, "observations.sqlite"), {
+    readOnly: true,
+  });
   try {
     const stored = observer.prepare(
       "SELECT revision_id, held_status FROM observations ORDER BY rowid",
@@ -780,8 +736,7 @@ test("runtime audit sink holds invalid queue rows without blocking subsequent va
       () =>
         received.some(
           (entry) =>
-            entry.path === "/internal/runtime-audit" &&
-            entry.body.eventId === validEventId,
+            entry.path === "/internal/runtime-audit" && entry.body.eventId === validEventId,
         ) && stored.all().length === 2,
     );
     const rows = stored.all() as {
@@ -813,9 +768,7 @@ test("runtime audit sink holds invalid queue rows without blocking subsequent va
     endpoint: endpointUrl,
     body: priorBody,
   });
-  const rotationDb = new DatabaseSync(
-    join(queueDirectory, "observations.sqlite"),
-  );
+  const rotationDb = new DatabaseSync(join(queueDirectory, "observations.sqlite"));
   try {
     rotationDb
       .prepare(
@@ -851,16 +804,12 @@ test("runtime audit sink holds invalid queue rows without blocking subsequent va
           entry.body.revisionId === revisionId,
       ) &&
       received.some(
-        (entry) =>
-          entry.path === "/internal/runtime-audit" &&
-          entry.body.eventId === liveEventId,
+        (entry) => entry.path === "/internal/runtime-audit" && entry.body.eventId === liveEventId,
       ),
   );
   assert.equal(
     received.some(
-      (entry) =>
-        entry.path === "/internal/runtime-audit" &&
-        entry.body.eventId === priorEventId,
+      (entry) => entry.path === "/internal/runtime-audit" && entry.body.eventId === priorEventId,
     ),
     false,
   );
@@ -877,8 +826,9 @@ test("runtime audit sink enforces per-scope and total caps, caps held rows witho
   const deliveredDirect = new Set<string>();
   const deliveredReplay = new Set<string>();
   let attemptedAuthEvent = false;
-  const { endpointUrl, queueDirectory, openRevisionSink } =
-    await runtimeAuditSinkFixture(t, (path, payload) => {
+  const { endpointUrl, queueDirectory, openRevisionSink } = await runtimeAuditSinkFixture(
+    t,
+    (path, payload) => {
       if (path === "/internal/runtime-audit/replay") {
         if (replayStatus === 204 && typeof payload.body === "string") {
           const inner = JSON.parse(payload.body) as { eventId?: string };
@@ -895,7 +845,8 @@ test("runtime audit sink enforces per-scope and total caps, caps held rows witho
         deliveredDirect.add(payload.eventId);
       }
       return directStatus;
-    });
+    },
+  );
   const seedRows = (
     revisionId: string,
     token: string,
@@ -1049,13 +1000,7 @@ test("runtime audit sink enforces per-scope and total caps, caps held rows witho
 
   // 2. Held 400 rows are capped at 64 (oldest evicted) and do not starve 256 fresh pending writes.
   const heldToken = randomBytes(32).toString("base64url");
-  const seededHeldIds = seedRows(
-    "rev_held_cap",
-    heldToken,
-    62,
-    400,
-    "old-held",
-  );
+  const seededHeldIds = seedRows("rev_held_cap", heldToken, 62, 400, "old-held");
   directStatus = 400;
   const heldSink = await openRevisionSink("rev_held_cap", heldToken);
   const freshBadIds: string[] = [];
@@ -1068,17 +1013,14 @@ test("runtime audit sink enforces per-scope and total caps, caps held rows witho
       eventId,
     });
   }
-  await waitUntil(
-    "all 6 HTTP 400 rows to be held and total held rows pruned to 64",
-    () => {
-      const rows = readRows();
-      return (
-        rows.length === 64 &&
-        rows.every((row) => row.held_status === 400) &&
-        freshBadIds.every((id) => rows.some((row) => row.eventId === id))
-      );
-    },
-  );
+  await waitUntil("all 6 HTTP 400 rows to be held and total held rows pruned to 64", () => {
+    const rows = readRows();
+    return (
+      rows.length === 64 &&
+      rows.every((row) => row.held_status === 400) &&
+      freshBadIds.every((id) => rows.some((row) => row.eventId === id))
+    );
+  });
   assert.deepEqual(
     readRows().map((row) => row.eventId),
     [...seededHeldIds.slice(4), ...freshBadIds],
@@ -1106,10 +1048,7 @@ test("runtime audit sink enforces per-scope and total caps, caps held rows witho
     action: "openclaw.runtime.session.started",
     sessionId: "live-257th",
   });
-  assert.equal(
-    warnings.filter((w) => w === overflowWarning).length,
-    overflowBefore + 1,
-  );
+  assert.equal(warnings.filter((w) => w === overflowWarning).length, overflowBefore + 1);
   await liveAfterHeld.close();
 
   // Keep 3 pending rows alongside the 64 held rows and verify pending drains without touching held rows.
@@ -1119,20 +1058,12 @@ test("runtime audit sink enforces per-scope and total caps, caps held rows witho
   } finally {
     db.close();
   }
-  const drainLiveIds = seedRows(
-    "rev_held_cap",
-    heldToken,
-    3,
-    null,
-    "drain-live",
-  );
+  const drainLiveIds = seedRows("rev_held_cap", heldToken, 3, null, "drain-live");
   directStatus = 204;
   const drainLive = await openRevisionSink("rev_held_cap", heldToken);
   await waitUntil(
     "pending live rows to drain while 64 held rows remain",
-    () =>
-      drainLiveIds.every((id) => deliveredDirect.has(id)) &&
-      readRows().length === 64,
+    () => drainLiveIds.every((id) => deliveredDirect.has(id)) && readRows().length === 64,
   );
   await drainLive.close();
 
@@ -1147,25 +1078,19 @@ test("runtime audit sink enforces per-scope and total caps, caps held rows witho
     sessionId: "auth-deferred",
     eventId: authEventId,
   });
-  await waitUntil(
-    "receiver to answer 401 to the direct audit event",
-    () => attemptedAuthEvent,
-  );
+  await waitUntil("receiver to answer 401 to the direct audit event", () => attemptedAuthEvent);
   const after401 = readRows().find((row) => row.eventId === authEventId);
   assert.deepEqual(after401, { eventId: authEventId, held_status: null });
   assert.equal(
-    warnings.some((message) =>
-      message.includes("held for manual retry (HTTP 401)"),
-    ),
+    warnings.some((message) => message.includes("held for manual retry (HTTP 401)")),
     false,
   );
   await authSink.close();
 
   directStatus = 204;
   const recoveredSink = await openRevisionSink("rev_auth_defer", authToken);
-  await waitUntil(
-    "deferred HTTP 401 row to deliver once credentials recover",
-    () => deliveredDirect.has(authEventId),
+  await waitUntil("deferred HTTP 401 row to deliver once credentials recover", () =>
+    deliveredDirect.has(authEventId),
   );
   await recoveredSink.close();
 });
@@ -1182,9 +1107,7 @@ test("tool audit tracks 8 distinct human approvals without dropping resolutions 
   };
   const tools = createToolAudit(sink);
   const recordApproval = (input: Record<string, unknown>) =>
-    (tools.recordApproval as unknown as (arg: Record<string, unknown>) => void)(
-      input,
-    );
+    (tools.recordApproval as unknown as (arg: Record<string, unknown>) => void)(input);
   const scope = { sessionId: "ses_1", runId: "run_1", toolCallId: "call_1" };
   tools.observeAgentEvent({
     ...scope,
@@ -1218,12 +1141,8 @@ test("tool audit tracks 8 distinct human approvals without dropping resolutions 
       occurredAt: new Date().toISOString(),
     });
   }
-  const requested = emitted.filter(
-    (e) => e.action === "openclaw.runtime.approval.requested",
-  );
-  const resolved = emitted.filter(
-    (e) => e.action === "openclaw.runtime.approval.resolved",
-  );
+  const requested = emitted.filter((e) => e.action === "openclaw.runtime.approval.requested");
+  const resolved = emitted.filter((e) => e.action === "openclaw.runtime.approval.resolved");
   assert.equal(requested.length, 8);
   assert.equal(resolved.length, 8);
   assert.deepEqual(
@@ -1238,9 +1157,7 @@ test("tool audit tracks 8 distinct human approvals without dropping resolutions 
     {
       agent: {
         events: {
-          registerAgentEventSubscription(sub: {
-            handle: typeof handleGuardian;
-          }) {
+          registerAgentEventSubscription(sub: { handle: typeof handleGuardian }) {
             handleGuardian = sub.handle;
           },
         },
@@ -1252,9 +1169,7 @@ test("tool audit tracks 8 distinct human approvals without dropping resolutions 
       },
     }),
   );
-  assert.doesNotThrow(() =>
-    handleGuardian({ sessionId: "s", runId: "r", ts: Number.NaN }),
-  );
+  assert.doesNotThrow(() => handleGuardian({ sessionId: "s", runId: "r", ts: Number.NaN }));
   assert.doesNotThrow(() =>
     handleGuardian({
       sessionId: "s",
@@ -1295,10 +1210,7 @@ test("review_outbox rotates across more than 16 blocked scopes without starving 
       request.on("data", (chunk: Buffer) => chunks.push(chunk));
       request.on("end", () => {
         received.push(
-          JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<
-            string,
-            unknown
-          >,
+          JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>,
         );
         response.writeHead(204).end();
       });
@@ -1331,9 +1243,7 @@ test("review_outbox rotates across more than 16 blocked scopes without starving 
   t.after(() => sink.close());
   const tools = createToolAudit(sink);
   const recordApproval = (input: Record<string, unknown>) =>
-    (tools.recordApproval as unknown as (arg: Record<string, unknown>) => void)(
-      input,
-    );
+    (tools.recordApproval as unknown as (arg: Record<string, unknown>) => void)(input);
 
   // Trigger review-links.sqlite creation, then pre-seed 20 blocked scopes ahead of liveRevision.
   const warmupCall = randomUUID();
@@ -1414,9 +1324,8 @@ test("review_outbox rotates across more than 16 blocked scopes without starving 
     reviewTrigger: "unavailable",
     occurredAt: new Date().toISOString(),
   });
-  await waitUntil(
-    "live review verdict to drain past 20 blocked review_outbox scopes",
-    () => received.some((entry) => entry.approvalId === liveApproval),
+  await waitUntil("live review verdict to drain past 20 blocked review_outbox scopes", () =>
+    received.some((entry) => entry.approvalId === liveApproval),
   );
 });
 
@@ -1448,8 +1357,8 @@ test("openclaw attempt subscriber tracks all three model APIs, suppresses ambigu
   const { subscribeOpenClawAttempts } =
     await import("../../deploy/runtime/managed-runtime-audit/openclaw.mjs");
   const events: Record<string, unknown>[] = [];
-  const subscriber = subscribeOpenClawAttempts(
-    (event: Record<string, unknown>) => events.push(event),
+  const subscriber = subscribeOpenClawAttempts((event: Record<string, unknown>) =>
+    events.push(event),
   );
   t.after(() => subscriber.close());
 
@@ -1463,8 +1372,7 @@ test("openclaw attempt subscriber tracks all three model APIs, suppresses ambigu
     spanId: byte.repeat(16),
     traceFlags: "01",
   });
-  const traceparentFor = (byte: string) =>
-    `00-${byte.repeat(32)}-${byte.repeat(16)}-01`;
+  const traceparentFor = (byte: string) => `00-${byte.repeat(32)}-${byte.repeat(16)}-01`;
 
   const responsesFields = {
     sessionId: "sess-1",
@@ -1489,12 +1397,7 @@ test("openclaw attempt subscriber tracks all three model APIs, suppresses ambigu
   };
 
   subscriber.model(responsesFields, traceFor("a"), true, "openai-responses");
-  subscriber.model(
-    completionsFields,
-    traceFor("b"),
-    true,
-    "openai-completions",
-  );
+  subscriber.model(completionsFields, traceFor("b"), true, "openai-completions");
   subscriber.model(messagesFields, traceFor("c"), true, "anthropic-messages");
 
   // 1. /responses with query string: headers followed by stream error emits ONLY the HTTP status once.
@@ -1561,12 +1464,7 @@ test("openclaw attempt subscriber tracks all three model APIs, suppresses ambigu
   const reqDupHeader = {
     method: "POST",
     path: "/v1/responses",
-    headers: [
-      "traceparent",
-      traceparentFor("a"),
-      "traceparent",
-      traceparentFor("a"),
-    ],
+    headers: ["traceparent", traceparentFor("a"), "traceparent", traceparentFor("a")],
   };
   created.publish({ request: reqDupHeader });
   received.publish({ request: reqDupHeader, response: { statusCode: 200 } });
@@ -1582,15 +1480,13 @@ test("openclaw attempt subscriber tracks all three model APIs, suppresses ambigu
   await flush();
   assert.equal(events.length, 4);
   assert.deepEqual(
-    events.map(
-      ({ modelCallId, attempt, httpStatus, failureCode, modelAttemptId }) => ({
-        modelCallId,
-        attempt,
-        httpStatus,
-        failureCode,
-        modelAttemptId,
-      }),
-    ),
+    events.map(({ modelCallId, attempt, httpStatus, failureCode, modelAttemptId }) => ({
+      modelCallId,
+      attempt,
+      httpStatus,
+      failureCode,
+      modelAttemptId,
+    })),
     [
       {
         modelCallId: "call-responses",
@@ -1650,9 +1546,9 @@ test("audit message lookup rejects non-user, truncated, oversized UTF-8, and mis
   const controllerRequire = createRequire(
     new URL("../../apps/controller/package.json", import.meta.url),
   );
-  const { WebSocketServer } = createRequire(
-    controllerRequire.resolve("@openclaw/gateway-client"),
-  )("ws") as {
+  const { WebSocketServer } = createRequire(controllerRequire.resolve("@openclaw/gateway-client"))(
+    "ws",
+  ) as {
     WebSocketServer: new (options: { server: typeof server }) => {
       clients: Set<PeerSocket>;
       on(
@@ -1753,9 +1649,7 @@ test("audit message lookup rejects non-user, truncated, oversized UTF-8, and mis
       assert.equal(frame.method, "chat.message.get");
       messageGetCalls += 1;
       void messageHandler(frame.params ?? {}).then((payload) => {
-        peer.send(
-          JSON.stringify({ type: "res", id: frame.id, ok: true, payload }),
-        );
+        peer.send(JSON.stringify({ type: "res", id: frame.id, ok: true, payload }));
       });
     });
     peer.send(
@@ -1787,9 +1681,7 @@ test("audit message lookup rejects non-user, truncated, oversized UTF-8, and mis
   assert.deepEqual(await read(), { role: "user", text: "hello from user" });
 
   // Non-user roles, truncated flag, runId mismatch, and oversized UTF-8 text all return undefined.
-  const oversizedUtf8 = "é".repeat(
-    Math.floor(AGENT_AUDIT_MESSAGE_BYTES / 2) + 1,
-  );
+  const oversizedUtf8 = "é".repeat(Math.floor(AGENT_AUDIT_MESSAGE_BYTES / 2) + 1);
   assert.ok(oversizedUtf8.length <= AGENT_AUDIT_MESSAGE_BYTES);
   assert.ok(Buffer.byteLength(oversizedUtf8) > AGENT_AUDIT_MESSAGE_BYTES);
   const rejectedMessages = [

@@ -1,29 +1,18 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createServer } from "node:https";
 
-import {
-  AuditEventFactory,
-  verifyRuntimeAuditReplay,
-} from "@openclaw-enterprise/audit";
+import { AuditEventFactory, verifyRuntimeAuditReplay } from "@openclaw-enterprise/audit";
 import {
   RuntimeAuditObservationSchema,
   type RuntimeAuditObservation,
   type RuntimeAuditSource,
 } from "@openclaw-enterprise/contracts";
-import type {
-  GatewayRuntimeAuditGrant,
-  PostgresPlatformState,
-} from "@openclaw-enterprise/occ";
+import type { GatewayRuntimeAuditGrant, PostgresPlatformState } from "@openclaw-enterprise/occ";
 import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
 
-import {
-  canonicalFailure,
-  failure,
-  requestFailure,
-  unstorableTextFailure,
-} from "./errors.ts";
+import { canonicalFailure, failure, requestFailure, unstorableTextFailure } from "./errors.ts";
 import { RequestRateLimiter } from "./request-rate-limiter.ts";
 
 type RuntimeGrant = Omit<GatewayRuntimeAuditGrant, "runtimeSource"> & {
@@ -60,11 +49,7 @@ function parseReplayEnvelope(value: unknown): ReplayEnvelope {
     !Check(ReplayEnvelopeSchema, value) ||
     Buffer.byteLength(value.body) > 4096
   ) {
-    throw failure(
-      400,
-      "INVALID_REQUEST",
-      "The runtime audit replay is invalid.",
-    );
+    throw failure(400, "INVALID_REQUEST", "The runtime audit replay is invalid.");
   }
   return value;
 }
@@ -72,11 +57,7 @@ function parseReplayEnvelope(value: unknown): ReplayEnvelope {
 function credentialDigest(authorization: string | undefined): string {
   const token = authorization?.match(/^Bearer ([A-Za-z0-9_-]{43})$/)?.[1];
   if (token === undefined) {
-    throw failure(
-      401,
-      "UNAUTHENTICATED",
-      "A runtime audit credential is required.",
-    );
+    throw failure(401, "UNAUTHENTICATED", "A runtime audit credential is required.");
   }
   return createHash("sha256").update(token).digest("hex");
 }
@@ -86,11 +67,7 @@ function parseObservation(body: unknown): RuntimeAuditObservation {
     unstorableTextFailure("body", body) !== undefined ||
     !Check(RuntimeAuditObservationSchema, body)
   ) {
-    throw failure(
-      400,
-      "INVALID_REQUEST",
-      "The runtime audit event is invalid.",
-    );
+    throw failure(400, "INVALID_REQUEST", "The runtime audit event is invalid.");
   }
   const time = new Date(body.occurredAt);
   if (
@@ -99,30 +76,15 @@ function parseObservation(body: unknown): RuntimeAuditObservation {
     time.getTime() < MIN_OCCURRED_AT_MS ||
     time.getTime() > Date.now() + 60_000
   ) {
-    throw failure(
-      400,
-      "INVALID_REQUEST",
-      "The runtime audit timestamp is invalid.",
-    );
+    throw failure(400, "INVALID_REQUEST", "The runtime audit timestamp is invalid.");
   }
   return body;
 }
 
 // Separate each producer's IDs so a producer cannot reserve an ID for another revision.
-function auditId(
-  installationId: string,
-  grant: RuntimeGrant,
-  eventId: string,
-): string {
+function auditId(installationId: string, grant: RuntimeGrant, eventId: string): string {
   const digest = createHash("sha256")
-    .update(
-      JSON.stringify([
-        installationId,
-        grant.agentRevisionId,
-        grant.runtimeSource,
-        eventId,
-      ]),
-    )
+    .update(JSON.stringify([installationId, grant.agentRevisionId, grant.runtimeSource, eventId]))
     .digest("hex");
   const variant = ((Number.parseInt(digest[16]!, 16) & 3) | 8).toString(16);
   return `aud_${digest.slice(0, 8)}-${digest.slice(8, 12)}-4${digest.slice(13, 16)}-${variant}${digest.slice(17, 20)}-${digest.slice(20, 32)}`;
@@ -143,9 +105,7 @@ function eventOutcome(event: RuntimeAuditObservation) {
   }
   if (event.action === "openclaw.runtime.model_attempt.observed") {
     // HTTP headers describe this request only. The turn has its own result.
-    return event.failureCode !== undefined || event.httpStatus! >= 400
-      ? "failure"
-      : "success";
+    return event.failureCode !== undefined || event.httpStatus! >= 400 ? "failure" : "success";
   }
   if (event.action === "openclaw.runtime.model_error.observed") {
     return "failure";
@@ -156,29 +116,20 @@ function eventOutcome(event: RuntimeAuditObservation) {
   return event.outcome === "blocked" ? "denied" : "failure";
 }
 
-function checkSourceRole(
-  grant: GatewayRuntimeAuditGrant,
-  event: RuntimeAuditObservation,
-) {
+function checkSourceRole(grant: GatewayRuntimeAuditGrant, event: RuntimeAuditObservation) {
   if (
     ("policy" in event &&
       ((event.policy === "codex_guardian" && grant.runtimeSource !== "codex") ||
-        (event.policy === "exec_policy" &&
-          grant.runtimeSource !== "openclaw"))) ||
+        (event.policy === "exec_policy" && grant.runtimeSource !== "openclaw"))) ||
     ("observedBy" in event &&
       event.observedBy === "managed_mcp" &&
       grant.runtimeSource !== "openclaw") ||
     ("reviewerType" in event &&
       event.reviewerType === "auto" &&
       (event.observedBy !== "runtime" ||
-        (grant.runtimeSource === "codex" &&
-          event.reviewTrigger !== "unavailable")))
+        (grant.runtimeSource === "codex" && event.reviewTrigger !== "unavailable")))
   ) {
-    throw failure(
-      403,
-      "FORBIDDEN",
-      "The runtime source cannot report this review.",
-    );
+    throw failure(403, "FORBIDDEN", "The runtime source cannot report this review.");
   }
   if (
     ((event.action === "openclaw.runtime.model_response.observed" ||
@@ -189,11 +140,7 @@ function checkSourceRole(
       event.action === "openclaw.runtime.model_call.completed") &&
       (grant.runtimeSource !== "openclaw" || event.provider === "codex"))
   ) {
-    throw failure(
-      403,
-      "FORBIDDEN",
-      "The runtime source cannot report this model event.",
-    );
+    throw failure(403, "FORBIDDEN", "The runtime source cannot report this model event.");
   }
   if (
     (event.action === "openclaw.runtime.model_attempt.observed" ||
@@ -201,11 +148,7 @@ function checkSourceRole(
     event.provider === "codex" &&
     !/^[0-9a-f]{64}$/u.test(event.modelCallId)
   ) {
-    throw failure(
-      400,
-      "INVALID_REQUEST",
-      "The Codex model call ID is invalid.",
-    );
+    throw failure(400, "INVALID_REQUEST", "The Codex model call ID is invalid.");
   }
 }
 
@@ -217,9 +160,7 @@ export function auditEvidence(
   const { action, eventId, occurredAt, ...details } = event;
   // Repeated trace exports and queue retries refer to the same HTTP attempt.
   const identity =
-    event.action === "openclaw.runtime.model_attempt.observed"
-      ? event.modelAttemptId
-      : eventId;
+    event.action === "openclaw.runtime.model_attempt.observed" ? event.modelAttemptId : eventId;
   const factory = new AuditEventFactory({
     clock: () => occurredAt,
     idGenerator: () => auditId(installationId, grant, identity),
@@ -244,16 +185,8 @@ export function auditEvidence(
     },
   });
   // A redacted identifier cannot link this observation to the correct execution.
-  if (
-    Object.entries(details).some(
-      ([key, value]) => evidence.details?.[key] !== value,
-    )
-  ) {
-    throw failure(
-      400,
-      "INVALID_REQUEST",
-      "The runtime audit metadata is invalid.",
-    );
+  if (Object.entries(details).some(([key, value]) => evidence.details?.[key] !== value)) {
+    throw failure(400, "INVALID_REQUEST", "The runtime audit metadata is invalid.");
   }
   return evidence;
 }
@@ -271,9 +204,7 @@ function gatewayAuditEvidence(
 const privateRuntimeAuditApps = new WeakMap<FastifyInstance, FastifyInstance>();
 
 /** Dedicated Fastify instance for internal runtime-audit routes, isolated from public hooks. */
-export function ensurePrivateRuntimeAuditApp(
-  app: FastifyInstance,
-): FastifyInstance {
+export function ensurePrivateRuntimeAuditApp(app: FastifyInstance): FastifyInstance {
   const existing = privateRuntimeAuditApps.get(app);
   if (existing !== undefined) {
     return existing;
@@ -287,11 +218,7 @@ export function ensurePrivateRuntimeAuditApp(
   privateApp.setNotFoundHandler((_request, reply) => {
     canonicalFailure(
       reply,
-      failure(
-        404,
-        "NOT_FOUND",
-        "The audit endpoint is unavailable on this listener.",
-      ),
+      failure(404, "NOT_FOUND", "The audit endpoint is unavailable on this listener."),
     );
   });
   privateApp.setErrorHandler((error, request, reply) => {
@@ -332,9 +259,7 @@ export async function startGatewayRuntimeAuditListener(
 ) {
   const privateApp = privateRuntimeAuditApps.get(app);
   if (privateApp === undefined) {
-    throw new Error(
-      "Private runtime audit routes are not registered on this controller app.",
-    );
+    throw new Error("Private runtime audit routes are not registered on this controller app.");
   }
   await privateApp.ready();
   let tls = await options.loadTls();
@@ -346,11 +271,7 @@ export async function startGatewayRuntimeAuditListener(
       connectionsCheckingInterval: 1_000,
     },
     (request, response) => {
-      if (
-        request.method !== "POST" ||
-        !request.url ||
-        request.url.includes("?")
-      ) {
+      if (request.method !== "POST" || !request.url || request.url.includes("?")) {
         response.writeHead(404).end();
         return;
       }
@@ -394,10 +315,7 @@ export function registerGatewayRuntimeAudit(
   writer: GatewayRuntimeAuditWriter,
 ): void {
   const privateApp = ensurePrivateRuntimeAuditApp(app);
-  const rateLimit = new RequestRateLimiter(
-    INGEST_RATE_BURST,
-    INGEST_RATE_PER_SECOND,
-  );
+  const rateLimit = new RequestRateLimiter(INGEST_RATE_BURST, INGEST_RATE_PER_SECOND);
   let activeIngest = 0;
 
   async function withIngestGuard<T>(
@@ -408,18 +326,10 @@ export function registerGatewayRuntimeAudit(
     const retryAfter = rateLimit.consume(digest);
     if (retryAfter !== undefined) {
       reply.header("retry-after", String(retryAfter));
-      throw failure(
-        429,
-        "RATE_LIMITED",
-        "Too many runtime audit requests. Wait before retrying.",
-      );
+      throw failure(429, "RATE_LIMITED", "Too many runtime audit requests. Wait before retrying.");
     }
     if (activeIngest >= MAX_ACTIVE_INGEST) {
-      throw failure(
-        503,
-        "DEPENDENCY_UNAVAILABLE",
-        "Runtime audit ingestion is busy.",
-      );
+      throw failure(503, "DEPENDENCY_UNAVAILABLE", "Runtime audit ingestion is busy.");
     }
     activeIngest += 1;
     try {
@@ -429,36 +339,25 @@ export function registerGatewayRuntimeAudit(
     }
   }
 
-  privateApp.post(
-    "/internal/runtime-audit",
-    { bodyLimit: 4096 },
-    async (request, reply) => {
-      const digest = credentialDigest(request.headers.authorization);
-      const saved = await withIngestGuard(digest, reply, () =>
-        writer.appendGatewayRuntimeAudit(digest, (installationId, grant) => {
-          if (
-            request.headers["x-openclaw-runtime-audit-source"] !==
-            grant.runtimeSource
-          ) {
-            throw failure(
-              403,
-              "FORBIDDEN",
-              "The runtime audit credential does not match the source.",
-            );
-          }
-          return gatewayAuditEvidence(installationId, grant, request.body);
-        }),
-      );
-      if (!saved) {
-        throw failure(
-          401,
-          "UNAUTHENTICATED",
-          "A runtime audit credential is required.",
-        );
-      }
-      return reply.code(204).send();
-    },
-  );
+  privateApp.post("/internal/runtime-audit", { bodyLimit: 4096 }, async (request, reply) => {
+    const digest = credentialDigest(request.headers.authorization);
+    const saved = await withIngestGuard(digest, reply, () =>
+      writer.appendGatewayRuntimeAudit(digest, (installationId, grant) => {
+        if (request.headers["x-openclaw-runtime-audit-source"] !== grant.runtimeSource) {
+          throw failure(
+            403,
+            "FORBIDDEN",
+            "The runtime audit credential does not match the source.",
+          );
+        }
+        return gatewayAuditEvidence(installationId, grant, request.body);
+      }),
+    );
+    if (!saved) {
+      throw failure(401, "UNAUTHENTICATED", "A runtime audit credential is required.");
+    }
+    return reply.code(204).send();
+  });
   privateApp.post(
     "/internal/runtime-audit/replay",
     { bodyLimit: 16 * 1024 },
@@ -471,29 +370,20 @@ export function registerGatewayRuntimeAudit(
           digest,
           typeof sourceHeader === "string" ? sourceHeader : undefined,
           replay,
-          () =>
-            verifyRuntimeAuditReplay(replay, replay.verifier, replay.signature),
+          () => verifyRuntimeAuditReplay(replay, replay.verifier, replay.signature),
           (installationId, original) => {
             let decoded: unknown;
             try {
               decoded = JSON.parse(replay.body);
             } catch {
-              throw failure(
-                400,
-                "INVALID_REQUEST",
-                "The runtime audit event is invalid.",
-              );
+              throw failure(400, "INVALID_REQUEST", "The runtime audit event is invalid.");
             }
             return gatewayAuditEvidence(installationId, original, decoded);
           },
         );
       });
       if (saved === "unauthenticated") {
-        throw failure(
-          401,
-          "UNAUTHENTICATED",
-          "A runtime audit credential is required.",
-        );
+        throw failure(401, "UNAUTHENTICATED", "A runtime audit credential is required.");
       }
       if (saved === "forbidden") {
         throw failure(403, "FORBIDDEN", "The runtime audit replay is invalid.");
