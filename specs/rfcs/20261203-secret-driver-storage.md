@@ -48,6 +48,8 @@ still work for the callers below.
 
 ## What must happen before removal
 
+The [consolidation plan](../plans/20261126-credential-source-consolidation.md#remaining-retirement-work) tracks each removal.
+
 | Remove                                                        | Prerequisite                                                                                                                                                                                                                |
 | ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `readCredentialInput`                                         | Retire legacy egress in [#7413](https://github.com/openclaw/openclaw-enterprise/pull/7413). The legacy sender still needs the value and backend version together.                                                           |

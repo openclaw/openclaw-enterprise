@@ -2,12 +2,43 @@
 rfc: ../rfcs/20261126-credential-source-consolidation.md
 ---
 
-# Gateway and channel proxy delivery
+# Replace public Namespace Secrets with Credential Sources
 
 [Gateway and proxy delivery](https://github.com/openclaw/openclaw-enterprise/pull/7486)
-extends the existing dedicated Gateway path. Public Namespace Secrets still
-serve other callers. The [storage amendment](https://github.com/openclaw/openclaw-enterprise/pull/7939)
-changes how OCC TokenService uses Secret Driver independently.
+moves authenticated channel egress to Sources. This removes the last
+Namespace Secret caller of `withValue`.
+[Shared storage](https://github.com/openclaw/openclaw-enterprise/pull/7939)
+then removes the nested store. Both steps leave public Namespace Secrets
+available to callers that still need them.
+
+## Remaining retirement work
+
+As part of Credential Source consolidation, remove each obsolete Driver
+operation when its last caller switches. The [storage amendment](../rfcs/20261203-secret-driver-storage.md)
+defines the five operations that remain. The first two tasks can proceed
+independently.
+
+1. **Legacy egress.** [#7413](https://github.com/openclaw/openclaw-enterprise/pull/7413)
+   retires the sender. After it lands, remove `readCredentialInput` from the
+   contract, Kubernetes adapter, registration checks and conformance suite.
+   Drop unused versioned read types and fixtures with it.
+2. **Configuration and Harness.** Replace direct Secret bindings in admission,
+   Presets, provisioning, import and repair. Keep Slack IDs in Configuration.
+   The Strands preview still needs a separate delivery decision. Once no
+   supported caller projects a public Secret, remove `resolve` and retire the
+   old projection path when its revisions stop.
+3. **Cleanup.** Check redeployment before upgrade stops an Agent. Block new
+   public writes and bindings, settle queued work and retire affected revisions.
+   Users recreate credentials as Sources. Delete each old value through its
+   original Driver using the recorded backend identity. Verify that uncertain
+   cleanup keeps the record for retry and blocks schema removal. Check each
+   selected backend before removing its cleanup path.
+4. **Public removal.** Drop the public Driver inputs and receipt, Console
+   inventory, CRUD and permission routes, IAM grants, generated contracts and
+   dependent database records and schema. Verify that the Console offers one
+   Source inventory and creation flow, and that the old routes are gone.
+   Exercise Namespace teardown, Source and Client rotation, and Compute copy
+   cleanup. Preserve internal material and audit history.
 
 ## Qualify OpenShell-owned Gateway credentials
 
