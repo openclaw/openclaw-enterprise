@@ -7617,7 +7617,26 @@ export class KubernetesComputeDriver implements ComputeDriver {
       runtimeAuditEnabled,
     );
     const document = JSON.stringify(nativeDocument);
-    const earlierDocument = gatewayDocumentBeforeLanBind(nativeConfiguration, nativeDocument);
+    // Before the prepared sender omitted the gh api skill, Compute rendered it into every
+    // Dedicated Codex revision. A revision retained across the upgrade keeps that immutable document.
+    const withRestSkill = this.preparedRepositoryIngress
+      ? this.projectGatewayRevision(revision, repositoryConsumer?.role, true).admittedRevision
+      : undefined;
+    const earlierDocuments: string[] = [];
+    if (withRestSkill !== undefined) {
+      const rendering = gatewayConfigurationDocument(
+        withRestSkill,
+        nativeRuntime,
+        pluginRuntime?.runtime,
+      );
+      if (!isDeepStrictEqual(rendering, nativeDocument)) {
+        earlierDocuments.push(JSON.stringify(rendering));
+      }
+    }
+    const lanBindDocument = gatewayDocumentBeforeLanBind(nativeConfiguration, nativeDocument);
+    if (lanBindDocument !== undefined) {
+      earlierDocuments.push(lanBindDocument);
+    }
     const pluginStatusContainer =
       sandboxDriver?.provisionHarness === undefined &&
       pluginRuntime !== undefined &&
@@ -7654,9 +7673,10 @@ export class KubernetesComputeDriver implements ComputeDriver {
         gatewayOwnership,
         gatewayNamespace,
         undefined,
-        earlierDocument === undefined
-          ? []
-          : [{ [CONFIGURATION_DOCUMENT]: earlierDocument, ...executionCaData }],
+        earlierDocuments.map((earlier) => ({
+          [CONFIGURATION_DOCUMENT]: earlier,
+          ...executionCaData,
+        })),
       ),
     );
     if (pluginRuntime !== undefined) {
@@ -15126,6 +15146,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
   private projectGatewayRevision(
     revision: AgentRevision,
     repositoryRole: "gateway" | "agent" | undefined,
+    includeRestSkill = !this.preparedRepositoryIngress,
   ): { nativeConfiguration: OpenClawConfigurationDocument; admittedRevision: AgentRevision } {
     let nativeConfiguration =
       repositoryRole !== "gateway"
@@ -15158,6 +15179,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     } else if (
       revision.harness.id === "codex" &&
       revision.harness.mode === "dedicated" &&
+      includeRestSkill &&
       revision.repositoryCredentials !== undefined &&
       revision.repositoryCredentials.authorization === undefined
     ) {
