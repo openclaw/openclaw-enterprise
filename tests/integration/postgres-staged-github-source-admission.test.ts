@@ -83,6 +83,7 @@ import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { databaseUrl } from "../helpers/postgres-database.mjs";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { callbackGate, waitFor } from "../helpers/wait-for.ts";
+import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.ts";
 import { buildSandboxInstallation } from "./sandbox-driver-installation-fixture.ts";
 import { attachStagedBoxKubernetesHarness } from "./strands-box-staged-fixture.ts";
 import { workspaceGatewayClient } from "./sandbox-workspace-gateway-fixture.ts";
@@ -93,10 +94,13 @@ test(
     skip: databaseUrl ? false : "Set OCC_TEST_DATABASE_URL to a migrated PostgreSQL fixture.",
   },
   async (t) => {
+    assert.ok(databaseUrl);
+    const commitProxy = await commitAckProxy(databaseUrl);
     const { controller, createApp, inject, principal, state, pool } = await createPostgresAgentApp(
       t,
       {
         label: "staged-repository-source-admission",
+        transportDatabaseUrl: commitProxy.url,
         authSecret: "staged-repository-source-admission-secret",
         requestAudit: true,
         controllerOptions: {
@@ -109,7 +113,12 @@ test(
           ) => provision(...args),
         },
       },
-    );
+    ).catch(async (cause: unknown) => {
+      await commitProxy.close();
+      throw cause;
+    });
+    // Keep the transport open until the fixture's PostgreSQL pool shuts down.
+    t.after(() => commitProxy.close());
     const provision = createPostgresAuthAccountProvisioner({
       state,
       installationId: controller.installation.id,
@@ -2929,6 +2938,98 @@ test(
       assert.equal(settled.rowCount, 1);
       await sweepReaders(index === 0 ? 200 : 404);
     }
+
+    await t.test(
+      "a lost GitHub Source commit reply does not invite a second mint",
+      async (subtest) => {
+        const name = "GitHub Source with lost commit reply";
+        const minted = github.issuesOfTokens.length;
+        const issuerStart = github.trace.length;
+        const createSecret = core.createNamespacedSecret.bind(core);
+        subtest.mock.method(
+          core,
+          "createNamespacedSecret",
+          async (request: Parameters<typeof createSecret>[0]) => {
+            const stored = await createSecret(request);
+            commitProxy.arm();
+            return stored;
+          },
+          { times: 1 },
+        );
+        const result = await creatorRequest("POST", `${base}/credential-sources`, {
+          ...sourceInput,
+          name,
+        });
+        assert.equal(result.statusCode, 503);
+        assert.equal(commitProxy.observedCommit, true);
+        assert.equal(github.issuesOfTokens.length, minted + 1);
+        assert.ok(!github.trace.slice(issuerStart).some(({ method }) => method === "DELETE"));
+        const persisted = await state.read(async ({ credentialSources }) =>
+          (await credentialSources.listCredentialSources(namespaceId)).filter(
+            (source) => source.name === name,
+          ),
+        );
+        assert.equal(persisted.length, 1, "the exact Source committed before the reply was lost");
+        const [source] = persisted;
+        assert.ok(
+          source?.ownerCapability === "token_service" && source.type === "github-app-installation",
+        );
+        const retained = await owner.resolveCredential(
+          {
+            sourceRef: { kind: "credential_source", namespaceId, id: source.id },
+            tokenServiceInstanceId: instanceId,
+          },
+          subtest.signal,
+        );
+        assert.ok(
+          retained.credential,
+          "the committed Source still resolves its private credential",
+        );
+        const [creatorList, operatorList] = await Promise.all([
+          creatorRequest("GET", `${base}/credential-sources`),
+          request("GET", `${base}/credential-sources`),
+        ]);
+        assert.equal(creatorList.statusCode, 200, creatorList.body);
+        assert.equal(operatorList.statusCode, 200, operatorList.body);
+        const fromCreator = creatorList.json().data as { id: string }[];
+        const fromOperator = operatorList.json().data as { id: string }[];
+        assert.ok(!fromCreator.some((entry) => entry.id === source.id));
+        assert.ok(fromOperator.some((entry) => entry.id === source.id));
+        assert.equal(
+          result.json().error.message,
+          "The GitHub App Source may already exist. If it is missing from your list, ask a Namespace operator with access to read it before retrying.",
+        );
+      },
+    );
+
+    await t.test(
+      "a known GitHub Source rollback revokes exactly the newly issued token",
+      async () => {
+        const name = "GitHub Source with failed private storage";
+        const minted = github.issuesOfTokens.length;
+        const issuerStart = github.trace.length;
+        core.failureCodes.createNamespacedSecret.push(403);
+        const result = await creatorRequest("POST", `${base}/credential-sources`, {
+          ...sourceInput,
+          name,
+        });
+        assert.equal(result.statusCode, 503);
+        assert.equal(github.issuesOfTokens.length, minted + 1);
+        const revocations = github.trace
+          .slice(issuerStart)
+          .filter(({ method, target }) => method === "DELETE" && target === "/installation/token");
+        assert.equal(revocations.length, 1);
+        assert.equal(revocations[0]?.tokenIndex, github.issuesOfTokens.at(-1)?.index);
+        assert.equal(
+          await state.read(async ({ credentialSources }) =>
+            (await credentialSources.listCredentialSources(namespaceId)).some(
+              (source) => source.name === name,
+            ),
+          ),
+          false,
+        );
+      },
+    );
 
     // Source-backed authorization still uses finite installation credentials. Cross the issuer
     // receipt's expiry after the Worker has shut down so only custody resolution sees this clock.
