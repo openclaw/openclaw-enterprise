@@ -4157,10 +4157,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           await withdraw(modelSourceId);
           const modelOnly = await maintain(expiredStatus, "DEPENDENCY_UNAVAILABLE", false);
           assert.notEqual(modelOnly?.state, "failed_permanent");
-          await pool.query(
-            "DELETE FROM occ.credential_withdrawals WHERE namespace_id=$1 AND revision_id=$2 AND credential_source_id=$3",
-            [namespaceId, revisionId, modelSourceId],
-          );
+          // Withdrawal rows cannot be removed, so the model withdrawal stays pending below.
           await withdraw(sourceId);
           // A still-valid token and an unavailable status keep today's refusal.
           for (const observe of [
