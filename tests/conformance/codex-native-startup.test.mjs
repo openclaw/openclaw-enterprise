@@ -6,6 +6,7 @@ import test from "node:test";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT,
   codexLaunchEntrypoint,
@@ -1439,6 +1440,92 @@ test("the Codex model check classifier reads a bounded share of stdout events in
   checkBoundedProbeEvents();
 });
 
+const directCredentialReader = fileURLToPath(
+  new URL("../../deploy/runtime/openshell-direct-credentials.cjs", import.meta.url),
+);
+
+function runDirectCredentialReader(toolData, program = "") {
+  return spawnSync(
+    process.execPath,
+    [
+      directCredentialReader,
+      process.execPath,
+      "-e",
+      program ||
+        "process.stdout.write(JSON.stringify({ crm: process.env.CRM_API_TOKEN ?? null, billing: process.env.BILLING_API_TOKEN ?? null }))",
+    ],
+    {
+      env: toolData === undefined ? {} : { OPENCLAW_WORKER_TOOL_DATA: toolData },
+      encoding: "utf8",
+    },
+  );
+}
+
+test("the direct credential reader refuses malformed tool data without echoing it", () => {
+  const gitPlaceholder = `openshell:resolve:env:s${"c".repeat(64)}_GITHUB_TOKEN`;
+  const crmPlaceholder = `openshell:resolve:env:s${"b".repeat(64)}_OCE_SRC_CRM`;
+  // Without tool data (Dedicated Codex) or without the record, the command runs unchanged.
+  for (const toolData of [undefined, JSON.stringify({ gitPlaceholder })]) {
+    const result = runDirectCredentialReader(toolData);
+    assert.equal(result.status, 0);
+    assert.deepEqual(JSON.parse(result.stdout), { crm: null, billing: null });
+  }
+  for (const toolData of [
+    "",
+    "null",
+    "[]",
+    "7",
+    `{"gitPlaceholder":"${gitPlaceholder}"`,
+    JSON.stringify({
+      gitPlaceholder,
+      directCredentialPlaceholders: { CRM_API_TOKEN: crmPlaceholder },
+    }),
+    JSON.stringify({
+      gitPlaceholder,
+      directCredentialPlaceholders: `{"CRM_API_TOKEN":"${gitPlaceholder}`,
+    }),
+    JSON.stringify({
+      gitPlaceholder,
+      directCredentialPlaceholders: JSON.stringify([crmPlaceholder]),
+    }),
+    ...["[]", "7", "true", '""', "null"].map((record) =>
+      JSON.stringify({ directCredentialPlaceholders: record }),
+    ),
+    JSON.stringify({ directCredentialPlaceholders: JSON.stringify({ crm: crmPlaceholder }) }),
+    JSON.stringify({
+      directCredentialPlaceholders: JSON.stringify({ CRM_API_TOKEN: "raw-secret" }),
+    }),
+  ]) {
+    const result = runDirectCredentialReader(toolData);
+    // The command never starts, and no part of the tool data reaches the output.
+    assert.equal(result.status, 2);
+    assert.equal(result.stdout, "");
+    assert.equal(result.stderr, "Direct credential placeholders are malformed.\n");
+  }
+  const failed = runDirectCredentialReader(
+    JSON.stringify({
+      directCredentialPlaceholders: JSON.stringify({ CRM_API_TOKEN: crmPlaceholder }),
+    }),
+    "process.exit(7)",
+  );
+  assert.equal(failed.status, 7);
+});
+
+test("the direct credential reader reports a command it cannot start with the shell's exit codes", () => {
+  const launch = (command) =>
+    spawnSync(process.execPath, [directCredentialReader, command], { env: {}, encoding: "utf8" });
+  const missing = launch("/nonexistent/oce-direct-credential-command");
+  assert.equal(missing.status, 127);
+  assert.equal(missing.stderr, "Command not found. Check that it is installed and on PATH.\n");
+  // A directory is found but cannot be executed, even by root.
+  const notExecutable = launch(fileURLToPath(new URL(".", import.meta.url)));
+  assert.equal(notExecutable.status, 126);
+  assert.equal(
+    notExecutable.stderr,
+    "Cannot execute the command (EACCES). Check its permissions.\n",
+  );
+});
+
 test("stagedHarnessSupervisor forwards direct template placeholders in toolData for Dedicated OpenClaw and merges with repository toolData", async (t) => {
   const modelPlaceholder = `openshell:resolve:env:s${"a".repeat(64)}_OPENAI_API_KEY`;
   const crmPlaceholder = `openshell:resolve:env:s${"b".repeat(64)}_OCE_SRC_CRM`;
@@ -1543,6 +1630,17 @@ test("stagedHarnessSupervisor forwards direct template placeholders in toolData 
           }),
         },
       });
+      // OpenClaw gives exec tools only OPENCLAW_WORKER_TOOL_DATA, the JSON of this
+      // toolData. The image's reader turns it back into the bound variable names.
+      const tool = runDirectCredentialReader(
+        JSON.stringify(JSON.parse(outcome.workerExecution).toolData),
+      );
+      assert.equal(tool.status, 0);
+      assert.equal(tool.stderr, "");
+      assert.deepEqual(JSON.parse(tool.stdout), {
+        crm: crmPlaceholder,
+        billing: billingPlaceholder,
+      });
     },
   );
 
@@ -1578,6 +1676,11 @@ test("stagedHarnessSupervisor forwards direct template placeholders in toolData 
           }),
         },
       });
+      const tool = runDirectCredentialReader(
+        JSON.stringify(JSON.parse(outcome.workerExecution).toolData),
+      );
+      assert.equal(tool.status, 0);
+      assert.deepEqual(JSON.parse(tool.stdout), { crm: crmPlaceholder, billing: null });
     },
   );
 

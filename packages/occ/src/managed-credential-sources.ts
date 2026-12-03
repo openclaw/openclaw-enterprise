@@ -41,6 +41,7 @@ import {
   DependencyUnavailableError,
   DriverSelectionError,
   NamespaceNotReadyError,
+  PostgresCommitOutcomeUnknownError,
   ResourceStateConflictError,
   RetryLaterError,
   ScopeViolationError,
@@ -270,10 +271,12 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
       () =>
         owner.createSource(registration, AbortSignal.timeout(dependencies.tokenServiceTimeoutMs)),
       "TokenService",
+      { preserveCommitOutcome: registration.type === "github-app-installation" },
     ).catch((error: unknown) => {
       if (
         registration.type === "github-app-installation" &&
-        error instanceof DependencyUnavailableError
+        error instanceof DependencyUnavailableError &&
+        !(error instanceof PostgresCommitOutcomeUnknownError)
       ) {
         throw new RetryLaterError("githubRepositoryEnrollment");
       }
@@ -376,13 +379,18 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
       client?.kind !== "github-app" ||
       !registration ||
       client.appId !== registration.appId ||
-      !client.allowedTokenUrls.includes(registration.tokenUrl) ||
       (appId !== undefined && client.appId !== appId) ||
       (client.namespaceId !== undefined && client.namespaceId !== namespaceId) ||
       client.tokenServiceInstanceId !== currentTokenServiceInstanceId()
     ) {
       throw new ResourceStateConflictError(
         "Select a GitHub App Client available in this Namespace for the approved installation and selected TokenService.",
+      );
+    }
+    // A Client saved without this token URL is never trusted with it.
+    if (!client.allowedTokenUrls.includes(registration.tokenUrl)) {
+      throw new ResourceStateConflictError(
+        "The selected GitHub App Client is not approved for the configured installation token URL. Register the GitHub App Client again and select the new Client on the Agent.",
       );
     }
   }

@@ -251,11 +251,9 @@ func (r *runner) importRuntime(ctx context.Context, s *developmentState) (string
 			"--build-arg", "OPENCLAW_COMMIT=" + source.Commit,
 			"--build-arg", "OPENCLAW_SOURCE_SHA256=" + source.SourceArchiveSHA256,
 			"--build-arg", "OPENCLAW_BUILD_TIMESTAMP=" + source.BuildTimestamp}
-		if path := r.env["OCC_DEVELOPMENT_BUILD_CA_FILE"]; path != "" {
-			if err := validateBuildCAFile(path); err != nil {
-				return "", fmt.Errorf("OCC_DEVELOPMENT_BUILD_CA_FILE: %w", err)
-			}
-			args = append(args, "--secret", "id=build-ca,src="+path)
+		args, err = r.appendBuildCAArgs(args)
+		if err != nil {
+			return "", err
 		}
 		args = append(args, "--tag", image, ".")
 		// Startup keeps this tag, so its absence marks a first build on this
@@ -268,6 +266,17 @@ func (r *runner) importRuntime(ctx context.Context, s *developmentState) (string
 		}
 	}
 	return r.importDevelopmentImage(ctx, s, image)
+}
+
+func (r *runner) appendBuildCAArgs(args []string) ([]string, error) {
+	path := r.env["OCC_DEVELOPMENT_BUILD_CA_FILE"]
+	if path == "" {
+		return args, nil
+	}
+	if err := validateBuildCAFile(path); err != nil {
+		return nil, fmt.Errorf("OCC_DEVELOPMENT_BUILD_CA_FILE: %w", err)
+	}
+	return append(args, "--secret", "id=build-ca,src="+path), nil
 }
 
 // The engine parses --secret as comma-separated fields. Allow distribution CA
