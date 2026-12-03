@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { runtimeAuditReference } from "./runtime-reference.ts";
 import { createToolContentLinks } from "./tool-content.mjs";
+import { remember } from "./util.mjs";
 
 const maxTrackedCalls = 4096;
 const maxPendingApprovals = 8;
@@ -80,14 +81,6 @@ function approvalEntryKey(approvalId, reviewerType) {
 
 function approvalStage(decision) {
   return decision === undefined ? "requested" : "resolved";
-}
-
-function remember(map, key, value) {
-  map.delete(key);
-  if (map.size >= maxTrackedCalls) {
-    map.delete(map.keys().next().value);
-  }
-  map.set(key, value);
 }
 
 function eventTime(timestamp) {
@@ -242,7 +235,7 @@ export function createToolAudit(
       completed: false,
       approvals: new Map(),
     };
-    remember(calls, key, call);
+    remember(calls, key, call, maxTrackedCalls);
     if (call.requestQueued) {
       sink.emit(request);
     }
@@ -349,7 +342,7 @@ export function createToolAudit(
       pending.set(entryKey, stages);
     }
     stages.set(stage, approval);
-    remember(pendingApprovals, key, pending);
+    remember(pendingApprovals, key, pending, maxTrackedCalls);
   }
 
   function observeNativeTool({ sessionId, runId, ts, data }) {
