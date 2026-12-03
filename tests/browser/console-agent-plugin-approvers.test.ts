@@ -424,12 +424,14 @@ test("A Namespace publisher can import without Agents, then an Agent owner can s
   });
 });
 
-async function defaultCatalogAgent(t: TestContext) {
+async function catalogAgent(t: TestContext, source: "openclaw" | "curated") {
   const { fixture, namespace: namespaceValue }: { fixture: Fixture; namespace: unknown } =
     await createReadyConsoleNamespace(t, "Default plugin catalog");
   const namespace = entity(namespaceValue);
   for (const driver of [
-    new OCCPluginDriver(),
+    source === "curated"
+      ? new CodexPluginDriver({ catalogSource: "openai-curated" })
+      : new OCCPluginDriver(),
     createTestKubernetesComputeDriver("compute-default-plugin-catalog"),
   ]) {
     controller(fixture).registerDriver(driver);
@@ -439,7 +441,7 @@ async function defaultCatalogAgent(t: TestContext) {
     await fixture.createAgent(
       namespace.id,
       "Default catalog Agent",
-      {},
+      source === "curated" ? nativeValues("curated", { harnessId: "codex" }) : {},
       {
         executionMode: "dedicated",
         harnessAuth: null,
@@ -457,7 +459,7 @@ const installationPolicyWarning =
 const pluginJsonFallback = "To add a plugin by ID, choose Done and edit Plugin selections JSON.";
 
 test("A dedicated Agent with empty configuration can browse the default OpenClaw catalog", async (t) => {
-  const { fixture, namespace, agent, catalogPath, catalogUrl } = await defaultCatalogAgent(t);
+  const { fixture, namespace, agent, catalogPath, catalogUrl } = await catalogAgent(t, "openclaw");
   const { page } = await newPage(t, fixture, { browser });
   const [, catalog] = await Promise.all([
     responseTo(page, "GET", `${catalogUrl}/capabilities`).then((response) =>
@@ -539,8 +541,12 @@ test("A dedicated Agent with empty configuration can browse the default OpenClaw
   assert.deepEqual(writesOrCatalogReads(), [read, read], "one retry and no writes");
 });
 
-async function openPendingDefaultCatalog(t: TestContext, configuredPlugin?: string) {
-  const { fixture, namespace, agent, catalogPath, catalogUrl } = await defaultCatalogAgent(t);
+async function openPendingCatalog(
+  t: TestContext,
+  source: "openclaw" | "curated",
+  configuredPlugin?: string,
+) {
+  const { fixture, namespace, agent, catalogPath, catalogUrl } = await catalogAgent(t, source);
   if (configuredPlugin) {
     const saved = record(
       await fixture.request("PATCH", `/namespaces/${namespace.id}/agents/${agent.id}`, {
@@ -582,9 +588,7 @@ async function openPendingDefaultCatalog(t: TestContext, configuredPlugin?: stri
     const response = responseTo(page, "GET", capabilitiesUrl);
     capabilities.release();
     assert.equal((await response).status(), 200, "browser received plugin capabilities");
-    if (!configuredPlugin) {
-      await checkingCatalog.waitFor({ state: "detached" });
-    }
+    await checkingCatalog.waitFor({ state: "detached" });
     await page.clock.runFor(400);
     await page.clock.resume();
     await settlePageRequests(page);
@@ -597,7 +601,7 @@ async function openPendingDefaultCatalog(t: TestContext, configuredPlugin?: stri
 
 async function openPendingConfiguredCatalog(t: TestContext) {
   const id = "occ-plugin:google@1.0.0";
-  const picker = await openPendingDefaultCatalog(t, id);
+  const picker = await openPendingCatalog(t, "openclaw", id);
   const { page, dialog, configure, catalogUrl, releaseCapabilities } = picker;
   const configured = dialog.getByRole("button", { name: "Configured plugins", exact: true });
   const filter = dialog.getByRole("searchbox", { name: "Filter configured plugins" });
@@ -675,6 +679,60 @@ test("An untouched configured plugin picker still opens Available when the catal
   assert.equal(await available.getAttribute("aria-pressed"), "true");
 });
 
+test("Choosing Available while checking the catalog keeps the first page", async (t) => {
+  // This catalog has no background prefetch to mask a lost request from the picker.
+  const { page, dialog, releaseCapabilities, catalogQueries } = await openPendingCatalog(
+    t,
+    "curated",
+    "codex-plugin:linear@openai-curated-remote",
+  );
+  await dialog.getByRole("searchbox", { name: "Filter configured plugins" }).fill("linear");
+  const available = dialog.getByRole("button", { name: "Available plugins", exact: true });
+  await available.click();
+  await page.clock.fastForward(400);
+  await settlePageRequests(page);
+  assert.deepEqual(catalogQueries(), [], "the picker waits for the capability reply");
+  await releaseCapabilities();
+  assert.deepEqual(catalogQueries(), [undefined], "the picker requests the first page once");
+  await dialog.getByRole("button", { name: "Slack", exact: true }).waitFor();
+  assert.equal(await available.getAttribute("aria-pressed"), "true");
+});
+
+test("Returning to Available does not restart a canceled first page", async (t) => {
+  const { page, dialog, catalogUrl, releaseCapabilities, catalogQueries } =
+    await openPendingCatalog(t, "curated");
+  const configured = dialog.getByRole("button", { name: "Configured plugins", exact: true });
+  const available = dialog.getByRole("button", { name: "Available plugins", exact: true });
+  const load = dialog.getByRole("button", { name: "Load plugins" });
+
+  await configured.click();
+  await available.click();
+  await releaseCapabilities();
+  assert.deepEqual(catalogQueries(), [], "returning does not restore the canceled initial load");
+
+  const firstPage = await holdRequests(t, page, catalogUrl, {
+    method: "POST",
+    once: true,
+    afterServer: true,
+  });
+  await load.click();
+  const response = await within(firstPage.requested, "the canceled catalog reply");
+  assert.equal(response?.status(), 200);
+  assert.deepEqual(catalogQueries(), [undefined], "Load plugins requests the first page once");
+  await Promise.all([
+    page.waitForEvent("requestfailed", {
+      predicate: (request) => request.url() === catalogUrl && request.method() === "POST",
+    }),
+    configured.click(),
+  ]);
+  await available.click();
+  firstPage.release();
+  await page.clock.fastForward(400);
+  await settlePageRequests(page);
+  assert.deepEqual(catalogQueries(), [undefined], "returning does not repeat the canceled request");
+  assert.equal(await load.isEnabled(), true);
+});
+
 async function expectWorkspaceCatalog(dialog: Locator, search: Locator) {
   assert.equal(await search.inputValue(), workspaceQuery);
   await dialog.getByRole("button", { name: "Google Workspace", exact: true }).waitFor();
@@ -683,7 +741,7 @@ async function expectWorkspaceCatalog(dialog: Locator, search: Locator) {
 
 test("A closed plugin picker defers its pending search until reopened", async (t) => {
   const { page, configure, dialog, search, catalogUrl, releaseCapabilities, catalogQueries } =
-    await openPendingDefaultCatalog(t);
+    await openPendingCatalog(t, "openclaw");
   await search.fill(workspaceQuery);
   await dialog.getByRole("button", { name: "Done", exact: true }).press("Enter");
   await dialog.waitFor({ state: "hidden" });
@@ -700,8 +758,10 @@ test("A closed plugin picker defers its pending search until reopened", async (t
 });
 
 test("The plugin picker searches after switching back to Available while capabilities are pending", async (t) => {
-  const { dialog, search, releaseCapabilities, catalogQueries } =
-    await openPendingDefaultCatalog(t);
+  const { dialog, search, releaseCapabilities, catalogQueries } = await openPendingCatalog(
+    t,
+    "openclaw",
+  );
   assert.equal(
     await dialog.getByText(installationPolicyWarning, { exact: true }).count(),
     0,

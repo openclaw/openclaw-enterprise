@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: 2026-11-30
-last_updated_session: authoring-run/0ffb8917-a4a3-4954-a4dc-804964e58b67
+updated: 2026-12-03
+last_updated_session: authoring-run/61e3aebc-6430-4e52-853a-60647b5d584f
 ---
 
 # Console Agent editing and runtime requests
@@ -153,10 +153,11 @@ Read-only drafts say so and omit the checklist without `deploy`.
 immediately. Unsupported-policy warnings and JSON guidance wait until
 **Checking plugin catalog availability…** ends.
 
-**Available** searches wait for the catalog. Closing keeps the query until you
-return to **Available**, though discovery can prefetch an empty query. On
-**Configured**, a filter or open plugin stays in place as names load, including
-after reopening. An untouched picker can switch to **Available**.
+An untouched picker can switch to **Available**. Choosing **Available** keeps
+an outstanding first-page load. Choosing **Configured** cancels it. Searches
+wait for the catalog. Closing keeps the query, though discovery can prefetch
+an empty query. On **Configured**, filters and open plugins survive name updates
+and reopening.
 
 `agents/plugins.mts:savePlugins` rereads the Agent before PATCH without locking it.
 If Agent, Namespace, Configuration, selections, or approvers differ from the editor
@@ -332,6 +333,8 @@ Moved to [Agent stop and deletion](agent-stop-and-deletion.md#8-confirm-deletion
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-03 08:19: Preserve pending plugin load. (authoring-run/61e3aebc-6430-4e52-853a-60647b5d584f - 5774ef656fc3eccc4e6da0278a9902f96c4ed930)
 
 - 2026-11-30 14:02: Protect proxy drafts. (authoring-run/0ffb8917-a4a3-4954-a4dc-804964e58b67 - e49236002a17ef0283e34cef99c6c966cd7a58b1)
 
