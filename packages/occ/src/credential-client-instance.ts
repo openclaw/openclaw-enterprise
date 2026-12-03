@@ -37,7 +37,5 @@ export function clientInstance(client: StoredCredentialClient) {
 export function clientRegistration(
   client: StoredCredentialClient,
 ): CredentialClientSecretRegistration {
-  return client.kind === "oauth2"
-    ? { ...oauthClientInstance(client), allowedTokenUrls: client.allowedTokenUrls }
-    : githubAppInstance(client);
+  return { ...clientInstance(client), allowedTokenUrls: client.allowedTokenUrls };
 }

@@ -4311,7 +4311,8 @@ export function createAgentDetailScenarios({
         steps: [
           "Find Open chat in the Agent header and the Agent browser access card.",
           "Choose Refresh access in the card. The check is refused, so Open chat and the card disappear. The Agent stays open.",
-          "Access has now been restored. Choose Refresh in the page header. Open chat and the card return in this tab without opening chat.",
+          "Access is restored. Click Refresh in the page header. Open chat and the card return without opening chat. Leave the pointer in place.",
+          "Click the same spot again. The same version should refresh. Then select Open draft to open its Configuration.",
         ],
       },
       agentDetailLayout: {

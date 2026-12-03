@@ -102,11 +102,13 @@ revision in separate mode, keep the original API and worker stopped and preserve
 `database-migration-handoff.json`. Prefer a reviewed forward fix. Helm rollback
 leaves committed SQL in place.
 
-Consider an image-only return when the earlier image can read retained state and
-meets the applicable rollback guidance.
-If the older controller rejects the committed migration history, a return requires
-a compatible recovery point verified as described in [Record the database](upgrade-baseline.md#record-the-database).
-Before reopening traffic, [preserve the migrated database and reconcile accepted and uncertain writes](upgrade-baseline.md#restore-the-retained-candidate-database).
+Before an image-only return, keep writers stopped, preserve the database and
+[reconcile accepted and uncertain operations](upgrade-baseline.md#restore-the-retained-candidate-database).
+On an isolated copy, verify the exact return image reads retained state. For
+each Agent revision that can run after the switch, verify it enforces the saved
+credential policy and can withdraw any binding. If you cannot verify this, do not switch.
+If migration history is unsupported, [verify a compatible recovery point](upgrade-baseline.md#record-the-database).
+Before reopening traffic, confirm all accepted writes survived.
 
 After an unknown Agent dispatch, requests in the same batch may still finish.
 Before resuming, inspect the Agent's revision history, status and audit records.
@@ -145,10 +147,8 @@ inspection. Resume uses the journal's current revision.
 
 If the candidate API and worker refuse to start because of
 [split-layout Gateway storage](../../reference/drivers/kubernetes-compute.md#existing-split-layout-installations),
-`--resume` cannot succeed. Keep both namespaces and their storage, and return to
-the previous controller image after the check below.
-
-Before selecting an older image, verify it can read candidate state.
+`--resume` cannot succeed. Keep both namespaces and their storage.
+Complete the image-only return checks above before switching controllers.
 [Restore the retained candidate database](upgrade-baseline.md#restore-the-retained-candidate-database) if needed.
 Preserve Agents, versions, PVCs and retained bootstrap credentials.
 After return, [check the original conversation](production-handoff.md#check-conversation-continuity).
