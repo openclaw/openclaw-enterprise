@@ -44,13 +44,18 @@ cannot establish ownership, it must refuse cleanup. Changing the selected
 backend does not transfer existing credentials. Other TokenService owners
 such as OpenShell keep their own storage. Compute still owns revision copies.
 
+[Channel proxy delivery](https://github.com/openclaw/openclaw-enterprise/pull/7486)
+moves the last public Namespace Secret callback to a Source. Limit
+`withValue` and `compareAndSwap` to TokenService addresses. No public caller
+uses conditional replacement.
+
 Two older callers still need different results from public Namespace Secrets.
 
 - Deployment and Harness admission use `resolve` to verify a projection identity.
 - Legacy egress uses `readCredentialInput` for an authoritative value and version.
 
-Keep each read until its caller retires. Keep the Namespace Secret inputs and
-creation receipt while callers still use them. Neither read applies to Source
+Keep each read until its caller retires. Keep the Namespace Secret inputs to
+`create`, `update` and `delete`, including the creation receipt. Neither read applies to Source
 or Client addresses.
 
 ### API
