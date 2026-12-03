@@ -19,7 +19,7 @@ import {
 } from "../../scripts/module-boundaries/exceptions.ts";
 import { validatePolicy, type Policy } from "../../scripts/module-boundaries/evaluate-policy.ts";
 import { parseJSON } from "../../scripts/module-boundaries/workspace.ts";
-import { settled as settle } from "../helpers/child-processes.ts";
+import { eachSettled, settled } from "../helpers/child-processes.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
 const repository = fileURLToPath(new URL("../../", import.meta.url));
@@ -123,6 +123,14 @@ async function node(args: readonly string[], options?: NodeOptions): Promise<Out
     active -= 1;
     waiting.shift()?.();
   }
+}
+
+async function nativeImportPath(root: string, specifier: string): Promise<string> {
+  const { stdout } = await node(
+    ["--input-type=module", "-e", `console.log(import.meta.resolve(${JSON.stringify(specifier)}))`],
+    { cwd: root },
+  );
+  return fileURLToPath(stdout.trim());
 }
 
 function captureStreams() {
@@ -404,7 +412,7 @@ describe("module boundaries", { concurrency: true }, () => {
     const { root, write, cli: verify, link } = await workspace(t);
     await link();
     await write("apps/app/src/blocked.cjs", 'require("@fixture/library/blocked");');
-    const [json, text, missing] = await settle([
+    const [json, text, missing] = await settled([
       verify(["--json"], 1),
       verify([], 1),
       failure(node([cli, "--root", root, "--policy", "missing.json"]), 2),
@@ -437,20 +445,18 @@ describe("module boundaries", { concurrency: true }, () => {
       ["packages/library/package.json", ({ args }) => args],
       ["apps/app/src/package.json", ({ args }) => args],
     ];
-    await settle(
-      cases.map(async ([path, options]) => {
-        const space = await workspace(t);
-        await space.write(path, marker);
-        for (const result of await settle(
-          [[], ["--json"]].map((json) => cliInProcess([...options(space), ...json], 2)),
-        )) {
-          const output = result.stdout + result.stderr;
-          assert.match(output, /Invalid JSON/);
-          assert.equal(output.includes(marker), false);
-          assert.equal(output.includes(space.root), false);
-        }
-      }),
-    );
+    await eachSettled(cases, async ([path, options]) => {
+      const space = await workspace(t);
+      await space.write(path, marker);
+      for (const result of await eachSettled([[], ["--json"]], (json) =>
+        cliInProcess([...options(space), ...json], 2),
+      )) {
+        const output = result.stdout + result.stderr;
+        assert.match(output, /Invalid JSON/);
+        assert.equal(output.includes(marker), false);
+        assert.equal(output.includes(space.root), false);
+      }
+    });
   });
 
   test("uses Node ESM lookup without CommonJS global search paths", async (t) => {
@@ -469,7 +475,7 @@ describe("module boundaries", { concurrency: true }, () => {
       let esm; try { esm = import.meta.resolve("@fixture/library/leaf"); } catch (error) { esm = error.code; }
       console.log(JSON.stringify({ esm, cjs: createRequire(import.meta.url).resolve("@fixture/library/leaf") }));
     `;
-    const [oracle, normal, error] = await settle([
+    const [oracle, normal, error] = await settled([
       node(["--input-type=module", "-e", script], { cwd: join(root, "apps/app/src"), env }),
       verify(["--json"], { env: { ...process.env, NODE_PATH: "" } }),
       failure(verify(["--json"], { env }), 1),
@@ -802,7 +808,7 @@ describe("module boundaries", { concurrency: true }, () => {
         );
       }
     };
-    await settle([commonjs(), modules()]);
+    await settled([commonjs(), modules()]);
   });
 
   test("fails closed for a non-native Node path flavor", async (t) => {
@@ -972,7 +978,7 @@ describe("module boundaries", { concurrency: true }, () => {
       violations.every((item) => stringValue(item.specifier).startsWith("unknown:sha256:")),
     );
     assert.equal(JSON.stringify(report).includes("PRIVATE_"), false);
-    for (const result of await settle([[], ["--json"]].map((json) => verify(json, 1)))) {
+    for (const result of await eachSettled([[], ["--json"]], (json) => verify(json, 1))) {
       assert.equal((result.stdout + result.stderr).includes("PRIVATE_"), false);
     }
     const exceptions = exceptionsFor(violations.find((item) => item.from === esm));
@@ -994,8 +1000,9 @@ describe("module boundaries", { concurrency: true }, () => {
     await mkdir(join(root, "outer"));
     await symlink(outside, join(root, "outer", "linked"), "dir");
     // Each invalid policy gets its own file so the CLI runs concurrently.
-    await settle(
-      ["linked", "self/apps/app/src", "outer/linked/nested"].map(async (sourceRoot, index) => {
+    await eachSettled(
+      ["linked", "self/apps/app/src", "outer/linked/nested"],
+      async (sourceRoot, index) => {
         const invalid = { ...policy, sourceRoots: [sourceRoot], packages: [] };
         await assert.rejects(
           check({ policy: invalid }),
@@ -1007,7 +1014,7 @@ describe("module boundaries", { concurrency: true }, () => {
           2,
         );
         assert.match(result.stderr, /Source roots cannot traverse symbolic links/);
-      }),
+      },
     );
     assert.equal((await check()).ok, true);
   });
@@ -1121,15 +1128,10 @@ describe("module boundaries", { concurrency: true }, () => {
     );
     const loader = createRequire(join(root, path));
     const requireTarget = relative(root, loader.resolve("@fixture/library/conditional"));
-    const { stdout } = await node(
-      [
-        "--input-type=module",
-        "-e",
-        'console.log(import.meta.resolve("@fixture/library/conditional"))',
-      ],
-      { cwd: root },
+    const importTarget = relative(
+      root,
+      await nativeImportPath(root, "@fixture/library/conditional"),
     );
-    const importTarget = relative(root, fileURLToPath(stdout.trim()));
     assert.notEqual(requireTarget, importTarget);
     assert.throws(() => loader.resolve("@fixture/library/blocked"), {
       code: "ERR_PACKAGE_PATH_NOT_EXPORTED",
@@ -1196,11 +1198,7 @@ describe("module boundaries", { concurrency: true }, () => {
     );
     // node-addons is a default Node condition. Both native resolvers select its
     // target before default; neither the oracle nor analyzer executes that target.
-    const { stdout } = await node(
-      ["--input-type=module", "-e", 'console.log(import.meta.resolve("@fixture/library"))'],
-      { cwd: root },
-    );
-    const importTarget = relative(root, fileURLToPath(stdout.trim()));
+    const importTarget = relative(root, await nativeImportPath(root, "@fixture/library"));
     const requireTarget = relative(
       root,
       createRequire(join(root, consumer)).resolve("@fixture/library"),
@@ -1283,16 +1281,8 @@ describe("module boundaries", { concurrency: true }, () => {
       assert.match(error.stderr, /ERR_INVALID_PACKAGE_TARGET/);
     }
     await node([join(root, "apps/app/src/valid.mjs")]);
-    const fallback = await node(
-      [
-        "--input-type=module",
-        "-e",
-        'console.log(import.meta.resolve("@fixture/library/fallback"))',
-      ],
-      { cwd: root },
-    );
     assert.equal(
-      fileURLToPath(fallback.stdout.trim()),
+      await nativeImportPath(root, "@fixture/library/fallback"),
       join(root, "packages/library/src/conditional.mjs"),
     );
 
@@ -1527,15 +1517,13 @@ describe("module boundaries", { concurrency: true }, () => {
       createRequire(join(alias, consumer)).resolve(join(alias, target)),
     );
     assert.equal(nativeTarget, target);
-    const reports = await settle(
-      [root, alias].map(async (selectedRoot) => {
-        const error = await failure(
-          node([cli, "--root", selectedRoot, "--policy", "policy.json", "--json"]),
-          1,
-        );
-        return cliReport(error.stdout);
-      }),
-    );
+    const reports = await eachSettled([root, alias], async (selectedRoot) => {
+      const error = await failure(
+        node([cli, "--root", selectedRoot, "--policy", "policy.json", "--json"]),
+        1,
+      );
+      return cliReport(error.stdout);
+    });
     for (const report of reports) {
       assert.deepEqual(rules(report), [
         "forbidden-canonical",
@@ -1653,7 +1641,7 @@ describe("module boundaries", { concurrency: true }, () => {
       await write(source, code);
     }
     // Native Node must choose the nearer installed package, not the registered decoy.
-    const outputs = await settle(Object.keys(sources).map((source) => native(source)));
+    const outputs = await eachSettled(Object.keys(sources), (source) => native(source));
     assert.deepEqual(outputs, Array(outputs.length).fill("shadow"));
     const report = await check();
     for (const source of Object.keys(sources)) {
@@ -1748,43 +1736,41 @@ describe("module boundaries", { concurrency: true }, () => {
       ["cts", "commonjs"],
     ];
     const base = "apps/app/src/scoped";
-    const observed = await settle(
-      variants.map(async ([extension, type]) => {
-        const consumer = `${base}/b.${extension}`;
-        const secret = `${base}/secret.${extension}`;
-        const { write, check } = await workspace(t, {
-          packages: ["apps/app"],
-          sourceRoots: [base],
-          boundaries: [
-            {
-              rule: "forbidden-secret",
-              from: [consumer],
-              to: [secret],
-              message: "Use the safe leaf.",
-            },
-          ],
-        });
-        await write("apps/app/package.json", JSON.stringify({ name: "@fixture/app", type }));
-        // Node gives each file its own bindings, even when import() is its only
-        // module syntax. The earlier file's same-named const must not hide this edge.
-        await write(`${base}/a.${extension}`, `const target = "./safe.${extension}";`);
-        await write(consumer, `const target = "./secret.${extension}"; import(target);`);
-        for (const name of ["safe", "secret"]) {
-          await write(
-            `${base}/${name}.${extension}`,
-            'throw new Error("Analyzer must not execute targets.");',
-          );
-        }
-        const report = await check();
-        return {
-          extension,
-          type,
-          targets: from(report, consumer).map((edge) => edge.to),
-          violations: rules(report),
-          ok: report.ok,
-        };
-      }),
-    );
+    const observed = await eachSettled(variants, async ([extension, type]) => {
+      const consumer = `${base}/b.${extension}`;
+      const secret = `${base}/secret.${extension}`;
+      const { write, check } = await workspace(t, {
+        packages: ["apps/app"],
+        sourceRoots: [base],
+        boundaries: [
+          {
+            rule: "forbidden-secret",
+            from: [consumer],
+            to: [secret],
+            message: "Use the safe leaf.",
+          },
+        ],
+      });
+      await write("apps/app/package.json", JSON.stringify({ name: "@fixture/app", type }));
+      // Node gives each file its own bindings, even when import() is its only
+      // module syntax. The earlier file's same-named const must not hide this edge.
+      await write(`${base}/a.${extension}`, `const target = "./safe.${extension}";`);
+      await write(consumer, `const target = "./secret.${extension}"; import(target);`);
+      for (const name of ["safe", "secret"]) {
+        await write(
+          `${base}/${name}.${extension}`,
+          'throw new Error("Analyzer must not execute targets.");',
+        );
+      }
+      const report = await check();
+      return {
+        extension,
+        type,
+        targets: from(report, consumer).map((edge) => edge.to),
+        violations: rules(report),
+        ok: report.ok,
+      };
+    });
     assert.deepEqual(
       observed,
       variants.map(([extension, type]) => ({
@@ -1809,64 +1795,62 @@ describe("module boundaries", { concurrency: true }, () => {
       ["mjs", "commonjs", "commonjs", false],
       ["mts", "commonjs", "commonjs", false],
     ] as const;
-    await settle(
-      variants.map(async ([extension, parentType, nestedType, commonjs]) => {
-        const consumer = `${base}/load.${extension}`;
-        const {
-          root,
-          write,
-          native,
-          cli: verify,
-        } = await workspace(t, {
-          packages: ["apps/app"],
-          sourceRoots: [base],
-          boundaries: [
-            {
-              rule: "forbidden-scope",
-              from: [consumer],
-              to: [target],
-              message: "Use the safe leaf.",
-            },
-          ],
-        });
-        await write(
-          "apps/app/package.json",
-          JSON.stringify({ name: "@fixture/app", type: parentType }),
-        );
-        await write(`${base}/package.json`, JSON.stringify({ type: nestedType }));
-        await write(target, 'throw new Error("Analyzer must not execute targets.");');
-        await write(consumer, 'module.require("./secret.cjs");');
-        // Execute only a native loader probe in the same scope; resolve the throwing
-        // target without loading it. Node is independent of the analyzer's parser.
-        const probe = `${base}/probe.${extension}`;
-        await write(
-          probe,
-          'console.log(JSON.stringify({ loader: typeof module !== "undefined" && typeof module.require === "function", target: typeof require === "function" ? require.resolve("./secret.cjs") : null }));',
-        );
-        const [probeRun, cliRun] = await Promise.allSettled([
-          native(probe),
-          verify(["--json"], commonjs ? 1 : 0),
-        ]);
-        const output = settledValue(probeRun);
-        const result = settledValue(cliRun);
-        const probed = parseJSON(output, "native CommonJS scope probe");
-        assert.ok(isRecord(probed));
-        assert.equal(probed.loader, commonjs);
-        assert.equal(
-          probed.target && relative(root, stringValue(probed.target)),
-          commonjs ? target : null,
-        );
-        const report = cliReport(result.stdout);
-        assert.deepEqual(
-          from(report, consumer).map((edge) => edge.to),
-          commonjs ? [target] : [],
-        );
-        assert.deepEqual(rules(report), commonjs ? ["forbidden-scope"] : []);
-        if (commonjs) {
-          assert.equal(report.violations[0]?.to, target);
-        }
-      }),
-    );
+    await eachSettled(variants, async ([extension, parentType, nestedType, commonjs]) => {
+      const consumer = `${base}/load.${extension}`;
+      const {
+        root,
+        write,
+        native,
+        cli: verify,
+      } = await workspace(t, {
+        packages: ["apps/app"],
+        sourceRoots: [base],
+        boundaries: [
+          {
+            rule: "forbidden-scope",
+            from: [consumer],
+            to: [target],
+            message: "Use the safe leaf.",
+          },
+        ],
+      });
+      await write(
+        "apps/app/package.json",
+        JSON.stringify({ name: "@fixture/app", type: parentType }),
+      );
+      await write(`${base}/package.json`, JSON.stringify({ type: nestedType }));
+      await write(target, 'throw new Error("Analyzer must not execute targets.");');
+      await write(consumer, 'module.require("./secret.cjs");');
+      // Execute only a native loader probe in the same scope; resolve the throwing
+      // target without loading it. Node is independent of the analyzer's parser.
+      const probe = `${base}/probe.${extension}`;
+      await write(
+        probe,
+        'console.log(JSON.stringify({ loader: typeof module !== "undefined" && typeof module.require === "function", target: typeof require === "function" ? require.resolve("./secret.cjs") : null }));',
+      );
+      const [probeRun, cliRun] = await Promise.allSettled([
+        native(probe),
+        verify(["--json"], commonjs ? 1 : 0),
+      ]);
+      const output = settledValue(probeRun);
+      const result = settledValue(cliRun);
+      const probed = parseJSON(output, "native CommonJS scope probe");
+      assert.ok(isRecord(probed));
+      assert.equal(probed.loader, commonjs);
+      assert.equal(
+        probed.target && relative(root, stringValue(probed.target)),
+        commonjs ? target : null,
+      );
+      const report = cliReport(result.stdout);
+      assert.deepEqual(
+        from(report, consumer).map((edge) => edge.to),
+        commonjs ? [target] : [],
+      );
+      assert.deepEqual(rules(report), commonjs ? ["forbidden-scope"] : []);
+      if (commonjs) {
+        assert.equal(report.violations[0]?.to, target);
+      }
+    });
   });
 
   test("does not preserve falsely known targets through reassigned paths or loaders", async (t) => {
@@ -2397,16 +2381,14 @@ describe("module boundaries", { concurrency: true }, () => {
 
   test("rejects empty source selections instead of reporting a passing boundary check", async (t) => {
     // An empty policy or directory must not make CI report a successful scan.
-    await settle(
-      [[], ["empty"]].map(async (sourceRoots) => {
-        const { root, check, cli: verify } = await workspace(t, { sourceRoots, packages: [] });
-        await mkdir(join(root, "empty"));
-        await assert.rejects(check(), /No source files selected/);
-        const result = await verify(["--json"], 2);
-        assert.match(result.stderr, /No source files selected/);
-        assert.equal(result.stdout, "");
-      }),
-    );
+    await eachSettled([[], ["empty"]], async (sourceRoots) => {
+      const { root, check, cli: verify } = await workspace(t, { sourceRoots, packages: [] });
+      await mkdir(join(root, "empty"));
+      await assert.rejects(check(), /No source files selected/);
+      const result = await verify(["--json"], 2);
+      assert.match(result.stderr, /No source files selected/);
+      assert.equal(result.stdout, "");
+    });
   });
 
   test("rejects unknown policy and boundary fields instead of silently ignoring typos", async (t) => {
@@ -2421,7 +2403,7 @@ describe("module boundaries", { concurrency: true }, () => {
     delete typo.cycles;
     await assert.rejects(check({ policy: typo }), /Unknown policy field/);
     await write("policy.json", JSON.stringify(typo));
-    for (const result of await settle([[], ["--json"]].map((json) => verify(json, 2)))) {
+    for (const result of await eachSettled([[], ["--json"]], (json) => verify(json, 2))) {
       assert.match(result.stderr, /Unknown policy field/);
     }
     await assert.rejects(
@@ -2461,7 +2443,7 @@ describe("module boundaries", { concurrency: true }, () => {
     await write("apps/app/src/invalid.mjs", 'import "./missing-a.mjs"; import "./missing-b.mjs";');
     await write("malformed.json", "{");
     await write("invalid.json", JSON.stringify({ ...policy, diagnosticLimit: 0 }));
-    const [text, json, ...configuration] = await settle([
+    const [text, json, ...configuration] = await settled([
       failure(cliProcess(), 1),
       verify(["--json"], 1),
       ...[
@@ -2553,7 +2535,7 @@ describe("module boundaries", { concurrency: true }, () => {
     const unknown = await check();
     assert.match(stringValue(violation(unknown, source)?.specifier), /^unknown:sha256:/);
     assert.equal(JSON.stringify(unknown).includes("PRIVATE_EXPRESSION_MARKER"), false);
-    for (const result of await settle([[], ["--json"]].map((json) => verify(json, 1)))) {
+    for (const result of await eachSettled([[], ["--json"]], (json) => verify(json, 1))) {
       assert.equal((result.stdout + result.stderr).includes("PRIVATE_EXPRESSION_MARKER"), false);
     }
   });
@@ -2787,26 +2769,24 @@ console.log((await import(select())).default);
         `\nconst { target } = { target: value79 };\n${load("target")}`,
     };
     // Each form gets its own workspace, so the forms run concurrently.
-    await settle(
-      Object.entries(forms).map(([name, makeSource]) =>
-        t.test(name, async (st) => {
-          const { write, check, native, observe, decoys, reviewLoader } = await workspace(st, {
-            boundaries: [noPrivate(source)],
-          });
-          await decoys("secret.mjs");
-          const publicSource = makeSource("./secret.mjs");
-          const observed = await observe(source, publicSource, "PUBLIC");
-          const { item, exceptions } = await reviewLoader(source, observed);
-          await write(source, makeSource("../private/secret.mjs"));
-          assert.equal(await native(source), "PRIVATE");
-          const changed = await check({ exceptions });
-          assert.ok(changed.violations.some((value) => value.rule === "stale-exception"));
-          const unresolved = violation(changed, source);
-          assert.ok(unresolved);
-          assert.notEqual(unresolved.loaderIdentity, item.loaderIdentity);
-          assert.equal(JSON.stringify(changed).includes("../private/secret.mjs"), false);
-        }),
-      ),
+    await eachSettled(Object.entries(forms), ([name, makeSource]) =>
+      t.test(name, async (st) => {
+        const { write, check, native, observe, decoys, reviewLoader } = await workspace(st, {
+          boundaries: [noPrivate(source)],
+        });
+        await decoys("secret.mjs");
+        const publicSource = makeSource("./secret.mjs");
+        const observed = await observe(source, publicSource, "PUBLIC");
+        const { item, exceptions } = await reviewLoader(source, observed);
+        await write(source, makeSource("../private/secret.mjs"));
+        assert.equal(await native(source), "PRIVATE");
+        const changed = await check({ exceptions });
+        assert.ok(changed.violations.some((value) => value.rule === "stale-exception"));
+        const unresolved = violation(changed, source);
+        assert.ok(unresolved);
+        assert.notEqual(unresolved.loaderIdentity, item.loaderIdentity);
+        assert.equal(JSON.stringify(changed).includes("../private/secret.mjs"), false);
+      }),
     );
   });
 
@@ -2830,23 +2810,21 @@ console.log((await import(select())).default);
     const source = "apps/app/src/public/delete-env.mjs";
     const env = { ...process.env, BOUNDARY_SELECTED: "./secret.mjs" };
     // Dot and computed deletes use separate workspaces and run concurrently.
-    await settle(
-      [false, true].map(async (computed) => {
-        const { write, check, native, observe, decoys, reviewLoader } = await workspace(t);
-        await decoys("secret.mjs");
-        const makeSource = (property: string) =>
-          `delete process.env${computed ? `["${property}"]` : `.${property}`};
+    await eachSettled([false, true], async (computed) => {
+      const { write, check, native, observe, decoys, reviewLoader } = await workspace(t);
+      await decoys("secret.mjs");
+      const makeSource = (property: string) =>
+        `delete process.env${computed ? `["${property}"]` : `.${property}`};
          console.log((await import(process.env.BOUNDARY_SELECTED ?? "../private/secret.mjs")).default);`;
-        const publicSource = makeSource("BOUNDARY_UNRELATED");
-        const observed = await observe(source, publicSource, "PUBLIC", { env });
-        const { exceptions } = await reviewLoader(source, observed);
-        await write(source, makeSource("BOUNDARY_SELECTED"));
-        assert.equal(await native(source, { env }), "PRIVATE");
-        const changed = await check({ exceptions });
-        assert.ok(changed.violations.some((item) => item.rule === "stale-exception"));
-        assert.ok(changed.violations.some((item) => item.rule === dynamic));
-      }),
-    );
+      const publicSource = makeSource("BOUNDARY_UNRELATED");
+      const observed = await observe(source, publicSource, "PUBLIC", { env });
+      const { exceptions } = await reviewLoader(source, observed);
+      await write(source, makeSource("BOUNDARY_SELECTED"));
+      assert.equal(await native(source, { env }), "PRIVATE");
+      const changed = await check({ exceptions });
+      assert.ok(changed.violations.some((item) => item.rule === "stale-exception"));
+      assert.ok(changed.violations.some((item) => item.rule === dynamic));
+    });
   });
 
   test("fails closed when import.meta.url can be changed", async (t) => {

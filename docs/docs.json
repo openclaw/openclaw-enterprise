@@ -311,6 +311,10 @@
                     "label": "Managed Static Sources"
                   },
                   {
+                    "page": "reference/credential-sources/openshell",
+                    "label": "OpenShell Custody Preview"
+                  },
+                  {
                     "page": "guides/credential-proxy",
                     "label": "Set Up Credential Proxy"
                   },

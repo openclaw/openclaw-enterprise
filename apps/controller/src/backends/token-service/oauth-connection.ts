@@ -628,8 +628,9 @@ export class OAuthAccountTokens {
           outcome.schedule.version !== expectedVersion &&
           this.notifyRenewed !== undefined
         ) {
+          const notifiedVersion = outcome.schedule.version;
           try {
-            await this.notifyRenewed(ref, outcome.schedule.version, signal);
+            await this.notifyRenewed(ref, notifiedVersion, signal);
           } catch (error) {
             // Keep the old scheduled version due for redelivery of the committed grant.
             // Mark it only after a failed push, so a manual refresh does not wake a second sender.
@@ -644,12 +645,22 @@ export class OAuthAccountTokens {
                   ref.sourceId,
                 );
                 if (
-                  source?.state === "ready" &&
-                  schedule?.due === false &&
-                  schedule.scheduledVersion === expectedVersion
+                  source?.state !== "ready" ||
+                  schedule?.due !== false ||
+                  schedule.nextRefreshAt === undefined ||
+                  schedule.scheduledVersion === notifiedVersion
                 ) {
-                  await oauthCredentials.recordTokenSchedule(ref.namespaceId, ref.sourceId, "due");
+                  return;
                 }
+                // A matching schedule can still be made due if notification timed out.
+                // When a read renewed ahead of SQL, verify custody before waking the old timer.
+                if (schedule.scheduledVersion !== expectedVersion) {
+                  const current = await this.grants.observe(custody, signal);
+                  if (current.phase !== "ready" || current.version !== notifiedVersion) {
+                    return;
+                  }
+                }
+                await oauthCredentials.recordTokenSchedule(ref.namespaceId, ref.sourceId, "due");
               })
               .catch(() => undefined);
             throw error instanceof CredentialDeliveryFailedError
@@ -665,8 +676,32 @@ export class OAuthAccountTokens {
           if (source?.state !== "ready") {
             return;
           }
-          // Another replica may have advanced custody between the exchange and this schedule write.
-          const actual = (await this.grants.observe(custody, signal)).status;
+          const { phase, status: actual } = await this.grants.observe(custody, signal);
+          if (phase === "ready" && actual.schedule) {
+            const { version, nextRefreshAt } = actual.schedule;
+            let unacknowledged = version !== outcome.schedule?.version;
+            if (!unacknowledged && this.notifyRenewed && version === expectedVersion) {
+              // A read can rotate only the refresh token while delivery of the
+              // unchanged access version is still due. It sent no notification.
+              const schedule = await unit.oauthCredentials.findTokenCustody(
+                ref.namespaceId,
+                ref.sourceId,
+              );
+              if (!schedule?.nextRefreshAt) {
+                return;
+              }
+              unacknowledged = schedule.scheduledVersion !== version;
+            }
+            if (unacknowledged) {
+              await unit.oauthCredentials.bringForwardTokenRefresh(
+                ref.namespaceId,
+                ref.sourceId,
+                version,
+                nextRefreshAt,
+              );
+              return;
+            }
+          }
           if (actual.schedule || actual.state === "failed") {
             await unit.oauthCredentials.recordTokenSchedule(
               ref.namespaceId,

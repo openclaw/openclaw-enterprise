@@ -6,7 +6,7 @@ For OAuth, [save the Template](#create-a-template) to get the [callback URL](#re
 Register it with the provider, then register a compatible Client in OCC. The
 account owner selects both at consent. With OCC TokenService, a Namespace can
 use an Installation Client or one registered for that Namespace.
-If you selected the [OpenShell custody preview](credential-sources/managed-static.md#preview-openshell-custody),
+If you selected the [OpenShell custody preview](credential-sources/openshell.md#oauth-accounts),
 check its Namespace registration and consent limits first.
 
 ## Register a client
@@ -172,9 +172,10 @@ Before code exchange, OCC checks the saved MCP issuer, authorization and token
 URLs, authentication method and issuer reporting against fresh metadata.
 Renewal uses the original allowed token URL even if metadata becomes unavailable
 or the provider stops advertising it. Retire affected grants promptly if you stop trusting that URL.
-Reconnect accounts to use a new URL. OCC verifies HTTPS, pins resolved addresses
-and rejects redirects on each token request. MCP requires every address to be
-public.
+Reconnect accounts to use a new URL. For requests it sends, OCC verifies
+HTTPS, pins resolved addresses and rejects redirects. MCP requires every
+address to be public. In the [OpenShell preview](credential-sources/openshell.md#oauth-accounts),
+the Gateway sends renewal requests directly.
 
 ## Connect an account
 
@@ -184,7 +185,7 @@ Clients that match the issuer exactly, allow the Template's token URL and meet
 the availability, authentication and TokenService requirements.
 
 During the callback, TokenService creates the OAuth Source and stores the grant.
-OCC generates the Source name. If setup stops, check the [Source list](credential-sources.md#read-and-list-sources).
+OCC generates the Source name. If setup stops, check for an [interrupted OpenShell enrollment](credential-sources/openshell.md#if-enrollment-stops).
 Eligible Plugin selections can use a ready Source at Agent admission. See
 [current support limits](credential-sources.md#implementation-status) for verified delivery paths.
 
@@ -225,7 +226,11 @@ Reconnect if the provider rejects the grant or OCC reports `refresh_outcome_unkn
 An unknown outcome means the provider may have rotated the token. OCC stops
 renewal because reusing the old token can invalidate the grant.
 
-Disconnect the OAuth Source with the [Source DELETE operation](credential-sources.md#delete-a-source). OCC records the request and retires Proxy delivery copies before TokenService removes the grant.
+Disconnect the OAuth Source with the [Source DELETE operation](credential-sources.md#delete-a-source).
+With OCC custody, OCC records the request and retires Proxy delivery copies
+before TokenService removes the grant. With OpenShell custody, follow the
+[account retirement steps](credential-sources/openshell.md#retire-an-account)
+to stop local renewal and revoke the grant at the issuer.
 
 ## Reconnect an incompatible grant
 

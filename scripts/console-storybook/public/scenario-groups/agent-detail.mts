@@ -19,6 +19,7 @@ import type { createFixtureFetch } from "../preview-rules.mts";
 import type { servePluginDiscovery } from "../plugin-discovery-fixture.mts";
 import { click } from "../create-agent-form-data.mts";
 import {
+  calendarPlugin,
   pluginCapabilities,
   pluginDiscovery,
   pluginSelections,
@@ -334,6 +335,18 @@ export function createAgentDetailScenarios({
       pages: { initial: { plugins: [slackEntry], nextCursor: null } },
       details: { [slackPluginId]: { ...slackEntry, tools: [slackTool, slackSendTool] } },
     },
+  } satisfies Partial<AgentDetailScenario>;
+  const pluginsWhileLoading = {
+    ...slackMcpBase,
+    path: draft,
+    credentialSources: [],
+    pluginDiscovery: {
+      ...slackMcpBase.pluginDiscovery,
+      pages: {
+        initial: { plugins: [googleWorkspaceEntry, slackEntry], nextCursor: null },
+      },
+    },
+    rules: [{ suffix: "/plugins/capabilities", method: "GET", delayMs: 10_000, once: true }],
   } satisfies Partial<AgentDetailScenario>;
   const accountConsent = {
     ...slackMcpBase,
@@ -726,15 +739,19 @@ export function createAgentDetailScenarios({
         deployed: true,
         revisionHistory: 8,
         revisionPageSize: 3,
-        // Each older page takes 1.5 s, so its loading state can be seen.
-        rules: [{ suffix: "/revisions", queryParam: "cursor", delayMs: 1500 }],
+        // Leave time to return to the picker and highlight a version before the page arrives.
+        rules: [{ suffix: "/revisions", queryParam: "cursor", delayMs: 5000 }],
         description:
           "The version picker loads history one page at a time, newest first. Browsing does not deploy or roll back.",
         steps: [
           "Open Viewing version and check Draft, v8, v7, and v6. Selected for service identifies the service target.",
-          "Choose Load older versions. During the 1.5-second read the button keeps focus and ignores repeat activation.",
+          "Choose Load older versions. During the five-second read the button keeps focus and ignores repeat activation.",
           "When v5, v4, and v3 load, the button keeps focus. Load the final page; focus returns to Viewing version without changing the viewed version.",
           "Choose v6, then Open draft. Neither action changes the version selected for service.",
+          "Reload the story on Draft. Press Enter on Load older versions. During the five-second read, press Shift+Tab to return to Viewing version, then Alt+ArrowDown and ArrowDown to highlight v8.",
+          "Wait for v5, v4, and v3 to load. The menu stays open with v8 highlighted, and Configuration still shows Draft.",
+          "Press ArrowUp to highlight Draft, then Escape to close the menu without changing the viewed version.",
+          "Reset the story and highlight v8 again while the older versions load. Once they appear, press Enter to view v8.",
         ],
         gap: "The fixture uses three versions per page; the API default is 50.",
       },
@@ -1508,17 +1525,8 @@ export function createAgentDetailScenarios({
         gap: "The saved ChatGPT login, catalog responses, and Agent are simulated. This verifies Console recovery without installing a plugin or running an Agent.",
       },
       pluginsSearchWhileLoading: {
-        ...slackMcpBase,
+        ...pluginsWhileLoading,
         name: "Keep the plugin search while the catalog loads",
-        path: draft,
-        credentialSources: [],
-        pluginDiscovery: {
-          ...slackMcpBase.pluginDiscovery,
-          pages: {
-            initial: { plugins: [googleWorkspaceEntry, slackEntry], nextCursor: null },
-          },
-        },
-        rules: [{ suffix: "/plugins/capabilities", method: "GET", delayMs: 10_000, once: true }],
         description:
           "Type a search before the catalog is available, then close the picker. When you reopen it, the results match what you typed.",
         steps: [
@@ -1526,6 +1534,38 @@ export function createAgentDetailScenarios({
           "Wait about 10 seconds for the catalog check to finish, then reopen Configure plugins. Search plugins still shows Workspace, and the only result is Google Workspace.",
         ],
         gap: "The Agent, capabilities, and searchable catalog are simulated.",
+      },
+      pluginsConfiguredWhileLoading: {
+        ...pluginsWhileLoading,
+        name: "Keep configured plugins in view while the catalog loads",
+        agentPlugins: { [googleWorkspaceEntry.id]: { enabled: false } },
+        description:
+          "Filter or open a saved plugin while the catalog check is pending. The catalog can add its display name without moving you away from Configured.",
+        steps: [
+          "Select Plugins and open Configure plugins before the catalog check finishes. In Filter configured plugins, type goo. When Google Workspace appears, type gle. The field still contains google and Configured stays selected.",
+          "Reset the story and open the same picker. Open occ-plugin:google@1.0.0 without typing. Its details stay open when the heading changes to Google Workspace.",
+          "Reset and repeat either action, then choose Done and reopen the picker before the check finishes. The configured filter or details stay visible when the catalog arrives.",
+          "Reset and open the picker without interacting. It switches to Available when the catalog arrives. Reset again and choose Available explicitly to confirm that choice still works.",
+        ],
+        gap: "The saved Agent, capabilities, and catalog are simulated. This story does not save plugin selections.",
+      },
+      pluginsAvailableWhileLoading: {
+        group: "Pages/Agent detail",
+        name: "Choose Available while the curated catalog loads",
+        path: draft,
+        auth: null,
+        pluginDiscoveryCredential: "none",
+        pluginCapabilities,
+        pluginDiscovery,
+        agentPlugins: { [calendarPlugin.id]: { enabled: false } },
+        rules: pluginsWhileLoading.rules,
+        description:
+          "The saved Codex Agent has Calendar disabled. Choosing Available during the catalog check still loads the first page.",
+        steps: [
+          "Select Plugins, open Configure plugins, and choose Available before the check finishes.",
+          "Wait about 10 seconds. Calendar appears without selecting Load plugins.",
+        ],
+        gap: "The saved Agent, capabilities, and catalog are simulated. This story does not contact a provider or verify access to Calendar.",
       },
       slackMcpTools: {
         ...slackMcpBase,

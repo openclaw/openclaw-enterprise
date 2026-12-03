@@ -424,7 +424,19 @@ function validAuthorizationEvidence(value: unknown): value is AuthorizationEvide
   ].every((entries) => Array.isArray(entries) && entries.every(isNonEmptyString));
 }
 
-function validateConfiguration(value: unknown, depth = 0, path = ""): void {
+// Agent preflight wraps a Configuration write one level below the body root.
+const PREFLIGHT_CONFIGURATION_VALUES = ["configuration", "values"] as const;
+
+function extraJsonDepthBelow(operationId: string | undefined) {
+  return operationId === "validateAgentCreate" ? PREFLIGHT_CONFIGURATION_VALUES : undefined;
+}
+
+function validateConfiguration(
+  value: unknown,
+  extraLevelPath?: string,
+  depth = 0,
+  path = "",
+): void {
   // The JSON body parser already refuses deeper bodies; this keeps the rule for any other input.
   if (depth > MAX_JSON_BODY_DEPTH) {
     throw tooDeepFailure(path);
@@ -434,17 +446,19 @@ function validateConfiguration(value: unknown, depth = 0, path = ""): void {
   }
   if (Array.isArray(value)) {
     for (const [index, entry] of value.entries()) {
-      validateConfiguration(entry, depth + 1, `${path}/${index}`);
+      validateConfiguration(entry, undefined, depth + 1, `${path}/${index}`);
     }
     return;
   }
   for (const [key, entry] of Object.entries(value)) {
+    const entryPath = `${path}/${jsonPointer(key)}`;
     if (key === "__proto__" || key === "constructor" || key === "prototype") {
       throw failure(400, "INVALID_REQUEST", "The supplied configuration is invalid.", [
-        { path: cappedPath(`${path}/${jsonPointer(key)}`), code: "INVALID_VALUE" },
+        { path: cappedPath(entryPath), code: "INVALID_VALUE" },
       ]);
     }
-    validateConfiguration(entry, depth + 1, `${path}/${jsonPointer(key)}`);
+    const entryDepth = entryPath === extraLevelPath ? depth : depth + 1;
+    validateConfiguration(entry, extraLevelPath, entryDepth, entryPath);
   }
 }
 
@@ -876,7 +890,13 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     app.initialConfig.onConstructorPoisoning ?? "error",
   );
   app.addContentTypeParser("application/json", { parseAs: "string" }, (request, body, done) => {
-    const tooDeep = tooDeepJsonPath(body as string);
+    const operationId = (request.routeOptions.schema as DocumentedFastifySchema | undefined)
+      ?.operationId;
+    const tooDeep = tooDeepJsonPath(
+      body as string,
+      MAX_JSON_BODY_DEPTH,
+      extraJsonDepthBelow(operationId),
+    );
     if (tooDeep !== undefined) {
       done(tooDeepFailure(tooDeep), undefined);
       return;
@@ -1932,7 +1952,13 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     const params = request.params as Record<string, string>;
     const body = request.body as Record<string, unknown> | undefined;
     if (body !== undefined) {
-      validateConfiguration(body);
+      const extraLevelBelow = extraJsonDepthBelow(operation.operationId);
+      validateConfiguration(
+        body,
+        extraLevelBelow === undefined
+          ? undefined
+          : `/${extraLevelBelow.map(jsonPointer).join("/")}`,
+      );
     }
 
     // TODO(RFC-0034): Remove this guard when the ModelProvider implementation is available.

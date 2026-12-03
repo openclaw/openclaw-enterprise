@@ -3,7 +3,7 @@ import {
   injectionRequestMatch,
   isNativeStagedRepositoryRevision,
 } from "@openclaw-enterprise/contracts";
-import { admitsRepositoryWorkspace } from "../../sandbox/repository-workspace.ts";
+import { admitsRepositoryWorkspace } from "../../sandbox/openshell/repository-workspace.ts";
 import { runtimeAuditReplayVerifier } from "@openclaw-enterprise/audit";
 import { enabledChannelEntries } from "@openclaw-enterprise/occ";
 import { resolveChannelRouting } from "../../channel/routing.ts";
@@ -38,7 +38,7 @@ import type {
   ChannelProviderDriver,
   CredentialPolicyWithdrawalOptions,
 } from "@openclaw-enterprise/contracts";
-import { OpenShellSandboxConfigurationFailure } from "../../sandbox/openshell-sandbox-errors.ts";
+import { OpenShellSandboxConfigurationFailure } from "../../sandbox/openshell/errors.ts";
 import { networkPolicySpecToJson, resolverEgress } from "../../kubernetes/network-policy.ts";
 import { podQuotaFull, podQuotaRefusal } from "../../kubernetes/pod-quota.ts";
 import {
@@ -7359,7 +7359,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     if (revision.credentialDeployment && context?.existingHarnessOnly) {
       // The published Box must already be serving. Do not run ordinary
       // reconciliation, which can recreate inputs, pin a Pod or issue a release.
-      const { StrandsBoxSandboxDriver } = await import("../../sandbox/strands-box.ts");
+      const { StrandsBoxSandboxDriver } = await import("../../sandbox/strands-box/driver.ts");
       if (!(sandboxDriver instanceof StrandsBoxSandboxDriver)) {
         throw new DependencyUnavailableError(
           "This staged Sandbox cannot maintain a retained execution.",
@@ -19378,11 +19378,13 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
                     workspaceSetup,
                     required(configuration.workspace, "Initial workspace directory"),
                   )) +
-              gatewayLaunch(
-                configuration.gatewayManagedMode,
-                configuration.inspectedWorkspace ? configuration.revisionId : undefined,
-                configuration.nativeWorkerProfile !== undefined,
-              ),
+              (embedded
+                ? gatewayRuntimeEntrypoint(configuration.gatewayManagedMode, "embedded")
+                : gatewayLaunch(
+                    configuration.gatewayManagedMode,
+                    configuration.inspectedWorkspace ? configuration.revisionId : undefined,
+                    configuration.nativeWorkerProfile !== undefined,
+                  )),
           ),
         ];
       }
