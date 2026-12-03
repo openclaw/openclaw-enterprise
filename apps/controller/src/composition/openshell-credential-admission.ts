@@ -7,6 +7,7 @@ import {
   type ConnectionTemplateVersion,
   type CredentialInjectionRule,
   type DeploymentRequestMatch,
+  type DeploymentPolicy,
   type GitHubAppInstallationCredentialSource,
   type RepositoryNetworkGrant,
   type RepositoryNetworkPolicyCeiling,
@@ -38,6 +39,7 @@ import {
   openShellHostedPluginMethodLimits,
 } from "../drivers/sandbox/openshell/credential-policy.ts";
 import { openShellRepositoryMetadataRequest } from "../drivers/sandbox/openshell/git-network-policy.ts";
+import { openShellNetworkRouteMayOverlap } from "../drivers/sandbox/openshell/policy.ts";
 import { isGitHubAppSourceScopeCurrent } from "../drivers/token-service/github-app-source.ts";
 
 function templateAllowsRouteMethod(
@@ -64,10 +66,41 @@ function templateAllowsRouteMethod(
   );
 }
 
+// The compile refuses a credential route that an Installation default network rule may reach,
+// unless the model route owns that host and port; name the direct route it refused for that.
+function directRouteDefaultsReason(
+  policy: DeploymentPolicy,
+  defaults: unknown,
+): string | undefined {
+  const requests = (kind: "model" | "credential_source") =>
+    policy.bindings
+      .filter(({ consumer }) => consumer.kind === kind)
+      .flatMap(({ bindingRef, projection }) =>
+        (
+          policy.injectionPolicies.find((entry) => entry.bindingRef === bindingRef)
+            ?.allowedRequests ?? []
+        ).map(({ host, ports }) => ({
+          environment: projection.environment,
+          host: host.toLowerCase(),
+          port: ports[0]?.from ?? 0,
+        })),
+      );
+  const model = requests("model");
+  const reached = requests("credential_source").find(
+    ({ host, port }) =>
+      !model.some((route) => route.host === host && route.port === port) &&
+      openShellNetworkRouteMayOverlap(defaults, { host, port }),
+  );
+  return (
+    reached &&
+    `An Installation default network rule already reaches ${reached.host}, which the direct credential Source bound to ${reached.environment} approves. Remove that host from the Source's Template, or ask an Installation administrator to remove it from the Sandbox defaults.`
+  );
+}
+
 /** Qualify the installed native pair against the complete admitted deployment policy. */
 export const supportsOpenShellCredentialDeployment: NonNullable<
   ControllerOptions["supportsCredentialDeployment"]
-> = ({ sandbox, proxy, policy, templates }): boolean => {
+> = ({ sandbox, proxy, policy, templates, explain }): boolean => {
   if (
     !(sandbox instanceof OpenShellSandboxDriver) ||
     !(proxy instanceof OpenShellCredentialProxyDriver) ||
@@ -82,11 +115,21 @@ export const supportsOpenShellCredentialDeployment: NonNullable<
     return false;
   }
   try {
-    const { credentialRoutes } = compileOpenShellCredentialPolicy(
-      policy,
-      sandbox.admitNetworkPolicy([], 1).defaults,
-      proxy.nativeSourceOwner,
-    );
+    const defaults = sandbox.admitNetworkPolicy([], 1).defaults;
+    let credentialRoutes: ReturnType<typeof compileOpenShellCredentialPolicy>["credentialRoutes"];
+    try {
+      ({ credentialRoutes } = compileOpenShellCredentialPolicy(
+        policy,
+        defaults,
+        proxy.nativeSourceOwner,
+      ));
+    } catch {
+      const reason = directRouteDefaultsReason(policy, defaults);
+      if (reason !== undefined) {
+        explain?.(reason);
+      }
+      return false;
+    }
     // OpenShell also accepts HEAD for a GET rule unless deny_rules explicitly blocks HEAD.
     // Direct credential_source GET-only routes emit explicit HEAD deny_rules via
     // openShellHostedPluginMethodLimits; check any remaining GET route against the Source's Template.

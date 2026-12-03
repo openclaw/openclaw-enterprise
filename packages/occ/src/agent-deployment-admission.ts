@@ -25,6 +25,7 @@ import {
   isSourceProviderPresetId,
   modelProviderRequestApproved,
   normalizeOpenClawConfigEnvironmentKey,
+  pathCovered,
   sandboxNetworkGrantsWithinCeiling,
   validRequestPath,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
@@ -312,6 +313,53 @@ function stripPortFromRanges(
     }
   }
   return remaining;
+}
+
+function directRoutesOverlap(left: DeploymentRequestMatch, right: DeploymentRequestMatch): boolean {
+  const leftPath = left.requestPolicy?.path;
+  const rightPath = right.requestPolicy?.path;
+  return (
+    left.host.toLowerCase() === right.host.toLowerCase() &&
+    isDeepStrictEqual(left.ports, right.ports) &&
+    leftPath !== undefined &&
+    rightPath !== undefined &&
+    (pathCovered(leftPath, rightPath) || pathCovered(rightPath, leftPath))
+  );
+}
+
+// The OpenShell Sandbox keeps the Workspace route's host and port, on every path, for node
+// enrollment, so a direct route there is admitted but never confirmed ready. Name it instead.
+function refuseDirectWorkspaceRoute(
+  workspaceEndpoint: string | undefined,
+  policy: AgentRevision["credentialDeployment"],
+  directBindings: readonly DirectTemplateCredentialBinding[],
+): void {
+  if (workspaceEndpoint === undefined || policy === undefined) {
+    return;
+  }
+  const endpoint = new URL(workspaceEndpoint);
+  const host = endpoint.hostname.toLowerCase();
+  const port =
+    endpoint.port === "" ? (endpoint.protocol === "ws:" ? 80 : 443) : Number(endpoint.port);
+  for (const { source } of directBindings) {
+    const requests =
+      policy.injectionPolicies.find(
+        ({ bindingRef }) => bindingRef === `credential_source:${source.id}`,
+      )?.allowedRequests ?? [];
+    if (
+      requests.some(
+        (request) =>
+          "binary" in request &&
+          request.binary === ANY_EXECUTABLE &&
+          request.host.toLowerCase() === host &&
+          request.ports.some(({ from, to }) => from <= port && port <= to),
+      )
+    ) {
+      throw new ResourceStateConflictError(
+        `The direct credential Source ${JSON.stringify(source.name)} approves ${host}, the Installation's Workspace route host. Remove that host from its Template or remove the binding.`,
+      );
+    }
+  }
 }
 
 function expandEnvironmentNames(rawName: string): readonly string[] {
@@ -698,6 +746,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     const agentCeiling: DeploymentRequestMatch[] = [];
     // Hosts whose saved exact additions lose port 443 to the direct credential routes.
     const replacedL4Port443 = new Set<string>();
+    const directRoutes: { name: string; requests: readonly DeploymentRequestMatch[] }[] = [];
     const directNetwork = new Set<DeploymentRequestMatch>();
     const environments = new Set<string>();
     function reserveEnvironment(name: string): void {
@@ -843,6 +892,19 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         for (const request of allowedNetworkRequests) {
           directNetwork.add(request);
         }
+        // OpenShell selects a credential by endpoint path, so two direct routes on one host and
+        // port need disjoint paths. The compile refuses the pair too, but only generically.
+        for (const earlier of directRoutes) {
+          const shared = allowedNetworkRequests.find((request) =>
+            earlier.requests.some((other) => directRoutesOverlap(request, other)),
+          );
+          if (shared) {
+            throw new ResourceStateConflictError(
+              `The direct credential Sources ${JSON.stringify(earlier.name)} and ${JSON.stringify(source.name)} approve overlapping paths on ${shared.host}. Make their Template paths disjoint or remove one binding.`,
+            );
+          }
+        }
+        directRoutes.push({ name: source.name, requests: allowedNetworkRequests });
       }
       // A public request must not share a destination with a direct route. The compile would
       // refuse the pair too, but only with its generic message; this check names the cause.
@@ -1994,6 +2056,11 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         servicePrincipalId: lockedAgent.servicePrincipalId,
         createdAt,
       };
+      refuseDirectWorkspaceRoute(
+        compute.getGatewayEndpoint?.(revisionDraft),
+        credentialDeployment,
+        admittedSources.directBindings,
+      );
       if (
         revisionDraft.gatewayManagedMode === true &&
         compute.supportsGatewayManagedMode !== true

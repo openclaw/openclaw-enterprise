@@ -5494,6 +5494,110 @@ test(
           200,
         );
 
+        // A refused direct route names its cause: the operator must learn which Source and host
+        // to change. Each Agent binds the model Source plus the direct Sources under test.
+        const directSourceFor = async (name: string, host: string, path: string) => {
+          const template = (
+            await directRequest(
+              "POST",
+              "/connection-templates",
+              {
+                namespaceId: directNamespaceId,
+                displayName: name,
+                mode: "static",
+                destinations: [{ method: "GET", host, port: 443, path }],
+              },
+              201,
+            )
+          ).data;
+          return createDirectStaticSource(name, { connectionTemplateId: template.id });
+        };
+        const deployWithDirect = async (
+          credentialSources: { sourceId: string; environment: string }[],
+          expectedStatus: number,
+        ) => {
+          const agent = (
+            await directRequest(
+              "POST",
+              `${directBase}/agents`,
+              {
+                name: `Direct refusal ${randomUUID()}`,
+                configurationId: openclawConfigurationId,
+                executionMode: "dedicated",
+                harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+                credentialSources: [{ sourceId: modelSource.id }, ...credentialSources],
+              },
+              201,
+            )
+          ).data;
+          return directRequest(
+            "POST",
+            `${directBase}/agents/${agent.id}/deploy`,
+            {},
+            expectedStatus,
+            defaultOpenShellApp,
+          );
+        };
+        const crm = { sourceId: crmSource.id, environment: "CRM_API_TOKEN" };
+        const contactsSource = await directSourceFor(
+          "CRM Contacts Source",
+          "api.crm.example",
+          "/v1/contacts/**",
+        );
+        const reportsSource = await directSourceFor(
+          "CRM Reports Source",
+          "api.crm.example",
+          "/v2/**",
+        );
+        // OpenShell selects the credential by endpoint path, so the two Sources' paths must be
+        // disjoint on one host.
+        const overlapping = await deployWithDirect(
+          [crm, { sourceId: contactsSource.id, environment: "CRM_CONTACTS_TOKEN" }],
+          409,
+        );
+        for (const cause of ['"CRM Direct Source"', '"CRM Contacts Source"', "api.crm.example"]) {
+          assert.ok(overlapping.error.message.includes(cause), overlapping.error.message);
+        }
+        // Disjoint paths on one host still deploy, beside the Installation default rule for
+        // baseline.example.test, which reaches another host.
+        await deployWithDirect(
+          [crm, { sourceId: reportsSource.id, environment: "CRM_REPORTS_TOKEN" }],
+          202,
+        );
+
+        // The Sandbox keeps the Installation's Workspace route host for node enrollment, so a
+        // direct route there could never become ready.
+        const workspaceSource = await directSourceFor(
+          "Workspace Host Source",
+          "agents.example.test",
+          "/v1/**",
+        );
+        const workspace = await deployWithDirect(
+          [{ sourceId: workspaceSource.id, environment: "WORKSPACE_TOKEN" }],
+          409,
+        );
+        for (const cause of ['"Workspace Host Source"', "agents.example.test", "Workspace route"]) {
+          assert.ok(workspace.error.message.includes(cause), workspace.error.message);
+        }
+
+        // An Installation default network rule already reaches baseline.example.test, so the
+        // Sandbox could not limit that host to the Template's requests.
+        const baselineSource = await directSourceFor(
+          "Baseline Host Source",
+          "baseline.example.test",
+          "/v1/**",
+        );
+        const shadowedByDefault = await deployWithDirect(
+          [{ sourceId: baselineSource.id, environment: "BASELINE_TOKEN" }],
+          409,
+        );
+        for (const cause of ["Installation default", "baseline.example.test", "BASELINE_TOKEN"]) {
+          assert.ok(
+            shadowedByDefault.error.message.includes(cause),
+            shadowedByDefault.error.message,
+          );
+        }
+
         // An explicitly unsupported Sandbox/Proxy pair fails closed cleanly (409), while default
         // OpenShell composition (supportsOpenShellCredentialDeployment) admits direct bindings (202).
         const unsupportedController = buildStagedController({
