@@ -65,7 +65,7 @@ Validation names failed fields and checks. Stale or denied requests retain resou
 `internal/occclient/transport.go:APIError.Error` prints up to 32 escaped details without Unicode controls.
 
 Model admission derives the preset or Template requests for every process
-(`/**`) when the Installation ceiling lists their hosts. Revisions
+(`/**`); the Installation ceiling does not gate them. Revisions
 store separate network and injection policies. [Source status](../reference/credential-sources.md#implementation-status)
 
 `packages/occ/src/sandbox-policy.ts:updateAgentSandboxPolicy` requires Agent

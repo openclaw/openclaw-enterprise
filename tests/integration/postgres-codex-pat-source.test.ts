@@ -94,18 +94,13 @@ test(
     });
     assert.ok(runtime.credentialDeliveryRegistration);
     assert.equal(Object.hasOwn(runtime.installation.drivers, "credential_gateway"), false);
-    const grants = ["auth.openai.com", "chatgpt.com", "api.openai.com"].map((host, index) => ({
-      id: `codex-pat-${index}`,
-      binary: OPEN_SHELL_CODEX_BINARIES[0],
-      host,
-      ports: [{ from: 443, to: 443 }],
-    }));
     const native = new OpenClawController(controller.installation, {
       state,
       ...installationControllerOptions(runtime.installation),
       credentialSourceDelivery: credentialSourceDeliveryBinding(runtime),
       namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
-      sandboxNetworkPolicyCeiling: grants,
+      // The preset approves the model and account requests without a ceiling entry.
+      sandboxNetworkPolicyCeiling: [],
       iamConfiguration: controllerIAMConfiguration(defaultUsersIAM()),
       backends: runtime.installation.backend,
       recordOperations: true,

@@ -213,8 +213,8 @@ request POST "$base/agents/$agent/runtime-credentials" --data '{}' > "$RUN_DIR/t
 ```
 
 OCC derives the first-deployment network grants for Codex OAuth, Codex PAT,
-and OpenAI API keys when the Installation ceiling lists the preset hosts. Every
-process in the Sandbox can use them. See the exact requests for
+and OpenAI API keys without an Installation ceiling entry. Every process in the
+Sandbox can use them. See the exact requests for
 [Codex OAuth](../../reference/credential-sources.md#codex-account-model-requests),
 [Codex PAT](../../reference/credential-sources/managed-static.md#codex-pat),
 and [OpenAI API keys](../../reference/credential-sources/managed-static.md#openai-api-key).

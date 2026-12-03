@@ -138,7 +138,7 @@ For [OpenShell custody](../reference/credential-sources/openshell.md), `apps/con
 
 Worker authenticates the Box launcher and verifies access and projections before release. Box reads direct tokens from `credsd://api_<N>`, keeping them out of the launcher environment. Static tokens stay fixed in `-material` without `expires_at`. Box reloads OAuth from `-refresh`. Each complete mounted file (`material.json` or `tokens.json`) must fit within 64 KiB.
 
-For every process in the Sandbox, admission freezes [three OAuth requests](../reference/credential-sources.md#codex-account-model-requests) or [seven base PAT requests](../reference/credential-sources/managed-static.md#codex-pat) within the Installation ceiling. [Enabled hosted plugins](agent-plugins.md#2-admit-an-immutable-plugin-deployment) add exact requests for managed PATs. Both use placeholders. Worker projects trusted OAuth account metadata.
+For every process in the Sandbox, admission freezes [three OAuth requests](../reference/credential-sources.md#codex-account-model-requests) or [seven base PAT requests](../reference/credential-sources/managed-static.md#codex-pat). [Enabled hosted plugins](agent-plugins.md#2-admit-an-immutable-plugin-deployment) add exact requests for managed PATs. Both use placeholders. Worker projects trusted OAuth account metadata.
 
 Sandbox rejects overlapping public routes and unsupported broad Plugin grants. [Managed MCP](../reference/drivers/credential-proxy.md) limits RPCs and tools to the approved endpoint. For Git, Proxy checks the full policy, allowing name-only rules for approved attached Providers. OpenShell derives each policy request ID from the Agent revision and Sandbox resource version. Compute waits for Sandbox policy and Proxy readiness.
 
@@ -236,6 +236,8 @@ For retry failures, check the audit and `credential.resolution_failed` or `crede
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-03 17:45: For administrators: the Installation network ceiling no longer gates model credential routes on OpenShell.
 
 - 2026-12-03 17:30: Let every OpenShell process use the model routes.
 

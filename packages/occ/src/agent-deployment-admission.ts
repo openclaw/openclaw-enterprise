@@ -652,9 +652,9 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         replacedL4Ports.set(grant.host, (replacedL4Ports.get(grant.host) ?? new Set()).add(port));
       }
     }
-    // Credential routes on every executable: the Installation ceiling does not select one.
+    // Credential routes on every executable. The preset or Template approves them, so the
+    // Installation ceiling does not gate them.
     const anyExecutableNetwork = new Set<DeploymentRequestMatch>();
-    const modelNetwork: DeploymentRequestMatch[] = [];
     const environments = new Set<string>();
     function reserveEnvironment(name: string): void {
       const expanded = expandEnvironmentNames(name);
@@ -684,7 +684,6 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
             "A saved wildcard network rule covers the model credential host. Make the rule exact or remove it.",
           );
           anyExecutableNetwork.add(request);
-          modelNetwork.push(request);
         }
       }
       bindings.push(binding);
@@ -856,15 +855,6 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
             ? allowedNetwork
             : network.filter((request) => !anyExecutableNetwork.has(request)),
           wholeAgent ? agentCeiling : dependencies.sandboxNetworkPolicyCeiling,
-        ) &&
-        // The Installation ceiling must still list each model host and port, for any executable.
-        modelNetwork.every((request) =>
-          dependencies.sandboxNetworkPolicyCeiling.some((entry) =>
-            sandboxNetworkGrantsWithinCeiling(
-              [{ binary: entry.binary, host: request.host, ports: request.ports }],
-              [entry],
-            ),
-          ),
         ) &&
         dependencies.supportsCredentialDeployment?.({
           sandbox: delivery.sandbox,

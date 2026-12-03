@@ -13,8 +13,7 @@ In Create Agent, **Model credential** lists ready static model Sources with a ma
 ### OpenAI API key
 
 On OpenShell, a Dedicated Agent uses the preset’s exact requests with no saved
-network grant if the Installation ceiling lists the destination host and port. OCC
-renders them for every process in the Sandbox (`binaries: [{ path: "/**" }]`), so
+network grant and no Installation ceiling entry. OCC renders them for every process in the Sandbox (`binaries: [{ path: "/**" }]`), so
 a custom OpenClaw runtime needs no extra step. A saved exact rule for the host
 loses that port; a saved wildcard rule covering it blocks deployment.
 
@@ -43,9 +42,8 @@ base path, depending on the protocol. For example, a Responses base URL ending i
 `/api/v1` requires `POST /api/v1/responses`. OCC checks the exact request against
 the current Template, narrows any matching wildcard to that request, records
 `{ id, version }` on the revision's Source snapshot, and projects `OPENAI_API_KEY`
-as a Bearer credential. The Installation `sandboxNetworkPolicyCeiling` must list
-the request's host and port for any executable; every process in the Sandbox can
-use the request.
+as a Bearer credential. The Template approves the request; the Installation
+`sandboxNetworkPolicyCeiling` does not gate it. Every process in the Sandbox can use it.
 
 - **Dedicated Codex** uses `openai-responses` on any approved HTTPS port, resolved
   from Installation `runtime.modelProvider` or deployment `harnessOverrides.modelProvider`.
@@ -59,7 +57,7 @@ use the request.
 
 The native Proxy has a temporary transport exception for manually enrolled and
 ServiceAccount-issued Codex PATs. It can inject the PAT into a matching plaintext
-HTTP request on port 443. Deployment requires the Installation ceiling to list each host below on port 443; every process in the Sandbox can use the seven model and account requests. A dedicated Agent with an enabled hosted plugin can additionally use its PAT on the [selected Plugin Driver requests](../drivers/codex-plugin.md#hosted-requests-with-a-managed-pat) under the same transport exception.
+HTTP request on port 443. Every process in the Sandbox can use the seven model and account requests below; the Installation ceiling does not gate them. A dedicated Agent with an enabled hosted plugin can additionally use its PAT on the [selected Plugin Driver requests](../drivers/codex-plugin.md#hosted-requests-with-a-managed-pat) under the same transport exception.
 
 | Host              | Method | Path                                           |
 | ----------------- | ------ | ---------------------------------------------- |

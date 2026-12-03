@@ -6955,12 +6955,20 @@ test(
             agent.id,
             responses("https://llm.example.test:8443/v1", { supportsStandaloneWebSearch: true }),
           );
-          // The Installation ceiling still lists each model host and port, for any executable.
-          await assertRefused(
+          // The Template approves the model route; the Installation ceiling does not gate it.
+          const unceilinged = await deploy(
             agent.id,
             responses("https://unceilinged.example.test:8443/v1"),
-            "The staged model credential and network policy cannot be enforced.",
           );
+          const unceilingedRoute = modelRequest(
+            ANY_EXECUTABLE,
+            "unceilinged.example.test",
+            8443,
+            "/v1/responses",
+          );
+          assert.deepEqual(unceilinged.credentialDeployment?.networkAccessPolicy.allowed, [
+            unceilingedRoute,
+          ]);
         },
       );
 

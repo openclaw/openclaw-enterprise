@@ -23,11 +23,10 @@ controller, and Installation settings. Use the [Installation-change guide](produ
 for Secret and checksum handling only; do not apply its old-controller upgrade
 unchanged. Follow the [controller upgrade safeguards](production-upgrade.md#upgrade-the-control-plane).
 Select [TokenService and Credential Proxy](../../reference/drivers/selection.md#supported-selections).
-Include the required model provider endpoints (such as `api.openai.com:443`), with any
-executable, in [`sandboxNetworkPolicyCeiling`](../../reference/sandbox-policies.md);
-otherwise Agent deployments using TokenService and the native Credential Proxy fail
-with `409`. Every process in the Sandbox can use the model requests, so no Agent
-grant is needed (see [native model requests](../../reference/credential-sources/managed-static.md#native-model-requests)).
+Model provider endpoints need no entry in
+[`sandboxNetworkPolicyCeiling`](../../reference/sandbox-policies.md): the preset or
+Template approves them, and every process in the Sandbox can use them, so no Agent
+grant is needed either (see [native model requests](../../reference/credential-sources/managed-static.md#native-model-requests)).
 The migration drops Gateway Source records and clears their draft assignments;
 it does not transfer credentials or clean external Providers. Keep the OpenShell
 gateway service and unrelated credential material. After upgrade, enroll replacement
