@@ -22,9 +22,16 @@ Preparation copies public bootstrap SQL for the container. Cleanup removes
 the server and copy. It preserves unexpected or unconfirmed contents and
 reports cleanup failures. Verify ownership before manual removal.
 
-Preparation checks dependencies before creating the server. If pnpm reports
-an incompatible installation, run `pnpm install` in this checkout with the
-same pnpm and `CI` settings as the test run.
+If a complete lifecycle result reports `workspace-node-check-failed` in
+`lifecycle.phases.prepare.error.reason`, the workspace Node probe failed
+before PostgreSQL startup. Run `corepack pnpm exec node --version` in the
+same checkout and environment. If `OPENCLAW_CI_COREPACK_BIN` was set, use
+that executable instead of `corepack`.
+
+An empty Corepack cache can fail offline before pnpm starts. Populate the
+cache with the project-pinned pnpm before retrying offline. If pnpm reports
+an incompatible installation, run `pnpm install` with the same pnpm and
+`CI` settings as the test run.
 
 Use Docker Compose, or set `OCC_DOCKER_BIN` to the `podman` executable and
 configure its Compose provider. If you use standalone `podman-compose`, use a
