@@ -4,18 +4,26 @@ const { spawnSync } = require("node:child_process");
 // OpenClaw gives a tool the worker's tool data, not the worker environment. Run one
 // command with each direct Credential Source placeholder set under its binding's name.
 // Nothing is printed: a placeholder in tool output would reach the model request body.
+function parseObject(text) {
+  const value = JSON.parse(text);
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error();
+  }
+  return value;
+}
+
 function placeholders(toolData) {
   if (toolData === undefined) {
     return [];
   }
-  const record = JSON.parse(toolData).directCredentialPlaceholders;
+  const record = parseObject(toolData).directCredentialPlaceholders;
   if (record === undefined) {
     return [];
   }
   if (typeof record !== "string") {
     throw new Error();
   }
-  const entries = Object.entries(JSON.parse(record));
+  const entries = Object.entries(parseObject(record));
   for (const [name, value] of entries) {
     if (
       !/^[A-Z][A-Z0-9_]{0,127}$/.test(name) ||

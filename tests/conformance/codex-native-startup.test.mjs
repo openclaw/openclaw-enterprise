@@ -1473,6 +1473,8 @@ test("the direct credential reader refuses malformed tool data without echoing i
   for (const toolData of [
     "",
     "null",
+    "[]",
+    "7",
     `{"gitPlaceholder":"${gitPlaceholder}"`,
     JSON.stringify({
       gitPlaceholder,
@@ -1486,6 +1488,9 @@ test("the direct credential reader refuses malformed tool data without echoing i
       gitPlaceholder,
       directCredentialPlaceholders: JSON.stringify([crmPlaceholder]),
     }),
+    ...["[]", "7", "true", '""', "null"].map((record) =>
+      JSON.stringify({ directCredentialPlaceholders: record }),
+    ),
     JSON.stringify({ directCredentialPlaceholders: JSON.stringify({ crm: crmPlaceholder }) }),
     JSON.stringify({
       directCredentialPlaceholders: JSON.stringify({ CRM_API_TOKEN: "raw-secret" }),
