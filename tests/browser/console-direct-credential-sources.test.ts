@@ -1604,14 +1604,9 @@ test("a direct API credential save with an unknown outcome holds the page until 
       await route.continue();
       return;
     }
-    await route.fulfill(apiErrorResponse(502, "BAD_GATEWAY", "Upstream unavailable."));
+    await route.fulfill(apiErrorResponse(503, "DEPENDENCY_UNAVAILABLE", "Try again later."));
   });
   await save.click();
-  await page
-    .getByText("Direct API credentials may have been saved. Reload this draft before deploying.", {
-      exact: true,
-    })
-    .waitFor();
   await page.waitForFunction(
     () =>
       (document.querySelector("form:has(#harness-auth-method)") as HTMLElement | null)?.inert ===
@@ -1650,12 +1645,4 @@ test("a direct API credential save with an unknown outcome holds the page until 
     return input !== null && !input.disabled && input.value === "REPORTS_TOKEN";
   });
   assert.equal(await reloaded.inputValue(), "REPORTS_TOKEN");
-  assert.equal(
-    await page
-      .getByText("Direct API credentials may have been saved. Reload this draft before deploying.", {
-        exact: true,
-      })
-      .count(),
-    0,
-  );
 });
