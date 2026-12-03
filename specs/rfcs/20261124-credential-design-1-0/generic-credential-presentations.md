@@ -115,7 +115,7 @@ token and one binding. Each approved operation declares `authorization`.
 
 The clients must still produce requests their server accepts. A Driver can
 use runtime-specific settings to support those clients. For example,
-[Strands Box](../../../apps/controller/src/drivers/sandbox/strands-box-config.ts)
+[Strands Box](../../../apps/controller/src/drivers/sandbox/strands-box/config.ts)
 renders separate Git and REST routes for one binding.
 
 ## OpenShell support

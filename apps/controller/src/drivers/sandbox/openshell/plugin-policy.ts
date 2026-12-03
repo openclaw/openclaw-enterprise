@@ -2,26 +2,26 @@ import type { AgentRevision, HarnessWorkloadRequirements } from "@openclaw-enter
 import { SandboxRevisionUnsupportedError } from "@openclaw-enterprise/occ";
 import { asRecord, numericLastLabel } from "@openclaw-enterprise/utils";
 import { isDeepStrictEqual } from "node:util";
-import { openShellProviderName } from "../../backends/openshell.ts";
+import { openShellProviderName } from "../../../backends/openshell/backend.ts";
 import {
   openShellProfileEndpoint,
   type OpenShellGatewayClient,
-} from "./openshell-gateway-client.ts";
+} from "../../../backends/openshell/gateway-client.ts";
 import {
   eligibleGoogleOperations,
   googleDiscoveryRequests,
   googleScopeFromString,
   type GoogleRequestScope,
-} from "../plugin/google-workspace/operations.ts";
-import { managedPluginGuardVersion } from "../plugin/managed-request-policies.ts";
-import { wirePolicy } from "./openshell-middleware/openshell-wire-policy.ts";
+} from "../../plugin/google-workspace/operations.ts";
+import { managedPluginGuardVersion } from "../../plugin/managed-request-policies.ts";
+import { wirePolicy } from "./wire-policy.ts";
 import {
   managedCredentialBinding,
   managedPluginMiddleware,
   managedPluginMiddlewareAudience,
   managedPluginMiddlewareImplementation,
-} from "../plugin/managed-catalog.ts";
-import { managedGoogleInstall } from "../plugin/google-workspace/install.ts";
+} from "../../plugin/managed-catalog.ts";
+import { managedGoogleInstall } from "../../plugin/google-workspace/install.ts";
 
 const googleRequestRuleName = "oce-google-requests";
 

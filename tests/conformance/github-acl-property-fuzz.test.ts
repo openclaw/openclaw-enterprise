@@ -29,7 +29,7 @@ import {
 import { selectGitHubRequest } from "../../apps/controller/src/drivers/repo/github/access/routes/request-selection.ts";
 import type { GitHubTokenProfile } from "../../apps/controller/src/drivers/repo/github/access/types.ts";
 import { GitHubRepositoryPolicy } from "../../apps/controller/src/drivers/repo/github/policy.ts";
-import { compileOpenShellBoundGitRule } from "../../apps/controller/src/drivers/sandbox/openshell-git-network-policy.ts";
+import { compileOpenShellBoundGitRule } from "../../apps/controller/src/drivers/sandbox/openshell/git-network-policy.ts";
 
 // Deterministic Mulberry32 PRNG — seeded so every run exercises the exact same corpus with zero flakes.
 function createRng(seed: number) {

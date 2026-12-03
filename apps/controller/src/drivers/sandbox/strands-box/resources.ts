@@ -2,20 +2,20 @@ import type { KubernetesObject } from "@kubernetes/client-node";
 import type { SandboxHarnessContext } from "@openclaw-enterprise/contracts";
 import { sha256Hex } from "@openclaw-enterprise/utils";
 import { posix } from "node:path";
-import type { KubernetesGatewayRoutingOptions } from "../compute/kubernetes/index.ts";
-import { harnessWorkspacePreparationScript } from "../compute/kubernetes/harness/workspace-preparation.ts";
+import type { KubernetesGatewayRoutingOptions } from "../../compute/kubernetes/index.ts";
+import { harnessWorkspacePreparationScript } from "../../compute/kubernetes/harness/workspace-preparation.ts";
 import {
   NATIVE_HOOK_CREDENTIAL_DIRECTORY,
   RUNTIME_WRAPPER_COMMAND,
   splitBoxWorkspaceLaunch,
-} from "../compute/kubernetes/runtime-entrypoints.ts";
+} from "../../compute/kubernetes/runtime-entrypoints.ts";
 import {
   WORKSPACE_SETUP_RUNTIME,
   workspaceSetupVerifier,
-} from "../compute/workspace-setup-runtime.ts";
-import { nodeProgramArguments } from "../compute/node-program.ts";
-import { resolverEgress } from "../kubernetes/network-policy.ts";
-import { boxConfigFiles } from "./strands-box-config.ts";
+} from "../../compute/workspace-setup-runtime.ts";
+import { nodeProgramArguments } from "../../compute/node-program.ts";
+import { resolverEgress } from "../../kubernetes/network-policy.ts";
+import { boxConfigFiles } from "./config.ts";
 import {
   compileStockRoutes,
   GITHUB_GIT_ENV,
@@ -25,8 +25,8 @@ import {
   refuse,
   responsesRoute,
   stockModelDelivery,
-} from "./strands-box-model.ts";
-import type { StrandsBoxOptions } from "./strands-box.ts";
+} from "./model.ts";
+import type { StrandsBoxOptions } from "./driver.ts";
 
 const PRIVATE = [
   ".codex",

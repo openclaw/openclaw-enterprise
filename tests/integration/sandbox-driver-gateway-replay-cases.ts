@@ -6,8 +6,8 @@ import {
   type OpenShellSandboxCreateRequest,
   type OpenShellSandboxResponse,
   type OpenShellServiceResponse,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
-import type { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
+import type { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import type { AgentRevision, SandboxResourceRef } from "../../packages/contracts/src/index.ts";
 import { workspaceGatewayClient } from "./sandbox-workspace-gateway-fixture.ts";
 

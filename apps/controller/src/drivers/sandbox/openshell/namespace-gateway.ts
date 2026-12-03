@@ -1,6 +1,6 @@
 import { generateKeyPairSync, randomUUID } from "node:crypto";
-import { networkPolicyToSdk } from "../kubernetes/network-policy.ts";
-import { unsentManifestFields } from "../kubernetes/manifest-fields.ts";
+import { networkPolicyToSdk } from "../../kubernetes/network-policy.ts";
+import { unsentManifestFields } from "../../kubernetes/manifest-fields.ts";
 import { KubernetesObjectApi, PatchStrategy, type KubernetesObject } from "@kubernetes/client-node";
 import type {
   KubernetesNamespacedResource,

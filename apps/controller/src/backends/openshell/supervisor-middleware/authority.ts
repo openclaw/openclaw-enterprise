@@ -16,11 +16,11 @@ import {
 import type { EgressMaterialEvidence, EgressRefusal } from "@openclaw-enterprise/contracts";
 import { STREAM_LEASE_IDLE_MS } from "@openclaw-enterprise/occ";
 import { asRecord } from "@openclaw-enterprise/utils";
-import { OpenShellEgressIdentity } from "./openshell-identity.ts";
+import { OpenShellEgressIdentity } from "./identity.ts";
 import {
   advertisesOpenShellExecutionProfile,
   openShellExchangeCapabilities,
-} from "./openshell-exchange-capabilities.ts";
+} from "./exchange-capabilities.ts";
 
 type Wire = Record<string, unknown>;
 type AuthorityCall = {

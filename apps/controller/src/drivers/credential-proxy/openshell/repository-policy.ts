@@ -11,21 +11,21 @@ import {
 
 import { asRecord, sha256Hex } from "@openclaw-enterprise/utils";
 
-import { limitRepositoryApi } from "../repo/access/delivery.ts";
-import { githubPullRequestCreationRequest } from "../repo/github/access/registry.ts";
+import { limitRepositoryApi } from "../../repo/access/delivery.ts";
+import { githubPullRequestCreationRequest } from "../../repo/github/access/registry.ts";
 import {
   OPEN_SHELL_PROXY_CREDENTIAL_RULE_PREFIX,
   type OpenShellCredentialRoute,
-} from "../sandbox/openshell-credential-policy.ts";
+} from "../../sandbox/openshell/credential-policy.ts";
 import {
   openShellAgentNetworkRules,
   openShellNetworkRouteMayOverlap,
-} from "../sandbox/openshell-policy.ts";
-import { stagedCredentialPolicies } from "../sandbox/openshell-staged-credential-policy.ts";
+} from "../../sandbox/openshell/policy.ts";
+import { stagedCredentialPolicies } from "../../sandbox/openshell/staged-credential-policy.ts";
 import {
   OPEN_SHELL_GIT_CREDENTIAL_BINARIES,
   openShellGitServiceRules,
-} from "../sandbox/openshell-git-network-policy.ts";
+} from "../../sandbox/openshell/git-network-policy.ts";
 
 function checkedGrants(
   grants: readonly RepositoryNetworkGrant[],

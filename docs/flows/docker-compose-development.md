@@ -224,7 +224,7 @@ builds serial and runtime before smaller assets.
 
 `internal/occdev/openshell_k3d.go:upK3d`,
 `internal/occdev/openshell.go:prepareOpenShell`,
-`apps/controller/src/drivers/sandbox/openshell.ts:ensureNamespace`
+`apps/controller/src/drivers/sandbox/openshell/driver.ts:ensureNamespace`
 
 With `OCC_DEVELOPMENT_CONTROL_PLANE=kubernetes`, the launcher skips Compose.
 It pins K3s and OpenShell 0.1.11, installs PostgreSQL, OCE and one Gateway in
@@ -253,7 +253,7 @@ label, then ensures its owned Gateway Workspace. Startup waits for Namespace rea
 
 `internal/occdev/egress_k3d.go:protectedEgressSelection`,
 `internal/occdev/openshell_k3d.go:installDevelopmentPlatform`,
-`apps/controller/src/drivers/sandbox/openshell-gateway-client.ts:createClient`
+`apps/controller/src/backends/openshell/gateway-client.ts:createClient`
 
 `internal/occdev/openshell.go:installOpenShellGateway` enables native PKI,
 TLS, mTLS and authentication for every Kubernetes-only OpenShell installation.
