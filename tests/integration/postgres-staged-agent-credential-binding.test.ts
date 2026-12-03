@@ -10,6 +10,7 @@ import {
   KubernetesObjectApi,
   type V1ConfigMap,
   type V1Deployment,
+  type V1Secret,
 } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
 
 import { createPostgresAuthAccountProvisioner } from "../../apps/controller/src/auth/index.ts";
@@ -3075,10 +3076,6 @@ test(
       assert.deepEqual(await deploymentEffects(sourceId, targetAgent), before);
       return refused.json().error;
     };
-    const createCodexAgent = (prefix: string) =>
-      createDedicatedAgent(`${prefix} ${randomUUID()}`, {
-        configurationId: codexConfiguration.id,
-      });
 
     await t.test(
       "only the approved saved Agent can deploy a whole-Agent Responses Source",
@@ -3399,19 +3396,44 @@ test(
       },
     ] as const) {
       await t.test(name, async (subtest) => {
-        const approved = await createCodexAgent("Box AMD64 Codex");
+        // Rotate only this case's Source. Other Agents still use nativeSource.
+        const model =
+          mode === "pod-spec"
+            ? await createStaticSource("Box AMD64 model", { config: { provider_preset: "openai" } })
+            : nativeSource;
+        const createCodexAgent = () =>
+          createDedicatedAgent(`Box AMD64 Codex ${randomUUID()}`, {
+            configurationId: codexConfiguration.id,
+            sourceId: model.id,
+          });
+        const approved = await createCodexAgent();
         const box = await mountStockBox(
           subtest,
           stockBoxInstallation({
             arch: "amd64",
             providerHarness: mode,
             agentGrants: [
-              { profile: "openai-responses", agentId: approved.id, sourceId: nativeSource.id },
+              { profile: "openai-responses", agentId: approved.id, sourceId: model.id },
             ],
           }),
         );
-        if (mode === "pod-spec") {
-          await assertRefusedBoxDeploy(await createCodexAgent("Box AMD64 Codex"), box.app);
+        const replacement = mode === "pod-spec" ? randomUUID() : undefined;
+        const updateModel = async (secret: string) =>
+          remember(
+            await inject("PATCH", `${base}/credential-sources/${model.id}`, { secret }, box.app),
+          );
+        const assertUpdateRefused = async (secret: string) => {
+          const writes = core.calls.replaceNamespacedSecret;
+          const refused = await updateModel(secret);
+          assert.equal(refused.statusCode, 409);
+          const { code, message } = refused.json().error;
+          assert.ok(code === "RESOURCE_CONFLICT");
+          assert.ok(message === "The TokenService cannot complete this source operation.");
+          assert.equal(core.calls.replaceNamespacedSecret, writes);
+        };
+        if (replacement) {
+          material.push(replacement);
+          await assertRefusedBoxDeploy(await createCodexAgent(), box.app, model.id);
         }
 
         type Harness = Awaited<ReturnType<typeof attachStagedBoxKubernetesHarness>>;
@@ -3517,9 +3539,35 @@ test(
               const path = `${base}/agents/${approved.id}`;
               const held = mode === "pod-spec" && !previous ? harness.holdPodOnDelete() : undefined;
               const material = `${harness.harnessName}-material`;
-              const materialUid = harness.getObject("Secret", material)?.metadata?.uid;
+              const staged = harness.getObject<V1Secret>("Secret", material);
+              const materialUid = staged?.metadata?.uid;
               let firstStopId: string | undefined;
               try {
+                if (replacement && !previous) {
+                  await assertUpdateRefused(replacement);
+                }
+                if (replacement && previous) {
+                  // Read the new Pod's staged delivery independently of the owner's current value.
+                  assert.equal(staged?.immutable, true);
+                  assert.equal(staged?.metadata?.ownerReferences?.[0]?.uid, harness.podUid);
+                  const encoded = staged?.data?.["material.json"];
+                  assert.ok(encoded);
+                  let deliveries: Array<{ sourceId: string; value: string }>;
+                  try {
+                    ({ deliveries } = JSON.parse(Buffer.from(encoded, "base64").toString("utf8")));
+                  } catch {
+                    assert.fail("Invalid staged material (contents withheld)");
+                  }
+                  assert.equal(deliveries.length, 1);
+                  assert.ok(
+                    deliveries[0]?.sourceId === model.id,
+                    "expected the selected model Source",
+                  );
+                  assert.ok(
+                    deliveries[0]?.value === replacement,
+                    "expected the replacement model credential",
+                  );
+                }
                 const stop = held
                   ? `${path}/stop?expectedActiveRevisionId=${revision.id}`
                   : `${path}/stop`;
@@ -3544,7 +3592,10 @@ test(
                   assert.equal(harness.hasObject("Deployment", harness.harnessName), false);
                   assert.ok(materialUid);
                   assert.equal(harness.getObject("Secret", material)?.metadata?.uid, materialUid);
-                  const error = await assertRefusedBoxDeploy(approved, box.app);
+                  // Stop was accepted, but the old Pod and its credential copy still exist.
+                  assert.ok(replacement);
+                  await assertUpdateRefused(replacement);
+                  const error = await assertRefusedBoxDeploy(approved, box.app, model.id);
                   assert.equal(error.code, "RESOURCE_CONFLICT");
                   assert.equal(
                     error.message,
@@ -3584,6 +3635,12 @@ test(
         };
 
         const first = await deployAndStop();
+        if (replacement) {
+          // Once the old Pod and its material are gone, the same update can succeed.
+          const updated = await updateModel(replacement);
+          assert.equal(updated.statusCode, 200);
+          assert.ok(updated.json().data.id === model.id, "expected the same model Source");
+        }
         // Keep the saved Agent and the tenant objects left by Stop across revisions.
         const next = await deployAndStop(first.harness);
         assert.notEqual(next.revision.id, first.revision.id);

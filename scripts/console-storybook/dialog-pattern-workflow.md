@@ -89,6 +89,9 @@ open when the heading changes to **Google Workspace**. Repeat either action, clo
 the picker, and reopen it before the check finishes. The configured filter or
 details should remain visible. Reset again to check that an untouched picker
 switches to **Available** and that choosing **Available** explicitly still works.
+Reset, choose **Configured**, and open `occ-plugin:google@1.0.0` before the check
+finishes. Tab to **Enable plugin**. When the heading changes to **Google Workspace**,
+the focus ring should stay on the checkbox. Press Space to check it.
 Do not save plugin selections.
 
 In **Pages / Agent detail / Plugins Available While Loading**, select **Plugins**
