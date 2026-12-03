@@ -1267,7 +1267,12 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       throw new OpenShellCredentialDeliveryRefusedError();
     }
     try {
-      return openShellRepositoryDeploymentPolicy(context.revision, baseline, routes);
+      return openShellRepositoryDeploymentPolicy(
+        context.revision,
+        baseline,
+        routes,
+        this.nativeSourceOwner,
+      );
     } catch {
       throw new OpenShellCredentialDeliveryRefusedError();
     }
