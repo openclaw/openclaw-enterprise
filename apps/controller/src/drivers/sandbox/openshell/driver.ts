@@ -5655,6 +5655,7 @@ export class OpenShellSandboxDriver implements SandboxDriver {
       snapshot,
       undefined,
       this.nativeSourceOwner,
+      { allowRetainedOverlap: true },
     ).admitted;
     const admittedNetworks = asRecord(admitted.network_policies);
     const current = await client.getPolicyStatus(request, context.signal);
@@ -5757,7 +5758,9 @@ export class OpenShellSandboxDriver implements SandboxDriver {
       if (isAdmittedAgentAddition(admittedName, admittedValue)) {
         if (
           Object.hasOwn(currentNetworks, admittedName) &&
-          isCurrentAgentAddition(admittedName, currentNetworks[admittedName])
+          (isCurrentAgentAddition(admittedName, currentNetworks[admittedName]) ||
+            (!currentRemovable.has(admittedName) &&
+              sameOpenShellPolicy(currentNetworks[admittedName], admittedValue)))
         ) {
           retainedEntries.push([admittedName, currentNetworks[admittedName]]);
         }
@@ -5782,14 +5785,6 @@ export class OpenShellSandboxDriver implements SandboxDriver {
         "The current Sandbox policy differs from the admitted credential routes.",
       );
     }
-    const reduced = {
-      ...admitted,
-      network_policies: Object.fromEntries(
-        Object.entries(currentNetworks).filter(
-          ([name]) => currentRemovable.get(name) !== bindingRef,
-        ),
-      ),
-    };
     const overlapsSelected = (networks: Record<string, unknown>) =>
       selected.some((route) =>
         openShellNetworkRouteMayOverlap(
@@ -5797,6 +5792,25 @@ export class OpenShellSandboxDriver implements SandboxDriver {
           route,
         ),
       );
+    // Previously admitted revisions can carry a pre-upgrade credential-free L4 addition (such as a
+    // wildcard host rule) that overlaps the withdrawn route. Remove only exact admitted L4 rules
+    // that overlap the selected route so verified withdrawal and retirement succeed without
+    // permitting tampered or non-addition rules.
+    const isRetainedOverlappingAddition = (name: string, value: unknown): boolean =>
+      Object.hasOwn(admittedNetworks, name) &&
+      isAdmittedAgentAddition(name, admittedNetworks[name]) &&
+      sameOpenShellPolicy(value, admittedNetworks[name]) &&
+      overlapsSelected({ [name]: value });
+    const reduced = {
+      ...admitted,
+      network_policies: Object.fromEntries(
+        Object.entries(currentNetworks).filter(
+          ([name, value]) =>
+            currentRemovable.get(name) !== bindingRef &&
+            !isRetainedOverlappingAddition(name, value),
+        ),
+      ),
+    };
     if (overlapsSelected(reduced.network_policies)) {
       throw new SandboxNetworkPolicyConflictError(
         "The reduced Sandbox policy still permits the selected credential path.",
@@ -5866,6 +5880,9 @@ export class OpenShellSandboxDriver implements SandboxDriver {
     const attached = staged
       ? stagedAttachedBindings(context.revision, sandbox, this.nativeSourceOwner)
       : undefined;
+    const isRetainedRevisionSnapshot =
+      context.revision.sandboxPolicy !== undefined &&
+      isDeepStrictEqual(snapshot, context.revision.sandboxPolicy);
     let candidate = attached
       ? stagedCredentialPolicies(
           baseline,
@@ -5873,6 +5890,7 @@ export class OpenShellSandboxDriver implements SandboxDriver {
           snapshot,
           attached.activeBindingRefs,
           this.nativeSourceOwner,
+          { allowRetainedOverlap: isRetainedRevisionSnapshot },
         ).admitted
       : openShellPolicyCandidate(baseline, snapshot);
     if (
@@ -5894,6 +5912,7 @@ export class OpenShellSandboxDriver implements SandboxDriver {
         baseline,
         narrowOpenShellRepositoryRoutes(context.revision, routes),
         this.nativeSourceOwner,
+        { allowRetainedOverlap: isRetainedRevisionSnapshot },
       ).combined;
     }
     const status = await client.getPolicyStatus(request, context.signal);

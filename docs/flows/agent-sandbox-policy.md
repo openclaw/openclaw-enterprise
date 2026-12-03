@@ -69,12 +69,11 @@ requests when the Installation ceiling allows the stock executable. Revisions
 store separate network and injection policies. [Source status](../reference/credential-sources.md#implementation-status)
 
 `packages/occ/src/sandbox-policy.ts:updateAgentSandboxPolicy` requires Agent
-`manage_policy` and SandboxPolicy `update` and locks Namespace and Agent.
-Protected (`mode: "protected"`) and repository-bound standalone revisions refuse nonempty additions (`409 SANDBOX_POLICY_PROTECTED_EXECUTION`) and live apply. Standalone nonrepository revisions remain editable and live-applicable; OpenShell preserves staged credential routes and refuses overlapping additions. Protected dedicated Codex admits the Sandbox-approved
+`manage_policy` and SandboxPolicy `update` under Namespace and Agent locks.
+Protected (`mode: "protected"`) and repository-bound standalone revisions refuse nonempty additions (`409 SANDBOX_POLICY_PROTECTED_EXECUTION`) and live apply. Other standalone revisions remain editable and live-applicable; OpenShell preserves staged routes, rejects new overlaps, and keeps observation, withdrawal, and retirement for retained revisions. Protected dedicated Codex admits the Sandbox-approved
 [artifact subset](../reference/drivers/openshell-sandbox.md#protected-codex-artifact-rules).
-`checkedProtectedCodexArtifactPolicy` verifies its purpose, keys, Driver,
-version and empty additions before credential provisioning. That snapshot
-cannot be applied live. Unreadable scoped revisions report `protectedExecution: null`.
+`checkedProtectedCodexArtifactPolicy` verifies purpose, keys, Driver,
+version and empty additions before provisioning; it cannot apply live. Unreadable scoped revisions report `protectedExecution: null`.
 
 Both protected Codex compilers validate revision artifacts. `apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts`
 excludes ambient defaults. Sandbox checks Agent-owned workspace enrollment and returns

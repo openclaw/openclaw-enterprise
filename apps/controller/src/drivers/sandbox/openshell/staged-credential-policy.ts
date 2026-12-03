@@ -1,4 +1,8 @@
-import type { AgentRevision, SandboxPolicySnapshot } from "@openclaw-enterprise/contracts";
+import {
+  ANY_EXECUTABLE,
+  type AgentRevision,
+  type SandboxPolicySnapshot,
+} from "@openclaw-enterprise/contracts";
 import { SandboxNetworkPolicyConflictError } from "@openclaw-enterprise/occ";
 import { asRecord, sha256Hex } from "@openclaw-enterprise/utils";
 
@@ -63,6 +67,7 @@ export function stagedCredentialPolicies(
   snapshot: SandboxPolicySnapshot,
   activeBindingRefs?: ReadonlySet<string>,
   nativeSourceOwner = false,
+  options?: { readonly allowRetainedOverlap?: boolean },
 ): {
   readonly idle: Readonly<Record<string, unknown>>;
   readonly admitted: Readonly<Record<string, unknown>>;
@@ -136,40 +141,52 @@ export function stagedCredentialPolicies(
   );
   const additions = openShellAgentNetworkRules(snapshot.additions) as Record<string, unknown>;
   const original = { ...additions };
-  for (const grant of snapshot.additions) {
-    const name = `${AGENT_POLICY_PREFIX}${grant.id}`;
-    const rule = original[name];
-    for (const route of httpDestinations) {
-      if (!openShellNetworkRouteMayOverlap({ [name]: rule }, route)) {
-        continue;
-      }
-      const replaced = routes.find(
-        (candidate) =>
-          (candidate.binding.consumer.kind === "model" ||
-            candidate.binding.consumer.kind === "credential_source") &&
-          candidate.binary === grant.binary &&
-          candidate.host.toLowerCase() === grant.host.toLowerCase() &&
-          candidate.port === route.port,
-      );
-      if (
-        !replaced ||
-        (route.binary === grant.binary &&
-          (!("binding" in route) ||
-            (route.binding.consumer.kind !== "model" &&
-              route.binding.consumer.kind !== "credential_source"))) ||
-        snapshot.additions.filter((candidate) =>
-          openShellNetworkRouteMayOverlap(
-            {
-              [`${AGENT_POLICY_PREFIX}${candidate.id}`]:
-                original[`${AGENT_POLICY_PREFIX}${candidate.id}`],
-            },
-            replaced,
-          ),
-        ).length !== 1
-      ) {
-        throw new SandboxNetworkPolicyConflictError(
-          "The requested network additions overlap a staged credential route.",
-        );
+  if (options?.allowRetainedOverlap !== true) {
+    for (const grant of snapshot.additions) {
+      const name = `${AGENT_POLICY_PREFIX}${grant.id}`;
+      const rule = original[name];
+      for (const route of httpDestinations) {
+        if (!openShellNetworkRouteMayOverlap({ [name]: rule }, route)) {
+          continue;
+        }
+        const replaced =
+          routes.find(
+            (candidate) =>
+              (candidate.binding.consumer.kind === "model" ||
+                candidate.binding.consumer.kind === "credential_source") &&
+              candidate.binary === ANY_EXECUTABLE &&
+              candidate.host.toLowerCase() === grant.host.toLowerCase() &&
+              candidate.port === route.port,
+          ) ??
+          routes.find(
+            (candidate) =>
+              (candidate.binding.consumer.kind === "model" ||
+                candidate.binding.consumer.kind === "credential_source") &&
+              candidate.binary === grant.binary &&
+              candidate.host.toLowerCase() === grant.host.toLowerCase() &&
+              candidate.port === route.port,
+          );
+        if (
+          !replaced ||
+          ((route.binary === grant.binary || route.binary === ANY_EXECUTABLE) &&
+            (!("binding" in route) ||
+              (route.binding.consumer.kind !== "model" &&
+                route.binding.consumer.kind !== "credential_source"))) ||
+          (replaced.binary !== ANY_EXECUTABLE &&
+            snapshot.additions.filter((candidate) =>
+              openShellNetworkRouteMayOverlap(
+                {
+                  [`${AGENT_POLICY_PREFIX}${candidate.id}`]:
+                    original[`${AGENT_POLICY_PREFIX}${candidate.id}`],
+                },
+                replaced,
+              ),
+            ).length !== 1)
+        ) {
+          throw new SandboxNetworkPolicyConflictError(
+            "The requested network additions overlap a staged credential route.",
+          );
+        }
       }
     }
   }

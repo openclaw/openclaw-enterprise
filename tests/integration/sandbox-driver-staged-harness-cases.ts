@@ -49,6 +49,7 @@ import {
 } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import { openShellPolicyBaselineDigest } from "../../apps/controller/src/drivers/sandbox/openshell/policy.ts";
+import { stagedCredentialPolicies } from "../../apps/controller/src/drivers/sandbox/openshell/staged-credential-policy.ts";
 import { workspaceNodePathFor } from "../../apps/controller/src/drivers/sandbox/openshell/workspace-node-policy.ts";
 import {
   admitRepositoryNetworkPolicy,
@@ -938,6 +939,487 @@ export async function verifyStagedModelPolicyObservation(
     }
     gateway.getPolicyStatus = previousGetPolicyStatus;
     gateway.updatePolicy = previousUpdatePolicyForLegacy;
+    gateway.sandboxes.clear();
+    for (const [k, v] of savedSandboxes) {
+      gateway.sandboxes.set(k, v);
+    }
+    loaded = savedLoaded;
+  }
+
+  // Retained pre-upgrade compatibility: a previously admitted revision carrying an overlapping
+  // saved addition (alternate-binary grant on the model host or wildcard host covering the model
+  // route) must stay refused on fresh provisioning and live apply, while preserving verified
+  // observation, live cleanup to a disjoint snapshot, verified credential-route withdrawal, and
+  // stop/retirement in both legacy and managed service modes.
+  {
+    const savedSandboxes = new Map(gateway.sandboxes);
+    const savedLoaded = loaded;
+    const previousGetPolicyStatus = gateway.getPolicyStatus;
+    const previousUpdatePolicy = gateway.updatePolicy;
+    const previousGetSandboxConfig = gateway.getSandboxConfig;
+    const previousStopSandbox = gateway.stopSandbox;
+    const previousDeleteSandbox = gateway.deleteSandbox;
+
+    const curlOverlapGrant = {
+      id: "curl-model",
+      binary: "/usr/bin/curl",
+      host: grant.host,
+      ports: [
+        { from: 443, to: 443 },
+        { from: 8443, to: 8443 },
+      ],
+    };
+    const altBinaryRevision: AgentRevision = {
+      ...revision,
+      id: "rev_00000000-0000-4000-8000-000000000097",
+      sandboxPolicy: driver.admitNetworkPolicy(
+        [curlOverlapGrant],
+        1,
+        revision.sandboxPolicy!.defaults,
+      ),
+    };
+    const altBinaryContext = { ...context, revision: altBinaryRevision };
+    const altBinaryRef = driver.harnessResource(altBinaryContext);
+
+    // 1. Fresh provisioning of the overlapping revision must fail closed.
+    gateway.sandboxes.clear();
+    await assert.rejects(
+      driver.provisionStagedHarness(altBinaryContext),
+      /overlap a staged credential route/,
+    );
+    assert.equal(gateway.sandboxes.size, 0);
+
+    // Reconstruct the pre-upgrade retained Sandbox and its creation-time idle/admitted policies.
+    const preUpgradeAltPolicies = stagedCredentialPolicies(
+      idle,
+      altBinaryRevision,
+      altBinaryRevision.sandboxPolicy!,
+      undefined,
+      nativeSourceOwner,
+      { allowRetainedOverlap: true },
+    );
+    const preUpgradeAltIdle = preUpgradeAltPolicies.idle as Record<string, unknown> & {
+      network_policies: Record<string, unknown>;
+    };
+    const preUpgradeAltAdmitted = preUpgradeAltPolicies.admitted as Record<string, unknown> & {
+      network_policies: Record<string, unknown>;
+    };
+    const preUpgradeExtraName = Object.keys(preUpgradeAltIdle.network_policies).find((name) =>
+      name.startsWith("oce-staged-extra-"),
+    );
+    assert.ok(
+      preUpgradeExtraName,
+      "pre-upgrade alternate-binary grant with port 8443 must emit an oce-staged-extra-* fragment",
+    );
+    const preUpgradeAltSandboxId = "11111111-1111-4111-8a11-111111111097";
+    const preUpgradeAltSandbox = storedSandbox(
+      {
+        name: altBinaryRef.resourceName,
+        workspace: sandbox.workspace!,
+        labels: sandbox.labels,
+        annotations: {
+          ...sandbox.annotations,
+          "openclaw.dev/revision-id": altBinaryRevision.id,
+          ...(mode === "service"
+            ? {
+                "openclaw.dev/managed-policy-baseline-v1": openShellPolicyBaselineDigest(
+                  preUpgradeAltIdle,
+                  false,
+                ),
+              }
+            : {}),
+        },
+        spec: {
+          ...sandbox.spec!,
+          policy: structuredClone(preUpgradeAltIdle),
+          providers: [provider],
+        },
+      },
+      {
+        id: preUpgradeAltSandboxId,
+        resourceVersion: "1",
+        phase: "SANDBOX_PHASE_READY",
+      },
+    );
+    gateway.sandboxes.set(preUpgradeAltSandbox.name, preUpgradeAltSandbox);
+    let retainedPolicy: Record<string, unknown> = structuredClone(preUpgradeAltAdmitted);
+    let retainedPolicyVersion = 1;
+    let stopCalls = 0;
+    let deleteCalls = 0;
+    gateway.getPolicyStatus = async () => ({
+      policy: retainedPolicy,
+      version: retainedPolicyVersion,
+      activeVersion: retainedPolicyVersion,
+      state: "POLICY_STATUS_LOADED",
+    });
+    gateway.updatePolicy = async ({ policy }) => {
+      retainedPolicy = structuredClone(policy);
+      retainedPolicyVersion++;
+    };
+    gateway.getSandboxConfig = async (workspace) => {
+      const effective = structuredClone(retainedPolicy) as {
+        network_policies: Record<string, { endpoints: Record<string, unknown>[] }>;
+      };
+      for (const rule of Object.values(effective.network_policies)) {
+        for (const endpoint of rule.endpoints) {
+          if (endpoint.credential_binding !== undefined) {
+            endpoint.provider_credentialed = true;
+          }
+        }
+      }
+      return {
+        workspace,
+        policy: effective,
+        version: retainedPolicyVersion,
+        configuration_admitted: true,
+      };
+    };
+    gateway.stopSandbox = async ({ name }) => {
+      stopCalls++;
+      const current = gateway.sandboxes.get(name)!;
+      const stopped = { ...current, phase: "SANDBOX_PHASE_STOPPED" };
+      gateway.sandboxes.set(name, stopped);
+      return stopped;
+    };
+    gateway.deleteSandbox = async ({ name }) => {
+      deleteCalls++;
+      gateway.sandboxes.delete(name);
+    };
+
+    // 2. Observation succeeds on the retained pre-upgrade revision, while observing a NEW
+    // overlapping snapshot or live-applying ANY overlapping snapshot stays rejected.
+    assert.equal(
+      (await driver.observeNetworkPolicy(altBinaryContext, altBinaryRevision.sandboxPolicy!))
+        .matches,
+      true,
+    );
+    const newOverlapSnapshot = driver.admitNetworkPolicy(
+      [
+        {
+          id: "new-wild",
+          binary: "/usr/bin/curl",
+          host: "*.openai.com",
+          ports: [{ from: 443, to: 443 }],
+        },
+      ],
+      2,
+      revision.sandboxPolicy!.defaults,
+    );
+    await assert.rejects(
+      driver.observeNetworkPolicy(altBinaryContext, newOverlapSnapshot),
+      /overlap a staged credential route/,
+    );
+    await assert.rejects(
+      driver.applyNetworkPolicy(altBinaryContext, {
+        snapshot: altBinaryRevision.sandboxPolicy!,
+        expectedProviderVersion: "1",
+        operationId: randomUUID(),
+      }),
+      /overlap a staged credential route/,
+    );
+    await assert.rejects(
+      driver.applyNetworkPolicy(altBinaryContext, {
+        snapshot: newOverlapSnapshot,
+        expectedProviderVersion: "1",
+        operationId: randomUUID(),
+      }),
+      /overlap a staged credential route/,
+    );
+
+    // 3. Operators can remediate the retained Sandbox live by applying a clean snapshot.
+    await driver.applyNetworkPolicy(altBinaryContext, {
+      snapshot: clearedSnapshot,
+      expectedProviderVersion: "1",
+      operationId: randomUUID(),
+    });
+    assert.equal(
+      (await driver.observeNetworkPolicy(altBinaryContext, clearedSnapshot)).matches,
+      true,
+    );
+    assert.equal(
+      (await driver.observeNetworkPolicy(altBinaryContext, altBinaryRevision.sandboxPolicy!))
+        .matches,
+      false,
+    );
+
+    // 4. Verified credential-route withdrawal succeeds on the unchanged retained Sandbox,
+    // preserves its non-overlapping 8443 fragment, and is idempotent on replay.
+    retainedPolicy = structuredClone(preUpgradeAltAdmitted);
+    const altWithdrawVersion = retainedPolicyVersion;
+    await driver.withdrawStagedCredentialRoute(
+      altBinaryContext,
+      preUpgradeAltSandboxId,
+      binding.bindingRef,
+    );
+    assert.equal(retainedPolicyVersion, altWithdrawVersion + 1);
+    assert.ok((retainedPolicy.network_policies as Record<string, unknown>)[preUpgradeExtraName]);
+    assert.equal(
+      Object.keys(retainedPolicy.network_policies as Record<string, unknown>).some((name) =>
+        name.startsWith("oce-staged-http-"),
+      ),
+      false,
+    );
+    await driver.withdrawStagedCredentialRoute(
+      altBinaryContext,
+      preUpgradeAltSandboxId,
+      binding.bindingRef,
+    );
+    assert.equal(retainedPolicyVersion, altWithdrawVersion + 1);
+
+    // 5. Stop/retirement succeeds cleanly on the retained pre-upgrade Sandbox.
+    await driver.cleanup({ ...context, revision: altBinaryRevision });
+    if (mode === "service") {
+      assert.equal(stopCalls, 1);
+      assert.equal(
+        gateway.sandboxes.get(preUpgradeAltSandbox.name)?.phase,
+        "SANDBOX_PHASE_STOPPED",
+      );
+    } else {
+      assert.equal(deleteCalls, 1);
+      assert.equal(gateway.sandboxes.size, 0);
+    }
+
+    // Now verify a retained pre-upgrade revision carrying a wildcard host addition (`*.openai.com`)
+    // beside both the model binding and an independent direct binding.
+    const wildcardGrant = {
+      id: "wild-model",
+      binary: "/usr/bin/curl",
+      host: "*.openai.com",
+      ports: [{ from: 443, to: 443 }],
+    };
+    const directBinding = {
+      bindingRef: "credential_source:cs_wild_direct",
+      sourceRef: {
+        kind: "credential_source" as const,
+        namespaceId: revision.namespaceId,
+        id: "cs_wild_direct",
+      },
+      consumer: { kind: "credential_source" as const, sourceId: "cs_wild_direct" },
+      projection: { environment: "DIRECT_TOKEN" },
+    };
+    const directRequest = {
+      binary: "/usr/bin/curl",
+      host: "api.direct.example.test",
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http" as const, method: "GET", path: "/user" },
+    };
+    const wildcardRevision: AgentRevision = {
+      ...revision,
+      id: "rev_00000000-0000-4000-8000-000000000096",
+      sandboxPolicy: driver.admitNetworkPolicy(
+        [wildcardGrant],
+        1,
+        revision.sandboxPolicy!.defaults,
+      ),
+      credentialDeployment: {
+        ...revision.credentialDeployment!,
+        networkAccessPolicy: {
+          allowed: [...revision.credentialDeployment!.networkAccessPolicy.allowed, directRequest],
+        },
+        bindings: [...revision.credentialDeployment!.bindings, directBinding],
+        injectionPolicies: [
+          ...revision.credentialDeployment!.injectionPolicies,
+          {
+            bindingRef: directBinding.bindingRef,
+            allowedRequests: [{ ...directRequest, presentation: { header: "authorization" } }],
+          },
+        ],
+      },
+    };
+    const wildcardContext = { ...context, revision: wildcardRevision };
+    const wildcardRef = driver.harnessResource(wildcardContext);
+    const wildcardDirectProvider = nativeSourceOwner
+      ? openShellProviderName(directBinding.sourceRef.id)
+      : openShellCredentialProviderName(directBinding);
+
+    gateway.sandboxes.clear();
+    await assert.rejects(
+      driver.provisionStagedHarness(wildcardContext),
+      /overlap a staged credential route/,
+    );
+    assert.equal(gateway.sandboxes.size, 0);
+
+    const preUpgradeWildPolicies = stagedCredentialPolicies(
+      idle,
+      wildcardRevision,
+      wildcardRevision.sandboxPolicy!,
+      undefined,
+      nativeSourceOwner,
+      { allowRetainedOverlap: true },
+    );
+    const preUpgradeWildIdle = preUpgradeWildPolicies.idle as Record<string, unknown> & {
+      network_policies: Record<string, unknown>;
+    };
+    const preUpgradeWildAdmitted = preUpgradeWildPolicies.admitted as Record<string, unknown> & {
+      network_policies: Record<string, unknown>;
+    };
+    assert.ok(
+      preUpgradeWildAdmitted.network_policies["oce-agent-wild-model"],
+      "pre-upgrade wildcard addition must be present in the reconstructed retained policy",
+    );
+    const preUpgradeWildSandboxId = "11111111-1111-4111-8a11-111111111096";
+    const preUpgradeWildSandbox = storedSandbox(
+      {
+        name: wildcardRef.resourceName,
+        workspace: sandbox.workspace!,
+        labels: sandbox.labels,
+        annotations: {
+          ...sandbox.annotations,
+          "openclaw.dev/revision-id": wildcardRevision.id,
+          ...(mode === "service"
+            ? {
+                "openclaw.dev/managed-policy-baseline-v1": openShellPolicyBaselineDigest(
+                  preUpgradeWildIdle,
+                  false,
+                ),
+              }
+            : {}),
+        },
+        spec: {
+          ...sandbox.spec!,
+          policy: structuredClone(preUpgradeWildIdle),
+          providers: [provider, wildcardDirectProvider],
+        },
+      },
+      {
+        id: preUpgradeWildSandboxId,
+        resourceVersion: "1",
+        phase: "SANDBOX_PHASE_READY",
+      },
+    );
+    gateway.sandboxes.set(preUpgradeWildSandbox.name, preUpgradeWildSandbox);
+    retainedPolicy = structuredClone(preUpgradeWildAdmitted);
+
+    // Observation succeeds on the retained wildcard revision, while live apply refuses it.
+    assert.equal(
+      (await driver.observeNetworkPolicy(wildcardContext, wildcardRevision.sandboxPolicy!)).matches,
+      true,
+    );
+    await assert.rejects(
+      driver.applyNetworkPolicy(wildcardContext, {
+        snapshot: wildcardRevision.sandboxPolicy!,
+        expectedProviderVersion: "1",
+        operationId: randomUUID(),
+      }),
+      /overlap a staged credential route/,
+    );
+
+    // Tampering the retained wildcard rule or injecting an unadmitted overlapping rule must fail closed.
+    const savedWildPolicy = structuredClone(retainedPolicy);
+    for (const mutated of [
+      {
+        ...savedWildPolicy,
+        network_policies: {
+          ...(savedWildPolicy.network_policies as Record<string, unknown>),
+          "oce-agent-wild-model": {
+            name: "oce-agent-wild-model",
+            binaries: [{ path: "/usr/bin/curl" }],
+            endpoints: [
+              {
+                host: "*",
+                ports: [443],
+                tls: "NETWORK_TLS_MODE_SKIP",
+                enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
+              },
+            ],
+          },
+        },
+      },
+      {
+        ...savedWildPolicy,
+        network_policies: {
+          ...(savedWildPolicy.network_policies as Record<string, unknown>),
+          "oce-agent-injected": {
+            name: "oce-agent-injected",
+            binaries: [{ path: "/usr/bin/curl" }],
+            endpoints: [
+              {
+                host: "*.openai.com",
+                ports: [443],
+                tls: "NETWORK_TLS_MODE_SKIP",
+                enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
+              },
+            ],
+          },
+        },
+      },
+    ]) {
+      retainedPolicy = mutated;
+      await assert.rejects(
+        driver.withdrawStagedCredentialRoute(
+          wildcardContext,
+          preUpgradeWildSandboxId,
+          binding.bindingRef,
+        ),
+        /differs from the admitted credential routes/,
+      );
+    }
+    retainedPolicy = structuredClone(savedWildPolicy);
+
+    // Withdrawing the disjoint direct binding removes only the direct route and preserves
+    // the model route and untouched pre-upgrade wildcard rule.
+    const versionBeforeWildDirectWithdraw = retainedPolicyVersion;
+    await driver.withdrawStagedCredentialRoute(
+      wildcardContext,
+      preUpgradeWildSandboxId,
+      directBinding.bindingRef,
+    );
+    assert.equal(retainedPolicyVersion, versionBeforeWildDirectWithdraw + 1);
+    assert.ok((retainedPolicy.network_policies as Record<string, unknown>)["oce-agent-wild-model"]);
+
+    // Withdrawing the overlapped model binding removes both the model credential rule and the
+    // verified pre-upgrade overlapping wildcard addition so no rule permits api.openai.com:443.
+    const versionBeforeWildModelWithdraw = retainedPolicyVersion;
+    await driver.withdrawStagedCredentialRoute(
+      wildcardContext,
+      preUpgradeWildSandboxId,
+      binding.bindingRef,
+    );
+    assert.equal(retainedPolicyVersion, versionBeforeWildModelWithdraw + 1);
+    assert.equal(
+      (retainedPolicy.network_policies as Record<string, unknown>)["oce-agent-wild-model"],
+      undefined,
+    );
+    assert.equal(
+      Object.keys(retainedPolicy.network_policies as Record<string, unknown>).some((name) =>
+        name.startsWith("oce-staged-http-"),
+      ),
+      false,
+    );
+    // Replaying model withdrawal after removing the overlapping wildcard addition is idempotent.
+    await driver.withdrawStagedCredentialRoute(
+      wildcardContext,
+      preUpgradeWildSandboxId,
+      binding.bindingRef,
+    );
+    assert.equal(retainedPolicyVersion, versionBeforeWildModelWithdraw + 1);
+
+    // Stop/retirement succeeds cleanly on the retained wildcard Sandbox.
+    await driver.cleanup({ ...context, revision: wildcardRevision });
+    if (mode === "service") {
+      assert.equal(stopCalls, 2);
+      assert.equal(
+        gateway.sandboxes.get(preUpgradeWildSandbox.name)?.phase,
+        "SANDBOX_PHASE_STOPPED",
+      );
+    } else {
+      assert.equal(deleteCalls, 2);
+      assert.equal(gateway.sandboxes.size, 0);
+    }
+
+    if (previousGetSandboxConfig === undefined) {
+      delete gateway.getSandboxConfig;
+    } else {
+      gateway.getSandboxConfig = previousGetSandboxConfig;
+    }
+    if (previousStopSandbox === undefined) {
+      delete gateway.stopSandbox;
+    } else {
+      gateway.stopSandbox = previousStopSandbox;
+    }
+    gateway.deleteSandbox = previousDeleteSandbox;
+    gateway.getPolicyStatus = previousGetPolicyStatus;
+    gateway.updatePolicy = previousUpdatePolicy;
     gateway.sandboxes.clear();
     for (const [k, v] of savedSandboxes) {
       gateway.sandboxes.set(k, v);
