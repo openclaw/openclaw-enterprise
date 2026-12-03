@@ -62,7 +62,7 @@ function edit(directory: string) {
   });
 }
 
-test("the rendered Kubernetes quickstart Installation composes managed OpenShell", async (t) => {
+function renderInstallation(): unknown {
   const assets = join(repository, "docs/snippets/openshell-quickstart/kubernetes");
   // Use the documented generator rather than a hand-built configuration that can hide stale keys.
   const rendered = spawnSync(
@@ -94,9 +94,73 @@ test("the rendered Kubernetes quickstart Installation composes managed OpenShell
   );
   assert.ifError(rendered.error);
   assert.equal(rendered.status, 0, rendered.stderr);
-  const settings: unknown = JSON.parse(rendered.stdout);
-  const runtime = await loadInstallationFile(t, settings);
+  return JSON.parse(rendered.stdout);
+}
+
+test("the rendered Kubernetes quickstart Installation composes managed OpenShell", async (t) => {
+  const runtime = await loadInstallationFile(t, renderInstallation());
   assert.ok(runtime?.sandboxDriver instanceof ManagedOpenShellSandbox);
+});
+
+test("the quickstart Git phase renders hook access for the managed Harness namespace", async (t) => {
+  const directory = await temporaryDirectory(t, "oce-quickstart-git-");
+  const installationFile = join(directory, "installation.yaml");
+  const valuesFile = join(directory, "values.json");
+  // The run reaches Git after quickstart setup. Use the managed Installation and
+  // supply only public metadata that the Git renderer reads before any deployment.
+  const settings = renderInstallation() as Record<string, unknown>;
+  await Promise.all([
+    writeFile(installationFile, dumpYaml(settings)),
+    writeFile(valuesFile, "{}"),
+    writeFile(join(directory, "gateway-kid"), "fixture-key\n"),
+    writeFile(join(directory, "github-meta.json"), '{"api":["192.0.2.0/24"]}'),
+    writeFile(
+      join(directory, "openshell-values.json"),
+      '{"gatewayConfig":{"openshell.supervisor.middleware":[]},"server":{}}',
+    ),
+  ]);
+  const result = spawnSync(process.execPath, ["scripts/ci/k3d-quickstart/git-configure.ts"], {
+    cwd: repository,
+    env: {
+      RUN_DIR: directory,
+      INSTALLATION_FILE: installationFile,
+      VALUES_FILE: valuesFile,
+      TENANT_NAMESPACE: "oce-tenant",
+      PLATFORM_NS: "oce-system",
+      RELEASE: "openclaw-enterprise",
+    },
+    encoding: "utf8",
+    timeout: 10_000,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  const configured = loadYaml(await readFile(installationFile, "utf8"));
+  assert.deepEqual(configured.drivers.sandbox.configuration.gateway, {});
+  assert.equal(configured.repository.openShell.authority.keyId, "fixture-key");
+  const values = JSON.parse(await readFile(valuesFile, "utf8"));
+  const egress = JSON.parse(await readFile(join(directory, "git-egress.json"), "utf8"));
+  // The hook accepts the supervisor only in the OpenShell-owned namespace, and
+  // the matching egress policy does not grant the Harness process access.
+  const harnessNamespace = "openshell-openshell-gateway-oce-tenant";
+  const supervisor = {
+    matchLabels: {
+      "openshell.ai/managed-by": "openshell",
+      "openshell.ai/boundary-role": "supervisor",
+    },
+  };
+  assert.deepEqual(values.openshellGit.clients[1], {
+    namespaceSelector: {
+      matchLabels: {
+        "kubernetes.io/metadata.name": harnessNamespace,
+        "openshell.ai/gateway-id": "openshell-gateway",
+        "openshell.ai/sandbox-workspace": "oce-tenant",
+        "openshell.ai/managed-by": "openshell",
+      },
+    },
+    podSelector: supervisor,
+  });
+  assert.equal(egress.metadata.namespace, harnessNamespace);
+  assert.deepEqual(egress.spec.podSelector, supervisor);
 });
 
 test("quickstart configuration script explicitly selects the supplied artifact rule and the real Sandbox admits only that subset", async (t) => {

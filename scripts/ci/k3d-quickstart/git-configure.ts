@@ -16,6 +16,8 @@ const {
 
 const { RUN_DIR, PLATFORM_NS, TENANT_NAMESPACE, RELEASE, INSTALLATION_FILE, VALUES_FILE } =
   process.env;
+assert.ok(TENANT_NAMESPACE, "TENANT_NAMESPACE is required");
+const harnessNamespace = `openshell-openshell-gateway-${TENANT_NAMESPACE}`;
 
 function requiredPath(value: string | undefined, name: string): string {
   assert.ok(value !== undefined, `${name} is required`);
@@ -70,10 +72,22 @@ const peer = (namespace: string | undefined, labels: Record<string, string | und
   namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": namespace } },
   podSelector: { matchLabels: labels },
 });
-const supervisor = peer(TENANT_NAMESPACE, {
-  "openshell.ai/managed-by": "openshell",
-  "openshell.ai/boundary-role": "supervisor",
-});
+const supervisor = {
+  namespaceSelector: {
+    matchLabels: {
+      "kubernetes.io/metadata.name": harnessNamespace,
+      "openshell.ai/gateway-id": "openshell-gateway",
+      "openshell.ai/sandbox-workspace": TENANT_NAMESPACE,
+      "openshell.ai/managed-by": "openshell",
+    },
+  },
+  podSelector: {
+    matchLabels: {
+      "openshell.ai/managed-by": "openshell",
+      "openshell.ai/boundary-role": "supervisor",
+    },
+  },
+};
 const gateway = peer(PLATFORM_NS, {
   "app.kubernetes.io/name": "openshell",
   "app.kubernetes.io/instance": "openshell-gateway",
@@ -81,7 +95,7 @@ const gateway = peer(PLATFORM_NS, {
 const supervisorEgress = {
   apiVersion: "networking.k8s.io/v1",
   kind: "NetworkPolicy",
-  metadata: { name: "allow-oce-prepared-git" },
+  metadata: { name: "allow-oce-prepared-git", namespace: harnessNamespace },
   spec: {
     podSelector: supervisor.podSelector,
     policyTypes: ["Egress"],
@@ -98,7 +112,6 @@ const supervisorEgress = {
     ],
   },
 };
-array(record(configuration.gateway).networkPolicyResources).push(supervisorEgress);
 writeFileSync(installationFile, dumpYaml(installation));
 writeJson(file("git-egress.json"), supervisorEgress);
 

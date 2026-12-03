@@ -41,15 +41,15 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
     tests/integration/openshell-token-service-git-agent-real.test.ts
   ```
 
-- Run [`openshell-token-service-openclaw-git-agent`](../../scripts/ci/test-suites/openshell-token-service-openclaw-git-agent.json) on a disposable service-mode Installation. Pin the Gateway image for the Dedicated OpenClaw worker. Enroll a static OpenAI model Source and a GitHub App Client in the same Namespace. Approve two private repositories and allow the test identity to enroll the read-only Source. The test selects one repository for the Agent, checks a model turn, and runs Git for both repositories through the paired OpenClaw worker. Inspect the native allow and denial for that revision. Use the prefixed variables in the manifest.
+- Run [`openshell-token-service-openclaw-git-agent`](../../scripts/ci/test-suites/openshell-token-service-openclaw-git-agent.json) on a disposable [managed OpenShell Installation](../reference/drivers/kubernetes-openshell-compute.md#configure-managed-execution). Pin the Gateway image for the Dedicated OpenClaw worker. Enroll a static OpenAI model Source and a GitHub App Client in the same Namespace. Approve two private repositories and allow the test identity to enroll the read-only Source. The test selects one repository for the Agent, checks a model turn, and runs Git for both repositories through the paired OpenClaw worker. Inspect the native allow and denial for that revision. Use the prefixed variables in the manifest.
 
 - Run [`openshell-token-service-git-renewal-agent`](../../scripts/ci/test-suites/openshell-token-service-git-renewal-agent.json)
   to check automatic renewal in a running Dedicated OpenClaw Sandbox. Allow
   about two hours. The test makes model calls and reads Git repositories.
   It never pushes or opens a pull request.
 
-  1. Configure [OpenShell custody](../reference/credential-sources/openshell.md#github-app-custody)
-     on a disposable Installation with `integrationMode: service`. Check
+  1. Set up a disposable [managed OpenShell Installation](../reference/drivers/kubernetes-openshell-compute.md#configure-managed-execution).
+     Configure [GitHub App custody](../reference/credential-sources/openshell.md#github-app-custody). Check
      [Sandbox storage permissions](../reference/drivers/kubernetes-openshell-compute.md#lifecycle-and-retained-files)
      and remove any default network rule that overlaps the managed GitHub
      routes. If a private CA signs the [Envoy certificate](../reference/gateway-routing.md#native-node-endpoint),
