@@ -121,6 +121,7 @@ const openShellSourceMaximumBytes = 64 * 1024 * 1024;
 // Pinned kubectl binaries are ~59 MiB and dl.k8s.io can throttle single transfers.
 const kubectlMaximumBytes = 128 * 1024 * 1024;
 const kubectlAttemptTimeoutMs = 300_000;
+const kubectlRetryBudgetMs = 600_000;
 
 async function downloadVerified(
   url: string,
@@ -137,7 +138,7 @@ async function downloadVerified(
     },
     directory: dirname(destination),
     maxBytes: kubectlMaximumBytes,
-    retry: { attemptTimeoutMs: kubectlAttemptTimeoutMs },
+    retry: { attemptTimeoutMs: kubectlAttemptTimeoutMs, budgetMs: kubectlRetryBudgetMs },
   });
 }
 

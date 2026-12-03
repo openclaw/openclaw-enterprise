@@ -264,7 +264,7 @@ exit 1
           env: {
             ...process.env,
             DOCKER_HOST: "",
-            OCC_K3D_CONTAINER_ENGINE: "",
+            OCC_K3D_CONTAINER_ENGINE: "docker",
             OCC_K3D_PODMAN_SOCKET: "",
             OCC_K3D_STATE_DIR: stateDir,
             PATH: `${bin}:/usr/bin:/bin`,
@@ -277,5 +277,58 @@ exit 1
         assert.doesNotMatch(stdout + stderr, /SyntaxError|TypeError|at Object\.|node:internal/);
       });
     }
+
+    await context.test(
+      "refuses a valid journal recorded for another container endpoint",
+      async () => {
+        const stateDir = await temporaryDirectory(context, "oce-k3d-info-foreign-");
+        await writeFile(
+          join(stateDir, "state.json"),
+          JSON.stringify({
+            version: 1,
+            lane: "dedicated-codex",
+            repositoryRoot: process.cwd(),
+            containerEndpoint: "podman:unix:///run/user/1000/podman/podman.sock",
+            prefix: "openclaw-ci-foreign",
+            resources: [
+              {
+                kind: "compose-postgres",
+                name: "openclaw_ci_pg_foreign",
+                owner: "openclaw-ci-foreign",
+                status: "ready",
+              },
+              {
+                kind: "k3d-cluster",
+                name: "openclaw-k8s-foreign",
+                owner: "openclaw-ci-foreign",
+                status: "ready",
+              },
+            ],
+          }),
+        );
+        await writeFile(
+          join(stateDir, "env"),
+          "OCC_TEST_KUBERNETES_KUBECONFIG=/tmp/foreign-kubeconfig\nOCC_TEST_KUBERNETES_CONTEXT=k3d-openclaw-k8s-foreign\n",
+        );
+        await writeFile(join(stateDir, "ready"), "");
+        await assert.rejects(
+          execute("scripts/k3d", ["info"], {
+            env: {
+              ...process.env,
+              DOCKER_HOST: "",
+              OCC_K3D_CONTAINER_ENGINE: "docker",
+              OCC_K3D_PODMAN_SOCKET: "",
+              OCC_K3D_STATE_DIR: stateDir,
+              PATH: `${bin}:/usr/bin:/bin`,
+            },
+          }),
+          {
+            code: 1,
+            stderr:
+              /prepared state belongs to the podman:unix:\/\/\/run\/user\/1000\/podman\/podman\.sock container endpoint/,
+          },
+        );
+      },
+    );
   });
 }

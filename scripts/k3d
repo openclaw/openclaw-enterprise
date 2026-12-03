@@ -694,7 +694,7 @@ require_state_endpoint() {
 }
 
 validate_prepared_environment() {
-  require_state_endpoint
+  require_state_endpoint || return 1
   # The embedded JavaScript must not use shell interpolation.
   # shellcheck disable=SC2016
   node -e '
@@ -913,6 +913,8 @@ if [ "$action" = "info" ]; then
   demo_process="not running"
   if [ ! -f "$demo_file" ]; then
     demo_status="not running"
+  elif [ ! -s "$demo_file" ]; then
+    demo_status="starting"
   elif demo_is_running; then
     demo_process="running (PID $demo_pid)"
     if candidate_control_ui_url="$(read_demo_field controlUiUrl 2>/dev/null)" &&
@@ -951,12 +953,25 @@ if [ "$action" = "info" ]; then
   fi
   kubeconfig="not available"
   context="not available"
-  if [ -f "$state_file" ] && [ -f "$env_file" ] &&
-    validate_prepared_environment >/dev/null 2>&1 &&
-    (load_environment) >/dev/null 2>&1; then
-    load_environment
-    kubeconfig="${OCC_TEST_KUBERNETES_KUBECONFIG:-not available}"
-    context="${OCC_TEST_KUBERNETES_CONTEXT:-not available}"
+  if [ -f "$state_file" ] && [ -f "$env_file" ]; then
+    if ! endpoint_err="$(require_state_endpoint 2>&1)"; then
+      case "$endpoint_err" in
+        *"belongs to the "*" container endpoint"*)
+          printf '%s\n' "$endpoint_err" >&2
+          exit 1
+          ;;
+      esac
+      if [ "$prepared_status" = "ready" ]; then
+        prepared_status="incomplete"
+      fi
+    elif validate_prepared_environment >/dev/null 2>&1 &&
+      (load_environment) >/dev/null 2>&1; then
+      load_environment
+      kubeconfig="${OCC_TEST_KUBERNETES_KUBECONFIG:-not available}"
+      context="${OCC_TEST_KUBERNETES_CONTEXT:-not available}"
+    elif [ "$prepared_status" = "ready" ]; then
+      prepared_status="incomplete"
+    fi
   elif [ "$prepared_status" = "ready" ]; then
     prepared_status="incomplete"
   fi

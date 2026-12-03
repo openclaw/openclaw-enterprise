@@ -104,6 +104,7 @@ exit 1
         const bin = join(root, "bin");
         await mkdir(bin);
         await writeCommand(bin, "docker", script);
+        await writeCommand(bin, "podman", "exit 1\n");
         await writeCommand(bin, "k3d", "exit 0\n");
         await writeCommand(bin, "kubectl", "exit 0\n");
         await writeCommand(bin, "node", `exec '${process.execPath}' "$@"\n`);

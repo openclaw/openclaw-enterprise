@@ -145,7 +145,7 @@ exit 92
       env: {
         ...process.env,
         DOCKER_HOST: "",
-        OCC_K3D_CONTAINER_ENGINE: "",
+        OCC_K3D_CONTAINER_ENGINE: "docker",
         OCC_K3D_PODMAN_SOCKET: "",
         OCC_K3D_STATE_DIR: state,
         OPENAI_API_KEY: "",
