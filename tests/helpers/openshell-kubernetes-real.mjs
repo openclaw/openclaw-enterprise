@@ -149,8 +149,8 @@ function safeKubectlFailure(error, child, signal, nativeTag) {
 
 // The pinned Kubernetes driver, not policy.process, owns workload identity.
 // This k3d fixture leaves sandbox_uid/gid and OpenShift namespace ranges unset:
-// NVIDIA/OpenShell ce58cf8e9b953281352d98a637e41616295b1318
-// crates/openshell-driver-kubernetes/src/config.rs:487,789-824.
+// ai-openshell/openshell 2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2
+// crates/openshell-driver-kubernetes/src/config.rs:493,803-844.
 export const OPENSHELL_KUBERNETES_WORKLOAD_IDENTITY = Object.freeze({ uid: 10001, gid: 10001 });
 
 // Compute's dedicated Codex Harness categories: the workspace, generated images, and Codex
@@ -761,6 +761,23 @@ export function createOpenShellInstallationConfiguration(options) {
   return installation;
 }
 
+export const openShellTestGatewayValues = [
+  "--set=pkiInitJob.enabled=false",
+  "--set=server.disableTls=true",
+  "--set=server.auth.allowUnauthenticatedUsers=true",
+  "--set=server.drivers.kubernetes.allowDriverConfig=true",
+  // Route Harness HTTP and WebSocket traffic through the Gateway as in the development profile.
+  "--set=gatewayConfig.openshell\\.gateway.enable_gateway_service_routing=true",
+  // The Gateway rejects unlisted Sandbox labels. Harness
+  // Pods carry the OCE selector labels that NetworkPolicies and Services match.
+  `--set-json=gatewayConfig.openshell\\.drivers\\.kubernetes.allowed_pod_labels=${JSON.stringify(OPENSHELL_HARNESS_POD_LABEL_ALLOWLIST)}`,
+  "--set=server.drivers.kubernetes.resourceAdmission.enabled=false",
+  "--set-string=server.drivers.kubernetes.workspaceMode=operator",
+  "--set-string=server.drivers.kubernetes.operatorNamespaceLabel=openshell.ai/openclaw-workspace=true",
+  "--set=workspaceResources.enabled=false",
+  "--set=podSecurityContext.seccompProfile.type=RuntimeDefault",
+];
+
 export function openShellChartImageValues(prefix, image) {
   assert.ok(image, `${prefix}.repository requires an explicit OpenShell image.`);
   const digest = image.match(/@sha256:[a-f0-9]{64}$/i)?.[0];
@@ -976,7 +993,7 @@ export function createOpenShellKubernetesFixture({
   openShellHelmPath,
   openShellHelmChart,
   openShellWorkspaceHelmChart,
-  openShellChartVersion = "0.1.9",
+  openShellChartVersion = "0.1.11",
   commandTimeoutMs,
   signal,
 }) {
@@ -1209,6 +1226,27 @@ export function createOpenShellKubernetesFixture({
     }
   }
 
+  async function applyTrustBundle(namespace, name, pem) {
+    const directory = await mkdtemp(join(tmpdir(), "openshell-gateway-trust-"));
+    const path = join(directory, "configmap.json");
+    try {
+      await writeFile(
+        path,
+        JSON.stringify({
+          apiVersion: "v1",
+          kind: "ConfigMap",
+          metadata: { name, namespace },
+          data: { "ca.crt": pem },
+        }),
+        { mode: 0o600 },
+      );
+      // The bundle exceeds what client-side apply can record in its annotation.
+      await kubectl("apply", "--server-side", "--namespace", namespace, "-f", path);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }
+
   /**
    * Installs the Namespace's gateway. `extraTrustPem` adds a private CA through the chart's
    * extra volume settings. The gateway image sets SSL_CERT_FILE to its CA bundle, so its TLS
@@ -1217,7 +1255,7 @@ export function createOpenShellKubernetesFixture({
    */
   async function installOpenShellGateway(
     namespace,
-    { sandboxServiceAccountName, extraTrustPem } = {},
+    { sandboxServiceAccountName, extraTrustPem, upstreamProxy } = {},
   ) {
     await kubectl(
       "label",
@@ -1264,18 +1302,7 @@ export function createOpenShellKubernetesFixture({
     async function gatewayValues() {
       const values = [
         `--set-string=fullnameOverride=${instance}`,
-        "--set=pkiInitJob.enabled=false",
-        "--set=server.disableTls=true",
-        "--set=server.auth.allowUnauthenticatedUsers=true",
-        "--set=server.drivers.kubernetes.allowDriverConfig=true",
-        // The gateway rejects every Sandbox template label it does not allow; Harness
-        // Pods carry the OCE selector labels that NetworkPolicies and Services match.
-        `--set-json=gatewayConfig.openshell\\.drivers\\.kubernetes.allowed_pod_labels=${JSON.stringify(OPENSHELL_HARNESS_POD_LABEL_ALLOWLIST)}`,
-        "--set=server.drivers.kubernetes.resourceAdmission.enabled=false",
-        "--set-string=server.drivers.kubernetes.workspaceMode=operator",
-        "--set-string=server.drivers.kubernetes.operatorNamespaceLabel=openshell.ai/openclaw-workspace=true",
-        "--set=workspaceResources.enabled=false",
-        "--set=podSecurityContext.seccompProfile.type=RuntimeDefault",
+        ...openShellTestGatewayValues,
         ...chartImageValues("gateway.image", openShellGatewayImage),
         ...chartImageValues("sandboxRuntime.image", openShellSandboxImage),
         ...chartImageValues("supervisor.image", openShellSupervisorImage),
@@ -1284,26 +1311,21 @@ export function createOpenShellKubernetesFixture({
         values.push("--set=sandboxServiceAccount.create=false");
         values.push(`--set-string=sandboxServiceAccount.name=${sandboxServiceAccountName}`);
       }
+      if (upstreamProxy) {
+        // Only this disposable release trusts the controlled MCP provider. The supervisor still
+        // verifies the upstream TLS certificate and applies its normal request policy.
+        const configMap = "test-mcp-provider-ca";
+        await applyTrustBundle(namespace, configMap, upstreamProxy.caPem);
+        values.push(
+          "--set-string=upstreamProxy.url=" + upstreamProxy.url,
+          "--set-json=upstreamProxy.noProxy=" + JSON.stringify(upstreamProxy.noProxy),
+          "--set=upstreamProxy.connectByHostname=true",
+          "--set-string=upstreamProxy.caBundle.configMapName=" + configMap,
+        );
+      }
       if (extraTrustPem !== undefined) {
         const trust = "oce-gateway-extra-trust";
-        const directory = await mkdtemp(join(tmpdir(), "openshell-gateway-trust-"));
-        const path = join(directory, "configmap.json");
-        try {
-          await writeFile(
-            path,
-            JSON.stringify({
-              apiVersion: "v1",
-              kind: "ConfigMap",
-              metadata: { name: trust, namespace },
-              data: { "ca.crt": [...rootCertificates, extraTrustPem].join("\n") },
-            }),
-            { mode: 0o600 },
-          );
-          // The bundle exceeds what client-side apply can record in its annotation.
-          await kubectl("apply", "--server-side", "--namespace", namespace, "-f", path);
-        } finally {
-          await rm(directory, { recursive: true, force: true });
-        }
+        await applyTrustBundle(namespace, trust, [...rootCertificates, extraTrustPem].join("\n"));
         values.push(
           `--set-string=server.extraVolumes[0].name=${trust}`,
           `--set-string=server.extraVolumes[0].configMap.name=${trust}`,

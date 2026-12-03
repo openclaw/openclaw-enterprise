@@ -55,7 +55,7 @@ import {
   DependencyUnavailableError,
   SandboxGatewayUnavailableError,
 } from "../../packages/occ/src/errors.ts";
-import { selectOpenShellGitWithdrawalDenials } from "../../scripts/ci/openshell-git-retention.mjs";
+import { selectOpenShellGitWithdrawalDenials } from "../../scripts/ci/openshell-git-retention.ts";
 import { routeStore } from "../fixtures/openshell-git-route-store.ts";
 import { deferred } from "../helpers/deferred.ts";
 import {
@@ -65,7 +65,7 @@ import {
   takeUnloggedRuntimeFields,
 } from "../helpers/openshell-git-runtime.ts";
 import { subtractExpiredOpenShellGit } from "../../apps/controller/src/drivers/egress-proxy/openshell-expired-git.ts";
-import type { OpenShellOnlineHttpRequest } from "../../apps/controller/src/drivers/egress-proxy/openshell-online-authority.ts";
+import type { OpenShellOnlineHttpRequest } from "../../apps/controller/src/drivers/sandbox/openshell-middleware/openshell-online-authority.ts";
 import type {
   OpenShellGitExpiry,
   OpenShellGitRouteStore,

@@ -18,6 +18,7 @@ import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import {
   pollCodexDeviceAuthorization,
+  refreshCodexOAuthGrant,
   startCodexDeviceAuthorization,
 } from "../../apps/controller/src/drivers/token-service/codex-device-authorization.ts";
 import {
@@ -161,6 +162,44 @@ test("Codex device authorization validates issuer transport and grant fields", a
   });
 });
 
+test("Codex renewal claims the grant before sending and refuses redirects", async (t) => {
+  const events: string[] = [];
+  const server = await startProviderServer(t, (request, response) => {
+    events.push("received");
+    request.resume();
+    response.writeHead(307, { location: "/redirected-grant" }).end();
+  });
+  redirectProviderFetch(
+    t,
+    new Set([BUILTIN_CODEX_OAUTH_PRESET.tokenUrl]),
+    `http://127.0.0.1:${server.port}`,
+  );
+  const renew = (claim: () => Promise<void>) =>
+    refreshCodexOAuthGrant({
+      grant: { refreshToken: randomUUID(), grantedScopes: [] },
+      signal: AbortSignal.timeout(10_000),
+      attempt: { claim, sending: () => events.push("sending") },
+    });
+
+  await assert.rejects(
+    renew(async () => {
+      events.push("refused");
+      throw new Error("The grant could not be claimed.");
+    }),
+    TypeError,
+  );
+  assert.equal(server.requests.length, 0);
+
+  await assert.rejects(
+    renew(async () => {
+      events.push("claimed");
+    }),
+    TypeError,
+  );
+  assert.deepEqual(events, ["refused", "claimed", "sending", "received"]);
+  assert.deepEqual(server.requests, ["/oauth/token"]);
+});
+
 test("the selected TokenService refreshes the fixed Codex grant using the provider response", async (t) => {
   const state = new InMemoryPlatformState();
   const secretDriver = createTestSecretDriver();
@@ -203,6 +242,7 @@ test("the selected TokenService refreshes the fixed Codex grant using the provid
   const scopedRefresh = randomUUID();
   const clientRotatedRefresh = randomUUID();
   const rotatedAfterDeliveryFailure = randomUUID();
+  const rotatedDuringRetry = randomUUID();
   const initialExpiry = Math.floor(Date.now() / 1000) + 3600;
   const renewedExpiry = initialExpiry + 3600;
   const renewedAccess = jwt({
@@ -332,6 +372,11 @@ test("the selected TokenService refreshes the fixed Codex grant using the provid
 
   // A partial Codex grant may rotate only the refresh token. It must not
   // manufacture a new delivery credential while the existing access token is usable.
+  // A healthy partial must advance a due timer without notifying again.
+  await state.transact(({ oauthCredentials }) =>
+    oauthCredentials.recordTokenSchedule(namespace.id, source.id, "due"),
+  );
+  const beforePartial = deliveryEvents.length;
   const partial = await owner.forceRefresh(sourceInstance, signal);
   assert.equal((await owner.getRefreshStatus(partial, signal)).state, "ready");
   const retained = await owner.resolveCredential(sourceInstance, signal);
@@ -341,6 +386,12 @@ test("the selected TokenService refreshes the fixed Codex grant using the provid
   );
   assert.equal(retained.expiresAt, access.expiresAt);
   assert.equal(retained.version, access.version);
+  assert.equal(deliveryEvents.length, beforePartial, "healthy partial does not notify again");
+  const healthy = await state.read((view) =>
+    view.oauthCredentials.findTokenCustody(namespace.id, source.id),
+  );
+  assert.equal(healthy?.scheduledVersion, access.version);
+  assert.equal(healthy?.due, false);
   assert.ok(
     issuerRequest(1).body.refresh_token === rotatedRefresh,
     "partial renewal consumes the rotated grant from custody",
@@ -352,6 +403,7 @@ test("the selected TokenService refreshes the fixed Codex grant using the provid
   const refused = await owner.getRefreshStatus(second, signal);
   assert.equal(refused.state, "failed");
   assert.equal(refused.failureCode, "invalid_access_token");
+  assert.equal(refused.recoveryAction, "reauthorize");
   assert.ok(
     issuerRequest(2).body.refresh_token === rotatedAgain,
     "renewal retained the partial grant rotation in custody",
@@ -448,9 +500,11 @@ test("the selected TokenService refreshes the fixed Codex grant using the provid
   assert.equal(clientFailure.failureCode, "client_refused");
   assert.equal(clientFailure.recoveryAction, "fix_configuration");
   // A partial retry retains the rotated grant but cannot restore previously unavailable access.
+  const beforeUnavailable = deliveryEvents.length;
   const clientRetry = await owner.forceRefresh(clientInstance, signal);
   const pending = await owner.getRefreshStatus(clientRetry, signal);
   assert.equal(pending.state, "pending");
+  assert.equal(deliveryEvents.length, beforeUnavailable, "unavailable access is never delivered");
   assert.equal(issuerRequest(1).body.refresh_token, clientRefresh);
   await assert.rejects(owner.resolveCredential(clientInstance, signal), {
     name: "ResourceStateConflictError",
@@ -463,6 +517,7 @@ test("the selected TokenService refreshes the fixed Codex grant using the provid
   // grant and due schedule; retry pushes the same version without exchanging it again.
   useIssuerReplies(
     { body: { access_token: renewedAccess, refresh_token: rotatedAfterDeliveryFailure } },
+    { body: { refresh_token: rotatedDuringRetry } },
     { body: { access_token: renewedAccess } },
   );
   const failedSource = await registerSource("Codex delivery failure fixture", randomUUID());
@@ -482,14 +537,40 @@ test("the selected TokenService refreshes the fixed Codex grant using the provid
   const due = await state.read((view) =>
     view.oauthCredentials.findTokenCustody(namespace.id, failedSource.id),
   );
-  assert.equal(due?.due, true);
+  assert.ok(due?.due);
+  assert.notEqual(due.scheduledVersion, failedDelivery.notification.version);
+
+  // Cross the access renewal threshold before maintenance can redeliver.
+  // The read returns the current credential and starts a background exchange.
+  // Force refresh joins it before the loopback issuer can reply.
+  const beforeRead = deliveryEvents.length;
+  t.mock.method(Date, "now", () => renewedExpiry * 1000 - 45_000);
+  const visible = await owner.resolveCredential(failedInstance, signal);
+  assert.equal(visible.version, failedDelivery.notification.version);
+  assert.equal(visible.credential, renewedAccess);
+  await owner.forceRefresh(failedInstance, signal);
+  assert.equal(issuerRequest(1).body.refresh_token, rotatedAfterDeliveryFailure);
+  assert.equal(deliveryEvents.length, beforeRead, "a partial rotation sends no access update");
+  const outstanding = await state.read((view) =>
+    view.oauthCredentials.findTokenCustody(namespace.id, failedSource.id),
+  );
+  assert.equal(outstanding?.scheduledVersion, due.scheduledVersion);
+  assert.equal(outstanding?.nextRefreshAt, due.nextRefreshAt);
+  assert.equal(outstanding?.due, true);
+
   const exchanges = received.length;
   deliveryFailure = false;
   await owner.forceRefresh(failedInstance, signal);
   assert.equal(received.length, exchanges, "delivery retry reuses committed custody");
+  assert.equal(deliveryEvents.length, beforeRead + 1);
   assert.equal(deliveryEvents.at(-1)?.notification.version, failedDelivery.notification.version);
+  const acknowledged = await state.read((view) =>
+    view.oauthCredentials.findTokenCustody(namespace.id, failedSource.id),
+  );
+  assert.equal(acknowledged?.scheduledVersion, failedDelivery.notification.version);
+  assert.equal(acknowledged?.due, false);
   await owner.forceRefresh(failedInstance, signal);
-  assert.equal(issuerRequest(1).body.refresh_token, rotatedAfterDeliveryFailure);
+  assert.equal(issuerRequest(2).body.refresh_token, rotatedDuringRetry);
 });
 
 function jwt(payload: Record<string, unknown>) {

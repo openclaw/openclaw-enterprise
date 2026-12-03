@@ -27,7 +27,11 @@ import {
   credentialsScenarios,
   credentialsThemeScenario,
 } from "./scenario-groups/credentials.mts";
-import { pluginsScenarios, pluginApproverScenarios } from "./scenario-groups/plugins.mts";
+import {
+  pluginsScenarios,
+  pluginApproverScenarios,
+  pluginImportScenarios,
+} from "./scenario-groups/plugins.mts";
 import { channelsScenarios } from "./scenario-groups/channels.mts";
 import {
   createAgentFormScenarios,
@@ -1191,6 +1195,7 @@ const authoredScenarios = {
     gap: "The saved Agent and deletion response are simulated.",
   } satisfies LocalScenario,
   ...pluginApproverScenarios(draft),
+  ...pluginImportScenarios(draft),
   ...agentDetailScenarios.versions,
   agentsLongName: {
     group: "Pages/Agents",
@@ -1719,7 +1724,7 @@ const authoredScenarios = {
     ],
     description: "File edits, including empty text, survive tabs and pages until Save or Reload.",
     steps: [
-      "Choose User context and clear its text. Switch between Instructions and User context; check the Unsaved indicators and role descriptions. On a phone use Workspace file.",
+      "Choose User context and clear its text. Switch between Instructions and User context. Check the role descriptions and Unsaved indicators. On a phone, switch with Workspace file and look for Unsaved beside the filename above the editor.",
       "Switch to Configuration and back to Workspace files; the selected file and unsaved contents remain.",
       "Open Namespaces and return with Back. Instructions still contains the unsaved guidance, and AGENTS.md warns that it changed since editing started.",
       "Type Previous guidance in Instructions. Open Namespaces and return with Back again. Check that the warning stays visible and Save is enabled.",
@@ -1734,6 +1739,9 @@ const authoredScenarios = {
     deployed: true,
     description:
       "Choose Instructions (AGENTS.md), Personality (SOUL.md), Identity (IDENTITY.md), or User context (USER.md). Each file has a role description and its own Save and Reload. Changes apply to the live workspace.",
+    steps: [
+      "On desktop, wait for all four files to load. Type one character in Instructions and undo it. Unsaved appears and clears without moving the tabs or the editor.",
+    ],
   } satisfies LocalScenario,
   workspaceCleanCRLF: {
     group: "Components/Workspace",
@@ -1794,7 +1802,9 @@ const authoredScenarios = {
     agentPermissionSummary: { update: true, deploy: true, operate: false, delete: true },
     description:
       "The Agent permission answer denies operate: the files load read-only, and each Save stays in the Tab order, looks disabled and is described by the note naming Agent operate.",
-    steps: ["Tab to Save AGENTS.md and press Enter. Nothing is sent and the file is unchanged."],
+    steps: [
+      "Tab from Reload AGENTS.md to Save AGENTS.md. Save looks unavailable, but its focus ring is as clear as Reload’s. Press Enter. Nothing is sent and the file is unchanged.",
+    ],
     gap: "Simulated files and the first permission answer only. Operate answer on return covers a later grant and revocation while this editor stays mounted. The API still refuses the write.",
   } satisfies LocalScenario,
   workspaceOperateRestored: {
@@ -1885,10 +1895,10 @@ const authoredScenarios = {
   } satisfies LocalScenario,
   workspaceUnreachable: {
     group: "Components/Workspace",
-    name: "Gateway unreachable",
+    name: "File reads fail",
     path: `${revision}&tab=workspace`,
     deployed: true,
-    // The gateway answers no file's first read. Each read after that succeeds.
+    // Each file's first read fails. Later reads succeed.
     rules: ["AGENTS.md", "SOUL.md", "IDENTITY.md", "USER.md"].map((name) => ({
       suffix: `/workspace/files/${name}`,
       method: "GET",
@@ -1898,9 +1908,9 @@ const authoredScenarios = {
       once: true,
     })),
     description:
-      "The Agent's gateway answers none of the four file reads. One notice above the files names the four files, each file shows the reason under its editor, and no file is marked Needs attention.",
+      "The first read of each file fails. One notice lists the four files that Retry will read again.",
     steps: [
-      "Switch between the four files, or use Workspace file on a phone. Each editor is disabled with the reason and request ID under it, and no file has an indicator.",
+      "Switch between the four files, or use Workspace file on a phone. Each editor is disabled with the message and request ID under it, and no file has an indicator.",
       "Choose Retry. The notice goes, the four files load, and focus moves to the selected file.",
     ],
     gap: "Simulated files; no live Agent gateway. The browser test covers a Retry that fails again, a refusal for one file beside the notice, and a file with unsaved edits or an unknown save, which Retry does not read.",

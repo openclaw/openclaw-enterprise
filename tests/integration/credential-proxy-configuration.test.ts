@@ -16,7 +16,7 @@ import { DriverConfigurationRegistry, InstalledDriver } from "../../packages/occ
 import { OpenShellGateway } from "../../apps/controller/src/backends/openshell.ts";
 import { GitHubRepositoryPolicy } from "../../apps/controller/src/drivers/repo/github/policy.ts";
 import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
-import { openShellExchangeCapabilities } from "../../apps/controller/src/drivers/egress-proxy/openshell-exchange-capabilities.ts";
+import { openShellExchangeCapabilities } from "../../apps/controller/src/drivers/sandbox/openshell-middleware/openshell-exchange-capabilities.ts";
 import {
   OpenShellLegacyEgressProxyDriver,
   openShellEgressConfiguration,

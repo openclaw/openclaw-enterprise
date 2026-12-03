@@ -140,11 +140,14 @@ Repository grants permit Read or Read/write Git. GitHub enforces repository and 
 Companions preserve earlier decisions, including the Codex held-launcher release fence.
 
 - [TokenService cutover contract](tokenservice-cutover-contract.md) and the [original client registration, custody, and rotation proposal](client-registration-and-custody.md)
+- Proposed [Client secret identity and recovery](client-custody-receipts.md)
+- Proposed [hosted plugin request authority](hosted-plugin-requests.md) for dedicated Codex Agents using a PAT.
 - [OAuth client selection and consent](oauth-client-associations.md)
 - [OAuth endpoint authority](../20261125-oauth-endpoint-authority.md) supersedes the earlier client endpoint binding.
 - [Initial OAuth grant scopes and renewal](../0027-agent-oauth-connections/contracts.md#client-authentication-and-account-custody)
 - [Installation ownership and delivery](installation-credential-ownership.md) and [TokenService identity and updates](token-service-instance-and-updates.md)
 - [Source registration and lifecycle](credential-source-ownership.md)
+- Proposed [credential headers for approved requests](generic-credential-presentations.md)
 - [Worker preparation and activation](worker-credential-configuration.md), including [optional Plugin Source withdrawal](worker-credential-configuration.md#amendment-continue-without-a-withdrawn-optional-plugin-source)
 - [Codex device login and account projection](codex-device-login.md)
 - [Shared GitHub App tokens and Agent repository access](github-app-template-policy.md)

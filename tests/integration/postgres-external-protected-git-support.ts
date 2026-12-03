@@ -32,7 +32,7 @@ import {
   run,
   temporaryDirectory,
 } from "../fixtures/repository-credentials/process.ts";
-import { registerCoreDrivers } from "../helpers/postgres-backend-state.mjs";
+import { registerCoreDrivers } from "../helpers/postgres-backend-runtime.mjs";
 import { createFastifyApp } from "../../apps/controller/src/index.ts";
 import { createPostgresControllerAuth } from "../helpers/password-hasher.ts";
 import { injectJson } from "../helpers/inject-json.ts";
@@ -1128,7 +1128,7 @@ export function externalGitJourney(
           ).rowCount,
           uses: (await uses()).length,
         });
-        const oid = await origin.ref("main");
+        const oid = await origin.ref("refs/heads/main");
         assert.equal(await hasObject(oid), false);
         const empty = {
           issuerRequests: 0,
@@ -1200,7 +1200,7 @@ export function externalGitJourney(
         assert.deepEqual(await cold.uses(), []);
       }
       const firstDecision = peer.decisions.length;
-      await transfer(cold?.oid ?? (await origin.ref("main")));
+      await transfer(cold?.oid ?? (await origin.ref("refs/heads/main")));
       if (cold) {
         assert.ok(initialMaterial);
         const uses = await cold.uses();

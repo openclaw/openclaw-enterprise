@@ -4,6 +4,12 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import {
+  AGENT_AUDIT_PROJECTION_VERSION,
+  type AgentAuditEntry,
+  type AgentAuditPage,
+} from "../../packages/contracts/src/index.ts";
+import { assertLinkedAgentAudit } from "../helpers/qa-agent-audit.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
 test("QA matrix summary refuses malformed evidence without printing its contents", async (t) => {
@@ -158,4 +164,89 @@ test("native cron positive control requires its own successful completed run", a
       await assert.rejects(exercise(ack, entry), expected);
     });
   }
+});
+
+test("Agent audit links a deployment across pages without reading past the evidence", async () => {
+  const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  const auditPath = `/namespaces/ns_${uuid(1)}/agents/agt_${uuid(2)}/audit-events?limit=2`;
+  const readRequestId = `req_${uuid(3)}`;
+  const deployRequestId = `req_${uuid(4)}`;
+  const workId = `work_${"a".repeat(64)}`;
+  const attemptId = `aud_${uuid(2)}`;
+  const page = (events: AgentAuditPage["events"], nextCursor: string | null): AgentAuditPage => ({
+    projectionVersion: AGENT_AUDIT_PROJECTION_VERSION,
+    window: { start: "2025-12-31T00:00:01.000Z", end: "2026-01-01T00:00:01.000Z" },
+    events,
+    nextCursor,
+  });
+  const event = (n: number): Pick<AgentAuditEntry, "id" | "occurredAt" | "outcome"> => ({
+    id: `aud_${uuid(n)}`,
+    occurredAt: `2026-01-01T00:00:00.00000${n}Z`,
+    outcome: "success",
+  });
+  const unlinked: AgentAuditEntry = { ...event(4), event: "api_request", operationId: "getAgent" };
+  const read = { ...unlinked, requestId: readRequestId };
+  const claim: AgentAuditEntry = {
+    ...event(2),
+    event: "work_claimed",
+    workId,
+    attemptId,
+    workState: "claimed",
+  };
+  const queue: AgentAuditEntry = {
+    ...event(1),
+    event: "work_queued",
+    workId,
+    requestId: deployRequestId,
+    workState: "queued",
+  };
+  const second = `${auditPath}&cursor=older`;
+  const calls: string[] = [];
+  const audit = (readEntry: AgentAuditEntry, resultAttempt = attemptId) => {
+    const result: AgentAuditEntry = {
+      ...event(3),
+      event: "work_result",
+      workId,
+      attemptId: resultAttempt,
+      workState: "succeeded",
+    };
+    return {
+      auditPath,
+      readRequestId,
+      deployRequestId,
+      async readPage(path: string) {
+        calls.push(path);
+        if (path === auditPath) {
+          return page([readEntry, result], "older");
+        }
+        if (path === second) {
+          return page([claim, queue], "oldest");
+        }
+        assert.equal(path, `${auditPath}&cursor=oldest`);
+        return page([{ ...read, ...event(0), requestId: `req_${uuid(6)}` }], null);
+      },
+    };
+  };
+
+  // A JavaScript caller and an audit event can both lack a request ID.
+  await assert.rejects(
+    assertLinkedAgentAudit({ ...audit(unlinked), readRequestId: undefined }),
+    /the Agent read must return its request ID/,
+  );
+  await assert.rejects(
+    assertLinkedAgentAudit({ ...audit(read), deployRequestId: "" }),
+    /the deployment must return its request ID/,
+  );
+  assert.deepEqual(calls, []);
+
+  await assertLinkedAgentAudit(audit(read));
+  assert.deepEqual(calls, [auditPath, second]);
+  await assert.rejects(
+    assertLinkedAgentAudit(audit({ ...read, outcome: "denied" })),
+    /the successful Agent read must have an audit record/,
+  );
+  await assert.rejects(
+    assertLinkedAgentAudit(audit(read, `aud_${uuid(5)}`)),
+    /the result must refer to the claim for this deployment/,
+  );
 });

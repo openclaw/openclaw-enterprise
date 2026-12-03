@@ -5,6 +5,7 @@ import {
   AGENT_CHILD_RESOURCE_KINDS,
   CONFIGURED_IAM_ID_PREFIXES,
   PERMISSION_ACTIONS,
+  namespaceRoleMayGrant,
   RESOURCE_KINDS,
   isConfiguredRoleId,
   isSupportedPermission,
@@ -196,7 +197,7 @@ export function createAuthPrincipalSeed(
         action,
         resourceKind: "installation" as const,
       })),
-      ...(["create", "read", "delete"] as const).map((action) => ({
+      ...(["create", "read", "delete", "publish_plugins"] as const).map((action) => ({
         action,
         resourceKind: "namespace" as const,
       })),
@@ -377,8 +378,8 @@ function validatedManagedPermissions(permissions: readonly Permission[]): readon
       "managed Role permission resource kind is invalid",
     );
     assertCondition(
-      permission.resourceKind !== "namespace" || permission.action === "read",
-      "managed Namespace Role permissions support only read",
+      namespaceRoleMayGrant(permission),
+      "managed Namespace Roles can read the Namespace or publish plugins",
     );
     const key = `${permission.action}\u0000${permission.resourceKind}`;
     assertCondition(!keys.has(key), "managed Role permissions must be duplicate-free");
@@ -965,7 +966,7 @@ function evaluateValidatedAuthorization(
   ];
   for (const binding of subjectBindings) {
     if (
-      request.action === "read_audit" &&
+      (request.action === "read_audit" || request.action === "read_audit_content") &&
       (request.resource.kind !== "agent" || !isDirectAgentAuditBinding(identity, binding))
     ) {
       continue;
@@ -1071,7 +1072,7 @@ function effectiveGrants(identity: Identity, policy: NativeIAMPolicy): Effective
         resourceKind: binding.resourceKind,
         resourceId: binding.resourceId,
         permissions: role.permissions.filter((permission) => {
-          if (permission.action === "read_audit") {
+          if (permission.action === "read_audit" || permission.action === "read_audit_content") {
             return (
               permission.resourceKind === "agent" && isDirectAgentAuditBinding(identity, binding)
             );

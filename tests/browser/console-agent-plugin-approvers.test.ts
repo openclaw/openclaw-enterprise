@@ -17,7 +17,15 @@ import {
   CodexPluginDriver,
   OCCPluginDriver,
 } from "../../apps/controller/src/drivers/plugin/index.ts";
+import { apiErrorResponse } from "../helpers/api-error-response.ts";
+import {
+  type LookupBody,
+  directoryMeta,
+  directoryResponse,
+  lookupBody,
+} from "../helpers/console-channel-directory.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
+import { importedPluginPackage } from "../helpers/imported-plugin-package.mjs";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
@@ -81,23 +89,6 @@ function lastBody(requests: ReturnType<typeof pathRequests>) {
   const request = requests.at(-1);
   assert.ok(request, "Expected an API request");
   return record(request.body);
-}
-
-type LookupBody = Record<string, unknown> & { ids?: string[]; query?: string };
-
-function isLookupBody(body: Record<string, unknown>): body is LookupBody {
-  const ids: unknown = body.ids;
-  return (
-    (ids === undefined ||
-      (Array.isArray(ids) && ids.every((id: unknown) => typeof id === "string"))) &&
-    (body.query === undefined || typeof body.query === "string")
-  );
-}
-
-function lookupBody(value: unknown): LookupBody {
-  const body = record(value);
-  assert.ok(isLookupBody(body), "Expected directory lookup IDs and query");
-  return body;
 }
 
 declare global {
@@ -186,6 +177,251 @@ test("A dedicated OpenClaw Agent can enable and disable Google Workspace without
   await enabled.uncheck();
   await save(false);
   catalog.release();
+});
+
+test("A Namespace publisher can import without Agents, then an Agent owner can select the release", async (t) => {
+  const { fixture, namespace: resource } = await createSlackSourceConsoleFixture(
+    t,
+    "Namespace plugin import",
+  );
+  const namespace = entity(resource);
+  for (const driver of [
+    new OCCPluginDriver(),
+    createTestKubernetesComputeDriver("compute-namespace-plugin"),
+  ]) {
+    controller(fixture).registerDriver(driver);
+    controller(fixture).selectDriver(driver.capability, driver.id);
+  }
+  // Publication belongs to the Namespace and must not require an Agent to exist or be readable.
+  const publisher = record(
+    await fixture.createNamespaceMember("plugin-publisher", namespace.id, [
+      ["read", "namespace"],
+      ["publish_plugins", "namespace"],
+    ]),
+  );
+  const { page: publishPage } = await newPage(t, fixture, { browser });
+  await login(
+    publishPage,
+    fixture,
+    new URL("/console/namespaces", fixture.origin).href,
+    record(publisher.credentials),
+  );
+  await publishPage
+    .getByRole("button", { name: "Import plugin into Namespace plugin import" })
+    .click();
+  const archive = await importedPluginPackage(t, "readable marker", {
+    mcpUrl: "https://reports.example.com/mcp",
+    secondMcpUrl: "https://secondary.example.com/mcp",
+  });
+  await publishPage.getByLabel("Package archive").setInputFiles({
+    name: "reports.tgz",
+    mimeType: "application/gzip",
+    buffer: Buffer.from(archive, "base64"),
+  });
+  const preview = publishPage.waitForResponse((response) =>
+    response.url().endsWith("/plugin-releases/preview"),
+  );
+  await publishPage.getByRole("button", { name: "Preview package", exact: true }).click();
+  const reviewed = responseData(await (await preview).json());
+  assert.deepEqual(reviewed.skills, ["import-probe"]);
+  await publishPage.getByText(/A workspace skill with the same name/).waitFor();
+  const digest = text(reviewed.digest);
+  const publish = publishPage.waitForResponse(
+    (response) =>
+      response.url().endsWith("/plugin-releases") && response.request().method() === "POST",
+  );
+  await publishPage.getByRole("button", { name: "Publish to Namespace", exact: true }).click();
+  assert.equal(responseData(await (await publish).json()).digest, digest);
+  await publishPage
+    .getByText("Release published to this Namespace’s plugin catalog.", { exact: true })
+    .waitFor();
+
+  // Publication updates the Namespace inventory. Only an explicit Agent save stages the release for deployment.
+  const agent = agentEntity(
+    await fixture.createAgent(
+      namespace.id,
+      "Report reader",
+      {},
+      { executionMode: "dedicated", harnessAuth: null },
+    ),
+  );
+  const template = await fixture.request("POST", "/connection-templates", {
+    body: {
+      namespaceId: namespace.id,
+      displayName: "Reports API",
+      mode: "static",
+      destinations: [
+        { method: "POST", host: "reports.example.com", port: 443, path: "/mcp" },
+        { method: "POST", host: "secondary.example.com", port: 443, path: "/mcp" },
+      ],
+    },
+  });
+  assert.equal(template.status, 201);
+  const created = await fixture.request("POST", `/namespaces/${namespace.id}/credential-sources`, {
+    body: {
+      name: "Reports account",
+      type: "static",
+      connectionTemplateId: entity(template.data).id,
+      secret: crypto.randomUUID(),
+    },
+  });
+  assert.equal(created.status, 201);
+  const sourceId = entity(created.data).id;
+  const principalId = text(record(agent).servicePrincipalId);
+  fixture.policy.identities.push({
+    kind: "service_principal",
+    id: principalId,
+    namespaceId: namespace.id,
+    agentId: agent.id,
+  });
+  grantRole(fixture.policy, principalId, {
+    id: `managed-discovery-${sourceId}`,
+    namespaceId: namespace.id,
+    permissions: { credential_source: ["operate"] },
+    resource: { kind: "credential_source", id: sourceId },
+  });
+  const url = detailUrl(fixture, namespace.id, agent.id, "draft", "plugins");
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const pluginId = "occ-import:" + digest;
+  const title = "import-probe 1.0.0 (" + digest.slice(0, 12) + ")";
+  const existing = responseData(await fixture.request("GET", path)).plugins;
+  assert.equal(record(existing ?? {})[pluginId], undefined);
+  const { page } = await newPage(t, fixture, { browser });
+  await login(page, fixture, url);
+  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Configure plugins" });
+  await dialog.getByRole("button", { name: title, exact: true }).click();
+  await dialog.getByRole("button", { name: "Add " + title, exact: true }).click();
+  await dialog.getByText("https://reports.example.com/mcp", { exact: true }).waitFor();
+  const account = dialog.getByRole("combobox", { name: "probe", exact: true });
+  // An imported server specifies an endpoint, without a fixed OAuth issuer.
+  // The account picker must offer only matching MCP Templates, even when another
+  // server uses the same issuer. This fixture simulates the template list only.
+  const templatesUrl = new URL(`/namespaces/${namespace.id}/connection-templates`, fixture.origin)
+    .href;
+  await page.route(
+    templatesUrl,
+    (route) =>
+      route.fulfill({
+        status: 200,
+        json: {
+          data: ["reports", "secondary"].map((host) => ({
+            id: host,
+            displayName: host,
+            current: {
+              mode: "mcp_discovery",
+              issuer: "https://login.example.com/",
+              configured: true,
+              useSharedCallback: true,
+              redirectUri: fixture.origin + "/oauth/callback",
+              mcp: { serverUrl: `https://${host}.example.com/mcp` },
+            },
+          })),
+        },
+      }),
+    { times: 1 },
+  );
+  await dialog.getByRole("button", { name: "Connect account", exact: true }).click();
+  const connect = page.getByRole("dialog", { name: "Connect an account", exact: true });
+  const templates = connect.getByRole("combobox", { name: "Connection template for probe" });
+  await templates.waitFor();
+  assert.deepEqual(
+    await templates
+      .locator("option")
+      .evaluateAll((options: HTMLOptionElement[]) =>
+        options.map((option) => option.value).filter(Boolean),
+      ),
+    ["reports"],
+  );
+  await connect.getByRole("button", { name: "Cancel", exact: true }).click();
+  await account.selectOption(sourceId);
+  // Simulate only the provider's tool list. The controller still owns publication,
+  // eligibility, the saved Agent binding and the release digest checked below.
+  const detailsUrl = new URL(path + "/plugins/details", fixture.origin).href;
+  await page.route(
+    detailsUrl,
+    (route) =>
+      route.fulfill({
+        status: 200,
+        json: {
+          data: {
+            id: pluginId,
+            name: title,
+            tools: [{ id: "publish_report", name: "publish_report" }],
+          },
+        },
+      }),
+    { times: 1 },
+  );
+  const loaded = await discoveryResponse(page, detailsUrl, () =>
+    dialog.getByRole("button", { name: "Load tools for " + title, exact: true }).click(),
+  );
+  assert.deepEqual(loaded.request().postDataJSON(), {
+    pluginId,
+    managedConnection: { slot: "probe", sourceId },
+  });
+  const tool = dialog.getByRole("checkbox", {
+    name: "publish_report enabled override",
+    exact: true,
+  });
+  await tool.check();
+  const toolRow = dialog.locator('details.plugin-tool-row[data-tool="publish_report"]');
+  await toolRow.locator("summary").click();
+  await toolRow.getByRole("combobox", { name: /approval/i }).selectOption("all_actions");
+  // A second server may expose the same upstream name. Removing its account
+  // must preserve the first server's tool grant and its approval requirement.
+  const chooseServer = dialog.getByRole("combobox", { name: "MCP server", exact: true });
+  await chooseServer.selectOption("secondary");
+  const secondAccount = dialog.getByRole("combobox", { name: "secondary", exact: true });
+  await secondAccount.selectOption(sourceId);
+  assert.equal(await tool.count(), 0, "A sibling server cannot reuse the first discovery.");
+  await page.route(
+    detailsUrl,
+    (route) =>
+      route.fulfill({
+        status: 200,
+        json: {
+          data: {
+            id: pluginId,
+            name: title,
+            tools: [{ id: "publish_report", name: "publish_report" }],
+          },
+        },
+      }),
+    { times: 1 },
+  );
+  const siblingTools = await discoveryResponse(page, detailsUrl, () =>
+    dialog.getByRole("button", { name: "Load tools for " + title, exact: true }).click(),
+  );
+  assert.deepEqual(siblingTools.request().postDataJSON(), {
+    pluginId,
+    managedConnection: { slot: "secondary", sourceId },
+  });
+  assert.equal(await tool.isChecked(), false);
+  await tool.check();
+  await secondAccount.selectOption("");
+  await chooseServer.selectOption("probe");
+  assert.equal(await tool.isChecked(), true);
+  assert.equal(
+    await dialog.getByRole("checkbox", { name: "Enable " + title, exact: true }).isChecked(),
+    true,
+  );
+  await dialog.getByRole("button", { name: "Done", exact: true }).click();
+  await page.getByRole("button", { name: "Save plugin selections", exact: true }).click();
+  await page.getByText("Plugin selections saved.", { exact: true }).waitFor();
+  assert.deepEqual(record(responseData(await fixture.request("GET", path)).plugins)[pluginId], {
+    enabled: true,
+    driverPolicy: {
+      releaseSha256: digest,
+      servers: {
+        probe: {
+          sourceId,
+          toolNames: ["publish_report"],
+          tools: { publish_report: { approval: "all_actions" } },
+        },
+      },
+    },
+  });
 });
 
 async function defaultCatalogAgent(t: TestContext) {
@@ -936,6 +1172,34 @@ test("Saved tool enablement keeps keyboard focus when its name loads", async (t)
   assert.deepEqual(writes, [], "keyboard navigation and discovery must not write the Agent");
 });
 
+test("Saved tool reviewer button keeps keyboard focus when the tool name loads", async (t) => {
+  const { page, dialog, row, summary, tool, detailsUrl, held } = await heldSavedPluginTools(
+    t,
+    "insert",
+  );
+  const input = page.locator("#agent-plugins");
+  const draft = await input.inputValue();
+  const jump = row.getByRole("button", { name: "Set reviewer for all tools", exact: true });
+  const reviewer = dialog.getByRole("combobox", { name: "Alpha default reviewer", exact: true });
+
+  await summary.press("Enter");
+  await row
+    .getByRole("combobox", { name: `${tool.id} require approval for`, exact: true })
+    .press("Tab");
+  assert.ok(await jump.evaluate(hasVisibleFocus), "Tab reaches the saved tool's reviewer button");
+
+  await discoveryResponse(page, detailsUrl, async () => held.release());
+  await summary.getByText(tool.name, { exact: true }).waitFor();
+  assert.ok(await jump.evaluate(hasVisibleFocus), "Focus stays on the same tool's reviewer button");
+
+  await page.keyboard.press("Enter");
+  assert.ok(
+    await reviewer.evaluate(hasVisibleFocus),
+    "Enter reaches the plugin's default reviewer",
+  );
+  assert.equal(await input.inputValue(), draft);
+});
+
 test("The first click toggles a saved plugin when tools load during the press", async (t) => {
   const { page, path, dialog, summary, pluginId, tool, detailsUrl, held } =
     await heldSavedPluginTools(t, "same");
@@ -1668,7 +1932,7 @@ async function managedSlackPluginFixture(t: TestContext, withSibling = false) {
     body: {
       namespaceId: namespace.id,
       displayName: "Slack bearer",
-      mode: "static_bearer",
+      mode: "static",
       destinations: [{ method: "POST", host: "mcp.slack.com", port: 443, path: "/mcp" }],
     },
   });
@@ -2911,7 +3175,14 @@ test("reconnecting a saved MCP account clears the prior account's tool approvals
     current: {
       mode: "mcp_discovery",
       issuer: issuers[0],
-      issuerVerification: { tokenEndpointAuthMethods: ["none"] },
+      configured: true,
+      useSharedCallback: true,
+      redirectUri: fixture.origin + "/oauth/callback",
+      observed: {
+        authorizationResponseIssParameterSupported: true,
+        tokenEndpointAuthMethods: ["none"],
+      },
+      tokenUrl: "https://login.example.com/token",
       mcp: { serverUrl: recipient.serverUrl, resource: recipient.resource },
       scopes: [],
     },
@@ -2927,6 +3198,7 @@ test("reconnecting a saved MCP account clears the prior account's tool approvals
             kind: "oauth2",
             id: fakeClientId,
             displayName: "Controlled client",
+            allowedTokenUrls: [fakeTemplate.current.tokenUrl],
             tokenEndpointAuthMethod: "none",
           },
         ],
@@ -3213,6 +3485,12 @@ test("Plugin dialog redraws leave unchanged live regions alone", async (t) => {
   assert.equal(await reminder.isVisible(), false);
 });
 
+const completeDirectory = {
+  workspaceId: "TTEST123",
+  workspaceName: "Test workspace",
+  complete: true,
+};
+
 test("Create Agent searches approvers with a search-only Slack Source", async (t) => {
   const preset = record(
     JSON.parse(
@@ -3232,42 +3510,27 @@ test("Create Agent searches approvers with a search-only Slack Source", async (t
   const bot = (await enroll("Search bot")).source;
   const { page, artifacts } = await newPage(t, fixture, { browser });
   const requests = apiRequests(page, fixture.origin);
-  const lookups: ReturnType<typeof lookupBody>[] = [];
-  const lookupStarted = Promise.withResolvers<void>();
+  const directoryUrl = `${fixture.origin}/namespaces/${namespace.id}/channel-directory/lookup`;
+  const lookupStarted = Promise.withResolvers<LookupBody>();
   const releaseLookup = Promise.withResolvers<void>();
   t.after(() => releaseLookup.resolve());
   let denied = false;
-  await page.route(
-    `${fixture.origin}/namespaces/${namespace.id}/channel-directory/lookup`,
-    async (route) => {
-      const body = lookupBody(route.request().postDataJSON());
-      lookups.push(body);
-      if (body.ids?.includes("UTEST123")) {
-        lookupStarted.resolve();
-        await releaseLookup.promise;
-      }
-      if (denied) {
-        await route.fulfill({ status: 403, contentType: "application/json", body: "{}" });
-        return;
-      }
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({
-          data: {
-            workspaceId: "TTEST123",
-            workspaceName: "Test workspace",
-            candidates:
-              !body.query || "freeman".includes(body.query.toLowerCase())
-                ? [{ id: "UTEST123", name: "freeman", displayName: "Freeman Example" }]
-                : [],
-            complete: true,
-          },
-          meta: { requestId: "req_test_directory" },
-        }),
-      });
-    },
-  );
+  await page.route(directoryUrl, async (route) => {
+    const body = lookupBody(route.request().postDataJSON());
+    if (body.ids?.includes("UTEST123")) {
+      lookupStarted.resolve(body);
+      await releaseLookup.promise;
+    }
+    if (denied) {
+      await route.fulfill({ status: 403, contentType: "application/json", body: "{}" });
+      return;
+    }
+    const candidates =
+      !body.query || "freeman".includes(body.query.toLowerCase())
+        ? [{ id: "UTEST123", name: "freeman", displayName: "Freeman Example" }]
+        : [];
+    await route.fulfill(directoryResponse({ ...completeDirectory, candidates }));
+  });
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.getByRole("button", { name: "Start with default Preset" }).click();
   await openAdvancedSettings(page);
@@ -3318,21 +3581,26 @@ test("Create Agent searches approvers with a search-only Slack Source", async (t
   denied = false;
   await people.fill("nobody");
   await page.getByText("No matches found. Try another name or paste an exact ID.").waitFor();
-  await people.fill("free");
+  const search = await discoveryResponse(page, directoryUrl, () => people.fill("free"));
+  const userLookup = { provider: "slack", sourceId: bot.id, kind: "users" };
+  assert.deepEqual(lookupBody(search.request().postDataJSON()), { ...userLookup, query: "free" });
   await page.getByRole("option", { name: /Freeman Example.*@freeman/ }).waitFor();
   await people.evaluate((node) => node.scrollIntoView({ block: "center" }));
   await page.screenshot({ path: join(artifacts, "approver-results.png") });
   await people.press("ArrowDown");
   await people.press("Enter");
   // Hold name resolution at the first selected frame. The search result already identified this person.
-  await within(lookupStarted.promise, "the held name lookup for the selected person");
+  const selected = await within(
+    lookupStarted.promise,
+    "the held name lookup for the selected person",
+  );
+  assert.deepEqual(selected, { ...userLookup, ids: ["UTEST123"] });
   const chip = page.locator(".slack-directory-chip");
   assert.equal(await chip.locator("span").innerText(), "Freeman Example (@freeman)");
   await chip
     .getByRole("button", { name: "Remove Freeman Example (@freeman)", exact: true })
     .waitFor();
   releaseLookup.resolve();
-  assert.ok(lookups.some((body) => body.sourceId === bot.id && body.query === "free"));
   await page.getByLabel("Agent name").fill("Approver search Agent");
   await enterManualModel(page, "synthetic-model-key", "gpt-5.1");
   await submitCreateAgent(page, fixture, namespace.id, { status: 201 });
@@ -3374,21 +3642,21 @@ test("Create Agent keeps the search Source out of plugin approver lookups", asyn
   controller(fixture).selectDriver("plugin", driver.id);
   const bot = (await enroll("Search bot")).source;
   const { page } = await newPage(t, fixture, { browser });
-  const lookups: ReturnType<typeof lookupBody>[] = [];
-  await page.route(
-    `${fixture.origin}/namespaces/${namespace.id}/channel-directory/lookup`,
-    async (route) => {
-      lookups.push(lookupBody(route.request().postDataJSON()));
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({
-          data: { workspaceId: "TTEST123", candidates: [], complete: true },
-          meta: { requestId: "req_test_directory" },
-        }),
-      });
-    },
-  );
+  const lookupPath = `/namespaces/${namespace.id}/channel-directory/lookup`;
+  let attempts = 0;
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.origin === fixture.origin && url.pathname === lookupPath) {
+      attempts++;
+    }
+  });
+  const emptyDirectory = directoryResponse({
+    workspaceId: "TTEST123",
+    candidates: [],
+    complete: true,
+  });
+  await page.route(fixture.origin + lookupPath, (route) => route.fulfill(emptyDirectory));
+  await page.clock.install();
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.getByLabel("Preset template").selectOption({ label: preset.name });
   await page.getByRole("button", { name: "Use Preset", exact: true }).click();
@@ -3411,7 +3679,10 @@ test("Create Agent keeps the search Source out of plugin approver lookups", asyn
     )
     .first()
     .waitFor();
-  assert.deepEqual(lookups, []);
+  // The hint renders before the debounced lookup would send the unrelated name.
+  await page.clock.runFor(300);
+  await settlePageRequests(page);
+  assert.equal(attempts, 0, "the plugin picker must not use the default search Source");
 });
 
 async function savedSlackDirectoryAgent(t: TestContext, options: { harnessAuth?: null } = {}) {
@@ -3460,6 +3731,269 @@ async function savedSlackDirectoryAgent(t: TestContext, options: { harnessAuth?:
   return { fixture, namespace, agent, pluginId, toolId, botSource, page, requests };
 }
 
+test("Paging a saved tool's approvers keeps the focused search and new people in view", async (t) => {
+  const { fixture, namespace, agent, pluginId, toolId, botSource, page, requests } =
+    await savedSlackDirectoryAgent(t, { harnessAuth: null });
+  await page.setViewportSize({ width: 1440, height: 480 });
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const browse = { sourceId: botSource.id, kind: "users", agentId: agent.id, provider: "slack" };
+  const lookupPath = `/namespaces/${namespace.id}/channel-directory/lookup`;
+  const directoryUrl = `${fixture.origin}${lookupPath}`;
+  const workspace = { workspaceId: "TTEST123", workspaceName: "Test workspace" };
+  // The picker splits this one directory response into five people, then two.
+  const candidates = [
+    { id: "UTEST101", displayName: "Alex Chen", name: "alex.chen" },
+    { id: "UTEST102", displayName: "Alex Chen", name: "alex.c" },
+    { id: "UTEST103", displayName: "Sam Lee", name: "sam.lee" },
+    { id: "UTEST104", displayName: "Riley Park", name: "riley.park" },
+    { id: "UTEST105", displayName: "Morgan Kim", name: "morgan.kim" },
+    { id: "UTEST106", displayName: "Jordan Bell", name: "jordan.bell" },
+    { id: "UTEST107", displayName: "Taylor Reed", name: "taylor.reed" },
+  ];
+  const meta = directoryMeta();
+  await page.route(directoryUrl, (route) => {
+    const body = lookupBody(route.request().postDataJSON());
+    const data =
+      body.kind === "users" && !body.ids && !body.query && !body.cursor
+        ? { ...workspace, candidates, complete: false, nextCursor: "more-people" }
+        : {
+            ...workspace,
+            candidates:
+              body.kind === "channels" && (!body.ids || body.ids.includes("CEXIST123"))
+                ? [{ id: "CEXIST123", name: "existing-room" }]
+                : candidates.filter(({ id }) => body.kind === "users" && body.ids?.includes(id)),
+            complete: true,
+          };
+    return route.fulfill(directoryResponse(data, meta));
+  });
+  const catalog = responseTo(page, "POST", `${fixture.origin}${path}/plugins`);
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
+  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Configure plugins" });
+  assert.equal((await catalog).status(), 200);
+  await waitForEnabled(dialog.getByText("Load plugins", { exact: true }));
+  await dialog.getByRole("button", { name: "Configured plugins", exact: true }).click();
+  await pluginRow(dialog, pluginId).click();
+  const tool = dialog.locator(`details.plugin-tool-row[data-tool="${toolId}"]`);
+  await tool.locator("summary").click();
+  const mode = tool.getByRole("combobox", { name: / tool approvers mode$/u });
+  for (let i = 0; i < 10 && !(await mode.evaluate(hasVisibleFocus)); i++) {
+    await page.keyboard.press("Tab");
+  }
+  assert.ok(await mode.evaluate(hasVisibleFocus));
+  await page.keyboard.press("End");
+  assert.equal(await mode.inputValue(), "chosen");
+  const people = tool.getByRole("combobox", { name: / tool approvers people$/u });
+  const next = tool.getByRole("button", { name: "Next page" });
+  const previous = tool.getByRole("button", { name: "Previous page" });
+  const pane = dialog.locator(".plugin-detail");
+  const draft = page.locator("#agent-plugins");
+  const before = await draft.inputValue();
+  const first = await discoveryResponse(page, directoryUrl, () => page.keyboard.press("Tab"));
+  assert.deepEqual(lookupBody(first.request().postDataJSON()), browse);
+  const morgan = tool.getByRole("option", { name: /Morgan Kim.*@morgan\.kim/u });
+  await morgan.waitFor();
+
+  function ringFits(box: Element) {
+    const clip = box.closest(".plugin-detail")!;
+    const style = getComputedStyle(box);
+    const width = parseFloat(style.outlineWidth);
+    const ring = width + parseFloat(style.outlineOffset);
+    const top = clip.getBoundingClientRect().top + clip.clientTop;
+    const rect = box.getBoundingClientRect();
+    return width > 0 && rect.top - ring >= top && rect.bottom + ring <= top + clip.clientHeight;
+  }
+
+  // A clipped option is still "visible" to Playwright. Hit-test each label without scrolling it.
+  async function expectPage(identities: [string, string][]) {
+    await nextFrames(page);
+    for (const [name, handle] of identities) {
+      const option = tool.getByRole("option").filter({ hasText: handle });
+      assert.equal(await option.getAttribute("aria-selected"), "false");
+      for (const label of [name, handle]) {
+        assert.ok(
+          await option.getByText(label, { exact: true }).evaluate((node) => {
+            const { left, right, top, bottom } = node.getBoundingClientRect();
+            return [left + 1, right - 1].every((x) =>
+              [top + 1, bottom - 1].every((y) => node.contains(document.elementFromPoint(x, y))),
+            );
+          }),
+          `${label} is readable in the scrolled pane`,
+        );
+      }
+    }
+    assert.ok(await people.evaluate(hasVisibleFocus));
+    assert.ok(
+      await tool.locator(".slack-directory-input").evaluate(ringFits),
+      "the search and its focus ring fit inside the pane",
+    );
+    assert.equal(await people.getAttribute("aria-activedescendant"), null);
+    assert.equal(await tool.locator(".slack-directory-chip").count(), 0);
+    assert.equal(await draft.inputValue(), before);
+  }
+
+  // Check the focus ring on first entry, before scrolling to the pager or any result.
+  await expectPage([]);
+  assert.equal(pathRequests(requests, "POST", lookupPath).length, 1);
+  await next.evaluate((node) => node.scrollIntoView({ block: "end" }));
+  assert.ok(
+    await people.evaluate(
+      (node) =>
+        node.getBoundingClientRect().bottom <
+        node.closest(".plugin-detail")!.getBoundingClientRect().top,
+    ),
+    "reaching Next has scrolled the search above the pane",
+  );
+  await next.click();
+  await expectPage([
+    ["Jordan Bell", "@jordan.bell"],
+    ["Taylor Reed", "@taylor.reed"],
+  ]);
+  await previous.evaluate((node) => node.scrollIntoView({ block: "end" }));
+  await previous.press("Enter");
+  await expectPage([["Alex Chen", "@alex.chen"]]);
+  assert.equal(pathRequests(requests, "POST", lookupPath).length, 1);
+
+  // A later cursor reply must respect a scroll the reader made while waiting.
+  await next.click();
+  await tool.getByRole("option", { name: /Taylor Reed.*@taylor\.reed/u }).waitFor();
+  const more = { id: "UTEST108", displayName: "Casey Hill", name: "casey.hill" };
+  const held = await holdRequests(t, page, directoryUrl, {
+    method: "POST",
+    once: true,
+    fulfill: { json: { data: { ...workspace, candidates: [more], complete: true }, meta } },
+  });
+  await next.click();
+  await held.requested;
+  assert.equal(lastBody(pathRequests(requests, "POST", lookupPath)).cursor, "more-people");
+  await nextFrames(page);
+  const height = await pane.evaluate((node) => node.clientHeight);
+  await pane.hover({ position: { x: 2, y: 2 } });
+  const beforeWheel = await pane.evaluate((node) => node.scrollTop);
+  await page.mouse.wheel(0, -2 * height);
+  await page.waitForFunction(() => {
+    const input = document.activeElement;
+    const clip = input?.closest(".plugin-detail");
+    return input && clip && input.getBoundingClientRect().top > clip.getBoundingClientRect().bottom;
+  });
+  await nextFrames(page);
+  const moved = await pane.evaluate((node) => node.scrollTop);
+  assert.ok(moved < beforeWheel, "the wheel moved the pane up while the reply was held");
+  const continuation = await discoveryResponse(page, directoryUrl, async () => held.release());
+  assert.deepEqual(lookupBody(continuation.request().postDataJSON()), {
+    ...browse,
+    cursor: "more-people",
+  });
+  await tool.getByRole("option", { name: /Casey Hill.*@casey\.hill/u }).waitFor();
+  await nextFrames(page);
+  assert.equal(await pane.evaluate((node) => node.scrollTop), moved);
+  assert.equal(await people.evaluate((node) => node === document.activeElement), true);
+  assert.equal(await draft.inputValue(), before);
+  await settlePageRequests(page);
+  assert.equal(pathRequests(requests, "POST", lookupPath).length, 2);
+  assert.deepEqual(pathRequests(requests, "PATCH", path), []);
+
+  // On a phone, selecting Morgan wraps the last row and makes the results scrollable.
+  await page.setViewportSize({ width: 390, height: 700 });
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  await morgan.waitFor();
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("Enter");
+  const results = tool.getByRole("listbox");
+  await results.getByRole("option", { selected: true }).waitFor();
+  const selected = await draft.inputValue();
+
+  await page.keyboard.press("Tab");
+  assert.ok(await results.evaluate((node) => node.matches(":focus-visible")));
+  assert.ok(await results.evaluate(ringFits), "results focus ring fits inside the pane");
+  await page.keyboard.press("End");
+  await page.waitForFunction(() => {
+    const list = document.activeElement;
+    return list && list.scrollTop > 0 && list.scrollTop + list.clientHeight === list.scrollHeight;
+  });
+  await page.keyboard.press("Tab");
+  assert.ok(await next.evaluate(hasVisibleFocus));
+  assert.equal(await morgan.getAttribute("aria-selected"), "true");
+  assert.equal(await draft.inputValue(), selected);
+  assert.deepEqual(pathRequests(requests, "PATCH", path), []);
+});
+
+test("An IME can compose an approver name without selecting a Slack user", async (t) => {
+  const { fixture, namespace, agent, page, requests } = await savedSlackDirectoryAgent(t, {
+    harnessAuth: null,
+  });
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const directoryUrl = `${fixture.origin}/namespaces/${namespace.id}/channel-directory/lookup`;
+  const person = { id: "UTEST105", name: "minseo.kim", displayName: "김민서" };
+  const queries: string[] = [];
+  await page.route(directoryUrl, (route) => {
+    const body = lookupBody(route.request().postDataJSON());
+    if (body.query !== undefined) {
+      queries.push(body.query);
+    }
+    const matches = body.ids
+      ? body.ids.includes(person.id)
+      : person.displayName.includes(body.query ?? "");
+    const candidates = body.kind === "users" && matches ? [person] : [];
+    return route.fulfill(directoryResponse({ ...completeDirectory, candidates }));
+  });
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
+  await page.getByLabel("Default plugin approvers mode", { exact: true }).selectOption("chosen");
+  const people = page.getByRole("combobox", { name: "Default plugin approvers people" });
+  const match = page.getByRole("option", { name: /김민서.*@minseo\.kim/u });
+  const clean = page.getByText("No plugin changes to save.", { exact: true });
+  await people.focus();
+  await match.waitFor();
+  await clean.waitFor();
+
+  // Let Chromium own the preedit so the picker receives real composing key events.
+  const cdp = await page.context().newCDPSession(page);
+  const keys = await people.evaluateHandle((node) => {
+    const seen: { key: string; composing: boolean; trusted: boolean }[] = [];
+    node.addEventListener("keydown", (event) => {
+      if (event instanceof KeyboardEvent) {
+        seen.push({ key: event.key, composing: event.isComposing, trusted: event.isTrusted });
+      }
+    });
+    return seen;
+  });
+  const response = await discoveryResponse(page, directoryUrl, async () => {
+    await cdp.send("Input.imeSetComposition", { text: "김", selectionStart: 1, selectionEnd: 1 });
+  });
+  assert.equal(lookupBody(response.request().postDataJSON()).query, "김");
+  await match.waitFor();
+  await page.keyboard.press("ArrowDown");
+  const activeDuringComposition = await people.getAttribute("aria-activedescendant");
+  await page.keyboard.press("Enter");
+  assert.deepEqual(await keys.jsonValue(), [
+    { key: "ArrowDown", composing: true, trusted: true },
+    { key: "Enter", composing: true, trusted: true },
+  ]);
+  await settlePageRequests(page);
+  assert.equal(await people.inputValue(), "김");
+  assert.equal(activeDuringComposition, null);
+  assert.deepEqual(queries, ["김"]);
+  assert.equal(await people.evaluate((node) => node === document.activeElement), true);
+  assert.equal(await people.getAttribute("aria-activedescendant"), null);
+  assert.equal(await page.locator(".slack-directory-chip").count(), 0);
+  assert.equal(await match.isVisible(), true);
+  assert.equal(await match.getAttribute("aria-selected"), "false");
+  assert.equal(await clean.isVisible(), true);
+
+  // Finish the composition, then deliberately choose the same person with the keyboard.
+  await page.keyboard.insertText("김");
+  await match.waitFor();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await page
+    .locator('.slack-directory-chip[data-value="team:TTEST123:user:UTEST105"]')
+    .getByText("김민서 (@minseo.kim)")
+    .waitFor();
+  await page.getByText("Unsaved plugin changes.", { exact: true }).waitFor();
+  assert.deepEqual(pathRequests(requests, "PATCH", path), []);
+});
+
 test("A saved plugin keeps an unfinished approver search when its catalog loads", async (t) => {
   const { fixture, namespace, agent, pluginId, toolId, botSource, page, requests } =
     await savedSlackDirectoryAgent(t, { harnessAuth: null });
@@ -3468,18 +4002,12 @@ test("A saved plugin keeps an unfinished approver search when its catalog loads"
   const directoryUrl = `${fixture.origin}/namespaces/${namespace.id}/channel-directory/lookup`;
   // Only the directory is simulated. Hold the real catalog after the controller has answered.
   await page.route(directoryUrl, (route) =>
-    route.fulfill({
-      status: 200,
-      json: {
-        data: {
-          workspaceId: "TTEST123",
-          workspaceName: "Test workspace",
-          candidates: [{ id: "UTEST123", name: "alex", displayName: "Alex" }],
-          complete: true,
-        },
-        meta: { requestId: "req_test_slack_directory" },
-      },
-    }),
+    route.fulfill(
+      directoryResponse({
+        ...completeDirectory,
+        candidates: [{ id: "UTEST123", name: "alex", displayName: "Alex" }],
+      }),
+    ),
   );
   const held = await holdRequests(t, page, catalogUrl, {
     method: "POST",
@@ -3548,67 +4076,47 @@ test("A saved plugin keeps an unfinished approver search when its catalog loads"
 test("Agent plugin approver selectors save inheritance and workspace-qualified users", async (t) => {
   const { fixture, namespace, agent, pluginId, toolId, botSource, page, requests } =
     await savedSlackDirectoryAgent(t);
-  const directoryBodies: ReturnType<typeof lookupBody>[] = [];
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const lookupPath = `/namespaces/${namespace.id}/channel-directory/lookup`;
+  const directoryUrl = fixture.origin + lookupPath;
+  const directoryRequests = () => requests.filter((request) => request.path === lookupPath);
+  const userLookup = {
+    provider: "slack",
+    sourceId: botSource.id,
+    kind: "users",
+    agentId: agent.id,
+  };
   let directoryAvailable = true;
   let directoryDenied = false;
   // The browser test owns Console selection and saved API state; only provider directory data is simulated.
-  await page.route(
-    `${fixture.origin}/namespaces/${namespace.id}/channel-directory/lookup`,
-    async (route) => {
-      const body = lookupBody(route.request().postDataJSON());
-      directoryBodies.push(body);
-      if (directoryDenied) {
-        await route.fulfill({
-          status: 403,
-          contentType: "application/json",
-          body: JSON.stringify({
-            error: {
-              code: "FORBIDDEN",
-              message: callerDenied(
-                "Credential Source operate",
-                "a Credential Source this request uses",
-              ),
-            },
-            meta: { requestId: "req_test_slack_directory_denied" },
-          }),
-        });
-        return;
-      }
-      if (!directoryAvailable) {
-        await route.fulfill({
-          status: 501,
-          contentType: "application/json",
-          body: JSON.stringify({
-            error: { code: "NOT_IMPLEMENTED", message: "Directory unavailable" },
-            meta: { requestId: "req_test_slack_directory_unavailable" },
-          }),
-        });
-        return;
-      }
-      const candidates =
-        body.kind === "users"
-          ? [{ id: "UTEST123", name: "alex", displayName: "Alex" }]
-          : [
-              { id: "CEXIST123", name: "existing-room" },
-              { id: "CTEST456", name: "release-room" },
-            ];
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({
-          data: {
-            workspaceId: "TTEST123",
-            workspaceName: "Test workspace",
-            candidates: body.ids
-              ? candidates.filter((candidate) => body.ids?.includes(candidate.id))
-              : candidates,
-            complete: true,
-          },
-          meta: { requestId: "req_test_slack_directory" },
-        }),
-      });
-    },
-  );
+  await page.route(directoryUrl, async (route) => {
+    const body = lookupBody(route.request().postDataJSON());
+    if (directoryDenied) {
+      await route.fulfill(
+        apiErrorResponse(
+          403,
+          "FORBIDDEN",
+          callerDenied("Credential Source operate", "a Credential Source this request uses"),
+        ),
+      );
+      return;
+    }
+    if (!directoryAvailable) {
+      await route.fulfill(apiErrorResponse(501, "NOT_IMPLEMENTED", "Directory unavailable"));
+      return;
+    }
+    const candidates =
+      body.kind === "users"
+        ? [{ id: "UTEST123", name: "alex", displayName: "Alex" }]
+        : [
+            { id: "CEXIST123", name: "existing-room" },
+            { id: "CTEST456", name: "release-room" },
+          ];
+    const matches = body.ids
+      ? candidates.filter((candidate) => body.ids?.includes(candidate.id))
+      : candidates;
+    await route.fulfill(directoryResponse({ ...completeDirectory, candidates: matches }));
+  });
 
   const pluginsUrl = detailUrl(fixture, namespace.id, agent.id, "draft", "plugins");
   await login(page, fixture, pluginsUrl);
@@ -3625,18 +4133,17 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
   const picker = people.locator("..").locator("..");
   await people.focus();
   await picker.getByRole("option", { name: /Alex.*@alex/ }).waitFor();
-  const searched = page.waitForResponse(
-    (response) =>
-      response.url().endsWith(`/namespaces/${namespace.id}/channel-directory/lookup`) &&
-      lookupBody(response.request().postDataJSON()).query === "Alex",
-  );
-  await people.fill("Alex");
-  await searched;
+  const browse = directoryRequests()[0];
+  assert.ok(browse);
+  assert.equal(browse.method, "POST");
+  assert.deepEqual(lookupBody(browse.body), userLookup);
+  const searched = await discoveryResponse(page, directoryUrl, () => people.fill("Alex"));
+  assert.deepEqual(lookupBody(searched.request().postDataJSON()), { ...userLookup, query: "Alex" });
   const result = picker.getByRole("option", { name: /Alex.*@alex/ });
   await result.waitFor();
   const resultNode = await result.elementHandle();
   assert.ok(resultNode);
-  const lookupCount = directoryBodies.length;
+  const lookupCount = directoryRequests().length;
   const sessionPath = `${fixture.origin}/api/auth/session`;
   const session = await holdRequests(t, page, sessionPath, { afterServer: true, timeout: 0 });
 
@@ -3660,7 +4167,7 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
   assert.equal(await people.inputValue(), "Alex");
   assert.equal(await people.getAttribute("aria-expanded"), "true");
   assert.equal(await resultNode.evaluate((node) => node.isConnected), true);
-  assert.equal(directoryBodies.length, lookupCount);
+  assert.equal(directoryRequests().length, lookupCount);
   await page.unroute(sessionPath);
   await page.getByRole("button", { name: "Configure plugins", exact: true }).focus();
   assert.equal(await people.getAttribute("aria-expanded"), "false");
@@ -3674,15 +4181,23 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
   assert.equal(await peopleNode.evaluate((node) => node.isConnected), true);
   assert.equal(await resultNode.evaluate((node) => node.isConnected), true);
   assert.equal(await people.inputValue(), "Alex");
-  const resolvedSelection = page.waitForResponse(
-    (response) =>
-      response.url().endsWith(`/namespaces/${namespace.id}/channel-directory/lookup`) &&
-      lookupBody(response.request().postDataJSON()).ids?.includes("UTEST123") === true,
-  );
+  async function expectAlexLookup() {
+    const request = await page.waitForRequest(
+      (request) =>
+        request.url() === directoryUrl &&
+        request.method() === "POST" &&
+        lookupBody(request.postDataJSON()).ids?.includes("UTEST123") === true,
+    );
+    assert.deepEqual(lookupBody(request.postDataJSON()), { ...userLookup, ids: ["UTEST123"] });
+    const response = await within(
+      request.response(),
+      "the selected Slack user's directory response",
+    );
+    assert.equal(response?.status(), 200);
+  }
   await people.focus();
   await result.waitFor();
-  await result.click();
-  await resolvedSelection;
+  await Promise.all([expectAlexLookup(), result.click()]);
   await picker
     .locator('.slack-directory-chip[data-value="team:TTEST123:user:UTEST123"]')
     .getByText("Alex (@alex)")
@@ -3766,51 +4281,37 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
   await toolPeople.press("Enter");
   assert.equal(await accessibleDescription(toolMode), "1 Slack approver selected.");
   await pluginDialog.getByRole("button", { name: "Done", exact: true }).click();
-  const savedApprovers = page.waitForResponse(
-    (response) =>
-      response.url().endsWith(`/namespaces/${namespace.id}/agents/${agent.id}`) &&
-      response.request().method() === "PATCH",
-  );
-  await page.getByRole("button", { name: "Save plugin selections" }).click();
-  assert.equal((await savedApprovers).status(), 200);
-  const approvers = [{ channel: "slack", id: "team:TTEST123:user:UTEST123" }];
-  assert.deepEqual(
-    lastBody(pathRequests(requests, "PATCH", `/namespaces/${namespace.id}/agents/${agent.id}`))
-      .pluginApprovers,
-    approvers,
-  );
-  assert.deepEqual(
-    responseData(await fixture.request("GET", `/namespaces/${namespace.id}/agents/${agent.id}`))
-      .pluginApprovers,
-    approvers,
-  );
-  let savedAgent = responseData(
-    await fixture.request("GET", `/namespaces/${namespace.id}/agents/${agent.id}`),
-  );
-  assert.deepEqual(record(record(savedAgent.plugins)[pluginId]).approvers, []);
-  assert.deepEqual(
-    record(record(record(record(savedAgent.plugins)[pluginId]).tools)[toolId]).approvers,
-    [{ channel: "slack", id: "UTEST123" }],
-  );
-  directoryAvailable = true;
-  assert.deepEqual(directoryBodies[0], {
-    provider: "slack",
-    sourceId: botSource.id,
-    kind: "users",
-    agentId: agent.id,
-  });
 
-  await page.goto(pluginsUrl.href);
+  async function saveAndReadAgent() {
+    const patch = responseTo(page, "PATCH", fixture.origin + path);
+    await page.getByRole("button", { name: "Save plugin selections" }).click();
+    assert.equal((await patch).status(), 200);
+    const read = await fixture.request("GET", path);
+    assert.equal(read.status, 200);
+    return responseData(read);
+  }
+
+  const saved = await saveAndReadAgent();
+  const approvers = [{ channel: "slack", id: "team:TTEST123:user:UTEST123" }];
+  assert.deepEqual(lastBody(pathRequests(requests, "PATCH", path)).pluginApprovers, approvers);
+  assert.deepEqual(saved.pluginApprovers, approvers);
+  const plugin = record(record(saved.plugins)[pluginId]);
+  assert.deepEqual(plugin.approvers, []);
+  assert.deepEqual(record(record(plugin.tools)[toolId]).approvers, [
+    { channel: "slack", id: "UTEST123" },
+  ]);
+  directoryAvailable = true;
+
+  // Saving can refresh names in the old document. Observe only requests started after navigation.
+  const navigated = page.waitForEvent(
+    "framenavigated",
+    (frame) => frame === page.mainFrame() && frame.url() === pluginsUrl.href,
+  );
+  await Promise.all([navigated.then(expectAlexLookup), page.goto(pluginsUrl.href)]);
   await page
     .locator('.slack-directory-chip[data-value="team:TTEST123:user:UTEST123"]')
-    .getByText("Alex")
+    .getByText("Alex (@alex)", { exact: true })
     .waitFor();
-  assert.ok(
-    directoryBodies.some(
-      (body) =>
-        body.agentId === agent.id && body.kind === "users" && body.ids?.includes("UTEST123"),
-    ),
-  );
 
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
   const reopenedPlugins = page.getByRole("dialog", { name: "Configure plugins", exact: true });
@@ -3820,42 +4321,19 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
   await reopenedTool.locator("summary").click();
   await reopenedTool.getByLabel(`${toolId} tool approvers mode`).selectOption("inherit");
   await reopenedPlugins.getByRole("button", { name: "Done", exact: true }).click();
-  const savedInheritance = page.waitForResponse(
-    (response) =>
-      response.url().endsWith(`/namespaces/${namespace.id}/agents/${agent.id}`) &&
-      response.request().method() === "PATCH",
-  );
-  await page.getByRole("button", { name: "Save plugin selections" }).click();
-  assert.equal((await savedInheritance).status(), 200);
-  savedAgent = responseData(
-    await fixture.request("GET", `/namespaces/${namespace.id}/agents/${agent.id}`),
-  );
-  assert.deepEqual(record(record(savedAgent.plugins)[pluginId]).approvers, []);
-  assert.deepEqual(record(record(record(savedAgent.plugins)[pluginId]).tools)[toolId], {
-    enabled: true,
-  });
+  const inherited = await saveAndReadAgent();
+  const inheritedPlugin = record(record(inherited.plugins)[pluginId]);
+  assert.deepEqual(inheritedPlugin.approvers, []);
+  assert.deepEqual(record(inheritedPlugin.tools)[toolId], { enabled: true });
 
   await page.goto(pluginsUrl.href);
   await defaultMode.selectOption("inherit");
   await page.getByRole("tab", { name: "Channels", exact: true }).click();
   await page.getByRole("tab", { name: "Plugins", exact: true }).click();
   assert.equal(await defaultMode.inputValue(), "inherit");
-  const clearedDefault = page.waitForResponse(
-    (response) =>
-      response.url().endsWith(`/namespaces/${namespace.id}/agents/${agent.id}`) &&
-      response.request().method() === "PATCH",
-  );
-  await page.getByRole("button", { name: "Save plugin selections" }).click();
-  assert.equal((await clearedDefault).status(), 200);
-  assert.equal(
-    lastBody(pathRequests(requests, "PATCH", `/namespaces/${namespace.id}/agents/${agent.id}`))
-      .pluginApprovers,
-    null,
-  );
-  savedAgent = responseData(
-    await fixture.request("GET", `/namespaces/${namespace.id}/agents/${agent.id}`),
-  );
-  assert.equal(Object.hasOwn(savedAgent, "pluginApprovers"), false);
+  const cleared = await saveAndReadAgent();
+  assert.equal(lastBody(pathRequests(requests, "PATCH", path)).pluginApprovers, null);
+  assert.equal(Object.hasOwn(cleared, "pluginApprovers"), false);
 
   const savedNotice = page.getByText("Plugin selections saved.", { exact: true });
   await savedNotice.waitFor();

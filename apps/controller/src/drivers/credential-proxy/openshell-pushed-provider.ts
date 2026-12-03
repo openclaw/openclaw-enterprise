@@ -33,6 +33,7 @@ import {
 import { statusCode } from "../sandbox/openshell-gateway-errors.ts";
 import {
   openShellCredentialProviderName,
+  openShellHostedPluginMethodLimits,
   openShellNetworksOverlappingCredentialPath,
   openShellProjectedCredentialProviderName,
   type OpenShellCredentialRoute,
@@ -80,9 +81,6 @@ function profileFor(binding: DeploymentCredentialBinding): OpenShellProviderProf
     (binding.consumer.kind !== "model" &&
       binding.consumer.kind !== "plugin" &&
       binding.consumer.kind !== "repository") ||
-    (binding.consumer.kind === "repository"
-      ? binding.projection.presentation !== "github_repository"
-      : binding.projection.presentation !== "bearer") ||
     !/^[A-Za-z_][A-Za-z0-9_]*$/.test(binding.projection.environment)
   ) {
     refuse();
@@ -571,6 +569,7 @@ export function openShellPushedPolicyMatches(
             ...(route.protocol === "mcp" ? { mcp: route.mcp } : {}),
             enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
             rules: route.rules,
+            ...openShellHostedPluginMethodLimits(route),
             credential_binding: { provider: route.provider },
             provider_credentialed: true,
           },
