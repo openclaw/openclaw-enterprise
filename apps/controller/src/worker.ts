@@ -26,7 +26,6 @@ import {
 import type {
   CredentialDeploymentContext,
   CredentialProxyDriver,
-  DeploymentRequestMatch,
 } from "@openclaw-enterprise/contracts";
 import { isDeepStrictEqual } from "node:util";
 import { closeResources } from "./composition/close-resources.ts";

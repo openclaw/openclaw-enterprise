@@ -332,9 +332,10 @@ loss reports. See [OpenShell audit setup](../guides/topics/openshell-audit.md).
 `packages/occ/src/state/postgres-state.ts:appendReceiptAuthorization` and
 `apps/controller/src/drivers/repo/github/access/prepared-repository-git.ts`
 
-The Repository broker records `repository_send` authorization in the receipt
-transaction. An audit failure blocks issuance. The event links the receipt and
-verified revision. The broker controls dispatch and records the response it observes.
+When audit is enabled, the Repository broker records `repository_send` in the
+receipt transaction. If the audit write fails, the broker cannot authorize the
+send. The event links the receipt and verified revision. The broker controls
+dispatch and records the response it observes.
 
 The retired Proxy used `egress_send` receipts. Native Credential Proxy requests
 do not issue those receipts.

@@ -1605,15 +1605,15 @@ test(
     assert.ok(creatorCredential.credential);
     assert.ok(creatorCredential.expiresAt);
 
-    // Keep the Read peer eligible for the later active Provider check. Admit a separate
-    // native revision so the staged IAM change can deny it independently.
+    // Deny a separate Agent so the peer stays eligible for the later Provider check.
+    // Reuse the writer scope here so the later read-only pair must mint its own token.
     const deniedAgent = await request("POST", `${base}/agents`, {
       name: `Git authorization race ${randomUUID()}`,
       configurationId: config.json().data.id,
       executionMode: "dedicated",
       harnessAuth: { method: "credential_source", sourceId: modelSource.id },
       credentialSources: [{ sourceId: modelSource.id }],
-      repositoryAccess: selected("read"),
+      repositoryAccess: selected("read", "write"),
     });
     assert.equal(deniedAgent.statusCode, 201, deniedAgent.body);
     const deniedAgentId = deniedAgent.json().data.id;
