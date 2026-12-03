@@ -174,6 +174,8 @@ export function bindPlatformUnitOfWork(
       "confirmOAuthRevocation",
       "lockCredentialSource",
       "createCredentialSource",
+      "listDueGitSources",
+      "deferGitSourceCleanup",
       "markCredentialSourceDeleting",
       "markCredentialSourceReady",
       "updateCredentialSourceConfig",

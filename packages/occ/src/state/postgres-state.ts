@@ -1,4 +1,5 @@
 import type { InstallationSandboxNetworkPolicyCeiling } from "@openclaw-enterprise/contracts";
+import { GIT_SOURCE_GRACE_MS } from "../ports/credential-sources.ts";
 import { CredentialDeliveryReductions } from "./credential-delivery-reductions.ts";
 import { AuditEventFactory } from "@openclaw-enterprise/audit";
 import type { PreparedTokenCurrentProof } from "@openclaw-enterprise/contracts";
@@ -767,10 +768,10 @@ function credentialSourceFromRow(row: PostgresRow): Readonly<CredentialSource> {
         : { backendRef: jsonObject(row.backend_ref) as Record<string, string> }),
     } as const;
     if (type === "static" || type === "github-app-installation") {
-      if (state === "registering") {
-        throw new PersistedStateInvalidError("Only OAuth TokenService Sources may be registering.");
-      }
       if (type === "static") {
+        if (state === "registering") {
+          throw new PersistedStateInvalidError("Static Sources cannot be registering.");
+        }
         return immutableCopy({
           ...owned,
           state,
@@ -4359,7 +4360,30 @@ export class PostgresPlatformState implements PlatformStateStore {
         ),
       lockCredentialSource: async (namespaceId, credentialSourceId) =>
         findCredentialSource(namespaceId, credentialSourceId, true),
-      createCredentialSource: async (source) => {
+      listDueGitSources: async (instanceId, now, limit) =>
+        decodeQueryRows(
+          await client.query(
+            `SELECT cs.namespace_id, cs.id FROM occ.credential_sources cs
+           JOIN occ.namespaces n ON n.id=cs.namespace_id
+           WHERE cs.token_service_instance_id=$1 AND cs.type='github-app-installation'
+             AND n.status='ready' AND n.deleted_at IS NULL
+             AND (cs.git_cleanup_after IS NOT NULL OR cs.state='registering')
+             AND coalesce(cs.git_cleanup_after, cs.created_at + $4::integer * interval '1 millisecond') <= $2
+           ORDER BY coalesce(cs.git_cleanup_after, cs.created_at + $4::integer * interval '1 millisecond'), cs.id LIMIT $3`,
+            [instanceId, now, limit, GIT_SOURCE_GRACE_MS],
+          ),
+        ).map((row) => ({ namespaceId: text(row, "namespace_id"), id: text(row, "id") })),
+      deferGitSourceCleanup: async (namespaceId, id, next, dueBy) =>
+        (
+          await client.query(
+            `UPDATE occ.credential_sources SET git_cleanup_after=$3
+           WHERE namespace_id=$1 AND id=$2 AND type='github-app-installation'
+             AND (git_cleanup_after IS NOT NULL OR state='registering')
+             AND ($4::timestamptz IS NULL OR coalesce(git_cleanup_after, created_at + $5::integer * interval '1 millisecond') <= $4)`,
+            [namespaceId, id, next, dueBy ?? null, GIT_SOURCE_GRACE_MS],
+          )
+        ).rowCount === 1,
+      createCredentialSource: async (source, deployment = false) => {
         await this.requireInitialized(context);
         const namespace = await namespaces.lockNamespace(source.namespaceId);
         if (
@@ -4386,8 +4410,8 @@ export class PostgresPlatformState implements PlatformStateStore {
         try {
           await client.query(
             `INSERT INTO occ.credential_sources
-             (id, namespace_id, name, type, config, driver_id, state, created_at, egress, owner_capability, token_service_instance_id, connection_template_id, oauth_provenance, oauth_account, oauth_consent_version, oauth_client_id, oauth_owner_principal_id, oauth_requested_scopes, oauth_granted_scopes, oauth_revocation_requested_by, oauth_revoked_at, github_app_client_id, github_app_scope, backend_ref)
-             VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9::jsonb, $10, $11, $12, $13, $14::jsonb, $15, $16, $17, $18, $19, $20, $21, $22, $23::jsonb, $24::jsonb)`,
+             (id, namespace_id, name, type, config, driver_id, state, created_at, egress, owner_capability, token_service_instance_id, connection_template_id, oauth_provenance, oauth_account, oauth_consent_version, oauth_client_id, oauth_owner_principal_id, oauth_requested_scopes, oauth_granted_scopes, oauth_revocation_requested_by, oauth_revoked_at, github_app_client_id, github_app_scope, backend_ref, git_cleanup_after)
+             VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9::jsonb, $10, $11, $12, $13, $14::jsonb, $15, $16, $17, $18, $19, $20, $21, $22, $23::jsonb, $24::jsonb, CASE WHEN $25::boolean THEN clock_timestamp() + $26::integer * interval '1 millisecond' END)`,
             [
               source.id,
               source.namespaceId,
@@ -4437,6 +4461,8 @@ export class PostgresPlatformState implements PlatformStateStore {
               source.ownerCapability === "token_service" && source.backendRef !== undefined
                 ? JSON.stringify(source.backendRef)
                 : null,
+              deployment,
+              GIT_SOURCE_GRACE_MS,
             ],
           );
         } catch (error) {

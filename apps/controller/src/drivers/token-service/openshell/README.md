@@ -1,18 +1,20 @@
 # How OpenShell stores credentials
 
 The [OpenShell TokenService Driver](driver.ts) uses two resources in each
-Namespace's Workspace. A confidential Client has one
-[Workspace Secret](workspace-secret.ts) that its accounts can share.
-Each Credential Source has its own **Provider**. For the implementation, see
+Namespace's Workspace. Each confidential OAuth Client or GitHub App Client has
+one [Workspace Secret](workspace-secret.ts) that several Sources can share.
+Each Source has its own **Provider**. For the implementation, see
 [where to change the Driver](#where-to-change-the-driver).
 
-| OpenClaw Control Plane (OCC) resource | OpenShell storage                                                                          | What changes on rotation                                               |
-| ------------------------------------- | ------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------- |
-| Confidential OAuth Client             | One Workspace Secret per Client                                                            | OCC replaces the value and keeps the Secret ID and allowed token URLs. |
-| Public OAuth Client                   | No Workspace Secret                                                                        | There is no client secret to rotate.                                   |
-| Static Source, such as an API key     | One Provider and profile per Source                                                        | OCC replaces the credential in that Provider.                          |
-| OAuth account Source                  | One Provider per account, with a refresh grant and a reference to the shared Client Secret | The Gateway renews the account token.                                  |
-| Built-in Codex device login           | One Provider and refresh grant per account, with no registered Client                      | The Gateway renews the account token.                                  |
+| OpenClaw Control Plane (OCC) resource | OpenShell storage                                                                          | What changes on rotation                                                                     |
+| ------------------------------------- | ------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
+| Confidential OAuth Client             | One Workspace Secret per Client                                                            | OCC replaces the value and keeps the Secret ID and allowed token URLs.                       |
+| Public OAuth Client                   | No Workspace Secret                                                                        | There is no client secret to rotate.                                                         |
+| Static Source, such as an API key     | One Provider and profile per Source                                                        | OCC replaces the credential in that Provider.                                                |
+| OAuth account Source                  | One Provider per account, with a refresh grant and a reference to the shared Client Secret | The Gateway renews the account token.                                                        |
+| Built-in Codex device login           | One Provider and refresh grant per account, with no registered Client                      | The Gateway renews the account token.                                                        |
+| GitHub App Client                     | One Workspace Secret for the App signing key                                               | OCC verifies the key. OpenShell uses it for subsequent tokens.                               |
+| GitHub installation Source            | One Provider per Source for the short-lived installation token                             | OpenShell signs with the shared key and renews for the saved repository IDs and permissions. |
 
 Template consent in this preview requires a manual Template and a confidential
 Namespace Client. Use OCC TokenService for public Clients and MCP-discovered
@@ -25,7 +27,7 @@ empty. Each Agent deployment specifies which executables may use the credential
 and where they may send it. The Credential Proxy attaches the Provider to the
 Sandbox. The workload receives a placeholder in its environment. The Proxy
 replaces it with the credential on permitted requests.
-OCC never attaches the shared Client Secret to a Sandbox.
+OCC keeps the OAuth client secret and GitHub App signing key out of the Sandbox.
 
 The workload keeps the same placeholder when the credential value changes.
 OCC sets `stable_placeholder: true` for static credentials.
@@ -34,24 +36,23 @@ preserves the placeholder automatically. OpenShell rejects the flag when enabled
 on a credential it renews.
 
 Detaching a Sandbox keeps the stored credentials. Deleting a Source removes
-its [Provider and profile](provider.ts). Deleting a confidential
-Client removes its [Workspace Secret](workspace-secret.ts).
+its [Provider and profile](provider.ts). Deleting the Client removes its
+[Workspace Secret](workspace-secret.ts).
 The [preview guide](../../../../../../docs/reference/credential-sources/openshell.md)
 covers access requirements and interrupted deletion.
 
 ## Where to change the Driver
 
-The Driver coordinates OCC transactions. Each OpenShell resource has its own
-module. Static keys and OAuth accounts share the Provider module because OAuth
-adds renewal to a Provider. The Client Secret has its own lifetime because
-several Providers can refer to it.
+The Driver coordinates OCC transactions. All three Source types share the
+Provider module. The Gateway renews OAuth and GitHub installation tokens.
 
 | File                                         | Responsibility                                                                                                                                                                                                                                                                  |
 | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [`driver.ts`](driver.ts)                     | Implements the [TokenService Driver contract](../../../../../../packages/contracts/src/drivers/token-service/index.ts). Locks OCC records, coordinates enrollment, saves Source identities and notifies the Credential Proxy after rotation. Start here to trace a Driver call. |
 | [`provider.ts`](provider.ts)                 | Manages each Source's Provider and profile in the Gateway. Checks ownership, creates and updates credentials, configures renewal, reads status, checks readiness for delivery and removes the Provider and profile together.                                                    |
-| [`workspace-secret.ts`](workspace-secret.ts) | Manages the shared Client Secret. Verifies its identity and allowed token URLs, handles registration, rotation and removal, and recovers interrupted writes.                                                                                                                    |
+| [`workspace-secret.ts`](workspace-secret.ts) | Manages OAuth client secrets and GitHub signing keys. Checks Secret identity and approved token URLs, rotates and removes secrets, and recovers interrupted writes.                                                                                                             |
 | [`refresh.ts`](refresh.ts)                   | Translates between OCC and OpenShell. Checks which registrations the Gateway can renew, builds refresh inputs, validates the profile declaration and translates Gateway status. These helpers make no Gateway calls.                                                            |
+| [`github-app.ts`](github-app.ts)             | Checks the Client and registry and builds the installation refresh inputs.                                                                                                                                                                                                      |
 
 See the [TokenService file map](../README.md) for the code both Drivers share,
 including device login and Source metadata.
@@ -111,7 +112,21 @@ own refresh token and a reference to the shared Secret. Rotating the Client
 secret once covers both accounts. Removing Alice's Source removes her Provider
 and leaves Bob's Provider and the Client Secret in place.
 
-## Planned GitHub App support
+## How OpenShell renews a GitHub installation token
 
-A Client's Workspace Secret would hold the signing key. OCC would use that key
-to mint a short-lived installation token for each Source's Provider.
+The [GitHub App code](github-app.ts) configures one Provider per Source.
+OCC saves the Provider identity before granting access to the signing key.
+The Workspace Secret permits the exact installation access token URL.
+
+The Gateway uses `github_app_installation` to sign an App JWT and request
+`GITHUB_TOKEN` for the saved repository IDs and permissions. It handles the
+initial mint, manual rotation and automatic renewal. OCC publishes the Source
+after the first usable token. The Sandbox enforces each Agent's routes.
+
+OCC reuses authorized Sources with identical scope. It retires deployment-created
+Sources when no reference remains, keeping the Client for other Sources.
+
+Configured Git works with Secret reveal disabled. See the
+[operator guide](../../../../../../docs/reference/credential-sources/openshell.md#github-app-custody)
+for setup, rotation and retirement. [Planned discovery](../../../../../../docs/reference/credential-sources/openshell.md#planned-github-app-discovery)
+will require reveal to sign with a stored key in OCC. OpenShell #6188 is optional for 1.0.

@@ -1,0 +1,322 @@
+#!/usr/bin/env node
+// OPENCLAW_ENTERPRISE_MANAGED_PRE_COMMIT_HOOK
+
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { createRequire } from "node:module";
+import { resolve } from "node:path";
+
+const templates = new Map([
+  ["reference/ci", "reference-ci.md"],
+  ["reference/driver", "reference-driver.md"],
+  ["reference/driver/impl", "reference-driver-impl.md"],
+]);
+
+function git(...args) {
+  return execFileSync("git", args, { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
+}
+
+function check(condition, message) {
+  if (!condition) {
+    throw new Error(message);
+  }
+}
+
+function readPage(path) {
+  const source = git("show", ":" + path).replace(/^\uFEFF/u, "");
+  if (!/^---[ \t]*\r?\n/u.test(source)) {
+    return undefined;
+  }
+  const match = /^---[ \t]*\r?\n([\s\S]*?)^---[ \t]*(?:\r?\n|$)/mu.exec(source);
+  check(match, "Close YAML frontmatter with ---");
+  const data = requireDocs("yaml").parse(match[1]);
+  checkMetadata(data);
+  return { kind: data.kind, content: source.slice(match[0].length) };
+}
+
+function checkMetadata(data) {
+  check(data && typeof data === "object" && !Array.isArray(data), "Expected a YAML mapping");
+  for (const [key, type] of Object.entries({
+    title: "string",
+    published: "boolean",
+    searchable: "boolean",
+  })) {
+    check(!(key in data) || typeof data[key] === type, `Expected ${type} for ${key}`);
+  }
+  const tags = data.tags === undefined ? [] : data.tags;
+  check(
+    Array.isArray(tags) && tags.every((tag) => typeof tag === "string" && tag.trim()),
+    "Expected tags to be a list of nonempty strings",
+  );
+  const date = data.last_verified;
+  if (tags.includes("human_verified") || date !== undefined) {
+    check(
+      typeof date === "string" &&
+        /^\d{4}-\d{2}-\d{2}$/u.test(date) &&
+        Number.isFinite(Date.parse(date)) &&
+        new Date(date).toISOString().slice(0, 10) === date,
+      "Expected a valid last_verified date (YYYY-MM-DD)",
+    );
+  }
+  const reviewer = data.verified_by;
+  if (reviewer !== undefined) {
+    check(
+      typeof reviewer === "string" &&
+        /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/iu.test(reviewer) &&
+        !reviewer.includes("--"),
+      "Expected verified_by to be a GitHub username without @",
+    );
+  }
+  check(
+    !("kind" in data) || templates.has(data.kind),
+    `Expected kind to be one of ${[...templates.keys()].join(", ")}`,
+  );
+}
+
+function sections(tokens, level) {
+  const starts = tokens.flatMap((token, i) =>
+    token.type === "heading_open" && token.level === 0 && token.tag === level ? [i] : [],
+  );
+  return starts.map((start, i) => ({
+    name: tokens[start + 1].content,
+    body: tokens.slice(start + 3, starts[i + 1]),
+    start,
+  }));
+}
+
+function tables(tokens) {
+  const result = [];
+  let rows;
+  for (const [i, token] of tokens.entries()) {
+    if (token.type === "table_open") {
+      rows = [];
+      result.push(rows);
+    }
+    if (token.type === "tr_open") {
+      rows.push([]);
+    }
+    if (token.type === "th_open" || token.type === "td_open") {
+      rows.at(-1).push(tokens[i + 1]);
+    }
+  }
+  return result;
+}
+
+function same(actual, expected) {
+  return actual.length === expected.length && actual.every((value, i) => value === expected[i]);
+}
+
+function checkTable(rows, expected) {
+  const headers = expected[0].map((cell) => cell.content);
+  check(
+    same(
+      rows[0].map((cell) => cell.content),
+      headers,
+    ),
+    `Expected table columns: ${headers.join(" | ")}`,
+  );
+  check(rows.length > 1, `Add rows to the ${headers[0]} table`);
+  const requirement = headers.indexOf("Requirement");
+  let optional = false;
+  for (const row of rows.slice(1)) {
+    check(
+      row.every((cell) => cell.content.trim()),
+      `Fill each cell in the ${headers[0]} table`,
+    );
+    if (requirement < 0) {
+      continue;
+    }
+    const value = row[requirement].content;
+    check(
+      value === "Required" || value === "Optional",
+      "Use Required or Optional in the Requirement column",
+    );
+    check(!optional || value === "Optional", "List required entries before optional entries");
+    optional = value === "Optional";
+  }
+}
+
+function links(tokens) {
+  return tokens.flatMap((token) =>
+    (token.children ?? [])
+      .filter((child) => child.type === "link_open")
+      .map((child) => child.attrGet("href")),
+  );
+}
+
+function interfaceLinks(body, template) {
+  const groups = sections(body, "h3").filter(({ name }) =>
+    ["Properties", "Methods"].includes(name),
+  );
+  const expected = [];
+  for (const group of groups) {
+    const prefix = group.name === "Properties" ? "property" : "method";
+    const sample = sections(template, "h3").find(({ name }) => name === group.name);
+    const members = tables(group.body);
+    check(members.length === 1, `Use one ${group.name} table`);
+    const [table] = members;
+    checkTable(table, tables(sample.body)[0]);
+    expected.push("#" + group.name.toLowerCase());
+    for (const [member] of table.slice(1)) {
+      const anchors = member.children
+        .filter((child) => child.type === "html_inline")
+        .map((child) => /^<a\s+id=["']([a-z0-9-]+)["']\s*>$/u.exec(child.content)?.[1])
+        .filter(Boolean);
+      const names = member.children
+        .filter((child) => child.type === "code_inline")
+        .map((child) =>
+          child.content
+            .split("(")[0]
+            .replace(/[^a-z0-9]/giu, "")
+            .toLowerCase(),
+        );
+      check(
+        anchors.length &&
+          anchors.length === names.length &&
+          anchors.every(
+            (id, i) =>
+              id.startsWith(prefix + "-") &&
+              id.slice(prefix.length + 1).replaceAll("-", "") === names[i],
+          ),
+        `Give each member in ${member.content} a ${prefix}-<name> anchor`,
+      );
+      expected.push(...anchors.map((id) => "#" + id));
+    }
+  }
+  check(
+    groups.length === 1 ||
+      (groups.length === 2 && groups[0].name === "Properties" && groups[1].name === "Methods"),
+    "Add Properties before Methods. Omit empty groups",
+  );
+  check(new Set(expected).size === expected.length, "Use unique interface anchors");
+  return expected;
+}
+
+function checkPage(kind, tokens, template) {
+  const headings = sections(tokens, "h2");
+  const required = sections(template, "h2");
+  const names = required.map(({ name }) => name);
+  check(
+    sections(tokens, "h1").length === 1 && tokens[0]?.tag === "h1",
+    "Start with one page title",
+  );
+  check(
+    same(
+      headings.map(({ name }) => name),
+      names,
+    ),
+    `Expected these H2 sections in order: ${names.join(", ")}`,
+  );
+  for (const { name, body } of headings) {
+    check(
+      body.some(
+        (token) => ["inline", "fence", "code_block"].includes(token.type) && token.content.trim(),
+      ),
+      `Fill the ${name} section`,
+    );
+  }
+  const body = (name) => headings.find((heading) => heading.name === name).body;
+  const sample = (name) => required.find((heading) => heading.name === name).body;
+  if (kind === "reference/ci") {
+    const scenarios = tables(body("Scenarios"));
+    check(scenarios.length, "Add a Scenarios table");
+    for (const table of scenarios) {
+      checkTable(table, tables(sample("Scenarios"))[0]);
+    }
+    return;
+  }
+  const contract = kind === "reference/driver";
+  const intro = tokens.slice(3, headings[0].start);
+  const label = contract ? "Interface contents" : "Contents";
+  check(intro[1]?.content === `**${label}**`, `Put **${label}** below the title`);
+  const targets = contract
+    ? interfaceLinks(body("Interface"), sample("Interface"))
+    : names.map((name) => "#" + name.toLowerCase());
+  check(same(links(intro), targets), `Link ${label} in order: ${targets.join(", ")}`);
+  let depth = 0;
+  for (const token of intro) {
+    if (token.type === "list_item_open") {
+      depth++;
+    }
+    if (token.type === "list_item_close") {
+      depth--;
+    }
+    for (const target of links([token])) {
+      const member = contract && /^#(?:property|method)-/u.test(target);
+      check(
+        depth === (member ? 2 : 1),
+        `List section links at the top level and nest member links under their section (${target})`,
+      );
+    }
+  }
+  const configuration = body("Configuration");
+  const settings = tables(configuration).filter(
+    (table) =>
+      table[0][0].content === "Setting" || table[0].some((cell) => cell.content === "Requirement"),
+  );
+  for (const table of settings) {
+    checkTable(table, tables(sample("Configuration"))[0]);
+  }
+  if (contract) {
+    check(
+      body("Lifecycle").some(
+        (token) =>
+          token.type === "fence" &&
+          token.info.trim() === "mermaid" &&
+          /^\s*sequenceDiagram\b/mu.test(token.content),
+      ),
+      "Add a Mermaid sequence diagram to Lifecycle",
+    );
+    const [trouble] = tables(body("Troubleshooting"));
+    check(trouble, "Add a Troubleshooting table");
+    checkTable(trouble, tables(sample("Troubleshooting"))[0]);
+    check(links(body("Implementations")).length, "Link the supported implementations");
+  } else {
+    check(links(body("Overview")).length, "Link the shared Driver contract from Overview");
+    check(settings.length, "Add a Configuration settings table");
+    check(
+      configuration.some((token) => token.type === "fence"),
+      "Include a Configuration example",
+    );
+  }
+}
+
+// The installer copies this hook into the common Git directory. Read documents
+// and templates from the active index, including a temporary index used by Git.
+const paths = git("diff", "--cached", "--name-only", "-z", "--diff-filter=ACMR", "--", "docs/*.md")
+  .split("\0")
+  .filter(Boolean);
+if (!paths.length) {
+  process.exit(0);
+}
+// Older sibling worktrees share this hook but predate the documentation check.
+if (!existsSync(".githooks/pre-commit") && !git("ls-files", "--", ".githooks/pre-commit")) {
+  process.exit(0);
+}
+const installation = /* installation root */ process.cwd();
+const requireDocs = createRequire(resolve(installation, "scripts/docs-site/package.json"));
+const parsedTemplates = new Map();
+let markdown;
+for (const path of paths) {
+  try {
+    const page = readPage(path);
+    if (!page?.kind) {
+      continue;
+    }
+    markdown ??= requireDocs("markdown-it")({ html: true });
+    if (!parsedTemplates.has(page.kind)) {
+      const file = ".agents/skills/technical-writing/assets/" + templates.get(page.kind);
+      const template = readPage(file);
+      check(template?.kind === page.kind, `Expected ${file} to declare ${page.kind}`);
+      parsedTemplates.set(page.kind, markdown.parse(template.content, {}));
+    }
+    checkPage(page.kind, markdown.parse(page.content, {}), parsedTemplates.get(page.kind));
+  } catch (error) {
+    const message =
+      error.code === "MODULE_NOT_FOUND"
+        ? `Run pnpm docs:install in ${installation} to install the documentation parsers`
+        : error.message;
+    console.error(`${path}: ${message} (see docs/taxonomy.md)`);
+    process.exitCode = 1;
+  }
+}

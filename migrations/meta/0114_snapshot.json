@@ -2870,6 +2870,12 @@
       "name": "credential_sources",
       "schema": "occ",
       "columns": {
+        "git_cleanup_after": {
+          "name": "git_cleanup_after",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
         "id": {
           "name": "id",
           "type": "text",
@@ -3016,6 +3022,28 @@
         }
       },
       "indexes": {
+        "credential_sources_git_cleanup_idx": {
+          "name": "credential_sources_git_cleanup_idx",
+          "columns": [
+            {
+              "expression": "token_service_instance_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "git_cleanup_after",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"occ\".\"credential_sources\".\"type\"='github-app-installation' AND (\"occ\".\"credential_sources\".\"git_cleanup_after\" IS NOT NULL OR \"occ\".\"credential_sources\".\"state\"='registering')",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
         "credential_sources_oauth_revoking_idx": {
           "name": "credential_sources_oauth_revoking_idx",
           "columns": [
@@ -3204,7 +3232,7 @@
         },
         "credential_sources_owner_capability_valid": {
           "name": "credential_sources_owner_capability_valid",
-          "value": "CASE WHEN \"occ\".\"credential_sources\".\"owner_capability\"='token_service' THEN \"occ\".\"credential_sources\".\"driver_id\" IS NULL AND \"occ\".\"credential_sources\".\"egress\" IS NULL AND \"occ\".\"credential_sources\".\"token_service_instance_id\" IS NOT NULL AND \"occ\".\"credential_sources\".\"type\" IN ('static','oauth2-refresh-token','github-app-installation') AND (\"occ\".\"credential_sources\".\"type\"='oauth2-refresh-token' OR \"occ\".\"credential_sources\".\"state\" IN ('ready','deleting')) ELSE \"occ\".\"credential_sources\".\"driver_id\" IS NOT NULL AND \"occ\".\"credential_sources\".\"token_service_instance_id\" IS NULL AND \"occ\".\"credential_sources\".\"connection_template_id\" IS NULL AND \"occ\".\"credential_sources\".\"owner_capability\"='credential_proxy' AND \"occ\".\"credential_sources\".\"egress\" IS NOT NULL END IS TRUE"
+          "value": "CASE WHEN \"occ\".\"credential_sources\".\"owner_capability\"='token_service' THEN \"occ\".\"credential_sources\".\"driver_id\" IS NULL AND \"occ\".\"credential_sources\".\"egress\" IS NULL AND \"occ\".\"credential_sources\".\"token_service_instance_id\" IS NOT NULL AND \"occ\".\"credential_sources\".\"type\" IN ('static','oauth2-refresh-token','github-app-installation') AND (\"occ\".\"credential_sources\".\"type\"<>'static' OR \"occ\".\"credential_sources\".\"state\" IN ('ready','deleting')) ELSE \"occ\".\"credential_sources\".\"driver_id\" IS NOT NULL AND \"occ\".\"credential_sources\".\"token_service_instance_id\" IS NULL AND \"occ\".\"credential_sources\".\"connection_template_id\" IS NULL AND \"occ\".\"credential_sources\".\"owner_capability\"='credential_proxy' AND \"occ\".\"credential_sources\".\"egress\" IS NOT NULL END IS TRUE"
         },
         "credential_sources_backend_ref_valid": {
           "name": "credential_sources_backend_ref_valid",
@@ -3217,6 +3245,10 @@
         "credential_sources_template_preset_exclusive": {
           "name": "credential_sources_template_preset_exclusive",
           "value": "\"occ\".\"credential_sources\".\"connection_template_id\" IS NULL OR NOT (\"occ\".\"credential_sources\".\"config\" ? 'provider_preset')"
+        },
+        "credential_sources_git_cleanup_valid": {
+          "name": "credential_sources_git_cleanup_valid",
+          "value": "\"occ\".\"credential_sources\".\"git_cleanup_after\" IS NULL OR (\"occ\".\"credential_sources\".\"owner_capability\"='token_service' AND \"occ\".\"credential_sources\".\"type\"='github-app-installation')"
         },
         "credential_sources_driver_id_valid": {
           "name": "credential_sources_driver_id_valid",
@@ -5109,6 +5141,18 @@
           "primaryKey": false,
           "notNull": true
         },
+        "startup_configuration": {
+          "name": "startup_configuration",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "management_mode": {
+          "name": "management_mode",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
         "updated_at": {
           "name": "updated_at",
           "type": "timestamp with time zone",
@@ -5150,6 +5194,10 @@
         "installation_ceiling_rules": {
           "name": "installation_ceiling_rules",
           "value": "occ.sandbox_network_grants_are_valid(\"occ\".\"installation_network_policy_ceiling\".\"rules\")"
+        },
+        "installation_ceiling_mode": {
+          "name": "installation_ceiling_mode",
+          "value": "\"occ\".\"installation_network_policy_ceiling\".\"management_mode\" IN ('console', 'startup')"
         }
       },
       "isRLSEnabled": false
@@ -5822,7 +5870,7 @@
       "checkConstraints": {
         "oauth_clients_allowed_token_urls_shape": {
           "name": "oauth_clients_allowed_token_urls_shape",
-          "value": "(\"occ\".\"oauth_clients\".\"kind\"='oauth2' OR cardinality(\"occ\".\"oauth_clients\".\"allowed_token_urls\")=0)\n        AND (cardinality(\"occ\".\"oauth_clients\".\"allowed_token_urls\")=0 OR\n          (array_ndims(\"occ\".\"oauth_clients\".\"allowed_token_urls\")=1 AND array_position(\"occ\".\"oauth_clients\".\"allowed_token_urls\",NULL) IS NULL))"
+          "value": "cardinality(\"occ\".\"oauth_clients\".\"allowed_token_urls\")=0 OR\n          (array_ndims(\"occ\".\"oauth_clients\".\"allowed_token_urls\")=1 AND array_position(\"occ\".\"oauth_clients\".\"allowed_token_urls\",NULL) IS NULL)"
         },
         "oauth_clients_kind_shape": {
           "name": "oauth_clients_kind_shape",
@@ -8314,6 +8362,6 @@
     "tables": {},
     "columns": {}
   },
-  "id": "e54f0d7c-8d0c-4949-bd38-46ec0d60756c",
-  "prevId": "34b1b74d-57d1-4bf1-bdcc-dbbf2488bc5a"
+  "id": "34b1b74d-57d1-4bf1-bdcc-dbbf2488bc5a",
+  "prevId": "57be4ec3-81ed-4c74-8fb3-e41316a73ce7"
 }

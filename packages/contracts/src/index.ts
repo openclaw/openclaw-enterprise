@@ -187,6 +187,7 @@ export {
 export type {
   OAuthClient,
   GitHubAppClient,
+  GitHubAppRegistration,
   CredentialClient,
   OAuthClientAuthMethod,
 } from "./credential-clients.ts";
@@ -683,7 +684,7 @@ export interface GitHubAppInstallationScope {
 }
 
 export interface GitHubAppInstallationCredentialSource extends TokenServiceCredentialSource {
-  readonly state: "ready" | "deleting";
+  readonly state: CredentialSourceState;
   readonly type: "github-app-installation";
   readonly connectionTemplateId?: never;
   readonly clientId: string;
@@ -741,17 +742,23 @@ interface CredentialSourceMetadataBase<Source extends CredentialSource> {
   readonly ref: CredentialSourceReference;
 }
 
+/** Set in list results for a template-associated Source: a direct Agent binding would pass its Template checks. */
+interface DirectCapability {
+  readonly directCapable?: boolean;
+}
+
 export type CredentialSourceMetadata =
-  | (CredentialSourceMetadataBase<StaticCredentialSource> & {
-      readonly connectionTemplateId?: string;
-      readonly config: Readonly<Record<string, string>>;
-    })
+  | (CredentialSourceMetadataBase<StaticCredentialSource> &
+      DirectCapability & {
+        readonly connectionTemplateId?: string;
+        readonly config: Readonly<Record<string, string>>;
+      })
   | (CredentialSourceMetadataBase<OAuthCredentialSource> &
       (
-        | {
+        | (DirectCapability & {
             readonly connectionTemplateId: string;
             readonly consent: OAuthTemplateSourceConsentMetadata;
-          }
+          })
         | {
             readonly connectionTemplateId?: never;
             readonly consent: OAuthBuiltinCodexSourceConsentMetadata;
