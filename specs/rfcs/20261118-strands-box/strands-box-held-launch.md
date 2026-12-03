@@ -129,6 +129,21 @@ of the block before confirming admission. HTTP `202` confirms admission only.
 After Worker or reply loss, adopt only the authenticated original Pod and release. A replacement
 Pod or restarted launcher rejects the predecessor's challenge, projections, and `-release`.
 
+### Read retained status while pending
+
+A pending withdrawal of a staged non-model Source refuses maintenance of the active revision until
+Stop. Before that refusal, Worker can call the optional Compute operation
+`observeCredentialDeployment(revision, signal)`. Compute returns the paired CredentialProxy's
+`getDeploymentStatus` for the revision's retained target and expected configuration. It never
+configures, refreshes, releases, or authorizes delivery. It refuses another Compute's revision.
+
+- `failed` fails the revision with its code, as an unblocked pass does.
+- `ready` or `pending` changes nothing.
+- `undefined` means the Namespace is absent. Worker continues unchanged.
+- A Compute without the operation gives no assurance. Worker skips the read.
+- Worker aborts the read when its claim ends or after 5 seconds. A thrown error, including
+  cancellation, changes nothing. A lost claim ends the pass.
+
 ### Withdraw in place (stretch goal only)
 
 On the same running execution, verify the reduced policy on every serving copy before acknowledging
@@ -206,3 +221,4 @@ Kubernetes bootstrap hardening and any future proxy Pod.
 - 2026-11-18 — Propose a generic held-start observation and release boundary for RFC-20261118-strands-box.
 - 2026-11-19 — Select the unqualified native Box parent experiment and make descriptor-transfer requirements conditional.
 - 2026-11-30 — Align with `#7641` staged activation across multi-Source revisions, stock Box `v0.3.3` `credsd://` renewal, and verified Stop-and-redeploy withdrawal.
+- 2026-12-03 — Define the read-only retained status that Worker reads while a withdrawal is pending.
