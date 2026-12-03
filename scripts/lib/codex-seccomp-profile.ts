@@ -129,11 +129,13 @@ interface SeccompArgument {
 interface SeccompRule {
   names: string[];
   action: string;
+  errnoRet?: number;
   args?: SeccompArgument[];
 }
 
 interface RuntimeDefaultSeccompProfile {
   defaultAction: "SCMP_ACT_ERRNO";
+  defaultErrnoRet?: number;
   architectures: string[];
   syscalls: SeccompRule[];
 }
@@ -254,6 +256,10 @@ function codexBwrapAdditionalSyscalls() {
   ];
 }
 
+function assertNonNegativeInteger(value: unknown, message: string): asserts value is number {
+  assert.ok(typeof value === "number" && Number.isInteger(value) && value >= 0, message);
+}
+
 function assertSyscallRule(rule: unknown, description: string): asserts rule is SeccompRule {
   assertObject(rule, `${description} syscall rule`);
   assertArray(rule.names, `${description} syscall rule names must be an array.`);
@@ -263,13 +269,31 @@ function assertSyscallRule(rule: unknown, description: string): asserts rule is 
     assert.ok(name.length > 0, `${description} syscall names must be non-empty.`);
   }
   assert.equal(typeof rule.action, "string", `${description} syscall action must be a string.`);
+  if (rule.errnoRet !== undefined) {
+    assertNonNegativeInteger(
+      rule.errnoRet,
+      `${description} syscall errnoRet must be a non-negative integer.`,
+    );
+  }
   if (rule.args !== undefined) {
     assertArray(rule.args, `${description} syscall args must be an array.`);
     for (const arg of rule.args) {
       assertObject(arg, `${description} syscall arg`);
-      assert.equal(typeof arg.index, "number", `${description} syscall arg index must be numeric.`);
+      assertNonNegativeInteger(
+        arg.index,
+        `${description} syscall arg index must be a non-negative integer.`,
+      );
       assert.equal(typeof arg.op, "string", `${description} syscall arg op must be a string.`);
-      assert.equal(typeof arg.value, "number", `${description} syscall arg value must be numeric.`);
+      assertNonNegativeInteger(
+        arg.value,
+        `${description} syscall arg value must be a non-negative integer.`,
+      );
+      if (arg.valueTwo !== undefined) {
+        assertNonNegativeInteger(
+          arg.valueTwo,
+          `${description} syscall arg valueTwo must be a non-negative integer.`,
+        );
+      }
     }
   }
 }
@@ -317,6 +341,12 @@ function validateRuntimeDefaultSeccompProfile(
     "SCMP_ACT_ERRNO",
     `${description} must default-deny with SCMP_ACT_ERRNO.`,
   );
+  if (profile.defaultErrnoRet !== undefined) {
+    assertNonNegativeInteger(
+      profile.defaultErrnoRet,
+      `${description} defaultErrnoRet must be a non-negative integer.`,
+    );
+  }
   assertArray(profile.architectures, `${description} must name architectures.`);
   assert.ok(
     profile.architectures.length > 0,
@@ -351,6 +381,8 @@ function validateRuntimeDefaultSeccompProfile(
   );
 }
 
+const defaultSeccompErrnoRet = 1;
+
 function seccompArgumentMatches({ op, value, valueTwo = 0 }: SeccompArgument, actual: number) {
   switch (op) {
     case "SCMP_CMP_NE":
@@ -366,26 +398,62 @@ function seccompArgumentMatches({ op, value, valueTwo = 0 }: SeccompArgument, ac
     case "SCMP_CMP_GT":
       return actual > value;
     case "SCMP_CMP_MASKED_EQ":
-      return (actual & value) >>> 0 === valueTwo;
+      if (
+        !Number.isSafeInteger(actual) ||
+        !Number.isSafeInteger(value) ||
+        !Number.isSafeInteger(valueTwo)
+      ) {
+        return true;
+      }
+      return (BigInt(actual) & BigInt(value)) === BigInt(valueTwo);
     default:
       return true;
   }
 }
 
-function denialOverlapsAddition(rule: SeccompRule, addition: SeccompRule) {
-  if (rule.action === "SCMP_ACT_ALLOW" || rule.action === "SCMP_ACT_LOG") {
+function isRuleEquivalentToDefault(
+  rule: SeccompRule,
+  defaultAction: string,
+  defaultErrnoRet?: number,
+) {
+  if (rule.action !== defaultAction) {
+    return false;
+  }
+  if (defaultAction === "SCMP_ACT_ERRNO") {
+    return (
+      (rule.errnoRet ?? defaultSeccompErrnoRet) === (defaultErrnoRet ?? defaultSeccompErrnoRet)
+    );
+  }
+  return true;
+}
+
+function denialOverlapsAddition(
+  rule: SeccompRule,
+  addition: SeccompRule,
+  defaultAction: string,
+  defaultErrnoRet?: number,
+) {
+  if (
+    rule.action === "SCMP_ACT_ALLOW" ||
+    rule.action === "SCMP_ACT_LOG" ||
+    isRuleEquivalentToDefault(rule, defaultAction, defaultErrnoRet)
+  ) {
     return false;
   }
   if (!rule.names.some((name) => addition.names.includes(name))) {
     return false;
   }
-  const [added] = addition.args ?? [];
-  return (
-    added === undefined ||
-    (rule.args ?? [])
-      .filter((arg) => arg.index === added.index)
-      .every((arg) => seccompArgumentMatches(arg, added.value))
-  );
+  // OCI seccomp (runc/crun) ORs conditions on the same argument index and ANDs
+  // conditions on different indices. Conditions on indices unconstrained by the
+  // added rule still overlap conservatively.
+  const ruleArgs = rule.args ?? [];
+  return (addition.args ?? []).every((added) => {
+    const sameIndexArgs = ruleArgs.filter((arg) => arg.index === added.index);
+    return (
+      sameIndexArgs.length === 0 ||
+      sameIndexArgs.some((arg) => seccompArgumentMatches(arg, added.value))
+    );
+  });
 }
 
 function deriveCodexBwrapProfile(
@@ -398,7 +466,9 @@ function deriveCodexBwrapProfile(
   const denied = new Set(
     additions
       .filter((addition) =>
-        baseline.syscalls.some((rule) => denialOverlapsAddition(rule, addition)),
+        baseline.syscalls.some((rule) =>
+          denialOverlapsAddition(rule, addition, baseline.defaultAction, baseline.defaultErrnoRet),
+        ),
       )
       .flatMap((addition) => addition.names),
   );
