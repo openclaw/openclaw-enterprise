@@ -197,7 +197,10 @@ import {
   toProtobufStruct,
 } from "../../../backends/openshell/gateway-client.ts";
 import { OpenShellServiceTransportError } from "../../../backends/openshell/service-transport.ts";
-import { RUNTIME_WRAPPER_COMMAND } from "../../compute/kubernetes/runtime-entrypoints.ts";
+import {
+  CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT,
+  RUNTIME_WRAPPER_COMMAND,
+} from "../../compute/kubernetes/runtime-entrypoints.ts";
 import { harnessWorkspacePreparationScript } from "../../compute/kubernetes/harness/workspace-preparation.ts";
 import {
   compareResourceQuantities,
@@ -4030,6 +4033,7 @@ export class OpenShellSandboxDriver implements SandboxDriver {
     const providerEnvironment = new Set([
       WORKSPACE_NODE_SETUP_ENVIRONMENT,
       WORKSPACE_NODE_CA_ENVIRONMENT,
+      CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT,
       managedCredentialEnvironment,
       managedCredentialAliasesEnvironment,
       ...(!codex
@@ -4074,7 +4078,7 @@ export class OpenShellSandboxDriver implements SandboxDriver {
                     ? repositoryPolicy!.grants.map(({ repository }) => repository)
                     : undefined,
                   // Adoption compares the immutable command, even after a Provider detaches.
-                  !codex && directBindings.length > 0,
+                  directBindings.length > 0 && (codex ? "codex" : true),
                 ),
               ),
             ],

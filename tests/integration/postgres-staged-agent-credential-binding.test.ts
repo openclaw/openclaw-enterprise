@@ -45,6 +45,7 @@ import {
   type CredentialProxyDriver,
   type CredentialSourceReference,
   type CredentialUpdateNotification,
+  type IAMDriver,
   type PrivateSecretStore,
   type ResolvedCredential,
 } from "../../packages/contracts/src/index.ts";
@@ -84,6 +85,41 @@ import { STOCK_RESPONSES_MATCH } from "../../apps/controller/src/drivers/sandbox
 import { oauthIssuerWithTransport } from "../helpers/oauth-issuer.ts";
 
 type Wire = Record<string, unknown>;
+
+async function withRevokedSourceAccess(
+  iam: IAMDriver,
+  principalId: string,
+  source: CredentialSourceReference,
+  run: () => Promise<void>,
+) {
+  const descriptor = Object.getOwnPropertyDescriptor(iam, "authorize");
+  const authorize = iam.authorize;
+  iam.authorize = async function (this: IAMDriver, input) {
+    if (
+      input.principalId === principalId &&
+      input.resource.kind === source.kind &&
+      input.resource.namespaceId === source.namespaceId &&
+      input.resource.id === source.id
+    ) {
+      return {
+        driverId: iam.id,
+        allowed: false,
+        reason: "revoked",
+        evidence: { groupIds: [], bindingIds: [], roleIds: [], restrictionIds: [] },
+      };
+    }
+    return authorize.call(this, input);
+  };
+  try {
+    await run();
+  } finally {
+    if (descriptor) {
+      Object.defineProperty(iam, "authorize", descriptor);
+    } else {
+      assert.ok(Reflect.deleteProperty(iam, "authorize"));
+    }
+  }
+}
 
 async function controlledRetirementTransport(
   t: TestContext,
@@ -2947,7 +2983,12 @@ test(
       );
     });
 
-    type StockBoxGrant = { profile: "openai-responses"; agentId: string; sourceId: string };
+    type StockBoxGrant = {
+      profile: "openai-responses";
+      agentId: string;
+      sourceId: string;
+      allowRepositoryAccess?: boolean;
+    };
     const stockBoxInstallation = (
       options: {
         arch?: "arm64" | "amd64";
@@ -2956,6 +2997,7 @@ test(
         stockLauncher?: boolean;
         providerHarness?: "pod-spec" | "private-status";
         sandboxNetworkPolicyCeiling?: typeof installation.sandboxNetworkPolicyCeiling;
+        endpoints?: readonly { readonly host: string; readonly ports: readonly number[] }[];
       } = {},
     ) => {
       const {
@@ -2965,6 +3007,7 @@ test(
         stockLauncher = true,
         providerHarness,
         sandboxNetworkPolicyCeiling = [],
+        endpoints,
       } = options;
       const box = boxSelection(stockLauncher ? namespace : undefined, arch);
       return {
@@ -2997,6 +3040,7 @@ test(
                     ...box.kubernetes,
                     stockLauncher: { namespace, ...(agentGrants && { agentGrants }) },
                   },
+                  ...(endpoints ? { policy: { network: { endpoints } } } : {}),
                 }
               : box,
           },
@@ -3604,6 +3648,404 @@ test(
         assert.equal(next.harness.hasObject("Deployment", first.harness.harnessName), false);
       });
     }
+
+    await t.test(
+      "Strands Box direct static + rotating OAuth Sources enforce AC-3 admission, PATCH 409, renewal guards, chat continuity, and Stop retirement",
+      async (subtest) => {
+        const stripeTemplate = await request(
+          "POST",
+          "/connection-templates",
+          {
+            namespaceId,
+            displayName: "Box Stripe Direct API",
+            mode: "static",
+            destinations: [
+              { host: "api.stripe.com", port: 443, path: "/v1/charges/**", method: "GET" },
+              { host: "api.stripe.com", port: 443, path: "/v1/charges", method: "POST" },
+            ],
+          },
+          201,
+        );
+        const stripeSource = await createStaticSource("Box Stripe Direct Static", {
+          connectionTemplateId: stripeTemplate.id,
+        });
+        const overlapTemplate = await request(
+          "POST",
+          "/connection-templates",
+          {
+            namespaceId,
+            displayName: "Box OpenAI Overlap API",
+            mode: "static",
+            destinations: [{ host: "api.openai.com", port: 443, path: "/v1/**", method: "GET" }],
+          },
+          201,
+        );
+        const overlapSource = await createStaticSource("Box OpenAI Overlap Static", {
+          connectionTemplateId: overlapTemplate.id,
+        });
+
+        // Verified manual OAuth Template + OAuth Source for rotating credsd:// direct delivery.
+        const linearIssuer = "https://oauth.linear.example";
+        const linearTokenUrl = `${linearIssuer}/oauth/token`;
+        const linearTemplateId = `ctp_${randomUUID()}`;
+        const linearOAuthClient = await request(
+          "POST",
+          "/credential-clients",
+          {
+            namespaceId,
+            kind: "oauth2",
+            displayName: "Box Linear OAuth Client",
+            issuer: linearIssuer,
+            allowedTokenUrls: [linearTokenUrl],
+            clientId: `linear-client-${randomUUID()}`,
+            tokenEndpointAuthMethod: "client_secret_post",
+            clientSecret: randomUUID(),
+          },
+          201,
+        );
+        await state.transact(async (unit) => {
+          await unit.connectionTemplates.createConnectionTemplate({
+            id: linearTemplateId,
+            namespaceId,
+            displayName: "Box Linear Manual OAuth",
+            createdAt: new Date().toISOString(),
+            current: {
+              templateId: linearTemplateId,
+              version: 1,
+              mode: "manual",
+              issuer: linearIssuer,
+              authorizationUrl: `${linearIssuer}/authorize`,
+              tokenUrl: linearTokenUrl,
+              scopes: ["read"],
+              authorizationParameters: {},
+              destinations: [
+                { host: "api.linear.app", port: 443, path: "/graphql", methods: ["POST"] },
+              ],
+              configured: true,
+              useSharedCallback: false,
+              createdAt: new Date().toISOString(),
+            },
+          });
+        });
+        const linearSource = await owner.createSource(
+          {
+            type: "oauth2-refresh-token",
+            namespaceId,
+            name: "Box Linear Direct OAuth",
+            connectionTemplateId: linearTemplateId,
+            consent: {
+              kind: "connection_template",
+              version: 1,
+              oauthClientId: linearOAuthClient.id,
+              ownerPrincipalId: principal.id,
+            },
+            grant: {
+              accessToken: `lin-initial-${randomUUID()}`,
+              refreshToken: randomUUID(),
+              expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+              requestedScopes: ["read"],
+              grantedScopes: ["read"],
+            },
+          },
+          subtest.signal,
+        );
+
+        const directBoxAgent = await request(
+          "POST",
+          `${base}/agents`,
+          {
+            name: `Box Direct API Agent ${randomUUID()}`,
+            configurationId: codexConfiguration.id,
+            executionMode: "dedicated",
+            harnessAuth: { method: "credential_source", sourceId: nativeSource.id },
+            credentialSources: [
+              { sourceId: nativeSource.id },
+              { sourceId: stripeSource.id, environment: "STRIPE_API_KEY" },
+              { sourceId: linearSource.id, environment: "LINEAR_TOKEN" },
+            ],
+          },
+          201,
+        );
+        const directAgentPath = `${base}/agents/${directBoxAgent.id}`;
+
+        // 1. Refused when only api.openai.com:443 is listed in policy.network.endpoints.
+        const defaultEndpointBox = await mountStockBox(
+          subtest,
+          stockBoxInstallation({
+            arch: "amd64",
+            agentGrants: [
+              {
+                profile: "openai-responses",
+                agentId: directBoxAgent.id,
+                sourceId: nativeSource.id,
+              },
+            ],
+          }),
+        );
+        const refusedDefaultEndpoints = await inject(
+          "POST",
+          `${directAgentPath}/deploy`,
+          {},
+          defaultEndpointBox.app,
+        );
+        assert.equal(refusedDefaultEndpoints.statusCode, 409, refusedDefaultEndpoints.body);
+
+        // 2. Refused when an admitted direct endpoint host is missing from policy.network.endpoints.
+        const missingEndpointBox = await mountStockBox(
+          subtest,
+          stockBoxInstallation({
+            arch: "amd64",
+            agentGrants: [
+              {
+                profile: "openai-responses",
+                agentId: directBoxAgent.id,
+                sourceId: nativeSource.id,
+              },
+            ],
+            endpoints: [
+              { host: "api.openai.com", ports: [443] },
+              { host: "api.stripe.com", ports: [443] },
+            ],
+          }),
+        );
+        const refusedMissingEndpoint = await inject(
+          "POST",
+          `${directAgentPath}/deploy`,
+          {},
+          missingEndpointBox.app,
+        );
+        assert.equal(refusedMissingEndpoint.statusCode, 409, refusedMissingEndpoint.body);
+
+        // 3. Refused when a direct binding overlaps the model destination prefix on api.openai.com.
+        const fullEndpoints = [
+          { host: "api.openai.com", ports: [443] },
+          { host: "api.stripe.com", ports: [443] },
+          { host: "api.linear.app", ports: [443] },
+        ] as const;
+        const box = await mountStockBox(
+          subtest,
+          stockBoxInstallation({
+            arch: "amd64",
+            providerHarness: "pod-spec",
+            agentGrants: [
+              {
+                profile: "openai-responses",
+                agentId: directBoxAgent.id,
+                sourceId: nativeSource.id,
+              },
+            ],
+            endpoints: fullEndpoints,
+          }),
+        );
+        // Capture the API process's renewalAuthorizer before withWorker binds its ephemeral worker
+        // pool onto the shared driver instance.
+        const boxProxy = box.controller.selectedDriver("credential_proxy_delivery");
+        const renewalAuthorizer = Reflect.get(boxProxy as object, "renewalAuthorizer") as
+          | ((
+              sourceRef: { kind: "credential_source"; namespaceId: string; id: string },
+              agent: string,
+              rev: string,
+              signal: AbortSignal,
+            ) => Promise<boolean>)
+          | undefined;
+        assert.equal(typeof renewalAuthorizer, "function");
+        await request(
+          "PATCH",
+          directAgentPath,
+          {
+            configurationId: codexConfiguration.id,
+            credentialSources: [
+              { sourceId: nativeSource.id },
+              { sourceId: overlapSource.id, environment: "OVERLAP_API_KEY" },
+            ],
+          },
+          200,
+          box.app,
+        );
+        const refusedOverlap = await inject("POST", `${directAgentPath}/deploy`, {}, box.app);
+        assert.equal(refusedOverlap.statusCode, 409, refusedOverlap.body);
+
+        // Restore valid static + rotating OAuth direct Sources and deploy end-to-end!
+        await request(
+          "PATCH",
+          directAgentPath,
+          {
+            configurationId: codexConfiguration.id,
+            credentialSources: [
+              { sourceId: nativeSource.id },
+              { sourceId: stripeSource.id, environment: "STRIPE_API_KEY" },
+              { sourceId: linearSource.id, environment: "LINEAR_TOKEN" },
+            ],
+          },
+          200,
+          box.app,
+        );
+        const deployed = await request("POST", `${directAgentPath}/deploy`, {}, 202, box.app);
+        const revision = await box.controller.transact((unit) =>
+          unit.revisions.findRevision(namespaceId, directBoxAgent.id, deployed.id),
+        );
+        assert.ok(revision);
+        assert.deepEqual(
+          revision.credentialDeployment?.bindings.map(({ consumer }) => consumer.kind),
+          ["model", "credential_source", "credential_source"],
+        );
+
+        const harness = await attachStagedBoxKubernetesHarness(subtest, {
+          box: box.drivers,
+          namespaceId,
+          kubernetesNamespace,
+          namespaceObject,
+          placedNamespace,
+          agentId: directBoxAgent.id,
+          revision,
+          core,
+        });
+
+        await withWorker(
+          box.drivers,
+          async () => {
+            await waitForReconcileWork(
+              directBoxAgent.id,
+              revision.id,
+              "Strands Box direct API Agent to activate",
+            );
+            assert.equal(
+              (await request("GET", directAgentPath, undefined, 200, box.app)).activeRevisionId,
+              revision.id,
+            );
+            const config = harness.getObject<V1ConfigMap>("ConfigMap", harness.harnessName);
+            const boxToml = config?.data?.["box.toml"] ?? "";
+            const policyDw = config?.data?.["policy.dw"] ?? "";
+            assert.ok(boxToml.includes("[experimental-features]\nsecret-sources = true\n"));
+            assert.ok(boxToml.includes("[egress.api_0]"));
+            assert.ok(boxToml.includes('secret.ref = "credsd://api_0"'));
+            assert.ok(boxToml.includes('secret.type = "token"'));
+            assert.ok(boxToml.includes('secret.env = "STRIPE_API_KEY"'));
+            assert.ok(boxToml.includes("[egress.api_1]"));
+            assert.ok(boxToml.includes('secret.ref = "credsd://api_1"'));
+            assert.ok(boxToml.includes('secret.env = "LINEAR_TOKEN"'));
+            assert.ok(boxToml.includes('"/usr/bin/curl"'));
+            assert.ok(policyDw.includes('context.input.program_path == "/usr/bin/curl"'));
+          },
+          5,
+        );
+
+        // 4. Static direct Source PATCH returns 409 while active (even after removing from draft!).
+        const patchWhileActive = await inject(
+          "PATCH",
+          `${base}/credential-sources/${stripeSource.id}`,
+          { secret: `sk-stripe-rotated-${randomUUID()}` },
+          box.app,
+        );
+        assert.equal(patchWhileActive.statusCode, 409, patchWhileActive.body);
+        await request(
+          "PATCH",
+          directAgentPath,
+          {
+            configurationId: codexConfiguration.id,
+            credentialSources: [{ sourceId: nativeSource.id }],
+          },
+          200,
+          box.app,
+        );
+        const patchAfterDraftEdit = await inject(
+          "PATCH",
+          `${base}/credential-sources/${stripeSource.id}`,
+          { secret: `sk-stripe-rotated-${randomUUID()}` },
+          box.app,
+        );
+        assert.equal(patchAfterDraftEdit.statusCode, 409, patchAfterDraftEdit.body);
+
+        // 5. Production renewalAuthorizer wired by installTokenServiceDriver authorizes rotating
+        // direct OAuth renewal while running and fails closed with Worker offline on IAM revocation
+        // or persisted withdrawal — while non-model withdrawal keeps POST /chat UNBLOCKED!
+        const linearRef = {
+          kind: "credential_source" as const,
+          namespaceId,
+          id: linearSource.id,
+        };
+        assert.equal(
+          await renewalAuthorizer!(linearRef, directBoxAgent.id, revision.id, subtest.signal),
+          true,
+        );
+
+        // IAM revocation immediately blocks direct OAuth renewal with Worker offline.
+        await withRevokedSourceAccess(
+          box.controller.selectedDriver("iam"),
+          revision.servicePrincipalId,
+          linearRef,
+          async () => {
+            assert.equal(
+              await renewalAuthorizer!(linearRef, directBoxAgent.id, revision.id, subtest.signal),
+              false,
+            );
+          },
+        );
+        assert.equal(
+          await renewalAuthorizer!(linearRef, directBoxAgent.id, revision.id, subtest.signal),
+          true,
+        );
+
+        // Withdraw the non-model direct OAuth Source with Worker offline:
+        // - records pending withdrawal
+        // - immediately blocks direct OAuth renewal
+        // - keeps POST /chat (resolveAgentChat) UNBLOCKED because model Source is not withdrawn!
+        await request(
+          "POST",
+          `${base}/agents/${directBoxAgent.id}/credential-sources/${linearSource.id}/withdraw`,
+          undefined,
+          202,
+          box.app,
+        );
+        assert.equal(
+          await renewalAuthorizer!(linearRef, directBoxAgent.id, revision.id, subtest.signal),
+          false,
+          "Pending direct withdrawal must immediately block rotating OAuth renewal while Worker is offline",
+        );
+        assert.equal(
+          (await box.controller.resolveAgentChat(principal.id, directBoxAgent.id, namespaceId))
+            .revision?.id,
+          revision.id,
+          "Withdrawing a non-model direct Source must keep POST /chat unblocked",
+        );
+
+        // 6. Stop retires the Pod/ConfigMap, closes withdrawal as revoked, and unblocks static PATCH (200)!
+        await withWorker(
+          box.drivers,
+          async () => {
+            await request("POST", `${directAgentPath}/stop`, undefined, 202, box.app);
+            const stopResult = await waitForStopWork(
+              directBoxAgent.id,
+              "Strands Box direct API Agent to stop",
+            );
+            assert.equal(stopResult.state, "succeeded", stopResult.reason_code ?? "");
+            await waitUntil(
+              "Direct Box withdrawal closed as revoked by Stop",
+              async () =>
+                (
+                  await state.read((view) =>
+                    view.credentialSources.findCredentialWithdrawal(
+                      namespaceId,
+                      revision.id,
+                      linearSource.id,
+                    ),
+                  )
+                )?.state === "revoked",
+            );
+          },
+          5,
+        );
+        assert.equal(harness.hasObject("Deployment", harness.harnessName), false);
+        assert.equal(harness.hasObject("Secret", `${harness.harnessName}-material`), false);
+        const patchAfterStop = await inject(
+          "PATCH",
+          `${base}/credential-sources/${stripeSource.id}`,
+          { secret: `sk-stripe-rotated-after-stop-${randomUUID()}` },
+          box.app,
+        );
+        assert.equal(patchAfterStop.statusCode, 200, patchAfterStop.body);
+      },
+    );
 
     await t.test(
       "a missing tenant Namespace cannot confirm a mixed Gateway and Proxy withdrawal",
@@ -4969,15 +5411,34 @@ test(
           200,
         );
 
-        // Default OpenShell composition without PR 3 driver support fails closed cleanly (409).
+        // An explicitly unsupported Sandbox/Proxy pair fails closed cleanly (409), while default
+        // OpenShell composition (supportsOpenShellCredentialDeployment) admits direct bindings (202).
+        const unsupportedController = buildStagedController({
+          supportsCredentialDeployment: () => false,
+        });
+        assert.equal(
+          await unsupportedController.activateTokenServiceInstance(owner.id, storeIdentity),
+          instanceId,
+        );
         const unsupportedPair = await directRequest(
           "POST",
           `${directBase}/agents/${openclawAgent.id}/deploy`,
           {},
           409,
-          defaultOpenShellApp,
+          createApp(unsupportedController),
         );
         assert.match(unsupportedPair.error.message, /cannot enforce the credential source policy/);
+
+        const admittedViaRealOpenShell = (
+          await directRequest(
+            "POST",
+            `${directBase}/agents/${openclawAgent.id}/deploy`,
+            {},
+            202,
+            defaultOpenShellApp,
+          )
+        ).data;
+        assert.ok(admittedViaRealOpenShell.id);
 
         // Configuration.values.env collisions at admission (exact, space-padded, and normalized alias) -> 409.
         for (const [label, envValues] of [
@@ -5210,13 +5671,14 @@ test(
         assert.match(reservedName.error.message, /reserved environment variable name/);
 
         // An Agent with both a Plugin and a direct binding is not told that only the Plugin failed.
+        // OpenShell enforces both, so a pair that refuses the policy stands in for a refusal.
         await setPluginCollisionEnvironment("CRM_PLUGIN_TOKEN");
         const pluginAndDirect = await directRequest(
           "POST",
           `${directBase}/agents/${pluginCollisionAgent.id}/deploy`,
           {},
           409,
-          defaultOpenShellApp,
+          createApp(unsupportedController),
         );
         assert.match(
           pluginAndDirect.error.message,
@@ -5983,6 +6445,142 @@ test(
         );
         assert.match(noSandboxRefused.error.message, /Sandbox/i);
 
+        // 12. AC-2 production OpenShell bindSourceRevisionResolver live IAM, consent, and withdrawal
+        // checks against real PostgreSQL 18.6 for direct OAuth and static Credential Sources.
+        const openShellController = new OpenClawController(controller.installation, {
+          state,
+          ...installationControllerOptions(directRuntime.installation),
+          oauthIssuer,
+          credentialSourceDelivery: credentialSourceDeliveryBinding(directRuntime),
+          namespaceLifecycleBindings: directRuntime.namespaceLifecycleBindings,
+          backends: directRuntime.installation.backend,
+          recordOperations: true,
+        });
+        for (const capability of ["iam", "configuration", "secret"] as const) {
+          const selected = controller.selectedDriver(capability);
+          openShellController.registerDriver(selected);
+          openShellController.selectDriver(capability, selected.id);
+        }
+        openShellController.registerDriver(directRuntime.computeDriver);
+        openShellController.selectDriver("compute", directRuntime.computeDriver.id);
+        installSelectedSandboxDrivers(openShellController, directRuntime);
+        openShellController.installPluginDrivers([new OCCPluginDriver()]);
+        await installTokenServiceDriver(openShellController, withCustody(directRuntime), state);
+        const openShellProxy = openShellController.selectedDriver("credential_proxy_delivery");
+        const sourceRevisionResolver = Reflect.get(
+          openShellProxy as object,
+          "sourceRevisionResolver",
+        ) as
+          | ((
+              sourceRef: { kind: "credential_source"; namespaceId: string; id: string },
+              agentId: string,
+              revisionId: string,
+              signal: AbortSignal,
+            ) => Promise<{ revision: AgentRevision; activeBindingRefs: ReadonlySet<string> }>)
+          | undefined;
+        assert.equal(typeof sourceRevisionResolver, "function");
+
+        await pool.query(
+          `UPDATE occ.agents
+             SET active_revision_id = $1, desired_runtime_state = 'running'
+           WHERE namespace_id = $2 AND id = $3`,
+          [admittedOpenClaw.id, directNamespaceId, openclawAgent.id],
+        );
+        const billingSourceRef = {
+          kind: "credential_source" as const,
+          namespaceId: directNamespaceId,
+          id: billingSource.id,
+        };
+        const crmSourceRef = {
+          kind: "credential_source" as const,
+          namespaceId: directNamespaceId,
+          id: crmSource.id,
+        };
+        const resolvedOAuth = await sourceRevisionResolver!(
+          billingSourceRef,
+          openclawAgent.id,
+          admittedOpenClaw.id,
+          sub.signal,
+        );
+        assert.equal(resolvedOAuth.revision.id, admittedOpenClaw.id);
+        assert.equal(
+          resolvedOAuth.activeBindingRefs.has(`credential_source:${billingSource.id}`),
+          true,
+        );
+        const resolvedStatic = await sourceRevisionResolver!(
+          crmSourceRef,
+          openclawAgent.id,
+          admittedOpenClaw.id,
+          sub.signal,
+        );
+        assert.equal(
+          resolvedStatic.activeBindingRefs.has(`credential_source:${crmSource.id}`),
+          true,
+        );
+
+        // Revoking Agent servicePrincipalId credential_source:operate immediately refuses renewal.
+        const openShellIam = openShellController.selectedDriver("iam");
+        // A bound copy would leak the original session into subsequent IAM calls.
+        const originalDescriptor = Object.getOwnPropertyDescriptor(openShellIam, "authorize");
+        await withRevokedSourceAccess(
+          openShellIam,
+          storedOpenClaw.servicePrincipalId,
+          billingSourceRef,
+          async () => {
+            await assert.rejects(
+              sourceRevisionResolver!(
+                billingSourceRef,
+                openclawAgent.id,
+                admittedOpenClaw.id,
+                sub.signal,
+              ),
+              DependencyUnavailableError,
+            );
+          },
+        );
+        assert.deepEqual(
+          Object.getOwnPropertyDescriptor(openShellIam, "authorize"),
+          originalDescriptor,
+        );
+
+        // Recording a pending withdrawal on the direct OAuth Source refuses OAuth renewal
+        // while keeping the unwithdrawn static direct Source active.
+        await pool.query(
+          `INSERT INTO occ.credential_withdrawals
+             (namespace_id, agent_id, revision_id, credential_source_id, state, requested_by, requested_at)
+           VALUES ($1, $2, $3, $4, 'pending', $5, now())`,
+          [
+            directNamespaceId,
+            openclawAgent.id,
+            admittedOpenClaw.id,
+            billingSource.id,
+            principal.id,
+          ],
+        );
+        await assert.rejects(
+          sourceRevisionResolver!(
+            billingSourceRef,
+            openclawAgent.id,
+            admittedOpenClaw.id,
+            sub.signal,
+          ),
+          DependencyUnavailableError,
+        );
+        const stillActiveStatic = await sourceRevisionResolver!(
+          crmSourceRef,
+          openclawAgent.id,
+          admittedOpenClaw.id,
+          sub.signal,
+        );
+        assert.equal(
+          stillActiveStatic.activeBindingRefs.has(`credential_source:${billingSource.id}`),
+          false,
+        );
+        assert.equal(
+          stillActiveStatic.activeBindingRefs.has(`credential_source:${crmSource.id}`),
+          true,
+        );
+
         await sub.test(
           "model and direct Templates fence independent edits on one Agent",
           async () => {
@@ -6057,7 +6655,14 @@ test(
               });
             }
 
-            const admitted = await directRequest("POST", `${agentPath}/deploy`, body, 202);
+            // Qualify the final mixed policy with the selected OpenShell Sandbox and Proxy.
+            const admitted = await directRequest(
+              "POST",
+              `${agentPath}/deploy`,
+              body,
+              202,
+              defaultOpenShellApp,
+            );
             const saved = await state.read((view) =>
               view.revisions.findRevision(directNamespaceId, codexAgent.id, admitted.data.id),
             );
@@ -6148,6 +6753,47 @@ test(
               ),
               [modelRoute, crmRoute],
             );
+
+            const contacts = { ...crmDestination, path: "/v1/contacts/**" };
+            const head = { ...crmDestination, method: "HEAD" };
+            const editCrm = (destinations: (typeof crmDestination)[]) =>
+              directRequest(
+                "PATCH",
+                `/connection-templates/${crmTemplateV1.id}`,
+                { mode: "static", destinations },
+                200,
+              );
+            // The subtree denies both a narrower HEAD and a HEAD at the subtree base.
+            for (const destinations of [
+              [contacts, head],
+              [{ ...head, path: "/v1/contacts" }, contacts],
+            ]) {
+              await editCrm(destinations);
+              const before = await deploymentEffects(crmSource.id, codexAgent, directNamespaceId);
+              const shadowed = await directRequest(
+                "POST",
+                `${agentPath}/deploy`,
+                body,
+                409,
+                defaultOpenShellApp,
+              );
+              assert.match(shadowed.error.message, /cannot enforce the credential source policy/);
+              assert.deepEqual(
+                await deploymentEffects(crmSource.id, codexAgent, directNamespaceId),
+                before,
+              );
+            }
+
+            // An inherited HEAD covers the whole contacts subtree. The separate GET-only
+            // subtree keeps its deny without blocking the disjoint HEAD grant.
+            await editCrm([
+              head,
+              contacts,
+              { ...head, path: "/v1/**" },
+              { ...crmDestination, path: "/v2/**" },
+              { ...head, path: "/v3/status" },
+            ]);
+            await directRequest("POST", `${agentPath}/deploy`, body, 202, defaultOpenShellApp);
           },
         );
       },
