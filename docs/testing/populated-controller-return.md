@@ -192,12 +192,11 @@ records when the helper observed the action finish, including an exact slot
 boundary. The last in-flight request and the final read can finish later.
 The final file write and time after the last response are outside coverage.
 
-Timed phases show elapsed milliseconds. `OBSERVED` summarizes action duration,
-request counts, the longest successful-response gap and unprobed slots.
-It shows how many requests failed before the first successful sample and after
-the last. A positive count after the last success means the final sample failed.
-Both counts show `n/a` if no request succeeded and `unknown` if the counts are missing
-from a summary with successful requests.
+Timed phases show elapsed milliseconds. `OBSERVED` reports action duration,
+request counts, the longest gap between successful responses and unprobed slots.
+It includes the before and after counts (`n/a` if nothing succeeded, `unknown`
+for missing counts). A positive count after the last success means the final
+sample failed.
 These samples cover the fixture’s HTTPS route only. A passing rehearsal
 allows failed requests. Gaps cannot establish exact downtime.
 
