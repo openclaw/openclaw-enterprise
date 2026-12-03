@@ -3977,7 +3977,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         };
         const queue = new PostgresWorkQueue(pool);
         const maintain = async (
-          observe: () => ReturnType<KubernetesComputeDriver["observeCredentialDeployment"]>,
+          observe: KubernetesComputeDriver["observeCredentialDeployment"],
           code: string,
         ) => {
           const since = Date.now();
@@ -3985,10 +3985,13 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           const prepare = t.mock.method(compute, "prepareRevision");
           try {
             const key = await maintenanceKey();
-            const attempt = await waitFor(`maintenance behind the withdrawal (${code})`, async () => {
-              const found = observed.mock.callCount() > 0 && (await queue.findWorkAttempt(key));
-              return found && found.at.getTime() >= since ? found : undefined;
-            });
+            const attempt = await waitFor(
+              `maintenance behind the withdrawal (${code})`,
+              async () => {
+                const found = observed.mock.callCount() > 0 && (await queue.findWorkAttempt(key));
+                return found && found.at.getTime() >= since ? found : undefined;
+              },
+            );
             assert.equal(attempt.code, code);
             assert.ok(observed.mock.calls.every(({ arguments: [read] }) => read.id === revisionId));
             assert.equal(prepare.mock.callCount(), 0);

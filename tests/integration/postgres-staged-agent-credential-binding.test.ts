@@ -4023,7 +4023,7 @@ test(
         );
         const maintainBehindWithdrawal = async (
           name: string,
-          observe: () => ReturnType<KubernetesComputeDriver["observeCredentialDeployment"]>,
+          observe: KubernetesComputeDriver["observeCredentialDeployment"],
           settledCode: string,
         ) => {
           const key = `agent_revision:${revision.id}:maintenance:${name}`;
@@ -4073,7 +4073,11 @@ test(
             },
           ],
         ] as const) {
-          const work = await maintainBehindWithdrawal(name, observe, "CREDENTIAL_WITHDRAWAL_PENDING");
+          const work = await maintainBehindWithdrawal(
+            name,
+            observe,
+            "CREDENTIAL_WITHDRAWAL_PENDING",
+          );
           assert.notEqual(work?.state, "failed_permanent", name);
           assert.equal(
             (await request("GET", directAgentPath, undefined, 200, box.app)).activeRevisionId,
