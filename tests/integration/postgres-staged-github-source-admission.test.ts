@@ -3891,12 +3891,38 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           const config = { ...readConfig() };
           if (!api) {
             assert.equal(github.issuesOfTokens.at(-1)?.permissions.pull_requests, "write");
-            assert.ok(config["policy.dw"]?.includes(`${gitPath}/git-receive-pack`));
-            assert.equal(config["policy.dw"]?.includes("api.github.com"), false);
-            assert.match(config["box.toml"]!, /\[egress\.github_git\]/u);
-            assert.ok(config["box.toml"]!.includes('secret.ref = "credsd://github_git"'));
-            assert.equal(config["box.toml"]?.includes("api.github.com"), false);
-            assert.equal(config["box.toml"]?.includes("github_api"), false);
+            // Git-only admission needs exactly one connect and request permit per allowed host.
+            const policy = config["policy.dw"]!;
+            assert.ok(policy.includes(`${gitPath}/git-receive-pack`));
+            const endpoint =
+              /^permit \(principal, action == Box::Action::"([^"]+)", resource\)\nwhen \{ context\.input\.host == "([^"]+)" && context\.input\.port == (\d+)(?= && | \})/mu;
+            const permits = policy
+              .split(";")
+              .filter((rule) => /net:connect|http:request|context\.input\.host/u.test(rule))
+              .map((rule) => {
+                assert.equal(rule.match(/context\.input\.host/gu)?.length, 1);
+                return endpoint.exec(rule)?.slice(1);
+              });
+            assert.deepEqual(permits, [
+              ["net:connect", "api.openai.com", "443"],
+              ["http:request", "api.openai.com", "443"],
+              ["net:connect", "github.com", "443"],
+              ["http:request", "github.com", "443"],
+            ]);
+            const toml = config["box.toml"]!;
+            const destinations = repository.map(
+              ({ host, requestPolicy }) => `${host}:443${requestPolicy.path}`,
+            );
+            const egressField = /^[ \t]*(?:\[egress\b|destinations\s*=|secret\.ref\s*=).*$/gmu;
+            assert.deepEqual(toml.match(egressField), [
+              "[egress.model]",
+              'destinations = ["api.openai.com:443/v1/responses"]',
+              'secret.ref = "env://OPENAI_API_KEY"',
+              "[egress.github_git]",
+              `destinations = ${JSON.stringify(destinations)}`,
+              'secret.ref = "credsd://github_git"',
+            ]);
+            assert.equal(toml.includes("github_api"), false);
             const manifest = asRecord(JSON.parse(config["workload.json"]!));
             const sources = asRecord(manifest?.stockStaged)?.sources;
             assert.ok(Array.isArray(sources));
