@@ -48,17 +48,18 @@ import {
 } from "./console-agents-browser-helpers.ts";
 
 import {
-  settledFetches as legacySettledFetches,
+  settledFetches,
   trackSettledFetches,
   waitForIdleFetches,
   waitForSettledFetches,
 } from "./console-fetch-accounting.ts";
 import {
-  deploymentDetailsOpen as legacyDeploymentDetailsOpen,
+  deploymentActivity,
+  deploymentDetailsOpen,
   deploymentRecordUrl,
   expectDeploymentOutcome,
-  expectVersionRecord as legacyExpectVersionRecord,
-  openDeploymentActivity as legacyOpenDeploymentActivity,
+  expectVersionRecord,
+  openDeploymentActivity,
   showDeploymentTab,
 } from "./console-deployment-activity-helpers.ts";
 import { responseTo } from "./console-action-helpers.ts";
@@ -85,25 +86,6 @@ const versionChooser = (scope: Page | Locator) =>
   scope.getByLabel("Viewing version", { exact: true });
 const versionOption = (scope: Page | Locator, n: number) =>
   versionChooser(scope).getByRole("option", { name: new RegExp(`^v${n}(?: ·|$)`) });
-const deploymentActivity = (page: Page) => page.locator(".deployment-status");
-async function deploymentDetailsOpen(page: Page) {
-  const open: unknown = await legacyDeploymentDetailsOpen(page);
-  assert.ok(typeof open === "boolean");
-  return open;
-}
-async function settledFetches(page: Page, path: string) {
-  const count: unknown = await legacySettledFetches(page, path);
-  assert.ok(typeof count === "number");
-  return count;
-}
-async function openDeploymentActivity(page: Page) {
-  await legacyOpenDeploymentActivity(page);
-  return deploymentActivity(page);
-}
-async function expectVersionRecord(page: Page, label: string) {
-  await legacyExpectVersionRecord(page, label);
-  return page.locator(".version-deployment-record");
-}
 
 declare global {
   var deletionChanges: string[];
@@ -3645,6 +3627,25 @@ async function pendingDeploy(
   return { page, recordUrl, agent, pending, open };
 }
 
+// Pause just ahead of the page's own time so only the test advances subsequent polls.
+async function pauseDeploymentClock(page: Page) {
+  const now = await page.evaluate(() => Date.now());
+  await page.clock.pauseAt(new Date(now + 1000));
+}
+
+async function pollDeployment(
+  page: Page,
+  recordUrl: string,
+  intervalMs: number,
+  expectedStatus = 200,
+) {
+  const [response] = await Promise.all([
+    responseTo(page, "GET", recordUrl),
+    page.clock.runFor(intervalMs),
+  ]);
+  assert.equal(response.status(), expectedStatus);
+}
+
 test("Unchanged deployment polls preserve selected Draft readiness text", async (t) => {
   const { DEPLOYMENT_POLL_MS } = await importConsoleModule("agents/deployment-evidence.mjs");
   const { page, recordUrl, pending, open } = await pendingDeploy(
@@ -3672,18 +3673,14 @@ test("Unchanged deployment polls preserve selected Draft readiness text", async 
   await expectDeploymentOutcome(page, "Queued", { reveal: false });
   await waitForEnabled(deploy);
   await waitForIdleFetches(page);
-  await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 1000));
+  await pauseDeploymentClock(page);
   assert.equal(await status.textContent(), queued);
   assert.equal(await deploy.isEnabled(), true);
   assert.equal(await deploy.getAttribute("aria-description"), queued);
 
   const poll = async (expectedStatus: number) => {
     statusCode = expectedStatus;
-    const read = page.waitForResponse(
-      (result) => result.url() === recordUrl && result.request().method() === "GET",
-    );
-    await page.clock.runFor(DEPLOYMENT_POLL_MS);
-    assert.equal((await read).status(), expectedStatus);
+    await pollDeployment(page, recordUrl, DEPLOYMENT_POLL_MS, expectedStatus);
     await waitForIdleFetches(page);
   };
   record = deploymentStatusResponse(pending, { status: "running" });
@@ -3742,14 +3739,12 @@ test("Draft shows deployment in progress for the selected version until it compl
   const running = "v1 was in progress at the last check.";
   await waitForEnabled(deploy);
   await waitForIdleFetches(page);
-  await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 1000));
+  await pauseDeploymentClock(page);
   assert.equal(await status.textContent(), running);
   assert.equal(await deploy.getAttribute("aria-description"), running);
 
   deployment = deploymentStatusResponse(revision, { status: "succeeded" });
-  const read = responseTo(page, "GET", recordUrl);
-  await page.clock.runFor(DEPLOYMENT_POLL_MS);
-  assert.equal((await read).status(), 200);
+  await pollDeployment(page, recordUrl, DEPLOYMENT_POLL_MS);
   await expectDeploymentOutcome(page, "Completed", { reveal: false });
   await status.filter({ hasText: /^Ready to deploy\.$/ }).waitFor();
   assert.equal(await deploy.getAttribute("aria-description"), null);
@@ -3761,10 +3756,7 @@ test("Draft shows deployment in progress for the selected version until it compl
 // changed one only what changed, and the details keep their space until the deploy is over. Kept
 // after that, the space was an empty band under the outcome (finding 2369), so the settle gives
 // it back.
-for (const viewport of [
-  { width: 1440, height: 900 },
-  { width: 390, height: 844 },
-]) {
+for (const viewport of consoleViewports) {
   const size = `${viewport.width}x${viewport.height}`;
   test(`deployment polls touch only what changed and keep Share Agent in place at ${size}`, async (t) => {
     const { DEPLOYMENT_POLL_MS } = await importConsoleModule("agents/deployment-evidence.mjs");
@@ -3778,9 +3770,7 @@ for (const viewport of [
       await route.fulfill(deploymentStatusResponse(pending, record));
     });
     await open();
-    // Polls run only when the test advances the clock.
-    const now = await page.evaluate(() => Date.now());
-    await page.clock.pauseAt(new Date(now + 1000));
+    await pauseDeploymentClock(page);
     await page.evaluate(() => globalThis.document.fonts.ready);
     const summaryNote = page
       .getByRole("region", { name: "Agent state at a glance" })
@@ -3829,9 +3819,7 @@ for (const viewport of [
       });
     const firstTop = await shareTop();
     const poll = async () => {
-      const read = page.waitForResponse(recordUrl);
-      await page.clock.runFor(DEPLOYMENT_POLL_MS);
-      await read;
+      await pollDeployment(page, recordUrl, DEPLOYMENT_POLL_MS);
       await waitForIdleFetches(page);
     };
 
@@ -3979,8 +3967,7 @@ for (const refreshDuring of ["terminal poll", "automatic overview reread"]) {
         await route.fulfill({ response, json: body });
       });
       await open();
-      const now = await page.evaluate(() => Date.now());
-      await page.clock.pauseAt(new Date(now + 1000));
+      await pauseDeploymentClock(page);
       await showDeploymentTab(page);
       const refresh = page.getByRole("button", { name: "Refresh deployment", exact: true });
       await refresh.hover();
@@ -4087,8 +4074,7 @@ test("a deploy's details keep their queued height when its first claim starts", 
   let record: DeploymentResponseOptions = { status: "queued" };
   await page.route(recordUrl, (route) => route.fulfill(deploymentStatusResponse(pending, record)));
   await open("Queued");
-  const now = await page.evaluate(() => Date.now());
-  await page.clock.pauseAt(new Date(now + 1000));
+  await pauseDeploymentClock(page);
   await page.evaluate(() => globalThis.document.fonts.ready);
   const measure = () =>
     page.evaluate(() => {
@@ -4112,9 +4098,7 @@ test("a deploy's details keep their queued height when its first claim starts", 
   await page.getByText(/^Eligible for next attempt:/).waitFor();
 
   record = { status: "running" };
-  const read = page.waitForResponse(recordUrl);
-  await page.clock.runFor(DEPLOYMENT_POLL_MS);
-  await read;
+  await pollDeployment(page, recordUrl, DEPLOYMENT_POLL_MS);
   await waitForIdleFetches(page);
   await expectDeploymentOutcome(page, "In progress");
   assert.equal(await page.getByText(/^Eligible for next attempt:/).count(), 0);
@@ -4135,10 +4119,7 @@ test("a deploy's details keep their queued height when its first claim starts", 
 // scroll position unchanged. The browser anchors on the first box crossing the top of the view:
 // here the details at 390 and their "Latest visible deployment" label at 1440. Neither is an
 // anchor any more, so the page scrolls by the change and the record stays where it is read.
-for (const viewport of [
-  { width: 1440, height: 900 },
-  { width: 390, height: 844 },
-]) {
+for (const viewport of consoleViewports) {
   const size = `${viewport.width}x${viewport.height}`;
   test(`a settling deploy keeps the version's record in place on the Deployment tab at ${size}`, async (t) => {
     const { DEPLOYMENT_POLL_MS } = await importConsoleModule("agents/deployment-evidence.mjs");
@@ -4155,8 +4136,7 @@ for (const viewport of [
     await open("In progress", "deployment");
     await expectVersionRecord(page, "In progress");
     await page.getByText(/^Eligible for next attempt:/).waitFor();
-    const now = await page.evaluate(() => Date.now());
-    await page.clock.pauseAt(new Date(now + 1000));
+    await pauseDeploymentClock(page);
     await page.evaluate(() => globalThis.document.fonts.ready);
     // The reader scrolls the record's heading to 60% of the viewport, as the dogfood walk did.
     const heading = page.getByRole("heading", { name: "v2 deployment record", exact: true });
@@ -4173,9 +4153,7 @@ for (const viewport of [
     );
 
     record = { status: "succeeded" };
-    const read = page.waitForResponse(recordUrl);
-    await page.clock.runFor(DEPLOYMENT_POLL_MS);
-    await read;
+    await pollDeployment(page, recordUrl, DEPLOYMENT_POLL_MS);
     await waitForIdleFetches(page);
     await expectDeploymentOutcome(page, "Completed", { folded: false, reveal: false });
     await expectVersionRecord(page, "Completed");
@@ -4242,14 +4220,12 @@ test("Workspace preserves focus on Deployment when the first version activates",
     assert.equal(await strip.locator('[role="tab"][tabindex="0"]').textContent(), "Deployment");
   };
   await expectDeploymentFocus();
-  await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 1000));
+  await pauseDeploymentClock(page);
 
   // Only the worker outcome is modeled. The Agent read sees the fixture's real selection.
   await fixture.activateRevision(namespace.id, agent.id, pending.id);
   outcome = "succeeded";
-  const read = responseTo(page, "GET", recordUrl);
-  await page.clock.runFor(DEPLOYMENT_POLL_MS);
-  assert.equal((await read).status(), 200);
+  await pollDeployment(page, recordUrl, DEPLOYMENT_POLL_MS);
   await page.clock.resume();
   await page.waitForFunction((node) => !node.isConnected, before);
   await before.dispose();
@@ -4297,7 +4273,7 @@ test("A failed deployment keeps a parked click on its Deployment tab", async (t)
   await page.evaluate(() => globalThis.document.fonts.ready);
   await deployment.hover();
   assert.equal(await page.evaluate(() => globalThis.scrollY), 0);
-  await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 1000));
+  await pauseDeploymentClock(page);
   assert.equal(await configuration.getAttribute("aria-selected"), "true");
 
   // The poll delivers the failure before the permissions response can show recovery.
@@ -4305,11 +4281,7 @@ test("A failed deployment keeps a parked click on its Deployment tab", async (t)
     status: "failed",
     error: persistedDeploymentError("EXECUTION_ADMISSION_UNAVAILABLE"),
   });
-  const read = page.waitForResponse(
-    (response) => response.url() === recordUrl && response.request().method() === "GET",
-  );
-  await page.clock.runFor(DEPLOYMENT_POLL_MS);
-  assert.equal((await read).status(), 200);
+  await pollDeployment(page, recordUrl, DEPLOYMENT_POLL_MS);
   await page.clock.resume();
   await versionChooser(page)
     .locator("option:checked")
@@ -4374,14 +4346,7 @@ async function queuedReplacement(
   await waitForIdleFetches(page);
   const writes = apiRequests(page, fixture.origin);
 
-  const pausePoll = async () => {
-    await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 1000));
-  };
-  const poll = async () => {
-    const response = responseTo(page, "GET", recordUrl);
-    await page.clock.runFor(DEPLOYMENT_POLL_MS);
-    assert.equal((await response).status(), 200);
-  };
+  const poll = () => pollDeployment(page, recordUrl, DEPLOYMENT_POLL_MS);
   const completeReplacement = async () => {
     // Let the worker outcome paint before the slower Agent read reports that v2 replaced v1.
     const agentUrl = `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}`;
@@ -4405,11 +4370,11 @@ async function queuedReplacement(
       assert.equal(await versionOption(page, 2).textContent(), "v2 · Selected for service");
     };
   };
-  return { fixture, namespace, agent, page, current, writes, pausePoll, poll, completeReplacement };
+  return { fixture, namespace, agent, page, current, writes, poll, completeReplacement };
 }
 
 test("A parked click opens Deployment after a replacement succeeds", async (t) => {
-  const { page, current, writes, pausePoll, completeReplacement } = await queuedReplacement(
+  const { page, current, writes, completeReplacement } = await queuedReplacement(
     t,
     "Replacement",
     "Parked tab",
@@ -4431,7 +4396,7 @@ test("A parked click opens Deployment after a replacement succeeds", async (t) =
       point,
     );
   assert.equal(await hitsDeployment(), true);
-  await pausePoll();
+  await pauseDeploymentClock(page);
   const showHistoricalSnapshot = await completeReplacement();
   assert.equal(
     await hitsDeployment(),
@@ -4457,7 +4422,7 @@ test("A parked click opens Deployment after a replacement succeeds", async (t) =
 
 test("A parked click opens Draft credentials after a replacement succeeds", async (t) => {
   const draftValues = nativeValues("v2", { providerModel: "gpt-5.1" });
-  const { fixture, namespace, agent, page, current, writes, pausePoll, poll, completeReplacement } =
+  const { fixture, namespace, agent, page, current, writes, poll, completeReplacement } =
     await queuedReplacement(t, "Reading v1", "Draft link", draftValues);
   const configuration = page.getByRole("tabpanel", { name: "Configuration", exact: true });
   const link = configuration.getByRole("link", { name: "Draft credentials", exact: true });
@@ -4483,14 +4448,14 @@ test("A parked click opens Draft credentials after a replacement succeeds", asyn
     );
   assert.equal(await hitsCredentials(), true);
 
-  await pausePoll();
+  await pauseDeploymentClock(page);
   await poll();
   await page.clock.resume();
   await waitForIdleFetches(page);
   await nextFrames(page);
   assert.equal(await hitsCredentials(), true, "an unchanged poll keeps the link under the pointer");
 
-  await pausePoll();
+  await pauseDeploymentClock(page);
   const showHistoricalSnapshot = await completeReplacement();
   assert.equal(await currentNotice.isVisible(), true);
   assert.equal(await hitsCredentials(), true, "completion keeps the link under the pointer");
@@ -4617,10 +4582,7 @@ test("A slow return to retained Draft credentials keeps the wait in view", async
 // sat under the open Deployment details, below the fold at 1440, and the failure's error showed
 // once more than after a reload, which put the card first (finding 2094). A watched failure now
 // renders as a reload of the same page does: the card leads the page and the details fold.
-for (const viewport of [
-  { width: 1440, height: 900 },
-  { width: 390, height: 844 },
-]) {
+for (const viewport of consoleViewports) {
   const size = `${viewport.width}x${viewport.height}`;
   test(`a watched deploy that fails shows its recovery as a reload does at ${size}`, async (t) => {
     const { DEPLOYMENT_POLL_MS } = await importConsoleModule("agents/deployment-evidence.mjs");
@@ -4639,9 +4601,7 @@ for (const viewport of [
     await open();
     await page.evaluate(() => globalThis.document.fonts.ready);
     await nextFrames(page);
-    // Polls run only when the test advances the clock.
-    const now = await page.evaluate(() => Date.now());
-    await page.clock.pauseAt(new Date(now + 1000));
+    await pauseDeploymentClock(page);
     const recovery = page.getByRole("region", { name: "Deployment needs attention" });
     assert.equal(await recovery.isVisible(), false);
     // open() left the running deploy's details open, as the reader sees them before it fails.
@@ -4656,9 +4616,7 @@ for (const viewport of [
       status: "failed",
       error: persistedDeploymentError("RUNTIME_MODEL_PROBE_FAILED"),
     });
-    const read = page.waitForResponse(recordUrl);
-    await page.clock.runFor(DEPLOYMENT_POLL_MS);
-    await read;
+    await pollDeployment(page, recordUrl, DEPLOYMENT_POLL_MS);
     const failure = "v2 failed its startup model check (RUNTIME_MODEL_PROBE_FAILED).";
     await recovery.getByText(failure, { exact: false }).waitFor();
     await waitForIdleFetches(page);
@@ -5796,31 +5754,29 @@ test("Version picker retains selection and focus while deployment outcomes chang
     detailUrl(fixture, namespace.id, agent.id, active.revision.id, "configuration"),
   );
   await page.locator('.content [aria-live="polite"][aria-busy="false"]').waitFor();
-  await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 1000));
+  await pauseDeploymentClock(page);
   const chooser = versionChooser(page);
   const latestOption = chooser.locator("option").filter({ hasText: /^v3(?: ·|$)/ });
   await latestOption.filter({ hasText: "Queued" }).waitFor({ state: "attached" });
   await chooser.focus();
-  const poll = async () => {
-    const read = page.waitForResponse(recordUrl);
-    await page.clock.runFor(DEPLOYMENT_POLL_MS);
-    await read;
+  const pollAndCheckPicker = async (label: RegExp) => {
+    await pollDeployment(page, recordUrl, DEPLOYMENT_POLL_MS);
     await waitForIdleFetches(page);
+    assert.match(required(await latestOption.textContent()), label);
+    assert.equal(await chooser.inputValue(), active.revision.id);
+    assert.equal(
+      await chooser.evaluate((node) => node === globalThis.document.activeElement),
+      true,
+    );
   };
   // Polling must update the newest version without browsing away from v1 or taking focus.
   record = deploymentStatusResponse(latest, { status: "running" });
-  await poll();
-  assert.match(required(await latestOption.textContent()), /In progress/);
-  assert.equal(await chooser.inputValue(), active.revision.id);
-  assert.equal(await chooser.evaluate((node) => node === globalThis.document.activeElement), true);
+  await pollAndCheckPicker(/In progress/);
   record = deploymentStatusResponse(latest, {
     status: "failed",
     error: persistedDeploymentError("RUNTIME_MODEL_PROBE_FAILED"),
   });
-  await poll();
-  assert.match(required(await latestOption.textContent()), /Failed/);
-  assert.equal(await chooser.inputValue(), active.revision.id);
-  assert.equal(await chooser.evaluate((node) => node === globalThis.document.activeElement), true);
+  await pollAndCheckPicker(/Failed/);
   await page.clock.resume();
   await chooser.selectOption(latest.id);
   await page.waitForURL("**revision=" + latest.id + "**");
