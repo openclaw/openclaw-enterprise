@@ -44,6 +44,11 @@ Namespace entry, use `github-repository` with `nativeGit: "v1"`, `contents: writ
 and `metadata: read`. Set `access: write` in the
 [Installation ceiling](../../reference/repository-credentials/access-levels.md#tokenservice-registry-example).
 
+Check the Sandbox's default network rules. Remove any rule that overlaps
+the managed GitHub routes, such as an unrestricted grant for `/usr/bin/git`
+on `github.com:443`. OCC rejects the deployment if it cannot enforce the
+Agent's repository policy.
+
 In Helm, set `repositoryCredentials.registryConfigMapName` to the approved
 registry ConfigMap. Set the Backend's `registryPath` to
 `/etc/openclaw/repository-registry/registry.json`.

@@ -198,8 +198,12 @@ The [Gateway tests](../../testing/manual-tests.md) use PostgreSQL, OpenShell
 0.1.11 and controlled credentials. They cover Client recovery, Template consent,
 shared Client rotation, renewal and interrupted account setup. The device login
 test uses a synthetic issuer. The GitHub App test checks scope, key rotation,
-renewal and retirement with a controlled issuer. Live Codex renewal and use of
-a renewed GitHub installation token by an attached Agent remain unverified.
+renewal and retirement with a controlled issuer.
+
+The [installed Agent test](../../guides/repository-credentials/openshell-git-renewal.md)
+checks Git reads from the same Sandbox after the original token expires,
+then withdraws Git access. It can use controlled GitHub and model endpoints.
+Renewal against live GitHub and Codex accounts remains unverified.
 
 A [live Dedicated OpenClaw run](https://github.com/openclaw/openclaw-enterprise/pull/7349)
 at `5c41b32aa` completed an OpenAI model turn, observed a synthetic replacement,

@@ -49,11 +49,15 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
   It never pushes or opens a pull request.
 
   1. Configure [OpenShell custody](../reference/credential-sources/openshell.md#github-app-custody)
-     on a disposable service-mode Installation. Use an isolated Namespace
-     with a static OpenAI model Source, a registered GitHub App Client and no
-     GitHub Sources. Grant read access in the registry to two private
-     repositories under the same owner. Both need an initial commit.
-  2. Set the inputs in the manifest. The test creates its own Git Source.
+     on a disposable Installation with `integrationMode: service`. Check
+     [Sandbox storage permissions](../reference/drivers/kubernetes-openshell-compute.md#lifecycle-and-retained-files)
+     and remove any default network rule that overlaps the managed GitHub
+     routes. If a private CA signs the [Envoy certificate](../reference/gateway-routing.md#native-node-endpoint),
+     make sure the Sandbox supervisor trusts that CA.
+  2. Use an isolated Namespace with a static OpenAI model Source, a registered
+     GitHub App Client and no GitHub Sources. Grant read access in the registry
+     to two private repositories under the same owner. Both need an initial commit.
+  3. Set the inputs in the manifest. The test creates its own Git Source.
      Give the service key permission to manage the Configuration, Agent and
      Source, deploy, chat, inspect policy and withdraw Git. Provide Gateway
      management mTLS for exec, logs, policy and Provider status. Allow HTTPS
