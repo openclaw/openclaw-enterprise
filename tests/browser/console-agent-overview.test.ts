@@ -2689,6 +2689,7 @@ test("Every failed deployment code has its own message and next step", async () 
       "ACTOR_REVOKED",
       "AGENT_GATEWAY_UNAVAILABLE",
       "COMPUTE_DRIVER_MISMATCH",
+      "CREDENTIAL_SOURCE_VERSION_CHANGED",
       "DEPENDENCY_UNAVAILABLE",
       "EXECUTION_ADMISSION_UNAVAILABLE",
       "EXECUTION_ADMISSION_WITHDRAWN",
