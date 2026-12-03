@@ -34,12 +34,11 @@ Pagefind succeeds; Baseline and browser part 1 only restore it. Keys include OS,
 architecture, Node.js, pnpm and lockfile hash; prefix matches can cross lockfiles.
 Frozen installation fetches missing packages.
 
-First Agent Smoke and `run-ci-lane` restore yq, k3d and kubectl outside `PATH`.
-`scripts/ci/setup-tools.sh` selects platform checksums;
-`scripts/ci/download-pinned.sh` verifies bytes in private staging before atomic
-0755 publication. Missing or corrupt entries trigger pinned downloads; cache
-outages do not fail setup. PostgreSQL, image and Kubernetes profiles share
-platform- and installer-keyed caches. Direct callers can reuse verified bytes.
+First Agent Smoke and `run-ci-lane` cache yq, k3d and kubectl outside `PATH`.
+The `images`, `k3d` and `full` profiles share caches by platform and installer.
+`scripts/ci/setup-tools.sh` selects checksums. `scripts/ci/download-pinned.sh`
+verifies a private copy before installing each tool atomically with mode 0755.
+Setup can reuse a verified local tool or download it if the cache fails.
 
 For packaging and shared-runtime artifact consumers using `run-ci-lane`,
 `scripts/ci/setup-registry-transport.sh:verify_skopeo` reuses working `PATH` tools;
