@@ -52,8 +52,7 @@ import type {
   OpenShellStoredProviderProfile,
 } from "../sandbox/openshell-gateway-client.ts";
 
-import { OpenShellClientSecrets } from "./openshell-clients.ts";
-import { isWorkspaceSecretValue } from "./openshell-workspace-secret.ts";
+import { OpenShellClientSecrets, isWorkspaceSecretValue } from "./openshell-workspace-secret.ts";
 
 const namespaceLabel = "openclaw.dev/namespace-id";
 const tokenServiceLabel = "openclaw.dev/token-service";

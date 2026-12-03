@@ -1,7 +1,8 @@
 # How OpenShell stores credentials
 
 The [OpenShell TokenService Driver](openshell.ts) uses two resources in each
-Namespace's Workspace. A confidential Client has one **Workspace Secret** that its accounts can share.
+Namespace's Workspace. A confidential Client has one
+[Workspace Secret](openshell-workspace-secret.ts) that its accounts can share.
 Each Credential Source has its own **Provider**.
 
 | OpenClaw Control Plane (OCC) resource | OpenShell storage                   | What changes on rotation                                               |
@@ -18,10 +19,9 @@ workload gets a placeholder in its environment. The Proxy substitutes the
 credential on permitted requests. OCC never attaches the shared Client Secret
 to a Sandbox.
 
-Detaching a Sandbox keeps the stored credentials. When OCC deletes a Source,
-the [Driver](openshell.ts) removes its Provider and profile. When OCC deletes
-a confidential Client, the [Client code](openshell-clients.ts) removes its
-[Workspace Secret](openshell-workspace-secret.ts). See the
+Detaching a Sandbox keeps the stored credentials. Deleting a Source removes
+its Provider and profile. Deleting a confidential Client removes its Workspace
+Secret. See the
 [preview setup guide](../../../../../docs/reference/credential-sources/managed-static.md#preview-openshell-custody)
 for access requirements.
 
