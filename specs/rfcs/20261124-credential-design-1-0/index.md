@@ -364,6 +364,7 @@ Template edits to running Agents. This design keeps each revision’s approved r
   [hosted plugin request authority](hosted-plugin-requests.md),
   [PAT and ServiceAccount implementation](https://github.com/openclaw/openclaw-enterprise/pull/7224).
 - **Git.** [Shared GitHub App tokens and Agent repository access](github-app-template-policy.md),
+  [proposed App installation discovery and repository policy](../20261203-github-app-discovery.md),
   [grant lifetime](https://github.com/openclaw/openclaw-enterprise/blob/1284f025f8f951a4c03a97ba3dd1785ffff96fd5/specs/rfcs/20261124-credential-cutover-pat-and-native-git/index.md#lifetime-of-source-backed-repository-policy),
   [Dedicated OpenClaw Git](../20261124-credential-cutover-pat-and-native-git/index.md),
   [pull request creation](../20261126-native-github-pr-publication.md),
