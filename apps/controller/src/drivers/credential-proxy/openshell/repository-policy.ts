@@ -146,7 +146,8 @@ export function narrowOpenShellRepositoryRoutes(
           allowed.path === requestPolicy.path,
       )
     ) {
-      // TODO: Require HTTPS and the socket-opening executable when OpenShell supports them.
+      // Any executable may use the route, as for the Git routes; the Sandbox is the boundary.
+      // TODO: Require HTTPS when OpenShell supports it.
       return route;
     }
     const rules = rulesByPath.get(route.path);
