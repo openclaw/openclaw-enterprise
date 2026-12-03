@@ -269,6 +269,7 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
   };
   const cancelledJobs = ["Dispatch Preflight", "Execute / Dispatch Preflight"].map(
     (name, index) => ({
+      id: index + 1,
       name,
       run_id: cancelledPush.id,
       run_attempt: 1,
@@ -339,7 +340,7 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
     result?: { conclusion?: string | null };
   };
   const manualHistory = (
-    jobs: readonly (ReturnType<typeof job> & { steps?: readonly object[] | null })[],
+    jobs: readonly (ReturnType<typeof job> & { id?: number; steps?: readonly object[] | null })[],
     {
       active = true,
       finishedAgo = 0,
@@ -375,7 +376,13 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
       if (path === "/actions/runs/97/attempts/1/jobs?per_page=100") {
         return {
           total_count: jobs.length,
-          jobs: jobs.map((job) => ({ run_id: run.id, run_attempt: 1, head_sha: sha, ...job })),
+          jobs: jobs.map((job, index) => ({
+            id: index + 1,
+            run_id: run.id,
+            run_attempt: 1,
+            head_sha: sha,
+            ...job,
+          })),
         };
       }
       return github(request);
@@ -550,11 +557,21 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
     });
   }
 
-  await t.test("failed or cancelled preflight without suite work admits", async () => {
+  await t.test("preflight without suite work admits only with distinct job IDs", async () => {
     for (const conclusion of ["failure", "cancelled"]) {
       const jobs = [approved, job("Dispatch Preflight", 10, 9, conclusion)];
-      const github = manualHistory(jobs, { active: false, finishedAgo: 8, result: { conclusion } });
+      const run = { active: false, finishedAgo: 8, result: { conclusion } };
+      const github = manualHistory(jobs, run);
       assert.deepEqual(await validateFullIntegrationPreflight({ env, github }), admitted);
+
+      const duplicate = manualHistory(
+        jobs.map((row) => ({ ...row, id: 1 })),
+        run,
+      );
+      await assert.rejects(
+        validateFullIntegrationPreflight({ env, github: duplicate }),
+        /manual-history: invalid-metadata/,
+      );
     }
   });
 
@@ -1087,6 +1104,24 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
       "/actions/runs/99/attempts/1",
     ]);
   });
+  await t.test("only a valid foreign workflow ID can exclude an active marker", async () => {
+    const path = "/actions/runs/98/attempts/1";
+    const run = await activeHistory({
+      path,
+      repository: env.GITHUB_REPOSITORY,
+      token: env.GITHUB_TOKEN,
+    });
+    const check = (workflowId: number | null) => {
+      const { github } = simulateMarkerPages({
+        [markers]: [{ artifacts: [activeMarker], total_count: 1 }],
+        [path]: [{ ...run, workflow_id: workflowId }],
+      });
+      return validateFullIntegrationPreflight({ env, github });
+    };
+    await assert.rejects(check(null), /admission-markers: invalid-metadata/);
+    assert.deepEqual(await check(42), admitted);
+  });
+
   await t.test("a newly visible active run still blocks admission", async () => {
     const { calls, github } = simulateMarkerPages({
       [markers]: [shortAdmission, { artifacts: [originalMarker, activeMarker], total_count: 2 }],

@@ -556,6 +556,26 @@ function validWorkerDuration(value: unknown): value is number {
   );
 }
 
+function workerPassTimings(record: object) {
+  const duration = (field: string) => {
+    const value = wireField(record, field);
+    return validWorkerDuration(value) ? value : undefined;
+  };
+  const prepare = duration("channelPrepareMs");
+  const wait = wireField(record, "channelWaitInstalledMs");
+  const preparation =
+    prepare !== undefined && (wait === undefined || (validWorkerDuration(wait) && wait <= prepare))
+      ? { prepare, wait }
+      : undefined;
+  return {
+    removal: duration("predecessorGatewayRemovalMs"),
+    stop: duration("predecessorHarnessStopMs"),
+    retirement: duration("predecessorChannelRetireMs"),
+    preparation,
+    yielded: wireField(record, "code") === "PREDECESSOR_STOP_YIELDED",
+  };
+}
+
 // The longest Harness stop and channel preparation can come from different passes.
 // Keep the nested wait with its preparation. Never print log text.
 async function logWorkerTimings(
@@ -589,6 +609,8 @@ async function logWorkerTimings(
   }
   let slowest: { prepare: number; wait: number | undefined } | undefined;
   let longestStop: number | undefined;
+  let longestRemoval: ReturnType<typeof workerPassTimings> | undefined;
+  let longestRetirement: ReturnType<typeof workerPassTimings> | undefined;
   for (const line of output.split("\n").slice(0, -1)) {
     let record: unknown;
     try {
@@ -608,23 +630,18 @@ async function logWorkerTimings(
     ) {
       continue;
     }
-    const stop = wireField(record, "predecessorHarnessStopMs");
-    if (validWorkerDuration(stop)) {
-      longestStop = Math.max(longestStop ?? 0, stop);
+    const pass = workerPassTimings(record);
+    if (pass.stop !== undefined) {
+      longestStop = Math.max(longestStop ?? 0, pass.stop);
     }
-    const prepare = wireField(record, "channelPrepareMs");
-    const wait = wireField(record, "channelWaitInstalledMs");
-    if (!validWorkerDuration(prepare)) {
-      continue;
+    if (pass.preparation && (!slowest || pass.preparation.prepare > slowest.prepare)) {
+      slowest = pass.preparation;
     }
-    if (
-      wait !== undefined &&
-      (typeof wait !== "number" || !Number.isSafeInteger(wait) || wait < 0 || wait > prepare)
-    ) {
-      continue;
+    if (pass.removal !== undefined && pass.removal > (longestRemoval?.removal ?? -1)) {
+      longestRemoval = pass;
     }
-    if (!slowest || prepare > slowest.prepare) {
-      slowest = { prepare, wait };
+    if (pass.retirement !== undefined && pass.retirement > (longestRetirement?.retirement ?? -1)) {
+      longestRetirement = pass;
     }
   }
   if (slowest && performance.now() < sample.deadline) {
@@ -636,6 +653,27 @@ async function logWorkerTimings(
   if (longestStop !== undefined && performance.now() < sample.deadline) {
     logPodTiming(context, "longest sampled Worker predecessor Harness stop", [
       ["predecessorHarnessStopMs", longestStop],
+    ]);
+  }
+  // A yielded stop and its retry are separate passes. Report each selected pass only once.
+  for (const pass of new Set([longestRemoval, longestRetirement])) {
+    if (!pass || performance.now() >= sample.deadline) {
+      continue;
+    }
+    const reasons = [];
+    if (pass === longestRemoval) {
+      reasons.push("Gateway removal");
+    }
+    if (pass === longestRetirement) {
+      reasons.push("channel retirement");
+    }
+    const label = `Worker pass with longest sampled predecessor ${reasons.join(" and ")}`;
+    logPodTiming(context, pass.yielded ? `${label} (stop yielded)` : label, [
+      ["predecessorGatewayRemovalMs", pass.removal],
+      ["predecessorHarnessStopMs", pass.stop],
+      ["predecessorChannelRetireMs", pass.retirement],
+      ["channelPrepareMs", pass.preparation?.prepare],
+      ["channelWaitInstalledMs", pass.preparation?.wait],
     ]);
   }
 }

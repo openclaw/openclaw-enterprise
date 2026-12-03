@@ -1,3 +1,4 @@
+import { connectionCallbackPath, matchesOAuthTemplate } from "../oauth-template.ts";
 import type { SelectedPluginBinding } from "../plugin-credential-bindings.ts";
 import {
   isCanonicalRepositoryNetworkPolicy,
@@ -801,7 +802,6 @@ export function validStandaloneCredentialDeployment(
         !snapshot.connectionTemplate ||
         binding.consumer.sourceId !== snapshot.sourceId ||
         (auth.method === "credential_source" && snapshot.sourceId === auth.sourceId) ||
-        binding.projection.presentation !== "bearer" ||
         !isAllowedDirectCredentialEnvironment(binding.projection.environment) ||
         credentialSourceConsumers.has(binding.consumer.sourceId) ||
         !injection ||
@@ -1607,7 +1607,9 @@ function updateOAuthConsent(
   };
   if (source.consent.kind === "connection_template") {
     if (source.connectionTemplateId === undefined) {
-      throw new ResourceStateConflictError("The OAuth Source requires its approved Template.");
+      throw new ResourceStateConflictError(
+        "The OAuth Source requires its configured Template version.",
+      );
     }
     return {
       ...common,
@@ -1937,6 +1939,23 @@ function repositories(
     version: ConnectionTemplateVersion,
   ) => {
     validateConnectionTemplateDestinations(version);
+    if (version.mode !== "static" && version.configured && !version.useSharedCallback) {
+      const path = connectionCallbackPath(version);
+      for (const existing of snapshot.connectionTemplateVersions.values()) {
+        if (
+          existing.mode !== "static" &&
+          existing.configured &&
+          connectionCallbackPath(existing) === path &&
+          (existing.issuer !== version.issuer ||
+            existing.authorizationUrl !== version.authorizationUrl ||
+            existing.tokenUrl !== version.tokenUrl)
+        ) {
+          throw new ResourceStateConflictError(
+            "This callback belongs to different OAuth endpoints.",
+          );
+        }
+      }
+    }
     if (
       version.templateId !== template.id ||
       (version.mode === "static") !== (template.current.mode === "static")
@@ -2150,40 +2169,6 @@ function repositories(
       Array.from(snapshot.connectionTemplates.values()).filter(
         (template) => template.namespaceId === namespaceId,
       ).length,
-    hasOtherConnectionIssuer: async (issuer) => {
-      const available = [...snapshot.clientRegistrations.values()].filter(
-        (client) => client.kind === "oauth2" && client.cleanupAfter === undefined,
-      );
-      const reachableCurrent = [...snapshot.connectionTemplates.values()].some((template) => {
-        const version = template.current;
-        if (version.mode === "static" || version.issuer === issuer) {
-          return false;
-        }
-        return available.some(
-          (client) =>
-            client.kind === "oauth2" &&
-            (template.namespaceId === undefined ||
-              client.namespaceId === undefined ||
-              client.namespaceId === template.namespaceId) &&
-            client.issuer === version.issuer &&
-            version.issuerVerification?.tokenEndpointAuthMethods.includes(
-              client.tokenEndpointAuthMethod,
-            ) === true,
-        );
-      });
-      return (
-        reachableCurrent ||
-        [...snapshot.authenticationStates.values()].some((state) => {
-          if (state.kind !== "oauth_connection" || Date.parse(state.expiresAt) <= Date.now()) {
-            return false;
-          }
-          const version = snapshot.connectionTemplateVersions.get(
-            versionKey(state.connectionTemplateId, state.connectionTemplateVersion),
-          );
-          return version !== undefined && version.mode !== "static" && version.issuer !== issuer;
-        })
-      );
-    },
     listConnectionTemplates: async () =>
       Object.freeze(
         Array.from(snapshot.connectionTemplates.values())
@@ -2277,10 +2262,7 @@ function repositories(
       client.cleanupAfter !== undefined ||
       client.kind !== "oauth2" ||
       (client.namespaceId !== undefined && client.namespaceId !== record.namespaceId) ||
-      client.issuer !== version.issuer ||
-      version.issuerVerification?.tokenEndpointAuthMethods.includes(
-        client.tokenEndpointAuthMethod,
-      ) !== true
+      !matchesOAuthTemplate(client, version)
     ) {
       throw new ResourceStateConflictError(
         "The OAuth consent must use a Template and client in its scope.",
@@ -3157,7 +3139,9 @@ function repositories(
           source.consent.kind !== "connection_template" ||
           source.connectionTemplateId === undefined
         ) {
-          throw new ResourceStateConflictError("The OAuth Source requires its approved Template.");
+          throw new ResourceStateConflictError(
+            "The OAuth Source requires its configured Template version.",
+          );
         }
       }
       if (source.ownerCapability === "token_service" && source.type === "github-app-installation") {
@@ -3206,10 +3190,7 @@ function repositories(
             client.kind !== "oauth2" ||
             client.cleanupAfter !== undefined ||
             (client.namespaceId !== undefined && client.namespaceId !== source.namespaceId) ||
-            client.issuer !== version.issuer ||
-            version.issuerVerification?.tokenEndpointAuthMethods.includes(
-              client.tokenEndpointAuthMethod,
-            ) !== true ||
+            !matchesOAuthTemplate(client, version) ||
             (client.tokenEndpointAuthMethod !== "none" &&
               client.tokenServiceInstanceId !== source.tokenServiceInstanceId)
           ) {

@@ -196,6 +196,12 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preCredentialClientReceipts";
   }
   if (count === 106 && completedCount > 106) {
+    return "preOAuthClientTokenUrls";
+  }
+  if (count === 107 && completedCount > 107) {
+    return "preCredentialRequestHeaders";
+  }
+  if (count === 108 && completedCount > 108) {
     return "preDirectTemplateCredentialSources";
   }
   if (count === completedCount) {

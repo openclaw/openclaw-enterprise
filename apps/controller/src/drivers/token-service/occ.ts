@@ -610,7 +610,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     let source: OAuthCredentialSource;
     if (input.consent.kind === "connection_template") {
       if (!input.connectionTemplateId) {
-        throw new ScopeViolationError("The OAuth Source requires its approved Template.");
+        throw new ScopeViolationError("The OAuth Source requires its Connection Template.");
       }
       source = {
         ...common,
@@ -737,7 +737,14 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     source: TokenServiceSourceInstance,
     projected: { version: string; credential: string },
     signal: AbortSignal,
-  ): Promise<{ version: "current" | "changed"; expiresAt?: string } | { conflict: string }> {
+  ): Promise<
+    | {
+        version: "current" | "changed";
+        expiresAt?: string;
+        gitDelivery?: { version: string; pending: boolean };
+      }
+    | { conflict: string }
+  > {
     signal.throwIfAborted();
     const ref = this.ownedRef(source);
     const found = this.ownedSource(
@@ -774,16 +781,20 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
       }
       return withComputeAbortSignal(signal, () =>
         this.store.withValue(this.storageRef(ref), async (value) => {
-          const { credential, version } = decodeGitHubAppSourceCredential(value);
+          const { credential, version, expiresAt, deliveryPending } =
+            decodeGitHubAppSourceCredential(value);
           if (projected.version !== version) {
-            return { version: "changed" as const };
+            return {
+              version: "changed" as const,
+              gitDelivery: { version, pending: deliveryPending === true },
+            };
           }
           const actual = Buffer.from(credential);
           const candidate = Buffer.from(projected.credential);
           if (actual.length !== candidate.length || !timingSafeEqual(actual, candidate)) {
             return { conflict: "The projected GitHub credential does not match its Source." };
           }
-          return { version: "current" as const };
+          return { version: "current" as const, expiresAt };
         }),
       );
     }

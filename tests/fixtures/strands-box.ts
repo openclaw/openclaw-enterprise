@@ -96,11 +96,19 @@ export async function stagedStockFixture(issuer?: {
         bindingRef: "model",
         sourceRef: { kind: "credential_source", id: sourceId, namespaceId },
         consumer: { kind: "model", providerId: "codex" },
-        projection: { environment: "OPENAI_API_KEY", presentation: "bearer" },
+        projection: { environment: "OPENAI_API_KEY" },
       },
     ],
     networkAccessPolicy: { allowed },
-    injectionPolicies: [{ bindingRef: "model", allowedRequests: allowed }],
+    injectionPolicies: [
+      {
+        bindingRef: "model",
+        allowedRequests: allowed.map((request) => ({
+          ...request,
+          presentation: { header: "authorization" },
+        })),
+      },
+    ],
   };
   const revision = {
     ...context.revision,

@@ -10,7 +10,10 @@ import { ResourceStateConflictError, type ControllerOptions } from "@openclaw-en
 
 import { kubernetesNamespaceName } from "../drivers/compute/kubernetes/index.ts";
 import { StrandsBoxCredentialProxyDriver } from "../drivers/credential-proxy/strands-box.ts";
-import type { GitHubRepositoryRegistry } from "../drivers/repo/github/access/registry.ts";
+import {
+  githubCredentialRule,
+  type GitHubRepositoryRegistry,
+} from "../drivers/repo/github/access/registry.ts";
 import { StrandsBoxSandboxDriver } from "../drivers/sandbox/strands-box.ts";
 import {
   STOCK_RESPONSES_MATCH,
@@ -117,7 +120,10 @@ export function admitStrandsBoxRepositoryCredentials(
     const publicNetworkRequests = apiEndpointConfigured
       ? input.grants.map(({ repository }) => strandsBoxRepositoryMetadataRequest(repository))
       : [];
-    return { credentialRequests: [...gitRequests, ...publication], publicNetworkRequests };
+    return {
+      credentialRequests: [...gitRequests, ...publication].map(githubCredentialRule),
+      publicNetworkRequests,
+    };
   } catch {
     return undefined;
   }

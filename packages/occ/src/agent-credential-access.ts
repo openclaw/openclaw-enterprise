@@ -76,9 +76,9 @@ function directTemplateDestinations(
       "Direct Credential Source attachment does not support MCP discovery Connection Templates.",
     );
   }
-  if (template.mode === "manual" && template.issuerVerification === undefined) {
+  if (template.mode === "manual" && !template.configured) {
     throw new ResourceStateConflictError(
-      "Direct OAuth Credential Sources require a manual Connection Template with verified endpoints.",
+      "Direct OAuth Credential Sources require a configured manual Connection Template.",
     );
   }
   const invalidDestination =
@@ -490,6 +490,11 @@ export function createAgentCredentialAccess({
     if (!consent) {
       throw new ResourceStateConflictError(
         `The ${label} Source's original OAuth consent version is unavailable.`,
+      );
+    }
+    if (!consent.configured) {
+      throw new ResourceStateConflictError(
+        "Reconnect the Plugin Source using a configured OAuth Connection Template.",
       );
     }
     if (

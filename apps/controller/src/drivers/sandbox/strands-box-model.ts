@@ -2,6 +2,8 @@ import { immutableCopy } from "@openclaw-enterprise/utils";
 import {
   isAllowedDirectCredentialEnvironment,
   isNativeStagedRepositoryRevision,
+  bindingUsesHeader,
+  injectionRequestMatch,
   validateDeploymentPolicy,
   validRequestPath,
   type DeploymentPolicy,
@@ -295,7 +297,10 @@ export function supportsStockPolicy(
     return false;
   }
   const modelRequests = injections.get("model");
-  if (!isDeepStrictEqual(modelRequests, [STOCK_RESPONSES_MATCH])) {
+  if (
+    !bindingUsesHeader(policy, model.bindingRef, "authorization") ||
+    !isDeepStrictEqual(modelRequests?.map(injectionRequestMatch), [STOCK_RESPONSES_MATCH])
+  ) {
     return false;
   }
   const usedEnvironments = new Set<string>([model.projection.environment, GITHUB_GIT_ENV]);
@@ -305,7 +310,7 @@ export function supportsStockPolicy(
     if (
       repository.bindingRef !== "repository" ||
       repository.projection.environment !== "GITHUB_TOKEN" ||
-      repository.projection.presentation !== "github_repository" ||
+      !bindingUsesHeader(policy, repository.bindingRef, "authorization") ||
       usedEnvironments.has(repository.projection.environment) ||
       !repoRequests?.length ||
       !repoRequests.some((m) => m.host === "github.com") ||
@@ -323,7 +328,7 @@ export function supportsStockPolicy(
       !direct.sourceRef.id ||
       !direct.sourceRef.namespaceId ||
       direct.consumer.sourceId !== direct.sourceRef.id ||
-      direct.projection.presentation !== "bearer" ||
+      !bindingUsesHeader(policy, direct.bindingRef, "authorization") ||
       !isAllowedDirectCredentialEnvironment(direct.projection.environment) ||
       usedEnvironments.has(direct.projection.environment) ||
       !directRequests?.length ||
@@ -364,7 +369,9 @@ export function supportsStockPolicy(
   const allInjected = policy.injectionPolicies.flatMap((entry) => entry.allowedRequests);
   const repositoryRequests = repository ? injections.get(repository.bindingRef) : undefined;
   const publicRoutes = policy.networkAccessPolicy.allowed.filter((match) => {
-    if (!allInjected.some((injected) => isDeepStrictEqual(injected, match))) {
+    if (
+      !allInjected.some((injected) => isDeepStrictEqual(injectionRequestMatch(injected), match))
+    ) {
       return true;
     }
     // OCC deduplicates the network union. The metadata GET for a selected
@@ -437,8 +444,10 @@ export function supportsStockPolicy(
         if (binding.consumer.kind === "model") {
           return {
             destinations: [OPENAI_RESPONSES],
-            allowedRequests: [STOCK_RESPONSES_MATCH],
-            projection: { environment: OPENAI_RESPONSES.key, presentation: "bearer" },
+            allowedRequests: [
+              { ...STOCK_RESPONSES_MATCH, presentation: { header: "authorization" } },
+            ],
+            projection: { environment: OPENAI_RESPONSES.key },
           };
         }
         const destinations = allowedRequests.flatMap((match) => {
@@ -464,7 +473,7 @@ export function supportsStockPolicy(
             return false;
           }
           if (requested.consumer.kind === "model") {
-            return isDeepStrictEqual(match, STOCK_RESPONSES_MATCH);
+            return isDeepStrictEqual(injectionRequestMatch(match), STOCK_RESPONSES_MATCH);
           }
           if (requested.consumer.kind === "repository") {
             return isValidRepositoryMatch(match);

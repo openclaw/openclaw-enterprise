@@ -1,5 +1,6 @@
 import {
   isCanonicalRepositoryGrantList,
+  bindingUsesHeader,
   type CredentialSourceSnapshot,
   type DeploymentPolicy,
   type DeploymentRequestMatch,
@@ -24,7 +25,8 @@ export interface StockStagedSourceDescriptor {
   readonly sourceId: string;
   readonly bindingRef: string;
   readonly environment: string;
-  readonly presentation: string;
+  /** Stock launcher profile. Both client profiles require Authorization on every rule. */
+  readonly presentation: "bearer" | "github_repository";
   readonly rotating: boolean;
   readonly credsd?: readonly string[];
 }
@@ -128,7 +130,6 @@ function renderEnvEgress(
   section: string,
   destinations: readonly string[],
   environment: string,
-  presentation: string,
 ): string {
   const lines = [
     "",
@@ -136,9 +137,6 @@ function renderEnvEgress(
     `destinations = ${JSON.stringify(destinations)}`,
     `secret.ref = ${JSON.stringify(`env://${environment}`)}`,
   ];
-  if (presentation === "x-api-key") {
-    lines.push('secret.header = "x-api-key"', 'secret.prefix = ""');
-  }
   lines.push('secret.inject = "phantom"', "");
   return lines.join("\n");
 }
@@ -303,22 +301,18 @@ export function compileStockRoutes(
   let directApiIndex = 0;
 
   for (const binding of policy.bindings) {
+    if (!bindingUsesHeader(policy, binding.bindingRef, "authorization")) {
+      throw new Error("Stock Strands Box requires Authorization for each credential request.");
+    }
     const allowed = injections.get(binding.bindingRef) ?? [];
     if (binding.consumer.kind === "model") {
       const destinations = httpDestinations(allowed);
-      egressBlocks.push(
-        renderEnvEgress(
-          "model",
-          destinations,
-          binding.projection.environment,
-          binding.projection.presentation,
-        ),
-      );
+      egressBlocks.push(renderEnvEgress("model", destinations, binding.projection.environment));
       descriptors.push({
         sourceId: binding.sourceRef.id,
         bindingRef: binding.bindingRef,
         environment: binding.projection.environment,
-        presentation: binding.projection.presentation,
+        presentation: "bearer",
         rotating: false,
       });
       expectedPhantomEnvs.push(binding.projection.environment);
@@ -357,7 +351,7 @@ export function compileStockRoutes(
         sourceId: binding.sourceRef.id,
         bindingRef: binding.bindingRef,
         environment: binding.projection.environment,
-        presentation: binding.projection.presentation,
+        presentation: "github_repository",
         rotating: true,
         credsd,
       });
@@ -383,7 +377,7 @@ export function compileStockRoutes(
         sourceId: binding.sourceRef.id,
         bindingRef: binding.bindingRef,
         environment: binding.projection.environment,
-        presentation: binding.projection.presentation,
+        presentation: "bearer",
         rotating,
         credsd: [section],
       });

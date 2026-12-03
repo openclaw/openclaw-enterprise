@@ -42,6 +42,23 @@ Each staged [request match](../../../packages/contracts/src/deployment-request-m
 
 Both Drivers must declare [`supportsAgentSubject: true`](../../../packages/contracts/src/deployment-policy.ts) for Agent grants. Sandbox enforces the full network policy and Proxy enforces each binding's request limits. OpenShell requires executable grants. The [Strands Box preview](strands-box.md#use-a-managed-openai-source) accepts Agent grants for OpenAI Responses and, when opted in, GitHub repository access.
 
+For each binding, `injectionPolicies[].allowedRequests` pairs a request with
+`presentation.header`. The model preset, Plugin Driver or Repository integration
+chooses that header. OCC saves its lowercase name. The caller, destination,
+operation and header must match the same rule. Compare header names without
+regard to case. Network grants carry no permission to substitute a credential.
+
+Refuse overlapping rules for the same binding if they name different headers.
+Keep each placeholder within its own rules across bindings. Refuse deployment
+if the runtime cannot enforce this. The bundled OpenShell and Strands Box
+profiles accept only `authorization`. OpenShell checks the Provider profile
+and refuses to bind one native Source twice in a Sandbox.
+
+The client formats the value. For example, Git uses Basic and the GitHub CLI
+uses a token prefix in the same header. A destination must protect the entire
+value, including a decoded Basic username. A header rule alone cannot guarantee
+an exact scheme or username.
+
 ### Methods
 
 | Method                                                               | Requirement | Caller and behavior                                                                                                                                                                                    |
