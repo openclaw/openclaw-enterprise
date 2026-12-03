@@ -60,7 +60,7 @@ authorized editor can clear saved grants. Use a compatible controller and
 Worker to inspect or stop the workload and confirm retirement.
 
 The trusted startup field `sandboxNetworkPolicyCeiling` bounds additions in both
-the API and worker. Each entry has `id`, an exact absolute `binary` path, a DNS
+the API and worker. Each entry has `id`, an absolute `binary` path or glob, a DNS
 `host`, and `ports` containing inclusive `{from,to}` ranges. Defaults grant
 access; the ceiling grants no access. An absent or empty ceiling delegates no
 additions. A changed ceiling governs future admission and pending application;
@@ -76,8 +76,11 @@ sandboxNetworkPolicyCeiling:
         to: 443
 ```
 
-The complete requested scope must fit the ceiling. Executable paths must match
-exactly; a symlink or alternate interpreter path is a different executable.
+The complete requested scope must fit the ceiling. An addition's `binary` must
+equal the ceiling entry's text: a symlink or alternate interpreter path is a
+different executable, and a glob in the ceiling delegates only that same glob.
+OpenShell matches a glob such as `/usr/bin/*` or `/**` against the executable
+and its ancestors, so a `/**` rule covers every process in the Sandbox.
 `*.example.com` covers one DNS label, not the apex or deeper subdomains. A
 wildcard addition requires that exact wildcard in the ceiling. Port coverage may
 combine adjacent ceiling ranges; gaps remain unauthorized. Drivers reject

@@ -4345,6 +4345,18 @@ test(
           host: "*.crm.example",
           ports: [{ from: 443, to: 443 }],
         };
+        const crmGlobGrant = {
+          id: "crm-glob",
+          binary: "/usr/bin/*",
+          host: "api.crm.example",
+          ports: [{ from: 443, to: 443 }],
+        };
+        const crmWildcardOtherPortGrant = {
+          id: "crm-wildcard-8443",
+          binary: "/usr/bin/curl",
+          host: "*.crm.example",
+          ports: [{ from: 8443, to: 8443 }],
+        };
         const billingGrant = {
           id: "billing-api",
           binary: "/usr/bin/curl",
@@ -4370,6 +4382,8 @@ test(
             crmGrant,
             crmAlternateGrant,
             crmWildcardGrant,
+            crmGlobGrant,
+            crmWildcardOtherPortGrant,
             billingGrant,
             slackGrant,
           ],
@@ -5405,10 +5419,26 @@ test(
         await directRequest(
           "PUT",
           networkingPath,
-          { expectedVersion: 1, additions: [crmGrant, crmAlternateGrant, billingGrant] },
+          {
+            expectedVersion: 1,
+            additions: [
+              crmGrant,
+              crmAlternateGrant,
+              billingGrant,
+              crmGlobGrant,
+              crmWildcardOtherPortGrant,
+            ],
+          },
           200,
         );
-        assert.deepEqual(directL4(await deployOpenClaw()), [
+        const withRules = await deployOpenClaw();
+        // A rule that names a glob executable is an ordinary saved rule: it loses port 443 on the
+        // direct host like any other. A wildcard rule that does not reach port 443 stays as saved.
+        assert.deepEqual(
+          withRules.networkAccessPolicy.allowed.filter(({ host }) => host === "*.crm.example"),
+          [{ binary: "/usr/bin/curl", host: "*.crm.example", ports: [{ from: 8443, to: 8443 }] }],
+        );
+        assert.deepEqual(directL4(withRules), [
           {
             binary: "/usr/bin/curl",
             host: "api.crm.example",
