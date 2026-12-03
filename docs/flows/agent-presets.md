@@ -79,9 +79,8 @@ administrator Role. Its guarded update preserves customized Roles; the exact
 
 The loader validates the opt-in boolean, file list, names and templates; reads bundled
 JSON; and resolves explicit paths beside startup YAML. It rejects missing, malformed,
-invalid or duplicate-name files, and checks the credential binding shape of each
-template (`validatePresetFileCredentials`). It cannot check the target Namespace, so
-seeding can still refuse a file that passes. A file matching a bundled name replaces that default
+invalid or duplicate-name files and bad credential bindings
+(`validatePresetFileCredentials`); seeding checks the Namespace. A file matching a bundled name replaces that default
 and triggers `presets.bundled-default-shadowed` . API and worker share the unwatched
 startup snapshot and source path; only the API applies defaults and logs warnings.
 [Production composition](../../apps/controller/src/composition/production.ts) and
@@ -110,10 +109,9 @@ a customized one does not. Refresh requires `preset:update`, keeps the ID, and a
 `source: installation-defaults-refresh`. A refused refresh keeps the copy and logs
 `presets.default-refresh-skipped`. Startup first skips deny-Restriction refusals;
 if no administrator can initialize, it skips all refused refreshes. Fixing access
-allows a later refresh. Other copies stay unchanged; other failures roll back and
+allows a later refresh. Other failures roll back and
 prevent API startup. Namespace creation uses the same
-helper before queuing provisioning, so denied or invalid defaults also roll back
-the new Namespace. Disabling defaults leaves persisted copies alone.
+helper before provisioning; denied or invalid defaults roll back the Namespace. Disabling defaults leaves persisted copies alone.
 
 ### 2. Admit and store a template
 
