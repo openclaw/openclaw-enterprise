@@ -1,6 +1,7 @@
 import type {
   AccessBinding,
   CredentialClient,
+  GitHubAppRegistration,
   CredentialSource,
   CredentialSourceReference,
   Namespace,
@@ -41,9 +42,9 @@ export type CredentialClientSecretInstance =
   OAuthClientSecretInstance | GitHubAppClientSecretInstance;
 
 /** Endpoint approval belongs to registration and stays fixed when the secret rotates. */
-export type CredentialClientSecretRegistration =
-  | (OAuthClientSecretInstance & { readonly allowedTokenUrls: readonly string[] })
-  | GitHubAppClientSecretInstance;
+export type CredentialClientSecretRegistration = CredentialClientSecretInstance & {
+  readonly allowedTokenUrls: readonly string[];
+};
 
 /** A credential store instance retains its identity across ordinary restarts and redeployments. */
 export interface TokenServiceSourceInstance<
@@ -97,6 +98,8 @@ export type SourceRegistrationInput =
       readonly name: string;
       readonly clientId: string;
       readonly repositoryRefs: readonly string[];
+      /** Present only when deployment enrolls the Source. Constrain issuance and retire it after last use. */
+      readonly deploymentPermissions?: Readonly<Record<string, string>>;
     };
 
 export type SourceUpdate =
@@ -146,6 +149,7 @@ export interface TokenServiceDeviceAuthorizationContext {
   readonly harnessId: string;
 }
 
+/** A ready poll has finished external enrollment. Its Source may still await OCC publication. */
 export type TokenServiceDeviceAuthorizationResult =
   | { readonly status: "pending" }
   | { readonly status: "ready"; readonly source: OAuthCredentialSource };
@@ -155,6 +159,8 @@ export interface TokenServiceDriver extends Omit<Driver, "capability"> {
   readonly capability: "token_service";
   /** An absent purpose does not support client registration at any scope. */
   readonly clientScopes: TokenServiceClientScopes;
+  /** The configured App and exact signing destination, when registration is available. */
+  readonly githubAppRegistration?: GitHubAppRegistration | undefined;
   /** Identify the store without writing material. Supply recoverClientSecret for these reservations. */
   prepareClientSecret?(
     client: CredentialClientSecretRegistration,
@@ -201,6 +207,11 @@ export interface TokenServiceDriver extends Omit<Driver, "capability"> {
     beforeCreate: () => Promise<void>,
     signal: AbortSignal,
   ): Promise<TokenServiceDeviceAuthorizationResult>;
+  /**
+   * After external OAuth enrollment succeeds, a Driver may return a persisted
+   * registering Source. OCC publishes it with the audit event and any owner
+   * binding. Keep delivery disabled until the stored Source is ready.
+   */
   createSource(input: SourceRegistrationInput, signal: AbortSignal): Promise<CredentialSource>;
   updateSource(
     source: TokenServiceSourceInstance,

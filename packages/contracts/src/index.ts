@@ -1,5 +1,6 @@
 import type { Static } from "typebox";
 
+import type { RuntimeAuditSource } from "./runtime-audit.ts";
 import type { AgentNetworkProxy } from "./agent-network-proxy.ts";
 import type { HarnessAuthBindingSchema } from "./api/common.ts";
 import type { ConnectionEndpoint } from "./connection-templates.ts";
@@ -185,6 +186,7 @@ export {
 export type {
   OAuthClient,
   GitHubAppClient,
+  GitHubAppRegistration,
   CredentialClient,
   OAuthClientAuthMethod,
 } from "./credential-clients.ts";
@@ -192,6 +194,7 @@ export type { ConnectionSession } from "./connections.ts";
 export { isOAuthScopeToken } from "./connections.ts";
 export type {
   McpAuthorizationMetadata,
+  StandardHttpMethod,
   ConnectionEndpoint,
   StaticKeyDestination,
   ConnectionTemplate,
@@ -203,8 +206,12 @@ export type {
 } from "./connection-templates.ts";
 export {
   ConnectionTemplateValidationError,
+  STANDARD_HTTP_METHODS,
   connectionValuesChanged,
+  isDirectCredentialSourceRequest,
+  isDirectTemplateDnsHost,
   isFlowOwnedOAuthParameter,
+  isStandardHttpMethod,
   normalizeConnectionDestinations,
   normalizeStaticKeyDestinations,
   validateConnectionTemplateAuthorization,
@@ -646,17 +653,18 @@ interface TokenServiceCredentialSource {
   readonly tokenServiceInstanceId: string;
   /** Private, nonsecret reference interpreted by the selected TokenService. */
   readonly backendRef?: Readonly<Record<string, string>>;
-  readonly state: "ready" | "deleting";
   readonly createdAt: string;
 }
 
 export interface StaticCredentialSource extends TokenServiceCredentialSource {
+  readonly state: "ready" | "deleting";
   readonly type: "static";
   readonly connectionTemplateId?: string;
   readonly config: Readonly<Record<string, string>>;
 }
 
 interface OAuthCredentialSourceBase extends TokenServiceCredentialSource {
+  readonly state: CredentialSourceState;
   readonly type: "oauth2-refresh-token";
 }
 
@@ -675,6 +683,7 @@ export interface GitHubAppInstallationScope {
 }
 
 export interface GitHubAppInstallationCredentialSource extends TokenServiceCredentialSource {
+  readonly state: CredentialSourceState;
   readonly type: "github-app-installation";
   readonly connectionTemplateId?: never;
   readonly clientId: string;
@@ -722,22 +731,23 @@ export type OAuthBuiltinCodexSourceConsentMetadata = OAuthBuiltinCodexSourceCons
 export type OAuthSourceConsentMetadata =
   OAuthTemplateSourceConsentMetadata | OAuthBuiltinCodexSourceConsentMetadata;
 
-interface CredentialSourceMetadataBase {
+interface CredentialSourceMetadataBase<Source extends CredentialSource> {
+  readonly type: Source["type"];
+  readonly state: Source["state"];
   readonly id: string;
   readonly namespaceId: string;
   readonly name: string;
-  readonly state: "ready" | "deleting";
   readonly createdAt: string;
   readonly ref: CredentialSourceReference;
 }
 
 export type CredentialSourceMetadata =
-  | (CredentialSourceMetadataBase & {
-      readonly type: "static";
+  | (CredentialSourceMetadataBase<StaticCredentialSource> & {
       readonly connectionTemplateId?: string;
       readonly config: Readonly<Record<string, string>>;
     })
-  | (CredentialSourceMetadataBase & { readonly type: "oauth2-refresh-token" } & (
+  | (CredentialSourceMetadataBase<OAuthCredentialSource> &
+      (
         | {
             readonly connectionTemplateId: string;
             readonly consent: OAuthTemplateSourceConsentMetadata;
@@ -747,8 +757,7 @@ export type CredentialSourceMetadata =
             readonly consent: OAuthBuiltinCodexSourceConsentMetadata;
           }
       ))
-  | (CredentialSourceMetadataBase & {
-      readonly type: "github-app-installation";
+  | (CredentialSourceMetadataBase<GitHubAppInstallationCredentialSource> & {
       readonly clientId: string;
       readonly scope: GitHubAppInstallationScope;
     });
@@ -785,9 +794,10 @@ export interface CredentialWithdrawalStatus extends CredentialWithdrawal {
   readonly withdrawalInProgress: boolean;
 }
 
-/** A non-model credential source the Agent's Harness may use at its source's endpoints. */
+/** A credential source the Agent may use at its source's endpoints. */
 export interface AgentCredentialSourceBinding {
   readonly sourceId: string;
+  readonly environment?: string;
 }
 
 /** Private admission metadata for a credential Source frozen into a revision. */
@@ -1558,6 +1568,7 @@ export const PERMISSION_ACTIONS = Object.freeze([
   "manage_policy",
   "read_audit",
   "publish_plugins",
+  "read_audit_content",
 ] as const);
 
 export type PermissionAction = (typeof PERMISSION_ACTIONS)[number];
@@ -1589,6 +1600,7 @@ export const SUPPORTED_PERMISSION_ACTIONS: Readonly<
     "read_logs",
     "manage_policy",
     "read_audit",
+    "read_audit_content",
   ] as const),
   agent_revision: Object.freeze(["read"] as const),
 });
@@ -1714,7 +1726,7 @@ export type IdentityLookup = Scope &
 
 /** `access` records an audited read, such as viewing or downloading runtime log text. */
 export type AuditEventKind =
-  "bootstrap" | "mutation" | "access" | "authorization_denial" | "api_request";
+  "bootstrap" | "mutation" | "access" | "authorization_denial" | "api_request" | "runtime_activity";
 
 export type AuditOutcome = "success" | "denied" | "failure";
 
@@ -1739,7 +1751,7 @@ export type ApiRequestAuditObservation =
       readonly statusCode: number;
       /** The exact resource returned by a successful, authorized read. */
       readonly readTarget?: ResourceRef;
-      readonly reasonCode?: "COMMIT_OUTCOME_UNKNOWN";
+      readonly reasonCode?: "COMMIT_OUTCOME_UNKNOWN" | "PERMISSION_CHECK_UNAVAILABLE";
     };
 
 export interface AuditEvent extends Scope {
@@ -1750,7 +1762,7 @@ export interface AuditEvent extends Scope {
   readonly kind: AuditEventKind;
   readonly actorId: string;
   readonly schemaVersion?: number;
-  readonly source?: "occ";
+  readonly source?: "occ" | RuntimeAuditSource;
   readonly requestId?: string;
   readonly admissionDecisionId?: string;
   readonly actor?: {
@@ -1770,6 +1782,14 @@ export interface AuditEvent extends Scope {
   readonly outcome: AuditOutcome;
   readonly details?: Readonly<Record<string, unknown>>;
 }
+
+export {
+  RUNTIME_AUDIT_ACTIONS,
+  RUNTIME_AUDIT_MESSAGE_LINK_VALUES,
+  RuntimeAuditObservationSchema,
+  projectRuntimeAgentAuditDetails,
+} from "./runtime-audit.ts";
+export type { RuntimeAuditObservation, RuntimeAuditSource } from "./runtime-audit.ts";
 
 export { DRIVER_CAPABILITIES, isDriverCapability } from "./drivers/index.ts";
 export type {
@@ -1898,13 +1918,32 @@ export type {
 
 export type JSONSchema = Readonly<Record<string, unknown>>;
 
-export { isAllowedSecretBindingDestination, normalizeSecretBindings } from "./secret-bindings.ts";
+export {
+  DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
+  DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN,
+  isAllowedDirectCredentialEnvironment,
+  isAllowedSecretBindingDestination,
+  normalizeSecretBindings,
+} from "./secret-bindings.ts";
+export {
+  isOpenClawBlockedEnvironmentVariable,
+  normalizeOpenClawConfigEnvironmentKey,
+} from "./openclaw-host-env-policy.ts";
 
 export * from "./api/common.ts";
 export {
   AGENT_AUDIT_PAGE_LIMIT,
   AGENT_AUDIT_PROJECTION_VERSION,
+  AGENT_HTTP_CHAT_AUDIT_ACTIONS,
+  AGENT_LIFECYCLE_AUDIT_ACTIONS,
+  projectAgentHttpChatAuditDetails,
+  projectAgentLifecycleAuditDetails,
   type AgentAuditEntry,
+  isAgentAuditMessageLink,
+  AGENT_AUDIT_MESSAGE_BYTES,
+  type AgentAuditLinkedTurn,
+  type AgentAuditMessageLink,
+  type AgentAuditMessage,
   type AgentAuditPage,
   type AgentAuditQuery,
 } from "./api/agent-audit.ts";

@@ -20,7 +20,7 @@ import {
   type OpenShellOnlineDecision,
   type OpenShellOnlineHttpAuthorityOptions,
   type OpenShellOnlineHttpRequest,
-} from "../sandbox/openshell-middleware/openshell-online-authority.ts";
+} from "../../backends/openshell/supervisor-middleware/online-authority.ts";
 
 export interface OpenShellOnlineGitIdentity {
   readonly sandboxId: string;

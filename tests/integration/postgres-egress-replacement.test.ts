@@ -10,7 +10,7 @@ import type {
 } from "../../packages/contracts/src/index.ts";
 import { PostgresPlatformState, type OpenClawController } from "../../packages/occ/src/index.ts";
 import type { InstallationRuntimeDrivers } from "../../apps/controller/src/composition/installation-config.ts";
-import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import { createBackendWorkerDrivers } from "../helpers/postgres-backend-runtime.mjs";
 import { postgresApp } from "../helpers/postgres-egress-app.mjs";

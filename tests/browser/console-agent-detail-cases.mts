@@ -15,7 +15,7 @@ import type {
   Role,
 } from "../../packages/contracts/src/index.ts";
 import type { ControllerWorkspaceFilesAccess } from "../../apps/controller/src/gateway/contracts.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
 import { apiErrorResponse, proxyErrorResponse } from "../helpers/api-error-response.ts";
@@ -32,6 +32,7 @@ import {
   expectNoText,
   expectReachableReason,
   expireSessionsWhenSettled,
+  holdRequests,
   login,
   setSlackSelection,
   slackSelectionValue as readSlackSelection,
@@ -51,13 +52,17 @@ import {
   versionChooser,
 } from "./console-agents-browser-helpers.ts";
 import {
+  settledFetches,
   trackSettledFetches,
   waitForIdleFetches,
   waitForSettledFetches,
 } from "./console-fetch-accounting.ts";
-
+import { refocusHeld } from "./console-refocus-helpers.ts";
+import { createNativeConsoleFixture, nativeBrowserSupported } from "./console-native-ingress.ts";
 import { createRuntimeAuthFixture } from "./console-agents-runtime-auth-fixture.ts";
 import {
+  nativeAdminComputeDriver,
+  nativeAdminValues,
   expectNativeAdminHidden,
   withholdPermissionSummary,
   agentDeleteRequests,
@@ -2639,6 +2644,402 @@ export function registerSharingCredentialsAndChannelsCases(
     await page.getByText("Your session has expired").waitFor();
     await page.getByRole("button", { name: "Sign in", exact: true }).waitFor();
     assert.equal(await panel.count(), 0);
+  });
+
+  // An unavailable summary permits the first probe. Keep it unavailable on later visits so a
+  // negative permission answer cannot mask an accidentally forgotten 403.
+  async function openDeniedAgent(
+    page: Page,
+    fixture: Awaited<ReturnType<typeof createConsoleAppFixture>>,
+    name: string,
+    signIn: boolean,
+  ) {
+    const namespace = await fixture.createNamespace(name, { ready: true });
+    const agent = await fixture.createAgent(namespace.id, name, nativeValues(name));
+    const scope = { namespaceId: namespace.id, resourceId: agent.id };
+    restrict(fixture.policy, "administer", "agent", scope);
+    const operate = restrict(fixture.policy, "operate", "agent", scope);
+    const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
+    const status = `${path}/native-admin`;
+    const permissions = `${path}/permissions`;
+    await withholdPermissionSummary(page, fixture, namespace.id, agent.id);
+    const refusal = responseTo(page, "GET", fixture.origin + status);
+    const url = detailUrl(fixture, namespace.id, agent.id);
+    if (signIn) {
+      await login(page, fixture, url);
+    } else {
+      await page.goto(url.href);
+    }
+    const denied = await refusal;
+    assert.equal(denied.status(), 403);
+    await waitForSettledFetches(page, status, 1);
+    await waitForIdleFetches(page);
+    assert.equal(
+      authorizationDenials(fixture.auditSink, "openclaw.agents.native_admin.read").filter(
+        (event) => event.requestId === denied.headers()["x-request-id"],
+      ).length,
+      1,
+    );
+    await expectNativeAdminHidden(page);
+    return { namespace, agent, operate, status, permissions, url };
+  }
+
+  test("Header Refresh restores chat on the same Agent after an audited denial", async (t) => {
+    if (!nativeBrowserSupported(t)) {
+      return;
+    }
+    const { fixture, browserOptions } = await createNativeConsoleFixture(t, {
+      nativeAdminGatewayApiKey: async () => "native-admin-gateway-api-key",
+      agentGatewayManagedMode: false,
+      // Back can only revalidate a view whose deployment records were readable.
+      recordOperations: true,
+      computeDriver: nativeAdminComputeDriver(
+        "wss://private-gateway.example.invalid/namespaces/native-admin/agents/agent",
+      ),
+    });
+    await fixture.bootstrap();
+    const namespace = await fixture.createNamespace("Chat recovery", { ready: true });
+    const agent = await fixture.createAgent(namespace.id, "Workshop Agent", nativeValues("chat"));
+    const scope = { namespaceId: namespace.id, resourceId: agent.id };
+    const agentPath = `/namespaces/${namespace.id}/agents/${agent.id}`;
+    const statusPath = `${agentPath}/native-admin`;
+    const permissionsPath = `${agentPath}/permissions`;
+    const previous = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+    const initial = await fixture.request("GET", statusPath);
+    assert.equal(initial.status, 200);
+    const origin = text(record(initial.data).origin);
+    await fixture.updateConfiguration(
+      namespace.id,
+      agent.configurationId,
+      nativeAdminValues("chat", origin),
+    );
+    const active = await fixture.seedActiveAgentRevision(
+      namespace.id,
+      agent.id,
+      previous.revision.id,
+    );
+    const { page } = await newPage(t, fixture, browserOptions);
+    await trackSettledFetches(page);
+    const requests = apiRequests(page, fixture.origin);
+    let popups = 0;
+    page.on("popup", () => {
+      popups += 1;
+    });
+    const denials = () =>
+      authorizationDenials(fixture.auditSink, "openclaw.agents.native_admin.read");
+    const detail = detailUrl(fixture, namespace.id, agent.id, active.revision.id, "configuration");
+    const other = await openDeniedAgent(page, fixture, "Other workshop", true);
+    await page.goto(detail.href);
+    await page.getByRole("link", { name: "Open Agent UI", exact: true }).waitFor();
+    await waitForIdleFetches(page);
+    const sameRoute = page.url();
+
+    // The loaded permissions still allow the card to ask. The Controller now refuses the exact Agent.
+    restrict(fixture.policy, "administer", "agent", scope);
+    const operate = restrict(fixture.policy, "operate", "agent", scope);
+    const denied = responseTo(page, "GET", fixture.origin + statusPath);
+    await page.getByRole("button", { name: "Refresh access", exact: true }).click();
+    const refusal = await denied;
+    assert.equal(refusal.status(), 403);
+    await waitForIdleFetches(page);
+    assert.equal(denials().length, 2);
+    assert.equal(denials().at(-1)?.requestId, refusal.headers()["x-request-id"]);
+    await expectNativeAdminHidden(page);
+
+    // An ordinary reload sees the grant but still respects this tab's denial.
+    const permissionURL = fixture.origin + permissionsPath;
+    const revisitAfterGrant = async () => {
+      const reads = pathRequests(requests, "GET", statusPath).length;
+      const revisit = responseTo(page, "GET", permissionURL);
+      await page.reload();
+      const granted = await revisit;
+      assert.equal(granted.status(), 200);
+      assert.equal(responseData(await granted.json()).operate, true);
+      await waitForSettledFetches(page, permissionsPath, 1);
+      await waitForIdleFetches(page);
+      assert.equal(pathRequests(requests, "GET", statusPath).length, reads);
+      await expectNativeAdminHidden(page);
+      assert.equal(await page.locator(".agent-ui-launch[href]").count(), 0);
+    };
+    liftRestriction(fixture.policy, operate);
+    await revisitAfterGrant();
+
+    // Pause the GET before it reaches the Controller. The permission read and its continuations
+    // settle even when a cached 403 suppresses the GET, so a missing retry fails the count directly.
+    const startRetry = async () => {
+      requests.length = 0;
+      const held = await holdRequests(t, page, fixture.origin + statusPath, {
+        once: true,
+        method: "GET",
+      });
+      const before = await settledFetches(page, permissionsPath);
+      const answer = responseTo(page, "GET", permissionURL);
+      await page.getByRole("button", { name: "Refresh", exact: true }).click();
+      const checked = await answer;
+      assert.equal(checked.status(), 200);
+      const permissions = responseData(await checked.json());
+      assert.equal(permissions.operate, true);
+      assert.equal(permissions.administer, false);
+      await waitForSettledFetches(page, permissionsPath, before + 1);
+      await waitForIdleFetches(page, { except: statusPath });
+      await settlePageRequests(page);
+      assert.equal(pathRequests(requests, "GET", statusPath).length, 1);
+      await held.requested;
+      assert.equal(await page.locator(".agent-ui-launch[href]").count(), 0);
+      return async () => {
+        const response = responseTo(page, "GET", fixture.origin + statusPath);
+        held.release();
+        const result = await response;
+        await waitForIdleFetches(page);
+        assert.equal(pathRequests(requests, "GET", statusPath).length, 1, "one read per Refresh");
+        assert.deepEqual(nonAuthWriteRequests(requests), []);
+        assert.equal(
+          requests.some(({ path }) => path.startsWith("/native-admin/return/")),
+          false,
+        );
+        return result;
+      };
+    };
+
+    // The fresh summary permits a check, but only the status request can authorize the launch.
+    const finishDenied = await startRetry();
+    const withdrawn = restrict(fixture.policy, "operate", "agent", scope);
+    const refusedAgain = await finishDenied();
+    assert.equal(refusedAgain.status(), 403);
+    assert.equal(denials().length, 3);
+    assert.equal(denials().at(-1)?.requestId, refusedAgain.headers()["x-request-id"]);
+    await expectNativeAdminHidden(page);
+
+    liftRestriction(fixture.policy, withdrawn);
+    await revisitAfterGrant();
+
+    // Pause the Console's read after Chromium parses the real chat response. Fetch accounting
+    // binds this reader before handing the response to the app, so the read stays pending.
+    const statusURL = fixture.origin + statusPath;
+    const beforeStatus = await settledFetches(page, statusPath);
+    const beforeReads = pathRequests(requests, "GET", statusPath).length;
+    const held = await page.evaluateHandle((target) => {
+      const read: (this: Response) => Promise<unknown> = Response.prototype.json;
+      const { promise, resolve } = Promise.withResolvers<void>();
+      const gate = { parsed: undefined as unknown, release: resolve };
+      Response.prototype.json = function (this: Response) {
+        if (this.url !== target) {
+          return read.call(this);
+        }
+        Response.prototype.json = read;
+        return read.call(this).then(async (value) => {
+          gate.parsed = value;
+          await promise;
+          return value;
+        });
+      };
+      return gate;
+    }, statusURL);
+    const refresh = page.getByRole("button", { name: "Refresh", exact: true });
+    const delivered = responseTo(page, "GET", statusURL);
+    await refresh.click();
+    const response = await delivered;
+    assert.equal(response.status(), 200);
+    assert.equal(response.url(), statusURL);
+    await page.waitForFunction((gate) => gate.parsed !== undefined, held);
+    const parsed = record(await held.evaluate((gate) => gate.parsed));
+    assert.deepEqual(parsed, await response.json());
+    assert.equal(text(record(parsed.meta).requestId), response.headers()["x-request-id"]);
+    const granted = responseData(parsed);
+    assert.equal(granted.status, "available");
+    assert.equal(granted.mode, "chat");
+    assert.ok(text(granted.url));
+    await waitForEnabled(refresh);
+    const launch = page.locator(".agent-ui-launch");
+    const mounted = await launch.elementHandle();
+    const revoked = restrict(fixture.policy, "operate", "agent", scope);
+    const rechecked = responseTo(page, "GET", permissionURL);
+    await refocusHeld(t, page);
+    const checked = await rechecked;
+    assert.equal(checked.status(), 200);
+    const permissions = responseData(await checked.json());
+    assert.equal(permissions.operate, false);
+    assert.equal(permissions.administer, false);
+    assert.equal(await launch.getAttribute("inert"), "");
+    assert.equal(await launch.getAttribute("href"), null);
+    assert.equal(await settledFetches(page, statusPath), beforeStatus);
+    await held.evaluate((gate) => gate.release());
+    await waitForSettledFetches(page, statusPath, beforeStatus + 1);
+    await waitForIdleFetches(page);
+    await settlePageRequests(page);
+    assert.equal(pathRequests(requests, "GET", statusPath).length, beforeReads + 1);
+    assert.equal(await mounted.evaluate((node) => node.isConnected), true);
+    assert.equal(await launch.getAttribute("href"), null);
+    assert.equal(await launch.isVisible(), false);
+    await expectNativeAdminHidden(page);
+
+    // Back revalidates the retained view's reads, including the reply the card just discarded.
+    const returnToAgent = async () => {
+      await page.getByRole("link", { name: "Namespaces", exact: true }).click();
+      await page.getByRole("heading", { name: "Namespaces", exact: true }).waitFor();
+      await waitForIdleFetches(page);
+      // A new render waits for the versions list before it can read this snapshot.
+      // Seeing the snapshot request while the list is held proves Back is revalidating.
+      const revisions = `${agentPath}/revisions`;
+      const snapshot = `${revisions}/${active.revision.id}`;
+      const snapshots = pathRequests(requests, "GET", snapshot).length;
+      const list = await holdRequests(t, page, fixture.origin + revisions, {
+        once: true,
+        method: "GET",
+      });
+      let validating;
+      try {
+        assert.equal(await page.goBack(), null);
+        await list.requested;
+        await settlePageRequests(page);
+        assert.ok(pathRequests(requests, "GET", snapshot).length > snapshots);
+        validating = pathRequests(requests, "GET", statusPath).length;
+      } finally {
+        list.release();
+      }
+      await page.getByRole("tab", { name: "Configuration", selected: true }).click({ trial: true });
+      await waitForIdleFetches(page);
+      await settlePageRequests(page);
+      assert.equal(page.url(), sameRoute);
+      return validating;
+    };
+    const counts = () => ({
+      reads: pathRequests(requests, "GET", statusPath).length,
+      denials: denials().length,
+    });
+    const beforeBack = counts();
+    await returnToAgent();
+    assert.deepEqual(counts(), beforeBack);
+    assert.equal(await page.locator(".agent-ui-launch[href]").count(), 0);
+    await expectNativeAdminHidden(page);
+
+    liftRestriction(fixture.policy, revoked);
+    await revisitAfterGrant();
+
+    await refresh.scrollIntoViewIfNeeded();
+    const original = await refresh.boundingBox();
+    assert.ok(original);
+    const finishGranted = await startRetry();
+    const retry = await finishGranted();
+    assert.equal(retry.status(), 200);
+    const current = responseData(await retry.json());
+    assert.equal(current.status, "available");
+    assert.equal(current.mode, "chat");
+    assert.equal(current.activeRevisionId, active.revision.id);
+    assert.equal(current.origin, origin);
+    const link = page.getByRole("link", { name: "Open chat", exact: true });
+    await link.waitFor();
+    assert.equal(await link.getAttribute("href"), text(current.url));
+    assert.equal(denials().length, 3);
+    assert.equal(page.url(), sameRoute);
+    assert.equal(popups, 0);
+
+    // A second locator click would follow the moving button. Check the actual pointer target
+    // without refreshing again before Back tests what the first successful read established.
+    const point = { x: original.x + original.width / 2, y: original.y + original.height / 2 };
+    const stillRefresh = await refresh.evaluate(
+      (button, { x, y }) => button.contains(document.elementFromPoint(x, y)),
+      point,
+    );
+    assert.equal(stillRefresh, true, "The original Refresh target must not open the draft");
+
+    // Without a remembered denial, Back must still check the accepted chat link.
+    const accepted = counts();
+    const validating = await returnToAgent();
+    assert.equal(validating, accepted.reads + 1);
+    assert.equal(counts().denials, accepted.denials);
+    assert.equal(await link.getAttribute("href"), text(current.url));
+
+    // A successful retry clears this Agent's denial, so the next ordinary load asks again.
+    await page.reload();
+    await link.waitFor();
+    assert.equal(await link.getAttribute("href"), text(current.url));
+    // The other Agent's denial stays cached even without a permission answer.
+    const otherAnswer = responseTo(page, "GET", fixture.origin + other.permissions);
+    await page.goto(other.url.href);
+    assert.equal((await otherAnswer).status(), 503);
+    await waitForSettledFetches(page, other.permissions, 1);
+    await waitForIdleFetches(page);
+    assert.equal(pathRequests(requests, "GET", other.status).length, 0);
+    assert.equal(denials().length, 3);
+    await expectNativeAdminHidden(page);
+  });
+
+  test("Header Refresh preserves native denials on negative, unavailable and abandoned permission reads", async (t) => {
+    const fixture = await createConsoleAppFixture(t);
+    await fixture.bootstrap();
+    const { page } = await newPage(t, fixture);
+    await trackSettledFetches(page);
+    const requests = apiRequests(page, fixture.origin);
+    const other = await openDeniedAgent(page, fixture, "Other workshop", true);
+    const current = await openDeniedAgent(page, fixture, "Current workshop", false);
+    const refresh = page.getByRole("button", { name: "Refresh", exact: true });
+    const permissionsURL = fixture.origin + current.permissions;
+    const assertQuiet = async () => {
+      await waitForIdleFetches(page);
+      await expectNativeAdminHidden(page);
+      assert.equal(await page.locator(".agent-ui-launch[href]").count(), 0);
+      for (const target of [current, other]) {
+        assert.equal(pathRequests(requests, "GET", target.status).length, 1);
+      }
+      assert.equal(
+        authorizationDenials(fixture.auditSink, "openclaw.agents.native_admin.read").length,
+        2,
+      );
+    };
+    const refreshPermissions = async () => {
+      const before = await settledFetches(page, current.permissions);
+      const answer = responseTo(page, "GET", permissionsURL);
+      await refresh.click();
+      const checked = await answer;
+      await waitForSettledFetches(page, current.permissions, before + 1);
+      return checked;
+    };
+
+    await page.unroute(permissionsURL);
+    const negative = await refreshPermissions();
+    assert.equal(negative.status(), 200);
+    const denied = responseData(await negative.json());
+    assert.equal(denied.operate, false);
+    assert.equal(denied.administer, false);
+    await assertQuiet();
+    await withholdPermissionSummary(page, fixture, current.namespace.id, current.agent.id);
+    assert.equal((await refreshPermissions()).status(), 503);
+    await assertQuiet();
+
+    // Switch Namespaces with a real positive answer still on the wire. Neither this abandoned
+    // Refresh nor the next ordinary visit may spend another status read on either Agent.
+    await page.unroute(permissionsURL);
+    liftRestriction(fixture.policy, current.operate);
+    const held = await holdRequests(t, page, permissionsURL, {
+      method: "GET",
+      once: true,
+      afterServer: true,
+    });
+    const before = await settledFetches(page, current.permissions);
+    await refresh.click();
+    const upstream = await held.requested;
+    assert.ok(upstream);
+    assert.equal(upstream.status(), 200);
+    assert.equal(responseData(await upstream.json()).operate, true);
+    await page
+      .getByRole("combobox", { name: "Namespace", exact: true })
+      .selectOption(other.namespace.id);
+    const reread = responseTo(page, "GET", fixture.origin + other.permissions);
+    await page.getByRole("link", { name: other.agent.name, exact: true }).click();
+    assert.equal((await reread).status(), 503);
+    await page.getByRole("heading", { name: other.agent.name, exact: true }).waitFor();
+    held.release();
+    await waitForSettledFetches(page, current.permissions, before + 1);
+    await assertQuiet();
+    assert.equal(new URL(page.url()).searchParams.get("namespace"), other.namespace.id);
+    assert.equal(new URL(page.url()).pathname, other.url.pathname);
+    await withholdPermissionSummary(page, fixture, current.namespace.id, current.agent.id);
+    const revisit = responseTo(page, "GET", permissionsURL);
+    await page.goto(current.url.href);
+    assert.equal((await revisit).status(), 503);
+    await waitForSettledFetches(page, current.permissions, 1);
+    await assertQuiet();
   });
 
   test("a read-only viewer is denied saved settings and native admin once per tab, not per view", async (t) => {

@@ -1247,8 +1247,34 @@ exec "$0.fixture" "$@"
           [...selectedImageMigrationEntry, "--require-current-for-installation", "ins_test"],
         );
 
-        // Resume the same evidence after verification succeeds on the second attempt.
+        // The migrator can now reach an older copy of the same Installation.
+        // Its pending history contradicts the successful verification on disk.
         const resume = ["--resume", "--migration-history-checked"];
+        const values = join(f.directory, "values.json");
+        const originalValues = await stat(values);
+        const journal = f.evidence + ".migration-state.json";
+        const verified = await readFile(journal);
+        await assert.rejects(f.run(...resume), { code: 1, stderr: /pending migrations/ });
+        const held = await f.state();
+        assert.deepEqual([held.api, held.worker, held.helmSubmissions ?? 0], [0, 0, 0]);
+        assert.equal(existsSync(join(f.evidence, "helm-started")), false);
+        assert.equal((await stat(values)).ino, originalValues.ino);
+        assert.deepEqual(held.secret, stopped.secret);
+        assert.deepEqual(await readFile(journal), verified);
+
+        // Resume the same attempt once the database reports the completed history.
+        await writeFile(
+          statePath,
+          JSON.stringify({
+            ...held,
+            preflightResults: {
+              "--check-for-installation": {
+                phase: "Succeeded",
+                log: '{"event":"migration.checked-for-installation","history":"completed"}\n',
+              },
+            },
+          }),
+        );
         const created = async () =>
           list(requireRecoveryPreflight(await f.state()).created, "preflight creations").length;
         const beforeRejection = await created();
@@ -1600,6 +1626,50 @@ exec "$0.fixture" "$@"
     );
   });
 
+  test("startup preflight runs before the chart creates runtime audit certificates", async (t) => {
+    if (skipWithoutHelm(t, realHelm)) {
+      return;
+    }
+    const f = await fixture(t, {
+      controllerOnly: true,
+      chart: {
+        values: (values) => ({
+          ...values,
+          controlPlaneAudit: { enabled: true },
+          gatewayRouting: { ...values.gatewayRouting, enabled: true },
+        }),
+        installation: (installation) => installation,
+      },
+    });
+    // This release has a routed Gateway and audit enabled, but no runtime TLS Secrets yet.
+    // Neither Job can depend on resources Helm has yet to create.
+    await f.run("--preflight-only");
+    for (const component of ["api", "worker"]) {
+      const job = await readEvidenceObject(f, `preflight-${component}-job.json`);
+      const pod = jobTemplate(evidenceObject(job.spec, "Job spec"));
+      const application = podContainers(pod.spec)[0]!;
+      const runtimeOnly = new Set(["runtime-audit-tls", "runtime-audit-ca"]);
+      const mounts = evidenceArray(application.volumeMounts, "mounts");
+      for (const volume of [...podVolumes(pod.spec), ...mounts]) {
+        const name = field(volume, "name");
+        assert.ok(
+          typeof name === "string" && !runtimeOnly.has(name),
+          `${component} Job requires ${name}`,
+        );
+      }
+      // The startup check must still read the candidate Installation with audit enabled.
+      assert.ok(podVolumes(pod.spec).some((v) => v.name === "installation-startup"));
+      assert.ok(
+        containerEnvironment(application).some((v) => v.name === "OCC_CHART_RUNTIME_AUDIT"),
+      );
+      assert.match(
+        await f.readEvidence(`preflight-${component}.log`),
+        /installation-startup-ready/,
+      );
+    }
+    await assertStoppedBeforeWriters(f);
+  });
+
   test(
     "the image-upgrade startup preflight validates the API's mounted theme before stopping writers",
     { concurrency: true },
@@ -1633,6 +1703,8 @@ exec "$0.fixture" "$@"
               chart: {
                 values: (values) => ({
                   ...values,
+                  controlPlaneAudit: { enabled: true },
+                  gatewayRouting: { ...values.gatewayRouting, enabled: true },
                   api: { ...values.api, consoleTheme: { configMapName: themeName } },
                 }),
                 installation: (installation) => installation,
@@ -2472,6 +2544,75 @@ exec "$0.fixture" "$@"
       await f.readEvidence("preflight-worker.log"),
       "worker cannot load the Installation\n",
     );
+    await assertStoppedBeforeWriters(f);
+  });
+
+  // The Pod is scheduled but its volume never mounts, so it reports no status
+  // condition; only the kubelet's event names the missing ConfigMap. The mount
+  // event repeated after the other warning, so its series time must win.
+  const unmountablePod = {
+    status: {
+      phase: "Pending",
+      containerStatuses: [{ name: "api", state: { waiting: { reason: "ContainerCreating" } } }],
+    },
+    events: [
+      {
+        reason: "FailedMount",
+        message:
+          'MountVolume.SetUp failed for volume "repository-registry" : configmap "gone" not found',
+        eventTime: "2026-11-25T14:20:00.000000Z",
+        series: { count: 3, lastObservedTime: "2026-11-25T14:25:00.000000Z" },
+      },
+      {
+        reason: "BackOff",
+        message: "older than the last mount failure",
+        lastTimestamp: "2026-11-25T14:21:00Z",
+      },
+    ],
+  };
+
+  test("a preflight Pod that cannot mount a volume names the mount failure", async (t) => {
+    const f = await fixture(t, {
+      controllerOnly: true,
+      preflightResults: { api: unmountablePod },
+    });
+    await assert.rejects(f.run("--preflight-only", "--timeout-seconds", "3"), (error) => {
+      assert.match(
+        commandStderr(error),
+        /the api startup preflight did not finish before the timeout \(FailedMount: MountVolume\.SetUp failed .*configmap "gone" not found\)/,
+      );
+      return true;
+    });
+    await assertStoppedBeforeWriters(f);
+  });
+
+  // Once the Job deadline removes the Pod, the helper can no longer ask Kubernetes why.
+  test("a preflight Pod removed after a mount failure keeps its last event in the refusal", async (t) => {
+    const f = await fixture(t, {
+      controllerOnly: true,
+      preflightFault: { target: "api", mode: "replace-after-observation" },
+      preflightResults: { api: unmountablePod },
+    });
+    const failure = await runForFailure(f.run, "--preflight-only");
+    assert.match(failure.stderr, /cannot establish the api startup preflight child Pod identity/);
+    assert.match(failure.stderr, /original Pod: FailedMount: .*configmap "gone" not found/);
+    await assertStoppedBeforeWriters(f);
+  });
+
+  // The deadline fails the Job while its unmountable Pod is still listed, so the
+  // identity check passes and the refusal must still carry the saved mount event.
+  test("a preflight Job that hits its deadline keeps the mount failure in the refusal", async (t) => {
+    const f = await fixture(t, {
+      controllerOnly: true,
+      preflightFault: { target: "api", mode: "deadline-after-observation" },
+      preflightResults: { api: unmountablePod },
+    });
+    const failure = await runForFailure(f.run, "--preflight-only", "--timeout-seconds", "30");
+    assert.match(
+      failure.stderr,
+      /the api startup preflight Job failed; see preflight-api-job-status\.json/,
+    );
+    assert.match(failure.stderr, /original Pod: FailedMount: .*configmap "gone" not found/);
     await assertStoppedBeforeWriters(f);
   });
 

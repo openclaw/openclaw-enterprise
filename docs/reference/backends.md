@@ -182,9 +182,13 @@ Its closed `configuration` accepts:
   `endpoint` at an IP address sends no TLS server name, so the gateway
   certificate must carry that IP address.
 - `operatorTls`: optional `{ certificatePath, privateKeyPath }`, both absolute
-  paths. This requires HTTPS. Authorized OpenShell TokenService callers can use
-  this separate certificate-only connection to read Provider credentials. Other
-  RPCs use the configured `auth` identity.
+  paths. Use HTTPS and enable operator authentication on the Gateway. Authorized
+  OpenShell TokenService callers use this separate mTLS identity to read Provider
+  credentials. Namespace Client registration requires this identity and Workspace
+  Secrets. Confidential Template OAuth also needs
+  [Secret reveal](credential-sources/openshell.md#configure-the-installation)
+  for code exchange. Configured GitHub Apps can leave reveal disabled.
+  Other RPCs use the configured `auth` identity.
 - `insecureTransport: network-policy`: required when the connection lacks TLS or
   bearer/mTLS authentication, and rejected otherwise. It cannot enable plaintext
   mTLS. It declares that
@@ -195,7 +199,7 @@ Its closed `configuration` accepts:
 Either `endpoint` or `serviceName` is required. `drivers.sandbox` must match the
 selected bundled [OpenShell SandboxDriver](drivers/openshell-sandbox.md).
 With OCC TokenService, the Sandbox registration supplies native Credential Proxy
-delivery. The [OpenShell TokenService preview](credential-sources/managed-static.md#preview-openshell-custody)
+delivery. The [OpenShell TokenService preview](credential-sources/openshell.md)
 also requires a matching `token_service` Backend member. One OpenShell Backend
 is supported.
 

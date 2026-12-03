@@ -53,6 +53,31 @@ const previewOAuthSource = {
   ref: { kind: "credential_source", namespaceId, id: oauthSourceId },
   createdAt: "2026-09-01T12:00:00.000Z",
 } satisfies OAuthSource;
+const registeringId = "cs_00000000-0000-4000-8000-000000000029";
+const registeringOAuthSource: OAuthSource = {
+  ...previewOAuthSource,
+  id: registeringId,
+  name: "Unfinished support login",
+  state: "registering",
+  ref: { kind: "credential_source", namespaceId, id: registeringId },
+};
+const gitHubId = "cs_00000000-0000-4000-8000-000000000030";
+const registeringGitHubSource = {
+  id: gitHubId,
+  namespaceId,
+  name: "Repository access",
+  type: "github-app-installation",
+  state: "registering",
+  ref: { kind: "credential_source", namespaceId, id: gitHubId },
+  createdAt: "2026-09-01T12:00:00.000Z",
+  clientId: "ccr_00000000-0000-4000-8000-000000000008",
+  scope: {
+    appId: "12345",
+    installationId: "67890",
+    repositories: [{ repository: "example/widgets", repositoryId: "42" }],
+    permissions: { metadata: "read", contents: "read" },
+  },
+} satisfies CredentialSourceResponse["data"];
 const proxySourceId = "cs_00000000-0000-4000-8000-000000000025";
 const previewProxySource: ProxySource = {
   id: proxySourceId,
@@ -138,9 +163,13 @@ export const credentialSourceScenarios = {
     name: "Credentials",
     path,
     oauthCatalog: "ready",
-    initialCredentialSources: previewInventory,
+    initialCredentialSources: [
+      registeringOAuthSource,
+      registeringGitHubSource,
+      ...previewInventory,
+    ],
     description:
-      "Inspect readable static, OAuth, and protected Proxy Sources. The OAuth account needs reconnection after an upgrade. Its owner can still disconnect it.",
+      "Inspect the GitHub App and OAuth Sources during registration. Another OAuth account needs reconnection after an upgrade.",
   },
   credentialsSourceEmpty: {
     group: "Pages/Credentials",
@@ -414,7 +443,7 @@ export const credentialSourceScenarios = {
       click("Enter model ID manually"),
       { selector: "#agent-model-manual", value: "gpt-5.1" },
       { selector: "#agent-model-credential", value: sourceId },
-      { selector: ".launch-advanced summary", click: true },
+      { selector: "#create-tab-configuration", click: true },
       {
         selector: "#configuration-json",
         value: JSON.stringify(
@@ -443,7 +472,7 @@ export const credentialSourceScenarios = {
       click("Create Agent"),
     ],
     description:
-      "The selected Source preset does not authorize the custom destination in Advanced settings. The form refuses the save before writing Configuration or Agent state.",
+      "The selected Source preset does not authorize the custom destination on the Configuration tab. The form refuses the save before writing Configuration or Agent state.",
   },
   createExistingSourceDenied: {
     group: "Pages/Create Agent",

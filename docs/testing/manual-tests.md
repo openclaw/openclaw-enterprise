@@ -19,7 +19,7 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
 - [`plugin-model`](../../scripts/ci/test-suites/plugin-model.json): requires a disposable cluster with Envoy Gateway and cert-manager, its Gateway CA certificate and key, an authorized Codex account, an immutable Agent image and three distinct scenario databases. See [plugin tests](plugins.md#native-runtime-prerequisites).
 - Run [`openshell-token-service-git-agent`](../../scripts/ci/test-suites/openshell-token-service-git-agent.json) on a disposable Installation with OCC TokenService, native Credential Proxy, OpenShell, a managed Workspace route, and the selected Dedicated Codex runtime and Gateway images. Prepare a ready Codex OAuth Source, a GitHub App Client, and two approved private repositories. Authorize the test to create and remove a unique branch in the selected disposable repository. The selected repository needs an initial commit, and its registry entry and installation must allow Contents write. Set `DISPOSABLE_WRITE_REPOSITORY` (with the manifest prefix) to its exact `owner/name`.
 
-  The suite deploys a Contributor and a Reader sharing one Git Source. It pushes a commit, checks the remote ref after the Reader attempts a fast-forward push, and checks the Reader’s OpenShell denial. It clears Git access on the Reader and checks a fresh model turn on that revision. The second repository exercises omission from the Agent’s grants.
+  The suite deploys a Contributor and a Reader with distinct write and read tokens. It pushes a commit, checks the remote ref after the Reader attempts a fast-forward push, and checks the Reader’s OpenShell denial. It clears Git access on the Reader and checks a fresh model turn on that revision. The second repository exercises omission from the Agent’s grants.
 
   For the TCP check, choose a free port on a private IPv4 address of the test runner, reachable from the Sandbox. Configure a DNS name resolving to that address and allow `/usr/bin/curl` to reach that exact name and port in the Installation network ceiling. Supply the three `TCP_CONTROL_*` manifest inputs. The test opens a credential-free listener, confirms an admitted request reaches it, and checks whether a direct workload socket reaches the same listener.
 
@@ -41,7 +41,56 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
     tests/integration/openshell-token-service-git-agent-real.test.ts
   ```
 
-- Run [`openshell-token-service-openclaw-git-agent`](../../scripts/ci/test-suites/openshell-token-service-openclaw-git-agent.json) on a disposable service-mode Installation. Pin the Gateway image for the Dedicated OpenClaw worker. Enroll a static OpenAI model Source and a finite Git Source in the same Namespace. Set `SHARED_GIT_SOURCE_ID` to a Source that covers both private repositories, and grant the test identity permission to operate it. The test selects one repository for the Agent, checks a model turn, and runs Git for both repositories through the paired OpenClaw worker. Inspect the native allow and denial for that revision. Use the prefixed variables in the manifest.
+- Run [`openshell-token-service-openclaw-git-agent`](../../scripts/ci/test-suites/openshell-token-service-openclaw-git-agent.json) on a disposable service-mode Installation. Pin the Gateway image for the Dedicated OpenClaw worker. Enroll a static OpenAI model Source and a GitHub App Client in the same Namespace. Approve two private repositories and allow the test identity to enroll the read-only Source. The test selects one repository for the Agent, checks a model turn, and runs Git for both repositories through the paired OpenClaw worker. Inspect the native allow and denial for that revision. Use the prefixed variables in the manifest.
+
+- Run [`openshell-token-service-git-renewal-agent`](../../scripts/ci/test-suites/openshell-token-service-git-renewal-agent.json)
+  to check automatic renewal in a running Dedicated OpenClaw Sandbox. Allow
+  about two hours. The test makes model calls and reads Git repositories.
+  It never pushes or opens a pull request.
+
+  1. Configure [OpenShell custody](../reference/credential-sources/openshell.md#github-app-custody)
+     on a disposable Installation with `integrationMode: service`. Check
+     [Sandbox storage permissions](../reference/drivers/kubernetes-openshell-compute.md#lifecycle-and-retained-files)
+     and remove any default network rule that overlaps the managed GitHub
+     routes. If a private CA signs the [Envoy certificate](../reference/gateway-routing.md#native-node-endpoint),
+     make sure the Sandbox supervisor trusts that CA.
+  2. Use an isolated Namespace with a static OpenAI model Source, a registered
+     GitHub App Client and no GitHub Sources. Grant read access in the registry
+     to two private repositories under the same owner. Include each full name and
+     numeric `repositoryId`. Both need an initial commit.
+  3. Set the inputs in the manifest. The test creates its own Git Source.
+     Give the service key permission to manage the Configuration, Agent and
+     Source, deploy, chat, inspect policy and withdraw Git. Provide Gateway
+     management mTLS for exec, logs, policy and Provider status. Allow HTTPS
+     from the runner to `github.com` so it can check that anonymous access fails.
+
+  ```sh
+  CI_RUNNER_DEADLINE_MS=$(node -p 'Date.now() + 140 * 60000') \
+  CI_RUNNER_TEST_TIMEOUT_MS=7800000 \
+  node scripts/ci/run-tests.ts run openshell-token-service-git-renewal-agent --lifecycle complete \
+    --attempt "${PRIVATE_FRESH_ATTEMPT:?}"
+  ```
+
+  After the original token expires, the test checks that the same Sandbox
+  applied the renewed Provider version. It repeats the allowed and denied
+  Git reads, withdraws Git, then checks that Git fails and the model still
+  works. Cleanup removes the test Agent, Configuration and Source. It keeps
+  the model Source and the App Client. If a run fails or stops early, check
+  the disposable Namespace before retrying. Remove any Agent, Configuration
+  or Git Source left by that run.
+
+  To use controlled servers, set the optional variables below with the
+  `OCC_TEST_OPENSHELL_TOKEN_SERVICE_GIT_AGENT_` prefix. Record that result
+  separately from a run against live GitHub.
+
+  - Set `MODEL_HOST` to the HTTPS Responses fixture at
+    `<service>.<namespace>.svc.cluster.local`. Limit its Static Template to
+    `POST /v1/responses`. Allow `/usr/local/bin/node` to reach that host on
+    port 443 in the network ceiling and grant Sandbox networking edit access.
+  - Set `GITHUB_LOOPBACK_PORT` to route the runner's anonymous check through
+    `127.0.0.1` with TLS verification for `github.com`. Set
+    `NODE_EXTRA_CA_CERTS` for the fixture CA. Configure fixture routing and
+    trust separately for the installed controller, Gateway and Sandbox.
 
 - Run [`openshell-token-service-pull-request-agent`](../../scripts/ci/test-suites/openshell-token-service-pull-request-agent.json) once per Dedicated Harness on an approved disposable Installation and GitHub repository. Use the selected Harness runtime image. Set the prefixed `PR_HARNESS` to `codex` with a ready Codex OAuth Source or `openclaw` with a ready static OpenAI Source. For Codex also set the prefixed `MODEL_BINARY` and `MODEL_HOST` from the native Git lane.
 
@@ -57,10 +106,17 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
 - Run [`openshell-token-service-pat-agent`](../../scripts/ci/test-suites/openshell-token-service-pat-agent.json) against an active Dedicated Codex Agent bound to a ready `codex-pat` Source. With its Agent and Namespace IDs, a loopback OCC URL and an authorized service key, the test checks the model reply and a new allowed HTTPS request in that revision’s Supervisor log.
 - [`openshell-linear`](../../scripts/ci/test-suites/openshell-linear.json): starts a shipped OpenShell installation and verifies a Linear read through a normal Agent turn. It requires the connected-account file, model and read fixture from [Linear qualification](openshell.md#linear-tool-use-qualification).
 - [`k3d-two-cluster`](../../scripts/ci/test-suites/k3d-two-cluster.json): requires two separately prepared clusters, a private configuration file and an OpenAI API key. See [two-cluster validation](kubernetes.md#two-cluster-validation).
-- Run [`openshell-token-service`](../../scripts/ci/test-suites/openshell-token-service.json) to verify write-only static Source enrollment, IAM denial, rotation, and deletion through the API, PostgreSQL, and a disposable loopback Gateway. Provide the Gateway endpoint and separate management and operator mTLS files listed in the manifest. Select this lane in the [isolated PostgreSQL runner](postgresql.md#version-worker-tests).
-- Run [`openshell-token-service-agent`](../../scripts/ci/test-suites/openshell-token-service-agent.json) to verify a live dedicated OpenClaw turn, native Provider rotation, and withdrawal of delivery from the running Agent. Prepare an isolated development Installation with a controller, worker, PostgreSQL, Kubernetes Compute on a disposable k3d cluster, private Agent routing, and [OpenShell TokenService and native delivery](../reference/credential-sources/managed-static.md#preview-openshell-custody). Use stock OpenShell 0.1.11 and a pinned [OpenShell runtime image](openshell.md#test-setup-and-cleanup). Provide the loopback OCC URL, a service key authorized to manage the test Source and Agent, and Gateway management mTLS inputs from the manifest.
+- Run [`openshell-token-service`](../../scripts/ci/test-suites/openshell-token-service.json) to verify static Source enrollment, IAM denial, rotation, deletion and recovery of interrupted Client registrations through the API, PostgreSQL and a disposable loopback Gateway. Enable [Workspace Secrets and operator access](../reference/credential-sources/openshell.md#configure-the-installation). Provide the Gateway endpoint and separate management and operator mTLS files listed in the manifest. Select this lane in the [isolated PostgreSQL runner](postgresql.md#version-worker-tests).
+- Run [`openshell-token-service-renewable`](../../scripts/ci/test-suites/openshell-token-service-renewable.json) with the same disposable Gateway and PostgreSQL. Enable Workspace Secrets, operator authentication and Secret reveal. Supply a test issuer certificate valid for `127.0.0.1` and its key. Both the Gateway and Node must trust its CA. The Gateway must reach the test process directly over loopback. The suite exercises OAuth consent, shared Client rotation and automatic renewal with controlled issuers. Device authorization uses a synthetic issuer. The GitHub App case checks installation URL restrictions, signing key rotation, Gateway renewal, interrupted registration and automatic retirement.
+  To verify [configured Git](../reference/credential-sources/openshell.md#github-app-custody) independently, leave Secret reveal disabled on the disposable Gateway and run only `tests/integration/postgres-openshell-github-app.test.ts` with the same test settings.
+- Run [`openshell-token-service-agent`](../../scripts/ci/test-suites/openshell-token-service-agent.json) to check live model access, rotation and withdrawal on a Dedicated Agent. Prepare an isolated development Installation with a controller, worker, PostgreSQL, Kubernetes Compute on a disposable k3d cluster, private Agent routing and [OpenShell custody](../reference/credential-sources/openshell.md). Use stock OpenShell 0.1.11 and a pinned [runtime image](openshell.md#test-setup-and-cleanup). Set `drivers.sandbox.configuration.sandboxNamePrefix` to `os`. Supply the loopback OCC URL and Gateway management certificates. The service key must be able to list Agents, manage the Configuration and Source, deploy the Agent, send chat requests and delete the test resources.
 
-  Set `drivers.sandbox.configuration.sandboxNamePrefix` to `os` so the lane can find the Agent's Sandbox. Use a dedicated test Namespace with no Agents and a service key that can list all Agents in it. Privately enroll a static OpenAI Source for this run. Supply the Namespace ID, Source ID, and an authorized OpenAI model in the manifest variables. Admit `api.openai.com:443` for the runtime Node.js executable in the Installation network ceiling. **The test replaces the Source key with synthetic material and deletes the Source.**
+  Use a Namespace with no Agents. Supply its ID, a disposable Source ID and an authorized model in the manifest variables. **Both cases delete the Source during cleanup, even if deployment fails.**
+
+  - **OpenClaw (default)** uses a static OpenAI Source. Admit `api.openai.com:443` for the runtime Node.js executable. The test replaces the Source key with synthetic material after a live turn.
+  - **Codex** uses a disposable account enrolled through device login. In the Installation network ceiling, admit `chatgpt.com:443` for exactly one Codex executable that matches the runtime. Grant the service key access to Sandbox logs. Set `OCC_TEST_OPENSHELL_TOKEN_SERVICE_AGENT_HARNESS=codex`. Put the expected Source owner’s principal ID in `OCC_TEST_OPENSHELL_TOKEN_SERVICE_AGENT_DISPOSABLE_OWNER_PRINCIPAL_ID`. After a live turn, the test forces renewal, checks the updated Provider version on the same Sandbox and verifies another turn with a fresh model request.
+
+  The original Codex token may still be valid. To wait for its expiry before the second turn, set `OCC_TEST_OPENSHELL_TOKEN_SERVICE_AGENT_WAIT_FOR_EXPIRY=1` and start within 20 minutes of the first token’s expiry, before automatic renewal.
 
   ```sh
   node scripts/ci/run-tests.ts run openshell-token-service-agent --lifecycle complete \
