@@ -2942,9 +2942,19 @@ test(
           retained.credential,
           "the committed Source still resolves its private credential",
         );
-        assert.match(
+        const [creatorList, operatorList] = await Promise.all([
+          creatorRequest("GET", `${base}/credential-sources`),
+          request("GET", `${base}/credential-sources`),
+        ]);
+        assert.equal(creatorList.statusCode, 200, creatorList.body);
+        assert.equal(operatorList.statusCode, 200, operatorList.body);
+        const fromCreator = creatorList.json().data as { id: string }[];
+        const fromOperator = operatorList.json().data as { id: string }[];
+        assert.ok(!fromCreator.some((entry) => entry.id === source.id));
+        assert.ok(fromOperator.some((entry) => entry.id === source.id));
+        assert.equal(
           result.json().error.message,
-          /outcome is unknown\. Do not retry automatically; inspect current state/,
+          "The GitHub App Source may already exist. If it is missing from your list, ask a Namespace operator with access to read it before retrying.",
         );
       },
     );
