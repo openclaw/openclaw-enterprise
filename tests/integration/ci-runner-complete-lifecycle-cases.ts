@@ -20,6 +20,7 @@ import {
   writeJson,
   writeRunnerManifest,
 } from "../helpers/ci-runner-fixture.ts";
+import { writeK3dKubectl } from "../helpers/ci-runner-k3d-fixture.ts";
 
 const repositoryRoot = fileURLToPath(new URL("../../", import.meta.url));
 const runnerPath = join(repositoryRoot, "scripts/ci/run-tests.ts");
@@ -31,6 +32,7 @@ type LifecycleFixtureOptions = {
   descendant?: boolean;
   running?: boolean;
   schedule?: "serial" | "parallel";
+  delayedWatches?: boolean;
 };
 
 type PreparationProcess = { pid: number; pgid: number };
@@ -143,6 +145,7 @@ async function lifecycleFixture(
     descendant = false,
     running = false,
     schedule,
+    delayedWatches = false,
   }: LifecycleFixtureOptions = {},
 ) {
   const setup: { paths?: ReturnType<typeof fixturePaths> } = {};
@@ -170,6 +173,27 @@ async function lifecycleFixture(
   const root = await createRunnerFixture(t);
   const paths = fixturePaths(root);
   setup.paths = paths;
+  const directory = join(root, "cluster");
+  if (delayedWatches) {
+    await mkdir(directory);
+  }
+  const resources = delayedWatches
+    ? [
+        {
+          kind: "k3d-cluster",
+          status: "ready",
+          name: "owned",
+          directory,
+          kubeconfig: join(root, "kubeconfig"),
+          context: "k3d-owned",
+          kubectl: await writeK3dKubectl(root, {
+            kind: "late-bookmark",
+            directory: root,
+            ignoreTerm: true,
+          }),
+        },
+      ]
+    : [];
   const shared = `const paths = ${JSON.stringify(paths)};`;
   await writeFile(
     paths.engine,
@@ -197,7 +221,7 @@ async function lifecycleFixture(
       'const pgid = (pid) => Number(readFileSync(`/proc/${pid}/stat`, "utf8").replace(/^.*\\) /su, "").split(" ")[2]);',
       "export async function prepareLane({ statePath }) {",
       '  await appendFile(paths.trace, "prepare:start\\n");',
-      `  const state = { version: 1, repositoryRoot: ${JSON.stringify(await realpath(repositoryRoot))}, lane: "lifecycle", prefix: "openclaw-ci-lifecycle", resources: [], fixture: "owned" };`,
+      `  const state = { version: 1, repositoryRoot: ${JSON.stringify(await realpath(repositoryRoot))}, lane: "lifecycle", prefix: "openclaw-ci-lifecycle", resources: ${JSON.stringify(resources)}, fixture: "owned" };`,
       `  if (${JSON.stringify(failure)} === "cleanup") {`,
       '    const opaque = randomBytes(18).toString("hex");',
       "    await writeFile(paths.cleanupSecret, opaque);",
@@ -447,6 +471,46 @@ export function registerCompleteLifecycleCases() {
       },
     );
   }
+
+  test(
+    "complete lifecycle stops delayed k3d watches before the run phase expires",
+    {
+      skip: process.platform !== "linux" && "lifecycle process ownership reads /proc",
+    },
+    async (t) => {
+      const fixture = await lifecycleFixture(t, { schedule: "serial", delayedWatches: true });
+      const result = await runRunnerAsync(
+        fixture.args,
+        { CI_RUNNER_DEADLINE_MS: String(Date.now() + 3_200) },
+        { timeout: 20_000 },
+      );
+      assert.equal(result.error, undefined);
+      assert.equal(result.status, 1, result.stderr);
+      const summary = completeResult(await readFile(fixture.results, "utf8"));
+      assert.equal(summary.lifecycle.status, "failed");
+      assert.equal(summary.lifecycle.phases.run.terminal, true);
+      assert.equal(summary.lifecycle.phases.cleanup.status, "passed");
+      assert.equal(summary.files.length, 2);
+      for (const entry of summary.files) {
+        const file = jsonObject(entry, "refused file");
+        assert.equal(file.nodeExitCode, null);
+        assert.ok(isJsonArray(file.issues));
+        assert.deepEqual(
+          file.issues.map((issue) => jsonObject(issue, "file issue").code),
+          ["lane-deadline"],
+        );
+      }
+      assert.equal(
+        await readFile(fixture.trace, "utf8"),
+        "prepare:start\nprepare:end\nfile-prepare\nfile-cleanup\ncleanup\n",
+      );
+      for (const kind of ["pods", "events"]) {
+        assert.equal(await readFile(join(fixture.root, kind + ".started"), "utf8"), "ready");
+      }
+      assert.deepEqual(await readdir(join(fixture.root, "cluster")), []);
+      await assert.rejects(readFile(fixture.state), { code: "ENOENT" });
+    },
+  );
 
   test(
     "complete lifecycle preserves phase failures and performs owned cleanup",
