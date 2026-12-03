@@ -10,6 +10,7 @@ export function oauthSource(
   input: Extract<SourceRegistrationInput, { type: "oauth2-refresh-token" }>,
   ref: CredentialSourceReference,
   tokenServiceInstanceId: string,
+  state: "ready" | "registering",
 ): OAuthCredentialSource {
   const common = {
     id: ref.id,
@@ -18,7 +19,7 @@ export function oauthSource(
     type: "oauth2-refresh-token" as const,
     ownerCapability: "token_service" as const,
     tokenServiceInstanceId,
-    state: "ready" as const,
+    state,
     createdAt: new Date().toISOString(),
   };
   const scopes = {

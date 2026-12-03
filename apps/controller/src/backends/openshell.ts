@@ -16,6 +16,7 @@ import {
   type OpenShellProviderProfile,
   type OpenShellProviderResponse,
   type OpenShellStoredProviderProfile,
+  type OpenShellWorkspaceResponse,
 } from "../drivers/sandbox/openshell-gateway-client.ts";
 
 const PROFILE_DIGEST_ANNOTATION = "openclaw.dev/profile-digest";
@@ -252,6 +253,28 @@ export function openShellProviderName(sourceId: string): string {
 /** The native credential environment belongs to the Source, independent of its consumers. */
 export function openShellSourceCredentialEnvironment(sourceId: string): string {
   return `OCE_SOURCE_${sha256Hex(sourceId, 24).toUpperCase()}`;
+}
+
+/** A terminating Workspace still owns its resources until cleanup finishes. */
+export function ownedOpenShellWorkspace(
+  found: OpenShellWorkspaceResponse,
+  workspace: string,
+  namespaceId: string,
+  expectedId?: string,
+) {
+  const active = found.phase === "WORKSPACE_PHASE_ACTIVE" || found.phase === 1;
+  const terminating = found.phase === "WORKSPACE_PHASE_TERMINATING" || found.phase === 2;
+  if (
+    (!active && !terminating) ||
+    found.name !== workspace ||
+    !isNonEmptyString(found.id) ||
+    (expectedId !== undefined && found.id !== expectedId) ||
+    found.labels[MANAGED_BY_LABEL] !== MANAGED_BY ||
+    found.labels["openclaw.dev/namespace-id"] !== namespaceId
+  ) {
+    return undefined;
+  }
+  return { workspaceId: found.id, active };
 }
 
 export function openShellOwnedBy(provider: OpenShellProviderResponse, sourceId: string): boolean {

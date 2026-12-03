@@ -18,13 +18,15 @@
     {
       "path": "tests/integration/postgres-openshell-token-service-lifecycle.test.ts",
       "expectedTests": [
-        "OpenShell TokenService keeps managed Source material in the native Gateway through update and deletion"
+        "OpenShell TokenService keeps managed Source material in the native Gateway through update and deletion",
+        "OpenShell retries static Source retirement after the Workspace disappears"
       ]
     },
     {
       "path": "tests/integration/postgres-openshell-client-secrets.test.ts",
       "expectedTests": [
         "OpenShell preserves a Client's endpoint list and refuses a same-name replacement",
+        "OpenShell retires a Client during Workspace deletion and finishes after a lost reply",
         "OpenShell recovers lost Client writes and waits for the original Workspace on uncertain teardown"
       ]
     }

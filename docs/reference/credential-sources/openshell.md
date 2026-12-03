@@ -10,9 +10,10 @@ OCC stores the Source metadata and the identities of the Gateway objects it owns
 | [Template OAuth](#oauth-accounts)     | A manual Template and a confidential Namespace Client with a controlled issuer |
 | [Codex device login](#oauth-accounts) | Enrollment with the built-in preset. Live renewal remains unverified.          |
 
-Use OCC TokenService for GitHub App Sources and for consent with public OAuth
-Clients or MCP-discovered Templates. See [current support](../credential-sources.md#implementation-status)
-for Agent and Plugin limits.
+Use OCC TokenService for GitHub App Sources, public OAuth Clients and Templates
+that use MCP discovery. MCP requires a public address check on each token request.
+See [current support](../credential-sources.md#implementation-status) for Agent
+and Plugin limits.
 
 ## Configure the Installation
 
@@ -72,6 +73,9 @@ per Client. Several accounts can share it. The secret can contain up to 8,192
 UTF-8 bytes. Supply 1–16 exact, canonical HTTPS token URLs without queries, each
 at most 2,048 UTF-8 bytes. Rotation preserves the Secret identity and allowed URLs.
 
+Use Client secrets and refresh tokens without leading or trailing whitespace.
+OpenShell 0.1.11 trims these values when it sends a renewal request.
+
 If registration fails, follow [Client recovery](../connection-templates.md#recover-an-interrupted-client-registration).
 The Worker records the original Secret ID before deleting an orphan. A missing
 Secret can still indicate a pending write. Never remove a replacement by name.
@@ -92,7 +96,8 @@ HTTP, HTTPS and all-proxy settings from its environment.
   has its own Provider and grant. The Gateway uses the original allowed token URL and
   reads the shared Client Secret when renewing.
 - Built-in Codex device login uses its own preset and needs no Template or
-  registered Client. Limit testing to controlled accounts.
+  registered Client. Limit testing to controlled accounts. Use a token
+  endpoint that responds directly without redirects.
 
 ### If enrollment stops
 
@@ -110,8 +115,11 @@ through the **Connected account owner** role. For device login, the IAM
 configuration determines whether OCC grants access to the creator.
 
 If you cannot see a Source, ask an administrator to check the Namespace.
-If the first database write failed, the original Workspace may retain a Provider
-with a short-lived access token. Verify ownership before cleanup.
+If OCC could not save the Source, the Workspace can still contain a profile
+and a Provider with a short-lived access token. OCC sends the refresh grant
+only after it saves the Source. Confirm that enrollment has stopped. Verify
+the Namespace and Source IDs on the Provider labels and profile annotations.
+If you can confirm ownership, remove the Provider first, then its profile.
 
 ### Retire an account
 
@@ -119,6 +127,15 @@ Clear blocking references and [delete the Source](../credential-sources.md#delet
 If deletion stays pending, restore access to the original Gateway so cleanup can
 finish. Removing the Provider stops local renewal and preserves the shared Client
 Secret for other accounts. Revoke the upstream grant separately at the issuer.
+
+If Workspace deletion started early, retire the Sources and Clients in OCC.
+Then retry Workspace deletion. OCC can withdraw and remove credentials while
+the Workspace terminates. New delivery requires an active Workspace.
+
+If a deletion response was lost, retry retirement. OCC can confirm removal
+when the original Gateway reports the saved Workspace name as absent. A
+replacement with the same name blocks cleanup. Earlier static Sources that
+recorded only the Workspace ID still require the original Workspace.
 
 ## Verification limits
 

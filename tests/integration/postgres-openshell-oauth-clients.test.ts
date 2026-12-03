@@ -218,7 +218,14 @@ async function rejectUnsupportedClients(fixture: Fixture) {
     connectionTemplateId: externalId,
     oauthClientId: publicClient.json().data.id,
   });
-  assert.ok(denied.statusCode >= 400, denied.body);
+  assert.equal(denied.statusCode, 409, denied.body);
+  assert.match(denied.body, /selected TokenService cannot renew OAuth grants/);
+  const unknown = await inject("POST", base + "/connections", {
+    connectionTemplateId: externalId,
+    oauthClientId: `ccr_${randomUUID()}`,
+  });
+  assert.equal(unknown.statusCode, 409, unknown.body);
+  assert.match(unknown.body, /correct the connection template/);
   assert.equal(
     (await inject("DELETE", "/credential-clients/" + publicClient.json().data.id)).statusCode,
     204,
@@ -680,3 +687,28 @@ test(
     assert.equal(occSecretStorage.calls.createNamespacedSecret, 0);
   },
 );
+
+test("OpenShell retires an OAuth Source while its Workspace is terminating", options, async (t) => {
+  const fixture = await createFixture(t);
+  const { client, controller, namespaceId, owner, workspace, signal } = fixture;
+  const registration = await registerConfidentialClient(fixture, "client_secret_basic");
+  const account = await connectAccount(fixture, registration);
+
+  // OpenShell marks the Workspace terminating before reporting the remaining resources.
+  await assert.rejects(client.deleteWorkspace(workspace, signal), { code: 9 });
+  const phase = (await client.getWorkspace(workspace, signal))?.phase;
+  assert.ok(phase === "WORKSPACE_PHASE_TERMINATING" || phase === 2);
+
+  const instance = {
+    sourceRef: { kind: "credential_source", namespaceId, id: account.id },
+    tokenServiceInstanceId: controller.currentTokenServiceInstanceId(),
+  } as const;
+  await assert.rejects(owner.resolveNativeProvider(instance, signal), /Workspace/);
+  const provider = await owner.resolveNativeProvider(instance, signal, "withdrawal");
+  assert.equal(provider.id, account.providerId);
+
+  await retireAccount(fixture, registration, account);
+  await retireClient(fixture, registration, account.secretName);
+  await client.deleteWorkspace(workspace, signal);
+  assert.equal(await client.getWorkspace(workspace, signal), undefined);
+});

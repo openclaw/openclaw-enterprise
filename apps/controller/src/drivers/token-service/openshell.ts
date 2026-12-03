@@ -41,19 +41,17 @@ import {
   type OpenShellGateway,
 } from "../../backends/openshell.ts";
 import {
-  OpenShellProviderStore,
-  ownershipConflict,
-  type OpenShellNativeProvider,
-} from "./openshell-provider.ts";
-
-import {
   enrollCodexDeviceAuthorization,
   startCodexDeviceAuthorization,
 } from "./codex-device-authorization.ts";
 import { OpenShellOAuth } from "./openshell-oauth.ts";
+import {
+  OpenShellProviderStore,
+  ownershipConflict,
+  type OpenShellNativeProvider,
+} from "./openshell-provider.ts";
 import { nativeCredentialKey, nativeRefreshStatus } from "./openshell-refresh.ts";
-import { OpenShellClientSecrets } from "./openshell-clients.ts";
-import { isWorkspaceSecretValue } from "./openshell-workspace-secret.ts";
+import { OpenShellClientSecrets, isWorkspaceSecretValue } from "./openshell-workspace-secret.ts";
 
 export type { OpenShellNativeProvider } from "./openshell-provider.ts";
 
@@ -328,7 +326,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
         ...(input.connectionTemplateId === undefined
           ? {}
           : { connectionTemplateId: input.connectionTemplateId }),
-        backendRef: { workspaceId, providerId: created.id },
+        backendRef: { workspace, workspaceId, providerId: created.id },
         createdAt: new Date().toISOString(),
       });
       return this.providers.locator(saved, "ready").source;
@@ -461,7 +459,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     } = await this.savedSource(ref, purpose);
     const placed =
       purpose === "withdrawal"
-        ? await this.providers.workspaceFor(namespace, signal, workspaceId)
+        ? await this.providers.workspaceFor(namespace, signal, workspaceId, "withdrawal")
         : await this.deliveryWorkspace(namespace, saved, workspaceId, signal);
     return this.providers.readProvider(placed, ref, providerId, signal, saved, purpose);
   }

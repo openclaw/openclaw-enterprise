@@ -21,15 +21,17 @@ function credentialEnvironment(profile: OpenShellStoredProviderProfile | undefin
   return name as string;
 }
 
+const options = {
+  skip:
+    process.env.OCC_TEST_OPENSHELL_TOKEN_SERVICE_REAL === "1"
+      ? false
+      : "requires a disposable PostgreSQL database and loopback OpenShell Gateway",
+  timeout: 120_000,
+};
+
 test(
   "OpenShell TokenService keeps managed Source material in the native Gateway through update and deletion",
-  {
-    skip:
-      process.env.OCC_TEST_OPENSHELL_TOKEN_SERVICE_REAL === "1"
-        ? false
-        : "requires a disposable PostgreSQL database and loopback OpenShell Gateway",
-    timeout: 120_000,
-  },
+  options,
   async (t) => {
     const {
       app,
@@ -222,7 +224,7 @@ test(
     assert.ok(updatedSource);
     assert.equal(updatedSource.ownerCapability, "token_service");
     assert.equal(updatedSource.tokenServiceInstanceId, tokenServiceInstanceId);
-    assert.deepEqual(updatedSource.backendRef, { workspaceId, providerId: provider.id });
+    assert.deepEqual(updatedSource.backendRef, { workspace, workspaceId, providerId: provider.id });
     assert.equal(Object.hasOwn(updatedSource, "secrets"), false);
     const persistent = await pool.query(
       `SELECT to_jsonb(s) AS source,
@@ -374,5 +376,53 @@ test(
       ).rows[0].count,
       0,
     );
+  },
+);
+
+test(
+  "OpenShell retries static Source retirement after the Workspace disappears",
+  options,
+  async (t) => {
+    const { inject, controller, principal, namespaceId, workspace, workspaceId, client } =
+      await createPostgresOpenShellTokenService(t);
+    const original = await client.getWorkspace(workspace, t.signal);
+    assert.ok(original);
+    const base = `/namespaces/${namespaceId}/credential-sources`;
+    const created = await inject("POST", base, {
+      name: "Retiring static key",
+      type: "static",
+      config: {},
+      secret: randomUUID(),
+    });
+    assert.equal(created.statusCode, 201, created.body);
+    const path = `${base}/${created.json().data.id}`;
+
+    // Start termination, then lose the reply to the last Gateway write.
+    await assert.rejects(client.deleteWorkspace(workspace, t.signal), { code: 9 });
+    const remove = client.deleteProviderProfile.bind(client);
+    const lost = t.mock.method(
+      client,
+      "deleteProviderProfile",
+      async (...args: Parameters<typeof remove>) => {
+        await remove(...args);
+        throw new Error("Lost profile deletion response");
+      },
+    );
+    const interrupted = await inject("DELETE", path);
+    lost.mock.restore();
+    assert.equal(interrupted.statusCode, 503, interrupted.body);
+    await client.deleteWorkspace(workspace, t.signal);
+
+    // Even matching labels cannot authorize cleanup in a replacement Workspace.
+    const replacement = await client.createWorkspace(workspace, original.labels, t.signal);
+    assert.notEqual(replacement.id, workspaceId);
+    const refused = await inject("DELETE", path);
+    assert.equal(refused.statusCode, 409, refused.body);
+    await client.deleteWorkspace(workspace, t.signal);
+
+    assert.equal(await client.getWorkspace(workspace, t.signal), undefined);
+    const retried = await inject("DELETE", path);
+    assert.equal(retried.statusCode, 204, retried.body);
+    await controller.deleteNamespace(principal.id, namespaceId);
   },
 );

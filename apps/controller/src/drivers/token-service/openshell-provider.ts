@@ -22,6 +22,7 @@ import {
   openShellStaticBearerProfile,
   openShellStaticBearerProfileVersion,
   openShellWorkspaceName,
+  ownedOpenShellWorkspace,
   type OpenShellGateway,
 } from "../../backends/openshell.ts";
 import type {
@@ -185,11 +186,12 @@ export class OpenShellProviderStore {
     }
   }
 
-  async workspaceFor(
+  private async lookupWorkspace(
     namespace: Readonly<Namespace>,
     signal: AbortSignal,
     expectedId?: string,
-  ): Promise<SourceWorkspace> {
+    originalName?: string,
+  ) {
     signal.throwIfAborted();
     await this.checkStore(signal);
     const placed = await this.options.resolveNamespace(namespace);
@@ -197,19 +199,37 @@ export class OpenShellProviderStore {
       ownershipConflict();
     }
     const workspace = openShellWorkspaceName(placed);
-    const client = this.options.backend.client.clientForNamespace(placed.name);
-    const found = await client.getWorkspace(workspace, signal);
-    if (
-      found?.name !== workspace ||
-      !isNonEmptyString(found.id) ||
-      (expectedId !== undefined && found.id !== expectedId) ||
-      found.labels[MANAGED_BY_LABEL] !== MANAGED_BY ||
-      found.labels[namespaceLabel] !== namespace.id ||
-      (found.phase !== "WORKSPACE_PHASE_ACTIVE" && found.phase !== 1)
-    ) {
+    if (originalName !== undefined && workspace !== originalName) {
       ownershipConflict();
     }
-    return { client, workspace, workspaceId: found.id };
+    const client = this.options.backend.client.clientForNamespace(workspace);
+    const found = await client.getWorkspace(workspace, signal);
+    if (!found) {
+      // Only retirement has the saved name needed to confirm absence. Older Sources
+      // recorded just the ID, so they still need a matching Workspace.
+      if (originalName === undefined) {
+        ownershipConflict();
+      }
+      return undefined;
+    }
+    const owned = ownedOpenShellWorkspace(found, workspace, namespace.id, expectedId);
+    if (!owned) {
+      ownershipConflict();
+    }
+    return { client, workspace, ...owned };
+  }
+
+  async workspaceFor(
+    namespace: Readonly<Namespace>,
+    signal: AbortSignal,
+    expectedId?: string,
+    purpose: "use" | "withdrawal" = "use",
+  ): Promise<SourceWorkspace> {
+    const placed = await this.lookupWorkspace(namespace, signal, expectedId);
+    if (!placed || (!placed.active && purpose !== "withdrawal")) {
+      ownershipConflict();
+    }
+    return placed;
   }
 
   async renewableWorkspace(
@@ -341,7 +361,13 @@ export class OpenShellProviderStore {
     signal: AbortSignal,
     profileVersion = saved.backendRef?.profileVersion,
   ) {
-    const { client, workspace } = await this.workspaceFor(namespace, signal, workspaceId);
+    // OpenShell waits for Providers and profiles before it can finish deleting a Workspace.
+    const originalName = saved.backendRef?.workspace;
+    const placed = await this.lookupWorkspace(namespace, signal, workspaceId, originalName);
+    if (!placed) {
+      return;
+    }
+    const { client, workspace } = placed;
     const name = openShellProviderName(ref.id);
     const current = await client.getProvider(workspace, name, signal);
     const profile = await client.getProviderProfile(workspace, name, signal);
@@ -356,25 +382,14 @@ export class OpenShellProviderStore {
         ownershipConflict();
       }
       this.provider(current, ref, workspace, providerId);
-      if (saved.type !== "static") {
-        const manager = custodyClient(client);
-        const key = nativeCredentialKey(saved);
-        const status = await manager.getProviderRefreshStatus(workspace, name, key, signal);
-        if (status) {
-          nativeRefreshStatus(status, saved, providerId, name);
-          await manager.deleteProviderRefresh(workspace, name, key, signal);
-        }
-        this.provider(
-          await client.getProvider(workspace, name, signal),
-          ref,
-          workspace,
-          providerId,
-        );
-      }
+      // Each Source owns the entire Provider. OpenShell deletes its refresh grants
+      // and credential handles by Provider ID before removing the Provider.
       // TODO: Require the registered Provider ID on delete when OpenShell #5931 ships.
       await client.deleteProvider(workspace, name, signal);
     }
-    await this.workspaceFor(namespace, signal, workspaceId);
+    if (!(await this.lookupWorkspace(namespace, signal, workspaceId, workspace))) {
+      return;
+    }
     if (await client.getProvider(workspace, name, signal)) {
       ownershipConflict();
     }

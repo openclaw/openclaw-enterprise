@@ -63,7 +63,7 @@ OpenShell TokenService enforces the [size limit](../reference/credential-sources
 
 Ordinary metadata reads need only a Sandbox network rule. The [protected metadata Source](../reference/credential-sources/protected-repository-metadata.md) is deprecated.
 
-For a confidential OpenShell Client, `apps/controller/src/drivers/token-service/openshell-clients.ts:prepare` identifies the Workspace. OCC holds the Client lock through publication and records the Secret ID. The Driver checks both IDs on use. The Worker removes matching orphans without reading their values. A possible late write keeps the reservation until cleanup or confirmed Workspace removal during Namespace teardown.
+For a confidential OpenShell Client, [`OpenShellClientSecrets.prepare`](../../apps/controller/src/drivers/token-service/openshell-workspace-secret.ts) identifies the Workspace. OCC holds the Client lock through publication and records the Secret ID. The Driver checks the Workspace and Secret IDs before use. The Worker removes matching orphans without reading their values. A possible late write keeps the reservation until cleanup or confirmed Workspace removal during Namespace teardown.
 
 For Template consent, OCC checks the selected owner’s renewal support before
 offering a Client. The OpenShell preview uses

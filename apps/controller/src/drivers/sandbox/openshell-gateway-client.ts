@@ -462,13 +462,6 @@ export interface OpenShellRefreshClient {
     credentialKey: string,
     signal: AbortSignal,
   ): Promise<OpenShellRefreshStatus | undefined>;
-  /** Idempotent; an absent provider or refresh state counts as removed. */
-  deleteProviderRefresh(
-    workspace: string,
-    provider: string,
-    credentialKey: string,
-    signal: AbortSignal,
-  ): Promise<void>;
 }
 
 export interface OpenShellSecretClient {
@@ -748,7 +741,6 @@ type OpenShellMethod =
   | "ConfigureProviderRefresh"
   | "RotateProviderCredential"
   | "GetProviderRefreshStatus"
-  | "DeleteProviderRefresh"
   | "CreateSecret"
   | "GetSecret"
   | "UpdateSecret"
@@ -3119,39 +3111,6 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
       (candidate) => asRecord(candidate)?.credential_key === credentialKey,
     );
     return match === undefined ? undefined : refreshStatus(match, "GetProviderRefreshStatus");
-  }
-
-  async deleteProviderRefresh(
-    workspace: string,
-    provider: string,
-    credentialKey: string,
-    signal: AbortSignal,
-  ): Promise<void> {
-    let response: RecordValue;
-    try {
-      response = await this.unary(
-        "DeleteProviderRefresh",
-        {
-          provider: nonempty(provider, "OpenShell provider name"),
-          credential_key: nonempty(credentialKey, "OpenShell credential key"),
-          workspace_scope: { workspace },
-          allow_missing: true,
-          request_id: randomUUID(),
-        },
-        signal,
-      );
-    } catch (error) {
-      // allow_missing covers absent refresh state; an absent provider is also already clean.
-      if (await this.isStatus(error, "NOT_FOUND")) {
-        return;
-      }
-      throw error;
-    }
-    if (!deletionConfirmed(response)) {
-      throw new OpenShellGatewayFailure(
-        "OpenShell DeleteProviderRefresh did not confirm deletion.",
-      );
-    }
   }
 
   async createSecret(

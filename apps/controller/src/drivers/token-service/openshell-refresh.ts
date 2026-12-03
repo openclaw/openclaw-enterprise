@@ -24,8 +24,7 @@ function assertRefreshClient(
   if (
     !client.configureProviderRefresh ||
     !client.rotateProviderCredential ||
-    !client.getProviderRefreshStatus ||
-    !client.deleteProviderRefresh
+    !client.getProviderRefreshStatus
   ) {
     throw new DependencyUnavailableError(
       "The OpenShell Gateway does not support native credential management.",

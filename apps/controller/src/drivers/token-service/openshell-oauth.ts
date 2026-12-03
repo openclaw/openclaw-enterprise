@@ -13,7 +13,7 @@ import { BUILTIN_CODEX_OAUTH_PRESET } from "../../backends/token-service/codex-o
 import type { OpenShellStoredProviderProfile } from "../sandbox/openshell-gateway-client.ts";
 import { oauthSource } from "./oauth-source.ts";
 import type { OpenShellTokenServiceOptions } from "./openshell.ts";
-import type { OpenShellClientSecrets } from "./openshell-clients.ts";
+import type { OpenShellClientSecrets } from "./openshell-workspace-secret.ts";
 import { type OpenShellProviderStore, ownershipConflict } from "./openshell-provider.ts";
 import {
   checkRenewableProfile,
@@ -50,7 +50,7 @@ export class OpenShellOAuth {
       namespaceId: input.namespaceId,
       id: "cs_" + randomUUID(),
     };
-    const source = oauthSource(input, ref, this.options.tokenServiceInstanceId);
+    const source = oauthSource(input, ref, this.options.tokenServiceInstanceId, "registering");
     const registration = await this.registration(source);
 
     // Once configured, the Gateway can renew without OCC. Save its identity first so an
@@ -150,8 +150,7 @@ export class OpenShellOAuth {
           );
           const saved = await credentialSources.createCredentialSource({
             ...source,
-            state: "registering",
-            backendRef: { workspaceId, providerId: created.id, profileVersion },
+            backendRef: { workspace, workspaceId, providerId: created.id, profileVersion },
           });
           return this.providers.locator(saved, "registering").source;
         } catch (error) {

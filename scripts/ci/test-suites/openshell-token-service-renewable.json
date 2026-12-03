@@ -26,7 +26,8 @@
     {
       "path": "tests/integration/postgres-openshell-oauth-clients.test.ts",
       "expectedTests": [
-        "OpenShell renews confidential OAuth Template grants and reuses the registered Client secret"
+        "OpenShell renews confidential OAuth Template grants and reuses the registered Client secret",
+        "OpenShell retires an OAuth Source while its Workspace is terminating"
       ]
     }
   ]
