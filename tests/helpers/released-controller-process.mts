@@ -54,6 +54,7 @@ const { createControllerWorker }: typeof import("../../apps/controller/src/worke
   await import(`${controllerPath}/worker.ts`);
 const occPackage = "/app/packages/occ";
 const iamPackage = "/app/packages/iam";
+const contractsPackage = "/app/packages/contracts";
 const {
   PostgresPlatformState,
   OpenClawController,
@@ -80,25 +81,49 @@ const issuer = "https://issuer.example.test";
 const tokenUrl = issuer + "/token";
 const { origin: publicOrigin, host } = new URL(baseURL);
 const consentCode = randomUUID();
-// Only the external issuer is simulated. OCC handles the callback and publishes the source.
-const oauthIssuer: ControllerOptions["oauthIssuer"] = {
-  async revalidate() {
-    throw new Error("The compatibility fixture uses a manual template.");
-  },
-  async fetchToken(version, { init }) {
-    assert.equal(version.tokenUrl, tokenUrl);
-    const params = new URLSearchParams(String(init.body));
-    assert.equal(params.get("grant_type"), "authorization_code");
-    assert.ok(params.get("code") === consentCode);
-    return Response.json({
-      access_token: randomUUID(),
-      refresh_token: randomUUID(),
-      token_type: "Bearer",
-      expires_in: 3600,
-      scope: "read",
-    });
-  },
-};
+// Use the candidate's own OAuth operations. Only the remote issuer is synthetic.
+const transport: import("../../apps/controller/src/connections/mcp-discovery.ts").OAuthTransportOptions =
+  {
+    resolveHost: async () => [{ address: "1.1.1.1", family: 4 }],
+    async fetchMetadata(input, init) {
+      if (String(input) === issuer + "/.well-known/oauth-authorization-server") {
+        return Response.json({
+          issuer,
+          authorization_endpoint: issuer + "/authorize",
+          token_endpoint: tokenUrl,
+          response_types_supported: ["code"],
+          token_endpoint_auth_methods_supported: ["none"],
+        });
+      }
+      assert.equal(String(input), tokenUrl);
+      const params = new URLSearchParams(String(init?.body));
+      assert.equal(params.get("grant_type"), "authorization_code");
+      assert.ok(params.get("code") === consentCode);
+      return Response.json({
+        access_token: randomUUID(),
+        refresh_token: randomUUID(),
+        token_type: "Bearer",
+        expires_in: 3600,
+        scope: "read",
+      });
+    },
+  };
+async function fixtureIssuer() {
+  const {
+    oauthIssuerOperations: ops,
+  }: typeof import("../../apps/controller/src/connections/oauth-issuer.ts") = await import(
+    `${controllerPath}/connections/oauth-issuer.ts`
+  );
+  const verify = "verifyTemplate" in ops ? ops.verifyTemplate : undefined;
+  const owner: ControllerOptions["oauthIssuer"] = {
+    revalidate: (v, signal) => ops.revalidate(v, signal, transport),
+    fetchToken: (v, request) => ops.fetchToken(v, request, transport),
+    ...(typeof verify === "function"
+      ? { verifyTemplate: (v: unknown, signal: AbortSignal) => verify(v, signal, transport) }
+      : {}),
+  };
+  return owner;
+}
 const controller = new OpenClawController(installation, {
   state,
   ...(configuredIAM
@@ -115,7 +140,7 @@ const controller = new OpenClawController(installation, {
         }),
       }
     : {}),
-  ...(writesConnection ? { oauthIssuer } : {}),
+  ...(writesConnection ? { oauthIssuer: await fixtureIssuer() } : {}),
 });
 const iamDriver = new NativeIAMDriver(state, { id: "compatibility-iam" });
 controller.registerDriver(iamDriver);
@@ -303,13 +328,23 @@ try {
       });
       assert.equal(template.statusCode, 201, "Create connection template");
       const data = template.json<{ data: ConnectionTemplate }>().data;
+      // Read the candidate's client schema before registering. Some releases verify
+      // the endpoint through issuer metadata and reject the newer URL list.
+      const { occApiRoutes }: typeof import("../../packages/contracts/src/api/routes.ts") =
+        await import(`${contractsPackage}/src/api/routes.ts`);
+      const route = occApiRoutes.find((r) => r.operationId === "createCredentialClient");
+      assert.ok(route);
+      const client = route.schema.body.anyOf.find((c) => c.properties.kind.const === "oauth2");
+      assert.ok(client);
       const registration = await app.inject({
         method: "POST",
         url: "/credential-clients",
         headers,
         payload: {
           kind: "oauth2",
-          allowedTokenUrls: [tokenUrl],
+          ...(Object.hasOwn(client.properties, "allowedTokenUrls")
+            ? { allowedTokenUrls: [tokenUrl] }
+            : {}),
           namespaceId: input.namespaceId,
           issuer,
           displayName: "Compatibility client",
