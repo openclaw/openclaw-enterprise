@@ -1,7 +1,7 @@
 ---
 created: "2026-11-04"
-updated: 2026-12-02
-last_updated_session: authoring-run/10348763-bd20-43ed-ac7e-d8ff4c10794e
+updated: 2026-12-03
+last_updated_session: authoring-run/9ef41e15-9fb8-4c21-a0c9-3771d825aa89
 ---
 
 # How OCC saves a connection template
@@ -179,6 +179,14 @@ OCC records the requested scopes and the issuer’s valid initial granted scopes
 
 The API checks for due OAuth Sources on a five-second schedule independent of Git maintenance. The selected TokenService can also renew during an authorized API read. The Worker resolves only an eligible current access token and can retry deployment after API renewal. For Template-backed renewal, OCC checks that the original Client still permits the saved version's token URL. It sends the refresh request to that URL, even if the provider now advertises another endpoint. Every token request verifies HTTPS, pins the address and rejects redirects. MCP additionally requires all resolved addresses to be public. A Template update can affect later admission. The existing grant keeps its issuer endpoint and scope ceiling. TokenService records the next renewal and any narrower granted scopes.
 
+TokenService sends a configured delivery notification before it records the new grant’s schedule. If delivery fails, it can make an active schedule due so maintenance can redeliver the valid grant without another issuer exchange. It leaves an acknowledged grant alone. If a newer renewal stopped the timer, the late failure leaves it stopped. If the schedule no longer matches the version that renewal started from, TokenService first checks that the failed notification still refers to the current ready grant.
+
+Before recording a renewal, TokenService locks the Source and reads the private grant again. If it finds a different ready grant, it leaves the scheduled version and granted scopes unchanged. If delivery of that grant is still unacknowledged, it can move a later future check forward to the grant’s renewal time. It leaves stopped, due, and earlier checks unchanged.
+
+A Codex refresh can rotate just the refresh token while the access token is still usable. A read that renews the same access version skips the delivery notification. When delivery is configured, TokenService checks the scheduled version under the Source lock. If the current version is already acknowledged, it advances the normal schedule. Otherwise it preserves the delivery retry. Maintenance can deliver that version without another issuer exchange.
+
+If access is unavailable or expired, TokenService schedules another attempt to obtain usable access. If the failure handler cannot record a retry and no owner observes the grant, the old timer can remain in place.
+
 The upgrade to explicit Client URLs expires older Template consent attempts.
 It leaves prior versions unconfigured and prior Client lists empty. In
 `apps/controller/src/backends/token-service/oauth-connection.ts:activeCustody`,
@@ -212,11 +220,19 @@ Built-in Codex device login uses no Connection Template. See the [Credential sou
 
 ## Changelog
 
+- 2026-12-03 02:03: Preserve an outstanding delivery retry when a partial Codex refresh keeps the access version. (authoring-run/9ef41e15-9fb8-4c21-a0c9-3771d825aa89 - 1a4bf83ed2bee237793fbfb3d05605b07b5f2177)
+
+- 2026-12-02 22:13: Keep notification retry timing in the flow for pinned OAuth endpoints. (authoring-run/c66b80f9-a0a6-4d09-ae75-e572429c5efc - 84dfc8dd848e39632467ca71434b1c2e8df61fe4)
+
 - 2026-12-02 20:17: Explain when consent publishes an OAuth Source and how to recover an interrupted enrollment. (authoring-run/10348763-bd20-43ed-ac7e-d8ff4c10794e - 3d5ebad2b1888b941421eb4d0d415f5d300dc75d)
 
 - 2026-12-02 10:01: Check renewal eligibility before offering a Client for consent. (authoring-run/1779993d-46f4-4d7f-bd0c-b44114a21016 - 2061d9d86fcebc07a56e31a4e4073f6de1c69764)
 
 - 2026-12-02 20:11: Trace the saved manual or MCP callback choice, issuer checks and recovery for incompatible grants. (authoring-run/ecafa18f-a2df-4c9d-aa4b-9563056aed3f - dfa0303238612a9caf9003967edafe0e67b8758c)
+
+- 2026-12-02 19:48: Keep a stopped renewal timer unchanged when an older delivery fails. (authoring-run/22904710-f87c-4cb8-a329-53f9642d5191 - e25bf9d72cf39f6b17b46c7bcc07db55cefb5f63)
+
+- 2026-12-02 10:49: Explain OAuth delivery retries and when an older renewal can bring the next check forward. (authoring-run/0672e1f6-c872-4c01-a124-da91a1614577 - 0e805602e35c34c48b092dd3b08e42e9667ca0ac)
 
 - 2026-12-02 09:51: Trace Client token URLs, version-specific callbacks and renewal. (authoring-run/1e4fdc68-d10b-4842-821e-f7d6bcbed327 - 9ce4275d1a98855b34aa73e288adbf80b8f3fa3a)
 
