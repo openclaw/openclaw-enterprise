@@ -178,6 +178,7 @@ gateway, or a model turn.
 On a host approved for browser automation:
 
 ```sh
+pnpm docs:install
 pnpm exec playwright install chromium
 pnpm test:console-browser
 ```
