@@ -5552,12 +5552,12 @@ test(
         );
         // OpenShell selects the credential by endpoint path, so the two Sources' paths must be
         // disjoint on one host.
-        const overlapping = await deployWithDirect(
+        const overlappingPaths = await deployWithDirect(
           [crm, { sourceId: contactsSource.id, environment: "CRM_CONTACTS_TOKEN" }],
           409,
         );
         for (const cause of ['"CRM Direct Source"', '"CRM Contacts Source"', "api.crm.example"]) {
-          assert.ok(overlapping.error.message.includes(cause), overlapping.error.message);
+          assert.ok(overlappingPaths.error.message.includes(cause), overlappingPaths.error.message);
         }
         // Disjoint paths on one host still deploy, beside the Installation default rule for
         // baseline.example.test, which reaches another host.
