@@ -276,6 +276,18 @@ RUN --mount=type=bind,from=oce-source,source=/oce/deploy/runtime,target=/tmp/oce
 # Link a single chat-completions input to its server-assigned completion ID.
 RUN --mount=type=bind,from=oce-source,source=/oce/deploy/runtime,target=/tmp/oce-runtime \
     git apply /tmp/oce-runtime/openclaw-http-chat-input.patch
+# Report worker-local model calls and provider HTTP attempts to Gateway observers.
+# TODO: Remove when the OpenClaw pin includes openclaw/openclaw#210419
+RUN --mount=type=bind,from=oce-source,source=/oce/deploy/runtime,target=/tmp/oce-runtime \
+    git apply /tmp/oce-runtime/openclaw-worker-model-observations.patch
+# Attribute authenticated approval reviewers and bind verified node invoke call IDs.
+# TODO: Remove when the OpenClaw pin includes openclaw/openclaw#210400
+RUN --mount=type=bind,from=oce-source,source=/oce/deploy/runtime,target=/tmp/oce-runtime \
+    git apply /tmp/oce-runtime/openclaw-approval-reviewer-attribution.patch
+# Observe tool execution attempts and automatic exec reviews.
+# TODO: Remove when the OpenClaw pin includes openclaw/openclaw#210409
+RUN --mount=type=bind,from=oce-source,source=/oce/deploy/runtime,target=/tmp/oce-runtime \
+    git apply /tmp/oce-runtime/openclaw-tool-attempt-observations.patch
 
 # Run the bridge tests alongside the build using the same patched source.
 # Packaging mounts this stage so a failed test still blocks the runtime image.
