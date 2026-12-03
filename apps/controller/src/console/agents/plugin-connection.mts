@@ -52,18 +52,31 @@ export interface SlotConnection {
   feedback?(slot: PluginAccountSlot): { message: string; retry?: boolean } | undefined;
   report(slot: PluginAccountSlot, message: string, retry?: boolean): void;
   unavailable?(slot: PluginAccountSlot): string | undefined;
-  refreshSlot(slot: PluginAccountSlot): Promise<PluginAccountSlot | undefined>;
+  refreshSlot(
+    slot: PluginAccountSlot,
+    isCurrent: () => boolean,
+  ): Promise<PluginAccountSlot | undefined>;
   attach(
     slot: PluginAccountSlot,
     sourceId: string,
     stage: (sourceId: string) => boolean,
-  ): Promise<string>;
+    isCurrent: () => boolean,
+  ): Promise<string | undefined>;
 }
-const pendingConsents = new WeakMap<SlotConnection, AbortController>();
+const pendingConsents = new WeakMap<
+  SlotConnection,
+  { controller: AbortController; canStage: () => boolean }
+>();
 
 // A lost catalog invalidates the return to this draft, but the user can finish in the provider tab.
 export function retirePluginConsent(connections: SlotConnection) {
-  pendingConsents.delete(connections);
+  return pendingConsents.delete(connections);
+}
+
+// Retire on the edit itself, even if the user later switches back to the original account.
+export function retireChangedPluginConsent(connections: SlotConnection) {
+  const pending = pendingConsents.get(connections);
+  return pending !== undefined && !pending.canStage() && retirePluginConsent(connections);
 }
 
 export function pluginConnectionControl(
@@ -71,6 +84,7 @@ export function pluginConnectionControl(
   slot: PluginAccountSlot,
   connections: SlotConnection,
   stage: (sourceId: string) => boolean,
+  canStage: () => boolean = () => true,
 ) {
   if (!slot.issuers?.length && !(slot.pluginId.startsWith("occ-import:") && slot.serverUrl)) {
     return null;
@@ -84,7 +98,7 @@ export function pluginConnectionControl(
   });
   root.prepend(open);
   function choose() {
-    pendingConsents.get(connections)?.abort();
+    pendingConsents.get(connections)?.controller.abort();
     pendingConsents.delete(connections);
     attempt?.abort();
     attempt = undefined;
@@ -315,11 +329,12 @@ export function pluginConnectionControl(
       attempt?.abort();
       attempt = new AbortController();
       const active = attempt;
-      pendingConsents.set(connections, active);
+      pendingConsents.set(connections, { controller: active, canStage });
       // The form survives a picker redraw, but Start over replaces it within the same view.
       const form = connect.form;
       const isCurrent = () =>
-        pendingConsents.get(connections) === active &&
+        pendingConsents.get(connections)?.controller === active &&
+        canStage() &&
         !active.signal.aborted &&
         context.isCurrent() &&
         (!form || form.isConnected);
@@ -364,8 +379,8 @@ export function pluginConnectionControl(
           return;
         }
         accountSaved = true;
-        const freshSlot = await connections.refreshSlot(slot);
-        if (connections.grantOnCreate && !isCurrent()) {
+        const freshSlot = await connections.refreshSlot(slot, isCurrent);
+        if (!isCurrent()) {
           return;
         }
         if (!freshSlot?.sources.some((source) => source.id === result.sourceId)) {
@@ -375,9 +390,9 @@ export function pluginConnectionControl(
           );
           return;
         }
-        const message = await connections.attach(freshSlot, result.sourceId, stage);
+        const message = await connections.attach(freshSlot, result.sourceId, stage, isCurrent);
         // A saved Agent attachment can already have sent its PATCH. Always report that outcome.
-        if (!connections.grantOnCreate || isCurrent()) {
+        if (message !== undefined && (!connections.grantOnCreate || isCurrent())) {
           connections.report(slot, message);
         }
       } catch (cause) {
@@ -399,7 +414,7 @@ export function pluginConnectionControl(
           attempt = undefined;
           connect.disabled = false;
         }
-        if (pendingConsents.get(connections) === active) {
+        if (pendingConsents.get(connections)?.controller === active) {
           pendingConsents.delete(connections);
         }
       }

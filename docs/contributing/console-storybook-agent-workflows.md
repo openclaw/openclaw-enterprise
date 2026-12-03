@@ -180,6 +180,8 @@ Plugin stories simulate catalogs, Secret metadata, and policy capabilities; they
 do not prove installation, invocation access, runtime enforcement, or live Agent
 turns.
 
+In **Pages/Agent detail → Plugin Account Consent**, check the Template, OAuth Client, and scopes. The **Start Failed** and **Start Delayed** stories cover starting and canceling consent. The signed-in browser tests cover changes to the selection while Console checks the account.
+
 In **Pages/Agent detail → Choose tools for a connected Slack account**, select the
 simulated account and load tools. After the simulated permission error, choose
 **Recheck access**. Verify it disappears and focus moves to **Load plugins**
