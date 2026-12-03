@@ -22,10 +22,29 @@ type StartupCase = {
   target: { namespace: string; container: string; labels: Record<string, string> };
 };
 
-export type K3dChildCase = WatchCase | StartupCase | { kind: "stop" } | { kind: "passing" };
+export type K3dChildCase =
+  | WatchCase
+  | StartupCase
+  | { kind: "stop" }
+  | { kind: "passing" }
+  | { kind: "transient"; directory: string };
 
 export async function registerK3dChildTest(scenario: K3dChildCase) {
   switch (scenario.kind) {
+    case "transient":
+      test("short-lived Agent namespace", async () => {
+        // The resource is already gone before waiting for either observer to drain.
+        await writeFile(join(scenario.directory, "created-and-deleted"), "done");
+        for (let attempt = 0; attempt < 500; attempt += 1) {
+          const names = await readdir(scenario.directory);
+          if (names.includes("pods.observed") && names.includes("events.observed")) {
+            return;
+          }
+          await delay(10);
+        }
+        throw new Error("watch peers did not finish observing the short-lived namespace");
+      });
+      break;
     case "watch":
       registerWatchCase(scenario);
       break;

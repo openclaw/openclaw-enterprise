@@ -1,8 +1,9 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, open, readdir, readFile, rm, writeFile, type FileHandle } from "node:fs/promises";
+import { mkdir, open, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { failureSecrets, type RedactionSecrets } from "./failure-redaction.ts";
 import {
@@ -18,6 +19,7 @@ export { nodeLogExcerpt, projectContainerLog, redactCredentialLine };
 
 const AGENT_POD_SELECTOR = "app.kubernetes.io/managed-by=openclaw-enterprise";
 const WATCH_SECONDS = 3 * 60 * 60;
+const WATCH_START_TIMEOUT_MS = 10_000;
 const MAX_WATCH_BYTES = 32 * 1024 * 1024;
 const MAX_ACTIVITY_RECORDS = 200;
 const MAX_ACTIVITY_FILES = 40;
@@ -37,17 +39,17 @@ type Cluster = {
   directory: string;
 };
 
-type WatchStreams = {
-  paths: { events: string; pods: string };
-  children: ChildProcess[];
-};
-type ClusterWatch = WatchStreams & { cluster: Cluster };
+const watchKinds = ["events", "pods"] as const;
+type WatchKind = (typeof watchKinds)[number];
+type WatchStream = { path: string; child: ChildProcess };
+type ClusterWatch = { cluster: Cluster; streams: Partial<Record<WatchKind, WatchStream>> };
 
 type CaptureInput = {
   statePath: string;
   lane: string;
   file: string;
   preparationId: string | undefined;
+  laneDeadline: number | undefined;
 };
 
 type Capture = {
@@ -175,7 +177,10 @@ async function readContainerLogs(directory: string, secrets: RedactionSecrets) {
   return logs;
 }
 
-async function readWatchTail(path: string) {
+async function readWatchTail(path: string | undefined) {
+  if (path === undefined) {
+    return "";
+  }
   const handle = await open(path, "r").catch(() => undefined);
   if (handle === undefined) {
     return "";
@@ -191,19 +196,28 @@ async function readWatchTail(path: string) {
   }
 }
 
-async function stopWatch(child: ChildProcess) {
+async function stopWatch(child: ChildProcess, handbackAt: number | undefined) {
   // A watch that never started (missing kubectl) has no pid and may never exit.
-  if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) {
+  if (!running(child)) {
     return;
   }
   const exited = once(child, "exit").catch(() => undefined);
   child.kill("SIGTERM");
+  // A watch that ignores SIGTERM must not take the phase’s handback margin.
+  // Escalate sooner if necessary, but still wait for exit up to the original cap.
+  const graceMs = 5_000;
+  const remaining =
+    handbackAt === undefined ? graceMs : Math.min(graceMs, Math.max(0, handbackAt - Date.now()));
   let timer: NodeJS.Timeout | undefined;
   const deadline = new Promise<void>((resolve) => {
     timer = setTimeout(() => {
       child.kill("SIGKILL");
-      resolve();
-    }, 5_000);
+      if (remaining < graceMs) {
+        timer = setTimeout(resolve, graceMs - remaining);
+      } else {
+        resolve();
+      }
+    }, remaining);
   });
   await Promise.race([exited, deadline]);
   clearTimeout(timer);
@@ -238,8 +252,81 @@ function previousEntries(value: unknown): readonly unknown[] | string {
   throw new TypeError("Diagnostic report entries must be iterable");
 }
 
-async function removeWatchStreams({ paths }: WatchStreams) {
-  await Promise.all(Object.values(paths).map((path) => rm(path, { force: true })));
+function running(child: ChildProcess) {
+  return child.pid !== undefined && child.exitCode === null && child.signalCode === null;
+}
+
+// Read only newly appended bytes. A bookmark can straddle reads, and the
+// ordinary periodic bookmark does not signal that initial delivery is done.
+async function waitForInitialEvents({ child, path }: WatchStream, timeLeft: () => number) {
+  const input = await open(path, "r");
+  try {
+    const buffer = Buffer.alloc(64 * 1024);
+    const decoder = new TextDecoder();
+    let partial = "";
+    while (running(child)) {
+      const remaining = timeLeft();
+      if (remaining <= 0) {
+        return false;
+      }
+      const { bytesRead } = await input.read(buffer);
+      if (bytesRead === 0) {
+        await delay(Math.min(50, remaining));
+        continue;
+      }
+      const text = partial + decoder.decode(buffer.subarray(0, bytesRead), { stream: true });
+      const end = text.lastIndexOf("\n") + 1;
+      partial = text.slice(end);
+      if (partial.length > MAX_WATCH_BYTES) {
+        return false;
+      }
+      for (const { type, object } of watchLines(text.slice(0, end))) {
+        if (
+          type === "BOOKMARK" &&
+          asRecord(watchMetadata(object)?.annotations)?.["k8s.io/initial-events-end"] === "true"
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  } finally {
+    await input.close();
+  }
+}
+
+async function startWatch(
+  watch: ClusterWatch,
+  kind: WatchKind,
+  capture: string,
+  timeLeft: () => number,
+) {
+  const { cluster } = watch;
+  const kubectl = cluster.kubectl ?? process.env.OCC_KUBECTL_BIN ?? "kubectl";
+  if (typeof kubectl !== "string") {
+    return false;
+  }
+  const scope = ["--kubeconfig", cluster.kubeconfig, "--context", String(cluster.context)];
+  const selector =
+    kind === "pods" ? `&labelSelector=${encodeURIComponent(AGENT_POD_SELECTOR)}` : "";
+  const query = `/api/v1/${kind}?watch=true&timeoutSeconds=${WATCH_SECONDS}${selector}&sendInitialEvents=true&allowWatchBookmarks=true&resourceVersionMatch=NotOlderThan`;
+  const path = join(cluster.directory, `agent-activity-${capture}-${kind}.ndjson`);
+  const output = await open(path, "wx", 0o600);
+  let stream: WatchStream;
+  try {
+    const child = spawn(kubectl, [...scope, "get", "--raw", query], {
+      stdio: ["ignore", output.fd, "ignore"],
+    });
+    child.on("error", () => {});
+    stream = { child, path };
+    watch.streams[kind] = stream;
+  } catch (error) {
+    await rm(path, { force: true });
+    throw error;
+  } finally {
+    await output.close();
+  }
+  return waitForInitialEvents(stream, timeLeft);
 }
 
 /**
@@ -265,6 +352,7 @@ export async function startAgentNamespaceCapture({
   lane,
   file,
   preparationId,
+  laneDeadline,
 }: CaptureInput): Promise<Capture | undefined> {
   let clusters: Cluster[];
   try {
@@ -285,63 +373,44 @@ export async function startAgentNamespaceCapture({
   } catch {
     return undefined;
   }
-  const firstCluster = clusters[0];
-  if (!firstCluster) {
+  if (clusters.length === 0) {
     return undefined;
   }
-  const watches: ClusterWatch[] = [];
-  for (const cluster of clusters) {
-    const kubectl = cluster.kubectl ?? process.env.OCC_KUBECTL_BIN ?? "kubectl";
-    const scope = ["--kubeconfig", cluster.kubeconfig, "--context"];
-    const capture = randomUUID();
-    const paths = {
-      events: join(cluster.directory, `agent-activity-${capture}-events.ndjson`),
-      pods: join(cluster.directory, `agent-activity-${capture}-pods.ndjson`),
-    };
-    const children: ChildProcess[] = [];
-    for (const [kind, path] of Object.entries(paths)) {
-      const query =
-        kind === "pods"
-          ? `/api/v1/pods?watch=true&timeoutSeconds=${WATCH_SECONDS}&labelSelector=${encodeURIComponent(AGENT_POD_SELECTOR)}`
-          : `/api/v1/events?watch=true&timeoutSeconds=${WATCH_SECONDS}`;
-      // The raw watch streams one JSON object per line straight to the cluster's
-      // private directory, which cleanup removes; only the projection is kept.
-      let output: FileHandle;
-      try {
-        output = await open(path, "w", 0o600);
-      } catch (error) {
-        // The caller gets no finish to call: stop the watches already started, whose
-        // running child processes would otherwise keep the runner alive, and drop
-        // their streams.
-        const started = [...watches, { paths, children }];
-        await Promise.all(started.flatMap((watch) => watch.children).map(stopWatch));
-        await Promise.all(started.map(removeWatchStreams));
-        throw error;
-      }
-      try {
-        if (typeof kubectl !== "string") {
-          throw new TypeError("The prepared kubectl command must be a string");
-        }
-        const child = spawn(kubectl, [...scope, String(cluster.context), "get", "--raw", query], {
-          stdio: ["ignore", output.fd, "ignore"],
-        });
-        child.on("error", () => {});
-        children.push(child);
-      } finally {
-        await output.close();
-      }
-    }
-    watches.push({ cluster, paths, children });
-  }
-  // Inside the first cluster's private directory, which cleanup removes.
-  let containerLogDirectory: string | undefined = join(
-    firstCluster.directory,
-    `container-logs-${randomUUID()}`,
+  const watches: ClusterWatch[] = clusters.map((cluster) => ({ cluster, streams: {} }));
+  // One budget covers all clusters and both resources. A failed or slow stream
+  // can still contribute evidence, so keep every started watch until finish.
+  const deadline = performance.now() + WATCH_START_TIMEOUT_MS;
+  const timeLeft = () =>
+    Math.min(
+      deadline - performance.now(),
+      laneDeadline === undefined ? Infinity : laneDeadline - Date.now(),
+    );
+  const ready = await Promise.all(
+    watches.flatMap((watch) => {
+      const capture = randomUUID();
+      return watchKinds.map((kind) =>
+        startWatch(watch, kind, capture, timeLeft).catch(() => false),
+      );
+    }),
   );
-  try {
-    await mkdir(containerLogDirectory, { mode: 0o700 });
-  } catch {
-    containerLogDirectory = undefined;
+  const streams = watches.flatMap(({ streams }) => Object.values(streams));
+  if (ready.includes(false) || streams.some(({ child }) => !running(child))) {
+    console.error(
+      `[run:${lane}] Agent namespace activity unavailable for ${file} on one or more watches`,
+    );
+  }
+  // Container logs are independent of the watches. Use the first writable
+  // cluster directory even when another cluster could not start.
+  let containerLogDirectory: string | undefined;
+  for (const cluster of clusters) {
+    const directory = join(cluster.directory, `container-logs-${randomUUID()}`);
+    try {
+      await mkdir(directory, { mode: 0o700 });
+      containerLogDirectory = directory;
+      break;
+    } catch {
+      // The preparation can lose one cluster without losing the others.
+    }
   }
   return {
     env:
@@ -351,22 +420,24 @@ export async function startAgentNamespaceCapture({
     async finish({ env = {} } = {}) {
       try {
         const captured: CapturedActivity[] = [];
-        for (const watch of watches) {
-          const { cluster, paths, children } = watch;
-          await Promise.all(children.map(stopWatch));
-          const activity = projectAgentNamespaceActivity(
-            await readWatchTail(paths.events),
-            await readWatchTail(paths.pods),
-            failureSecrets([process.env, env]),
-          );
-          await removeWatchStreams(watch);
-          if (activity.namespaces.length > 0) {
-            captured.push({
-              cluster: cluster.name,
-              file,
-              capturedAt: new Date().toISOString(),
-              ...activity,
-            });
+        await Promise.all(streams.map(({ child }) => stopWatch(child, laneDeadline)));
+        for (const { cluster, streams } of watches) {
+          try {
+            const activity = projectAgentNamespaceActivity(
+              await readWatchTail(streams.events?.path),
+              await readWatchTail(streams.pods?.path),
+              failureSecrets([process.env, env]),
+            );
+            if (activity.namespaces.length > 0) {
+              captured.push({
+                cluster: cluster.name,
+                file,
+                capturedAt: new Date().toISOString(),
+                ...activity,
+              });
+            }
+          } catch {
+            console.error(`[run:${lane}] Agent namespace activity unavailable for ${file}`);
           }
         }
         let containerLogs: CapturedContainerLog[] = [];
@@ -409,6 +480,8 @@ export async function startAgentNamespaceCapture({
         await writeFile(diagnosticsPath, `${JSON.stringify(report, null, 2)}\n`, { mode: 0o600 });
       } catch {
         console.error(`[run:${lane}] Agent namespace activity unavailable for ${file}`);
+      } finally {
+        await Promise.allSettled(streams.map(({ path }) => rm(path, { force: true })));
       }
     },
   };
