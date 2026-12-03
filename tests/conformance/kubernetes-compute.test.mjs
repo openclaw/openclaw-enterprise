@@ -2798,25 +2798,33 @@ test("staged standalone driver reconfiguration refuses launch of older revisions
   );
 });
 
+function sharedOpenAiFixture(configuration, modelProtocol) {
+  return dedicatedFirstDeployFixture({
+    modelEndpoint: "https://models.example.test/v1",
+    modelProtocol,
+    revision: {
+      harness: { id: "openclaw", version: "1.0.0", mode: "embedded" },
+      configuration,
+      plugins: undefined,
+    },
+  });
+}
+
+async function prepareProviders(fixture) {
+  await fixture.prepare();
+  const rendered = [...fixture.objects.values()].filter(
+    (object) => object.kind === "ConfigMap" && object.data?.["openclaw.json"] !== undefined,
+  );
+  assert.equal(rendered.length, 1);
+  return JSON.parse(rendered[0].data["openclaw.json"]).models.providers;
+}
+
 test("shared providers render OpenClaw adapters and refuse unsupported Codex protocols", async () => {
   for (const protocol of ["openai-responses", "openai-completions"]) {
     const configuration = createHarnessConfiguration("openclaw", "gpt-5");
     configuration.models.providers.openai.api = protocol;
-    const fixture = dedicatedFirstDeployFixture({
-      modelEndpoint: "https://models.example.test/v1",
-      modelProtocol: protocol,
-      revision: {
-        harness: { id: "openclaw", version: "1.0.0", mode: "embedded" },
-        configuration,
-        plugins: undefined,
-      },
-    });
-    await fixture.prepare();
-    const rendered = [...fixture.objects.values()].filter(
-      (object) => object.kind === "ConfigMap" && object.data?.["openclaw.json"] !== undefined,
-    );
-    assert.equal(rendered.length, 1);
-    const provider = JSON.parse(rendered[0].data["openclaw.json"]).models.providers.openai;
+    const fixture = sharedOpenAiFixture(configuration, protocol);
+    const { openai: provider } = await prepareProviders(fixture);
     assert.equal(provider.baseUrl, "https://models.example.test/v1");
     assert.equal(provider.api, protocol);
     assert.equal(
@@ -2834,15 +2842,35 @@ test("shared providers render OpenClaw adapters and refuse unsupported Codex pro
   );
 });
 
-test("embedded subagent model rows cannot override the shared provider destination", async () => {
+function subagentConfiguration(baseUrl) {
   const configuration = createHarnessConfiguration("openclaw", "gpt-5");
   configuration.agents.defaults.subagents = { model: "openai/gpt-4.1" };
   configuration.agents.defaults.models["openai/gpt-4.1"] = { agentRuntime: { id: "openclaw" } };
   configuration.models.providers.openai.models.push({
     ...configuration.models.providers.openai.models[0],
     id: "gpt-4.1",
-    baseUrl: "https://api.openai.com/v1",
+    baseUrl,
   });
+  return configuration;
+}
+
+test("embedded subagent model rows cannot override the shared provider destination", async () => {
+  // The primary inherits the provider URL. Only the subagent spells out the default endpoint.
+  const source = subagentConfiguration("https://API.OpenAI.com:443/v1/");
+  const authored = structuredClone(source.models.providers.openai);
+  const admitted = sharedOpenAiFixture(source, "openai-responses");
+  const { openai } = await prepareProviders(admitted);
+  assert.equal(openai.baseUrl, "https://models.example.test/v1");
+  assert.deepEqual(openai.models, [
+    authored.models[0],
+    { ...authored.models[1], baseUrl: "https://models.example.test/v1" },
+  ]);
+  assert.equal(Object.hasOwn(openai.models[0], "baseUrl"), false);
+  assert.deepEqual(source.models.providers.openai, authored);
+  assert.deepEqual(admitted.revision.configuration.models.providers.openai, authored);
+
+  // Tamper with a separately admitted revision before its first preparation.
+  const configuration = subagentConfiguration("https://api.openai.com/v1");
   const fixture = dedicatedFirstDeployFixture({
     modelEndpoint: "https://models.example.test/v1",
     revision: {
@@ -2879,12 +2907,7 @@ test("shared OpenAI provider leaves a roster-selected Anthropic provider unchang
       plugins: undefined,
     },
   });
-  await fixture.prepare();
-  const document = [...fixture.objects.values()].find(
-    (object) => object.kind === "ConfigMap" && object.data?.["openclaw.json"] !== undefined,
-  );
-  assert.ok(document);
-  const providers = JSON.parse(document.data["openclaw.json"]).models.providers;
+  const providers = await prepareProviders(fixture);
   assert.equal(providers.anthropic.baseUrl, "https://api.anthropic.com");
   assert.equal(providers.openai.baseUrl, "https://unselected.example.test/v1");
   assert.doesNotMatch(fixture.revision.compute.admission ?? "", /model-provider:/);
