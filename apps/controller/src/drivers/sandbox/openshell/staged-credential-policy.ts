@@ -402,6 +402,7 @@ export function reduceStagedCredentialPolicy(
   current: Readonly<Record<string, unknown>>,
   routes: readonly OpenShellCredentialRoute[],
   bindingRef: string,
+  repositoryPublicRuleNames: ReadonlySet<string> = new Set(),
 ) {
   const networks = asRecord(admitted.network_policies);
   const loaded = asRecord(current.network_policies);
@@ -462,6 +463,16 @@ export function reduceStagedCredentialPolicy(
     }
   }
   const selected = routes.filter((route) => route.binding.bindingRef === bindingRef);
+  const withdrawingRepository = selected.some(({ binding }) => binding.consumer.kind === "repository");
+  const retainingRepository = retained.some(({ binding }) => binding.consumer.kind === "repository");
+  for (const name of repositoryPublicRuleNames) {
+    if (!retainingRepository && !Object.hasOwn(loaded, name)) {
+      delete expected[name];
+    }
+    if (withdrawingRepository || !Object.hasOwn(loaded, name)) {
+      delete remaining[name];
+    }
+  }
   if (
     matched.size !== routes.length ||
     selected.length === 0 ||
@@ -477,7 +488,7 @@ export function reduceStagedCredentialPolicy(
         openShellNetworksOverlappingCredentialPath(policies, route.path),
         route,
       ),
-    );
+    ) || (withdrawingRepository && [...repositoryPublicRuleNames].some((name) => Object.hasOwn(policies, name)));
   if (overlapsSelected(remaining)) {
     throw new SandboxNetworkPolicyConflictError(
       "The reduced Sandbox policy still permits the selected credential path.",

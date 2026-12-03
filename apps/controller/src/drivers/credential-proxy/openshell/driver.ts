@@ -33,6 +33,7 @@ import { failureAfterCleanup } from "../../compute/cleanup-failure.ts";
 import { reduceStagedCredentialPolicy } from "../../sandbox/openshell/staged-credential-policy.ts";
 import type { OpenShellSandboxDriver } from "../../sandbox/openshell/driver.ts";
 import { OpenShellSandboxConfigurationFailure } from "../../sandbox/openshell/errors.ts";
+import { GITHUB_ACTIONS_DOWNLOAD_HOSTS } from "../../repo/github/actions-downloads.ts";
 import {
   compileOpenShellCredentialPolicy,
   openShellBindingProviderName,
@@ -1078,6 +1079,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
               expected,
               { ...scope, sandbox },
               new Set(bindings.map((binding) => this.providerName(binding))),
+              routes,
             ),
           );
         }
@@ -1302,6 +1304,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     expected: CredentialDeploymentConfiguration,
     target: Awaited<ReturnType<OpenShellCredentialProxyDriver["readSandboxTarget"]>>,
     providers: ReadonlySet<string>,
+    routes: readonly OpenShellCredentialRoute[],
   ): Promise<void> {
     const { client, workspace, name, sandbox } = target;
     const stopped = (value: OpenShellSandboxResponse) =>
@@ -1313,7 +1316,49 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     const { policy } = await client.getPolicyStatus(request, context.signal);
     const networks = asRecord(policy.network_policies) ?? {};
     const remaining = { ...networks };
-    for (const [name, value] of Object.entries(networks)) {
+    // Signed downloads have no Provider. Retire their exact admitted group with the Repository.
+    if (
+      context.revision.credentialDeployment?.networkAccessPolicy.allowed.some(({ host }) =>
+        GITHUB_ACTIONS_DOWNLOAD_HOSTS.has(host.toLowerCase()),
+      ) &&
+      routes.some(
+        (route) => route.binding.consumer.kind === "repository" && providers.has(route.provider),
+      )
+    ) {
+      const { combined, repositoryPublicRuleNames } = this.repositoryPolicies(
+        context,
+        sandbox,
+        routes,
+      );
+      const admitted = asRecord(combined.network_policies);
+      for (const name of repositoryPublicRuleNames) {
+        if (
+          !admitted ||
+          (Object.hasOwn(networks, name) && !sameOpenShellPolicy(networks[name], admitted[name]))
+        ) {
+          throw new SandboxNetworkPolicyConflictError(
+            "The stored Repository download rule differs from the revision.",
+          );
+        }
+        delete remaining[name];
+        const endpoints = asRecord(admitted[name])?.endpoints;
+        if (
+          !Array.isArray(endpoints) ||
+          endpoints.some((entry) => {
+            const host = asRecord(entry)?.host;
+            return (
+              typeof host !== "string" ||
+              openShellNetworkRouteMayOverlap(remaining, { host, port: 443 })
+            );
+          })
+        ) {
+          throw new SandboxNetworkPolicyConflictError(
+            "Another stored rule overlaps the withdrawn Repository download route.",
+          );
+        }
+      }
+    }
+    for (const [name, value] of Object.entries(remaining)) {
       const rule = asRecord(value);
       if (!rule || !Array.isArray(rule.endpoints)) {
         continue;
@@ -1382,6 +1427,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       current.policy,
       routes,
       bindingRef,
+      repositoryPublicRuleNames,
     );
     if (!sameOpenShellPolicy(current.policy, reduced)) {
       if (!target.sandbox.resourceVersion) {
