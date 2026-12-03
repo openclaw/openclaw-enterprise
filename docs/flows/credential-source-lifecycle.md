@@ -241,7 +241,7 @@ For retry failures, audit and `credential.resolution_failed` or `credential.deli
 
 - 2026-12-03 18:59: Reconcile OpenShell issuance with OCC Box renewal and rejected-grant recovery. (authoring-run/554ced89-ec77-415c-9e80-78bb7d72a331 - 8f970020a1e93918b279bfdf16b479d36dd1a69a)
 
-- 2026-12-03 17:45: For administrators: the Installation network ceiling no longer gates model credential routes on OpenShell.
+- 2026-12-03 17:45: The Installation network ceiling no longer gates model credential routes on OpenShell.
 
 - 2026-12-03 17:30: Let every OpenShell process use the model routes.
 
