@@ -58,8 +58,11 @@ export class GitHubInstallationChangedError extends Error {
 }
 
 export class GitHubDiscoveryTokenCleanupError extends Error {
-  constructor() {
+  /** A complete inventory can still narrow existing access. Never use it to grant access. */
+  readonly withdrawalEvidence: GitHubRepositoryDiscovery | undefined;
+  constructor(withdrawalEvidence?: GitHubRepositoryDiscovery) {
     super("A temporary GitHub discovery token may remain valid until it expires.");
+    this.withdrawalEvidence = withdrawalEvidence;
   }
 }
 

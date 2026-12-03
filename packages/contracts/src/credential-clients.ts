@@ -1,5 +1,8 @@
 export type OAuthClientAuthMethod = "none" | "client_secret_basic" | "client_secret_post";
 
+/** The built-in GitHub catalog can represent this many repositories in one policy. */
+export const maxGitHubPolicyRepositories = 1000;
+
 interface CredentialClientRegistration {
   readonly id: string;
   readonly namespaceId?: string;
