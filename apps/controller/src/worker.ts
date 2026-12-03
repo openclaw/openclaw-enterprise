@@ -787,8 +787,8 @@ function repositoryFailure(error: RepositoryCredentialAuthorityError): RevisionD
  * Box drops a staged binding only with its Pod, so a deployment that a pending withdrawal of one
  * of its staged Sources kept from finishing activation can never finish it before Stop. With
  * Repository access the repository authority check refuses each pass, and the exhausted work is
- * not continued: it fails, which retires the runtime, instead of leaving a published revision
- * that no maintenance would ever check again.
+ * not continued: it fails `CREDENTIAL_WITHDRAWN`, which retires the runtime, instead of leaving a
+ * published revision that no maintenance would ever check again.
  */
 async function boxActivationWithdrawn(
   unit: PlatformUnitOfWork,
@@ -7438,12 +7438,19 @@ export class ControllerWorker {
         }
       }
     }
-    if (
-      resolved.outcome === "retry" &&
-      claim.attemptCount >= this.maxAttempts &&
-      (await this.continueExhaustedActiveRevision(claim, resolved.code, failureLogFields))
-    ) {
-      return;
+    if (resolved.outcome === "retry" && claim.attemptCount >= this.maxAttempts) {
+      const exhausted = await this.continueExhaustedActiveRevision(
+        claim,
+        resolved.code,
+        failureLogFields,
+      );
+      if (exhausted === true) {
+        return;
+      }
+      if (exhausted === "withdrawn") {
+        // The last retry's outage code would hide why the deployment ends: name the withdrawal.
+        resolved = { ...resolved, code: "CREDENTIAL_WITHDRAWN" };
+      }
     }
     if (
       resolved.code === "REPOSITORY_GIT_TOKEN_QUARANTINED" &&
@@ -8398,7 +8405,7 @@ export class ControllerWorker {
     claim: ClaimedWork,
     code: string,
     failureLogFields?: Readonly<Record<string, string | number>>,
-  ): Promise<boolean> {
+  ): Promise<boolean | "withdrawn"> {
     const revisionId = claim.revisionId;
     if (
       claim.agentId === undefined ||
@@ -8431,10 +8438,12 @@ export class ControllerWorker {
         // Agent keeps a version that has none.
         (!gitReady &&
           this.gatesRepositoryGitMaterial(claim, continuing.revision) &&
-          !(await this.activatedEarlierRevision(unit, queue, continuing.revision))) ||
-        (!maintenance && (await boxActivationWithdrawn(unit, continuing.revision)))
+          !(await this.activatedEarlierRevision(unit, queue, continuing.revision)))
       ) {
         return false;
+      }
+      if (!maintenance && (await boxActivationWithdrawn(unit, continuing.revision))) {
+        return "withdrawn";
       }
       await queue.fail(claim, { code }, { continuingRevision: true });
       if (maintenance) {
@@ -8442,8 +8451,8 @@ export class ControllerWorker {
       }
       return true;
     }, this.queueOptions);
-    if (!continued) {
-      return false;
+    if (continued !== true) {
+      return continued;
     }
     this.passOutcome = "permanent";
     this.emit({
