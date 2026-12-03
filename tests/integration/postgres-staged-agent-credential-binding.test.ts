@@ -4133,6 +4133,25 @@ test(
           connectionTemplateId: ipv4Template.id,
         });
 
+        const percentTemplate = (
+          await directRequest(
+            "POST",
+            "/connection-templates",
+            {
+              namespaceId: directNamespaceId,
+              displayName: "Percent-escaped Static",
+              mode: "static",
+              destinations: [
+                { method: "GET", host: "api.crm.example", port: 443, path: "/v1/my%20report" },
+              ],
+            },
+            201,
+          )
+        ).data;
+        const percentSource = await createDirectStaticSource("Percent-escaped Source", {
+          connectionTemplateId: percentTemplate.id,
+        });
+
         const pluginOnlyOAuthTemplate = (
           await directRequest(
             "POST",
@@ -4600,6 +4619,7 @@ test(
           ["wildcard method", wildcardMethodSource],
           ["non-443 port", non443Source],
           ["IPv4 host", ipv4Source],
+          ["percent-escaped path", percentSource],
           ["manual OAuth without methods", pluginOnlyOAuthSource],
           ["unverified manual OAuth", unverifiedOAuthSource],
           ["mcp_discovery", mcpSource],
@@ -4620,6 +4640,9 @@ test(
             409,
           );
           assert.equal(res.error.code, "RESOURCE_CONFLICT", label);
+          if (badSource === percentSource) {
+            assert.match(res.error.message, /without percent-escapes/);
+          }
         }
 
         // Configuration secretBindings env collision on createAgent (409) & updateAgent (409).

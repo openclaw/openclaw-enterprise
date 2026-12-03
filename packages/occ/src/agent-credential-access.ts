@@ -87,6 +87,12 @@ function directTemplateDestinations(
       : "Direct manual OAuth Connection Templates require DNS hostnames on port 443 with canonical HTTP paths and explicit standard HTTP methods.";
   const destinations = new Map<string, DirectDestination>();
   function add({ host, port, path }: ConnectionEndpoint, methods: readonly string[] | undefined) {
+    // The Sandbox matches decoded request paths, so a rule with a percent-escape never matches.
+    if (path.includes("%")) {
+      throw new ResourceStateConflictError(
+        "Direct credential Sources require Template paths without percent-escapes (%).",
+      );
+    }
     if (
       !isDirectTemplateDnsHost(host) ||
       port !== 443 ||
