@@ -259,12 +259,10 @@ source**. Pending access survives navigation and holds deployment until confirme
 members' unverified grants do not. Administrator Namespace IAM denials also hold deployment.
 Admission remains authoritative; confirmed access does not prove provider readiness.
 
-**Save direct API credentials** rereads the Agent first. If its direct `{ sourceId, environment }`
-list differs from the list the page loaded, no PATCH is sent (the PATCH has no precondition) and
-the alert asks for **Reload direct API credentials**. After a confirmed PATCH, unless the reader
-is a known non-administrator, `ensureCredentialOperateBinding` grants every Source `operate` and
-collects failures. The list stays saved; a warning names unconfirmed Sources, Deploy rechecks
-them, and Save retries. A `401` still ends the session.
+Direct credential Save rereads the Agent. A direct list unlike the loaded one sends no PATCH
+and asks for **Reload direct API credentials**. After PATCH, `operate` grants (skipped for known members)
+try every Source; failures keep the list saved, name the Sources and leave Save to retry. `401`
+ends the session.
 
 Authentication and JSON Save preflight 403 call `detail.mts:retireSaveRead`. The shell's
 `onProtectedReadDenied` clears that Agent's scoped drafts and retires its view before
@@ -336,7 +334,5 @@ Moved to [Agent stop and deletion](agent-stop-and-deletion.md#8-confirm-deletion
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
-
-- 2026-12-03 09:57: Keep focus on the saved plugin checkbox when its name loads. (authoring-run/2843eebf-3600-483e-b02d-b052743946d5 - 15ce5c6f7227f1926d85cb358372ef2f9fd0e706)
 
 [Console Agent editing documentation history](agent-editing/history.md) preserves the older dated entries.
