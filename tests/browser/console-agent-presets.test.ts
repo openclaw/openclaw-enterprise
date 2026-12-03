@@ -4710,9 +4710,9 @@ test("A legacy ServiceAccount Preset must select the issued Credential Source be
 });
 
 // A new form opens with No Preset and reads no Preset by itself; the status under Preset names
-// the default one (finding 2066). A Preset fills the form only through Use Preset, default-codex
-// included. No Preset empties the form again; a failed Preset read offers no Use Preset.
-test("the Preset chooser applies a Preset only through Use Preset, the default included", async (t) => {
+// the default one (finding 2066). A Preset fills the form through Use Preset, or default-codex
+// in one action. No Preset empties the form again; a failed Preset read offers no Use Preset.
+test("the Preset chooser fills the form through Use Preset, and from the default Preset in one action", async (t) => {
   const { fixture, namespace } = await presetNamespace(t, "Preset emphasis");
   const other = await createPreset(fixture, namespace.id, {
     name: "Team Preset",
@@ -4728,6 +4728,7 @@ test("the Preset chooser applies a Preset only through Use Preset, the default i
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   const use = page.getByRole("button", { name: "Use Preset" });
+  const startDefault = page.getByRole("button", { name: "Start with default Preset" });
   await page
     .getByRole("status")
     .filter({ hasText: /^The default Preset is default-codex\.$/ })
@@ -4735,6 +4736,13 @@ test("the Preset chooser applies a Preset only through Use Preset, the default i
   await waitForCreateFormReads(page);
   assert.equal(await page.getByLabel("Preset", { exact: true }).inputValue(), "");
   assert.equal(await use.isVisible(), false);
+  // The shortcut is described by the status that names the default Preset.
+  assert.equal(
+    await startDefault.evaluate(
+      (node) => document.getElementById(node.getAttribute("aria-describedby") ?? "")?.textContent,
+    ),
+    "The default Preset is default-codex.",
+  );
   assert.equal(await page.getByText(/^From Preset · /).count(), 0);
   // The form read the list once and no Preset.
   const presetReads = () =>
@@ -4747,13 +4755,16 @@ test("the Preset chooser applies a Preset only through Use Preset, the default i
       .map((request) => request.path);
   assert.deepEqual(presetReads(), [`/namespaces/${namespace.id}/presets`]);
 
-  // default-codex has no variables: it still waits for Use Preset, which fills the form.
+  // Chosen from the list, default-codex waits for Use Preset like any Preset, and the shortcut
+  // gives way to that choice.
   await page.getByLabel("Preset", { exact: true }).selectOption(starter.id);
   await use.waitFor();
+  assert.equal(await startDefault.isVisible(), false);
   assert.equal(await page.getByText(/^From Preset · /).count(), 0);
   await use.click();
   await page.getByText("From Preset · default-codex", { exact: true }).waitFor();
   assert.equal(await use.isVisible(), false);
+  assert.equal(await startDefault.isVisible(), false);
 
   await page.getByLabel("Preset", { exact: true }).selectOption(other.id);
   await page.getByLabel("Agent Name", { exact: true }).waitFor();
@@ -4767,6 +4778,25 @@ test("the Preset chooser applies a Preset only through Use Preset, the default i
     .getByText("From Preset · default-codex", { exact: true })
     .waitFor({ state: "detached" });
   assert.equal(await use.isVisible(), false);
+
+  // A reader who keeps a changed form is back at No Preset with the shortcut, and no write.
+  const name = page.getByLabel("Agent name", { exact: true });
+  await startDefault.waitFor();
+  await name.fill("Kept draft");
+  page.once("dialog", (dialog) => void dialog.dismiss());
+  await startDefault.click();
+  await startDefault.waitFor();
+  assert.equal(await page.getByLabel("Preset", { exact: true }).inputValue(), "");
+  assert.equal(await name.inputValue(), "Kept draft");
+  assert.equal(await use.isVisible(), false);
+
+  // One action fills the form from default-codex.
+  page.once("dialog", (dialog) => void dialog.accept());
+  await startDefault.click();
+  await page.getByText("From Preset · default-codex", { exact: true }).waitFor();
+  assert.equal(await page.getByLabel("Preset", { exact: true }).inputValue(), starter.id);
+  assert.equal(await startDefault.isVisible(), false);
+  assert.deepEqual(nonAuthWriteRequests(requests), []);
 
   // A failed Preset read offers no Use Preset.
   await page.route(`**/namespaces/${namespace.id}/presets/${other.id}`, (route) =>

@@ -170,8 +170,8 @@ in its own transaction.
 [`createPresetFields`](../../apps/controller/src/console/agents/presets.mts),
 the chooser, lists readable Preset summaries, requiring Namespace read, and reads
 a selection once. `agents/create.mts:renderCreateAgent` opens a new form with
-**No Preset**; the chooser's status names a listed `default-codex`, which the
-reader applies like any other Preset. A failed list read disables **Preset** and
+**No Preset**; the chooser's status names a listed `default-codex`, which
+**Start with default Preset** applies, after any variables. A failed list read disables **Preset** and
 states why. `renderAgentForm` puts the chooser first on the **Basics** tab;
 **No Preset** empties a filled form. Normal creation authorization applies.
 
@@ -334,7 +334,7 @@ Agent and Configuration. Preset edits leave drafts and saved versions unchanged.
 - 2026-11-22 12:08: Explain how Preset PATCH rechecks the update grant under the Namespace lock. (authoring-run/fa04a724-f976-4d2d-8880-441c38f9f34d - ec37f064957a64fb8b8f4185ae17de6ca86f0b7a)
 - 2026-11-20 19:04: Refresh sources. (authoring-run/8a8bde8b-71de-4de5-80bf-e32f0e335c34 - 220f62d86ceb3dfc6f66dbee7c6f86cda50e5d05)
 
-- 2026-11-20 19:01: Open a new form with No Preset; apply default-codex only through Use Preset. (authoring-run/92964f65-2664-42de-8b3b-583bfc1329da - 0d17af4253f1f80e0044f2097e4c2f1f0eaffb19)
+- 2026-11-20 19:01: Open a new form with No Preset; keep Start with default Preset on Basics. (authoring-run/92964f65-2664-42de-8b3b-583bfc1329da - 0d17af4253f1f80e0044f2097e4c2f1f0eaffb19)
 
 - 2026-11-20 14:31: Trace the Preset chooser on the Create Agent Basics tab and the default-filled new form, with uncommitted Console changes. (authoring-run/60c984e8-fa98-4112-8f46-3faf0cf1bdac - 5bf2ae7fd703197701f311098d734a10ed4ab593)
 

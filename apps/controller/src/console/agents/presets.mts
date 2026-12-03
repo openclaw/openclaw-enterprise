@@ -333,8 +333,13 @@ export function createPresetFields(
   // would replace them, as Start over does.
   let listed = false;
   let locked = false;
+  let defaultId: string | undefined;
+  // How the next selection change started: "shortcut" uses the default Preset at once.
+  let origin: "shortcut" | undefined;
+  // The shortcut shows with the status that names the default Preset: nothing chosen or used.
   const updateSelector = () => {
     selector.disabled = locked || !listed;
+    startDefault.hidden = selector.disabled || !defaultId || Boolean(selector.value || appliedId);
   };
   // The Preset a filled form shows stays named while the list loads.
   const selector = element(
@@ -344,9 +349,21 @@ export function createPresetFields(
     ...(launch.applied ? [element("option", { value: appliedId }, launch.appliedName ?? "")] : []),
   );
   selector.value = appliedId;
-  const status = element("p", { className: "hint", role: "status" }, "Loading Presets…");
+  const status = element(
+    "p",
+    { className: "hint", role: "status", id: `${selector.id}-status` },
+    "Loading Presets…",
+  );
   const feedback = statusBlock("danger", null, null);
   const inputs = element("div");
+  // One action fills the form from default-codex, as choosing it and Use Preset do in two.
+  const startDefault = button("Start with default Preset", () => {
+    selector.value = defaultId ?? "";
+    origin = "shortcut";
+    selector.dispatchEvent(new Event("change"));
+  });
+  startDefault.hidden = true;
+  startDefault.setAttribute("aria-describedby", status.id);
   // The status while no Preset is chosen or used: it names the default Preset (finding 2066),
   // or says that the reader can use none.
   let idle = "";
@@ -586,6 +603,7 @@ export function createPresetFields(
     element("legend", {}, "Preset"),
     formField({ label: "Preset", control: selector }),
     status,
+    startDefault,
     inputs,
     applyButton,
     feedback,
@@ -602,6 +620,9 @@ export function createPresetFields(
   selector.addEventListener("change", async () => {
     const version = ++loadVersion;
     const selectedId = selector.value;
+    const applyDefault = origin === "shortcut";
+    origin = undefined;
+    updateSelector();
     setFieldError(selector, "");
     if (retained?.id !== selectedId) {
       retained = undefined;
@@ -786,6 +807,16 @@ export function createPresetFields(
         first.focus();
         document.getElementById(`${first.id}-error`)?.scrollIntoView({ block: "nearest" });
       }
+      // The shortcut uses a default Preset with no variables to fill. A reader who then keeps
+      // the form's changes is back at No Preset, with the shortcut.
+      if (applyDefault && fields.length === 0) {
+        applyButton.click();
+        if (section.isConnected && !feedback.textContent) {
+          selector.value = "";
+          selector.dispatchEvent(new Event("change"));
+        }
+        return;
+      }
       void loadSecrets(
         version,
         fields.filter((field): field is SecretField => "mode" in field),
@@ -833,8 +864,8 @@ export function createPresetFields(
           .map((preset) => element("option", { value: preset.id }, preset.name)),
       );
       listed = true;
-      updateSelector();
-      idle = presets.some((preset) => preset.name === "default-codex")
+      defaultId = presets.find((preset) => preset.name === "default-codex")?.id;
+      idle = defaultId
         ? "The default Preset is default-codex."
         : presets.length
           ? ""
@@ -844,6 +875,7 @@ export function createPresetFields(
       status.textContent = appliedId ? "" : idle;
       // An applied Preset the list no longer holds leaves No Preset selected.
       selector.value = appliedId;
+      updateSelector();
       if (retained?.id !== appliedId && presets.some((preset) => preset.id === retained?.id)) {
         // A selection the form does not use yet shows its variables again.
         selector.value = retained?.id ?? "";

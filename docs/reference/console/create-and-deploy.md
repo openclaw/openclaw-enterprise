@@ -33,8 +33,9 @@ as the reason Dedicated OpenClaw is disabled.
 
 1. Sign in, select the intended Namespace, open **Agents**, and select
    **Create Agent**.
-2. The form opens on **Basics** with **No Preset**. To use a [Preset](../presets.md),
-   choose one in **Preset**, fill its variables, and select **Use Preset**.
+2. The form opens on **Basics** with **No Preset**. **Start with default Preset**
+   fills the form from `default-codex`. To use another [Preset](../presets.md),
+   choose it in **Preset**, fill its variables, and select **Use Preset**.
    **Create Agent** refuses while a chosen Preset is unused.
    Review defaults and choose the model credential.
 3. Give the Agent a unique Namespace name. Choose **Provider** and **Harness**. OpenAI offers Dedicated **Codex** by default and **OpenClaw**; Anthropic requires Embedded **OpenClaw**. OpenClaw normally starts Embedded, which uses a Secret. For Source reuse, choose Dedicated under **Runtime details** when supported.

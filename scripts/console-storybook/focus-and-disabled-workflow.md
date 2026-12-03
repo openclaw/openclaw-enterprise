@@ -118,8 +118,9 @@ ring, including its bottom edge, is visible. Repeat at 390 px.
    Create Agent / No Presets**, finding 2937), the form opens with **No
    Preset** and the status under **Preset** says why. With other Presets
    (**Pages / Create Agent / Other Presets, no default**), **Preset** lists
-   them, and **Use Preset** shows only once one is chosen (finding 2946). A
-   list row refused for a reason other than grants shows the
+   them, **Start with default Preset** does not show, and **Use Preset** shows
+   only once one is chosen (finding 2946). A list row refused for a reason
+   other than grants shows the
    API's text in its alert, its note names no grant but reads "Not deleted:
    see above", and its icons stay reachable, described by the alert, until
    Refresh (**Pages / Agents / Delete from the list refused for another

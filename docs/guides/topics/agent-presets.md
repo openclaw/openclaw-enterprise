@@ -101,10 +101,11 @@ selected runtime before relying on it.
    [Installation-configured Role and binding](../../reference/authorization/default-users.md)
    can grant create to a member. If Agent create is unavailable, the console
    explains the required access instead of opening the form.
-2. The form opens on **Basics** with **No Preset**. In **Preset**, choose your
-   Preset, fill its variables, and select **Use Preset**. The installed
-   [`default-codex` copy](../../reference/presets.md#plain-console-default) is
-   chosen the same way. The form does not change until then, and **Create Agent**
+2. The form opens on **Basics** with **No Preset**. To start from the installed
+   [`default-codex` copy](../../reference/presets.md#plain-console-default) in
+   one action, select **Start with default Preset**. For another Preset, choose
+   it in **Preset**, fill its variables, and select **Use Preset**. The form
+   does not change until then, and **Create Agent**
    waits: select **Use Preset**, or choose the earlier option again. If the form has
    changes, confirm that the draft can be discarded. The form then holds the
    rendered copy and shows a **From Preset** badge.

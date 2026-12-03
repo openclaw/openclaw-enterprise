@@ -24,7 +24,7 @@ OpenClaw and unsupported-runtime stories keep the draft workflow: provision
 credentials and deploy from Agent detail.
 
 These simulated **Pages → Create Agent** stories show the tabs and Preset states.
-**New form** opens with **No Preset** and the six tabs. **Preset variables** shows
+**New form** opens with **No Preset**, the default shortcut and the six tabs. **Preset variables** shows
 a chosen, unused Preset. In **Initial workspace file the API would refuse**,
 **Create Agent** on **Basics** selects **Workspace files**.
 

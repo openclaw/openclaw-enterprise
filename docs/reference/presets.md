@@ -78,13 +78,15 @@ Codex `config.toml` or a reasoning-effort override.
 
 ### Plain console default
 
-A new Create Agent form opens with **No Preset**, and the text under **Preset**
-names the authorized `default-codex` copy in the selected Namespace. That copy
-fills the form only after you choose it and select **Use Preset**. Its shipped
-template has no variables, model, name, or credential; the form collects them.
-Install the file through `includeDefaults`, `presets.files`, or Preset POST to
-enable it. **No Preset** uses the console's shared configuration base and
-ordinary creation permissions.
+A new Create Agent form opens with **No Preset**. Under **Preset**,
+**Start with default Preset** reads the authorized `default-codex` copy in the
+selected Namespace and fills the form from it. Its shipped template has no
+variables, model, name, or credential; the form collects them. An
+operator-customized copy with variables shows them first and waits for
+**Use Preset**. Without a readable default, the shortcut does not show; other
+readable Presets remain selectable. Install the file through `includeDefaults`,
+`presets.files`, or Preset POST to enable it. **No Preset** uses the console's
+shared configuration base and ordinary creation permissions.
 
 The shipped default file also supplies the console's shared configuration base
 for empty templates, **Reset template**, and provider/Harness switches. The
