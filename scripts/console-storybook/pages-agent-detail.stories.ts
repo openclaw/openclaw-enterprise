@@ -5,6 +5,8 @@ export const PluginsApiKeySource = story("pluginsApiKeySource");
 
 export default { title: "Pages/Agent detail" };
 
+export const SelectImportedRelease = story("pluginImportAgent");
+
 export const Draft = story("draft");
 export const Layout = story("agentDetailLayout");
 export const ChannelsAccessUnconfirmedOnRefocus = story("channelsAccessUnconfirmedOnRefocus", {
@@ -108,6 +110,8 @@ export const PluginAccountConsentStartDelayed = story("pluginAccountConsentStart
 export const PluginAccountTemplateNeedsClient = story("pluginAccountTemplateNeedsClient");
 export const PluginsPrefetchReturn = story("pluginsPrefetchReturn");
 export const PluginsSearchWhileLoading = story("pluginsSearchWhileLoading");
+export const PluginsConfiguredWhileLoading = story("pluginsConfiguredWhileLoading");
+export const PluginsAvailableWhileLoading = story("pluginsAvailableWhileLoading");
 export const PluginsUpdateDenied = story("pluginsUpdateDenied");
 export const DraftReader = story("draftReader");
 export const DraftSourcesOperateDenied = story("draftSourcesOperateDenied");

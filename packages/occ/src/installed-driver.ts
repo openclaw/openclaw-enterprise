@@ -137,11 +137,6 @@ export class InstalledDriver {
     return view.driver as DriverByCapability[K];
   }
 
-  /** @internal The validated repository-only installation retains ordinary model delivery. */
-  allowsOrdinaryCredentialGateway(): boolean {
-    return this.#repositoryOnly;
-  }
-
   /** @internal Refuse new static admissions without changing retained provider behavior. */
   assertNewStaticProviderUse(ref: EgressRef): void {
     if (

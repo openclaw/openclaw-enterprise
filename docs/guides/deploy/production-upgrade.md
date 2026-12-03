@@ -140,8 +140,8 @@ chmod 600 /secure/occ/candidate-values.yaml /secure/occ/candidate-installation.y
 ```
 
 Candidate values support [separate migrations](separate-database-upgrade.md) and [immutable Installation Secrets](immutable-installation-upgrade.md).
-These copies can change the [Slack directory proxy](../integrations/slack.md#configure-both-slack-proxies)
-and select the [curated Codex PluginDriver](../../reference/drivers/plugin-bundled.md#selection-and-catalogs).
+Candidates support the [curated Codex PluginDriver](../../reference/drivers/plugin-bundled.md#selection-and-catalogs).
+See [one-off upgrades](one-off-upgrades.md#envoy-channel-egress) for legacy Slack proxies.
 A candidate can wrap one existing `drivers.plugin` registration in an array
 with the same `id` and `configuration`. Remove `agentNativeAdmin.sharedCookieDomain`
 and preserve `auth.baseUrl` and `agentNativeAdmin.domain` for cookie scope.
@@ -226,14 +226,13 @@ replacement. With `--verify-agent`, preflight observes the workload before the u
 Keep the live immutable Installation Secret or
 [stage a successor](immutable-installation-upgrade.md) before preflight.
 
-After [preflight cleanup](production-upgrade-recovery.md#clean-up-preflight-resources), begin the maintenance window.
-Freeze other Helm changes and disable automation that restarts or scales OCC
-Deployments, including autoscalers. Stop other writers to this Installation’s OCC
-database, including independent APIs, workers and maintenance processes. Confirm nodes are reachable.
-Do not force-delete OCC Pods. Verify that a partitioned process stopped even if
-its Pod is gone. The helper stops only the selected release's API and worker.
-Freeze Agent deployments and settle queued or running work. Freeze draft edits
-for runtime upgrades. Keep these restrictions through recovery.
+After [preflight cleanup](production-upgrade-recovery.md#clean-up-preflight-resources), begin maintenance.
+Freeze other Helm changes and automated OCC Deployment restarts and scaling.
+The helper stops only this release's API and worker. Stop other Installation
+database writers, including independent APIs, workers and maintenance processes.
+Check node connectivity. Never force-delete OCC Pods. Verify partitioned processes
+stopped despite Pod removal. Freeze Agent deployments. Settle queued and running
+work. Freeze drafts for runtime upgrades. Maintain restrictions through recovery.
 
 Omit `--preflight-only` and use unused `"$UPGRADE_EVIDENCE"`. Checks repeat.
 
@@ -245,16 +244,20 @@ acknowledged candidate write.
 
 ## Upgrade the control plane
 
-Review [credential upgrade preparation](production-upgrade-credentials.md).
+[Prepare credentials](production-upgrade-credentials.md). Shared-namespace releases refuse
+[split-layout tenants](../../reference/drivers/kubernetes-compute.md#existing-split-layout-installations). Check before maintenance.
 
-Before maintenance, [check for split-layout tenants](../../reference/drivers/kubernetes-compute.md#existing-split-layout-installations); shared-namespace releases refuse them.
+With `--controller-image`, `--controller-compatibility-results FILE` checks
+[PostgreSQL qualification](../../testing/postgresql.md#released-controller-compatibility)
+for installed and candidate digests (index, manifest and config differ).
+Writes, configured IAM activation and cleanup must pass before shutdown.
+[Recovery retains the report](production-upgrade-recovery.md). `sourceSha` identifies only the test commit.
 
-With `--controller-image`, add `--controller-compatibility-results FILE` to require
-[native PostgreSQL qualification](../../testing/postgresql.md#released-controller-compatibility).
-Before shutdown, writes, configured IAM activation and cleanup must pass for both exact
-image digests (index, manifest and config differ). [Recovery retains the receipt](production-upgrade-recovery.md).
-`sourceSha` identifies only the test commit.
-If warned of incompatible history, qualify another recovery controller before maintenance.
+Only supplied reports trigger preflight warnings for missing, inconclusive or
+rejected history. Rejection requires another recovery controller.
+Always [run `recovery-history` on the recovery/candidate report](../../testing/postgresql.md#check-a-recovery-controller-before-maintenance)
+before maintenance (same candidate). Require exactly one `current` result and
+[read back candidate writes](../../testing/postgresql.md#rehearse-an-in-place-controller-switch).
 Writers stop. Online migration and rollback remain unqualified.
 
 ```bash

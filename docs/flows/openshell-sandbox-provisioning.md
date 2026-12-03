@@ -1,7 +1,7 @@
 ---
 created: "2026-09-21"
-updated: 2026-11-22
-last_updated_session: authoring-run/88a02f98-14c3-4a30-af11-58217411a763
+updated: 2026-12-02
+last_updated_session: authoring-run/6b7430b0-7515-43bc-9a7c-e7e67f5540a8
 ---
 
 # OpenShell Sandbox provisioning flow
@@ -13,8 +13,8 @@ See [managed service provisioning](openshell-managed-workload.md).
 ## Entry Points
 
 - Trigger: worker reconciliation with OpenShell Sandbox and Kubernetes Compute.
-- Source: `apps/controller/src/drivers/sandbox/openshell.ts:ensureNamespace`
-- Source: `apps/controller/src/drivers/sandbox/openshell.ts:provisionHarness`
+- Source: `apps/controller/src/drivers/sandbox/openshell/driver.ts:ensureNamespace`
+- Source: `apps/controller/src/drivers/sandbox/openshell/driver.ts:provisionHarness`
 - Source: `apps/controller/src/drivers/compute/kubernetes/index.ts:prepareRevision`
 - Assumptions: `openshell` Backend; ready operator-mode Gateway; Namespace isolation
   [excludes Gateway authority](../reference/drivers/openshell-sandbox.md#gateway-kubernetes-authority).
@@ -103,6 +103,10 @@ cap manifests at 32 MiB. Network/HTTP 408/429/5xx/618 failures allow eight cance
 60-second attempts starting within 120 seconds. Retries remove partial `0600`
 archives, preserving existing files.
 
+The launcher enables `enable_gateway_service_routing` in the OpenShell chart.
+OCC and the Agent Gateway use this listener for HTTP and WebSocket connections
+to the Harness. OpenShell 0.1.11 disables the listener's service routes by default.
+
 `prepareOpenShell`/[installAgentSandbox](../../scripts/ci/openshell.ts) validate cached/pulled native
 manifest/config/CRI identity before apply (`Never`); CRI misses retry. Overrides remain intact.
 [`importOpenShellImage`](../../internal/occdev/openshell_image.go) journals staging-tag/engine-ID intent before creation.
@@ -145,10 +149,10 @@ Status reads the stored revision result.
 `apps/controller/src/composition/namespace-lifecycle.ts:sandboxNamespaceLifecycleBinding`
 
 After Compute isolation, OCC invokes Sandbox with placement and cancellation.
-`openshell-namespace-gateway.ts:reconcileNamespaceGateway` prepares configured gateways;
+`apps/controller/src/drivers/sandbox/openshell/namespace-gateway.ts:reconcileNamespaceGateway` prepares configured gateways;
 operator mode checks health and owns the Workspace.
 
-`apps/controller/src/backends/openshell.ts:clientForNamespace` passes raw endpoints (including
+`apps/controller/src/backends/openshell/backend.ts:clientForNamespace` passes raw endpoints (including
 bracketed IPv6) unchanged to gRPC. HTTP retains explicit port 80; HTTPS and nondefault ports are unchanged.
 
 Compute names Workspaces `oce-` plus a 15-character digest (19 characters total).
@@ -189,7 +193,7 @@ matches the selected Harness.
 
 ### 3. Validate and serialize the Sandbox
 
-`apps/controller/src/drivers/sandbox/openshell.ts:provisionHarness`
+`apps/controller/src/drivers/sandbox/openshell/driver.ts:provisionHarness`
 
 `apps/controller/src/drivers/compute/kubernetes/index.ts:admitRevision` freezes
 [scratch](../reference/drivers/kubernetes-compute/configuration.md#scratch-volumes).
@@ -263,7 +267,7 @@ See [document initialization](workspace-files.md#2-deployment-initializes-storag
 
 ### 4. Call the versioned gateway contract
 
-`apps/controller/src/drivers/sandbox/openshell-gateway-client.ts:createSandbox`
+`apps/controller/src/backends/openshell/gateway-client.ts:createSandbox`
 
 Send Workspace-scoped identity/spec, a unique name and `request_id` (revision UUID, then 15 derived IDs).
 After `REQUEST_OUTCOME_UNCERTAIN`, `REQUEST_ID_PAYLOAD_MISMATCH` or `REQUEST_REPLAY_UNAVAILABLE`,
@@ -294,8 +298,8 @@ After dispatch it stops local gRPC, but remote mutations may require recovery.
 origin and `sandboxDataMount.mountPath` (default `/sandbox/enterprise`). Native hooks
 use `harnessHome` (`0700`). Invalid or changed exposure fails closed.
 
-`apps/controller/src/drivers/sandbox/openshell.ts:harnessStatus` calls
-`apps/controller/src/drivers/sandbox/openshell-service-transport.ts:serviceCodexReadinessStatus`
+`apps/controller/src/drivers/sandbox/openshell/driver.ts:harnessStatus` calls
+`apps/controller/src/backends/openshell/service-transport.ts:serviceCodexReadinessStatus`
 on the exact Harness exposure. After bearer-authenticated initialization, `configRequirements/read`
 denials fail preparation or activation with `RUNTIME_CODEX_PERMISSION_POLICY_INCOMPATIBLE`.
 `worker.completed.failure` records fixed categories even when candidate stop defers.
@@ -416,6 +420,7 @@ setup, retry and restart under setgid parents. It excludes Kubernetes and model 
 
 ## Changelog
 
+- 2026-12-02 09:37: Enable Harness service routing in the Gateway chart. (authoring-run/6b7430b0-7515-43bc-9a7c-e7e67f5540a8 - a3b9c544caa2d8a74afa0613f62f5bb1e49bfeb8)
 - 2026-11-22 10:40: Link the exposure sweep. (authoring-run/88a02f98-14c3-4a30-af11-58217411a763 - ac82af3d6e61946fc2a6874eeb39363c9ba8c3f5)
 
 - 2026-11-20 19:04: Refresh sources. (authoring-run/8a8bde8b-71de-4de5-80bf-e32f0e335c34 - 220f62d86ceb3dfc6f66dbee7c6f86cda50e5d05)

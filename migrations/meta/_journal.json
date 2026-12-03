@@ -708,6 +708,69 @@
       "when": 1787000000101,
       "tag": "0101_agent_deployment_subjects",
       "breakpoints": true
+    },
+    {
+      "idx": 102,
+      "version": "7",
+      "when": 1787000000102,
+      "tag": "0102_namespace_plugin_releases",
+      "breakpoints": true
+    },
+    {
+      "idx": 103,
+      "version": "7",
+      "when": 1787000000103,
+      "tag": "0103_strands_box_agent_github_pr",
+      "breakpoints": true
+    },
+    {
+      "idx": 104,
+      "version": "7",
+      "when": 1787000000104,
+      "tag": "0104_namespace_participants_ran",
+      "breakpoints": true
+    },
+    {
+      "idx": 105,
+      "version": "7",
+      "when": 1787000000105,
+      "tag": "0105_narrow_github_token_scopes",
+      "breakpoints": true
+    },
+    {
+      "idx": 106,
+      "version": "7",
+      "when": 1787000000106,
+      "tag": "0106_credential_client_receipts",
+      "breakpoints": true
+    },
+    {
+      "idx": 107,
+      "version": "7",
+      "when": 1787000000107,
+      "tag": "0107_oauth_client_token_urls",
+      "breakpoints": true
+    },
+    {
+      "idx": 108,
+      "version": "7",
+      "when": 1787000000108,
+      "tag": "0108_credential_request_headers",
+      "breakpoints": true
+    },
+    {
+      "idx": 109,
+      "version": "7",
+      "when": 1787000000109,
+      "tag": "0109_oauth_source_publication",
+      "breakpoints": true
+    },
+    {
+      "idx": 110,
+      "version": "7",
+      "when": 1787000000110,
+      "tag": "0110_runtime_audit",
+      "breakpoints": true
     }
   ]
 }

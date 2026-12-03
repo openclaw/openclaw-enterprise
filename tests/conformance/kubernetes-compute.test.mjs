@@ -27,7 +27,11 @@ import {
   kubernetesNamespaceName,
   kubernetesGatewayNamespaceName,
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
-import { OPENSHELL_HARNESS_POD_LABEL_ALLOWLIST } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+import {
+  NETWORK_PROFILE_LABEL,
+  ORDINARY_NETWORK_PROFILE,
+} from "../../apps/controller/src/drivers/compute/kubernetes/resources/network.ts";
+import { OPENSHELL_HARNESS_POD_LABEL_ALLOWLIST } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import {
   ActivationPendingError,
   ConfigurationHarnessError,
@@ -39,9 +43,9 @@ import {
 } from "../../packages/occ/src/index.ts";
 import { withYieldingComputeStop } from "../../apps/controller/src/drivers/compute/operation-context.ts";
 import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
-import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell-codex-artifacts.ts";
+import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
-import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import {
   decodeReplacementRuntime,
   encodeReplacementRuntime,
@@ -50,7 +54,7 @@ import { fixtureRelease } from "../helpers/inspected-workspace-release.ts";
 import { backendFor } from "../integration/sandbox-driver-openshell-fixture.ts";
 import { buildSandboxInstallation } from "../integration/sandbox-driver-installation-fixture.ts";
 import { githubPullRequestCreationRequest } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
-import { openShellRepositoryCredentialRequests } from "../../apps/controller/src/drivers/credential-proxy/openshell-repository-policy.ts";
+import { openShellRepositoryCredentialRequests } from "../../apps/controller/src/drivers/credential-proxy/openshell/repository-policy.ts";
 import { resolveModelCredentialPreset } from "../../apps/controller/src/composition/model-credential-presets.ts";
 import { inspectOpenShellCodexCommand } from "../fixtures/openshell-codex-command.ts";
 import { createCodexStartup, login, probe } from "../fixtures/codex-native-startup.mjs";
@@ -225,6 +229,7 @@ import {
 import {
   checkSandboxCleanupBeforeNamespaceDeletion,
   checkNamespaceDeletionPermissionHint,
+  checkNeverReadyNamespaceDeletion,
   checkRepositoryWorkloadPermissionHint,
   checkBrokerIngressDenialHasNoTenantHint,
   checkExistingNamespaceAdoption,
@@ -504,13 +509,15 @@ function dedicatedFirstDeployFixture({
   standaloneWebSearch,
   sandboxDriver,
   openShellGit,
-  credentialGatewayDriver,
   credentialDeliveryRegistration,
   images,
   servicePrincipalCredentials,
   network,
   context,
   splitCluster = false,
+  executionClusterCa,
+  gatewayRuntimeAudit,
+  gatewayRuntimeAuditTarget,
   revision: revisionOverrides = {},
 } = {}) {
   const { state, nodeEnrollment } = createDedicatedDeployEnrollmentFixture(clock);
@@ -518,7 +525,14 @@ function dedicatedFirstDeployFixture({
     routedOptions({
       ...(images === undefined ? {} : { images }),
       ...(servicePrincipalCredentials === undefined ? {} : { servicePrincipalCredentials }),
-      ...(splitCluster ? { executionCluster: twoClusterOptions().executionCluster } : {}),
+      ...(splitCluster
+        ? {
+            executionCluster: {
+              ...twoClusterOptions().executionCluster,
+              ...(executionClusterCa === undefined ? {} : { caBundle: executionClusterCa }),
+            },
+          }
+        : {}),
       runtime: {
         transportSecretPrefix: "transport",
         gatewayStorageClassName: "local-path",
@@ -548,9 +562,14 @@ function dedicatedFirstDeployFixture({
     {
       sandboxDriver,
       ...(openShellGit === undefined ? {} : { openShellGit }),
-      credentialGatewayDriver,
       credentialDeliveryRegistration,
       nodeEnrollment,
+      ...(gatewayRuntimeAudit === undefined
+        ? {}
+        : {
+            gatewayRuntimeAudit: { exists: async () => false, ...gatewayRuntimeAudit },
+            gatewayRuntimeAuditTarget,
+          }),
     },
   );
   if (clock === undefined) {
@@ -673,6 +692,179 @@ function dedicatedFirstDeployFixture({
   };
 }
 
+function gatewayAuditSecretName(revision) {
+  return `runtime-audit-${createHash("sha256")
+    .update(JSON.stringify([revision.agentId, revision.id]))
+    .digest("hex")
+    .slice(0, 24)}`;
+}
+
+test("dedicated Gateway waits for its own audit grant and reuses the winning Secret on retry", async (t) => {
+  const target = gatewayAuditTarget((await harnessTlsFixture(t)).caBundle);
+  const executionClusterCa = (await harnessTlsFixture(t)).caBundle;
+  for (const statusCode of [409, 503]) {
+    await t.test(`Secret create answers ${statusCode} after the Secret exists`, async () => {
+      const registered = [];
+      let grantsAvailable = false;
+      const fixture = dedicatedFirstDeployFixture({
+        splitCluster: true,
+        executionClusterCa,
+        gatewayRuntimeAuditTarget: target,
+        gatewayRuntimeAudit: {
+          async register(grant) {
+            registered.push(grant);
+            if (!grantsAvailable) {
+              throw new DependencyUnavailableError("Runtime audit grant store is unavailable.");
+            }
+          },
+          async remove() {},
+        },
+      });
+      const { driver, gateway, gatewayName, gatewayNamespace, namespace, revision } = fixture;
+      const name = gatewayAuditSecretName(revision);
+      const create = gateway.clients.core.createNamespacedSecret;
+      let creates = 0;
+      gateway.clients.core.createNamespacedSecret = async (request) => {
+        if (request.body.metadata.name !== name) {
+          return await create(request);
+        }
+        creates += 1;
+        if (statusCode === 409) {
+          // A competing request stored different bytes first. Only its token can be accepted.
+          request = structuredClone(request);
+          request.body.stringData.token = Buffer.alloc(32, 123).toString("base64url");
+        }
+        await create(request);
+        throw Object.assign(new Error("Create result was not acknowledged"), { statusCode });
+      };
+
+      await assert.rejects(fixture.prepare(), (error) => {
+        const failure = driver.describePrepareRevisionFailure(error);
+        assert.equal(failure.stage, "gateway_runtime_audit");
+        assert.equal(failure.message, "Runtime audit grant store is unavailable.");
+        return true;
+      });
+      assert.ok(!gateway.templates.some(({ name }) => name === gatewayName));
+      const stored = gateway.read("Secret", name);
+      const winningToken = Buffer.from(stored.data.token, "base64").toString("utf8");
+      const grant = {
+        namespaceId: revision.namespaceId,
+        agentId: revision.agentId,
+        agentRevisionId: revision.id,
+        runtimeSource: "codex",
+        tokenDigest: createHash("sha256").update(winningToken).digest("hex"),
+      };
+      assert.deepEqual(registered, [grant]);
+      assert.equal(stored.metadata.namespace, gatewayNamespace);
+      assert.equal(stored.immutable, true);
+      assert.equal(stored.type, "Opaque");
+      assert.deepEqual(Object.keys(stored.data), ["token"]);
+      assert.equal(stored.metadata.labels["openclaw.dev/revision"], revision.id);
+      assert.equal(
+        stored.metadata.annotations["openclaw.dev/service-principal-id"],
+        revision.servicePrincipalId,
+      );
+      assert.ok(!fixture.objects.has(fixture.key("Secret", name, namespace)));
+
+      grantsAvailable = true;
+      await fixture.prepare();
+      assert.equal(creates, 1);
+      assert.deepEqual(registered, [grant, grant]);
+      assert.equal(gateway.read("Secret", name).metadata.uid, stored.metadata.uid);
+      const gatewayDeployment = gateway.read("Deployment", gatewayName);
+      const gatewayPod = gatewayDeployment.spec.template.spec;
+      assert.equal(
+        gatewayDeployment.spec.template.metadata.annotations[
+          "openclaw.dev/runtime-audit-credential"
+        ],
+        stored.metadata.uid,
+      );
+      const harnessPod = fixture.read("Deployment", fixture.agentName).spec.template.spec;
+      assert.equal(
+        gatewayPod.volumes.find(({ name }) => name === "runtime-audit")?.secret.secretName,
+        name,
+      );
+      assert.ok(!JSON.stringify(gatewayPod).includes(winningToken));
+      assert.ok(!JSON.stringify(harnessPod).includes("runtime-audit"));
+      const gatewayContainer = gatewayPod.containers[0];
+      assert.deepEqual(
+        gatewayContainer.volumeMounts.find(({ name }) => name === "runtime-audit"),
+        { name: "runtime-audit", mountPath: "/var/run/openclaw-runtime-audit", readOnly: true },
+      );
+      assert.match(
+        gatewayContainer.env.find(({ name }) => name === "NODE_EXTRA_CA_CERTS")?.value,
+        /^\/etc\/openclaw(?:-managed)?\/execution-ca\.pem$/,
+      );
+      assert.deepEqual(
+        gatewayContainer.volumeMounts.find(({ name }) => name === "runtime-audit-ca"),
+        { name: "runtime-audit-ca", mountPath: "/etc/openclaw-runtime-audit", readOnly: true },
+      );
+      const destination = gateway.read("ConfigMap", `${name}-ca`);
+      assert.equal(destination.immutable, true);
+      assert.equal(destination.data["ca.pem"], target.caBundle);
+      assert.deepEqual(JSON.parse(destination.data["destination.json"]), {
+        url: target.endpoint,
+        source: grant.runtimeSource,
+        revisionId: revision.id,
+      });
+      assert.equal(destination.data["openclaw.json"], undefined);
+      // The audit plugin is folded into the single immutable revision ConfigMap.
+      const configVolume = "openclaw-configuration";
+      assert.equal(
+        gatewayContainer.volumeMounts.find(({ name }) => name === configVolume).readOnly,
+        true,
+      );
+      const configMapVolume = gatewayPod.volumes.find(({ name }) => name === configVolume);
+      assert.equal(configMapVolume?.projected, undefined);
+      assert.ok(configMapVolume?.configMap?.name);
+      assert.equal(
+        configMapVolume.configMap.items.find(({ key }) => key === "openclaw.json")?.path,
+        "openclaw.json",
+      );
+      const plugin = "oce-runtime-audit";
+      const { plugins } = JSON.parse(
+        gateway.read("ConfigMap", configMapVolume.configMap.name).data["openclaw.json"],
+      );
+      assert.equal(plugins.entries[plugin].enabled, true);
+      assert.ok(plugins.load.paths.includes(`/app/oce-plugins/${plugin}`));
+      assert.deepEqual(gateway.read("NetworkPolicy", `allow-${name}`).spec, {
+        podSelector: {
+          matchLabels: {
+            "openclaw.dev/workload-role": "gateway",
+            "openclaw.dev/namespace": revision.namespaceId,
+            "openclaw.dev/agent": revision.agentId,
+            "openclaw.dev/revision": revision.id,
+            [NETWORK_PROFILE_LABEL]: ORDINARY_NETWORK_PROFILE,
+          },
+        },
+        policyTypes: ["Egress"],
+        egress: [
+          {
+            to: [
+              {
+                namespaceSelector: {
+                  matchLabels: { "kubernetes.io/metadata.name": target.peer.namespace },
+                },
+                podSelector: { matchLabels: target.peer.podLabels },
+              },
+            ],
+            ports: [{ protocol: "TCP", port: "runtime-audit" }],
+          },
+        ],
+      });
+      assert.ok(!fixture.objects.has(fixture.key("NetworkPolicy", `allow-${name}`, namespace)));
+
+      fixture.markWorkloadsReady();
+      fixture.state.connected = true;
+      assert.equal((await fixture.prepare()).ready, true);
+      const beforeActivation = registered.length;
+      await driver.activateRevision(revision, authContext(revision, gatewayNamespace));
+      assert.deepEqual(registered.slice(beforeActivation), [grant]);
+      assert.equal(creates, 1);
+    });
+  }
+});
+
 test("staged Codex account and PAT authentication use fixed routing while static OpenAI retains provider settings", () => {
   const driver = new KubernetesComputeDriver(routedOptions());
   const harness = { id: "codex", version: "1.0.0", mode: "dedicated", overrides: {} };
@@ -765,7 +957,7 @@ async function verifyNativeCodexStartup(t, { sourceType, loginMode, providerPat 
     bindingRef: "model",
     sourceRef: { kind: "credential_source", namespaceId: tenant.id, id: auth.sourceId },
     consumer: { kind: "model", providerId: "codex" },
-    projection: { environment: "CODEX_ACCESS_TOKEN", presentation: "bearer" },
+    projection: { environment: "CODEX_ACCESS_TOKEN" },
   };
   const captured = new Error("captured staged Codex launch");
   let requirements;
@@ -855,7 +1047,15 @@ async function verifyNativeCodexStartup(t, { sourceType, loginMode, providerPat 
           allowed: grants.map(({ binary, host, ports }) => ({ binary, host, ports })),
         },
         bindings: [binding],
-        injectionPolicies: [{ bindingRef: binding.bindingRef, allowedRequests: requests }],
+        injectionPolicies: [
+          {
+            bindingRef: binding.bindingRef,
+            allowedRequests: requests.map((request) => ({
+              ...request,
+              presentation: { header: "authorization" },
+            })),
+          },
+        ],
       },
     },
   });
@@ -1000,14 +1200,13 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
         consumer: { kind: "model", providerId: harnessId === "codex" ? "codex" : "openai" },
         projection: {
           environment: harnessId === "codex" ? "CODEX_ACCESS_TOKEN" : "OPENAI_API_KEY",
-          presentation: "bearer",
         },
       };
       const repository = {
         bindingRef: "repository",
         sourceRef: { kind: "credential_source", namespaceId: tenant.id, id: "cs_git" },
         consumer: { kind: "repository" },
-        projection: { environment: "GITHUB_TOKEN", presentation: "github_repository" },
+        projection: { environment: "GITHUB_TOKEN" },
       };
       const modelRequest = {
         binary: harnessId === "codex" ? OPEN_SHELL_CODEX_BINARIES[0] : "/usr/local/bin/node",
@@ -1096,8 +1295,17 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
               bindings: [model, repository],
               networkAccessPolicy: { allowed: [modelRequest, ...repositoryRequests] },
               injectionPolicies: [
-                { bindingRef: model.bindingRef, allowedRequests: [modelRequest] },
-                { bindingRef: repository.bindingRef, allowedRequests: repositoryRequests },
+                {
+                  bindingRef: model.bindingRef,
+                  allowedRequests: [{ ...modelRequest, presentation: { header: "authorization" } }],
+                },
+                {
+                  bindingRef: repository.bindingRef,
+                  allowedRequests: repositoryRequests.map((request) => ({
+                    ...request,
+                    presentation: { header: "authorization" },
+                  })),
+                },
               ],
             },
           },
@@ -1224,6 +1432,406 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
   }
 });
 
+function gatewayAuditTarget(caBundle) {
+  return {
+    endpoint:
+      "https://openclaw-enterprise-runtime-audit.enterprise.svc:10445/internal/runtime-audit",
+    caBundle,
+    peer: {
+      namespace: "enterprise",
+      port: "runtime-audit",
+      podLabels: {
+        "app.kubernetes.io/name": "openclaw-enterprise",
+        "app.kubernetes.io/instance": "fixture",
+        "app.kubernetes.io/component": "api",
+      },
+    },
+  };
+}
+
+test("dedicated Gateway refuses a revision audit Secret owned by another revision", async (t) => {
+  const recorded = [];
+  const fixture = dedicatedFirstDeployFixture({
+    gatewayRuntimeAuditTarget: gatewayAuditTarget((await harnessTlsFixture(t)).caBundle),
+    gatewayRuntimeAudit: {
+      async register(grant) {
+        recorded.push(grant);
+      },
+      async remove() {},
+    },
+  });
+  const { gateway, gatewayName, revision } = fixture;
+  const name = gatewayAuditSecretName(revision);
+  gateway.save({
+    apiVersion: "v1",
+    kind: "Secret",
+    metadata: {
+      name,
+      namespace: fixture.gatewayNamespace,
+      uid: "foreign-audit-secret",
+      labels: { "openclaw.dev/revision": "different-revision" },
+    },
+    type: "Opaque",
+    immutable: true,
+    data: { token: Buffer.from(Buffer.alloc(32, 123).toString("base64url")).toString("base64") },
+  });
+  const foreign = gateway.read("Secret", name);
+  await assert.rejects(fixture.prepare(), (error) => {
+    assert.equal(
+      fixture.driver.describePrepareRevisionFailure(error).code,
+      "KUBERNETES_OWNERSHIP_CONFLICT",
+    );
+    return true;
+  });
+  assert.deepEqual(gateway.read("Secret", name), foreign);
+  assert.deepEqual(recorded, []);
+  assert.ok(!gateway.templates.some(({ name }) => name === gatewayName));
+});
+
+test("dedicated Gateway suspends the audit grant on stop and retires the owned Secret", async (t) => {
+  const registered = [];
+  const removed = [];
+  let activeGrant;
+  let observedDrained = false;
+  const fixture = dedicatedFirstDeployFixture({
+    gatewayRuntimeAuditTarget: gatewayAuditTarget((await harnessTlsFixture(t)).caBundle),
+    gatewayRuntimeAudit: {
+      async register(grant) {
+        registered.push(grant);
+        activeGrant = grant;
+      },
+      async remove(scope) {
+        assert.ok(observedDrained, "The Gateway must finish before its grant is withdrawn");
+        // Revocation names the revision, not a token: a stale grant goes too.
+        assert.deepEqual(scope, {
+          namespaceId: fixture.revision.namespaceId,
+          agentId: fixture.revision.agentId,
+          agentRevisionId: fixture.revision.id,
+          runtimeSource: "codex",
+        });
+        if (activeGrant !== undefined) {
+          removed.push(activeGrant);
+          activeGrant = undefined;
+        }
+      },
+      async exists(scope) {
+        assert.ok(observedDrained, "The Gateway must finish before checking for an orphan grant");
+        assert.deepEqual(scope, {
+          namespaceId: fixture.revision.namespaceId,
+          agentId: fixture.revision.agentId,
+          agentRevisionId: fixture.revision.id,
+          runtimeSource: "codex",
+        });
+        return activeGrant !== undefined;
+      },
+    },
+  });
+  const { driver, revision, clients, objects, key, read, save, gatewayName, agentName } = fixture;
+  const name = gatewayAuditSecretName(revision);
+
+  // Model Kubernetes deletion and observe when the exact Gateway Pods are gone.
+  const deleteResource =
+    (kind) =>
+    async ({ name, namespace, body }) => {
+      const resource = read(kind, name, namespace);
+      assert.equal(body.preconditions.uid, resource.metadata.uid);
+      objects.delete(key(kind, name, namespace));
+    };
+  for (const kind of ["ConfigMap", "Secret", "Service", "ServiceAccount"]) {
+    clients.core[`deleteNamespaced${kind}`] = deleteResource(kind);
+  }
+  clients.apps.deleteNamespacedDeployment = deleteResource("Deployment");
+  clients.networking.deleteNamespacedNetworkPolicy = deleteResource("NetworkPolicy");
+  clients.objects.patch = async (resource) => {
+    resource.metadata.uid ??= `${resource.metadata.name}-uid`;
+    resource.metadata.resourceVersion ??= "1";
+    save(resource);
+    return resource;
+  };
+  clients.objects.delete = async (...args) => {
+    const [{ kind, metadata }, , , , , , body] = args;
+    return deleteResource(kind)({ ...metadata, body });
+  };
+  const listPods = clients.core.listNamespacedPod;
+  clients.core.listNamespacedPod = async (request) => {
+    const labels = labelSelectorLabels(request.labelSelector);
+    const gateway = labels["openclaw.dev/workload-role"] === "gateway";
+    if (objects.has(key("Deployment", gateway ? gatewayName : agentName))) {
+      return await listPods(request);
+    }
+    if (gateway) {
+      assert.equal(labels["openclaw.dev/revision"], revision.id);
+      observedDrained = true;
+    }
+    return { items: [] };
+  };
+
+  await fixture.prepare();
+  const uid = read("Secret", name).metadata.uid;
+  const grant = registered[0];
+  await driver.stopRevision(revision);
+  assert.deepEqual(removed, [grant]);
+  assert.equal(read("Secret", name).metadata.uid, uid);
+  assert.ok(!objects.has(key("NetworkPolicy", `allow-${name}`)));
+  assert.ok(!objects.has(key("ConfigMap", `${name}-ca`)));
+  observedDrained = false;
+
+  await fixture.prepare();
+  assert.deepEqual(registered, [grant, grant]);
+  assert.equal(read("Secret", name).metadata.uid, uid);
+  assert.ok(objects.has(key("NetworkPolicy", `allow-${name}`)));
+  // The controller owns the Secret. When it is lost out of band, Stop still revokes the
+  // revision's grant, and the next start issues a fresh credential in a new Secret.
+  objects.delete(key("Secret", name));
+  await driver.stopRevision(revision);
+  assert.deepEqual(removed, [grant, grant]);
+  assert.equal(activeGrant, undefined);
+  observedDrained = false;
+  await fixture.prepare();
+  const reissued = registered.at(-1);
+  assert.equal(registered.length, 3);
+  assert.notEqual(reissued.tokenDigest, grant.tokenDigest);
+  // A grant whose token no longer matches the Secret is revoked on retirement too.
+  activeGrant = grant;
+  await driver.retireRevision(revision);
+  assert.deepEqual(removed, [grant, grant, grant]);
+  assert.ok(!objects.has(key("Secret", name)));
+  assert.ok(!objects.has(key("NetworkPolicy", `allow-${name}`)));
+  assert.ok(!objects.has(key("ConfigMap", `${name}-ca`)));
+});
+
+test("replacing an embedded Gateway revokes the predecessor runtime audit grant and removes its audit artifacts", async (t) => {
+  const registered = [];
+  const removed = [];
+  const activeGrants = new Set(["rev_embedded_audit_old"]);
+  const target = gatewayAuditTarget((await harnessTlsFixture(t)).caBundle);
+  const driver = new KubernetesComputeDriver(
+    routedOptions({
+      runtime: {
+        transportSecretPrefix: "transport",
+        gatewayStorageClassName: "local-path",
+      },
+      servicePrincipalCredentials: {
+        mode: "projectedServiceAccountToken",
+        audience: "openclaw-controller",
+        expirationSeconds: 900,
+      },
+    }),
+    {
+      gatewayRuntimeAuditTarget: target,
+      gatewayRuntimeAudit: {
+        async register(grant) {
+          registered.push(grant);
+          activeGrants.add(grant.agentRevisionId);
+        },
+        async remove(scope) {
+          removed.push(scope);
+          activeGrants.delete(scope.agentRevisionId);
+        },
+        async exists(scope) {
+          return activeGrants.has(scope.agentRevisionId);
+        },
+      },
+    },
+  );
+  const namespace = kubernetesNamespaceName(tenant.id);
+  const agentId = "agent-embedded-audit-predecessor";
+  const suffix = createHash("sha256").update(agentId).digest("hex").slice(0, 12);
+  const gatewayName = `gateway-${suffix}`;
+  const agentName = `agent-${suffix}`;
+  const base = {
+    namespaceId: tenant.id,
+    agentId,
+    configurationId: "cfg_00000000-0000-4000-8000-000000000088",
+    configurationKind: "agent",
+    configurationGeneration: 1,
+    gatewayManagedMode: true,
+    harness: { id: "openclaw", version: "1.0.0", mode: "embedded" },
+    harnessAuth: apiKeyAuth,
+    compute: { id: driver.id, implementation: driver.implementation },
+    executionAdmission: { version: 2, mode: "unprotected" },
+    servicePrincipalId: "service-principal-embedded-audit-predecessor",
+    createdAt: tenant.createdAt,
+    configuration: {
+      agents: { defaults: { model: "openai/gpt-4.1" } },
+      logging: { level: "info", consoleLevel: "info", consoleStyle: "json" },
+      diagnostics: { otel: { logs: false } },
+      gateway: {
+        trustedProxies: ["10.42.0.0/16"],
+        allowRealIpFallback: true,
+        auth: {
+          mode: "trusted-proxy",
+          trustedProxy: { userHeader: "x-occ-identity", allowUsers: ["occ-workspace-files"] },
+          identityScopes: { "occ-workspace-files": ["operator.admin"] },
+        },
+      },
+    },
+  };
+  const oldRevision = { ...base, id: "rev_embedded_audit_old", revision: 7 };
+  const replacement = { ...base, id: "rev_embedded_audit_new", revision: 8 };
+  const tenantOwnership = { namespaceId: tenant.id };
+  const gatewayOwnership = { namespaceId: tenant.id, agentId };
+  const agentOwnership = {
+    namespaceId: tenant.id,
+    agentId,
+    servicePrincipalId: replacement.servicePrincipalId,
+  };
+  const execution = { name: namespace, plane: "execution" };
+  const { objects, key, save, clients } = createEmbeddedReplacementKubernetesFixture(
+    tenant.id,
+    gatewayName,
+  );
+  // Mirror Kubernetes stringData -> base64 data conversion and NetworkPolicy deletion.
+  const createSecret = clients.core.createNamespacedSecret;
+  clients.core.createNamespacedSecret = async ({ body }) => {
+    const converted = structuredClone(body);
+    if (converted.stringData) {
+      converted.data = Object.fromEntries(
+        Object.entries(converted.stringData).map(([k, v]) => [
+          k,
+          Buffer.from(String(v), "utf8").toString("base64"),
+        ]),
+      );
+      delete converted.stringData;
+    }
+    return createSecret({ body: converted });
+  };
+  clients.networking.deleteNamespacedNetworkPolicy = async ({ name, body }) => {
+    const objectKey = key("NetworkPolicy", name);
+    assert.equal(objects.get(objectKey)?.metadata.uid, body.preconditions.uid);
+    objects.delete(objectKey);
+  };
+  const patchConfigMap = clients.core.patchNamespacedConfigMap;
+  clients.core.patchNamespacedConfigMap = async ({ body }) =>
+    patchConfigMap({
+      body: { ...body, metadata: { ...body.metadata, uid: `${body.metadata.name}-uid` } },
+    });
+  const patchNetworkPolicy = clients.networking.patchNamespacedNetworkPolicy;
+  clients.networking.patchNamespacedNetworkPolicy = async ({ body }) =>
+    patchNetworkPolicy({
+      body: { ...body, metadata: { ...body.metadata, uid: `${body.metadata.name}-uid` } },
+    });
+
+  save({
+    ...driver.manifest("v1", "Namespace", namespace, tenantOwnership),
+    status: { phase: "Active" },
+  });
+  for (const policy of driver.networkPolicies(tenantOwnership, execution)) {
+    save(policy);
+  }
+  save({
+    ...driver.manifest("v1", "ServiceAccount", agentName, agentOwnership, execution),
+    automountServiceAccountToken: false,
+  });
+  const oldAuditName = gatewayAuditSecretName(oldRevision);
+  const newAuditName = gatewayAuditSecretName(replacement);
+  const oldAuditOwnership = { ...agentOwnership, revisionId: oldRevision.id };
+  const oldSecret = {
+    ...driver.manifest("v1", "Secret", oldAuditName, oldAuditOwnership, execution),
+    immutable: true,
+    type: "Opaque",
+    data: { token: Buffer.from(Buffer.alloc(32, 7).toString("base64url")).toString("base64") },
+  };
+  oldSecret.metadata.uid = `${oldAuditName}-uid`;
+  save(oldSecret);
+  for (const [apiVersion, kind, name] of [
+    ["v1", "ConfigMap", `${oldAuditName}-ca`],
+    ["networking.k8s.io/v1", "NetworkPolicy", `allow-${oldAuditName}`],
+  ]) {
+    const resource = driver.manifest(apiVersion, kind, name, oldAuditOwnership, execution);
+    resource.metadata.uid = `${name}-uid`;
+    save(resource);
+  }
+  const predecessorConfig = driver.gatewayConfiguration(oldRevision);
+  const predecessorDeployment = driver.deployment({
+    name: gatewayName,
+    ownership: gatewayOwnership,
+    namespace: execution,
+    images: {
+      runtime: "openclaw-enterprise/gateway-fixture:local",
+      workspaceSetup: driver.options.images.gateway,
+    },
+    serviceAccountName: agentName,
+    role: "gateway",
+    environment: {},
+    loggingLevel: predecessorConfig.loggingLevel,
+    configuration: predecessorConfig,
+    embedded: true,
+    workloadServicePrincipalId: oldRevision.servicePrincipalId,
+    runtimeAuditCredentialId: oldSecret.metadata.uid,
+    harnessAuth: driver.harnessAuthForRevision(oldRevision, authContext(oldRevision), {
+      name: namespace,
+      plane: "control",
+    }),
+  });
+  save({
+    ...predecessorDeployment,
+    metadata: { ...predecessorDeployment.metadata, generation: 2 },
+    status: { observedGeneration: 2, readyReplicas: 0 },
+  });
+  const gatewayService = driver.service(gatewayName, gatewayOwnership, execution, {
+    "app.kubernetes.io/name": gatewayName,
+  });
+  gatewayService.metadata.uid = "gateway-service-uid";
+  save(gatewayService);
+  const activeRoute = driver.gatewayRoute(oldRevision, gatewayOwnership, execution, gatewayService);
+  activeRoute.metadata.uid = "route-uid";
+  save(activeRoute);
+
+  driver.apiClients = Promise.resolve(clients);
+  admitRevisionHarness(driver, oldRevision);
+  admitRevisionHarness(driver, replacement);
+
+  await driver.prepareRevision(replacement, authContext(replacement));
+  assert.deepEqual(
+    removed,
+    [],
+    "predecessor audit grant stays active before replacement activation",
+  );
+
+  // Replacing the Recreate Gateway must revoke the predecessor's runtime audit grant
+  // and delete its Secret, ConfigMap, and NetworkPolicy even if the new Gateway is not ready yet.
+  await assert.rejects(
+    driver.activateRevision(replacement, authContext(replacement)),
+    /gateway is not ready/i,
+  );
+  assert.deepEqual(removed, [
+    {
+      namespaceId: tenant.id,
+      agentId,
+      agentRevisionId: oldRevision.id,
+      runtimeSource: "openclaw",
+    },
+  ]);
+  for (const [kind, name] of [
+    ["Secret", oldAuditName],
+    ["ConfigMap", `${oldAuditName}-ca`],
+    ["NetworkPolicy", `allow-${oldAuditName}`],
+  ]) {
+    assert.equal(
+      objects.has(key(kind, name)),
+      false,
+      `predecessor ${kind}/${name} must be removed`,
+    );
+  }
+  for (const [kind, name] of [
+    ["Secret", newAuditName],
+    ["ConfigMap", `${newAuditName}-ca`],
+    ["NetworkPolicy", `allow-${newAuditName}`],
+  ]) {
+    assert.equal(objects.has(key(kind, name)), true, `replacement ${kind}/${name} must remain`);
+  }
+  assert.equal(registered.length, 2);
+  assert.deepEqual(registered[0], registered[1]);
+  assert.equal(registered[0].agentRevisionId, replacement.id);
+  assert.equal(
+    objects.get(key("Deployment", gatewayName)).spec.template.metadata.annotations[
+      "openclaw.dev/runtime-audit-credential"
+    ],
+    objects.get(key("Secret", newAuditName)).metadata.uid,
+  );
+});
+
 test("staged Compute prepares mixed model and HTTP Plugin credential projections", async () => {
   // This exercises Compute with an admitted policy and controlled Drivers. It does not prove
   // that the Agent API can admit a Plugin Source or that OpenShell enforces the request.
@@ -1259,7 +1867,6 @@ test("staged Compute prepares mixed model and HTTP Plugin credential projections
     consumer: { kind: "plugin", pluginId: google.id, requirement: slot, connection: "default" },
     projection: {
       environment: google.credentials[slot].delivery.env,
-      presentation: "bearer",
     },
   };
   const stagedAuth = {
@@ -1278,7 +1885,7 @@ test("staged Compute prepares mixed model and HTTP Plugin credential projections
     bindingRef: "model",
     sourceRef: { kind: "credential_source", namespaceId: tenant.id, id: stagedAuth.sourceId },
     consumer: { kind: "model", providerId: "openai" },
-    projection: { environment: "OPENAI_API_KEY", presentation: "bearer" },
+    projection: { environment: "OPENAI_API_KEY" },
   };
   let target;
   let prepared;
@@ -1411,11 +2018,15 @@ test("staged Compute prepares mixed model and HTTP Plugin credential projections
         },
         bindings,
         injectionPolicies: [
-          { bindingRef: pluginBinding.bindingRef, allowedRequests: [pluginRequest] },
+          {
+            bindingRef: pluginBinding.bindingRef,
+            allowedRequests: [{ ...pluginRequest, presentation: { header: "authorization" } }],
+          },
           {
             bindingRef: modelBinding.bindingRef,
             allowedRequests: [
               {
+                presentation: { header: "authorization" },
                 binary: modelGrant.binary,
                 host: modelGrant.host,
                 ports: modelGrant.ports,
@@ -1442,7 +2053,10 @@ test("staged Compute prepares mixed model and HTTP Plugin credential projections
             ...fixture.revision.credentialDeployment,
             bindings: [pluginBinding],
             injectionPolicies: [
-              { bindingRef: pluginBinding.bindingRef, allowedRequests: [pluginRequest] },
+              {
+                bindingRef: pluginBinding.bindingRef,
+                allowedRequests: [{ ...pluginRequest, presentation: { header: "authorization" } }],
+              },
             ],
           },
         },
@@ -1512,7 +2126,7 @@ test("staged Compute prepares an idle target, activates the Harness, and publish
     bindingRef: "model",
     sourceRef: { kind: "credential_source", namespaceId: tenant.id, id: auth.sourceId },
     consumer: { kind: "model", providerId: "openai" },
-    projection: { environment: "OPENAI_API_KEY", presentation: "bearer" },
+    projection: { environment: "OPENAI_API_KEY" },
   };
   const projection = {
     bindingRef: binding.bindingRef,
@@ -1679,7 +2293,12 @@ test("staged Compute prepares an idle target, activates the Harness, and publish
         allowed: [{ binary: grant.binary, host: grant.host, ports: grant.ports }],
       },
       bindings: [binding],
-      injectionPolicies: [{ bindingRef: binding.bindingRef, allowedRequests: [request] }],
+      injectionPolicies: [
+        {
+          bindingRef: binding.bindingRef,
+          allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
+        },
+      ],
     },
   };
   const mismatched = dedicatedFirstDeployFixture({
@@ -3641,6 +4260,11 @@ test(
 );
 
 test(
+  "a never-ready OCC-owned Namespace deletes without tenant grants or participant cleanup",
+  checkNeverReadyNamespaceDeletion,
+);
+
+test(
   "a 403 listing repository material workloads reports the tenant access hint",
   checkRepositoryWorkloadPermissionHint,
 );
@@ -4427,8 +5051,8 @@ test("non-model credential sources resolved at dispatch must match the revision'
     facets: ["networking", "filesystem", "process"],
     provisionHarness() {},
   };
-  const credentialGatewayDriver = { id: "credential-gateway", capability: "credential_gateway" };
-  const driver = new KubernetesComputeDriver(options(), { sandboxDriver, credentialGatewayDriver });
+  const credentialGatewayId = "credential-gateway";
+  const driver = new KubernetesComputeDriver(options(), { sandboxDriver });
   const source = (id) => ({
     id,
     namespaceId: tenant.id,
@@ -4437,7 +5061,7 @@ test("non-model credential sources resolved at dispatch must match the revision'
     config: {},
     secrets: {},
     ownerCapability: "credential_gateway",
-    driverId: credentialGatewayDriver.id,
+    driverId: credentialGatewayId,
     state: "ready",
     createdAt: "2026-09-26T00:00:00.000Z",
   });
@@ -4448,7 +5072,7 @@ test("non-model credential sources resolved at dispatch must match the revision'
     namespaceId: tenant.id,
     credentialSources: [first, second].map(({ id }) => ({
       sourceId: id,
-      credentialGatewayId: credentialGatewayDriver.id,
+      credentialGatewayId,
       sourceType: "bearer-token",
     })),
   };
@@ -6978,23 +7602,11 @@ test("stop and retirement end credential-source access through Sandbox cleanup",
       }
     },
   };
-  const unexpected = (method) => async () => {
-    assert.fail(`stop and retirement must not call Credential Gateway ${method}`);
-  };
-  const credentialGatewayDriver = {
-    id: "credential-gateway-stop",
-    implementation: "test/credential-gateway",
-    capability: "credential_gateway",
-    attachForRevision: unexpected("attachForRevision"),
-    attachmentStatus: unexpected("attachmentStatus"),
-    withdraw: unexpected("withdraw"),
-    removeSource: unexpected("removeSource"),
-  };
-  const driver = new KubernetesComputeDriver(options(), { sandboxDriver, credentialGatewayDriver });
+  const driver = new KubernetesComputeDriver(options(), { sandboxDriver });
   const harnessAuth = {
     method: "credential_source",
     sourceId: "cs_00000000-0000-4000-8000-000000000146",
-    credentialGatewayId: credentialGatewayDriver.id,
+    credentialGatewayId: "credential-gateway-stop",
     sourceType: "openai",
     loginMode: "api_key",
   };

@@ -9,14 +9,14 @@ import type {
 import type {
   OpenShellGatewayClient,
   OpenShellSandboxResponse,
-} from "../sandbox/openshell-gateway-client.ts";
+} from "../../backends/openshell/gateway-client.ts";
 import type {
   OpenShellExpectedProviderRule,
   OpenShellPreparedGitInstalled,
 } from "./openshell-prepared-git-provider.ts";
-import type { OpenShellOnlineHttpRequest } from "./openshell-online-authority.ts";
+import type { OpenShellOnlineHttpRequest } from "../../backends/openshell/supervisor-middleware/online-authority.ts";
 import { openShellEffectiveBoundGitRule } from "./openshell-repository-policy-readback.ts";
-import { wirePolicy } from "./openshell-wire-policy.ts";
+import { wirePolicy } from "../sandbox/openshell/wire-policy.ts";
 
 export const observedRequestHook = "request-hook-observed" as const;
 export const observedHookPath = "/oce-observe-request/";

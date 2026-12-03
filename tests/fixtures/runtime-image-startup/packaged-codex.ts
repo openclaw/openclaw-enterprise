@@ -98,6 +98,12 @@ export async function probePackagedCodex(
             "5a90575bfe5c44b76dab5c68d2ab21f219c2e66dc2b3d3d7660da2f70b1b2087",
           "openclaw-node-setup-renewal.patch":
             "f74c60e4fb562e5528fad7fed32a77d26639dbfed4ab97f5d115bc0a822764b1",
+          "openclaw-worker-model-observations.patch":
+            "478c10a8145f8877fb00e64b549566463c832ee65dce0f709c3c0d6824763f4a",
+          "openclaw-approval-reviewer-attribution.patch":
+            "3d171021444609867a280d44d53047e31e7a043e1db18ca65519d6146866485d",
+          "openclaw-tool-attempt-observations.patch":
+            "b135466e8a21996644ddcdedc6337628886f4cc3d34db4ec75d93ec00f077a27",
         }),
   });
   assert.equal(read(provenance.codex).version, stagingCodexVersion);
@@ -207,6 +213,18 @@ export async function probePackagedCodex(
     "Codex platform binary must stay executable.",
   );
   assert.equal(platformInventoryEntry.sha256, platformBinarySha256);
+  if (!historicalCodex) {
+    const host = resolve(dirname(realpathSync(platformBinary)), "codex-code-mode-host");
+    const hostPath = relative("/app/node_modules/openclaw", host);
+    const entry = inventory.map(read).find((item) => item.path === hostPath);
+    assert.ok(entry, "The final runtime inventory must include codex-code-mode-host.");
+    const { accessSync, constants, statSync } = process.getBuiltinModule("node:fs");
+    const info = statSync(host);
+    assert.ok(info.isFile(), "The stock Code Mode host must be a regular file.");
+    accessSync(host, constants.X_OK);
+    assert.equal(entry.mode, info.mode & 0o777);
+    assert.equal(entry.sha256, createHash("sha256").update(readFileSync(host)).digest("hex"));
+  }
   // Codex runs its bundled bubblewrap. A bwrap on PATH would make Codex probe
   // --unshare-user --unshare-net at start, which the reviewed seccomp profile
   // denies, and log a false user-namespace error.

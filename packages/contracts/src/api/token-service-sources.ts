@@ -2,12 +2,12 @@ import { Type } from "typebox";
 
 import {
   ConnectionTemplateId,
+  CredentialClientId,
   CredentialSourceConfig,
   Name,
   RepositoryBindingRequestSchema,
   SecretValue,
 } from "./common.ts";
-import { CredentialClientId } from "./connection-templates.ts";
 
 const material = { ...SecretValue, writeOnly: true, description: "Opaque credential value." };
 
@@ -29,7 +29,7 @@ export const RegisterTokenServiceSourceBody = Type.Object(
     $id: "RegisterTokenServiceSourceBody",
     additionalProperties: false,
     description:
-      "Register a managed static Source. Optionally supply connectionTemplateId. OCC validates the approved static Template before TokenService takes custody.",
+      "Register a managed static Source. If you supply connectionTemplateId, OCC validates the static Template before TokenService takes custody.",
   },
 );
 

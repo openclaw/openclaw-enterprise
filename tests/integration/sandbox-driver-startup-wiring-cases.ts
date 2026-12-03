@@ -6,13 +6,13 @@ import { tmpdir } from "node:os";
 import test from "node:test";
 import pg from "pg";
 import { NATIVE_WORKER_ENTRYPOINT } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
-import { OpenShellCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/openshell.ts";
+import { OpenShellCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/openshell/driver.ts";
 import { installationControllerOptions } from "../../apps/controller/src/composition/installation-config.ts";
 import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
 import {
   OpenShellSandboxDriver,
   type OpenShellSandboxDriverOptions,
-} from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+} from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import type {
   AgentRevision,
@@ -150,10 +150,7 @@ export function registerSandboxDriverStartupWiringCases() {
 
   test("startup selects native credential delivery without a legacy Credential Gateway", async (t) => {
     const configuration = sandboxInstallation();
-    // A Gateway service remains configured, but neither the backend nor startup selects the
-    // legacy CredentialGatewayDriver as a credential Source owner.
-    Reflect.deleteProperty(configuration.drivers, "credential_gateway");
-    Reflect.deleteProperty(configuration.backend[0]!.drivers, "credential_gateway");
+    // A Gateway service remains configured, without any legacy CredentialGatewayDriver selection.
     Object.assign(configuration.drivers, { token_service: { id: "occ", configuration: {} } });
     const runtime = await loadInstallationFile(t, configuration);
     const owner = runtime!.credentialDeliveryRegistration!;

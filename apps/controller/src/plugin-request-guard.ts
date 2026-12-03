@@ -4,13 +4,13 @@ import {
   egressAuthorityConfiguration,
   type EgressAuthorityConfiguration,
 } from "./composition/installation-fields.ts";
-import { createOpenShellOnlineHttpAuthority } from "./drivers/egress-proxy/openshell-online-authority.ts";
+import { createOpenShellOnlineHttpAuthority } from "./backends/openshell/supervisor-middleware/online-authority.ts";
 import {
   acceptsPluginRequestScope,
   allowsPluginRequest,
   managedPluginGuardVersion,
 } from "./drivers/plugin/managed-request-policies.ts";
-import { bindOpenShellMiddleware } from "./drivers/egress-proxy/openshell-exchange-binding.ts";
+import { bindOpenShellMiddleware } from "./backends/openshell/supervisor-middleware/binding.ts";
 import {
   managedPluginMiddleware,
   managedPluginMiddlewareAudience,

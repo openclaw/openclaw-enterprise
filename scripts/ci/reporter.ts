@@ -230,6 +230,11 @@ export function nativeFirstAgentProofDiagnostic(
     "bundle-file-changed",
   ];
   const turnErrors = [
+    "workspace-discovery",
+    "worker-model-output",
+    "worker-model-setup",
+    "worker-transcript-authority",
+    "worker-turn-failed",
     "session-read-changed",
     "session-binding-changed",
     "model-authentication",
@@ -633,6 +638,28 @@ function* interruptedOutput({ lines, omitted }: OutputTail) {
 
 const nativeChildTestFile = resolve("tests/integration/harness-topology-k3d-real.test.mjs");
 
+const upgradeTestFile = resolve("tests/integration/native-profile-upgrade-k3d-real.test.ts");
+
+function nativeFailureKind(data: ReporterEventData) {
+  if (
+    data.file === nativeChildTestFile &&
+    data.nesting === 1 &&
+    data.name === "native child returns its own exact answer"
+  ) {
+    return "topology-native-child";
+  }
+  if (
+    data.file === upgradeTestFile &&
+    !data.skip &&
+    !data.todo &&
+    data.nesting === 0 &&
+    data.name ===
+      "pre-feature OCE installation upgrades the same retained Agent from shared to delegated native profiles"
+  ) {
+    return "native-profile-upgrade-failure";
+  }
+}
+
 function location(
   data: ReporterEventData = {},
   recordCoverage = false,
@@ -717,12 +744,9 @@ function location(
             diagnostic: projectFailureDiagnostic(
               cause,
               nativeFirstAgentProofDiagnostic,
-              failed &&
-                file === nativeChildTestFile &&
-                data.name === "native child returns its own exact answer" &&
-                data.nesting === 1 &&
-                data.details?.type === "test" &&
-                error.failureType === "testCodeFailure",
+              failed && data.details?.type === "test" && error.failureType === "testCodeFailure"
+                ? nativeFailureKind(data)
+                : undefined,
             ),
             ...failureText(cause, fields),
           }

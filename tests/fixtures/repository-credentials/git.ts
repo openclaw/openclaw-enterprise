@@ -274,7 +274,10 @@ export async function startGitSmartHttpFixture(
       return (await run("git", ["rev-parse", "HEAD"], { cwd: seed })).stdout.trim();
     },
     async ref(name: string) {
-      return (await run("git", ["rev-parse", name], { cwd: bare })).stdout.trim();
+      const { stdout } = await run("git", ["show-ref", "--verify", "--hash", "--", name], {
+        cwd: bare,
+      });
+      return stdout.trim();
     },
   };
 }

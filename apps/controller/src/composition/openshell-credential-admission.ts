@@ -7,23 +7,26 @@ import type {
 import {
   repositoryNetworkLimitForSelection,
   type ControllerOptions,
+  type ResolveStagedRepositoryBinding,
 } from "@openclaw-enterprise/occ";
 
-import { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/openshell.ts";
-import { openShellRepositoryCredentialRequests } from "../drivers/credential-proxy/openshell-repository-policy.ts";
+import { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/openshell/driver.ts";
+import { openShellRepositoryCredentialRequests } from "../drivers/credential-proxy/openshell/repository-policy.ts";
 import {
   repositoryGitRestOperations,
   restrictRepositoryPullRequestCreation,
 } from "../drivers/repo/access/delivery.ts";
 import {
+  githubCredentialRule,
   githubPullRequestCreationRequest,
   matchesConfiguredGitHubRepository,
+  resolveGitHubAdmittedRepository,
   resolveSelectedRepositoryScope,
   type GitHubRepositoryRegistry,
 } from "../drivers/repo/github/access/registry.ts";
-import { OpenShellSandboxDriver } from "../drivers/sandbox/openshell.ts";
-import { compileOpenShellCredentialPolicy } from "../drivers/sandbox/openshell-credential-policy.ts";
-import { openShellRepositoryMetadataRequest } from "../drivers/sandbox/openshell-git-network-policy.ts";
+import { OpenShellSandboxDriver } from "../drivers/sandbox/openshell/driver.ts";
+import { compileOpenShellCredentialPolicy } from "../drivers/sandbox/openshell/credential-policy.ts";
+import { openShellRepositoryMetadataRequest } from "../drivers/sandbox/openshell/git-network-policy.ts";
 import { isGitHubAppSourceScopeCurrent } from "../drivers/token-service/github-app-source.ts";
 
 /** Qualify the installed native pair against the complete admitted deployment policy. */
@@ -49,7 +52,7 @@ export const supportsOpenShellCredentialDeployment: NonNullable<
       sandbox.admitNetworkPolicy([], 1).defaults,
       proxy.nativeSourceOwner,
     );
-    // TODO(1.0 strict policy): require HTTPS scheme, exact executable, and Bearer matching when native support is available.
+    // TODO(1.0 strict policy): require HTTPS and exact executable matching when native support is available.
     return true;
   } catch {
     return false;
@@ -85,7 +88,15 @@ function selectedSourceRepositories(
         matchesConfiguredGitHubRepository(configured, verified),
       ),
     )
-    .map(({ repository }) => ({ repository, access }));
+    .map(({ repository }) => ({ repository: repository.toLowerCase(), access }));
+}
+
+/** Resolve an admitted binding's verified repository through the owning GitHub registry boundary. */
+export function resolveOpenShellRepositoryBinding(
+  registry: GitHubRepositoryRegistry | undefined,
+  { namespaceId, binding, source }: Parameters<ResolveStagedRepositoryBinding>[0],
+): string | undefined {
+  return resolveGitHubAdmittedRepository(registry, namespaceId, binding, source);
 }
 
 /** Qualify Installation limits using only GitHub identities in this authorized Source. */
@@ -154,7 +165,10 @@ export function prepareOpenShellRepositorySource(
           bindings,
           ceiling,
         });
-        if (verified.length !== requested.length) {
+        if (
+          source.scope.repositories.length !== requested.length ||
+          verified.length !== requested.length
+        ) {
           return undefined;
         }
         const grants = requested.flatMap(({ repository, limit, access }) => {
@@ -163,7 +177,7 @@ export function prepareOpenShellRepositorySource(
               matchesConfiguredGitHubRepository(repository, entry) &&
               matchesConfiguredGitHubRepository(limit, entry),
           );
-          return match ? [{ repository: match.repository, access }] : [];
+          return match ? [{ repository: match.repository.toLowerCase(), access }] : [];
         });
         return grants.length === requested.length ? grants : undefined;
       },
@@ -173,6 +187,50 @@ export function prepareOpenShellRepositorySource(
   }
 }
 
+/** Verify Source + grants against the Namespace registry and resolve PR-eligible repositories. */
+export function resolveStagedRepositoryEligibility(
+  registry: GitHubRepositoryRegistry | undefined,
+  input: OpenShellRepositorySourceSelection & {
+    readonly grants: readonly RepositoryNetworkGrant[];
+  },
+): { readonly pullRequestRepositories: readonly string[] } | undefined {
+  if (!registry || !input.grants.length) {
+    return undefined;
+  }
+  const { namespaceId, source, bindings, grants } = input;
+  const scope = resolveSelectedRepositoryScope(registry, namespaceId, bindings);
+  const selected = selectedSourceRepositories(registry, input, scope);
+  if (
+    !grants.every((grant) =>
+      selected.some(
+        ({ repository, access }) =>
+          repository === grant.repository.toLowerCase() &&
+          (access === "write" || grant.access === "read"),
+      ),
+    )
+  ) {
+    return undefined;
+  }
+  if (source.scope.permissions.pull_requests !== "write") {
+    return { pullRequestRepositories: [] };
+  }
+  // Registry policy can use a short name. The request must use GitHub's verified full name.
+  const scopedRest = scope.scopedRest.flatMap((authority) => {
+    const verified = selected.find((entry) => matchesConfiguredGitHubRepository(authority, entry));
+    return verified ? [{ ...authority, repository: verified.repository }] : [];
+  });
+  // A PR body can name a private fork head covered by the shared installation token.
+  const authority = restrictRepositoryPullRequestCreation(
+    scopedRest,
+    source.scope.repositories,
+    grants,
+  );
+  const pullRequestRepositories = repositoryGitRestOperations(grants, authority).flatMap(
+    ({ repository, pull_requests }) => (pull_requests === "write" ? [repository] : []),
+  );
+  return { pullRequestRepositories };
+}
+
 /** Revalidate the Source and saved Agent grants against the currently selected Namespace registry. */
 export function admitOpenShellRepositoryCredentials(
   registry: GitHubRepositoryRegistry | undefined,
@@ -180,48 +238,23 @@ export function admitOpenShellRepositoryCredentials(
     readonly grants: readonly RepositoryNetworkGrant[];
   },
 ): ReturnType<NonNullable<ControllerOptions["repositoryCredentialAdmission"]>> {
-  if (!registry || !input.grants.length) {
-    return undefined;
-  }
   try {
-    const { namespaceId, source, bindings, grants } = input;
-    const scope = resolveSelectedRepositoryScope(registry, namespaceId, bindings);
-    const selected = selectedSourceRepositories(registry, input, scope);
-    if (
-      !grants.every((grant) =>
-        selected.some(
-          ({ repository, access }) =>
-            repository === grant.repository && (access === "write" || grant.access === "read"),
-        ),
-      )
-    ) {
+    const eligibility = resolveStagedRepositoryEligibility(registry, input);
+    if (!eligibility) {
       return undefined;
     }
+    const { grants } = input;
     const gitRequests = openShellRepositoryCredentialRequests(grants);
     const publicNetworkRequests = grants.map(({ repository }) =>
       openShellRepositoryMetadataRequest(repository),
     );
-    if (source.scope.permissions.pull_requests !== "write") {
-      return { credentialRequests: gitRequests, publicNetworkRequests };
-    }
-    // Registry policy can use a short name. The request must use GitHub's verified full name.
-    const scopedRest = scope.scopedRest.flatMap((authority) => {
-      const verified = selected.find((entry) =>
-        matchesConfiguredGitHubRepository(authority, entry),
-      );
-      return verified ? [{ ...authority, repository: verified.repository }] : [];
-    });
-    // A PR body can name a private fork head covered by the shared installation token.
-    const authority = restrictRepositoryPullRequestCreation(
-      scopedRest,
-      source.scope.repositories,
-      grants,
+    const publication = eligibility.pullRequestRepositories.map((repository) =>
+      githubPullRequestCreationRequest(repository),
     );
-    const publication = repositoryGitRestOperations(grants, authority).flatMap(
-      ({ repository, pull_requests }) =>
-        pull_requests === "write" ? [githubPullRequestCreationRequest(repository)] : [],
-    );
-    return { credentialRequests: [...gitRequests, ...publication], publicNetworkRequests };
+    return {
+      credentialRequests: [...gitRequests, ...publication].map(githubCredentialRule),
+      publicNetworkRequests,
+    };
   } catch {
     return undefined;
   }

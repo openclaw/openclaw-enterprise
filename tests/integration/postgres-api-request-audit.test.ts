@@ -9,7 +9,7 @@ import { authenticatedHeaders, signInToControllerApp } from "../helpers/auth-ses
 import { createFixtureResponse } from "../helpers/console-fixture-response.ts";
 import { jsonLineDestination, requireLogRecord } from "../helpers/json-lines.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
-import { databaseUrl, withPool } from "../helpers/postgres-database.mjs";
+import { disposableMigrationUrl, withPool } from "../helpers/postgres-database.mjs";
 import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
 import { callbackGate, waitFor, within } from "../helpers/wait-for.ts";
 
@@ -22,29 +22,12 @@ const postgresRequestAudit = {
 const admittedAction = "openclaw.api.request.admitted";
 const resultAction = "openclaw.api.request.result";
 
-function disposableMigrationUrl(): string {
-  const migrationUrl = fixtureUrl;
-  assert.ok(databaseUrl && migrationUrl, "The test needs app and migrator URLs.");
-  assert.ok(URL.canParse(databaseUrl) && URL.canParse(migrationUrl), "Invalid fixture URLs.");
-  const appTarget = new URL(databaseUrl);
-  const migratorTarget = new URL(migrationUrl);
-  assert.ok(
-    [appTarget, migratorTarget].every(
-      (url) =>
-        url.protocol === "postgresql:" &&
-        url.hostname === "127.0.0.1" &&
-        url.port !== "" &&
-        /^\/openclaw_ci_postgres_api_request_audit_[a-f0-9]{12}$/.test(url.pathname) &&
-        url.search === "" &&
-        url.hash === "",
-    ) &&
-      appTarget.port === migratorTarget.port &&
-      appTarget.pathname === migratorTarget.pathname &&
-      appTarget.username === "occ_app" &&
-      migratorTarget.username === "occ_migrator",
+function apiRequestAuditMigrationUrl(): string {
+  return disposableMigrationUrl(
+    fixtureUrl,
+    /^\/openclaw_ci_postgres_api_request_audit_[a-f0-9]{12}$/,
     "Both roles must use the same disposable API request audit database.",
   );
-  return migrationUrl;
 }
 
 async function withRejectedAuditRows<T>(migrator: Pool, check: string, run: () => Promise<T>) {
@@ -63,7 +46,7 @@ test(
   postgresRequestAudit,
   async (t) => {
     // The test temporarily changes the ledger schema. Require this file's disposable CI database.
-    const migrationUrl = disposableMigrationUrl();
+    const migrationUrl = apiRequestAuditMigrationUrl();
 
     const logs: unknown[] = [];
     const { app, pool, state, principal, inject, deployAgent } = await createPostgresAgentApp(t, {
@@ -90,6 +73,11 @@ test(
     assert.equal(invalid.statusCode, 400, invalid.body);
     const invalidPath = await inject("GET", "/namespaces/invalid-resource-id");
     assert.equal(invalidPath.statusCode, 400, invalidPath.body);
+    // A known path with an unsupported method names neither an operation nor a target.
+    const methodNotAllowed = await inject("PATCH", "/namespaces?test=discarded-query");
+    assert.equal(methodNotAllowed.statusCode, 405, methodNotAllowed.body);
+    const unmatched = await inject("GET", "/unknown-control-plane-path");
+    assert.equal(unmatched.statusCode, 404, unmatched.body);
     const refuseAnonymous = () =>
       app.inject({
         method: "GET",
@@ -104,6 +92,51 @@ test(
 
     const { agent, namespace: agentNamespace, secretRef } = await deployAgent("API audit Agent");
     const agentPath = `/namespaces/${agentNamespace.id}/agents/${agent.id}`;
+    const nativeAdminRefused = await app.inject({
+      method: "GET",
+      url: `${agentPath}/native-admin`,
+      headers: { host: "127.0.0.1" },
+    });
+    assert.equal(nativeAdminRefused.statusCode, 401, nativeAdminRefused.body);
+    const sessionRead = await inject("GET", "/api/auth/session");
+    assert.equal(sessionRead.statusCode, 200, sessionRead.body);
+    assert.equal(sessionRead.json().data.authenticated, true);
+
+    // Issue and revoke a real API key through the hand-registered auth routes. The request
+    // receipts contain only bounded metadata. The mutation still owns exact credential evidence.
+    const automation = await inject(
+      "POST",
+      `/namespaces/${agentNamespace.id}/iam/service-principals`,
+      {},
+    );
+    assert.equal(automation.statusCode, 201, automation.body);
+    const invalidKey = await inject("POST", "/api/auth/service-keys", {});
+    assert.equal(invalidKey.statusCode, 400, invalidKey.body);
+    const keyInput = {
+      servicePrincipalId: automation.json().data.id,
+      namespaceId: agentNamespace.id,
+      name: "request-audit-key",
+    };
+    const issuedKey = await inject("POST", "/api/auth/service-keys", keyInput);
+    assert.equal(issuedKey.statusCode, 201);
+    const keyId = issuedKey.json().data.id;
+    const revokedKey = await inject("DELETE", `/api/auth/service-keys/${keyId}`);
+    assert.equal(revokedKey.statusCode, 200, revokedKey.body);
+    const blockedKeyName = randomUUID().slice(0, 32);
+    const blockedKey = await withPool(migrationUrl, (migrator: Pool) =>
+      withRejectedAuditRows(migrator, "action <> 'openclaw.api.request.admitted'", () =>
+        inject("POST", "/api/auth/service-keys", { ...keyInput, name: blockedKeyName }),
+      ),
+    );
+    assert.equal(
+      blockedKey.statusCode,
+      503,
+      "Key issuance must stop when request admission fails.",
+    );
+    assert.equal(
+      (await pool.query("SELECT id FROM occ.apikey WHERE name = $1", [blockedKeyName])).rowCount,
+      0,
+    );
     const agentRead = await inject("GET", agentPath);
     assert.equal(agentRead.statusCode, 200, agentRead.body);
     assert.equal(agentRead.json().data.id, agent.id);
@@ -204,6 +237,11 @@ test(
         .map(({ requestId, action, operationId }) => ({ requestId, action, operationId })),
       [
         {
+          requestId: blockedKey.headers["x-request-id"],
+          action: admittedAction,
+          operationId: "createServiceKey",
+        },
+        {
           requestId: blocked.headers["x-request-id"],
           action: admittedAction,
           operationId: "createNamespace",
@@ -237,7 +275,78 @@ test(
     const agentResource = { kind: "agent", id: agent.id, namespaceId: agentNamespace.id };
     const namespaceResource = { kind: "namespace", id: namespace.id, namespaceId: namespace.id };
     const secretResource = { kind: "secret", id: secretRef.id, namespaceId: agentNamespace.id };
+
+    // Exercise route admission for the actual documented API without invoking any handler.
+    // A header-only oversized request hits the early limit without allocating a large body.
+    const api = app.swagger();
+    assert.ok("openapi" in api);
+    assert.ok(api.paths);
+    const separatelyAuditedOperations = new Set([
+      "completeGoogleSignIn",
+      "completeOidcSignIn",
+      "getAgentDeploymentRuntimeLogs",
+    ]);
+    const routeRefusals = new Map<
+      string,
+      { operationId: string; method: string; hasRequestAudit: boolean }
+    >();
+    for (const [template, path] of Object.entries(api.paths)) {
+      for (const verb of [
+        "get",
+        "post",
+        "patch",
+        "put",
+        "delete",
+        "head",
+        "options",
+        "trace",
+      ] as const) {
+        const operation = path?.[verb];
+        if (operation === undefined) {
+          continue;
+        }
+        const method = verb.toUpperCase() as Uppercase<typeof verb>;
+        const { operationId } = operation;
+        assert.ok(operationId, `${method} ${template} needs an operation ID for audit.`);
+        const refusal = await app.inject({
+          method,
+          url: template.replace(/\{[^}]+\}/g, "unresolved"),
+          headers: { host: "127.0.0.1", "content-length": "99999999" },
+        });
+        assert.equal(refusal.statusCode, 413, operationId);
+        const requestId = refusal.headers["x-request-id"];
+        assert.ok(typeof requestId === "string");
+        routeRefusals.set(requestId, {
+          operationId,
+          method,
+          hasRequestAudit: !separatelyAuditedOperations.delete(operationId),
+        });
+      }
+    }
+    assert.deepEqual([...separatelyAuditedOperations], []);
+    assert.ok(routeRefusals.size > 0);
+
     const records = await state.transact((unit) => unit.audit.list());
+    const routeRecords = new Map<string, (typeof records)[number]>();
+    for (const event of records) {
+      if (event.kind === "api_request" && event.requestId && routeRefusals.has(event.requestId)) {
+        assert.equal(routeRecords.has(event.requestId), false);
+        routeRecords.set(event.requestId, event);
+      }
+    }
+    for (const [requestId, { operationId, method, hasRequestAudit }] of routeRefusals) {
+      const event = routeRecords.get(requestId);
+      if (!hasRequestAudit) {
+        assert.equal(event, undefined, operationId);
+        continue;
+      }
+      assert.equal(event?.action, resultAction, operationId);
+      assert.equal(event?.actorId, "unresolved", operationId);
+      assert.deepEqual(event?.resource, installationResource, operationId);
+      assert.equal(event?.outcome, "failure", operationId);
+      assert.deepEqual(event?.details, { operationId, method, statusCode: 413 });
+    }
+
     const forRequest = (response: Awaited<ReturnType<typeof inject>>) =>
       records.filter((event) => event.requestId === response.headers["x-request-id"]);
     for (const [
@@ -256,6 +365,12 @@ test(
       [invalid, "createNamespace", "POST", 400, "unresolved", "failure", false],
       [invalidPath, "getNamespace", "GET", 400, "unresolved", "failure", false],
       [refused, "listNamespaces", "GET", 401, "unresolved", "denied", false],
+      [nativeAdminRefused, "getAgentNativeAdmin", "GET", 401, "unresolved", "denied", false],
+      [sessionRead, "getAuthSession", "GET", 200, "unresolved", "success", false],
+      [invalidKey, "createServiceKey", "POST", 400, "unresolved", "failure", false],
+      [issuedKey, "createServiceKey", "POST", 201, principal.id, "success", true],
+      [blockedKey, "createServiceKey", "POST", 503, principal.id, "failure", false],
+      [revokedKey, "revokeServiceKey", "DELETE", 200, principal.id, "success", true],
       [agentRead, "getAgent", "GET", 200, principal.id, "success", true, agentResource],
       [agentHead, "getAgent", "HEAD", 200, principal.id, "success", true, agentResource],
       [secretRead, "getSecret", "GET", 200, principal.id, "success", true, secretResource],
@@ -287,6 +402,22 @@ test(
         assert.deepEqual(admission.details, { operationId, method });
       }
     }
+    // Unmatched paths (404) and unsupported methods (405) must not write unauthenticated audit rows.
+    assert.deepEqual(forRequest(unmatched), []);
+    assert.deepEqual(forRequest(methodNotAllowed), []);
+    for (const [response, action] of [
+      [issuedKey, "openclaw.auth.service-keys.create"],
+      [revokedKey, "openclaw.auth.service-keys.revoke"],
+    ] as const) {
+      const requestRecords = forRequest(response);
+      assert.ok(
+        requestRecords.some(
+          (event) => event.action === action && event.details?.serviceKeyId === keyId,
+        ),
+        action,
+      );
+      assert.equal(JSON.stringify(requestRecords).includes(issuedKey.json().data.key), false);
+    }
     assert.ok(
       forRequest(created).some(
         (event) =>
@@ -317,6 +448,106 @@ test(
     assert.equal(
       forRequest(refusedDuringOutage).some((event) => event.kind === "api_request"),
       false,
+    );
+
+    // Recovery read and replacement routes must record request admission and fail closed without it.
+    const recoveryRead = await inject("GET", "/api/auth/recovery");
+    assert.equal(recoveryRead.statusCode, 403, recoveryRead.body);
+    const recoveryReplace = await inject("POST", "/api/auth/recovery", {
+      userId: "user-next",
+      expectedCurrentUserId: "user-current",
+      expectedVersion: 1,
+    });
+    assert.equal(recoveryReplace.statusCode, 403, recoveryReplace.body);
+    const recoveryRecords = await state.transact((unit) => unit.audit.list());
+    for (const [response, operationId, method] of [
+      [recoveryRead, "getAuthRecovery", "GET"],
+      [recoveryReplace, "replaceAuthRecovery", "POST"],
+    ] as const) {
+      const matched = recoveryRecords.filter(
+        (event) =>
+          event.kind === "api_request" && event.requestId === response.headers["x-request-id"],
+      );
+      assert.deepEqual(
+        matched.map(({ action }) => action).sort(),
+        [admittedAction, resultAction],
+        operationId,
+      );
+      const admitted = matched.find(({ action }) => action === admittedAction);
+      assert.equal(admitted?.actorId, principal.id, operationId);
+      assert.deepEqual(admitted?.details, { operationId, method });
+    }
+    const serviceKeyAuditFailure = await withPool(migrationUrl, async (migrator: Pool) => {
+      const blockedRecoveryRead = await withRejectedAuditRows(
+        migrator,
+        "action <> 'openclaw.api.request.admitted'",
+        () => inject("GET", "/api/auth/recovery"),
+      );
+      const blockedRecoveryReplace = await withRejectedAuditRows(
+        migrator,
+        "action <> 'openclaw.api.request.admitted'",
+        () =>
+          inject("POST", "/api/auth/recovery", {
+            userId: "user-next",
+            expectedCurrentUserId: "user-current",
+            expectedVersion: 1,
+          }),
+      );
+      const failedKeyName = randomUUID().slice(0, 32);
+      const failedKeyCreate = await withRejectedAuditRows(
+        migrator,
+        "action <> 'openclaw.auth.service-keys.create'",
+        () => inject("POST", "/api/auth/service-keys", { ...keyInput, name: failedKeyName }),
+      );
+      const revocableKey = await inject("POST", "/api/auth/service-keys", {
+        ...keyInput,
+        name: randomUUID().slice(0, 32),
+      });
+      assert.equal(revocableKey.statusCode, 201, revocableKey.body);
+      const failedKeyRevoke = await withRejectedAuditRows(
+        migrator,
+        "action <> 'openclaw.auth.service-keys.revoke'",
+        () => inject("DELETE", `/api/auth/service-keys/${revocableKey.json().data.id}`),
+      );
+      return {
+        blockedRecoveryRead,
+        blockedRecoveryReplace,
+        failedKeyName,
+        failedKeyCreate,
+        failedKeyRevoke,
+      };
+    });
+    assert.equal(serviceKeyAuditFailure.blockedRecoveryRead.statusCode, 503);
+    assert.equal(serviceKeyAuditFailure.blockedRecoveryReplace.statusCode, 503);
+    assert.equal(serviceKeyAuditFailure.failedKeyCreate.statusCode, 503);
+    assert.equal(serviceKeyAuditFailure.failedKeyRevoke.statusCode, 503);
+    assert.equal(
+      (
+        await pool.query("SELECT id FROM occ.apikey WHERE name = $1", [
+          serviceKeyAuditFailure.failedKeyName,
+        ])
+      ).rowCount,
+      0,
+    );
+    // Service-key mutation audit failures must reach the error handler and emit http.audit_append_failed.
+    const auditFailureLogs = logs
+      .map(requireLogRecord)
+      .filter(({ event }) => event === "http.audit_append_failed");
+    assert.ok(
+      auditFailureLogs.some(
+        (entry) =>
+          entry.requestId === serviceKeyAuditFailure.failedKeyCreate.headers["x-request-id"] &&
+          entry.action === "openclaw.auth.service-keys.create" &&
+          entry.operationId === "createServiceKey",
+      ),
+    );
+    assert.ok(
+      auditFailureLogs.some(
+        (entry) =>
+          entry.requestId === serviceKeyAuditFailure.failedKeyRevoke.headers["x-request-id"] &&
+          entry.action === "openclaw.auth.service-keys.revoke" &&
+          entry.operationId === "revokeServiceKey",
+      ),
     );
 
     // This session holds the ledger write lock until the API returns. The API has
@@ -396,7 +627,7 @@ test(
 );
 
 async function checkShutdownAfterDisconnect(t: TestContext) {
-  const migrationUrl = disposableMigrationUrl();
+  const migrationUrl = apiRequestAuditMigrationUrl();
   const logs: unknown[] = [];
   const fixture = await createPostgresAgentApp(t, {
     label: "api-audit-disconnect",
