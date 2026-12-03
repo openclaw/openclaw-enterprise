@@ -1462,7 +1462,7 @@ test(
     assert.ok(diagnostic);
     assert.match(
       diagnostic,
-      /^OBSERVED Forward upgrade API availability observations \(action \d+ ms, requests 3 successful \/ 6 unsuccessful, longest gap between successful samples \d+ ms, unprobed slots \d+\)$/u,
+      /^OBSERVED Forward upgrade API availability observations \(action \d+ ms, requests 3 successful \/ 6 unsuccessful, unsuccessful before first success 0, after last success 0, longest gap between successful samples \d+ ms, unprobed slots \d+\)$/u,
     );
     assert.ok(evidence.samples.slice(1).every((sample) => !("requestId" in sample)));
     assert.equal(evidence.samples[0]?.upstreamSocketReused, true);
@@ -1527,7 +1527,7 @@ test("upgrade rehearsal diagnostics include elapsed time and preserve phase disp
       cadence: null,
       responseSummary: { successful: 1, unsuccessful: 0, maxSuccessfulResponseIntervalMs: null },
     }),
-    "OBSERVED Pending (action unknown, requests 1 successful / 0 unsuccessful, longest gap between successful samples unknown, unprobed slots unknown)",
+    "OBSERVED Pending (action unknown, requests 1 successful / 0 unsuccessful, unsuccessful before first success unknown, after last success unknown, longest gap between successful samples unknown, unprobed slots unknown)",
   );
   assert.equal(upgradeRehearsalDiagnostic("Untimed phase", {}), "PASS Untimed phase");
   assert.equal(
@@ -1538,6 +1538,56 @@ test("upgrade rehearsal diagnostics include elapsed time and preserve phase disp
     upgradeRehearsalDiagnostic("Timed phase", { disposition: "FAIL", elapsedMs: 25 }),
     "FAIL Timed phase (25 ms)",
   );
+});
+
+test("upgrade diagnostics distinguish a failed final read with the same totals and longest gap", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "oce-availability-final-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  // Moving one failure to the final read leaves the other reported measurements unchanged.
+  for (const { statuses, after } of [
+    { statuses: [200, 503, 200, 503, 200], after: 0 },
+    { statuses: [200, 503, 200, 200, 503], after: 1 },
+  ]) {
+    let index = 0;
+    const settled = Promise.withResolvers<string>();
+    let diagnostic: string | undefined;
+    const result = await measureUpgradeAvailability(
+      async () => {
+        const status = statuses[index++];
+        assert.ok(status !== undefined);
+        now += 1_000;
+        if (index === statuses.length - 1) {
+          settled.resolve("complete");
+        }
+        return { status, body: { data: { id: "original-installation" } } };
+      },
+      "original-installation",
+      directory,
+      () => settled.promise,
+      async (details) => {
+        diagnostic = upgradeRehearsalDiagnostic(
+          "Forward upgrade API availability observations",
+          details,
+        );
+      },
+    );
+    assert.equal(result, "complete");
+    const saved = JSON.parse(
+      await readFile(join(directory, "forward-api-availability.json"), "utf8"),
+    );
+    assert.deepEqual(
+      saved.samples.map((sample: { status: number }) => sample.status),
+      statuses,
+    );
+    assert.equal(
+      diagnostic,
+      "OBSERVED Forward upgrade API availability observations (action 3000 ms, requests 3 successful / 2 unsuccessful, " +
+        `unsuccessful before first success 0, after last success ${after}, ` +
+        "longest gap between successful samples 2000 ms, unprobed slots 1)",
+    );
+  }
 });
 
 test("upgrade availability accounts for stalled slots and final tails on a monotonic clock", async (t) => {
@@ -1683,8 +1733,10 @@ test("upgrade availability accounts for stalled slots and final tails on a monot
       "OBSERVED Runtime interruption and resume API availability observations " +
         (duration === 0
           ? "(action 0 ms, requests 0 successful / 2 unsuccessful, " +
+            "unsuccessful before first success n/a, after last success n/a, " +
             "longest gap between successful samples unknown, unprobed slots 1)"
           : "(action 1000 ms, requests 1 successful / 1 unsuccessful, " +
+            "unsuccessful before first success 1, after last success 0, " +
             "longest gap between successful samples unknown, unprobed slots 2)"),
     );
   }
