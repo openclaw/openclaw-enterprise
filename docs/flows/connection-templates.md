@@ -1,19 +1,19 @@
 ---
 created: "2026-11-04"
 updated: 2026-12-03
-last_updated_session: authoring-run/9ef41e15-9fb8-4c21-a0c9-3771d825aa89
+last_updated_session: authoring-run/d2fa93b2-ea46-4229-a35b-9e2937bedc9f
 ---
 
 # How OCC saves a connection template
 
 ## Overview
 
-An Installation administrator saves allowed destinations in a Static Template or saves OAuth settings in an OAuth template. OCC keeps the template identity and immutable versions in its repository. For OAuth, a person can then select a template to connect an account in a Namespace. OCC runs browser authorization, and the Token Service stores and renews the grant. Static credential enrollment and delivery are outside this flow.
+An Installation administrator saves a Static or OAuth template. When a user connects an OAuth account in a Namespace, OCC runs browser consent. TokenService stores and renews the grant. Static credential enrollment and delivery are outside this flow.
 
 ## Entry Points
 
-- An Installation administrator opens **Credentials → Connection templates** or calls the Connection Template API to manage Static Templates and OAuth templates. An administrator opens **Credential clients** to register a client with its allowed token URLs. `apps/controller/src/console/connection-templates.mts:renderConnectionTemplates` and `apps/controller/src/http/connection-templates.ts:connectionTemplateHandlers`
-- A signed-in person with permission to create a credential in the destination Namespace starts consent with an OAuth template available there. The OAuth provider returns the browser to the saved callback URL. `packages/occ/src/oauth-consent.ts:startNamespaceConnection`
+- An Installation administrator manages templates in **Credentials → Connection templates** or through the Connection Template API, and registers clients and their allowed token URLs in **Credential clients**. `apps/controller/src/console/connection-templates.mts:renderConnectionTemplates` and `apps/controller/src/http/connection-templates.ts:connectionTemplateHandlers`
+- A signed-in user with `credential_source:create` in the Namespace starts consent with an available OAuth template. The provider redirects to the saved callback. `packages/occ/src/oauth-consent.ts:startNamespaceConnection`
 
 ## Flow
 
@@ -55,9 +55,11 @@ graph TD
 
 `apps/controller/src/console/connection-templates.mts:openConnectionTemplateEditor`, `packages/occ/src/connection-administration.ts:createConnectionTemplate`, `packages/occ/src/connection-administration.ts:updateConnectionTemplate`, `packages/occ/src/state/postgres-connection-templates.ts:postgresConnectionTemplates`, and `apps/controller/src/connections/mcp-discovery.ts:discoverMcpAuthorization`
 
-The Console lists both Static Templates and OAuth templates. Its editor sends the selected authentication method and settings to the same Template API.
+The Console lists both template types. The editor sends the authentication method and settings to the same API. OCC checks Installation administration and the selected Namespace before saving.
 
-OCC checks Installation administration and the selected Namespace before saving a template. For a Static Template, it validates and canonicalizes each complete method, host, port and path row. The path uses the same validator as credential request policy matching (`packages/contracts/src/request-path.ts:validRequestPath`); PostgreSQL enforces the same grammar when it stores a version. No discovery or OAuth client is required. The repository stores version 1 with the template identity. An edit that changes settings adds an immutable version and advances the current version; a rename alone keeps the version. OCC commits each mutation with its audit record.
+For Static Templates, OCC validates and canonicalizes each complete method, host, port and path rule. Credential policies use the same path validator (`packages/contracts/src/request-path.ts:validRequestPath`). PostgreSQL enforces the same path grammar. Static Templates need no discovery or OAuth client.
+
+The repository stores the template identity and version 1. Changing settings adds an immutable version and makes it current. Renaming alone keeps the version. OCC commits each change with its audit record.
 
 For manual OAuth, OCC uses the HTTPS endpoints the administrator enters.
 **Use shared callback URL** defaults off. Enable it only for a provider that
@@ -87,17 +89,9 @@ the editor and check the catalog before continuing registration.
 
 `packages/occ/src/credential-client-administration.ts:createCredentialClient` and `packages/occ/src/state/postgres-credential-clients.ts:postgresCredentialClients`
 
-`createCredentialClient` and `rotateCredentialClient` reject calls inside `OpenClawController.transact`, including an inherited transaction context, before private operations. Their independent commits preserve the cleanup reservation or, when the caller supplies an audit event, the requested-rotation audit if a later operation fails. The HTTP handlers call these methods directly and supply audit events. `deleteCredentialClient` only stages database work for worker cleanup and remains composable.
+`createCredentialClient` and `rotateCredentialClient` reject calls inside `OpenClawController.transact`, including inherited transactions, before private operations. Independent commits preserve the cleanup reservation or the caller-supplied rotation request audit if a later step fails. HTTP handlers call both directly with audit events. `deleteCredentialClient` can run inside a transaction because it only stages database work for Worker cleanup.
 
-OCC saves the Client's scope and exact allowed HTTPS token URLs. It passes the
-URLs to the selected TokenService when registering a confidential Client.
-A public OAuth Client needs only metadata. For a confidential Client or GitHub App,
-OCC reserves the Client ID and TokenService instance before the private write.
-A Driver that needs an external store ID supplies it at this step. OCC locks the
-reservation, calls the Driver once and commits the returned receipt, publication
-and audit together. Public listings omit both private references. Rotation and
-retirement use the original object. The bundled OCC Driver derives its address
-from the Client and needs no receipt.
+OCC saves the Client's scope and exact allowed HTTPS token URLs. Public OAuth Clients need only metadata. For confidential Clients, OCC passes the URLs to the selected TokenService. Before writing private material for a confidential Client or GitHub App, OCC reserves the Client ID, TokenService instance and any Driver-supplied external store ID. OCC locks the reservation, calls the Driver once and commits the receipt, publication and audit together. Listings omit both private references. Rotation and retirement use the original object. The bundled OCC Driver derives its address from the Client and needs no receipt.
 
 OAuth2 code exchange and refresh read the current secret. The GitHub issuer
 checks the Client's scope against the Source's Namespace before it reads the
@@ -121,12 +115,7 @@ out publication and regular cleanup. In
 checks for orphans before participant cleanup. OCC releases the reservation only
 after the Driver confirms removal of the original store.
 
-For regular cleanup, OCC records `openclaw.credential_clients.cleanup` in the
-same transaction as the retry or deletion. If the Worker cannot confirm removal,
-OCC schedules a retry after 60 seconds and records `failure`. When OCC deletes
-the registration, it records `success`. The record identifies the Client by
-`credentialClientId`. The actor is unresolved because the hidden registration
-does not identify the requester.
+OCC audits regular cleanup in the same transaction as the retry or deletion. If the Worker cannot confirm removal, OCC schedules a retry after 60 seconds and records `failure`. Deleting the registration records `success`. Both `openclaw.credential_clients.cleanup` events identify the Client by `credentialClientId`. The actor is unresolved because the hidden registration does not identify the requester.
 
 ### 3. Authorize the account in the browser
 
@@ -219,6 +208,8 @@ Built-in Codex device login uses no Connection Template. See the [Credential sou
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-03 05:08: Shorten the template and client setup trace. (authoring-run/d2fa93b2-ea46-4229-a35b-9e2937bedc9f - 7059d4f6eb5f5099bcab798e863b2bbb54b1fd0d)
 
 - 2026-12-03 02:03: Preserve an outstanding delivery retry when a partial Codex refresh keeps the access version. (authoring-run/9ef41e15-9fb8-4c21-a0c9-3771d825aa89 - 1a4bf83ed2bee237793fbfb3d05605b07b5f2177)
 
