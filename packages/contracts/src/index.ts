@@ -1924,7 +1924,10 @@ export {
   isAllowedSecretBindingDestination,
   normalizeSecretBindings,
 } from "./secret-bindings.ts";
-export { isOpenClawBlockedEnvironmentVariable } from "./openclaw-host-env-policy.ts";
+export {
+  isOpenClawBlockedEnvironmentVariable,
+  normalizeOpenClawConfigEnvironmentKey,
+} from "./openclaw-host-env-policy.ts";
 
 export * from "./api/common.ts";
 export {

@@ -4955,6 +4955,35 @@ export class PostgresPlatformState implements PlatformStateStore {
             );
           }
         }
+        // Hold the direct and Plugin Template versions the same way, in ID order, without waiting.
+        const frozenTemplates = new Map<string, number>();
+        for (const { connectionTemplate } of revision.credentialSources ?? []) {
+          if (connectionTemplate === undefined) {
+            continue;
+          }
+          const { id, version } = connectionTemplate;
+          if ((frozenTemplates.get(id) ?? version) !== version) {
+            throw new ResourceStateConflictError(
+              "A Connection Template changed during deployment. Review the Agent before deploying.",
+            );
+          }
+          frozenTemplates.set(id, version);
+        }
+        if (frozenTemplates.size > 0) {
+          const ids = [...frozenTemplates.keys()].sort();
+          const pinned = await client.query(
+            `SELECT t.id FROM occ.connection_templates AS t
+               JOIN unnest($1::text[], $2::int[]) AS frozen(id, version)
+                 ON frozen.id = t.id AND frozen.version = t.current_version
+              ORDER BY t.id COLLATE "C" FOR SHARE OF t SKIP LOCKED`,
+            [ids, ids.map((id) => frozenTemplates.get(id))],
+          );
+          if (pinned.rowCount !== ids.length) {
+            throw new ResourceStateConflictError(
+              "A Connection Template changed or is being edited. Retry, or review the Agent before deploying.",
+            );
+          }
+        }
         const owner = await agents.findAgent(revision.namespaceId, revision.agentId);
         if (
           owner === undefined ||
