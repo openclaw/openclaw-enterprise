@@ -1429,6 +1429,51 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
           ?.value,
         frozen.workspace.url,
       );
+      // No worker holds this delivery: a controller-only upgrade may retain the revision.
+      const disposition = (revision, signal = AbortSignal.timeout(2_000)) =>
+        fixture.driver.repositoryWorkerRestartDisposition(revision, signal);
+      assert.equal(await disposition(fixture.revision), "not-applicable");
+      assert.equal(await disposition(fixture.revision, AbortSignal.abort()), "unknown");
+      const { driver, bindings } = fixture.revision.repositoryCredentials;
+      assert.equal(
+        await disposition({
+          ...fixture.revision,
+          repositoryCredentials: { driver, bindings, deadlineWallMs: 1 },
+        }),
+        "unknown",
+        "a session-backed revision has no OpenShell owner here",
+      );
+      assert.equal(
+        await disposition({
+          ...fixture.revision,
+          credentialDeployment: {
+            ...fixture.revision.credentialDeployment,
+            driver: { ...registration.ref, configurationId: "b".repeat(64) },
+          },
+        }),
+        "unknown",
+        "another credential delivery registration is not this owner",
+      );
+      assert.equal(
+        await disposition({
+          ...fixture.revision,
+          credentialDeployment: {
+            ...fixture.revision.credentialDeployment,
+            proxyDriverId: "other",
+          },
+        }),
+        "unknown",
+        "another Credential Proxy is not this owner",
+      );
+      const implementation = Object.getOwnPropertyDescriptor(sandbox, "implementation");
+      Object.defineProperty(sandbox, "implementation", { value: "strands-box" });
+      assert.equal(await disposition(fixture.revision), "unknown", "only OpenShell is assessed");
+      Object.defineProperty(sandbox, "implementation", implementation);
+      const [key, namespace] = [...fixture.objects].find(([, value]) => value.kind === "Namespace");
+      fixture.objects.delete(key);
+      assert.equal(await disposition(fixture.revision), "unknown", "the Namespace must be owned");
+      fixture.objects.set(key, namespace);
+      assert.equal(await disposition(fixture.revision), "not-applicable");
     });
   }
 });

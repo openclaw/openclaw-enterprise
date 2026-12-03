@@ -7056,6 +7056,16 @@ export class KubernetesComputeDriver implements ComputeDriver {
           const namespace = await this.ownedRepositoryNamespace(revision);
           return namespace !== undefined && !signal.aborted ? "not-applicable" : "unknown";
         }
+        if (isNativeStagedRepositoryRevision(revision)) {
+          // OpenShell delivers Source-backed Git like the model credential: custody, the
+          // Gateway Provider and policy, and withdrawal state outlive the worker. Box differs.
+          this.validateExecutionAdmission(revision, "stored");
+          if (this.sandboxDriverForRevision(revision)?.implementation !== "openshell") {
+            return "unknown";
+          }
+          const namespace = await this.ownedRepositoryNamespace(revision);
+          return namespace !== undefined && !signal.aborted ? "not-applicable" : "unknown";
+        }
         const owned = await this.repositoryAccessContext(revision, signal);
         return owned?.access.repositoryWorkerRestartDisposition?.(owned.context) ?? "unknown";
       });
