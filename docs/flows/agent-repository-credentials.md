@@ -119,14 +119,14 @@ graph TD
 
 Without a registry, `packages/occ/src/github-administration.ts:createGitHubAdministration`
 checks Installation authority. TokenService verifies the supplied key before registration.
-For a stored Client, `packages/occ/src/github-discovery.ts:discoverGitHubRepositories`
-checks the approved account. TokenService signs in OCC, lists repositories with a
-temporary metadata token and revokes it.
+`packages/occ/src/github-discovery.ts:discoverGitHubRepositories` checks the account.
+TokenService signs in OCC, lists repositories and revokes the temporary metadata token.
 
 `apps/controller/src/composition/live-repository-policy.ts:composeLiveRepositoryPolicy`
-projects approved limits and Namespace assignments into the built-in evaluator.
-An administrator sets the Client and account. The editor selects by name.
-OCC checks IDs, names and rights again at deployment, even on reuse.
+applies Namespace grants and [optional limits across Clients](../reference/repository-credentials/access-levels.md#optional-installation-limit-across-clients).
+After discovery, `packages/occ/src/agent-drafts.ts:prepareUpdateAgent` holds
+session and IAM authority through the save. Deployment rechecks IDs, names
+and permissions even on reuse.
 On saved or observed loss, `packages/occ/src/github-withdrawal.ts:withdrawGitHubRepositoryAccess`
 records [withdrawal](../reference/credential-sources/withdrawal.md) for affected queued
 and active revisions. OpenShell renewal runs independently.

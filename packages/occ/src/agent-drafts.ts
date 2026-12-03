@@ -122,6 +122,7 @@ interface AgentDraftDependencies {
     | "validateRepositoryClientSelection"
     | "reviewRepositoryDraft"
     | "lockLiveReview"
+    | "usesLiveGitHubPolicy"
   >;
   readonly validateSavedAgentTopology: ReturnType<typeof createSavedAgentTopologyValidator>;
   readonly pluginDrivers: () => readonly PluginDriver[];
@@ -848,7 +849,13 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
       input.repositoryAccess,
     );
     const save = async (state: PlatformUnitOfWork) => {
-      if (input.repositoryStandingApproval !== undefined) {
+      // Discovery can outlive the session. Hold authority before taking the
+      // Namespace lock, including when this edit clears the assigned account.
+      if (
+        input.repositoryStandingApproval !== undefined ||
+        (input.repositoryAccess !== undefined &&
+          dependencies.repositoryPolicy.usesLiveGitHubPolicy())
+      ) {
         await dependencies.authority.holdAuthority(state);
       }
       const target = {

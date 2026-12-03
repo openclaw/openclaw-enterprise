@@ -4158,9 +4158,8 @@ for (const [name, scenario] of boxGitCases) {
 
 function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
   return async (t: TestContext) => {
-    const { controller, createApp, inject, principal, state, pool } = await createPostgresAgentApp(
-      t,
-      {
+    const { controller, createApp, inject, principal, state, pool, adminAccount } =
+      await createPostgresAgentApp(t, {
         label: "strands-box-github-pr-and-apis",
         authSecret: "strands-box-github-pr-and-apis-secret",
         requestAudit: true,
@@ -4173,8 +4172,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             ...args: Parameters<ReturnType<typeof createPostgresAuthAccountProvisioner>>
           ) => provision(...args),
         },
-      },
-    );
+      });
     const provision = createPostgresAuthAccountProvisioner({
       state,
       installationId: controller.installation.id,
@@ -4543,6 +4541,32 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         configurationId: configRes.json().data.id,
         repositoryAccess,
       });
+      if (scenario.when === "queued") {
+        // Sign out this administrator while GitHub is preparing the discovery
+        // token. The pending save must not assign the account to future editors.
+        const admin = await signInToControllerApp(active.app, adminAccount);
+        const headers = { host: new URL(admin.origin).host, ...authenticatedHeaders(admin) };
+        beforeIssue = async () => {
+          const logout = await active.app.inject({
+            method: "POST",
+            url: "/api/auth/sign-out",
+            headers,
+            payload: {},
+          });
+          assert.equal(logout.statusCode, 200, logout.body);
+        };
+        const refused = await active.app.inject({
+          method: "PATCH",
+          url: agentPath,
+          headers,
+          payload: body(assigned),
+        });
+        beforeIssue = undefined;
+        assert.equal(refused.statusCode, 403, refused.body);
+        const unchanged = await active.request("GET", agentPath);
+        assert.equal(unchanged.statusCode, 200, unchanged.body);
+        assert.equal(unchanged.json().data.repositoryAccess, undefined);
+      }
       const assignedResponse = await active.request("PATCH", agentPath, body(assigned));
       assert.equal(assignedResponse.statusCode, 200, assignedResponse.body);
       // A separate Namespace editor can select an approved repository but cannot
