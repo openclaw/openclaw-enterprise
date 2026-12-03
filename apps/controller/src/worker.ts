@@ -1875,9 +1875,22 @@ export class ControllerWorker {
         const claim = await this.queue.claim();
         this.claimedLastPass = claim !== undefined;
         if (claim !== undefined) {
+          claimed = claim;
+          if (this.stopping) {
+            // Shutdown raced the claim. No work has started, so return its attempt without
+            // replacing earlier reconciliation evidence. Cleanup at the cap may not have
+            // spent an attempt and cannot exhaust its retries; leave that claim to recovery.
+            if (!isRepositoryCleanupWork(claim) || claim.attemptCount < this.maxAttempts) {
+              await this.queue.defer(
+                claim,
+                { code: "WORKER_STOPPING" },
+                { delayMs: 1, recordEvidence: false },
+              );
+            }
+            break;
+          }
           this.claimedPassesSinceSweep += 1;
           this.workOrigins.set(claim, performance.now() - claim.ageMs);
-          claimed = claim;
           const started = process.hrtime.bigint();
           this.passOutcome = "error";
           this.preparedThisPass = undefined;
@@ -6790,7 +6803,9 @@ export class ControllerWorker {
       );
       if (
         withdrawal?.state === "revoked" &&
-        (consumer.kind === "plugin" || consumer.kind === "repository")
+        (consumer.kind === "plugin" ||
+          consumer.kind === "repository" ||
+          consumer.kind === "credential_source")
       ) {
         continue;
       }

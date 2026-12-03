@@ -59,6 +59,7 @@ export const EditStaticTemplate = story("credentialsStaticTemplateEdit");
 export const GoogleOAuthTemplate = story("credentialsGoogleTemplate");
 export const UnconfirmedTemplateSave = story("credentialsUnconfirmedTemplate");
 export const ManualOAuthTemplate = story("credentialsManualTemplate");
+export const ManualOAuthTemplateMethods = story("credentialsManualTemplateMethods");
 export const ManualSharedCallback = story("credentialsManualSharedCallback");
 export const McpWithoutIssuer = story("credentialsMcpWithoutIssuer");
 export const ChooseTemplateAvailability = story("credentialsTemplateWithoutNamespace");

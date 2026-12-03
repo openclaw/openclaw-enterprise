@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
 updated: 2026-12-03
-last_updated_session: authoring-run/61e3aebc-6430-4e52-853a-60647b5d584f
+last_updated_session: authoring-run/490234e1-0459-40a1-a651-2a7bb20e748b
 ---
 
 # Console Agent editing and runtime requests
@@ -150,24 +150,20 @@ Channels can replace bindings if all denied Secrets have Slack token names.
 Read-only drafts say so and omit the checklist without `deploy`.
 
 **Plugins** (`agents/plugin-fields.mts:createPluginFields`) reports access failures
-immediately. Unsupported-policy warnings and JSON guidance wait until
-**Checking plugin catalog availability…** ends.
+immediately. Unsupported-policy warnings and JSON guidance wait for the catalog check.
 
-An untouched picker can switch to **Available**. Choosing **Available** keeps
-an outstanding first-page load. Choosing **Configured** cancels it. Searches
-wait for the catalog. Closing keeps the query, though discovery can prefetch
-an empty query. On **Configured**, filters and open plugins survive name updates
-and reopening.
+The picker can switch to **Available** automatically. Choosing **Available** preserves
+a pending first page. **Configured** cancels it. Searches wait for discovery. Closing
+keeps the query even if discovery prefetches an unfiltered page. **Configured** keeps
+filters and open plugins across reopening and name updates. When names arrive, focus
+stays on **Enable plugin** or **Back to plugins**.
 
-`agents/plugins.mts:savePlugins` rereads the Agent before PATCH without locking it.
-If Agent, Namespace, Configuration, selections, or approvers differ from the editor
-baseline, it sends no write. The editor clears the draft only when the response
-confirms identity and submitted settings. The page rebuilds from that response,
-including any Stop or deployment since page load.
-**Reload plugin selections** discards the draft and rereads the Agent without
-repeating PATCH. Success rebuilds the editor from saved settings. Failure reopens
-the draft page. The Plugin Driver
-validates the selections before deployment [snapshots the saved settings](../agent-plugins.md).
+`agents/plugins.mts:savePlugins` rereads without locking. Changes to the Agent,
+Namespace, Configuration, selections or approvers block PATCH. Only a response
+confirming identity and submitted settings clears the draft. The page reflects
+intervening stops and deployments. **Reload plugin selections** discards edits and
+rereads without PATCH. Success restores saved settings. Failure reopens the draft page.
+The Plugin Driver validates selections before deployment [snapshots saved settings](../agent-plugins.md).
 
 **Repositories** uses `createRepositoryFields` with exact-Agent discovery and
 PATCHes `repositoryAccess`. Unsaved edits also block tabs; failed discovery leaves
@@ -263,6 +259,10 @@ source**. Pending access survives navigation and holds deployment until confirme
 members' unverified grants do not. Administrator Namespace IAM denials also hold deployment.
 Admission remains authoritative; confirmed access does not prove provider readiness.
 
+Direct Save refuses a changed list on reread and asks for **Reload direct API credentials**.
+After PATCH, known members skip grants. Refresh, deletion or session expiry (401) stops further
+requests. The list stays saved and the warning groups Sources by next step.
+
 Authentication and JSON Save preflight 403 call `detail.mts:retireSaveRead`. The shell's
 `onProtectedReadDenied` clears that Agent's scoped drafts and retires its view before
 completion handlers run. The causal receipt and request ID remain; history cannot restore data. Binding preflight uses the same boundary. Retry receipts preserve
@@ -334,11 +334,6 @@ Moved to [Agent stop and deletion](agent-stop-and-deletion.md#8-confirm-deletion
 
 ## Changelog
 
-- 2026-12-03 08:19: Preserve pending plugin load. (authoring-run/61e3aebc-6430-4e52-853a-60647b5d584f - 5774ef656fc3eccc4e6da0278a9902f96c4ed930)
-
-- 2026-11-30 14:02: Protect proxy drafts. (authoring-run/0ffb8917-a4a3-4954-a4dc-804964e58b67 - e49236002a17ef0283e34cef99c6c966cd7a58b1)
-
-- 2026-11-29 19:35: Selection freshness and cleanup polls. (authoring-run/4d4edc1f-7036-4717-b1fd-1dc18806010a - f2fd88d2be10fad32a68b461af4e4e144b431f8c)
-- 2026-11-25 03:23: Version notices. (authoring-run/d934978e-9431-406a-9237-dbffc2d7d88b - 6850c03bd0f10b154eed337d8598417d53b62499)
+- 2026-12-03 12:59: Guard direct grants. (authoring-run/490234e1-0459-40a1-a651-2a7bb20e748b - 02eab1431fb911bed892db6b636d98df20497915)
 
 [Console Agent editing documentation history](agent-editing/history.md) preserves the older dated entries.

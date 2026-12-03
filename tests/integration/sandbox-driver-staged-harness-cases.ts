@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { spawn, spawnSync, type ChildProcess, type SpawnSyncReturns } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -73,6 +74,15 @@ import {
   runtimeSandboxFixture,
 } from "./sandbox-driver-startup-orchestration.ts";
 import { workspaceGatewayClient } from "./sandbox-workspace-gateway-fixture.ts";
+
+const SANDBOX_FIXTURE_ID = "11111111-1111-4111-8a11-11111111111a";
+
+// Captured from the pre-direct launcher. Pin the serialized command, including its
+// wrapper and packed arguments, because the Gateway persists those bytes on creation.
+function assertRetainedCommand(command: unknown, expected: string): void {
+  assert.ok(Array.isArray(command));
+  assert.equal(createHash("sha256").update(JSON.stringify(command)).digest("hex"), expected);
+}
 
 export async function verifyStagedModelPolicyObservation(
   t: TestContext,
@@ -165,7 +175,7 @@ export async function verifyStagedModelPolicyObservation(
   let loaded: Record<string, unknown> = {};
   gateway.createSandbox = async (request) => {
     const sandbox = storedSandbox(request, {
-      id: "sandbox-fixture",
+      id: SANDBOX_FIXTURE_ID,
       resourceVersion: "1",
       phase: "SANDBOX_PHASE_READY",
     });
@@ -176,8 +186,16 @@ export async function verifyStagedModelPolicyObservation(
   gateway.getService = async (_workspace, name) =>
     harnessService(name, "", "http://codex.example.test:8080/");
   await driver.ensureNamespace(context);
-  await driver.provisionStagedHarness(context);
+  const modelTarget = await driver.provisionStagedHarness(context);
   const sandbox = [...gateway.sandboxes.values()][0]!;
+  if (mode === "service") {
+    assertRetainedCommand(
+      sandbox.spec!.command,
+      "75de41052399dd8e92105559b7cb38cab5a183a5c22c9e85543e1b3c4ad9fdc8",
+    );
+    assert.deepEqual(await driver.provisionStagedHarness(context), modelTarget);
+    assert.strictEqual(gateway.sandboxes.get(sandbox.name), sandbox);
+  }
   const idle = sandbox.spec!.policy as Record<string, unknown> & {
     network_policies: Record<string, unknown>;
   };
@@ -860,9 +878,17 @@ ${NATIVE_WORKER_ENTRYPOINT}
     assert.equal(gateway.sandboxes.size, 0);
     return;
   }
-  await driver.provisionStagedHarness(repositoryContext);
+  const repositoryTarget = await driver.provisionStagedHarness(repositoryContext);
   const repositorySandboxName = driver.harnessResource(repositoryContext).resourceName;
   const repositorySandbox = gateway.sandboxes.get(repositorySandboxName)!;
+  if (mode === "service") {
+    assertRetainedCommand(
+      repositorySandbox.spec!.command,
+      "d322f829d40f33ca45deb35414a23f1ff19139d5ee0475ed5713a9db1b0ed6e6",
+    );
+    assert.deepEqual(await driver.provisionStagedHarness(repositoryContext), repositoryTarget);
+    assert.strictEqual(gateway.sandboxes.get(repositorySandboxName), repositorySandbox);
+  }
   const repositoryProvider = openShellCredentialProviderName(repositoryBinding);
   const idleProviders = repositorySandbox.spec!.providers;
   assert.ok(Array.isArray(idleProviders));
@@ -1040,11 +1066,14 @@ ${NATIVE_WORKER_ENTRYPOINT}
 export async function verifyStagedCodexAccountProjection(t: TestContext): Promise<void> {
   await verifyCodexAccountLaunch(t);
   await verifyCodexAccountLaunch(t, openShellSourceCredentialEnvironment("cs_codex_fixture"));
+  // The supervisor used for revisions with direct bindings carries the same account.
+  await verifyCodexAccountLaunch(t, openShellSourceCredentialEnvironment("cs_codex_fixture"), true);
 }
 
 async function verifyCodexAccountLaunch(
   t: TestContext,
   runtimeEnvironment?: string,
+  forwardDirectPlaceholders = false,
 ): Promise<void> {
   const account = { accountId: "account-fixture", planType: "business", isFedramp: false };
   const home = await temporaryDirectory(t, "staged-codex-account-");
@@ -1064,7 +1093,11 @@ async function verifyCodexAccountLaunch(
     undefined,
   );
   const nodeArgs = launch.slice(RUNTIME_WRAPPER_COMMAND.indexOf("node") + 1);
-  const launcher = stagedHarnessSupervisor([process.execPath, ...nodeArgs]);
+  const launcher = stagedHarnessSupervisor(
+    [process.execPath, ...nodeArgs],
+    undefined,
+    forwardDirectPlaceholders,
+  );
   const supervisor = spawn(process.execPath, ["-e", launcher], {
     env: {
       ...process.env,
@@ -1630,7 +1663,7 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<Record<s
   const context = { ...fixture.context, revision, requirements: fixture.requirements };
   gateway.createSandbox = async (request) => {
     const sandbox = storedSandbox(request, {
-      id: "sandbox-fixture",
+      id: SANDBOX_FIXTURE_ID,
       resourceVersion: "1",
       serviceUrls: {},
     });
@@ -1694,7 +1727,7 @@ export async function verifyStagedHarnessActivation(t: TestContext): Promise<voi
   const freshPlugin = "openshell:resolve:env:v2_GOG_ACCESS_TOKEN";
   const gateway = workspaceGatewayClient();
   const configuration = openShellWorkspaceHarnessConfiguration();
-  const driver = openShellDriver(gateway, {
+  const driverConfiguration = {
     ...configuration,
     policy: {
       ...configuration.policy,
@@ -1714,7 +1747,8 @@ export async function verifyStagedHarnessActivation(t: TestContext): Promise<voi
         },
       ],
     },
-  });
+  };
+  const driver = openShellDriver(gateway, driverConfiguration);
   const fixture = runtimeSandboxFixture(driver, { harnessId: "openclaw" });
   fixture.requirements.credentialAttachments = [];
   fixture.requirements.environment.push({ name: "MARKER", value: marker });
@@ -1917,7 +1951,7 @@ ${NATIVE_WORKER_ENTRYPOINT}
     });
     exited = once(supervisor, "exit");
     const record = storedSandbox(request, {
-      id: "sandbox-fixture",
+      id: SANDBOX_FIXTURE_ID,
       resourceVersion: "1",
       phase: "SANDBOX_PHASE_PROVISIONING",
       serviceUrls: {},
@@ -2281,12 +2315,84 @@ ${NATIVE_WORKER_ENTRYPOINT}
     true,
   );
   const target = await driver.provisionStagedHarness(context);
-  assert.equal(target.sandboxId, "sandbox-fixture");
+  assert.equal(target.sandboxId, SANDBOX_FIXTURE_ID);
   // The next worker may find the idle Sandbox if creation succeeded before Compute
   // recorded its identity. It must adopt that exact Sandbox before any Provider attachment.
+  const retained = [...gateway.sandboxes.values()][0]!;
+  const retainedCommand = retained.spec!.command;
+  assert.ok(Array.isArray(retainedCommand));
+  assertRetainedCommand(
+    retainedCommand,
+    "901d7aa193da1648c2c1455c04ccf61e50e46a0c7b0a69b8723d71657fa98013",
+  );
+  gateway.sandboxes.set(retained.name, {
+    ...retained,
+    spec: { ...retained.spec!, command: [...retainedCommand, "foreign-argument"] },
+  });
+  await assert.rejects(driver.provisionStagedHarness(context), {
+    diagnosticCode: "OPENSHELL_SANDBOX_OWNERSHIP_MISMATCH",
+  });
+  gateway.sandboxes.set(retained.name, retained);
   const recovered = await driver.provisionStagedHarness(context);
   assert.deepEqual(recovered, target);
   assert.deepEqual(events, ["create-idle"]);
+  // Maintenance never provisions the retained target again (audit turned on again, a replaced
+  // Gateway grant), so audit binds that exact live Sandbox and nothing else.
+  const audited: string[] = [];
+  const auditing = openShellDriver(gateway, driverConfiguration, {
+    bind: async (bound, sandboxId) => {
+      assert.equal(bound.id, revision.id);
+      audited.push(sandboxId);
+    },
+    unbind: async () => assert.fail("enrollment never unbinds"),
+  });
+  await auditing.enrollStagedHarnessAudit(context, target.sandboxId);
+  assert.deepEqual(audited, [target.sandboxId]);
+  await assert.rejects(
+    auditing.enrollStagedHarnessAudit(context, "sandbox-replaced"),
+    /staged Sandbox target is unavailable/,
+  );
+  await driver.enrollStagedHarnessAudit(context, "sandbox-replaced");
+  assert.deepEqual(audited, [target.sandboxId], "audit off or a replaced target binds nothing");
+  // Non-UUID live.id values (including uppercase UUIDs) must be refused before bind().
+  const savedSandbox = [...gateway.sandboxes.values()][0]!;
+  try {
+    for (const invalidId of ["sandbox-fixture", SANDBOX_FIXTURE_ID.toUpperCase()]) {
+      gateway.sandboxes.set(savedSandbox.name, { ...savedSandbox, id: invalidId });
+      await assert.rejects(
+        auditing.enrollStagedHarnessAudit(context, invalidId),
+        /OpenShell returned no revision-owned Sandbox ID for audit\./,
+      );
+    }
+  } finally {
+    gateway.sandboxes.set(savedSandbox.name, savedSandbox);
+  }
+  assert.deepEqual(audited, [target.sandboxId], "invalid Sandbox IDs must never bind");
+  // gRPC PERMISSION_DENIED during enrollment maps through gatewayIdentityRefusal.
+  const originalGetSandbox = gateway.getSandbox;
+  gateway.getSandbox = async () => {
+    throw Object.assign(new Error("7 PERMISSION_DENIED: denied"), {
+      code: 7,
+      details: "denied",
+    });
+  };
+  try {
+    await assert.rejects(
+      auditing.enrollStagedHarnessAudit(context, target.sandboxId),
+      (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.equal(error.name, "SandboxGatewayUnauthorizedError");
+        assert.equal((error as { transient?: unknown }).transient, false);
+        assert.match(
+          error.message,
+          /OpenShell refused the controller gateway identity in Workspace .*, so Sandbox .* cannot be enrolled for audit\./,
+        );
+        return true;
+      },
+    );
+  } finally {
+    gateway.getSandbox = originalGetSandbox;
+  }
   assert.equal(
     [...gateway.sandboxes.values()][0]!.annotations["openclaw.dev/configuration-id"],
     revision.configurationId,

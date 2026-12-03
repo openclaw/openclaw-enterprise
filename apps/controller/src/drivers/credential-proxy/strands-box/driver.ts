@@ -112,7 +112,7 @@ function isValidExpiry(value: unknown): value is string {
 }
 
 function isRotatingSourceType(sourceType: string | undefined): boolean {
-  return sourceType === "github-app-installation";
+  return sourceType === "github-app-installation" || sourceType === "oauth2-refresh-token";
 }
 
 function bindingSourceType(
@@ -181,6 +181,19 @@ function readRefreshTokens(secret: V1Secret | undefined): Record<string, Refresh
   return out;
 }
 
+// stock-stage and stock-credsd limit the mounted JSON bytes, before Kubernetes base64 encoding.
+const MAX_PROJECTION_BYTES = 64 * 1024;
+
+function projectionData(file: "material.json" | "tokens.json", payload: object) {
+  const bytes = Buffer.from(JSON.stringify(payload));
+  if (bytes.length > MAX_PROJECTION_BYTES) {
+    throw new ResourceStateConflictError(
+      `Strands Box ${file} exceeds ${MAX_PROJECTION_BYTES} bytes.`,
+    );
+  }
+  return { [file]: bytes.toString("base64") };
+}
+
 function material(
   target: Target,
   expected: CredentialDeploymentConfiguration,
@@ -225,7 +238,7 @@ function material(
     },
     type: "Opaque",
     immutable: true,
-    data: { "material.json": Buffer.from(JSON.stringify(payload)).toString("base64") },
+    data: projectionData("material.json", payload),
   };
 }
 
@@ -254,21 +267,26 @@ function matchesSecret(secret: V1Secret, desired: ReturnType<typeof material>) {
 }
 
 // The immutable Pod-owned Secret records the intended versions and a one-time
-// proof key. The launcher's HMAC proves it read this Secret's exact model value
+// proof key. The launcher's HMAC proves it read this Secret's exact static values
 // for the current diagnostic challenge without exposing secret bytes on the wire.
 function matchesLauncher(
   status: NonNullable<Target["status"]>,
   versions: Record<string, string>,
   proofKey: string,
-  modelCredential: string,
+  staticDeliveries: readonly Pick<DeliveryEntry, "sourceId" | "value">[],
 ) {
-  if (!isDeepStrictEqual(status.versions, versions)) {
+  if (staticDeliveries.length === 0 || !isDeepStrictEqual(status.versions, versions)) {
     return false;
   }
-  const proof = createHmac("sha256", Buffer.from(proofKey, "hex"))
-    .update(status.challenge)
-    .update(modelCredential)
-    .digest();
+  const hmac = createHmac("sha256", Buffer.from(proofKey, "hex")).update(status.challenge);
+  if (staticDeliveries.length === 1) {
+    hmac.update(staticDeliveries[0]!.value);
+  } else {
+    for (const entry of staticDeliveries) {
+      hmac.update("\0").update(entry.sourceId).update("\0").update(entry.value);
+    }
+  }
+  const proof = hmac.digest();
   const reported = Buffer.from(status.materialProof, "hex");
   return proof.length === reported.length && timingSafeEqual(proof, reported);
 }
@@ -339,10 +357,13 @@ function inspectMaterial(
     ({ consumer }) => consumer.kind === "model",
   )?.sourceRef.id;
   const modelDelivery = deliveries.find((entry) => entry.sourceId === modelSourceId);
-  if (!modelDelivery) {
+  const staticDeliveries = deliveries.filter(
+    (entry) => !isRotatingSourceType(bindingSourceType(context, entry.sourceId)),
+  );
+  if (!modelDelivery || !staticDeliveries.some((entry) => entry.sourceId === modelSourceId)) {
     return undefined;
   }
-  if (target.status && !matchesLauncher(target.status, versions, proofKey, modelDelivery.value)) {
+  if (target.status && !matchesLauncher(target.status, versions, proofKey, staticDeliveries)) {
     return undefined;
   }
   return { uid, deliveries, versions };
@@ -408,13 +429,19 @@ function observedRefreshTokens(target: Target, secret: V1Secret | undefined) {
 
 function rotationState(
   context: CredentialDeploymentContext,
-  { sourceRef, before }: Rotation,
+  { sourceRef, delivery, before }: Rotation,
   secret: V1Secret | undefined,
   refreshed: RefreshTokenRecord | undefined,
   status: ProjectionStatus,
 ): DeliveryState {
   if (refreshed && status.current) {
     return status.expiresAt === refreshed.expiresAt ? "current" : "changed";
+  }
+  if (bindingSourceType(context, sourceRef.id) === "oauth2-refresh-token") {
+    // Custody commits a renewal before its push reaches the Pod, and a refused push
+    // stops renewal. The Pod keeps the token it holds until that token expires.
+    const expiresAt = (refreshed ?? delivery).expiresAt;
+    return expiresAt !== undefined && Date.parse(expiresAt) > Date.now() ? "pending" : "changed";
   }
   const after = status.gitDelivery;
   if (!before || !after || (!before.pending && before.version === after.version)) {
@@ -742,6 +769,11 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
         seenSources.add(sourceId);
         const resolved = await supplied.resolveCredential();
         const rotating = isRotatingSourceType(bindingSourceType(context, sourceId));
+        if (typeof resolved.credential === "string" && !isValidSecretValue(resolved.credential)) {
+          throw new Error(
+            `Strands Box cannot deliver the value of Source ${sourceId}: it must be 16 to 4096 printable ASCII characters without spaces and must not start with strands_box_.`,
+          );
+        }
         if (
           !isValidVersion(resolved.version) ||
           !isValidSecretValue(resolved.credential) ||
@@ -985,7 +1017,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
             expiresAt: resolved.expiresAt,
           },
         };
-        const encoded = Buffer.from(JSON.stringify({ tokens })).toString("base64");
+        const data = projectionData("tokens.json", { tokens });
         if (existing) {
           if (existing.metadata?.deletionTimestamp) {
             throw new DependencyUnavailableError("The Box refresh Secret is terminating.");
@@ -1008,7 +1040,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
                   ...(existing.metadata?.uid ? { uid: existing.metadata.uid } : {}),
                   resourceVersion,
                 },
-                data: { "tokens.json": encoded },
+                data,
               },
               undefined,
               undefined,
@@ -1073,7 +1105,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
                 ...(ownerReferences ? { ownerReferences } : {}),
               },
               type: "Opaque",
-              data: { "tokens.json": encoded },
+              data,
             });
             written = true;
             break;

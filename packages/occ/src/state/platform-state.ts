@@ -523,6 +523,34 @@ export function credentialSourcesMatch(
   if (!explicit.every((sourceId, index) => frozen[index] === sourceId)) {
     return false;
   }
+  const modelSourceId =
+    owner.harnessAuth?.method === "credential_source" ? owner.harnessAuth.sourceId : undefined;
+  const expectedDirect = new Map<string, string>();
+  for (const entry of owner.credentialSources ?? []) {
+    if (entry.environment === undefined) {
+      continue;
+    }
+    if (entry.sourceId === modelSourceId || expectedDirect.has(entry.sourceId)) {
+      return false;
+    }
+    expectedDirect.set(entry.sourceId, entry.environment);
+  }
+  for (const binding of revision.credentialDeployment?.bindings ?? []) {
+    if (binding.consumer.kind !== "credential_source") {
+      continue;
+    }
+    if (
+      binding.sourceRef.namespaceId !== owner.namespaceId ||
+      binding.consumer.sourceId !== binding.sourceRef.id ||
+      expectedDirect.get(binding.consumer.sourceId) !== binding.projection.environment ||
+      !expectedDirect.delete(binding.consumer.sourceId)
+    ) {
+      return false;
+    }
+  }
+  if (expectedDirect.size !== 0) {
+    return false;
+  }
   const bindings = (revision.credentialDeployment?.bindings ?? []).filter(
     (binding) => binding.consumer.kind === "plugin",
   );
@@ -775,6 +803,8 @@ export function validStandaloneCredentialDeployment(
         !snapshot.connectionTemplate ||
         binding.consumer.sourceId !== snapshot.sourceId ||
         (auth.method === "credential_source" && snapshot.sourceId === auth.sourceId) ||
+        // Shape only: the reserved-name lists follow the OpenClaw pin, so a stored revision
+        // must stay readable after a later pin reserves its name. Admission applies the rule.
         binding.projection.environment.length > DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH ||
         !DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN.test(binding.projection.environment) ||
         credentialSourceConsumers.has(binding.consumer.sourceId) ||

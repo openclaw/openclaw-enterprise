@@ -199,7 +199,10 @@ import {
   toProtobufStruct,
 } from "../../../backends/openshell/gateway-client.ts";
 import { OpenShellServiceTransportError } from "../../../backends/openshell/service-transport.ts";
-import { RUNTIME_WRAPPER_COMMAND } from "../../compute/kubernetes/runtime-entrypoints.ts";
+import {
+  CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT,
+  RUNTIME_WRAPPER_COMMAND,
+} from "../../compute/kubernetes/runtime-entrypoints.ts";
 import { harnessWorkspacePreparationScript } from "../../compute/kubernetes/harness/workspace-preparation.ts";
 import {
   compareResourceQuantities,
@@ -306,6 +309,10 @@ export interface OpenShellSandboxDriverOptions {
 }
 
 export interface OpenShellSandboxDriverSelection {
+  readonly runtimeAudit?: {
+    bind(revision: Readonly<AgentRevision>, sandboxId: string): Promise<void>;
+    unbind(revision: Readonly<AgentRevision>): Promise<void>;
+  };
   readonly openShellGit?: OpenShellGitRuntime;
   readonly operatorOwnedKubernetesResources?: boolean;
   readonly stagedRepositoryPolicy?: boolean;
@@ -3302,6 +3309,7 @@ export class OpenShellSandboxDriver implements SandboxDriver {
   static readonly configurationContributions = configurationContributions;
   readonly networkPolicy = Object.freeze({ wildcards: true, portRanges: true, live: true });
   protected readonly options: OpenShellSandboxDriverOptions;
+  private readonly runtimeAudit: OpenShellSandboxDriverSelection["runtimeAudit"];
   private readonly backend: Backend<OpenShellGateway>;
   private readonly operatorOwnedKubernetesResources: boolean;
   private readonly stagedRepositoryPolicy: boolean;
@@ -3319,6 +3327,7 @@ export class OpenShellSandboxDriver implements SandboxDriver {
   }
 
   constructor(options: OpenShellSandboxDriverOptions, selection: OpenShellSandboxDriverSelection) {
+    this.runtimeAudit = selection.runtimeAudit;
     requireConfiguration(OpenShellSandboxDriver, options);
     this.id = nonempty(selection.id ?? "sandbox-openshell-local", "OpenShell Sandbox Driver ID");
     this.implementation = nonempty(
@@ -3719,6 +3728,7 @@ export class OpenShellSandboxDriver implements SandboxDriver {
           ...(runtimeEnvironment !== undefined && binding.consumer.kind === "plugin"
             ? { plugin: true }
             : {}),
+          ...(binding.consumer.kind === "credential_source" ? { direct: true } : {}),
         };
       },
     );
@@ -4024,9 +4034,14 @@ export class OpenShellSandboxDriver implements SandboxDriver {
       ...this.gitScopeAnnotations(context.revision),
     };
     const selector = { name: sandbox.resourceName, workspace };
+    const directBindings =
+      context.revision.credentialDeployment?.bindings.filter(
+        ({ consumer }) => consumer.kind === "credential_source",
+      ) ?? [];
     const providerEnvironment = new Set([
       WORKSPACE_NODE_SETUP_ENVIRONMENT,
       WORKSPACE_NODE_CA_ENVIRONMENT,
+      CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT,
       managedCredentialEnvironment,
       managedCredentialAliasesEnvironment,
       ...(!codex
@@ -4034,6 +4049,12 @@ export class OpenShellSandboxDriver implements SandboxDriver {
             ({ credentials }) => Object.values(credentials).map((slot) => slot.delivery.env),
           )
         : []),
+      ...directBindings.flatMap((binding) => [
+        binding.projection.environment,
+        ...(this.nativeSourceOwner
+          ? [openShellSourceCredentialEnvironment(binding.sourceRef.id)]
+          : []),
+      ]),
       ...(context.requirements.loginMode === "chatgptAuthTokens" ? ["CODEX_ACCESS_TOKEN"] : []),
       ...Object.keys(runtimeCredentialMaterial.credentials),
       ...(git ? ["GITHUB_TOKEN"] : []),
@@ -4064,6 +4085,8 @@ export class OpenShellSandboxDriver implements SandboxDriver {
                   !codex && stagedRepository
                     ? repositoryPolicy!.grants.map(({ repository }) => repository)
                     : undefined,
+                  // Adoption compares the immutable command, even after a Provider detaches.
+                  directBindings.length > 0 && (codex ? "codex" : true),
                 ),
               ),
             ],
@@ -4308,6 +4331,8 @@ export class OpenShellSandboxDriver implements SandboxDriver {
     const client = this.gatewayClientForNamespace(sandbox.namespaceName);
     const workspace = workspaceName(context.namespace);
     const selector = { name: sandbox.resourceName, workspace };
+    const enrollForAudit = (live: OpenShellSandboxResponse) =>
+      this.enrollForAudit(context.revision, live);
     const requestIds = createRequestIds(context.revision.id);
     const codex = context.revision.harness.id === "codex";
     const exposed = exposesHarnessPort(context.requirements, codex);
@@ -4388,6 +4413,7 @@ export class OpenShellSandboxDriver implements SandboxDriver {
             "OPENSHELL_HARNESS_SERVICE_INVALID",
           );
         }
+        await enrollForAudit(created);
         if (this.options.startupDelayMs !== undefined) {
           // TODO(openshell-service-readiness): Replace this bounded compatibility
           // delay when OpenShell reports that an exposed Sandbox service is ready.
@@ -4480,7 +4506,52 @@ export class OpenShellSandboxDriver implements SandboxDriver {
       }
       validateHarnessServiceUrl(service.url);
     }
+    await enrollForAudit(existing);
     return sandbox;
+  }
+
+  private async enrollForAudit(
+    revision: Readonly<AgentRevision>,
+    live: OpenShellSandboxResponse,
+  ): Promise<void> {
+    if (this.runtimeAudit === undefined) {
+      return;
+    }
+    if (
+      live.id === undefined ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(live.id) ||
+      live.annotations["openclaw.dev/namespace-id"] !== revision.namespaceId ||
+      live.annotations["openclaw.dev/agent-id"] !== revision.agentId ||
+      live.annotations["openclaw.dev/revision-id"] !== revision.id
+    ) {
+      throw new OpenShellSandboxConfigurationFailure(
+        "OpenShell returned no revision-owned Sandbox ID for audit.",
+      );
+    }
+    await this.runtimeAudit.bind(revision, live.id);
+  }
+
+  async enrollStagedHarnessAudit(context: SandboxHarnessContext, sandboxId: string): Promise<void> {
+    if (this.runtimeAudit === undefined) {
+      return;
+    }
+    this.requireStagedRevision(context);
+    const ref = this.sandboxRef(context);
+    const workspace = workspaceName(context.namespace);
+    const refused = gatewayIdentityRefusal(
+      workspace,
+      `Sandbox ${ref.resourceName} cannot be enrolled for audit`,
+    );
+    const live = await refused(() =>
+      this.gatewayClientForNamespace(ref.namespaceName).getSandbox(
+        { workspace, name: ref.resourceName },
+        context.signal,
+      ),
+    );
+    if (live === undefined || live.id !== sandboxId) {
+      throw new OpenShellSandboxConfigurationFailure("The staged Sandbox target is unavailable.");
+    }
+    await this.enrollForAudit(context.revision, live);
   }
 
   gitRuntimeProviderName(revision: Readonly<AgentRevision>): string {
@@ -5157,6 +5228,7 @@ export class OpenShellSandboxDriver implements SandboxDriver {
       if (present !== undefined) {
         await refused(() => client.deleteSandbox(selector, context.signal));
       }
+      await this.runtimeAudit?.unbind(context.revision);
       const harnessId = context.revision.harness.id;
       if (
         context.revision.harness.mode === "dedicated" &&

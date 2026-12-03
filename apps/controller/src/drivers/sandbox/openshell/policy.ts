@@ -34,7 +34,7 @@ export function isCredentialFreeAgentL4Rule(name: string, value: unknown): boole
 }
 
 /** Unknown native selectors or numeric destinations cannot be proved disjoint. */
-function openShellHostMayOverlap(candidate: string, host: string): boolean {
+export function openShellHostMayOverlap(candidate: string, host: string): boolean {
   const selector = candidate.toLowerCase().replace(/\.$/, "");
   const target = host.toLowerCase().replace(/\.$/, "");
   const wildcard = /^\*{1,2}\.[a-z0-9.-]+$/.test(selector);

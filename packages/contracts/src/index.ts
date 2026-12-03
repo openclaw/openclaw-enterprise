@@ -1924,7 +1924,10 @@ export {
   isAllowedSecretBindingDestination,
   normalizeSecretBindings,
 } from "./secret-bindings.ts";
-export { isOpenClawBlockedEnvironmentVariable } from "./openclaw-host-env-policy.ts";
+export {
+  isOpenClawBlockedEnvironmentVariable,
+  normalizeOpenClawConfigEnvironmentKey,
+} from "./openclaw-host-env-policy.ts";
 
 export * from "./api/common.ts";
 export {
@@ -1935,9 +1938,10 @@ export {
   projectAgentHttpChatAuditDetails,
   projectAgentLifecycleAuditDetails,
   type AgentAuditEntry,
-  isAgentAuditLinkedTurn,
+  isAgentAuditMessageLink,
   AGENT_AUDIT_MESSAGE_BYTES,
   type AgentAuditLinkedTurn,
+  type AgentAuditMessageLink,
   type AgentAuditMessage,
   type AgentAuditPage,
   type AgentAuditQuery,
