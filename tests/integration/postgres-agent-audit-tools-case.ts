@@ -994,7 +994,8 @@ export async function checkToolAudit(
         data: { phase: "start", name: "bash", toolCallId },
       });
     const restart = async () => {
-      codexWriter.close();
+      // Finish the old sender before reopening the shared queue.
+      await codexWriter.close();
       codexWriter = await makeProducer("codex", codexWriter.directory);
       codex = codexWriter();
     };
