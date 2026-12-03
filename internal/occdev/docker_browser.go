@@ -2,6 +2,7 @@ package occdev
 
 import (
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -33,21 +34,8 @@ func DockerBrowserEnvironment(repository string, create bool) (map[string]string
 	directory := filepath.Join(temporary, name)
 	console, agents, _ := developmentBrowserHosts(name)
 	if create {
-		err := os.Mkdir(directory, 0700)
-		if err == nil {
-			if err := writeDevelopmentTLS(directory, "browser", "OCC development browser CA", []string{console, "*." + agents}); err != nil {
-				return nil, err
-			}
-		} else if !os.IsExist(err) {
+		if err := ensureDockerBrowserTLS(directory, console, agents, writeDevelopmentTLS); err != nil {
 			return nil, err
-		}
-		if err := privateOwned(directory, true); err != nil {
-			return nil, err
-		}
-		for _, name := range []string{"browser-ca.crt", "browser-tls.crt", "browser-tls.key"} {
-			if err := privateOwned(filepath.Join(directory, name), false); err != nil {
-				return nil, err
-			}
 		}
 	}
 	return map[string]string{
@@ -58,6 +46,29 @@ func DockerBrowserEnvironment(repository string, create bool) (map[string]string
 		"OCC_DEVELOPMENT_BROWSER_TLS_KEY":           filepath.Join(directory, "browser-tls.key"),
 		"OCC_AGENT_NATIVE_ADMIN_ENABLED":            "false",
 	}, nil
+}
+
+func ensureDockerBrowserTLS(directory, console, agents string, writeTLS func(directory, prefix, subject string, hostnames []string) error) error {
+	err := os.Mkdir(directory, 0700)
+	if err == nil {
+		if err := writeTLS(directory, "browser", "OCC development browser CA", []string{console, "*." + agents}); err != nil {
+			if removeErr := os.RemoveAll(directory); removeErr != nil {
+				return errors.Join(err, fmt.Errorf("remove incomplete browser TLS directory: %w", removeErr))
+			}
+			return err
+		}
+	} else if !os.IsExist(err) {
+		return err
+	}
+	if err := privateOwned(directory, true); err != nil {
+		return err
+	}
+	for _, name := range []string{"browser-ca.crt", "browser-tls.crt", "browser-tls.key"} {
+		if err := privateOwned(filepath.Join(directory, name), false); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func dockerBrowserComposeArgs(args []string, repository, selectedFiles, separator string) []string {
