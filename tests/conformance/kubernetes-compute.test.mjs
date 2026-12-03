@@ -225,6 +225,7 @@ import {
 import {
   checkSandboxCleanupBeforeNamespaceDeletion,
   checkNamespaceDeletionPermissionHint,
+  checkNeverReadyNamespaceDeletion,
   checkRepositoryWorkloadPermissionHint,
   checkBrokerIngressDenialHasNoTenantHint,
   checkExistingNamespaceAdoption,
@@ -504,7 +505,6 @@ function dedicatedFirstDeployFixture({
   standaloneWebSearch,
   sandboxDriver,
   openShellGit,
-  credentialGatewayDriver,
   credentialDeliveryRegistration,
   images,
   servicePrincipalCredentials,
@@ -548,7 +548,6 @@ function dedicatedFirstDeployFixture({
     {
       sandboxDriver,
       ...(openShellGit === undefined ? {} : { openShellGit }),
-      credentialGatewayDriver,
       credentialDeliveryRegistration,
       nodeEnrollment,
     },
@@ -765,7 +764,7 @@ async function verifyNativeCodexStartup(t, { sourceType, loginMode, providerPat 
     bindingRef: "model",
     sourceRef: { kind: "credential_source", namespaceId: tenant.id, id: auth.sourceId },
     consumer: { kind: "model", providerId: "codex" },
-    projection: { environment: "CODEX_ACCESS_TOKEN", presentation: "bearer" },
+    projection: { environment: "CODEX_ACCESS_TOKEN" },
   };
   const captured = new Error("captured staged Codex launch");
   let requirements;
@@ -855,7 +854,15 @@ async function verifyNativeCodexStartup(t, { sourceType, loginMode, providerPat 
           allowed: grants.map(({ binary, host, ports }) => ({ binary, host, ports })),
         },
         bindings: [binding],
-        injectionPolicies: [{ bindingRef: binding.bindingRef, allowedRequests: requests }],
+        injectionPolicies: [
+          {
+            bindingRef: binding.bindingRef,
+            allowedRequests: requests.map((request) => ({
+              ...request,
+              presentation: { header: "authorization" },
+            })),
+          },
+        ],
       },
     },
   });
@@ -1000,14 +1007,13 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
         consumer: { kind: "model", providerId: harnessId === "codex" ? "codex" : "openai" },
         projection: {
           environment: harnessId === "codex" ? "CODEX_ACCESS_TOKEN" : "OPENAI_API_KEY",
-          presentation: "bearer",
         },
       };
       const repository = {
         bindingRef: "repository",
         sourceRef: { kind: "credential_source", namespaceId: tenant.id, id: "cs_git" },
         consumer: { kind: "repository" },
-        projection: { environment: "GITHUB_TOKEN", presentation: "github_repository" },
+        projection: { environment: "GITHUB_TOKEN" },
       };
       const modelRequest = {
         binary: harnessId === "codex" ? OPEN_SHELL_CODEX_BINARIES[0] : "/usr/local/bin/node",
@@ -1096,8 +1102,17 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
               bindings: [model, repository],
               networkAccessPolicy: { allowed: [modelRequest, ...repositoryRequests] },
               injectionPolicies: [
-                { bindingRef: model.bindingRef, allowedRequests: [modelRequest] },
-                { bindingRef: repository.bindingRef, allowedRequests: repositoryRequests },
+                {
+                  bindingRef: model.bindingRef,
+                  allowedRequests: [{ ...modelRequest, presentation: { header: "authorization" } }],
+                },
+                {
+                  bindingRef: repository.bindingRef,
+                  allowedRequests: repositoryRequests.map((request) => ({
+                    ...request,
+                    presentation: { header: "authorization" },
+                  })),
+                },
               ],
             },
           },
@@ -1259,7 +1274,6 @@ test("staged Compute prepares mixed model and HTTP Plugin credential projections
     consumer: { kind: "plugin", pluginId: google.id, requirement: slot, connection: "default" },
     projection: {
       environment: google.credentials[slot].delivery.env,
-      presentation: "bearer",
     },
   };
   const stagedAuth = {
@@ -1278,7 +1292,7 @@ test("staged Compute prepares mixed model and HTTP Plugin credential projections
     bindingRef: "model",
     sourceRef: { kind: "credential_source", namespaceId: tenant.id, id: stagedAuth.sourceId },
     consumer: { kind: "model", providerId: "openai" },
-    projection: { environment: "OPENAI_API_KEY", presentation: "bearer" },
+    projection: { environment: "OPENAI_API_KEY" },
   };
   let target;
   let prepared;
@@ -1411,11 +1425,15 @@ test("staged Compute prepares mixed model and HTTP Plugin credential projections
         },
         bindings,
         injectionPolicies: [
-          { bindingRef: pluginBinding.bindingRef, allowedRequests: [pluginRequest] },
+          {
+            bindingRef: pluginBinding.bindingRef,
+            allowedRequests: [{ ...pluginRequest, presentation: { header: "authorization" } }],
+          },
           {
             bindingRef: modelBinding.bindingRef,
             allowedRequests: [
               {
+                presentation: { header: "authorization" },
                 binary: modelGrant.binary,
                 host: modelGrant.host,
                 ports: modelGrant.ports,
@@ -1442,7 +1460,10 @@ test("staged Compute prepares mixed model and HTTP Plugin credential projections
             ...fixture.revision.credentialDeployment,
             bindings: [pluginBinding],
             injectionPolicies: [
-              { bindingRef: pluginBinding.bindingRef, allowedRequests: [pluginRequest] },
+              {
+                bindingRef: pluginBinding.bindingRef,
+                allowedRequests: [{ ...pluginRequest, presentation: { header: "authorization" } }],
+              },
             ],
           },
         },
@@ -1512,7 +1533,7 @@ test("staged Compute prepares an idle target, activates the Harness, and publish
     bindingRef: "model",
     sourceRef: { kind: "credential_source", namespaceId: tenant.id, id: auth.sourceId },
     consumer: { kind: "model", providerId: "openai" },
-    projection: { environment: "OPENAI_API_KEY", presentation: "bearer" },
+    projection: { environment: "OPENAI_API_KEY" },
   };
   const projection = {
     bindingRef: binding.bindingRef,
@@ -1679,7 +1700,12 @@ test("staged Compute prepares an idle target, activates the Harness, and publish
         allowed: [{ binary: grant.binary, host: grant.host, ports: grant.ports }],
       },
       bindings: [binding],
-      injectionPolicies: [{ bindingRef: binding.bindingRef, allowedRequests: [request] }],
+      injectionPolicies: [
+        {
+          bindingRef: binding.bindingRef,
+          allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
+        },
+      ],
     },
   };
   const mismatched = dedicatedFirstDeployFixture({
@@ -3641,6 +3667,11 @@ test(
 );
 
 test(
+  "a never-ready OCC-owned Namespace deletes without tenant grants or participant cleanup",
+  checkNeverReadyNamespaceDeletion,
+);
+
+test(
   "a 403 listing repository material workloads reports the tenant access hint",
   checkRepositoryWorkloadPermissionHint,
 );
@@ -4427,8 +4458,8 @@ test("non-model credential sources resolved at dispatch must match the revision'
     facets: ["networking", "filesystem", "process"],
     provisionHarness() {},
   };
-  const credentialGatewayDriver = { id: "credential-gateway", capability: "credential_gateway" };
-  const driver = new KubernetesComputeDriver(options(), { sandboxDriver, credentialGatewayDriver });
+  const credentialGatewayId = "credential-gateway";
+  const driver = new KubernetesComputeDriver(options(), { sandboxDriver });
   const source = (id) => ({
     id,
     namespaceId: tenant.id,
@@ -4437,7 +4468,7 @@ test("non-model credential sources resolved at dispatch must match the revision'
     config: {},
     secrets: {},
     ownerCapability: "credential_gateway",
-    driverId: credentialGatewayDriver.id,
+    driverId: credentialGatewayId,
     state: "ready",
     createdAt: "2026-09-26T00:00:00.000Z",
   });
@@ -4448,7 +4479,7 @@ test("non-model credential sources resolved at dispatch must match the revision'
     namespaceId: tenant.id,
     credentialSources: [first, second].map(({ id }) => ({
       sourceId: id,
-      credentialGatewayId: credentialGatewayDriver.id,
+      credentialGatewayId,
       sourceType: "bearer-token",
     })),
   };
@@ -6978,23 +7009,11 @@ test("stop and retirement end credential-source access through Sandbox cleanup",
       }
     },
   };
-  const unexpected = (method) => async () => {
-    assert.fail(`stop and retirement must not call Credential Gateway ${method}`);
-  };
-  const credentialGatewayDriver = {
-    id: "credential-gateway-stop",
-    implementation: "test/credential-gateway",
-    capability: "credential_gateway",
-    attachForRevision: unexpected("attachForRevision"),
-    attachmentStatus: unexpected("attachmentStatus"),
-    withdraw: unexpected("withdraw"),
-    removeSource: unexpected("removeSource"),
-  };
-  const driver = new KubernetesComputeDriver(options(), { sandboxDriver, credentialGatewayDriver });
+  const driver = new KubernetesComputeDriver(options(), { sandboxDriver });
   const harnessAuth = {
     method: "credential_source",
     sourceId: "cs_00000000-0000-4000-8000-000000000146",
-    credentialGatewayId: credentialGatewayDriver.id,
+    credentialGatewayId: "credential-gateway-stop",
     sourceType: "openai",
     loginMode: "api_key",
   };

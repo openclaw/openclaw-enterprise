@@ -241,6 +241,14 @@ choose **Load plugins**. Check that both tabs show the deletion message and
 request ID, and that discovery is disabled. Choose **Done** and check that
 **Plugin selections JSON** still contains the unsaved Project tracker selection.
 
+## Publish and select an imported plugin
+
+Open **Pages / Namespaces / Publish a Namespace plugin**. Choose Engineering's **Import plugin** action, select a package archive, and choose **Preview package**. Review the skills, hosted MCP server URL and excluded components. Publish the release and check the confirmation. This action requires Namespace publication access and does not require an Agent.
+
+Open **Pages / Agent detail / Select an imported release** to publish through the Agent shortcut and select **weekly-reports** in **Configure plugins**. Check the release identity and the reports server account choices. Publication does not create a credential or start an Agent.
+
+**Unsupported plugin archive** simulates an inspection error. **Plugin publication permission denied** omits the import control. These stories simulate Console requests and state transitions. They do not verify package inspection, persistence, deployment, or a working MCP call.
+
 ## Update
 
 Compare **New version in progress** (v7 deploying) with **Current version during

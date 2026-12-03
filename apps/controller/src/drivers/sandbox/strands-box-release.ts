@@ -10,38 +10,57 @@ export type LauncherStatus = {
   versions: Record<string, string>;
   released: boolean;
   challenge: string;
+  materialProof: string;
   configHash: string;
   policyHash: string;
 };
 export type Readiness = SandboxHarnessStatus & { readonly staged?: unknown };
 
-/** Accept only a launcher receipt for the single admitted Source and measured inputs. */
-export function launcherStatus(report: Readiness, source: string, policy: string, config: string) {
+/** Accept only a launcher receipt for the exact admitted Sources and measured inputs. */
+export function launcherStatus(
+  report: Readiness,
+  sources: string | readonly string[],
+  policy: string,
+  config: string,
+) {
+  const expected = [...new Set(typeof sources === "string" ? [sources] : sources)];
   let status: LauncherStatus | undefined;
   if (report.staged !== undefined) {
     const staged = asRecord(report.staged);
     const versions = asRecord(staged?.versions);
+    const validatedVersions: Record<string, string> = {};
+    const validVersions =
+      versions !== undefined &&
+      expected.length > 0 &&
+      Object.keys(versions).length === expected.length &&
+      expected.every((source) => {
+        const value = Object.hasOwn(versions, source) ? versions[source] : undefined;
+        if (typeof value !== "string" || !value.length) {
+          return false;
+        }
+        validatedVersions[source] = value;
+        return true;
+      });
     if (
       !staged ||
       typeof staged.released !== "boolean" ||
       typeof staged.challenge !== "string" ||
       !/^[a-f0-9]{64}$/u.test(staged.challenge) ||
+      typeof staged.materialProof !== "string" ||
+      !/^[a-f0-9]{64}$/u.test(staged.materialProof) ||
       staged.policyHash !== sha256Hex(policy) ||
       staged.configHash !== sha256Hex(config) ||
-      !versions ||
-      Object.keys(versions).length !== 1 ||
-      !Object.hasOwn(versions, source) ||
-      typeof versions[source] !== "string" ||
-      !versions[source].length
+      !validVersions
     ) {
       throw new Error("Strands Box launcher did not attest the admitted configuration.");
     }
     status = {
       challenge: staged.challenge,
+      materialProof: staged.materialProof,
       released: staged.released,
       policyHash: staged.policyHash,
       configHash: staged.configHash,
-      versions: { [source]: versions[source] },
+      versions: validatedVersions,
     };
   }
   if (report.state === "failed" || (report.state === "serving" && !status?.released)) {
@@ -61,7 +80,7 @@ export function executionRelease(
   },
   status: LauncherStatus,
 ) {
-  const { released: _released, ...receipt } = status;
+  const { released: _released, materialProof: _proof, ...receipt } = status;
   const release = {
     ...receipt,
     sandboxId: target.configuration.targetRef.sandboxId,

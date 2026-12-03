@@ -4,6 +4,7 @@ import type { AgentNetworkProxy } from "./agent-network-proxy.ts";
 import type { HarnessAuthBindingSchema } from "./api/common.ts";
 import type { ConnectionEndpoint } from "./connection-templates.ts";
 import type { DeploymentPolicy } from "./deployment-policy.ts";
+import type { PluginConnectionRelease } from "./drivers/plugin/import-package.ts";
 import type {
   ComputeAgentProvisioningCapabilities,
   RepositoryWorkerRestartDisposition,
@@ -88,8 +89,8 @@ export type {
   PreparedTokenIssuer,
   OAuthConnectionAccessToken,
   OAuthConnectionGrant,
-  OAuthRefreshTokenIssuer,
   OAuthConnectionClient,
+  OAuthRefreshAttempt,
   OAuthConnectionRegistration,
   OAuthConnectionStatus,
   OAuthAccountRef,
@@ -186,6 +187,10 @@ export type {
   GitHubAppClient,
   CredentialClient,
   OAuthClientAuthMethod,
+} from "./credential-clients.ts";
+export type { ConnectionSession } from "./connections.ts";
+export { isOAuthScopeToken } from "./connections.ts";
+export type {
   McpAuthorizationMetadata,
   ConnectionEndpoint,
   StaticKeyDestination,
@@ -195,16 +200,15 @@ export type {
   ConnectionTemplateVersion,
   StaticKeyTemplateValues,
   OAuthConnectionTemplateVersion,
-  ConnectionSession,
 } from "./connection-templates.ts";
 export {
   ConnectionTemplateValidationError,
   connectionValuesChanged,
   isFlowOwnedOAuthParameter,
-  isOAuthScopeToken,
   normalizeConnectionDestinations,
   normalizeStaticKeyDestinations,
   validateConnectionTemplateAuthorization,
+  validateOAuthUrl,
   validateConnectionTemplateDestinations,
 } from "./connection-templates.ts";
 export type { ComputePreparationFailureEvidence } from "./compute-preparation.ts";
@@ -805,7 +809,7 @@ export type CredentialSourceSnapshot = {
     }
   | {
       readonly tokenServiceInstanceId: string;
-      /** The approved Template version used to admit this Source for a Plugin. */
+      /** The Template version used to admit this Source for a Plugin. */
       readonly connectionTemplate?: { readonly id: string; readonly version: number };
       readonly credentialGatewayId?: never;
       readonly credentialProxyId?: never;
@@ -1003,6 +1007,7 @@ export interface AgentPluginCredentialSlot {
   readonly releaseSha256: string;
   readonly id: string;
   readonly label: string;
+  readonly serverUrl?: string;
   readonly toolDiscovery?: true;
   readonly issuers?: readonly string[];
   readonly recipient?:
@@ -1035,6 +1040,7 @@ export interface PluginCatalogEntry {
   readonly unavailableReason?: string;
   readonly unavailableHelp?: PluginCatalogLink;
   readonly selectableWithoutTools?: boolean;
+  readonly policyScope?: "enablement_only";
   readonly tools: readonly PluginToolCatalogEntry[] | null;
 }
 
@@ -1046,7 +1052,13 @@ export interface PluginCatalogPage {
   readonly credentialSlots?: readonly AgentPluginCredentialSlot[];
 }
 
+export function importedPluginDigest(id: string): string | undefined {
+  return /^occ-import:([a-f0-9]{64})$/u.exec(id)?.[1];
+}
+
 export interface PluginRevisionState {
+  /** Compact metadata only. Full skill content stays in the immutable Namespace release. */
+  readonly importedReleases?: Readonly<Record<string, PluginConnectionRelease>>;
   readonly driver: PluginDriverIdentity;
   readonly plugins: PluginDesiredState;
 }
@@ -1107,7 +1119,9 @@ export function validPluginRevisionState(value: unknown): value is PluginRevisio
   const record = asRecord(value);
   if (
     record === undefined ||
-    Object.keys(record).some((key) => key !== "driver" && key !== "plugins")
+    Object.keys(record).some(
+      (key) => key !== "driver" && key !== "plugins" && key !== "importedReleases",
+    )
   ) {
     return false;
   }
@@ -1115,9 +1129,47 @@ export function validPluginRevisionState(value: unknown): value is PluginRevisio
     return false;
   }
   try {
-    normalizePluginDesiredState(record.plugins, (message) => {
+    const selections = normalizePluginDesiredState(record.plugins, (message) => {
       throw new Error(message);
     });
+    const pins = asRecord(record.importedReleases);
+    const ids = Object.keys(selections ?? {}).filter(
+      (id) => selections?.[id]?.enabled && importedPluginDigest(id),
+    );
+    if (
+      (record.importedReleases !== undefined && !pins) ||
+      Object.keys(pins ?? {}).length !== ids.length ||
+      !ids.every((id) => {
+        const pin = asRecord(pins?.[id]);
+        if (
+          !pin ||
+          pin.digest !== importedPluginDigest(id) ||
+          !isNonEmptyString(pin.name) ||
+          !Array.isArray(pin.mcpServers) ||
+          Object.keys(pin).length !== 3
+        ) {
+          return false;
+        }
+        const names = new Set<string>();
+        return pin.mcpServers.every((value: unknown) => {
+          const server = asRecord(value);
+          if (
+            !server ||
+            !isNonEmptyString(server.name) ||
+            names.has(server.name) ||
+            !isNonEmptyString(server.url) ||
+            (server.bearerEnv !== undefined && !isNonEmptyString(server.bearerEnv)) ||
+            Object.keys(server).some((field) => !["name", "url", "bearerEnv"].includes(field))
+          ) {
+            return false;
+          }
+          names.add(server.name);
+          return true;
+        });
+      })
+    ) {
+      return false;
+    }
   } catch {
     return false;
   }
@@ -1505,6 +1557,7 @@ export const PERMISSION_ACTIONS = Object.freeze([
   "read_logs",
   "manage_policy",
   "read_audit",
+  "publish_plugins",
 ] as const);
 
 export type PermissionAction = (typeof PERMISSION_ACTIONS)[number];
@@ -1518,7 +1571,7 @@ export const SUPPORTED_PERMISSION_ACTIONS: Readonly<
   Record<ResourceKind, readonly PermissionAction[]>
 > = Object.freeze({
   installation: Object.freeze(["read", "administer"] as const),
-  namespace: Object.freeze(["create", "read", "delete"] as const),
+  namespace: Object.freeze(["create", "read", "delete", "publish_plugins"] as const),
   configuration: Object.freeze(["create", "read", "update", "delete"] as const),
   preset: Object.freeze(["create", "read", "update", "delete"] as const),
   service_account: Object.freeze(["create", "read", "update", "delete"] as const),
@@ -1539,6 +1592,15 @@ export const SUPPORTED_PERMISSION_ACTIONS: Readonly<
   ] as const),
   agent_revision: Object.freeze(["read"] as const),
 });
+
+/** Only these operations on a Namespace itself can be delegated by a Namespace Role. */
+export function namespaceRoleMayGrant(permission: Readonly<Permission>): boolean {
+  return (
+    permission.resourceKind !== "namespace" ||
+    permission.action === "read" ||
+    permission.action === "publish_plugins"
+  );
+}
 
 export function isSupportedPermission(permission: Readonly<Permission>): boolean {
   return SUPPORTED_PERMISSION_ACTIONS[permission.resourceKind].includes(permission.action);
@@ -1779,6 +1841,16 @@ export type {
   SandboxHarnessRestart,
   SandboxHarnessObservation,
 } from "./drivers/sandbox/index.ts";
+export {
+  canonicalPluginPackageContent,
+  PluginPackageInspectionError,
+} from "./drivers/plugin/import-package.ts";
+export type {
+  ImportedPluginSkill,
+  ImportedMcpServer,
+  PluginConnectionRelease,
+  InspectedPluginPackage,
+} from "./drivers/plugin/import-package.ts";
 export type {
   PluginDriver,
   PluginDriverContext,
@@ -1948,6 +2020,7 @@ export type {
   OAuthClientSecretInstance,
   GitHubAppClientSecretInstance,
   CredentialClientSecretInstance,
+  CredentialClientSecretRegistration,
   TokenServiceSourceInstance,
   SourceLifecycleConfig,
   SourceRegistrationInput,
@@ -1961,7 +2034,12 @@ export type {
   TokenServiceDriver,
 } from "./drivers/token-service/index.ts";
 
-export { intersectCredentialRequests } from "./deployment-request-match.ts";
+export {
+  credentialHeader,
+  injectionRequestMatch,
+  intersectCredentialRequests,
+  validateInjectionRules,
+} from "./deployment-request-match.ts";
 
 export {
   credentialProxyRoutingDetails,
@@ -1979,9 +2057,10 @@ export type {
 export { pathCovered } from "./deployment-request-match.ts";
 export { validRequestPath } from "./request-path.ts";
 
-export { isNativeStagedRepositoryRevision } from "./credential-deployment.ts";
+export { bindingUsesHeader, isNativeStagedRepositoryRevision } from "./credential-deployment.ts";
 export type {
-  BearerCredentialProjection,
+  CredentialInjectionRule,
+  CredentialPresentation,
   CredentialProjection,
   DeploymentWorkloadRequirement,
   DeploymentRequestPolicy,

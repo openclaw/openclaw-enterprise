@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import type { Server } from "@grpc/grpc-js";
 import type { LegacyEgressProxyDriver, EgressRef } from "@openclaw-enterprise/contracts";
-import type { EgressAuthorityConfiguration } from "../../composition/egress-authority.ts";
+import type { EgressAuthorityConfiguration } from "../../../composition/egress-authority.ts";
 import { OpenShellEgressIdentity } from "./openshell-identity.ts";
 
 export async function bindOpenShellExchange(

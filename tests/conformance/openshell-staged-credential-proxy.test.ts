@@ -10,6 +10,17 @@ import {
 } from "../../apps/controller/src/backends/openshell.ts";
 import { resolveModelCredentialPreset } from "../../apps/controller/src/composition/model-credential-presets.ts";
 import {
+  admitOpenShellRepositoryCredentials,
+  openShellRepositorySourceCeiling,
+  prepareOpenShellRepositorySource,
+  resolveOpenShellRepositoryBinding,
+} from "../../apps/controller/src/composition/openshell-credential-admission.ts";
+import { restrictRepositoryPullRequestCreation } from "../../apps/controller/src/drivers/repo/access/delivery.ts";
+import {
+  resolveGitHubRepositoryBinding,
+  type GitHubRepositoryRegistry,
+} from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
+import {
   KubernetesComputeDriver,
   kubernetesNamespaceName,
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
@@ -38,6 +49,7 @@ import type {
   DeploymentRequestMatch,
   CredentialDeploymentContext,
   CredentialSourceReference,
+  GitHubAppInstallationCredentialSource,
   SandboxDriver,
 } from "../../packages/contracts/src/index.ts";
 import { grpc, loader, openShellService, type Grpc } from "../helpers/openshell-grpc-sdk.ts";
@@ -57,6 +69,7 @@ import {
   TokenServiceSourceInputError,
 } from "../../packages/occ/src/errors.ts";
 import { InstalledDriver } from "../../packages/occ/src/installed-driver.ts";
+import { repositoryAccessAuthorizesStagedRevision } from "../../packages/occ/src/index.ts";
 import { InMemoryPlatformState } from "../../packages/occ/src/state/platform-state.ts";
 
 type Wire = Record<string, unknown>;
@@ -91,7 +104,7 @@ const binding = {
   },
   bindingRef: "model",
   consumer: { kind: "model", providerId: "openai" },
-  projection: { environment: "OPENAI_API_KEY", presentation: "bearer" },
+  projection: { environment: "OPENAI_API_KEY" },
 } as const;
 const request = {
   binary: "/usr/local/bin/codex",
@@ -101,7 +114,7 @@ const request = {
 } satisfies DeploymentRequestMatch;
 const injection = {
   bindingRef: binding.bindingRef,
-  allowedRequests: [request],
+  allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
 } as const;
 const configuration = {
   targetRef: {
@@ -1142,7 +1155,15 @@ test("native Proxy prepares one Codex account Provider for the three fixed model
     ...grant,
     requestPolicy: { type: "http" as const, method, path },
   }));
-  const policies = [{ bindingRef: "model", allowedRequests: requests }];
+  const policies = [
+    {
+      bindingRef: "model",
+      allowedRequests: requests.map((request) => ({
+        ...request,
+        presentation: { header: "authorization" },
+      })),
+    },
+  ];
   const context: CredentialDeploymentContext = {
     ...f.context,
     revision: {
@@ -1227,7 +1248,7 @@ test("native Proxy delivers a managed Slack MCP binding and rejects broadened po
   const account = description.credentials[slot]?.default;
   assert.ok(account);
   const requests = description.networkRequirements
-    .filter(({ id }) => account.networkRequirementIds.includes(id))
+    .filter(({ id }) => account.requests.some((rule) => rule.networkRequirementId === id))
     .map(({ match }) => match);
   const plugin = {
     bindingRef: JSON.stringify(["plugin", slack.id, slot, "default"]),
@@ -1242,8 +1263,17 @@ test("native Proxy delivers a managed Slack MCP binding and rejects broadened po
   };
   const modelRequest = { ...request, binary: "/usr/local/bin/node" };
   const policies = [
-    { ...injection, allowedRequests: [modelRequest] },
-    { bindingRef: plugin.bindingRef, allowedRequests: requests },
+    {
+      ...injection,
+      allowedRequests: [{ ...modelRequest, presentation: { header: "authorization" } }],
+    },
+    {
+      bindingRef: plugin.bindingRef,
+      allowedRequests: requests.map((request) => ({
+        ...request,
+        presentation: { header: "authorization" },
+      })),
+    },
   ];
   const context: CredentialDeploymentContext = {
     ...f.context,
@@ -1383,7 +1413,7 @@ test("native Proxy isolates model and Google Plugin delivery and rotates only th
   // The Proxy receives the exact authorized limit selected from the Plugin's reviewed routes.
   const pluginRequest = described.networkRequirements.find(
     ({ id, match }) =>
-      credential.networkRequirementIds.includes(id) &&
+      credential.requests.some((rule) => rule.networkRequirementId === id) &&
       match.host === "www.googleapis.com" &&
       match.requestPolicy?.type === "http" &&
       match.requestPolicy.method === "GET" &&
@@ -1391,7 +1421,7 @@ test("native Proxy isolates model and Google Plugin delivery and rotates only th
   )?.match;
   const discoveryRequest = described.networkRequirements.find(
     ({ id, match }) =>
-      !credential.networkRequirementIds.includes(id) &&
+      !credential.requests.some((rule) => rule.networkRequirementId === id) &&
       match.host === "www.googleapis.com" &&
       match.requestPolicy?.type === "http" &&
       match.requestPolicy.method === "GET" &&
@@ -1411,8 +1441,14 @@ test("native Proxy isolates model and Google Plugin delivery and rotates only th
   };
   const modelRequest = { ...request, binary: "/usr/local/bin/node" };
   const policies = [
-    { ...injection, allowedRequests: [modelRequest] },
-    { bindingRef: plugin.bindingRef, allowedRequests: [pluginRequest] },
+    {
+      ...injection,
+      allowedRequests: [{ ...modelRequest, presentation: { header: "authorization" } }],
+    },
+    {
+      bindingRef: plugin.bindingRef,
+      allowedRequests: [{ ...pluginRequest, presentation: { header: "authorization" } }],
+    },
   ];
   const context: CredentialDeploymentContext = {
     ...f.context,
@@ -1879,7 +1915,15 @@ async function verifyNativePatPolicy(t: TestContext, hostedPlugin: boolean) {
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http" as const, method, path },
   }));
-  const policies = [{ bindingRef: "model", allowedRequests: requests }];
+  const policies = [
+    {
+      bindingRef: "model",
+      allowedRequests: requests.map((request) => ({
+        ...request,
+        presentation: { header: "authorization" },
+      })),
+    },
+  ];
   const context: CredentialDeploymentContext = {
     ...f.context,
     revision: {
@@ -2238,6 +2282,43 @@ test("staged OpenShell Proxy creates a fresh Provider for the next deployment af
   });
 });
 
+test("OpenShell keeps the existing Authorization profile when a replacement needs a different header", async (t) => {
+  const f = await fixture(t);
+  const deployment = f.context.revision.credentialDeployment;
+  const other = {
+    ...request,
+    requestPolicy: { ...request.requestPolicy, path: "/v1/chat/completions" },
+  };
+  const first = { ...request, presentation: { header: "Authorization" } };
+  const second = { ...other, presentation: { header: "x-api-key" } };
+  const configure = (rules: (typeof first)[]) => {
+    const injectionPolicies = [{ bindingRef: binding.bindingRef, allowedRequests: rules }];
+    const revision = {
+      ...f.context.revision,
+      credentialDeployment: {
+        ...deployment,
+        networkAccessPolicy: { allowed: [request, other] },
+        injectionPolicies,
+      },
+    };
+    return f.proxy.configureDeployment(
+      { ...f.context, revision },
+      { ...configuration, bindings: [f.suppliedBinding], injectionPolicies },
+    );
+  };
+  await configure([first, { ...second, presentation: { header: "authorization" } }]);
+  assert.equal((f.state.profile!.credentials as Wire[])[0]!.header_name, "authorization");
+  const profile = structuredClone(f.state.profile);
+  await assert.rejects(configure([first, second]), DependencyUnavailableError);
+  await assert.rejects(configure([second]), DependencyUnavailableError);
+  assert.deepEqual(f.state.profile, profile);
+  assert.equal(f.resolutions(), 1);
+  assert.equal(f.state.creates.length, 1);
+  assert.equal(f.state.updates.length, 0);
+  assert.equal(f.state.attaches.length, 1);
+  assert.equal(f.state.detaches.length, 0);
+});
+
 test("staged OpenShell Proxy rejects the wrong target before source resolution", async (t) => {
   const f = await fixture(t);
   const wrong = {
@@ -2326,6 +2407,7 @@ test("staged OpenShell Proxy validates direct deployment policy and binding inpu
           ...injection,
           allowedRequests: [
             {
+              presentation: { header: "authorization" },
               ...request,
               requestPolicy: { type: "http", method: "POST", path: "/v1/chat/completions" },
             },
@@ -2555,6 +2637,18 @@ test("staged OpenShell Proxy refuses a loaded policy outside the admitted reques
       },
     },
     {
+      name: "body substitution bypasses header placement",
+      change: ({ endpoint }) => {
+        Object.assign(endpoint, { request_body_credential_rewrite: true });
+      },
+    },
+    {
+      name: "WebSocket substitution bypasses header placement",
+      change: ({ endpoint }) => {
+        Object.assign(endpoint, { websocket_credential_rewrite: true });
+      },
+    },
+    {
       name: "missing credential binding",
       change: ({ endpoint }) => {
         Reflect.deleteProperty(endpoint, "credential_binding");
@@ -2756,7 +2850,7 @@ test("Kubernetes Stop detaches native Git and model Providers from a retained ma
     bindingRef: "repository",
     sourceRef: { kind: "credential_source", id: "cs_github", namespaceId: namespace.id },
     consumer: { kind: "repository" },
-    projection: { environment: "GITHUB_TOKEN", presentation: "github_repository" },
+    projection: { environment: "GITHUB_TOKEN" },
   } as const;
   const baseline = {
     version: 1,
@@ -2821,7 +2915,16 @@ test("Kubernetes Stop detaches native Git and model Providers from a retained ma
       driver: owner.ref,
       networkAccessPolicy: { allowed: [request, ...gitRequests] },
       bindings: [binding, git],
-      injectionPolicies: [injection, { bindingRef: git.bindingRef, allowedRequests: gitRequests }],
+      injectionPolicies: [
+        injection,
+        {
+          bindingRef: git.bindingRef,
+          allowedRequests: gitRequests.map((request) => ({
+            ...request,
+            presentation: { header: "authorization" },
+          })),
+        },
+      ],
     },
   };
   assert.ok(isNativeStagedRepositoryRevision(revision));
@@ -2986,7 +3089,7 @@ test("Source retirement finds a projected Profile left before Provider creation"
     ...binding,
     bindingRef: "plugin-api",
     consumer: { kind: "plugin" as const, pluginId: "http", requirement: "api", connection: "one" },
-    projection: { environment: "PLUGIN_API_KEY", presentation: "bearer" as const },
+    projection: { environment: "PLUGIN_API_KEY" },
   };
   const injectionPolicies = [{ ...injection, bindingRef: plugin.bindingRef }];
   // First-use resolution can fail after profile import, leaving a profile without a Provider.
@@ -3074,14 +3177,20 @@ test("canonical OpenShell Proxy preserves exact Repository authority through del
     bindingRef: "repository",
     sourceRef: { kind: "credential_source", id: "cs_github", namespaceId: namespace.id },
     consumer: { kind: "repository" },
-    projection: { environment: "GITHUB_TOKEN", presentation: "github_repository" },
+    projection: { environment: "GITHUB_TOKEN" },
   } as const;
-  const repositoryInjection = { bindingRef: repository.bindingRef, allowedRequests: requests };
+  const repositoryInjection = {
+    bindingRef: repository.bindingRef,
+    allowedRequests: requests.map((request) => ({
+      ...request,
+      presentation: { header: "authorization" },
+    })),
+  };
   const optionalPlugin = {
     bindingRef: "slack-default",
     sourceRef: { kind: "credential_source", id: "cs_slack", namespaceId: namespace.id },
     consumer: { kind: "plugin", pluginId: "slack", requirement: "account", connection: "default" },
-    projection: { environment: "SLACK_TOKEN", presentation: "bearer" },
+    projection: { environment: "SLACK_TOKEN" },
   } as const;
   const pluginRequest: DeploymentRequestMatch = {
     binary: "/usr/local/bin/node",
@@ -3091,7 +3200,7 @@ test("canonical OpenShell Proxy preserves exact Repository authority through del
   };
   const pluginInjection = {
     bindingRef: optionalPlugin.bindingRef,
-    allowedRequests: [pluginRequest],
+    allowedRequests: [{ ...pluginRequest, presentation: { header: "authorization" } }],
   };
   const baselineRule = {
     name: "baseline",
@@ -3171,7 +3280,13 @@ test("canonical OpenShell Proxy preserves exact Repository authority through del
   };
   const readRequests = [...requests.slice(0, -1), readPublish];
   const readInjections = [
-    { ...repositoryInjection, allowedRequests: readRequests },
+    {
+      ...repositoryInjection,
+      allowedRequests: readRequests.map((request) => ({
+        ...request,
+        presentation: { header: "authorization" },
+      })),
+    },
     pluginInjection,
   ];
   await assert.rejects(
@@ -3460,7 +3575,13 @@ test("canonical OpenShell Proxy preserves exact Repository authority through del
   const { sandbox: peer, context: peerBase } = addSecondSandboxTarget(f);
   const peerGrants = [{ repository: "fixture/write", access: "read" }] as const;
   const peerRequests = openShellRepositoryCredentialRequests(peerGrants);
-  const peerInjection = { bindingRef: repository.bindingRef, allowedRequests: peerRequests };
+  const peerInjection = {
+    bindingRef: repository.bindingRef,
+    allowedRequests: peerRequests.map((request) => ({
+      ...request,
+      presentation: { header: "authorization" },
+    })),
+  };
   const peerContext: CredentialDeploymentContext = {
     ...peerBase,
     revision: {
@@ -3554,6 +3675,355 @@ test("canonical OpenShell Proxy preserves exact Repository authority through del
   assert.equal(f.state.provider!.metadata.name, sharedProvider);
   assert.deepEqual(Object.keys(record(f.sandbox.spec.policy!.network_policies)), ["baseline"]);
   assert.equal(f.state.profileDeletes.length, 0);
+});
+
+test("OpenShell GitHub App Source admission requires exact repository sets and normalizes mixed-case scopes", () => {
+  const namespaceId = "ns_00000000-0000-4000-8000-000000000001";
+  const clientId = "ccr_00000000-0000-4000-8000-000000000001";
+  const otherClientId = "ccr_00000000-0000-4000-8000-000000000002";
+  const tokenServiceInstanceId = "tsi_00000000-0000-4000-8000-000000000001";
+  const permissions = {
+    metadata: "read",
+    contents: "write",
+    issues: "read",
+    pull_requests: "write",
+  } as const;
+  const sourcePermissions = {
+    metadata: "read",
+    contents: "write",
+    pull_requests: "write",
+  } as const;
+  const registry: GitHubRepositoryRegistry = {
+    version: 1,
+    backendId: "github-backend",
+    providerInstanceId: "github-provider",
+    appId: "123456",
+    githubInstallationId: "789012",
+    maximumDurationSeconds: 600,
+    repositories: [
+      {
+        repositoryRef: "first",
+        repository: "fixture/first",
+        namespaces: [
+          {
+            namespaceId,
+            profiles: ["github-repository"],
+            nativeGit: "v1",
+            permissions,
+          },
+        ],
+      },
+      {
+        repositoryRef: "second",
+        repository: "fixture/second",
+        namespaces: [
+          {
+            namespaceId,
+            profiles: ["github-repository"],
+            nativeGit: "v1",
+            permissions,
+          },
+        ],
+      },
+    ],
+  };
+  const ceiling = [
+    { repository: "fixture/first", access: "read" as const },
+    { repository: "fixture/second", access: "write" as const },
+  ];
+  const firstBinding = resolveGitHubRepositoryBinding(registry, {
+    namespaceId,
+    repositoryRef: "first",
+    profile: "github-repository",
+  });
+  const secondBinding = resolveGitHubRepositoryBinding(registry, {
+    namespaceId,
+    repositoryRef: "second",
+    profile: "github-repository",
+  });
+
+  const makeSource = (
+    id: string,
+    repositories: readonly Readonly<{ repositoryId: string; repository: string }>[],
+  ): GitHubAppInstallationCredentialSource => ({
+    id,
+    namespaceId,
+    ownerCapability: "token_service",
+    tokenServiceInstanceId,
+    name: `Source ${id}`,
+    type: "github-app-installation",
+    clientId,
+    scope: {
+      appId: registry.appId,
+      installationId: registry.githubInstallationId,
+      repositories,
+      permissions: sourcePermissions,
+    },
+    state: "ready",
+    createdAt: "2026-01-01T00:00:00.000Z",
+  });
+
+  // Mixed-case persisted Source repositories must match canonical lowercase grants consistently.
+  const twoRepoSource = makeSource("src_two", [
+    { repositoryId: "73", repository: "Fixture/First" },
+    { repositoryId: "74", repository: "Fixture/Second" },
+  ]);
+  const oneRepoSource = makeSource("src_one", [
+    { repositoryId: "74", repository: "Fixture/Second" },
+  ]);
+
+  const singleRepoPrep = prepareOpenShellRepositorySource(registry, {
+    namespaceId,
+    access: {
+      defaultProfile: "github-repository",
+      githubAppClientId: clientId,
+      repositories: [{ repositoryRef: "second", access: "write" }],
+    },
+    bindings: [secondBinding],
+    ceiling,
+  });
+  assert.ok(singleRepoPrep);
+  // A superset Source covering [first, second] must not be reused for an Agent requesting [second].
+  assert.equal(singleRepoPrep.resolveGrants(twoRepoSource), undefined);
+  // An exact [second] Source matches and normalizes the repository name to lowercase.
+  assert.deepEqual(singleRepoPrep.resolveGrants(oneRepoSource), [
+    { repository: "fixture/second", access: "write" },
+  ]);
+
+  // Exact-set matching is order-independent when both repositories are requested.
+  const twoRepoPrep = prepareOpenShellRepositorySource(registry, {
+    namespaceId,
+    access: {
+      defaultProfile: "github-repository",
+      githubAppClientId: clientId,
+      repositories: [
+        { repositoryRef: "second", access: "write" },
+        { repositoryRef: "first", access: "read" },
+      ],
+    },
+    bindings: [secondBinding, firstBinding],
+    ceiling,
+  });
+  assert.ok(twoRepoPrep);
+  assert.equal(twoRepoPrep.resolveGrants(oneRepoSource), undefined);
+  assert.deepEqual(twoRepoPrep.resolveGrants(twoRepoSource), [
+    { repository: "fixture/second", access: "write" },
+    { repository: "fixture/first", access: "read" },
+  ]);
+
+  assert.deepEqual(
+    openShellRepositorySourceCeiling(registry, {
+      namespaceId,
+      source: oneRepoSource,
+      bindings: [secondBinding],
+      ceiling,
+    }),
+    [{ repository: "fixture/second", access: "write" }],
+  );
+
+  // Mixed-case Source scope preserves PR publication when all Source repositories are granted.
+  const admittedExact = admitOpenShellRepositoryCredentials(registry, {
+    namespaceId,
+    source: oneRepoSource,
+    bindings: [secondBinding],
+    grants: [{ repository: "fixture/second", access: "write" }],
+    ceiling,
+  });
+  assert.ok(admittedExact);
+  assert.ok(
+    admittedExact.credentialRequests.some(
+      ({ host, requestPolicy }) =>
+        host === "api.github.com" &&
+        requestPolicy?.type === "http" &&
+        requestPolicy.method === "POST" &&
+        requestPolicy.path === "/repos/fixture/second/pulls",
+    ),
+  );
+
+  // Defense-in-depth: if a wider Source is ever evaluated directly, PR publication stays withheld.
+  const admittedSuperset = admitOpenShellRepositoryCredentials(registry, {
+    namespaceId,
+    source: twoRepoSource,
+    bindings: [secondBinding],
+    grants: [{ repository: "fixture/second", access: "write" }],
+    ceiling,
+  });
+  assert.ok(admittedSuperset);
+  assert.equal(
+    admittedSuperset.credentialRequests.some(({ host }) => host === "api.github.com"),
+    false,
+  );
+  assert.deepEqual(
+    restrictRepositoryPullRequestCreation(
+      [{ repository: "fixture/second", readIssues: true, createPullRequests: true }],
+      [{ repository: "Fixture/Second" }],
+      [{ repository: "fixture/second", access: "write" }],
+    ),
+    [{ repository: "fixture/second", readIssues: true, createPullRequests: true }],
+  );
+
+  // Active staged GitHub App Source authorization refuses Write->Read downgrades and Client changes,
+  // while permitting Read->Write draft upgrades and matching mixed-case Source scopes.
+  const writeGrants = [
+    { repository: "fixture/first", access: "read" as const },
+    { repository: "fixture/second", access: "write" as const },
+  ];
+  const stagedRevision = {
+    namespaceId,
+    harnessAuth: {
+      method: "credential_source" as const,
+      sourceId: "src_model",
+      sourceType: "static",
+      tokenServiceInstanceId,
+    },
+    credentialDeployment: {
+      driver: {
+        id: "openshell",
+        implementation: "openshell",
+        configurationId: "cfg_00000000-0000-4000-8000-000000000001",
+      },
+      proxyDriverId: "openshell",
+      bindings: [
+        {
+          sourceRef: {
+            kind: "credential_source" as const,
+            namespaceId,
+            id: twoRepoSource.id,
+          },
+          bindingRef: "repository",
+          consumer: { kind: "repository" as const },
+          projection: {
+            environment: "GITHUB_TOKEN",
+          },
+        },
+      ],
+      networkAccessPolicy: { allowed: [] },
+      injectionPolicies: [],
+    },
+    repositoryCredentials: {
+      authorization: "credential_source" as const,
+      driver: { id: "repo", implementation: "github" },
+      bindings: [firstBinding, secondBinding],
+    },
+    sandboxPolicy: {
+      driverId: "openshell",
+      implementation: "openshell",
+      version: 1,
+      defaults: {},
+      additions: [],
+      repositoryNetworkPolicy: admitRepositoryNetworkPolicy(writeGrants, writeGrants)!,
+    },
+  };
+  const resolveBinding = (
+    input: Parameters<typeof resolveOpenShellRepositoryBinding>[1],
+  ): string | undefined => resolveOpenShellRepositoryBinding(registry, input);
+  assert.equal(
+    repositoryAccessAuthorizesStagedRevision(
+      {
+        defaultProfile: "github-repository",
+        githubAppClientId: clientId,
+        repositories: [
+          { repositoryRef: "first", access: "read" },
+          { repositoryRef: "second", access: "write" },
+        ],
+      },
+      stagedRevision,
+      twoRepoSource,
+      resolveBinding,
+    ),
+    true,
+  );
+  // Missing owning boundary resolver fails closed without interpreting opaque grant IDs in OCC.
+  assert.equal(
+    repositoryAccessAuthorizesStagedRevision(
+      {
+        defaultProfile: "github-repository",
+        githubAppClientId: clientId,
+        repositories: [
+          { repositoryRef: "first", access: "read" },
+          { repositoryRef: "second", access: "write" },
+        ],
+      },
+      stagedRevision,
+      twoRepoSource,
+      undefined,
+    ),
+    false,
+  );
+  // Changing the registry target for a ref fails closed when resolving the admitted binding.
+  const shiftedRegistry: GitHubRepositoryRegistry = {
+    ...registry,
+    repositories: registry.repositories.map((entry) =>
+      entry.repositoryRef === "second" ? { ...entry, repository: "fixture/other" } : entry,
+    ),
+  };
+  assert.equal(
+    repositoryAccessAuthorizesStagedRevision(
+      {
+        defaultProfile: "github-repository",
+        githubAppClientId: clientId,
+        repositories: [
+          { repositoryRef: "first", access: "read" },
+          { repositoryRef: "second", access: "write" },
+        ],
+      },
+      stagedRevision,
+      twoRepoSource,
+      (input) => resolveOpenShellRepositoryBinding(shiftedRegistry, input),
+    ),
+    false,
+  );
+  // Upgrading a Read grant to Write in the draft keeps the narrower running revision authorized.
+  assert.equal(
+    repositoryAccessAuthorizesStagedRevision(
+      {
+        defaultProfile: "github-repository",
+        githubAppClientId: clientId,
+        repositories: [
+          { repositoryRef: "first", access: "write" },
+          { repositoryRef: "second", access: "write" },
+        ],
+      },
+      stagedRevision,
+      twoRepoSource,
+      resolveBinding,
+    ),
+    true,
+  );
+  // Downgrading Write to Read must refuse the running revision.
+  assert.equal(
+    repositoryAccessAuthorizesStagedRevision(
+      {
+        defaultProfile: "github-repository",
+        githubAppClientId: clientId,
+        repositories: [
+          { repositoryRef: "first", access: "read" },
+          { repositoryRef: "second", access: "read" },
+        ],
+      },
+      stagedRevision,
+      twoRepoSource,
+      resolveBinding,
+    ),
+    false,
+  );
+  // Switching the GitHub App Client must refuse the running revision.
+  assert.equal(
+    repositoryAccessAuthorizesStagedRevision(
+      {
+        defaultProfile: "github-repository",
+        githubAppClientId: otherClientId,
+        repositories: [
+          { repositoryRef: "first", access: "read" },
+          { repositoryRef: "second", access: "write" },
+        ],
+      },
+      stagedRevision,
+      twoRepoSource,
+      resolveBinding,
+    ),
+    false,
+  );
 });
 
 test("OpenShell TokenService rejects static credentials containing CR, LF, or NUL before mutating state or the Gateway", async (t) => {

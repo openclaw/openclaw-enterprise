@@ -166,6 +166,7 @@
       "expectedTests": [
         "production bootstrap registers supplied administrator credentials that can authenticate",
         "configured read grants fence Namespace IAM mutations through COMMIT",
+        "plugin publication holds its configured Namespace grant through COMMIT",
         "create Role: configuration first",
         "create Role: policy first",
         "delete Role: configuration first",
@@ -230,11 +231,16 @@
       "expectedTests": [
         "static Connection Templates preserve configured request destinations across scoped CRUD and immutable versions",
         "the Installation starts with an editable Google OAuth template and preserves saved destination versions",
+        "manual callbacks identify the exact issuer and endpoints across immutable versions",
         "an administrator registers independent OAuth clients and Namespace consent discovers compatible choices",
+        "PostgreSQL publishes a private Client receipt atomically and retains it through retirement",
+        "Namespace teardown can claim a failed registration but cannot bypass ownership confirmation",
+        "losing the first reservation commit response permits retry without a private write",
+        "an interrupted registration releases its reservation if the private write never started",
         "OAuth client secret mutations refuse an enclosing controller transaction",
         "OAuth client rotation updates its stable private reference across an unknown commit",
         "the worker removes an unpublished OAuth client after interrupted creation",
-        "MCP discovery selects one advertised issuer and saves only the administrator's approved scopes",
+        "MCP discovery selects one advertised issuer and saves the scopes the administrator chose",
         "revoking a browser session while rotation waits prevents the secret from reaching its Driver"
       ]
     },
@@ -255,7 +261,7 @@
         "PostgreSQL native IAM rolls back policy mutations when transaction audit fails",
         "PostgreSQL native IAM grants and revokes existing human access to exact Namespace and Agent targets",
         "PostgreSQL native IAM confines Console share grants to the shared Agent and Namespace discovery",
-        "PostgreSQL native IAM grants Namespace Roles only Namespace read",
+        "PostgreSQL native IAM limits Namespace Roles to read and plugin publication",
         "PostgreSQL exact Namespace grants serialize with Namespace deletion",
         "PostgreSQL native IAM authorizes Namespace-local service identities without Agent ownership",
         "PostgreSQL native IAM creates exact AgentRevision bindings with limited app privileges",

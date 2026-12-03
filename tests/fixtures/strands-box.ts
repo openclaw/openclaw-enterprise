@@ -5,15 +5,40 @@ import {
   type StrandsBoxOptions,
 } from "../../apps/controller/src/drivers/sandbox/strands-box.ts";
 import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box.ts";
+import type { OpenClawConfigurationDocument } from "../../packages/contracts/src/index.ts";
+import { agentRuntimeConfiguration } from "../../packages/occ/src/agent-harness-topology.ts";
 import { gatewayRouting } from "../helpers/kubernetes-routed-scenarios.mjs";
 import { providerEndpointFixture } from "./kubernetes-provider-endpoint.mjs";
 
 type Context = Parameters<typeof strandsBoxResources>[0];
 
 export async function preparedHarness(): Promise<Context> {
+  return (await preparedHarnessFixture()).context;
+}
+
+/** Prepares a Strands revision, optionally admitting a custom Configuration through `configureWith`. */
+export async function preparedHarnessFixture(
+  configuration?: OpenClawConfigurationDocument,
+  configureWith?: StrandsBoxSandboxDriver,
+) {
   // Capture the real Compute-generated launch description, including the
   // distinct model and transport keys in one revision-owned Secret.
-  const fixture = providerEndpointFixture({ servicePrincipalCredentials: { mode: "disabled" } });
+  const fixture = providerEndpointFixture({
+    servicePrincipalCredentials: { mode: "disabled" },
+    ...(configuration !== undefined && { revisionOverrides: { configuration } }),
+  });
+  if (configuration !== undefined && configureWith !== undefined) {
+    // Admit the Configuration as the Agent workflow does, through the Sandbox Driver.
+    Object.assign(fixture.revision, {
+      configuration: agentRuntimeConfiguration(
+        configuration,
+        fixture.revision.harness,
+        fixture.driver,
+        configureWith,
+        "info",
+      ),
+    });
+  }
   Object.assign(fixture.sandbox, { implementation: "strands-box" });
   Object.assign(fixture.revision.compute, {
     admission: fixture.driver.admitRevision(fixture.revision),
@@ -23,25 +48,30 @@ export async function preparedHarness(): Promise<Context> {
   fixture.setSetupAvailable(true);
   fixture.observePods([fixture.pod("ready")]);
   assert.equal((await fixture.prepare()).ready, true);
-  return fixture.provisions[0]!;
+  return { context: fixture.provisions[0]! as Context, objects: fixture.objects };
 }
 
-export function selection(namespace?: string): StrandsBoxOptions {
+export function selection(namespace?: string, arch = "arm64"): StrandsBoxOptions {
   return {
     kubernetes: {
       ...(namespace !== undefined && { stockLauncher: { namespace } }),
       seccompProfile: "oce-strands-box-v0.3.1.json",
-      nodeSelector: { "kubernetes.io/arch": "arm64" },
+      nodeSelector: { "kubernetes.io/arch": arch },
       controlPlanePeer: { namespace: "control-plane", podLabels: { app: "worker" } },
     },
     policy: { network: { endpoints: [{ host: "api.openai.com", ports: [443] }] } },
   };
 }
 
-export async function stagedStockFixture() {
+export async function stagedStockFixture(issuer?: {
+  instanceId: string;
+  registerSource: (namespace: Context["namespace"]) => Promise<string>;
+}) {
   const context = await preparedHarness();
   const { agentId, namespaceId, configurationId } = context.revision;
-  const sourceId = "cs_11111111-1111-4111-8111-111111111111";
+  const sourceId = issuer
+    ? await issuer.registerSource(context.namespace)
+    : "cs_11111111-1111-4111-8111-111111111111";
   const driverId = "strands-test";
   const grant = { agentId, sourceId, profile: "openai-responses" } as const;
   const options = selection();
@@ -66,11 +96,19 @@ export async function stagedStockFixture() {
         bindingRef: "model",
         sourceRef: { kind: "credential_source", id: sourceId, namespaceId },
         consumer: { kind: "model", providerId: "codex" },
-        projection: { environment: "OPENAI_API_KEY", presentation: "bearer" },
+        projection: { environment: "OPENAI_API_KEY" },
       },
     ],
     networkAccessPolicy: { allowed },
-    injectionPolicies: [{ bindingRef: "model", allowedRequests: allowed }],
+    injectionPolicies: [
+      {
+        bindingRef: "model",
+        allowedRequests: allowed.map((request) => ({
+          ...request,
+          presentation: { header: "authorization" },
+        })),
+      },
+    ],
   };
   const revision = {
     ...context.revision,
@@ -88,7 +126,7 @@ export async function stagedStockFixture() {
       method: "credential_source",
       sourceType: "static",
       sourceId,
-      tokenServiceInstanceId: "issuer",
+      tokenServiceInstanceId: issuer?.instanceId ?? "issuer",
     },
     credentialDeployment: deployment,
   } satisfies Context["revision"];

@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type RequestListener } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { setImmediate as drainTurn } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
@@ -22,6 +22,7 @@ import {
   waitFor,
   watchCluster,
 } from "../../scripts/ci/first-agent-smoke.ts";
+import { diagnostics } from "../../scripts/ci/first-agent-smoke/reader.ts";
 import { readyGateway, waitForDeployment } from "../../scripts/ci/first-agent-smoke/agents.ts";
 import {
   channelProxyDeploymentStep,
@@ -29,7 +30,7 @@ import {
   type ChannelProxyDeployment,
 } from "../../scripts/ci/first-agent-smoke/process.ts";
 import { withEnvironment } from "../helpers/environment.ts";
-import { commandPath } from "../helpers/fake-commands.ts";
+import { commandPath, writeCommand } from "../helpers/fake-commands.ts";
 import { listen } from "../helpers/listen.ts";
 import {
   registerGitExpiryCase,
@@ -529,20 +530,60 @@ test("gateway timings report bounded intervals from the exact Ready Pod", async 
   const calls = join(directory, "calls");
   const podList = join(directory, "pods.json");
   const snapshotProjection = join(directory, "snapshot-projection");
+  const replicaSetProjection = join(directory, "replicaset-projection");
+  const deploymentProjection = join(directory, "deployment-projection");
+  const workerLog = join(directory, "worker-log");
+  const nodeLog = join(directory, "node-log");
   await writeFile(
     join(directory, "kubectl"),
     `#!/bin/sh
 printf "%s\\n" "$*" >> "$SMOKE_POD_CALLS"
 case "$6" in
   pods) exec /bin/cat "$SMOKE_POD_LIST" ;;
-  configmap)
+  pod/unlogged-node)
+    printf '%s' 'unlogged node diagnostic' >&2
+    /bin/cat "$SMOKE_NODE_LOG"
+    if [ -n "$SMOKE_NODE_ERROR" ]; then exit 1; fi
+    ;;
+  pod) printf '%s' "$SMOKE_NODE_CURRENT" ;;
+  deployment/openclaw-enterprise-worker)
+    printf '%s' "unlogged worker diagnostic" >&2
+    /bin/cat "$SMOKE_WORKER_LOG"
+    if [ -n "$SMOKE_WORKER_LOG_ERROR" ]; then exit 1; fi
+    ;;
+  configmap|replicasets.v1.apps|deployments.v1.apps)
     # A quiet parent can still collect stderr. Check the child's open descriptor.
     if [ -d /proc/self/fd ] && ! [ /proc/self/fd/2 -ef /dev/null ]; then
       exit 1
     fi
-    /bin/cat "$SMOKE_SNAPSHOT_PROJECTION"
-    if [ -n "$SMOKE_SNAPSHOT_ERROR" ]; then
-      printf "%s\\n" "$SMOKE_SNAPSHOT_ERROR" >&2
+    if [ "$6" = configmap ]; then
+      /bin/cat "$SMOKE_SNAPSHOT_PROJECTION"
+      error=$SMOKE_SNAPSHOT_ERROR
+    elif [ "$6" = replicasets.v1.apps ]; then
+      case "\${11}" in
+        *'.metadata.ownerReferences}')
+          printf '%s' "$SMOKE_REPLICASET_OWNERS"
+          error=$SMOKE_REPLICASET_OWNERS_ERROR
+          ;;
+        *)
+          /bin/cat "$SMOKE_REPLICASET_PROJECTION"
+          if [ -n "$SMOKE_REPLICASET_STALL" ]; then
+            exec "$SMOKE_TEST_NODE" -e '
+              const fs = require("node:fs");
+              const marker = process.env.SMOKE_REPLICASET_STALL;
+              fs.writeFileSync(marker, String(process.pid));
+              setTimeout(() => fs.appendFileSync(marker, " expired"), 10_000);
+            '
+          fi
+          error=$SMOKE_REPLICASET_ERROR
+          ;;
+      esac
+    else
+      /bin/cat "$SMOKE_DEPLOYMENT_PROJECTION"
+      error=$SMOKE_DEPLOYMENT_ERROR
+    fi
+    if [ -n "$error" ]; then
+      printf "%s\\n" "$error" >&2
       exit 1
     fi
     ;;
@@ -644,6 +685,38 @@ esac
   const initialHarness = harness(initialRevision, "2026-03-02T06:58:57Z", "2026-03-02T06:58:59Z");
   const movedHarness = harness(revision, "2026-03-02T07:00:02Z", "2026-03-02T07:00:12Z");
   const movedHarnessCreated = "revisionToHarnessPodCreationMs=3875";
+  const agent = {
+    ...gateway,
+    name: "agent",
+    containerID: "containerd://unlogged-agent",
+    state: running("2026-03-02T07:00:05Z"),
+  };
+  const nodePod = {
+    metadata: {
+      ...movedHarness.metadata,
+      name: "unlogged-node",
+      namespace: "unlogged-node-ns",
+      uid: "unlogged-uid",
+    },
+    status: { ...movedHarness.status, containerStatuses: [sidecar, agent] },
+  };
+  const currentNode = [
+    nodePod.metadata.name,
+    nodePod.metadata.namespace,
+    nodePod.metadata.uid,
+    "",
+    agentId,
+    revision,
+    "agent",
+    "Running",
+    agent.containerID,
+    "0",
+    agent.state.running.startedAt,
+  ].join("\t");
+  const hello = "node host gateway connected: unlogged-peer";
+  const unavailable =
+    "node host gateway connect failed: gateway rejected websocket upgrade (HTTP 503)";
+  const connected = `2026-03-02T07:00:10.123456789Z ${hello}\n`;
   const withContainers = (...containerStatuses: unknown[]) => ({
     ...pod,
     status: { ...pod.status, containerStatuses },
@@ -686,6 +759,128 @@ esac
     stdout: snapshotOutput,
     fields: "revisionToGatewayConfigMapCreationMs=875 gatewayConfigMapToPodCreationMs=1000",
   };
+  // The selected Pod's controller splits a ten-second gap. A Ready predecessor
+  // and a non-controlling reference must not supply the midpoint.
+  const owner = {
+    apiVersion: "apps/v1",
+    kind: "ReplicaSet",
+    name: "unlogged-rs",
+    uid: "4eab3094-c325-4c24-b48a-18a9a5ea5764",
+    controller: true,
+  };
+  const withOwners = (...ownerReferences: unknown[]) => ({
+    ...pod,
+    metadata: { ...pod.metadata, ownerReferences },
+  });
+  const replicaSetOutput = [
+    owner.apiVersion,
+    owner.kind,
+    owner.name,
+    pod.metadata.namespace,
+    owner.uid,
+    "2026-03-02T06:59:56Z",
+    "",
+  ].join("\t");
+  const splitTiming = {
+    ...movedGatewayTiming,
+    submitted: { id: revision, createdAt: "2026-03-02T06:59:48.125Z" },
+    creationMs: 11875,
+    items: [
+      oldPod,
+      withOwners(
+        {
+          ...owner,
+          name: "unlogged-other-rs",
+          uid: "f377231c-8091-4a83-9e13-a716f36cd55b",
+          controller: false,
+        },
+        owner,
+      ),
+    ],
+    snapshot: {
+      name: configMap,
+      stdout: snapshotOutput.replace("06:59:59", "06:59:50"),
+      fields: "revisionToGatewayConfigMapCreationMs=1875 gatewayConfigMapToPodCreationMs=10000",
+    },
+  };
+  const deploymentOwner = {
+    ...owner,
+    kind: "Deployment",
+    name: "unlogged-deployment",
+    uid: "08a6fffa-edf6-4c8b-8c48-10069d39d65d",
+  };
+  const controlledReplicaSet = {
+    stdout: replicaSetOutput,
+    fields: "gatewayConfigMapToReplicaSetCreationMs=6000 gatewayReplicaSetToPodCreationMs=4000",
+  };
+  const ownerOutput =
+    replicaSetOutput + "\t" + JSON.stringify([{ ...owner, controller: false }, deploymentOwner]);
+  const deploymentOutput = [
+    deploymentOwner.apiVersion,
+    deploymentOwner.kind,
+    deploymentOwner.name,
+    pod.metadata.namespace,
+    deploymentOwner.uid,
+    "2026-03-02T06:59:52Z",
+    "",
+  ].join("\t");
+  const workerPass = (fields: Record<string, unknown>) =>
+    JSON.stringify({
+      service: "occ-worker",
+      event: "worker.completed",
+      operation: "agent_revision.reconcile",
+      agentId,
+      revisionId: revision,
+      workId: `agent_revision:${revision}:reconcile`,
+      message: "private diagnostic sentinel",
+      ...fields,
+    }) + "\n";
+  // Swap only the Gateway removal durations to make the retry win both measurements.
+  const stopPasses = (yieldedMs: number, retryMs: number) =>
+    workerPass({ code: "PREDECESSOR_STOP_YIELDED", predecessorGatewayRemovalMs: yieldedMs }) +
+    workerPass({
+      code: "unlogged-code",
+      predecessorGatewayRemovalMs: retryMs,
+      predecessorHarnessStopMs: 276,
+      predecessorChannelRetireMs: 5539,
+      channelPrepareMs: 5626,
+      channelWaitInstalledMs: 5380,
+    });
+  const retryPreparation = "channelPrepareMs=5626 channelWaitInstalledMs=5380";
+  const retryFields = `predecessorHarnessStopMs=276 predecessorChannelRetireMs=5539 ${retryPreparation}`;
+  const measuredDeployment = {
+    stdout: deploymentOutput,
+    fields:
+      "gatewayConfigMapToDeploymentCreationMs=2000 gatewayDeploymentToReplicaSetCreationMs=4000",
+  };
+  const invalidDeployments: [label: string, stdout: string, stderr?: string][] = [
+    [
+      "replacement Deployment at the same time",
+      deploymentOutput.replace(deploymentOwner.uid, "other-uid"),
+    ],
+    ["Deployment predates ConfigMap", deploymentOutput.replace("06:59:52", "06:59:49")],
+    ["Deployment follows ReplicaSet", deploymentOutput.replace("06:59:52", "06:59:57")],
+    [
+      "wrong Deployment namespace",
+      deploymentOutput.replace(pod.metadata.namespace, "other-namespace"),
+    ],
+    ["deleting Deployment", deploymentOutput + "2026-03-02T07:00:01Z"],
+    ["oversized Deployment output", deploymentOutput + "x".repeat(1_024)],
+    ["Deployment read denied", deploymentOutput, "forbidden"],
+  ];
+  const invalidReplicaSets: [label: string, stdout: string, stderr?: string][] = [
+    ["same name, replacement UID", replicaSetOutput.replace(owner.uid, "unlogged-other-uid")],
+    ["wrong namespace", replicaSetOutput.replace(pod.metadata.namespace, "other-namespace")],
+    ["wrong name", replicaSetOutput.replace(owner.name, "other-rs")],
+    ["wrong live API version", replicaSetOutput.replace("apps/v1", "apps/v1beta1")],
+    ["wrong live kind", replicaSetOutput.replace("ReplicaSet", "Deployment")],
+    ["deleting ReplicaSet", replicaSetOutput + "2026-03-02T07:00:01Z"],
+    ["ReplicaSet predates snapshot", replicaSetOutput.replace("06:59:56", "06:59:49")],
+    ["ReplicaSet follows Pod", replicaSetOutput.replace("06:59:56", "07:00:01")],
+    ["invalid ReplicaSet date", replicaSetOutput.replace("2026-03-02", "2026-02-30")],
+    ["oversized ReplicaSet output", replicaSetOutput + "x".repeat(1_024)],
+    ["failed ReplicaSet lookup", replicaSetOutput, "unlogged ReplicaSet failure"],
+  ];
   type GatewayTimingContext =
     ChannelProxyDeployment | "reader-successor" | "codex-after-stop" | undefined;
   const observations: {
@@ -698,6 +893,18 @@ esac
     harnessFields?: string[];
     podName?: string;
     snapshot?: { name: string; stdout?: string; stderr?: string; fields?: string };
+    replicaSet?: { stdout: string; stderr?: string; fields?: string; stall?: true };
+    ownerRead?: { stdout: string; stderr?: string };
+    deployment?: { stdout: string; stderr?: string; fields?: string };
+    worker?: {
+      stdout: string;
+      error?: string;
+      fields?: string;
+      stopMs?: number;
+      passes?: string[];
+    };
+    node?: { stdout: string; error?: string; current?: string; fields?: string };
+    expireAfterReplicaSet?: boolean;
   }[] = [
     {
       label: "initial Harness is Ready before Gateway creation",
@@ -727,11 +934,102 @@ esac
       harnessFields: [movedHarnessCreated, "revisionToHarnessPodLatestReadyMs=13875"],
       snapshot: validSnapshot,
     },
+    // Resource timestamps lose fractions of a second. The node log still
+    // distinguishes a connection before revision creation from one after it.
+    {
+      ...movedGatewayTiming,
+      label: "Harness starts in the revision's first second",
+      items: [
+        pod,
+        {
+          ...nodePod,
+          metadata: { ...nodePod.metadata, creationTimestamp: "2026-03-02T06:59:58Z" },
+          status: {
+            ...nodePod.status,
+            containerStatuses: [{ ...agent, state: running("2026-03-02T06:59:58Z") }],
+          },
+        },
+      ],
+      harnessFields: ["revisionToHarnessPodLatestReadyMs=13875"],
+      node: {
+        stdout: `2026-03-02T06:59:58.124999999Z ${hello}\n2026-03-02T06:59:58.500Z ${hello}\n`,
+        current: currentNode.replace("07:00:05", "06:59:58"),
+        fields: "revisionToEarliestSampledHelloMs=375",
+      },
+    },
+    {
+      label: "Gateway created in the revision's first second",
+      context,
+      items: [pod, nodePod],
+      fields: movedGatewayTiming.fields,
+      submitted: { id: revision, createdAt: "2026-03-02T07:00:00.125Z" },
+      harnessFields: [
+        "revisionToHarnessPodCreationMs=1875",
+        "revisionToHarnessPodLatestReadyMs=11875",
+      ],
+      node: {
+        stdout: connected,
+        current: currentNode,
+        fields: "revisionToEarliestSampledHelloMs=9998",
+      },
+    },
+    ...[
+      {
+        label: "earliest sampled hello and latest preceding upgrade refusal in the exact Harness",
+        node: {
+          stdout: [
+            `2026-03-02T07:00:11Z ${hello}\n`,
+            `2026-03-02T07:00:07.5Z ${unavailable}\n`,
+            `2026-03-02T07:00:08.123999Z ${unavailable}: unlogged-response-body\n`,
+            connected,
+            `2026-03-02T07:00:10.123456790Z ${unavailable}\n`,
+          ].join(""),
+          current: currentNode,
+          fields: "revisionToEarliestSampledHelloMs=11998 lastSampled503ToHelloMs=1999",
+        },
+      },
+      {
+        label: "unrelated, stale and malformed lines do not imply a sampled 503",
+        node: {
+          stdout: [
+            `2026-02-30T07:00:06Z ${unavailable}\n`,
+            `2026-02-30T07:00:06Z ${hello}\n`,
+            `2026-03-02T07:00:04Z ${unavailable}\n`,
+            `2026-03-02T07:00:06.1234567890Z ${unavailable}\n`,
+            `2026-03-02T07:00:07Z ${unavailable}x\n`,
+            `2026-03-02T07:00:08Z unrelated ${hello}\n`,
+            `2026-03-02T07:00:09Z ${hello}\n`,
+          ].join(""),
+          current: currentNode,
+          fields: "revisionToEarliestSampledHelloMs=10875",
+        },
+      },
+      { label: "unterminated hello", node: { stdout: connected.trimEnd(), current: currentNode } },
+      {
+        label: "same name, replaced node Pod",
+        node: {
+          stdout: connected,
+          current: currentNode.replace(nodePod.metadata.uid, "another-uid"),
+        },
+      },
+      {
+        label: "agent restarted during read",
+        node: { stdout: connected, current: currentNode.replace("\t0\t", "\t1\t") },
+      },
+      { label: "oversized agent log", node: { stdout: connected + "x".repeat(65536) } },
+      { label: "agent log read failed", node: { stdout: connected, error: "unlogged failure" } },
+    ].map((control) => ({
+      ...movedGatewayTiming,
+      items: [oldPod, initialHarness, pod, nodePod],
+      harnessFields: [movedHarnessCreated, "revisionToHarnessPodLatestReadyMs=13875"],
+      snapshot: validSnapshot,
+      ...control,
+    })),
     // Compare the same bounded fields before channel setup, even with a stale Ready Pod present.
     ...(["reader-successor", "codex-after-stop"] as const).map((context) => ({
       ...movedGatewayTiming,
       label: context,
-      items: [oldPod, pod, movedHarness],
+      items: [oldPod, pod, nodePod],
       context,
       harnessFields: [movedHarnessCreated, "revisionToHarnessPodLatestReadyMs=13875"],
       snapshot: validSnapshot,
@@ -742,6 +1040,228 @@ esac
       items: [pod],
       snapshot: { name: configMap, stdout, ...(stderr === undefined ? {} : { stderr }) },
     })),
+    {
+      ...splitTiming,
+      label: "exact controlling ReplicaSet splits the selected Pod's configuration gap",
+      replicaSet: controlledReplicaSet,
+      ownerRead: { stdout: replicaSetOutput + "\t" },
+    },
+    {
+      ...splitTiming,
+      label: "the controlling Deployment's creation splits the ConfigMap to ReplicaSet interval",
+      replicaSet: controlledReplicaSet,
+      ownerRead: { stdout: ownerOutput },
+      deployment: measuredDeployment,
+      worker: {
+        stdout: [
+          "unstructured log line\n",
+          workerPass({ agentId: "other", channelPrepareMs: 6500, predecessorHarnessStopMs: 6500 }),
+          workerPass({
+            revisionId: initialRevision,
+            workId: `agent_revision:${initialRevision}:reconcile`,
+            channelPrepareMs: 7500,
+            predecessorHarnessStopMs: 7500,
+            predecessorGatewayRemovalMs: 7500,
+            predecessorChannelRetireMs: 7500,
+          }),
+          workerPass({ workId: "other", channelPrepareMs: 8500, predecessorHarnessStopMs: 8500 }),
+          workerPass({
+            predecessorChannelRetireMs: 500,
+            predecessorGatewayRemovalMs: -1,
+            channelPrepareMs: 9500,
+            channelWaitInstalledMs: 9600,
+          }),
+          workerPass({ channelPrepareMs: 9999, channelWaitInstalledMs: "unlogged" }),
+          workerPass({ channelPrepareMs: 1800, channelWaitInstalledMs: 1500 }),
+          workerPass({ service: "other", predecessorHarnessStopMs: 2600 }),
+          workerPass({ event: "worker.started", predecessorHarnessStopMs: 2600 }),
+          workerPass({ operation: "other", predecessorHarnessStopMs: 2600 }),
+          workerPass({ predecessorHarnessStopMs: 2100 }),
+          workerPass({
+            channelPrepareMs: 150,
+            channelWaitInstalledMs: 50,
+            predecessorHarnessStopMs: 100,
+          }),
+          ...[2300.5, "2400", 3600001].map((invalid) =>
+            workerPass({
+              predecessorHarnessStopMs: invalid,
+              predecessorGatewayRemovalMs: invalid,
+              predecessorChannelRetireMs: invalid,
+            }),
+          ),
+          workerPass({ channelPrepareMs: 8000, predecessorHarnessStopMs: 8000 }).trimEnd(),
+        ].join(""),
+        fields: "channelPrepareMs=1800 channelWaitInstalledMs=1500",
+        stopMs: 2100,
+        passes: [
+          "Worker pass with longest sampled predecessor channel retirement predecessorChannelRetireMs=500",
+        ],
+      },
+    },
+    {
+      ...splitTiming,
+      label: "Deployment and ReplicaSet created in the same second",
+      worker: {
+        stdout: workerPass({
+          predecessorGatewayRemovalMs: 0,
+          predecessorHarnessStopMs: 0,
+          predecessorChannelRetireMs: 0,
+          channelPrepareMs: 0,
+          channelWaitInstalledMs: 0,
+        }),
+        fields: "channelPrepareMs=0 channelWaitInstalledMs=0",
+        stopMs: 0,
+        passes: [
+          "Worker pass with longest sampled predecessor Gateway removal and channel retirement predecessorGatewayRemovalMs=0 predecessorHarnessStopMs=0 predecessorChannelRetireMs=0 channelPrepareMs=0 channelWaitInstalledMs=0",
+        ],
+      },
+      replicaSet: controlledReplicaSet,
+      ownerRead: { stdout: ownerOutput },
+      deployment: {
+        stdout: deploymentOutput.replace("06:59:52", "06:59:56"),
+        fields:
+          "gatewayConfigMapToDeploymentCreationMs=6000 gatewayDeploymentToReplicaSetCreationMs=0",
+      },
+    },
+    {
+      ...splitTiming,
+      label: "an expired sample preserves the ReplicaSet split and skips the owner read",
+      replicaSet: controlledReplicaSet,
+      expireAfterReplicaSet: true,
+    },
+    ...[
+      {
+        label: "yielded Gateway removal and retry channel retirement stay on their own passes",
+        worker: {
+          stdout: stopPasses(1249, 49),
+          fields: retryPreparation,
+          stopMs: 276,
+          passes: [
+            "Worker pass with longest sampled predecessor Gateway removal (stop yielded) predecessorGatewayRemovalMs=1249",
+            `Worker pass with longest sampled predecessor channel retirement predecessorGatewayRemovalMs=49 ${retryFields}`,
+          ],
+        },
+      },
+      {
+        label: "a Gateway removal tie keeps the first pass and the retry's channel retirement",
+        worker: {
+          stdout: stopPasses(0, 0),
+          fields: retryPreparation,
+          stopMs: 276,
+          passes: [
+            "Worker pass with longest sampled predecessor Gateway removal (stop yielded) predecessorGatewayRemovalMs=0",
+            `Worker pass with longest sampled predecessor channel retirement predecessorGatewayRemovalMs=0 ${retryFields}`,
+          ],
+        },
+      },
+      {
+        label: "the retry has both longest durations and is reported once",
+        worker: {
+          stdout: stopPasses(49, 1249),
+          fields: retryPreparation,
+          stopMs: 276,
+          passes: [
+            `Worker pass with longest sampled predecessor Gateway removal and channel retirement predecessorGatewayRemovalMs=1249 ${retryFields}`,
+          ],
+        },
+      },
+      {
+        label: "longest worker pass never waited",
+        worker: {
+          stdout:
+            workerPass({ channelPrepareMs: 80, predecessorHarnessStopMs: -1 }) +
+            workerPass({ channelPrepareMs: 60, channelWaitInstalledMs: 50 }),
+          fields: "channelPrepareMs=80",
+        },
+      },
+      {
+        label: "worker read failure",
+        worker: { stdout: workerPass({ channelPrepareMs: 55 }), error: "denied" },
+      },
+      {
+        label: "oversized worker log after a valid record",
+        worker: { stdout: workerPass({ channelPrepareMs: 55 }) + "x".repeat(65536) },
+      },
+      { label: "older worker without timings", worker: { stdout: workerPass({}) } },
+    ].map((control) => ({
+      ...splitTiming,
+      replicaSet: controlledReplicaSet,
+      ownerRead: { stdout: ownerOutput },
+      deployment: measuredDeployment,
+      ...control,
+    })),
+    ...invalidDeployments.map(([label, stdout, stderr]) => ({
+      ...splitTiming,
+      label,
+      replicaSet: controlledReplicaSet,
+      ownerRead: { stdout: ownerOutput },
+      deployment: { stdout, ...(stderr === undefined ? {} : { stderr }) },
+    })),
+    ...[
+      { label: "owner read denied", stdout: ownerOutput, stderr: "forbidden" },
+      {
+        label: "replacement ReplicaSet on owner read",
+        stdout: ownerOutput.replace(owner.uid, "other-uid"),
+      },
+      {
+        label: "deleting ReplicaSet on owner read",
+        stdout: ownerOutput.replace("\t\t", "\t2026-03-02T07:00:01Z\t"),
+      },
+      { label: "malformed ReplicaSet owners", stdout: replicaSetOutput + "\t{" },
+      {
+        label: "ambiguous ReplicaSet controller",
+        stdout: replicaSetOutput + "\t" + JSON.stringify([deploymentOwner, owner]),
+      },
+      {
+        label: "too many ReplicaSet owners",
+        stdout: replicaSetOutput + "\t" + JSON.stringify([...Array(64).fill({}), deploymentOwner]),
+      },
+      {
+        label: "oversized ReplicaSet owners",
+        stdout: replicaSetOutput + "\t" + JSON.stringify(Array(65).fill(deploymentOwner)),
+      },
+    ].map(({ label, ...ownerRead }) => ({
+      ...splitTiming,
+      label,
+      replicaSet: controlledReplicaSet,
+      ownerRead,
+    })),
+    {
+      ...splitTiming,
+      label: "ReplicaSet and Pod created in the same second",
+      replicaSet: {
+        stdout: replicaSetOutput.replace("06:59:56", "07:00:00"),
+        fields: "gatewayConfigMapToReplicaSetCreationMs=10000 gatewayReplicaSetToPodCreationMs=0",
+      },
+      ownerRead: { stdout: replicaSetOutput.replace("06:59:56", "07:00:00") + "\t" },
+    },
+    {
+      ...splitTiming,
+      label: "valid ReplicaSet without a verified snapshot",
+      snapshot: { name: configMap, stdout: splitTiming.snapshot.stdout.replace("true", "false") },
+      replicaSet: { stdout: replicaSetOutput },
+    },
+    {
+      ...splitTiming,
+      label: "stalled ReplicaSet preserves snapshot timing",
+      replicaSet: { stdout: replicaSetOutput, stall: true },
+    },
+    ...invalidReplicaSets.map(([label, stdout, stderr]) => ({
+      ...splitTiming,
+      label,
+      replicaSet: { stdout, ...(stderr === undefined ? {} : { stderr }) },
+    })),
+    ...[
+      { label: "non-controlling ReplicaSet", refs: [{ ...owner, controller: false }] },
+      { label: "ambiguous controller", refs: [owner, { ...owner, kind: "Deployment" }] },
+      { label: "malformed controller flag", refs: [owner, { ...owner, controller: "true" }] },
+      { label: "wrong owner kind", refs: [{ ...owner, kind: "Deployment" }] },
+      { label: "wrong owner API", refs: [{ ...owner, apiVersion: "apps/v1beta1" }] },
+      { label: "missing owner UID", refs: [{ ...owner, uid: undefined }] },
+      { label: "owner name is a flag", refs: [{ ...owner, name: "--all-namespaces" }] },
+      { label: "owner name is a path", refs: [{ ...owner, name: "other/name" }] },
+      { label: "owner name exceeds bound", refs: [{ ...owner, name: "x".repeat(254) }] },
+    ].map(({ label, refs }) => ({ ...splitTiming, label, items: [withOwners(...refs)] })),
     {
       label: "mismatched Gateway revision label despite matching mount",
       items: [{ ...pod, metadata: { ...pod.metadata, labels: oldPod.metadata.labels } }],
@@ -756,16 +1276,27 @@ esac
       items: [
         pod,
         // A replaced predecessor can also have timestamps after revision creation.
-        harness(initialRevision, "2026-03-02T07:00:03Z", "2026-03-02T07:00:13Z"),
-        harness(revision, "2026-03-02T07:00:02Z", "2026-03-02T07:00:12Z", "another-agent"),
+        ...[
+          { "openclaw.dev/revision": initialRevision },
+          { "openclaw.dev/agent": "another-agent" },
+        ].map((other) => ({
+          ...nodePod,
+          metadata: { ...nodePod.metadata, labels: { ...nodePod.metadata.labels, ...other } },
+        })),
       ],
+    },
+    {
+      ...movedGatewayTiming,
+      label: "an unsafe Harness name cannot select another log target",
+      items: [pod, { ...nodePod, metadata: { ...nodePod.metadata, name: "../other" } }],
+      harnessFields: [movedHarnessCreated, "revisionToHarnessPodLatestReadyMs=13875"],
     },
     {
       ...movedGatewayTiming,
       label: "two live Harness Pods match the same revision",
       items: [
         pod,
-        movedHarness,
+        nodePod,
         {
           metadata: { ...movedHarness.metadata, name: "unlogged-pending-harness" },
           status: { phase: "Pending" },
@@ -895,14 +1426,29 @@ esac
     {
       PATH: commandPath(directory),
       SMOKE_POD_CALLS: calls,
+      SMOKE_WORKER_LOG: workerLog,
+      SMOKE_NODE_LOG: nodeLog,
       SMOKE_POD_LIST: podList,
       SMOKE_SNAPSHOT_PROJECTION: snapshotProjection,
       SMOKE_SNAPSHOT_ERROR: undefined,
+      SMOKE_REPLICASET_PROJECTION: replicaSetProjection,
+      SMOKE_REPLICASET_ERROR: undefined,
+      SMOKE_REPLICASET_OWNERS: undefined,
+      SMOKE_DEPLOYMENT_PROJECTION: deploymentProjection,
+      SMOKE_DEPLOYMENT_ERROR: undefined,
     },
     async () => {
+      // Advance only between the two reads, without a slow or racy wall-clock assertion.
+      const now = performance.now.bind(performance);
+      let offset = 0;
+      let expireAfterReplicaSet = false;
+      const clock = t.mock.method(performance, "now", () => now() + offset);
       // Capture both streams so failed lookups cannot leak identifiers or diagnostics.
       const lines: string[] = [];
       const write = t.mock.method(process.stdout, "write", (chunk: string) => {
+        if (expireAfterReplicaSet && chunk.includes("sampled gateway ReplicaSet offsets")) {
+          offset += 2_000;
+        }
         lines.push(chunk);
         return true;
       });
@@ -913,10 +1459,29 @@ esac
       });
       try {
         for (const observation of observations) {
+          expireAfterReplicaSet = observation.expireAfterReplicaSet === true;
           await writeFile(podList, JSON.stringify({ items: observation.items }));
           await writeFile(snapshotProjection, observation.snapshot?.stdout ?? "");
+          await writeFile(replicaSetProjection, observation.replicaSet?.stdout ?? "");
+          await writeFile(deploymentProjection, observation.deployment?.stdout ?? "");
+          await writeFile(workerLog, observation.worker?.stdout ?? "");
+          await writeFile(nodeLog, observation.node?.stdout ?? "");
+          const stallMarker = observation.replicaSet?.stall
+            ? join(directory, "stalled-replicaset.pid")
+            : undefined;
           const result = await withEnvironment(
-            { SMOKE_SNAPSHOT_ERROR: observation.snapshot?.stderr },
+            {
+              SMOKE_TEST_NODE: process.execPath,
+              SMOKE_REPLICASET_STALL: stallMarker,
+              SMOKE_SNAPSHOT_ERROR: observation.snapshot?.stderr,
+              SMOKE_REPLICASET_ERROR: observation.replicaSet?.stderr,
+              SMOKE_REPLICASET_OWNERS: observation.ownerRead?.stdout,
+              SMOKE_REPLICASET_OWNERS_ERROR: observation.ownerRead?.stderr,
+              SMOKE_DEPLOYMENT_ERROR: observation.deployment?.stderr,
+              SMOKE_WORKER_LOG_ERROR: observation.worker?.error,
+              SMOKE_NODE_CURRENT: observation.node?.current,
+              SMOKE_NODE_ERROR: observation.node?.error,
+            },
             () =>
               readyGateway(stack, agentId, observation.submitted ?? revision, observation.context),
           );
@@ -944,8 +1509,39 @@ esac
               `${prefix} sampled gateway configuration snapshot offsets ${observation.snapshot.fields}\n`,
             );
           }
+          if (observation.replicaSet?.fields !== undefined) {
+            expected.push(
+              `${prefix} sampled gateway ReplicaSet offsets ${observation.replicaSet.fields}\n`,
+            );
+          }
+          if (observation.deployment?.fields !== undefined) {
+            expected.push(
+              `${prefix} sampled gateway Deployment offsets ${observation.deployment.fields}\n`,
+            );
+          }
+          if (observation.worker?.fields !== undefined) {
+            expected.push(
+              `${prefix} longest sampled Worker channel preparation ${observation.worker.fields}\n`,
+            );
+          }
+          if (observation.worker?.stopMs !== undefined) {
+            expected.push(
+              `${prefix} longest sampled Worker predecessor Harness stop predecessorHarnessStopMs=${observation.worker.stopMs}\n`,
+            );
+          }
+          for (const pass of observation.worker?.passes ?? []) {
+            expected.push(`${prefix} ${pass}\n`);
+          }
+          if (observation.node?.fields !== undefined) {
+            expected.push(`${prefix} sampled file node connection ${observation.node.fields}\n`);
+          }
           assert.deepEqual(lines.splice(0), expected, observation.label);
           assert.deepEqual(warnings, [], observation.label);
+          if (stallMarker) {
+            const pid = await readFile(stallMarker, "utf8");
+            assert.match(pid, /^[1-9][0-9]*$/u, observation.label);
+            assert.throws(() => process.kill(Number(pid), 0), { code: "ESRCH" });
+          }
         }
         // Timing must neither convert a selection failure to success nor log either candidate.
         await writeFile(podList, JSON.stringify({ items: [pod, pod] }));
@@ -956,6 +1552,7 @@ esac
         assert.deepEqual(lines, []);
         assert.deepEqual(warnings, []);
       } finally {
+        clock.mock.restore();
         write.mock.restore();
         writeWarning.mock.restore();
       }
@@ -972,18 +1569,64 @@ esac
     "{.metadata.creationTimestamp}",
     "{.metadata.deletionTimestamp}",
   ].join('{"\\t"}');
-  const expectedCalls = observations.flatMap(({ snapshot }) =>
-    snapshot === undefined
-      ? [listPods]
-      : [
-          listPods,
-          `${command} configmap ${snapshot.name} -n ${pod.metadata.namespace} -o jsonpath=${projection}`,
-        ],
-  );
-  assert.deepEqual((await readFile(calls, "utf8")).trimEnd().split("\n"), [
-    ...expectedCalls,
-    listPods,
-  ]);
+  const replicaSetFields = [
+    "{.apiVersion}",
+    "{.kind}",
+    "{.metadata.name}",
+    "{.metadata.namespace}",
+    "{.metadata.uid}",
+    "{.metadata.creationTimestamp}",
+    "{.metadata.deletionTimestamp}",
+  ].join('{"\\t"}');
+  const actual = (await readFile(calls, "utf8")).trimEnd().split("\n");
+  const getReplicaSet = `${command} replicasets.v1.apps ${owner.name} -n ${pod.metadata.namespace} -o jsonpath=${replicaSetFields}`;
+  for (const { label, snapshot, replicaSet, ownerRead, deployment, worker, node } of observations) {
+    assert.equal(actual.shift(), listPods, label);
+    // The two optional named reads can finish in either order.
+    const expected: string[] = [];
+    if (snapshot !== undefined) {
+      expected.push(
+        `${command} configmap ${snapshot.name} -n ${pod.metadata.namespace} -o jsonpath=${projection}`,
+      );
+    }
+    if (replicaSet !== undefined) {
+      expected.push(getReplicaSet);
+    }
+    assert.deepEqual(actual.splice(0, expected.length).sort(), expected.sort(), label);
+    if (ownerRead !== undefined) {
+      assert.equal(actual.shift(), getReplicaSet + '{"\\t"}{.metadata.ownerReferences}', label);
+    }
+    if (deployment !== undefined) {
+      assert.equal(
+        actual.shift(),
+        `${command} deployments.v1.apps ${deploymentOwner.name} -n ${pod.metadata.namespace} -o jsonpath=${replicaSetFields}`,
+        label,
+      );
+    }
+    if (worker) {
+      assert.equal(
+        actual.shift(),
+        `--kubeconfig ${stack.kubeconfig} --context fixture logs deployment/openclaw-enterprise-worker -n fixture -c worker --tail=64 --limit-bytes=65537`,
+        label,
+      );
+    }
+    if (node) {
+      assert.equal(
+        actual.shift(),
+        `--kubeconfig ${stack.kubeconfig} --context fixture logs pod/unlogged-node -n unlogged-node-ns -c agent --timestamps --tail=64 --limit-bytes=65537`,
+        label,
+      );
+      if (node.current !== undefined) {
+        assert.ok(
+          actual
+            .shift()
+            ?.startsWith(`${command} pod unlogged-node -n unlogged-node-ns -o jsonpath=`),
+          label,
+        );
+      }
+    }
+  }
+  assert.deepEqual(actual, [listPods]);
 });
 
 test("the Actions smoke command reports no retirement waits when image setup is missing", async (t) => {
@@ -1115,6 +1758,324 @@ function virtualClock() {
     },
   };
 }
+
+const agentPath = "/namespaces/smoke/agents/embedded";
+const deploymentPath = `${agentPath}/deployments/${revision}`;
+const pairedReads = [`GET ${deploymentPath}`, `GET ${agentPath}`];
+const failed = { status: "failed", error: { code: "REVISION_STOPPED" } };
+const terminalMessage = 'embedded: deployment failed {"code":"REVISION_STOPPED"}';
+const smokeKey = "synthetic-smoke-key";
+
+async function controller(t: TestContext, handler: RequestListener) {
+  return createApi(`http://127.0.0.1:${await listen(t, createServer(handler))}`, smokeKey);
+}
+
+function poll(api: ReturnType<typeof createApi>, clock?: ReturnType<typeof virtualClock>) {
+  const reads: string[] = [];
+  const stack = {
+    namespaceId: "smoke",
+    api(method: string, path: string) {
+      reads.push(`${method} ${path}`);
+      return api(method, path);
+    },
+  };
+  return { reads, outcome: waitForDeployment(stack, "embedded", revision, "embedded", clock) };
+}
+
+const active = { activeRevisionId: revision };
+const succeeded = { status: "succeeded" };
+
+// Each endpoint consumes its own response sequence, regardless of HTTP arrival order.
+async function scriptedController(
+  t: TestContext,
+  deployments: readonly unknown[],
+  agents: readonly unknown[],
+) {
+  const requests: string[] = [];
+  const replies = new Map([
+    [deploymentPath, [...deployments]],
+    [agentPath, [...agents]],
+  ]);
+  const send = await controller(t, async (req, res) => {
+    requests.push(`${req.method} ${req.url} ${req.headers["x-api-key"]}`);
+    const reply = await replies.get(req.url!)?.shift();
+    if (reply === "lost") {
+      req.socket.destroy();
+    } else if (reply === "truncated") {
+      res.writeHead(200, { "content-length": 100, connection: "close" }).end("{");
+    } else if (reply === "invalid") {
+      res.end("{");
+    } else if (typeof reply === "number") {
+      res.writeHead(reply).end('{"error":{"code":"UNAVAILABLE","message":"UND_ERR_SOCKET"}}');
+    } else {
+      res.end(JSON.stringify({ data: reply }));
+    }
+  });
+  const inFlight: Promise<unknown>[] = [];
+  const api = (method: string, path: string) => {
+    const read = send(method, path);
+    inFlight.push(read);
+    return read;
+  };
+  return { api, requests, inFlight };
+}
+
+for (const [name, deployments, agents, expected] of [
+  ["deployment retry", ["lost", succeeded], [active], null],
+  ["Agent retry", [succeeded], ["lost", active], null],
+  ["persistent socket loss", [succeeded], ["lost", "lost"], /UND_ERR_SOCKET/],
+  [
+    "loss in a later poll",
+    [succeeded, succeeded],
+    ["lost", { activeRevisionId: null }, "lost"],
+    /UND_ERR_SOCKET/,
+  ],
+  ["unauthorized", [succeeded], [401], /HTTP 401/],
+  ["unavailable", [succeeded], [503], /HTTP 503/],
+  ["non-JSON", [succeeded], ["invalid"], /HTTP 200 without JSON/],
+  ["truncated body", [succeeded], ["truncated"], /terminated/],
+] as const) {
+  test(`deployment poll over HTTP: ${name}`, async (t) => {
+    const { api, requests, inFlight } = await scriptedController(t, deployments, agents);
+    if (expected) {
+      await assert.rejects(poll(api, virtualClock()).outcome, expected);
+    } else {
+      await poll(api).outcome;
+    }
+    await Promise.allSettled(inFlight);
+    const sent = [...deployments.map(() => pairedReads[0]), ...agents.map(() => pairedReads[1])];
+    assert.deepEqual(requests.sort(), sent.map((read) => `${read} ${smokeKey}`).sort());
+  });
+}
+
+test("lost proxy updates and deployment submissions are never replayed", async (t) => {
+  const writes: string[] = [];
+  const api = await controller(t, (req) => {
+    writes.push(`${req.method} ${req.url}`);
+    req.socket.destroy();
+  });
+  await assert.rejects(api("PATCH", agentPath, { networkProxy: null }), /UND_ERR_SOCKET/);
+  await assert.rejects(api("POST", `${agentPath}/deploy`), /UND_ERR_SOCKET/);
+  assert.deepEqual(writes, [`PATCH ${agentPath}`, `POST ${agentPath}/deploy`]);
+});
+
+for (const [elapsed, logDelay] of [
+  [599_999, 1],
+  [599_999, 2],
+  [600_000, 1],
+  [600_001, 1],
+] as const) {
+  test(`deployment poll checks its deadline before retrying a socket lost at ${elapsed}ms (log takes ${logDelay}ms)`, async (t) => {
+    const clock = virtualClock();
+    const events: string[] = [];
+    let socket: unknown;
+    const { api } = await scriptedController(t, [succeeded], ["lost", active]);
+    const original = process.stdout.write.bind(process.stdout);
+    t.mock.method(process.stdout, "write", (chunk: string | Uint8Array) => {
+      if (typeof chunk === "string") {
+        events.push(chunk);
+        clock.advance(logDelay);
+        throw new Error("logger unavailable");
+      }
+      return original(chunk);
+    });
+    const { outcome, reads } = poll((method, path) => {
+      events.push(`send ${clock.now()}`);
+      return api(method, path).catch((error: unknown) => {
+        socket = error;
+        clock.advance(elapsed);
+        throw error;
+      });
+    }, clock);
+    if (elapsed < 600_000) {
+      if (logDelay === 2) {
+        await assert.rejects(outcome, /Timed out waiting for embedded revision/);
+      } else {
+        await outcome;
+      }
+      assert.deepEqual(reads, [...pairedReads, pairedReads[1]]);
+      assert.deepEqual(events, [
+        "send 0",
+        "send 0",
+        "send 599999",
+        "[first-agent-smoke] deployment wait retrying Agent GET after UND_ERR_SOCKET\n",
+      ]);
+    } else {
+      await assert.rejects(outcome, (error) => error === socket);
+      assert.deepEqual(reads, pairedReads);
+      assert.deepEqual(events, ["send 0", "send 0"]);
+    }
+    assert.ok(socket instanceof Error);
+    assert.match(socket.message, /UND_ERR_SOCKET/);
+  });
+}
+
+for (const failure of ["late 503", "late socket", "concurrent socket"]) {
+  test(`deployment poll reports the terminal revision with ${failure} on the Agent read`, async (t) => {
+    const release = Promise.withResolvers<void>();
+    const first =
+      failure === "concurrent socket"
+        ? "lost"
+        : release.promise.then(() => (failure === "late 503" ? 503 : "lost"));
+    const { api, inFlight } = await scriptedController(t, [failed], [first, active]);
+    const { reads, outcome } = poll(api);
+    const diagnostic = outcome.catch((error: Error) => error.message);
+    try {
+      assert.deepEqual(reads, pairedReads);
+      await inFlight[0];
+      // The poll must settle before we release the other HTTP response.
+      await drainTurn();
+      assert.equal(await Promise.race([diagnostic, Promise.resolve("pending")]), terminalMessage);
+    } finally {
+      release.resolve();
+      await Promise.allSettled(inFlight);
+    }
+    await drainTurn();
+    assert.equal(await diagnostic, terminalMessage);
+    const agentRead = inFlight[1];
+    assert.ok(agentRead);
+    if (failure === "late 503") {
+      await assert.rejects(agentRead, {
+        message: `GET ${agentPath}: HTTP 503 {"code":"UNAVAILABLE","message":"UND_ERR_SOCKET"}`,
+      });
+    } else {
+      await assert.rejects(agentRead, /UND_ERR_SOCKET/);
+    }
+    // Only a socket lost before terminal observation can already have started a retry.
+    if (failure === "concurrent socket" && reads.length === 3) {
+      assert.deepEqual(reads, [...pairedReads, pairedReads[1]]);
+    } else {
+      assert.deepEqual(reads, pairedReads);
+    }
+  });
+}
+
+test("deployment poll closes the retry window when either read fails", async (t) => {
+  const api = await controller(t, (req) => req.socket.destroy());
+  const socket = await api("GET", agentPath).catch((error: unknown) => error);
+  assert.ok(socket instanceof Error);
+  assert.match(socket.message, /UND_ERR_SOCKET/);
+  const hard = new Error("controller refused the read");
+  const reject = () => Promise.reject(hard);
+  const lateSocket = () =>
+    Promise.resolve().then(() => {
+      throw socket;
+    });
+  const agent = Promise.withResolvers<unknown>();
+  const terminal = () =>
+    Promise.resolve({
+      get status() {
+        // Reject the sibling before the outer wait has settled.
+        agent.reject(socket);
+        return "failed";
+      },
+      error: failed.error,
+    });
+  const throwHard = () => {
+    throw hard;
+  };
+  for (const [deploymentRead, agentRead, expected] of [
+    [reject, () => Promise.reject(socket), hard],
+    [reject, lateSocket, hard],
+    [lateSocket, reject, hard],
+    [() => Promise.reject(socket), throwHard, hard],
+    [lateSocket, throwHard, hard],
+    [terminal, () => agent.promise, terminalMessage],
+  ] as const) {
+    const { reads, outcome } = poll((_method, path) =>
+      path === agentPath ? agentRead() : deploymentRead(),
+    );
+    const result = outcome.catch((error: Error) => (expected === hard ? error : error.message));
+    await drainTurn();
+    assert.equal(await Promise.race([result, Promise.resolve("pending")]), expected);
+    assert.deepEqual(reads, pairedReads);
+  }
+});
+
+test("deployment poll reports the first of two reads that reject in the same turn", async () => {
+  for (const deploymentFirst of [true, false]) {
+    const deployment = Promise.withResolvers<unknown>();
+    const agent = Promise.withResolvers<unknown>();
+    const { outcome, reads } = poll((_method, path) =>
+      path === deploymentPath ? deployment.promise : agent.promise,
+    );
+    const [first, second] = deploymentFirst ? [deployment, agent] : [agent, deployment];
+    const hard = new Error("first read failed");
+    first.reject(hard);
+    second.reject(new Error("second read failed"));
+    await assert.rejects(outcome, (error) => error === hard);
+    assert.deepEqual(reads, pairedReads);
+  }
+});
+
+for (const first of ["rejected", "synchronous", "already rejected"]) {
+  test(`deployment poll preserves the earlier Agent error (${first})`, async () => {
+    const deployment = Promise.withResolvers<unknown>();
+    const agent = Promise.withResolvers<unknown>();
+    const hard = new Error("Agent read failed");
+    const { outcome, reads } = poll((_method, path) => {
+      if (path === deploymentPath) {
+        return first === "already rejected" ? Promise.resolve(failed) : deployment.promise;
+      }
+      if (first === "synchronous") {
+        throw hard;
+      }
+      return first === "already rejected" ? Promise.reject(hard) : agent.promise;
+    });
+    const result = outcome.catch((error: unknown) => error);
+    if (first === "rejected") {
+      agent.reject(hard);
+    }
+    try {
+      await drainTurn();
+      assert.equal(await Promise.race([result, Promise.resolve("pending")]), hard);
+    } finally {
+      if (first === "rejected") {
+        deployment.reject(new Error("later deployment read failed"));
+      } else {
+        deployment.resolve(failed);
+      }
+      // Give Node a turn to report an unhandled rejection from the losing read.
+      await drainTurn();
+    }
+    assert.deepEqual(reads, pairedReads);
+  });
+}
+
+test("deployment poll requires the active revision and enforces its original deadline", async () => {
+  const otherRevision = "rev_00000000-0000-4000-8000-000000000002";
+  for (const latency of [1_500, 3_000]) {
+    const clock = virtualClock();
+    const finalStarts: string[] = [];
+    const { outcome } = poll(async (method, path) => {
+      const start = clock.now();
+      const finalPoll = start >= 598_000;
+      if (finalPoll) {
+        finalStarts.push(`${method} ${path} at ${start}`);
+        await Promise.resolve();
+        clock.advance(Math.max(0, start + latency - clock.now()));
+      }
+      // Only the last poll sees the right active revision and success together.
+      if (path === agentPath) {
+        return { activeRevisionId: start === 0 || finalPoll ? revision : otherRevision };
+      }
+      assert.equal(path, deploymentPath);
+      return { status: start === 0 ? "queued" : "succeeded" };
+    }, clock);
+    if (latency === 1_500) {
+      await outcome;
+    } else {
+      await assert.rejects(outcome, {
+        message: `Timed out waiting for embedded revision ${revision}: ${JSON.stringify({ deployment: "succeeded", active: revision })}`,
+      });
+    }
+    assert.equal(clock.now(), 598_000 + latency);
+    assert.deepEqual(
+      [...finalStarts].sort(),
+      pairedReads.map((read) => `${read} at 598000`).sort(),
+    );
+  }
+});
 
 function stoppedAt(clock: Pick<ReturnType<typeof virtualClock>, "now">, time: number) {
   return async () => ({
@@ -1290,6 +2251,107 @@ test("an observation that returns after its explicit deadline cannot report succ
     ),
     /Timed out waiting for late/,
   );
+});
+
+test("platform diagnostics identify a failed init stage even when bootstrap logs are unavailable", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "first-agent-init-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await writeCommand(directory, "docker", "echo provider-ok");
+  // Reproduce kubectl returning partial stdout, then failing on the waiting bootstrap.
+  await writeCommand(
+    directory,
+    "kubectl",
+    `
+shift 4
+case "$*" in
+  "get pods -A -o wide") echo pods-ok ;;
+  "get events -A -o json") echo '{"items":[]}' ;;
+  "-n platform get pods -o jsonpath="*) echo "init-failed healthy" ;;
+  "-n platform get pods -o json")
+    if [ "$SMOKE_LIST" = fail ]; then echo private-sentinel >&2; exit 1; fi
+    printf '%s' "$SMOKE_LIST" ;;
+  "-n platform logs init-failed --all-containers --tail 200")
+    echo private-sentinel
+    echo "BadRequest: bootstrap is waiting to start: PodInitializing" >&2
+    exit 1 ;;
+  "-n platform logs healthy --all-containers --tail 200") echo app-ok ;;
+  *) exit 2 ;;
+esac
+`,
+  );
+  const stack = {
+    directory,
+    keyPath: "",
+    kubeconfig: "fixture",
+    context: "fixture",
+    origin: "http://127.0.0.1",
+    state: { keyPath: "", cluster: "fixture", apiPort: 0, platformNamespace: "platform" },
+    api: async () => assert.fail("unexpected API request"),
+  };
+  const collect = async (list: string) => {
+    const lines: string[] = [];
+    const capture = (chunk: string) => {
+      lines.push(chunk);
+      return true;
+    };
+    const stdout = t.mock.method(process.stdout, "write", capture);
+    const stderr = t.mock.method(process.stderr, "write", capture);
+    try {
+      await withEnvironment({ PATH: commandPath(directory), SMOKE_LIST: list }, () =>
+        diagnostics(stack),
+      );
+    } finally {
+      stdout.mock.restore();
+      stderr.mock.restore();
+    }
+    const output = lines.join("");
+    assert.doesNotMatch(output, /private-sentinel/);
+    return output;
+  };
+  const terminated = (exitCode: number | string, reason: string) => ({
+    terminated: { exitCode, reason, message: "private-sentinel" },
+  });
+  const initPod = (name: string, initContainerStatuses: unknown[]) => ({
+    metadata: { name, labels: { "app.kubernetes.io/component": "initialization" } },
+    spec: { containers: [{ args: ["private-sentinel"], env: [{ value: "private-sentinel" }] }] },
+    status: {
+      initContainerStatuses,
+      containerStatuses: [{ name: "bootstrap", state: { waiting: { reason: "PodInitializing" } } }],
+    },
+  });
+  for (const [stage, code, reason, shown] of [
+    ["migration", 17, "Error", "Error"],
+    ["installation-check", 137, "OOMKilled", "OOMKilled"],
+    ["migration", 2, "Error\n::error::private-sentinel", "unknown"],
+  ] as const) {
+    const output = await collect(
+      JSON.stringify({
+        items: [
+          initPod("init-failed", [{ name: stage, state: terminated(code, reason) }]),
+          initPod("pending", [
+            { name: "installation-check", state: terminated(0, "Completed") },
+            { name: "migration", state: { waiting: {} }, lastState: terminated(8, "Error") },
+          ]),
+          initPod("invalid", [
+            { name: "private-sentinel", state: terminated(9, "Error") },
+            { name: "migration", state: terminated("private-sentinel", "Error") },
+          ]),
+          { metadata: { name: "healthy" }, status: { phase: "Running" } },
+        ],
+      }),
+    );
+    assert.match(output, /bootstrap is waiting to start: PodInitializing/);
+    assert.match(output, /platform Pod healthy logs\napp-ok/);
+    assert.deepEqual(
+      output.split("\n").filter((line) => line.includes(" init stage=")),
+      [
+        `----- platform Pod init-failed init stage=${stage} state=terminated exitCode=${code} reason=${shown}`,
+      ],
+    );
+  }
+  for (const invalid of ["{private-sentinel", "fail"]) {
+    assert.match(await collect(invalid), /platform Pods unavailable/);
+  }
 });
 
 test("failed diagnostic reads return a fixed marker without exposing or throwing the error", async () => {

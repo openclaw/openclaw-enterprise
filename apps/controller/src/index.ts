@@ -151,10 +151,10 @@ import { routePermissionMetadata, type RequiredPermission } from "./http/permiss
 import { presetHandlers } from "./http/presets.ts";
 import { connectionTemplateHandlers } from "./http/connection-templates.ts";
 import {
-  CONNECTION_CALLBACK_PATH,
   connectionCallbackOperation,
-  connectionCallbackSchema,
+  connectionCallbackRoutes,
   createConnectionCallback,
+  documentConnectionCallback,
   namespaceConnectionHandlers,
 } from "./http/connections.ts";
 import {
@@ -437,6 +437,13 @@ function authorizesBeforeBody(operation: OccApiRoute): boolean {
     operation.operationId === "updatePreset" ||
     operation.operationId === "createConfiguration" ||
     operation.operationId === "updateConfiguration"
+  );
+}
+
+function isPluginReleaseUpload(operation: OccApiRoute): boolean {
+  return (
+    operation.operationId === "previewPluginRelease" ||
+    operation.operationId === "publishPluginRelease"
   );
 }
 
@@ -1314,10 +1321,8 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
   });
 
   const connectionOrigin = publicOrigin ?? browserOrigin?.origin;
-  const connectionRedirectUri =
-    connectionOrigin && `${connectionOrigin}${CONNECTION_CALLBACK_PATH}`;
   const handlers: ResourceHandlers = {
-    ...namespaceConnectionHandlers(connectionRedirectUri),
+    ...namespaceConnectionHandlers(connectionOrigin),
     ...resourceHandlers,
     ...sandboxPolicyHandlers,
     ...createAgentHandlers({
@@ -1850,10 +1855,8 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
             holdSession: (unit: PlatformUnitOfWork) =>
               options.auth.holdSession(unit, session, request),
           }),
-          meta: {
-            requestId: request.id,
-            ...(connectionRedirectUri ? { redirectUri: connectionRedirectUri } : {}),
-          },
+          publicOrigin: connectionOrigin,
+          meta: { requestId: request.id },
           discover: options.discoverMcpAuthorization ?? discoverMcpAuthorization,
           controller: controller!,
           actorId: context.actorId,
@@ -2031,6 +2034,38 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       });
       reply.header("cache-control", "no-store");
       reply.send({ data: models, meta: { requestId: request.id } });
+      return;
+    }
+
+    if (isPluginReleaseUpload(operation)) {
+      const result = await controller.importPluginRelease(
+        context.actorId,
+        namespaceId,
+        {
+          archiveBase64: body?.archiveBase64 as string,
+          ...(body?.marketplaceEntry === undefined
+            ? {}
+            : { marketplaceEntry: body.marketplaceEntry as string }),
+        },
+        operation.operationId === "publishPluginRelease"
+          ? {
+              digest: body?.digest as string,
+              archiveSha256: body?.archiveSha256 as string,
+              audit: (digest: string) =>
+                event(
+                  operation,
+                  request,
+                  { kind: "namespace", id: namespaceId, namespaceId },
+                  "mutation",
+                  context,
+                  undefined,
+                  { outcome: "success", details: { digest } },
+                ),
+            }
+          : undefined,
+      );
+      reply.header("cache-control", "no-store");
+      reply.send({ data: result, meta: { requestId: request.id } });
       return;
     }
 
@@ -3402,61 +3437,66 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       },
       nativeAdmin.resolveReturn,
     );
-    routes.get<RouteGenericInterface, { rateLimit: RequestRateLimiter }>(
-      CONNECTION_CALLBACK_PATH,
-      {
-        schema: connectionCallbackSchema,
-        config: { rateLimit: new RequestRateLimiter(60, 5) },
-        onRequest: async (request, reply) => {
-          reply.header("referrer-policy", "no-referrer").header("cache-control", "no-store");
-          const retryAfter = request.routeOptions.config.rateLimit.consume(request.ip);
-          if (retryAfter !== undefined) {
-            reply.header("retry-after", String(retryAfter));
-            throw failure(
-              429,
-              "RATE_LIMITED",
-              "Too many OAuth callback requests. Wait before retrying.",
-            );
-          }
-          await admit(request, connectionCallbackOperation);
-        },
-        preHandler: async (request) => resolveIdentity(request, connectionCallbackOperation),
+    const callback = createConnectionCallback({
+      publicOrigin: connectionOrigin,
+      withCurrentSession: (request, work) => {
+        const admitted = admissions.get(request);
+        if (admitted?.method !== "session") {
+          throw failure(403, "FORBIDDEN", "A current browser session is required.");
+        }
+        return options.auth.withSessionAuthority(admitted.session, () =>
+          work((unit) => options.auth.holdSession(unit, admitted.session, request)),
+        );
       },
-      createConnectionCallback({
-        withCurrentSession: (request, work) => {
-          const admitted = admissions.get(request);
-          if (admitted?.method !== "session") {
-            throw failure(403, "FORBIDDEN", "A current browser session is required.");
-          }
-          return options.auth.withSessionAuthority(admitted.session, () =>
-            work((unit) => options.auth.holdSession(unit, admitted.session, request)),
-          );
-        },
-        getController: () => controller,
-        getContext: (request) => contexts.get(request),
-        auditEvent: (request, context, target) =>
-          event(
-            connectionCallbackOperation,
-            request,
-            target,
-            "mutation",
-            context,
-            undefined,
-            undefined,
-            {
-              action: "create",
-              // OCC supplies the saved connection after consuming and authorizing its attempt.
-              resource: {
-                kind: "credential_source",
-                id: target.namespaceId!,
-                namespaceId: target.namespaceId!,
-              },
+      getController: () => controller,
+      getContext: (request) => contexts.get(request),
+      auditEvent: (request, context, target) =>
+        event(
+          connectionCallbackOperation,
+          request,
+          target,
+          "mutation",
+          context,
+          undefined,
+          undefined,
+          {
+            action: "create",
+            // OCC supplies the saved connection after consuming and authorizing its attempt.
+            resource: {
+              kind: "credential_source",
+              id: target.namespaceId!,
+              namespaceId: target.namespaceId!,
             },
-          ),
-        auditFailure: (request, context, reasonCode) =>
-          rejectedMutation(connectionCallbackOperation, request, context, reasonCode),
-      }),
-    );
+          },
+        ),
+      auditFailure: (request, context, reasonCode) =>
+        rejectedMutation(connectionCallbackOperation, request, context, reasonCode),
+    });
+    const callbackLimit = new RequestRateLimiter(60, 5);
+    for (const [path, schema] of connectionCallbackRoutes) {
+      routes.get<RouteGenericInterface, { rateLimit: RequestRateLimiter }>(
+        path,
+        {
+          schema,
+          config: { rateLimit: callbackLimit, swaggerTransform: documentConnectionCallback },
+          onRequest: async (request, reply) => {
+            reply.header("referrer-policy", "no-referrer").header("cache-control", "no-store");
+            const retryAfter = request.routeOptions.config.rateLimit.consume(request.ip);
+            if (retryAfter !== undefined) {
+              reply.header("retry-after", String(retryAfter));
+              throw failure(
+                429,
+                "RATE_LIMITED",
+                "Too many OAuth callback requests. Wait before retrying.",
+              );
+            }
+            await admit(request, connectionCallbackOperation);
+          },
+          preHandler: async (request) => resolveIdentity(request, connectionCallbackOperation),
+        },
+        callback,
+      );
+    }
     routes.route({
       method: "GET",
       url: nativeAdminStatusOperation.path,
@@ -3482,6 +3522,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         handler,
       });
     }
+    const pluginUploadRateLimit = new RequestRateLimiter(20, 1 / 3);
     const drain = requestAuditDrain(routes);
 
     for (const operation of occApiRoutes) {
@@ -3506,23 +3547,27 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           ? { security: [{ sessionCookie: [] }] }
           : {}),
       } as DocumentedFastifySchema;
-      routes.route<RouteGenericInterface, { auditManagementRequest?: true }>({
+      const route: Parameters<
+        typeof routes.route<RouteGenericInterface, { auditManagementRequest?: true }>
+      >[0] = {
         method: operation.method as HTTPMethods,
         url: operation.path,
         ...(routeAuditSink === undefined ? {} : { config: { auditManagementRequest: true } }),
         ...(operation.operationId === "chatWithAgent" ? { bodyLimit: AGENT_CHAT_BODY_LIMIT } : {}),
         ...(operation.operationId === "putAgentWorkspaceFile"
           ? { bodyLimit: WORKSPACE_FILE_BODY_LIMIT }
-          : operation.operationId === "createAgent" ||
-              operation.operationId === "validateAgentCreate" ||
-              operation.operationId === "provisionAgent"
-            ? { bodyLimit: options.maxBodyBytes ?? AGENT_CREATE_BODY_LIMIT }
-            : operation.operationId === "createPreset" || operation.operationId === "updatePreset"
-              ? { bodyLimit: options.maxBodyBytes ?? PRESET_BODY_LIMIT }
-              : operation.operationId === "createConfiguration" ||
-                  operation.operationId === "updateConfiguration"
-                ? { bodyLimit: options.maxBodyBytes ?? CONFIGURATION_BODY_LIMIT }
-                : {}),
+          : isPluginReleaseUpload(operation)
+            ? { bodyLimit: options.maxBodyBytes ?? 4 * Math.ceil((16 * 1024 * 1024) / 3) + 1024 }
+            : operation.operationId === "createAgent" ||
+                operation.operationId === "validateAgentCreate" ||
+                operation.operationId === "provisionAgent"
+              ? { bodyLimit: options.maxBodyBytes ?? AGENT_CREATE_BODY_LIMIT }
+              : operation.operationId === "createPreset" || operation.operationId === "updatePreset"
+                ? { bodyLimit: options.maxBodyBytes ?? PRESET_BODY_LIMIT }
+                : operation.operationId === "createConfiguration" ||
+                    operation.operationId === "updateConfiguration"
+                  ? { bodyLimit: options.maxBodyBytes ?? CONFIGURATION_BODY_LIMIT }
+                  : {}),
         schema,
         onRequest: async (request) => {
           await admit(request, operation);
@@ -3555,7 +3600,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
             throw unstorable;
           }
         },
-        ...(authorizesBeforeBody(operation)
+        ...(authorizesBeforeBody(operation) || isPluginReleaseUpload(operation)
           ? {}
           : { preHandler: async (request: FastifyRequest) => resolveIdentity(request, operation) }),
         handler: async (request, reply) => {
@@ -3629,7 +3674,42 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
                 return payload;
               },
             }),
-      });
+      };
+      if (isPluginReleaseUpload(operation)) {
+        const { method: _method, url: _url, handler, onRequest: _onRequest, ...shared } = route;
+        routes.post<
+          RouteGenericInterface,
+          { auditManagementRequest?: true; rateLimit: RequestRateLimiter }
+        >(
+          operation.path,
+          {
+            ...shared,
+            config: { ...shared.config, rateLimit: pluginUploadRateLimit },
+            onRequest: async (request, reply) => {
+              await admit(request, operation);
+              await resolveIdentity(request, operation);
+              const context = contexts.get(request)!;
+              const retryAfter = request.routeOptions.config.rateLimit.consume(context.actorId);
+              if (retryAfter !== undefined) {
+                reply.header("retry-after", String(retryAfter));
+                throw failure(
+                  429,
+                  "RATE_LIMITED",
+                  "Too many plugin upload requests. Wait before retrying.",
+                );
+              }
+              if (controller === undefined) {
+                throw failure(404, "NOT_FOUND", "The requested platform resource was not found.");
+              }
+              const params = request.params as Record<string, string>;
+              await controller.authorizePluginPublication(context.actorId, params.namespaceId!);
+            },
+          },
+          handler,
+        );
+      } else {
+        routes.route(route);
+      }
     }
   });
 

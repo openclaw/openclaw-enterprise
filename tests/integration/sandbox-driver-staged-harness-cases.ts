@@ -28,7 +28,10 @@ import {
 } from "../../apps/controller/src/drivers/credential-proxy/openshell-repository-policy.ts";
 import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
 import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
-import { managedMcpInstalls } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
+import {
+  importedMcpInstall,
+  managedMcpInstalls,
+} from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import {
   compileOpenShellCredentialPolicy,
   openShellCredentialProviderName,
@@ -110,7 +113,7 @@ export async function verifyStagedModelPolicyObservation(
       id: "cs_fixture",
     },
     consumer: { kind: "model" as const, providerId: "openai" },
-    projection: { environment: "OPENAI_API_KEY", presentation: "bearer" as const },
+    projection: { environment: "OPENAI_API_KEY" },
   };
   const revision: AgentRevision = {
     ...completeSandboxRevision(fixture.revision, {
@@ -139,7 +142,12 @@ export async function verifyStagedModelPolicyObservation(
         allowed: [{ binary: grant.binary, host: grant.host, ports: grant.ports }],
       },
       bindings: [binding],
-      injectionPolicies: [{ bindingRef: binding.bindingRef, allowedRequests: [request] }],
+      injectionPolicies: [
+        {
+          bindingRef: binding.bindingRef,
+          allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
+        },
+      ],
     },
   };
   const context = { ...fixture.context, revision, requirements: fixture.requirements };
@@ -246,7 +254,7 @@ export async function verifyStagedModelPolicyObservation(
       id: "cs_repository",
     },
     consumer: { kind: "repository" },
-    projection: { environment: "GITHUB_TOKEN", presentation: "github_repository" },
+    projection: { environment: "GITHUB_TOKEN" },
   } as const;
   const gatewayDigest = "sha256:" + "a".repeat(64);
   const agentDigest = "sha256:" + "b".repeat(64);
@@ -304,14 +312,21 @@ export async function verifyStagedModelPolicyObservation(
         {
           ...revision.credentialDeployment!.injectionPolicies[0]!,
           allowedRequests: [
-            request,
+            { ...request, presentation: { header: "authorization" } },
             {
+              presentation: { header: "authorization" },
               ...request,
               requestPolicy: { type: "http", method: "POST", path: "/v1/chat/completions" },
             },
           ],
         },
-        { bindingRef: repositoryBinding.bindingRef, allowedRequests: repositoryRequests },
+        {
+          bindingRef: repositoryBinding.bindingRef,
+          allowedRequests: repositoryRequests.map((request) => ({
+            ...request,
+            presentation: { header: "authorization" },
+          })),
+        },
       ],
     },
   };
@@ -770,7 +785,7 @@ async function verifyWorkerGitActivation(
   }
 }
 
-export async function stagedManagedMcpPolicy(): Promise<Record<string, unknown>> {
+export async function stagedManagedMcpPolicy(imported = false): Promise<Record<string, unknown>> {
   const gateway = workspaceGatewayClient();
   const configuration = openShellWorkspaceHarnessConfiguration();
   const occBackend = backendFor(gateway);
@@ -802,37 +817,45 @@ export async function stagedManagedMcpPolicy(): Promise<Record<string, unknown>>
       id: "cs_model",
     },
     consumer: { kind: "model", providerId: "openai" },
-    projection: { environment: "OPENAI_API_KEY", presentation: "bearer" },
+    projection: { environment: "OPENAI_API_KEY" },
   };
-  const install = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.0");
+  const server = { name: "inventory", url: "https://inventory.example.test:8443/api/mcp" };
+  const release = { name: "Inventory", digest: "a".repeat(64), mcpServers: [server] };
+  const install = imported
+    ? importedMcpInstall(release, server)
+    : managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.0");
   assert.ok(install);
+  const pluginId = imported ? `occ-import:${release.digest}` : install.id;
   const slot = install.slotId;
-  const slackSource = { ...model.sourceRef, id: "cs_slack" };
+  const pluginSource = { ...model.sourceRef, id: "cs_plugin" };
+  const tool = imported ? "inventory_read" : "slack_search_messages";
   const selection = {
     enabled: true,
     driverPolicy: {
       releaseSha256: install.releaseSha256,
-      credentials: { [slot]: slackSource.id },
-      toolNames: ["slack_search_messages"],
+      ...(imported
+        ? { servers: { [slot]: { sourceId: pluginSource.id, toolNames: [tool] } } }
+        : { credentials: { [slot]: pluginSource.id }, toolNames: [tool] }),
     },
   };
   const description = await new OCCPluginDriver().describeDeployment({
-    plugin: { catalog: "driver", pluginId: install.id },
+    plugin: { catalog: "driver", pluginId },
+    ...(imported && { release }),
     selection,
-    connections: { [slot]: { default: slackSource } },
+    connections: { [slot]: { default: pluginSource } },
   });
   const account = description.credentials[slot]?.default;
   assert.ok(account);
   // Feed the qualifier the session and invocation requirements from the selected Plugin release.
   const requests = description.networkRequirements
-    .filter(({ id }) => account.networkRequirementIds.includes(id))
+    .filter(({ id }) => account.requests.some((rule) => rule.networkRequirementId === id))
     .map(({ match }) => match);
-  const slack: DeploymentCredentialBinding = {
-    bindingRef: JSON.stringify(["plugin", install.id, slot, "default"]),
+  const pluginBinding: DeploymentCredentialBinding = {
+    bindingRef: JSON.stringify(["plugin", pluginId, slot, "default"]),
     sourceRef: account.sourceRef,
     consumer: {
       kind: "plugin",
-      pluginId: install.id,
+      pluginId,
       requirement: slot,
       connection: "default",
     },
@@ -846,10 +869,19 @@ export async function stagedManagedMcpPolicy(): Promise<Record<string, unknown>>
     },
     proxyDriverId: driver.id,
     networkAccessPolicy: { allowed: [{ binary, host, ports }, ...requests] },
-    bindings: [model, slack],
+    bindings: [model, pluginBinding],
     injectionPolicies: [
-      { bindingRef: model.bindingRef, allowedRequests: [modelRequest] },
-      { bindingRef: slack.bindingRef, allowedRequests: requests },
+      {
+        bindingRef: model.bindingRef,
+        allowedRequests: [{ ...modelRequest, presentation: { header: "authorization" } }],
+      },
+      {
+        bindingRef: pluginBinding.bindingRef,
+        allowedRequests: requests.map((request) => ({
+          ...request,
+          presentation: { header: "authorization" },
+        })),
+      },
     ],
   };
   const revision: AgentRevision = {
@@ -859,14 +891,15 @@ export async function stagedManagedMcpPolicy(): Promise<Record<string, unknown>>
       sourceType: "static",
       tokenServiceInstanceId: "tokens",
     }),
-    credentialSources: [model, slack].map(({ sourceRef }) => ({
+    credentialSources: [model, pluginBinding].map(({ sourceRef }) => ({
       sourceId: sourceRef.id,
       sourceType: "static",
       tokenServiceInstanceId: "tokens",
     })),
     plugins: {
       driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
-      plugins: { [install.id]: selection },
+      plugins: { [pluginId]: selection },
+      ...(imported && { importedReleases: { [pluginId]: release } }),
     },
     sandboxPolicy: driver.admitNetworkPolicy([modelGrant], 1),
     executionAdmission: { version: 8, mode: "standalone" },
@@ -907,10 +940,10 @@ export async function stagedManagedMcpPolicy(): Promise<Record<string, unknown>>
     }),
     true,
   );
-  // Structural Driver-contract backstop: a Plugin Driver can describe two static-bearer
+  // Structural Driver-contract backstop: a Plugin Driver can describe two static credential
   // consumers whose Template permits both routes. The bundled catalog cannot currently
   // produce this pairing, so this does not claim a reachable bundled Plugin scenario.
-  const sharedPluginSource = { ...slack.sourceRef, id: "cs_shared_plugin" };
+  const sharedPluginSource = { ...pluginBinding.sourceRef, id: "cs_shared_plugin" };
   const pluginRequests = ["one", "two"].map((name) => ({
     binary: "/usr/local/bin/node",
     host: `${name}.example.test`,
@@ -926,7 +959,7 @@ export async function stagedManagedMcpPolicy(): Promise<Record<string, unknown>>
       requirement: "token",
       connection: "default",
     },
-    projection: { environment: `PLUGIN_${name.toUpperCase()}_TOKEN`, presentation: "bearer" },
+    projection: { environment: `PLUGIN_${name.toUpperCase()}_TOKEN` },
   }));
   const duplicateSource = {
     ...credentialDeployment,
@@ -934,7 +967,7 @@ export async function stagedManagedMcpPolicy(): Promise<Record<string, unknown>>
     bindings: pluginBindings,
     injectionPolicies: pluginBindings.map(({ bindingRef }, index) => ({
       bindingRef,
-      allowedRequests: [pluginRequests[index]!],
+      allowedRequests: [{ ...pluginRequests[index]!, presentation: { header: "authorization" } }],
     })),
   };
   assert.equal(gateway.sandboxes.size, 0);
@@ -950,6 +983,32 @@ export async function stagedManagedMcpPolicy(): Promise<Record<string, unknown>>
     supportsOpenShellCredentialDeployment({ sandbox: driver, proxy, policy: duplicateSource }),
     true,
   );
+  const conflictingHeaders = {
+    ...duplicateSource,
+    injectionPolicies: duplicateSource.injectionPolicies.map((policy, index) =>
+      index === 0
+        ? policy
+        : {
+            ...policy,
+            allowedRequests: policy.allowedRequests.map((rule) => ({
+              ...rule,
+              presentation: { header: "x-api-key" },
+            })),
+          },
+    ),
+  };
+  assert.equal(
+    supportsOpenShellCredentialDeployment({
+      sandbox: nativeDriver,
+      proxy: nativeProxy,
+      policy: conflictingHeaders,
+    }),
+    false,
+  );
+  assert.equal(
+    supportsOpenShellCredentialDeployment({ sandbox: driver, proxy, policy: conflictingHeaders }),
+    false,
+  );
   assert.equal(gateway.sandboxes.size, 0);
 
   // Matching network and injection rules cannot move a managed credential off its reviewed endpoint.
@@ -959,7 +1018,13 @@ export async function stagedManagedMcpPolicy(): Promise<Record<string, unknown>>
     networkAccessPolicy: { allowed: [{ binary, host, ports }, ...movedRequests] },
     injectionPolicies: [
       credentialDeployment.injectionPolicies[0]!,
-      { bindingRef: slack.bindingRef, allowedRequests: movedRequests },
+      {
+        bindingRef: pluginBinding.bindingRef,
+        allowedRequests: movedRequests.map((request) => ({
+          ...request,
+          presentation: { header: "authorization" },
+        })),
+      },
     ],
   };
   assert.equal(
@@ -983,10 +1048,10 @@ export async function stagedManagedMcpPolicy(): Promise<Record<string, unknown>>
   assert.ok(sandbox);
   // The controlled Gateway represents attachments made by the Proxy before policy apply.
   const modelProvider = openShellCredentialProviderName(model);
-  const slackProvider = openShellCredentialProviderName(slack);
+  const pluginProvider = openShellCredentialProviderName(pluginBinding);
   gateway.sandboxes.set(sandbox.name, {
     ...sandbox,
-    spec: { ...sandbox.spec!, providers: [modelProvider, slackProvider] },
+    spec: { ...sandbox.spec!, providers: [modelProvider, pluginProvider] },
     resourceVersion: "2",
   });
   gateway.updatePolicy = async ({ policy, expectedResourceVersion }) => {
@@ -1009,9 +1074,9 @@ export async function stagedManagedMcpPolicy(): Promise<Record<string, unknown>>
     .find(({ host }) => host === install.endpoint.host);
   // The native policy permits the session methods and exactly the selected tool.
   assert.deepEqual(endpoint, {
-    host: "mcp.slack.com",
-    ports: [443],
-    path: "/mcp",
+    host: imported ? "inventory.example.test" : "mcp.slack.com",
+    ports: [imported ? 8443 : 443],
+    path: imported ? "/api/mcp" : "/mcp",
     protocol: "mcp",
     mcp: { strict_tool_names: true, versions: ["2025-03-26", "2025-06-18", "2025-11-25"] },
     enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
@@ -1020,9 +1085,9 @@ export async function stagedManagedMcpPolicy(): Promise<Record<string, unknown>>
       { allow: { method: "initialize" } },
       { allow: { method: "notifications/initialized" } },
       { allow: { method: "tools/list" } },
-      { allow: { method: "tools/call", params: { name: { glob: "slack_search_messages" } } } },
+      { allow: { method: "tools/call", params: { name: { glob: tool } } } },
     ],
-    credential_binding: { provider: slackProvider },
+    credential_binding: { provider: pluginProvider },
   });
   return loaded;
 }
@@ -1096,7 +1161,7 @@ ${NATIVE_WORKER_ENTRYPOINT}
       id: modelSourceId,
     },
     consumer: { kind: "model" as const, providerId: "openai" },
-    projection: { environment: "OPENAI_API_KEY", presentation: "bearer" as const },
+    projection: { environment: "OPENAI_API_KEY" },
   };
   const google = managedGoogleInstall;
   const googleSource = { ...binding.sourceRef, id: "cs_google" };
@@ -1117,7 +1182,7 @@ ${NATIVE_WORKER_ENTRYPOINT}
   // Use an exact reviewed request permitted by the account's Template, as frozen by admission.
   const googleRequest = description.networkRequirements.find(
     ({ id, match }) =>
-      account.networkRequirementIds.includes(id) &&
+      account.requests.some((rule) => rule.networkRequirementId === id) &&
       match.host === "www.googleapis.com" &&
       match.requestPolicy?.type === "http" &&
       match.requestPolicy.method === "GET" &&
@@ -1125,7 +1190,7 @@ ${NATIVE_WORKER_ENTRYPOINT}
   )?.match;
   assert.ok(googleRequest?.binary === google.binaryPath);
   const discovery = description.networkRequirements
-    .filter(({ id }) => !account.networkRequirementIds.includes(id))
+    .filter(({ id }) => !account.requests.some((rule) => rule.networkRequirementId === id))
     .map(({ match }) => match);
   const pluginBinding: DeploymentCredentialBinding = {
     bindingRef: JSON.stringify(["plugin", google.id, "account", "default"]),
@@ -1171,8 +1236,14 @@ ${NATIVE_WORKER_ENTRYPOINT}
       },
       bindings: [binding, pluginBinding],
       injectionPolicies: [
-        { bindingRef: binding.bindingRef, allowedRequests: [request] },
-        { bindingRef: pluginBinding.bindingRef, allowedRequests: [googleRequest] },
+        {
+          bindingRef: binding.bindingRef,
+          allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
+        },
+        {
+          bindingRef: pluginBinding.bindingRef,
+          allowedRequests: [{ ...googleRequest, presentation: { header: "authorization" } }],
+        },
       ],
     },
   };
@@ -1356,7 +1427,10 @@ ${NATIVE_WORKER_ENTRYPOINT}
             bindings: [binding],
             networkAccessPolicy: { allowed: [agentRequest] },
             injectionPolicies: [
-              { bindingRef: binding.bindingRef, allowedRequests: [agentRequest] },
+              {
+                bindingRef: binding.bindingRef,
+                allowedRequests: [{ ...agentRequest, presentation: { header: "authorization" } }],
+              },
             ],
           },
         },
@@ -1399,7 +1473,12 @@ ${NATIVE_WORKER_ENTRYPOINT}
             networkAccessPolicy: { allowed: [request, conflictingRequest] },
             injectionPolicies: [
               revision.credentialDeployment!.injectionPolicies[0]!,
-              { bindingRef: pluginBinding.bindingRef, allowedRequests: [conflictingRequest] },
+              {
+                bindingRef: pluginBinding.bindingRef,
+                allowedRequests: [
+                  { ...conflictingRequest, presentation: { header: "authorization" } },
+                ],
+              },
             ],
           },
         },
@@ -1420,7 +1499,9 @@ ${NATIVE_WORKER_ENTRYPOINT}
               revision.credentialDeployment!.injectionPolicies[0]!,
               {
                 bindingRef: pluginBinding.bindingRef,
-                allowedRequests: [installedDefaultPluginRequest],
+                allowedRequests: [
+                  { ...installedDefaultPluginRequest, presentation: { header: "authorization" } },
+                ],
               },
             ],
           },
@@ -1460,7 +1541,9 @@ ${NATIVE_WORKER_ENTRYPOINT}
               revision.credentialDeployment!.injectionPolicies[0]!,
               {
                 bindingRef: pluginBinding.bindingRef,
-                allowedRequests: [sameTuplePluginRequest],
+                allowedRequests: [
+                  { ...sameTuplePluginRequest, presentation: { header: "authorization" } },
+                ],
               },
             ],
           },
@@ -1511,7 +1594,12 @@ ${NATIVE_WORKER_ENTRYPOINT}
     ...revision.credentialDeployment!,
     networkAccessPolicy: { allowed: [googleRequest] },
     bindings: [pluginBinding],
-    injectionPolicies: [{ bindingRef: pluginBinding.bindingRef, allowedRequests: [googleRequest] }],
+    injectionPolicies: [
+      {
+        bindingRef: pluginBinding.bindingRef,
+        allowedRequests: [{ ...googleRequest, presentation: { header: "authorization" } }],
+      },
+    ],
   };
   assert.equal(
     supportsOpenShellCredentialDeployment({ sandbox: driver, proxy, policy: pluginOnly }),
