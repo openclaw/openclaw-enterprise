@@ -607,6 +607,63 @@ export function testRepositoryCleanup(setup: RevisionSetup) {
   );
 
   test(
+    "a healthy repository revision retired by a newer deployment keeps its success",
+    requiresPostgres,
+    async (context) => {
+      const repository = repositoryBoundary();
+      const fixture = await setup(context, { repoDriver: repository.driver });
+      const { owner, candidate } = await fixture.admitInitialRevision("superseded-healthy", {
+        revision: { repositoryCredentials: repository.snapshot },
+      });
+      await fixture.start(fixture.compute);
+      await fixture.work(candidate, "succeeded");
+      const newer = await fixture.revision(owner, 2, {
+        repositoryCredentials: repository.snapshot,
+      });
+      await fixture.work(newer, "succeeded");
+      // The supersession registers the same retirement a maintenance failure does.
+      const retirement = repositoryRetirementWorkKey(candidate.id);
+      await waitFor("the superseded revision's retirement to finish", async () => {
+        const row = await fixture.observerPool.query<{ state: ControllerWorkState }>(
+          "SELECT state FROM occ.controller_work WHERE idempotency_key = $1",
+          [retirement],
+        );
+        if (row.rows[0]?.state === "succeeded") {
+          return true;
+        }
+        await fixture.advanceMaintenance(candidate);
+        await advanceCleanupRetries(fixture, candidate);
+        return undefined;
+      });
+      await fixture.stop();
+      const [oldStatus, newerStatus] = await Promise.all([
+        fixture.deploymentStatus(owner, candidate),
+        fixture.deploymentStatus(owner, newer),
+      ]);
+      assert.deepEqual(
+        [oldStatus.status, oldStatus.error, newerStatus.status, newerStatus.error],
+        ["succeeded", null, "succeeded", null],
+      );
+      const listed = await fixture.controller.listRevisions(
+        fixture.actor.id,
+        fixture.namespace.id,
+        owner.id,
+        { limit: 10 },
+      );
+      assert.deepEqual(
+        listed.revisions.map(({ deploymentStatus, deploymentErrorCode }) => [
+          deploymentStatus,
+          deploymentErrorCode,
+        ]),
+        [
+          ["succeeded", null],
+          ["succeeded", null],
+        ],
+      );
+    },
+  );
+
+  test(
     "repository stop rechecks locked intent after a newer deployment commits while cleanup waits",
     requiresPostgres,
     async (context) => {
