@@ -9,7 +9,11 @@ import type {
   RepositoryCredentialSessionStatus,
 } from "../../packages/contracts/src/index.ts";
 import type { ControllerWorkState } from "../../packages/occ/src/controller-work.ts";
-import { repositoryCleanupWorkKey } from "../../packages/occ/src/repository-withdrawal.ts";
+import { CredentialDeploymentFailedError } from "../../packages/occ/src/errors.ts";
+import {
+  repositoryCleanupWorkKey,
+  repositoryRetirementWorkKey,
+} from "../../packages/occ/src/repository-withdrawal.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import {
   advanceCleanupRetries,
@@ -509,6 +513,15 @@ export function testRepositoryCleanup(setup: RevisionSetup) {
         active.map((agent) => required(agent, "fixture Agent").activeRevisionId),
         [newer.id, siblingRevision.id],
       );
+      // The retired revision reports the maintenance failure; its healthy successor is unchanged.
+      const [failedStatus, newerStatus] = await Promise.all([
+        fixture.deploymentStatus(owner, candidate),
+        fixture.deploymentStatus(owner, newer),
+      ]);
+      assert.deepEqual(
+        [failedStatus.status, failedStatus.error?.code, newerStatus.status, newerStatus.error],
+        ["failed", "REPOSITORY_BINDING_CHANGED", "succeeded", null],
+      );
       assert.deepEqual(
         (await repositoryAttempts(fixture, candidate)).map(({ phase }) => phase),
         ["disposed"],
@@ -525,6 +538,71 @@ export function testRepositoryCleanup(setup: RevisionSetup) {
         [candidate.id],
       );
       assert.ok(failure.rows.some(({ code }) => code === "REPOSITORY_BINDING_CHANGED"));
+    },
+  );
+
+  test(
+    "a credential failure that retires the active repository revision is its deployment's outcome",
+    requiresPostgres,
+    async (context) => {
+      const repository = repositoryBoundary();
+      const fixture = await setup(context, { repoDriver: repository.driver });
+      const { owner, candidate } = await fixture.admitInitialRevision("credential-retired", {
+        revision: { repositoryCredentials: repository.snapshot },
+      });
+      let credentialFailed = false;
+      const compute: ComputeDriver = {
+        ...fixture.compute,
+        async prepareRevision(revision, deploymentContext) {
+          if (credentialFailed) {
+            throw new CredentialDeploymentFailedError("CREDENTIAL_SOURCE_VERSION_CHANGED");
+          }
+          return fixture.compute.prepareRevision(revision, deploymentContext);
+        },
+      };
+      await fixture.start(compute);
+      await fixture.work(candidate, "succeeded");
+      await fixture.stop();
+      const healthy = await fixture.deploymentStatus(owner, candidate);
+      assert.equal(healthy.status, "succeeded");
+      assert.equal(healthy.error, null);
+
+      credentialFailed = true;
+      const maintenance = await fixture.advanceMaintenance(candidate);
+      const maintenanceRow = required(maintenance.rows[0], "scheduled maintenance");
+      await fixture.start(compute, { pool: fixture.createWorkerPool() });
+      await fixture.work(
+        { id: candidate.id, idempotencyKey: maintenanceRow.idempotency_key },
+        "failed_permanent",
+      );
+      await fixture.work(
+        { id: candidate.id, idempotencyKey: repositoryRetirementWorkKey(candidate.id) },
+        "succeeded",
+      );
+      await fixture.stop();
+      const agent = required(await fixture.currentAgent(owner), "fixture Agent");
+      assert.equal(agent.activeRevisionId, undefined);
+      assert.equal(agent.desiredRuntimeState, "running");
+      // Without the maintenance failure this read kept the first deployment's success.
+      const retired = await fixture.deploymentStatus(owner, candidate);
+      assert.equal(retired.status, "failed");
+      assert.ok(retired.error);
+      assert.equal(retired.error.code, "CREDENTIAL_SOURCE_VERSION_CHANGED");
+      assert.match(retired.error.message, /Deploy again to deliver the Agent's current credential/);
+      assert.equal(retired.cleanup?.status, "succeeded");
+      const listed = await fixture.controller.listRevisions(
+        fixture.actor.id,
+        fixture.namespace.id,
+        owner.id,
+        { limit: 10 },
+      );
+      assert.deepEqual(
+        listed.revisions.map(({ deploymentStatus, deploymentErrorCode }) => [
+          deploymentStatus,
+          deploymentErrorCode,
+        ]),
+        [["failed", "CREDENTIAL_SOURCE_VERSION_CHANGED"]],
+      );
     },
   );
 

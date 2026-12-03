@@ -416,6 +416,8 @@ function deploymentErrorMessage(code: string, agentId: string): string {
       return "A credential source this revision lists is missing, being deleted, or changed since admission. Bind available sources, then deploy again.";
     case "GITHUB_APP_CONFIGURATION_REQUIRED":
       return "GitHub App renewal failed. Check the installation, signing key and repository permissions. Renew the credential source after correcting the configuration, then deploy again.";
+    case "CREDENTIAL_SOURCE_VERSION_CHANGED":
+      return "A credential source's current value did not reach this version before its delivered value expired or was withdrawn, so the version cannot keep running. Deploy again to deliver the Agent's current credential sources.";
     case "OAUTH_RECONNECT_REQUIRED":
       return "Reconnect required. Connect the OAuth account again, select the new credential source for this Agent, then deploy again.";
     case "PLUGIN_DRIVER_MISMATCH":

@@ -4885,6 +4885,7 @@ function repositories(
       expediteCredentialWithdrawalWork: async () => false,
       findWorkAttempt: async () => undefined,
       hasRepositoryExecutionRedeployRequired: async () => false,
+      latestRevisionMaintenanceKey: async () => undefined,
       // Recorded work never executes here, so every recorded withdrawal stays outstanding.
       hasOutstandingCredentialWithdrawalWork: async (namespaceId, revisionId) =>
         snapshot.operations.some(

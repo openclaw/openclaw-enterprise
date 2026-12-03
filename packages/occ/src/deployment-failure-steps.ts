@@ -14,6 +14,7 @@ export const DEPLOYMENT_FAILURE_STEPS: Readonly<Record<string, DeploymentFailure
     ACTOR_REVOKED: "deploy-again",
     AGENT_GATEWAY_UNAVAILABLE: "deploy-again",
     COMPUTE_DRIVER_MISMATCH: "deploy-again",
+    CREDENTIAL_SOURCE_VERSION_CHANGED: "deploy-again",
     DEPENDENCY_UNAVAILABLE: "deploy-again",
     EXECUTION_ADMISSION_UNAVAILABLE: "deploy-again",
     EXECUTION_ADMISSION_WITHDRAWN: "deploy-again",

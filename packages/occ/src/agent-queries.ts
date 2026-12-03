@@ -12,7 +12,11 @@ import type {
 } from "@openclaw-enterprise/contracts";
 import { isNonEmptyString } from "@openclaw-enterprise/utils";
 
-import { workMatchesRevision, type DeploymentStatusResult } from "./controller-work.ts";
+import {
+  workMatchesRevision,
+  type ControllerWork,
+  type DeploymentStatusResult,
+} from "./controller-work.ts";
 import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
 import { deploymentRepositoryAccessStatus } from "./deployment-repository-access.ts";
@@ -49,6 +53,43 @@ export type AgentRevisionListing = AgentRevisionSummary & {
   readonly deploymentStatus: DeploymentStatusResult["status"] | null;
   readonly deploymentErrorCode: string | null;
 };
+
+// Maintenance that ends because a newer version or a Stop took over did not retire its version.
+const MAINTENANCE_HANDED_OVER = new Set([
+  "REVISION_SUPERSEDED",
+  "REVISION_STOPPED",
+  "REPOSITORY_REVISION_SUPERSEDED",
+  "REPOSITORY_REVISION_STOPPED",
+]);
+
+/**
+ * The permanent maintenance failure that retired an activated revision, if one did: its latest
+ * maintenance failed and its runtime retirement was registered. That failure is the deployment's
+ * outcome; otherwise its status kept the first deployment's success after the runtime was gone.
+ */
+async function retiringMaintenanceFailure(
+  state: PlatformReadView,
+  revision: Pick<AgentRevision, "id" | "namespaceId" | "agentId">,
+): Promise<Readonly<ControllerWork> | undefined> {
+  const { id: revisionId, namespaceId, agentId } = revision;
+  const key = await state.operations.latestRevisionMaintenanceKey({
+    namespaceId,
+    agentId,
+    revisionId,
+  });
+  if (key === undefined) {
+    return undefined;
+  }
+  const retirementKey = repositoryRetirementWorkKey(revisionId);
+  const found = await state.operations.findWorkByKeys([key, retirementKey]);
+  const maintenance = found.get(key);
+  return maintenance?.state === "failed_permanent" &&
+    workMatchesRevision(maintenance, revision) &&
+    !MAINTENANCE_HANDED_OVER.has(maintenance.reasonCode ?? "") &&
+    found.get(retirementKey) !== undefined
+    ? maintenance
+    : undefined;
+}
 
 export interface AgentRevisionListPage {
   readonly revisions: readonly Readonly<AgentRevisionListing>[];
@@ -309,7 +350,8 @@ export function createAgentQueries(deps: AgentQueryDependencies) {
       const listing = async (nextBefore?: number) => {
         const revisions: Readonly<AgentRevisionListing>[] = [];
         const keys = readable.map((revision) => `agent_revision:${revision.id}:reconcile`);
-        const workByKey = await state.operations.findWorkByKeys(keys);
+        const retirementKeys = readable.map((revision) => repositoryRetirementWorkKey(revision.id));
+        const workByKey = await state.operations.findWorkByKeys([...keys, ...retirementKeys]);
         for (const [index, revision] of readable.entries()) {
           const key = keys[index]!;
           const work = workByKey.get(key);
@@ -320,13 +362,21 @@ export function createAgentQueries(deps: AgentQueryDependencies) {
             matches && work.state === "queued" && work.attemptCount === 0
               ? await state.operations.findWorkAttempt(key)
               : undefined;
+          const status = matches ? deploymentStatusForWork(work, attempt, deps.clock()) : null;
+          // As the deployment read reports it; only a revision with a retirement can qualify.
+          const retired =
+            status === "succeeded" &&
+            agent.activeRevisionId !== revision.id &&
+            workByKey.get(retirementKeys[index]!) !== undefined
+              ? await retiringMaintenanceFailure(state, revision)
+              : undefined;
           revisions.push(
             Object.freeze({
               ...revision,
-              deploymentStatus: matches
-                ? deploymentStatusForWork(work, attempt, deps.clock())
+              deploymentStatus: retired === undefined ? status : "failed",
+              deploymentErrorCode: matches
+                ? (deploymentErrorForWork(retired ?? work)?.code ?? null)
                 : null,
-              deploymentErrorCode: matches ? (deploymentErrorForWork(work)?.code ?? null) : null,
             }),
           );
         }
@@ -473,13 +523,14 @@ export function createAgentQueries(deps: AgentQueryDependencies) {
       const status = deploymentStatusForWork(work, attempt, deps.clock());
       const stopped = work.state === "succeeded" && work.reasonCode === "REVISION_STOPPED";
       const lostSelection = status === "succeeded" && agent.activeRevisionId !== revision.id;
+      const retired = lostSelection ? await retiringMaintenanceFailure(state, revision) : undefined;
       return Object.freeze({
         deploymentId: revision.id,
         namespaceId: revision.namespaceId,
         agentId: revision.agentId,
-        status,
+        status: retired === undefined ? status : "failed",
         cleanup: await deploymentCleanupStatus(state, revision, stopped || lostSelection),
-        error: deploymentErrorForWork(work),
+        error: deploymentErrorForWork(retired ?? work),
         ...(repositoryAccess === undefined ? {} : { repositoryAccess }),
         warnings: deploymentWarningsForWork(work),
         progress: deploymentProgressForWork(work, attempt),

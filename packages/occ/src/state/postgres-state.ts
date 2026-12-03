@@ -6974,6 +6974,10 @@ export class PostgresPlatformState implements PlatformStateStore {
           await this.requireInitialized(context);
           return queue.hasRepositoryExecutionRedeployRequired(owner);
         },
+        latestRevisionMaintenanceKey: async (owner) => {
+          await this.requireInitialized(context);
+          return queue.latestRevisionMaintenanceKey(owner);
+        },
         hasOutstandingCredentialWithdrawalWork: async (namespaceId, revisionId) => {
           await this.requireInitialized(context);
           const found = await client.query(

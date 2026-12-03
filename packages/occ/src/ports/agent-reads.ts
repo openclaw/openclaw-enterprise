@@ -94,4 +94,6 @@ export interface AgentDeploymentWorkReader {
   findWorkAttempt(idempotencyKey: string): Promise<Readonly<ControllerWorkAttempt> | undefined>;
   /** Whether this revision completed maintenance requiring fresh repository execution. */
   hasRepositoryExecutionRedeployRequired(owner: RepositoryRevisionOwner): Promise<boolean>;
+  /** The key of this revision's latest maintenance work, if it has any. */
+  latestRevisionMaintenanceKey(owner: RepositoryRevisionOwner): Promise<string | undefined>;
 }

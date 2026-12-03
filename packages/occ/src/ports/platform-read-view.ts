@@ -51,6 +51,7 @@ export const platformReadMethods = deepFreeze({
     "findWorkByKeys",
     "findWorkAttempt",
     "hasRepositoryExecutionRedeployRequired",
+    "latestRevisionMaintenanceKey",
     "hasOutstandingCredentialWithdrawalWork",
   ],
   installations: ["findInstallation", "getInstallation"],
