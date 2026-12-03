@@ -3458,8 +3458,8 @@ test("staged OpenShell Proxy reports failure when target membership cannot be co
   assert.deepEqual(f.state.deletes, []);
 });
 
-// Revisions admitted before every process could use repository routes named each Git
-// executable and stock gh. They must still render, read back and withdraw.
+// Revisions admitted before every process could use the Git routes named each Git
+// executable. They must still render, read back and withdraw.
 const RETAINED_GIT_EXECUTABLES = [
   "/usr/bin/git",
   "/usr/lib/git-core/git-remote-https",
@@ -3483,10 +3483,7 @@ async function checkRepositoryAuthority(t: TestContext, retained: boolean) {
     { repository: "fixture/write", access: "write" },
   ] as const;
   const gitRequests = openShellRepositoryCredentialRequests(grants);
-  const publication = githubPullRequestCreationRequest("fixture/write");
-  const publish: DeploymentRequestMatch = retained
-    ? { ...publication, binary: "/usr/local/bin/gh" }
-    : publication;
+  const publish: DeploymentRequestMatch = githubPullRequestCreationRequest("fixture/write");
   const requests: DeploymentRequestMatch[] = [
     ...(retained
       ? RETAINED_GIT_EXECUTABLES.flatMap((binary) =>
@@ -3738,7 +3735,7 @@ async function checkRepositoryAuthority(t: TestContext, retained: boolean) {
         repoRules.flatMap((rule) => (record(rule).binaries as Wire[]).map(({ path }) => path)),
       ),
     ].sort(),
-    retained ? [...RETAINED_GIT_EXECUTABLES, "/usr/local/bin/gh"].sort() : [ANY_EXECUTABLE],
+    [...(retained ? RETAINED_GIT_EXECUTABLES : [ANY_EXECUTABLE]), "/usr/local/bin/gh"].sort(),
   );
   const discovery = repoRules
     .map((rule) => (record(rule).endpoints as Wire[])[0]!)
@@ -3749,7 +3746,7 @@ async function checkRepositoryAuthority(t: TestContext, retained: boolean) {
     query: { service: { glob: "git-upload-pack" } },
   });
   assert.match(String(record(discovery.credential_binding).provider), /^oce-cs-/);
-  // The publication endpoint uses the same Provider as smart Git and grants one request.
+  // The publication endpoint uses the same Provider as smart Git and grants one stock gh request.
   assert.deepEqual(
     repoRules.flatMap((rule) =>
       (record(rule).endpoints as Wire[])
@@ -3758,7 +3755,7 @@ async function checkRepositoryAuthority(t: TestContext, retained: boolean) {
     ),
     [
       {
-        binaries: [{ path: publish.binary }],
+        binaries: [{ path: "/usr/local/bin/gh" }],
         endpoint: {
           host: "api.github.com",
           ports: [443],

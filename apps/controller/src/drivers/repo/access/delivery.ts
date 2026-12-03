@@ -1,11 +1,32 @@
+import { isDeepStrictEqual } from "node:util";
+
 import type {
   AdmittedRepositoryBinding,
   AgentRevision,
+  CredentialInjectionRule,
+  DeploymentRequestMatch,
   RepositoryApiLevel,
   RepositoryApiLimits,
   RepositoryApiMaximum,
   RepositoryNetworkGrant,
 } from "@openclaw-enterprise/contracts";
+
+/**
+ * Repository requests without the executable or subject that may send them, deduplicated.
+ * A revision admitted before every process could use the Git routes names one request per
+ * Git executable; it must still deploy, refresh and withdraw.
+ */
+export function repositoryRequestDestinations(
+  requests: readonly (DeploymentRequestMatch | CredentialInjectionRule)[],
+): readonly Readonly<Record<string, unknown>>[] {
+  const destinations: Record<string, unknown>[] = [];
+  for (const { binary: _binary, subject: _subject, ...destination } of requests) {
+    if (!destinations.some((existing) => isDeepStrictEqual(existing, destination))) {
+      destinations.push(destination);
+    }
+  }
+  return destinations;
+}
 
 export type RepositoryGitRestAuthority = readonly Readonly<{
   repository: string;

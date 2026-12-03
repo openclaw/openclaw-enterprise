@@ -12,7 +12,7 @@ import {
 
 import { asRecord, sha256Hex } from "@openclaw-enterprise/utils";
 
-import { limitRepositoryApi } from "../../repo/access/delivery.ts";
+import { limitRepositoryApi, repositoryRequestDestinations } from "../../repo/access/delivery.ts";
 import { githubPullRequestCreationRequest } from "../../repo/github/access/registry.ts";
 import {
   compileOpenShellCredentialPolicy,
@@ -65,25 +65,6 @@ export function openShellRepositoryCredentialRequests(
   });
 }
 
-/**
- * A retained revision names one request per Git executable. Compare destinations only, so
- * it still renders, reads back and withdraws with the executables it was admitted with.
- */
-function destination({ host, ports, requestPolicy }: DeploymentRequestMatch) {
-  return { host, ports, requestPolicy };
-}
-
-function requestDestinations(requests: readonly DeploymentRequestMatch[]) {
-  const destinations: ReturnType<typeof destination>[] = [];
-  for (const request of requests) {
-    const candidate = destination(request);
-    if (!destinations.some((existing) => isDeepStrictEqual(existing, candidate))) {
-      destinations.push(candidate);
-    }
-  }
-  return destinations;
-}
-
 /** Narrow admitted method/path bounds using the frozen Agent repository grants. */
 export function narrowOpenShellRepositoryRoutes(
   revision: Readonly<AgentRevision>,
@@ -112,21 +93,26 @@ export function narrowOpenShellRepositoryRoutes(
   ) {
     throw new Error("The admitted repository credential policy is unsupported.");
   }
-  const requests = requestDestinations(injection.allowedRequests.map(injectionRequestMatch));
+  // A retained revision renders, reads back and withdraws with its own executables.
+  const requests = repositoryRequestDestinations(
+    injection.allowedRequests.map(injectionRequestMatch),
+  );
   // The Worker revalidates current Source authority. This boundary checks the frozen tuple.
   const publication = grants.flatMap(({ repository, access, apiLimits }) => {
     if (limitRepositoryApi(apiLimits, "pull_requests", true, access === "write") !== "write") {
       return [];
     }
     const request = githubPullRequestCreationRequest(repository);
-    return requests.some((allowed) => isDeepStrictEqual(destination(request), allowed))
-      ? [request]
-      : [];
+    const [destination] = repositoryRequestDestinations([request]);
+    return requests.some((allowed) => isDeepStrictEqual(destination, allowed)) ? [request] : [];
   });
   if (
     !isDeepStrictEqual(
       requests,
-      requestDestinations([...openShellRepositoryCredentialRequests(grants), ...publication]),
+      repositoryRequestDestinations([
+        ...openShellRepositoryCredentialRequests(grants),
+        ...publication,
+      ]),
     )
   ) {
     throw new Error("The admitted repository credential policy is unsupported.");

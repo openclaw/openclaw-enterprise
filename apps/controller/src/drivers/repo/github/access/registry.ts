@@ -13,7 +13,6 @@ import {
 } from "../../access/delivery.ts";
 import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
-import { ANY_EXECUTABLE } from "@openclaw-enterprise/contracts";
 import type {
   AdmittedRepositoryBinding,
   CredentialInjectionRule,
@@ -550,10 +549,10 @@ export function githubCredentialRule(request: DeploymentRequestMatch): Credentia
   return { ...request, presentation: { header: "authorization" } };
 }
 
-/** The exact pull request creation request in an authorized repository, for any process. */
+/** The exact request used by stock gh for publication in an authorized repository. */
 export function githubPullRequestCreationRequest(repository: string) {
   return {
-    binary: ANY_EXECUTABLE,
+    binary: "/usr/local/bin/gh",
     host: "api.github.com",
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http", method: "POST", path: `/repos/${repository}/pulls` },

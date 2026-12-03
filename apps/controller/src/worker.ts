@@ -8,6 +8,7 @@ import {
   supportsStrandsBoxCredentialDeployment,
 } from "./composition/strands-box-credential-admission.ts";
 import { admitOpenShellRepositoryCredentials } from "./composition/openshell-credential-admission.ts";
+import { repositoryRequestDestinations } from "./drivers/repo/access/delivery.ts";
 import { StrandsBoxSandboxDriver } from "./drivers/sandbox/strands-box/driver.ts";
 import { OpenShellTokenServiceDriver } from "./drivers/token-service/openshell/driver.ts";
 import { OCCTokenServiceDriver } from "./drivers/token-service/occ/driver.ts";
@@ -26,6 +27,7 @@ import {
 } from "@openclaw-enterprise/contracts";
 import type {
   CredentialDeploymentContext,
+  CredentialInjectionRule,
   CredentialProxyDriver,
   DeploymentRequestMatch,
   LegacyEgressProxyDriver,
@@ -6878,9 +6880,14 @@ export class ControllerWorker {
         host.toLowerCase() === "github.com" &&
         ports.some(({ from, to }) => from <= 443 && 443 <= to);
       // Newly eligible publication must not change the policy of an existing revision.
-      const isRepositoryRequest = (request: DeploymentRequestMatch) =>
-        isGit(request) || frozen.some((saved) => isDeepStrictEqual(saved, request));
-      const approved = matches?.filter(isRepositoryRequest);
+      // Compare without executables: a retained revision names one request per Git executable.
+      const frozenDestinations = repositoryRequestDestinations(frozen);
+      const isRepositoryRequest = (request: CredentialInjectionRule) =>
+        isGit(request) ||
+        frozenDestinations.some((saved) =>
+          isDeepStrictEqual(saved, repositoryRequestDestinations([request])[0]),
+        );
+      const approved = repositoryRequestDestinations(matches?.filter(isRepositoryRequest) ?? []);
       const requestedNetwork = frozen.map(injectionRequestMatch);
       const network = policy.networkAccessPolicy.allowed.filter(
         (request) =>
@@ -6889,7 +6896,7 @@ export class ControllerWorker {
       if (
         injections.length !== 1 ||
         !matches?.some(isGit) ||
-        !isDeepStrictEqual(frozen, approved) ||
+        !isDeepStrictEqual(frozenDestinations, approved) ||
         !isDeepStrictEqual(network, requestedNetwork)
       ) {
         throw new DependencyUnavailableError("The staged Repository policy is no longer approved.");

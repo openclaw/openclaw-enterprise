@@ -105,8 +105,7 @@ the admitted target and confirm the returned pull request number.
 /usr/local/bin/gh api --hostname github.com --method POST "repos/$repo/pulls" --input pull.json
 ```
 
-The managed Codex environment supplies the binding placeholder. Any process in
-the Sandbox can send this request; `gh` is one client.
+The managed Codex environment supplies the binding placeholder.
 
 ## 4. Verify the remote ref
 
