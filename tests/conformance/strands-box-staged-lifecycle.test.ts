@@ -37,7 +37,12 @@ import {
   ResourceStateConflictError,
 } from "../../packages/occ/src/index.ts";
 import { sha256Hex } from "../../packages/utils/src/index.ts";
-import { credsdClient, credsdSocketPath, stagedStockFixture } from "../fixtures/strands-box.ts";
+import {
+  credsdClient,
+  credsdLease,
+  credsdSocketPath,
+  stagedStockFixture,
+} from "../fixtures/strands-box.ts";
 import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
 import { gatewayRouting } from "../helpers/kubernetes-routed-scenarios.mjs";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
@@ -1381,7 +1386,7 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
                   token: credential === "github_git" ? `x-access-token:${value}` : value,
                   token_type: "Bearer",
                 },
-                expires_at: sourceExpiry,
+                expires_at: credsdLease(sourceExpiry, now),
               },
             };
       assert.ok(
