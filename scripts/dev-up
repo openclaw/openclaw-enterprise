@@ -261,8 +261,11 @@ if [ -z "$container_engine" ] && [ "$requested_container_engine" != docker ] && 
     if [ "${podman_socket#/}" = "$podman_socket" ] || [ -z "$podman_socket" ]; then
       fail "prerequisite" "Podman did not report an absolute API socket path" podman info
     fi
-    if [ "$(uname -s)" = "Linux" ] && [ -z "${CONTAINER_HOST:-}" ] && [ -z "${CONTAINER_CONNECTION:-}" ] && [ ! -S "$podman_socket" ]; then
-      fail "prerequisite" "Podman API socket does not exist at $podman_socket; start podman.socket before running dev-up" podman info
+    if [ "$(uname -s)" = "Linux" ] && [ -z "${CONTAINER_HOST:-}" ] && [ -z "${CONTAINER_CONNECTION:-}" ]; then
+      podman_service_remote="$(podman info --format '{{.Host.ServiceIsRemote}}' 2>/dev/null || true)"
+      if [ "$podman_service_remote" != "true" ] && [ ! -S "$podman_socket" ]; then
+        fail "prerequisite" "Podman API socket does not exist at $podman_socket; start podman.socket before running dev-up" podman info
+      fi
     fi
     require_command yq
     yq_version="$(yq --version 2>/dev/null || true)"
@@ -726,6 +729,9 @@ if [ "$browser_proxy_active" -eq 1 ]; then
   bootstrap_mount_args+=(--browser-tls)
 fi
 if ! OCC_DEVELOPMENT_CONTAINER_ENGINE="$container_engine" "$occ_cli" dev prepare-bootstrap-mounts "${bootstrap_mount_args[@]}" -- "${compose_args[@]}"; then
+  if [ "$browser_proxy_active" -eq 1 ]; then
+    fail "configuration" "could not prepare private bootstrap or browser-proxy TLS mount copies"
+  fi
   fail "configuration" "could not prepare private bootstrap mount copies"
 fi
 
@@ -780,8 +786,12 @@ for entry in payload:
     if service is None:
         raise SystemExit("Compose service status is missing Service identity.")
     health = entry.get("Health")
-    if health is None and "(healthy)" in str(entry.get("Status") or "").lower():
-        health = "healthy"
+    if health is None:
+        status_text = str(entry.get("Status") or "").lower()
+        for marker in ("healthy", "unhealthy", "starting"):
+            if f"({marker})" in status_text:
+                health = marker
+                break
     services[str(service)] = {**entry, "Service": str(service), "Health": health or ""}
 
 
@@ -827,6 +837,7 @@ else:
 
 runtime_services = ("browser-proxy", "worker") if check_browser_proxy else ("worker",)
 unready_runtime = []
+unhealthy_proxy = False
 for name in runtime_services:
     current = entry(name)
     current_state = state(current)
@@ -835,6 +846,10 @@ for name in runtime_services:
         raise SystemExit(0)
     if current_state != "running":
         unready_runtime.append(name)
+    elif name == "browser-proxy":
+        proxy_health = str(current.get("Health") or "").lower()
+        if proxy_health and proxy_health != "healthy":
+            unhealthy_proxy = True
 
 if unready_runtime:
     if len(unready_runtime) == 1:
@@ -843,6 +858,8 @@ if unready_runtime:
     else:
         names = " and ".join(unready_runtime)
         print(f"wait\tstartup\t{names} are not running\tps\t")
+elif unhealthy_proxy:
+    print("wait\tstartup\tbrowser-proxy is not healthy\tlogs\tbrowser-proxy")
 else:
     print("probe\treadiness\tworker is running\tlogs\tworker")
 PY
@@ -869,7 +886,7 @@ last_service_stage=""
 last_service_message=""
 last_diagnostic_kind=""
 last_diagnostic_service=""
-while [ "$SECONDS" -le "$deadline" ]; do
+while true; do
   if ! service_report="$(poll_services)"; then
     fail "startup" "could not inspect Compose services" "${compose_diagnostic[@]}" "${compose_ps_diagnostic_args[@]}"
   fi
@@ -902,6 +919,9 @@ while [ "$SECONDS" -le "$deadline" ]; do
       fi
       fail_service_diagnostic "$service_stage" "$service_message" "$diagnostic_kind" "$diagnostic_service"
     fi
+  fi
+  if [ "$SECONDS" -ge "$deadline" ]; then
+    break
   fi
   sleep 2
 done

@@ -318,12 +318,35 @@ function engineCommand(
     exit(0);
   }
   if (command === "ps") {
+    const serviceNames = ["migrate", "bootstrap", "controller", "browser-proxy", "worker"];
+    const psArgs = args.slice(commandIndex + 1);
+    const positionalServices = [];
+    for (let index = 0; index < psArgs.length; index += 1) {
+      const token = psArgs[index];
+      if (token === undefined) {
+        continue;
+      }
+      if (token === "--format" || token === "-f") {
+        index += 1;
+        continue;
+      }
+      if (token.startsWith("-")) {
+        continue;
+      }
+      positionalServices.push(token);
+    }
+    if (engine === "podman" && positionalServices.length > 0) {
+      exit(2, "podman-compose: error: unrecognized arguments: " + positionalServices.join(" "));
+    }
     if (args.includes("--quiet")) {
-      stdout(`${args.at(-1) ?? "bootstrap"}-container`);
+      if (engine === "podman") {
+        stdout(serviceNames.map((service) => `${service}-container`).join("\n"));
+      } else {
+        stdout(`${positionalServices[0] ?? "bootstrap"}-container`);
+      }
       exit(0);
     }
-    const serviceNames = ["migrate", "bootstrap", "controller", "browser-proxy", "worker"];
-    const selected = args.at(-1);
+    const selected = positionalServices.at(-1);
     const requested =
       selected !== undefined && serviceNames.includes(selected) ? [selected] : serviceNames;
     const entries = requested.map((service) => {

@@ -133,3 +133,62 @@ inspect*) printf '%s\n' "$*" >>"$FAKE_DOCKER_LOG"; echo '{"image":"proxy-image:d
 		}
 	}
 }
+
+func TestBootstrapPrepareBrowserTLSMountsPodman(t *testing.T) {
+	repository := t.TempDir()
+	directory := privateBootstrapDirectory(t)
+	logPath := filepath.Join(repository, "podman.log")
+	t.Setenv("OCC_DEVELOPMENT_CONTAINER_ENGINE", "podman")
+	t.Setenv("FAKE_PODMAN_LOG", logPath)
+	fakeEngine(t, "podman", `
+"compose -f compose.yaml -f compose.podman.yaml -f compose.native-admin.yaml up --no-start --no-deps browser-proxy") printf '%s\n' "$*" >>"$FAKE_PODMAN_LOG" ;;
+"compose -f compose.yaml -f compose.podman.yaml -f compose.native-admin.yaml ps --format json")
+  printf '%s\n' "$*" >>"$FAKE_PODMAN_LOG"
+  printf '%s\n' '[{"Id":"bootstrap-id","Labels":{"io.podman.compose.service":"bootstrap"}},{"Id":"browser-proxy-id","Labels":{"io.podman.compose.service":"browser-proxy"}}]'
+  ;;
+"inspect --format"*"browser-proxy-id") printf '%s\n' "$*" >>"$FAKE_PODMAN_LOG"; echo '{"image":"proxy-image:dev","user":"1000:1000"}' ;;
+*"process.getuid"*) printf '%s\n' "$*" >>"$FAKE_PODMAN_LOG"; echo "[1000,1000]" ;;
+*CHOWN*) printf '%s\n' "$*" >>"$FAKE_PODMAN_LOG" ;;
+*) echo "unexpected podman invocation: $*" >&2; exit 2 ;;
+`)
+	if err := PrepareBrowserTLSMounts(context.Background(), Options{
+		Repository:  repository,
+		ComposeArgs: []string{"-f", "compose.yaml", "-f", "compose.podman.yaml", "-f", "compose.native-admin.yaml"},
+	}, directory); err != nil {
+		t.Fatalf("PrepareBrowserTLSMounts(podman): %v", err)
+	}
+	logData, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logged := string(logData)
+	for _, want := range []string{
+		"compose -f compose.yaml -f compose.podman.yaml -f compose.native-admin.yaml up --no-start --no-deps browser-proxy",
+		"compose -f compose.yaml -f compose.podman.yaml -f compose.native-admin.yaml ps --format json",
+		"browser-proxy-id",
+		"1000 1000 mount-browser-tls.crt mount-browser-tls.key",
+	} {
+		if !strings.Contains(logged, want) {
+			t.Fatalf("expected %q in podman log:\n%s", want, logged)
+		}
+	}
+	if strings.Contains(logged, "--build") {
+		t.Fatalf("unexpected --build in podman log:\n%s", logged)
+	}
+
+	// Duplicate matching containers must fail closed.
+	fakeEngine(t, "podman", `
+"compose -f compose.yaml up --no-start --no-deps browser-proxy") ;;
+"compose -f compose.yaml ps --format json")
+  printf '%s\n' '[{"Id":"p1","Labels":{"io.podman.compose.service":"browser-proxy"}},{"Id":"p2","Labels":{"io.podman.compose.service":"browser-proxy"}}]'
+  ;;
+*) echo "unexpected podman invocation: $*" >&2; exit 2 ;;
+`)
+	err = PrepareBrowserTLSMounts(context.Background(), Options{
+		Repository:  repository,
+		ComposeArgs: []string{"-f", "compose.yaml"},
+	}, directory)
+	if err == nil || !strings.Contains(err.Error(), "expected one browser-proxy container") {
+		t.Fatalf("duplicate match err = %v, want expected one browser-proxy container", err)
+	}
+}

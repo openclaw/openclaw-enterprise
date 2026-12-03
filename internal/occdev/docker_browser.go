@@ -49,23 +49,31 @@ func DockerBrowserEnvironment(repository string, create bool) (map[string]string
 }
 
 func ensureDockerBrowserTLS(directory, console, agents string, writeTLS func(directory, prefix, subject string, hostnames []string) error) error {
+	created := false
+	cleanup := func(cause error) error {
+		if !created {
+			return cause
+		}
+		if removeErr := os.RemoveAll(directory); removeErr != nil {
+			return errors.Join(cause, fmt.Errorf("remove incomplete browser TLS directory: %w", removeErr))
+		}
+		return cause
+	}
 	err := os.Mkdir(directory, 0700)
 	if err == nil {
+		created = true
 		if err := writeTLS(directory, "browser", "OCC development browser CA", []string{console, "*." + agents}); err != nil {
-			if removeErr := os.RemoveAll(directory); removeErr != nil {
-				return errors.Join(err, fmt.Errorf("remove incomplete browser TLS directory: %w", removeErr))
-			}
-			return err
+			return cleanup(err)
 		}
 	} else if !os.IsExist(err) {
 		return err
 	}
 	if err := privateOwned(directory, true); err != nil {
-		return err
+		return cleanup(err)
 	}
 	for _, name := range []string{"browser-ca.crt", "browser-tls.crt", "browser-tls.key"} {
 		if err := privateOwned(filepath.Join(directory, name), false); err != nil {
-			return err
+			return cleanup(err)
 		}
 	}
 	return nil
