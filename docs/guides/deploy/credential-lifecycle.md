@@ -138,8 +138,8 @@ reply](../integrations/slack.md#connect-and-verify). Neither a directory lookup
 nor a model turn proves the reply. Verify other affected workflows. Where
 overlap is possible, verify replacement use before routine revocation.
 
-After rotating a [proxy Secret](../../reference/agents/network-proxy.md#agent-operations)
-in `networkProxy.credentialSecretId`, deploy a new revision only for an Agent
+After rotating a [proxy Credential Source](../../reference/agents/network-proxy.md#agent-operations)
+in `networkProxy.credentialSourceId`, deploy a new revision only for an Agent
 intended to run and verify its proxied channel. Transport tokens are separate.
 Initial provisioning preserves an existing bundle. Coordinate endpoints and
 clients, then verify a fresh allowed connection and rejection of the old token.

@@ -1812,8 +1812,19 @@ export class KubernetesChannelEgress {
       if (proxy?.credential) {
         await proxy.credential.authorize(signal);
         binding = await this.fillCredentialSlot(binding, proxy.credential.encoded);
-        await this.waitCredentialRoute(binding, true);
-        await proxy.credential.authorize(signal);
+        try {
+          await this.waitCredentialRoute(binding, true);
+          await proxy.credential.authorize(signal);
+        } catch (error) {
+          if (binding.state === "reserved") {
+            try {
+              await this.clearCredentialSlot(binding);
+            } catch {
+              // Preserve the primary refusal; revision retirement repeats slot cleanup.
+            }
+          }
+          throw error;
+        }
       }
       binding = await this.transition(binding, "active", routing.destinations, uid);
       const finishWait = startChannelTimer(revision.id, "channelWaitInstalledMs");
