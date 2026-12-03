@@ -194,8 +194,9 @@ export async function checkBoundedAgentNamespaceActivity(t: TestContext) {
     kind: "watch" as const,
     clusterDirectory,
     captureBarrierDirectory: join(root, "state"),
-    podRecords: pods.length,
-    eventRecords: events.length,
+    // Each stream starts with its initial bookmark before the fixture records.
+    podRecords: pods.length + 1,
+    eventRecords: events.length + 1,
   };
   await writeK3dChildTest(join(root, "tests/integration/agent.test.mjs"), {
     ...watchCase,
@@ -461,11 +462,9 @@ export async function checkBoundedAgentNamespaceActivity(t: TestContext) {
       const protectedDirectory = join(root, "private-watch-path");
       await mkdir(protectedDirectory);
       const file = "tests/integration/unlink.test.ts";
-      const run = await prepareK3dDiagnosticsRun(
-        root,
-        [{ path: file, expectedTests: ["close directory"] }],
-        { CI_RUNNER_PROTECTED_DIR: protectedDirectory },
-      );
+      const run = await prepareK3dDiagnosticsRun(root, [
+        { path: file, expectedTests: ["close directory"] },
+      ]);
       const state = await readRecord(run.statePath);
       await writeJson(run.statePath, {
         ...state,
@@ -481,16 +480,14 @@ export async function checkBoundedAgentNamespaceActivity(t: TestContext) {
           },
         ],
       });
-      // Both streams are open and readable. Only their removal from the second directory fails.
-      await writeFile(
-        join(root, file),
-        [
-          'import { chmod } from "node:fs/promises";',
-          'import test from "node:test";',
-          'test("close directory",()=>chmod(process.env.CI_RUNNER_PROTECTED_DIR,0o500));',
-          "",
-        ].join("\n"),
-      );
+      await writeK3dChildTest(join(root, file), {
+        ...watchCase,
+        name: "close directory",
+        id: "unlink",
+        clusterDirectory: run.clusterDirectory,
+        captureBarrierDirectory: join(root, "state"),
+        protectedDirectory,
+      });
       const peer = await writeK3dKubectl(root, { kind: "watch", pods, events });
       try {
         const result = runRunnerSync(run.args, { OCC_KUBECTL_BIN: peer });
