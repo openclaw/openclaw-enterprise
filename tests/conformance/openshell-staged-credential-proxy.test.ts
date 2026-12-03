@@ -3562,6 +3562,57 @@ test("the Worker re-admits a retained repository revision by destination, not by
   );
 });
 
+// The Worker and both GitHub App token renewal rechecks call the shared function.
+test("the shared repository re-check keeps a retained revision with one Git request per executable", async (t) => {
+  const { grants, publish, repository, context } = await repositoryDelivery(t, true);
+  const policy = context.revision.credentialDeployment!;
+  const authorize = (request: DeploymentRequestMatch) => ({
+    ...request,
+    presentation: { header: "authorization" as const },
+  });
+  const git = openShellRepositoryCredentialRequests(grants);
+  const approved = (
+    candidate: typeof policy,
+    current: readonly DeploymentRequestMatch[] = [...git, publish],
+  ) => stagedRepositoryRequestsApproved(candidate, repository.bindingRef, current.map(authorize));
+  const frozen = policy.injectionPolicies.find(
+    ({ bindingRef }) => bindingRef === repository.bindingRef,
+  )!.allowedRequests;
+  // Five Git paths for each of the five Git executables, plus pull request creation.
+  assert.equal(frozen.length, 26);
+  assert.ok(frozen.every(({ binary }) => binary !== ANY_EXECUTABLE));
+  // The current admission names every Git path once, on every executable.
+  assert.equal(approved(policy), true);
+  // A granted Git path missing from the current admission is refused.
+  const receivePack = "/fixture/write.git/git-receive-pack";
+  const withoutPath = <T extends DeploymentRequestMatch>(requests: readonly T[]) =>
+    requests.filter(({ requestPolicy }) => requestPolicy?.path !== receivePack);
+  assert.equal(approved(policy, withoutPath([...git, publish])), false);
+  // A frozen list that drops one Git path no longer matches the admission.
+  const frozenAs = (
+    map: (requests: readonly DeploymentRequestMatch[]) => DeploymentRequestMatch[],
+  ) => ({
+    ...policy,
+    networkAccessPolicy: { allowed: map(policy.networkAccessPolicy.allowed) },
+    injectionPolicies: policy.injectionPolicies.map((entry) =>
+      entry.bindingRef === repository.bindingRef
+        ? { ...entry, allowedRequests: map(entry.allowedRequests).map(authorize) }
+        : entry,
+    ),
+  });
+  assert.equal(approved(frozenAs(withoutPath)), false);
+  // A Strands Box (whole-Agent) list is not the OpenShell request.
+  const strandsBox = frozenAs((requests) =>
+    requests.map((request): DeploymentRequestMatch => {
+      const { host, ports, requestPolicy } = request;
+      return host === "slack.com"
+        ? request
+        : { subject: "agent", host, ports, ...(requestPolicy && { requestPolicy }) };
+    }),
+  );
+  assert.equal(approved(strandsBox), false);
+});
+
 async function repositoryDelivery(t: TestContext, retained = false) {
   const f = await fixture(t);
   const grants = [
