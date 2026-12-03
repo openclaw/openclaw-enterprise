@@ -43,6 +43,8 @@ function normalizeTargetSources(target) {
     throw new Error("Invalid stock Strands Box target sources");
   }
   const normalized = [];
+  const seenCredsd = new Set();
+  let seenModel = false;
   for (const entry of target.sources) {
     if (
       !entry ||
@@ -54,13 +56,36 @@ function normalizeTargetSources(target) {
       !entry.presentation.length ||
       typeof entry.rotating !== "boolean" ||
       (entry.credsd !== undefined &&
-        (!Array.isArray(entry.credsd) || entry.credsd.some((c) => !id(c))))
+        (!Array.isArray(entry.credsd) ||
+          entry.credsd.length === 0 ||
+          entry.credsd.some((c) => !id(c))))
     ) {
       throw new Error("Invalid stock Strands Box source descriptor");
     }
+    if (entry.sourceId === target.sourceId) {
+      if (
+        seenModel ||
+        entry.rotating ||
+        entry.environment !== "OPENAI_API_KEY" ||
+        entry.credsd !== undefined
+      ) {
+        throw new Error("Invalid stock Strands Box source descriptor");
+      }
+      seenModel = true;
+    } else {
+      if (!entry.credsd || entry.credsd.length === 0) {
+        throw new Error("Invalid stock Strands Box source descriptor");
+      }
+      for (const name of entry.credsd) {
+        if (seenCredsd.has(name)) {
+          throw new Error("Invalid stock Strands Box source descriptor");
+        }
+        seenCredsd.add(name);
+      }
+    }
     normalized.push(entry);
   }
-  if (!normalized.some((entry) => entry.sourceId === target.sourceId)) {
+  if (!seenModel) {
     throw new Error("Invalid stock Strands Box model source");
   }
   return normalized;
@@ -162,6 +187,12 @@ export async function holdStockCredentials(
       throw new Error("Invalid stock Strands Box delivery");
     }
     const modelDelivery = resolvedBySource.get(target.sourceId);
+    const staticDeliveries = validatedDeliveries.filter(
+      (entry) => !expectedBySource.get(entry.sourceId),
+    );
+    if (!modelDelivery || staticDeliveries.length === 0) {
+      throw new Error("Invalid stock Strands Box delivery");
+    }
     const receipt = {
       versions,
       challenge: randomBytes(32).toString("hex"),
@@ -170,10 +201,15 @@ export async function holdStockCredentials(
     };
     // Only the pinned diagnostic channel needs this proof. Keep it out of the
     // ConfigMap and never expose the one-time proof key outside the Secret.
-    const materialProof = createHmac("sha256", Buffer.from(proofKey, "hex"))
-      .update(receipt.challenge)
-      .update(modelDelivery.value)
-      .digest("hex");
+    const proofHmac = createHmac("sha256", Buffer.from(proofKey, "hex")).update(receipt.challenge);
+    if (staticDeliveries.length === 1) {
+      proofHmac.update(staticDeliveries[0].value);
+    } else {
+      for (const entry of staticDeliveries) {
+        proofHmac.update("\0").update(entry.sourceId).update("\0").update(entry.value);
+      }
+    }
+    const materialProof = proofHmac.digest("hex");
     control.write(JSON.stringify({ ...receipt, materialProof }) + "\n");
     const release = await projection(control, releasePath, signal);
     if (control.destroyed || !isDeepStrictEqual(release, { ...owner, ...receipt })) {
@@ -183,27 +219,28 @@ export async function holdStockCredentials(
     control.write('"released"\n');
 
     const env = {};
-    const rotating = [];
+    const credsd = [];
     for (const descriptor of sources) {
       const resolved = resolvedBySource.get(descriptor.sourceId);
-      if (!descriptor.rotating) {
-        env[descriptor.environment] = resolved.value;
-      } else {
-        for (const credential of descriptor.credsd ?? []) {
-          rotating.push({
+      if (descriptor.credsd !== undefined) {
+        for (const credential of descriptor.credsd) {
+          credsd.push({
             credential,
             sourceId: descriptor.sourceId,
+            rotating: descriptor.rotating,
             format: credential === "github_git" ? "github_basic" : "bearer",
             initial: {
               version: resolved.version,
               value: resolved.value,
-              expiresAt: resolved.expiresAt,
+              ...(descriptor.rotating ? { expiresAt: resolved.expiresAt } : {}),
             },
           });
         }
+      } else {
+        env[descriptor.environment] = resolved.value;
       }
     }
-    return { env, rotating };
+    return { env, credsd };
   } finally {
     control.off("data", interrupt);
     control.off("error", interrupt);
