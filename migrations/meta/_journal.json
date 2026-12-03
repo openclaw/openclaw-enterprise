@@ -757,6 +757,20 @@
       "when": 1787000000108,
       "tag": "0108_credential_request_headers",
       "breakpoints": true
+    },
+    {
+      "idx": 109,
+      "version": "7",
+      "when": 1787000000109,
+      "tag": "0109_oauth_source_publication",
+      "breakpoints": true
+    },
+    {
+      "idx": 110,
+      "version": "7",
+      "when": 1787000000110,
+      "tag": "0110_runtime_audit",
+      "breakpoints": true
     }
   ]
 }

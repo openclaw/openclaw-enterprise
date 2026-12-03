@@ -1,7 +1,7 @@
 ---
 created: "2026-11-04"
 updated: 2026-12-02
-last_updated_session: authoring-run/ecafa18f-a2df-4c9d-aa4b-9563056aed3f
+last_updated_session: authoring-run/10348763-bd20-43ed-ac7e-d8ff4c10794e
 ---
 
 # How OCC saves a connection template
@@ -32,6 +32,9 @@ graph TD
   Secret -->|Commit receipt and audit| Publish
   Secret -->|Publication fails| Recover["Worker checks the hidden reservation"]
   Recover -->|Failed registration in a deleting Namespace| Teardown["Confirm removal of the original store"]
+  Publish -->|Delete client| Cleanup["Worker removes its private value"]
+  Cleanup -->|Removal fails| Retry["OCC schedules and audits a retry"]
+  Cleanup -->|Removal succeeds| Removed["OCC removes the registration and audits success"]
 ```
 
 ### Consent and token custody
@@ -96,6 +99,10 @@ and audit together. Public listings omit both private references. Rotation and
 retirement use the original object. The bundled OCC Driver derives its address
 from the Client and needs no receipt.
 
+OAuth2 code exchange and refresh read the current secret. The GitHub issuer
+checks the Client's scope against the Source's Namespace before it reads the
+current signing key.
+
 `packages/occ/src/credential-client-cleanup.ts:createCredentialClientCleanup`
 handles unpublished reservations and retired Clients separately. A pending consent,
 Agent repository selection or Source can prevent retirement. After a failed
@@ -114,6 +121,13 @@ out publication and regular cleanup. In
 checks for orphans before participant cleanup. OCC releases the reservation only
 after the Driver confirms removal of the original store.
 
+For regular cleanup, OCC records `openclaw.credential_clients.cleanup` in the
+same transaction as the retry or deletion. If the Worker cannot confirm removal,
+OCC schedules a retry after 60 seconds and records `failure`. When OCC deletes
+the registration, it records `success`. The record identifies the Client by
+`credentialClientId`. The actor is unresolved because the hidden registration
+does not identify the requester.
+
 ### 3. Authorize the account in the browser
 
 `packages/occ/src/oauth-consent.ts:listUsableConnectionTemplates`, `packages/occ/src/oauth-consent.ts:startNamespaceConnection`, and `packages/occ/src/browser-authorization.ts:startBrowserAuthorization`
@@ -126,6 +140,11 @@ version, an exact issuer match and a Client that allows its token URL. OCC also
 checks availability, authentication method and TokenService ownership. Before
 consent and again before exchange, OCC checks that the IAM Driver can grant the
 creator read and operate access to the new Source.
+
+`apps/controller/src/composition/token-service.ts:oauthIssuerForTokenService`
+identifies which grants the selected owner can renew. OCC checks this when
+listing Clients, starting consent and authorizing the code exchange. A Client
+can remain available for administration even if the owner cannot renew its grant.
 
 OCC verifies the person's Namespace permission and selected TokenService, then saves the chosen client and Template version in an `oauth_connection` row in `occ.authentication_states`. The row contains the state hash, callback URL, browser session, principal, requested scopes, and Proof Key for Code Exchange (PKCE) verifier. The provider receives the state and the challenge derived from the verifier. OCC includes the OAuth resource for MCP consent and omits the scope parameter when the person requests provider defaults. The worker removes expired attempts. Device login uses the same store with a different kind and lifecycle.
 
@@ -145,7 +164,14 @@ including issuer reporting. It sends the code, verifier and saved redirect URI
 only to the allowed token URL and includes the MCP resource when applicable.
 If exchange times out, the person starts a new attempt.
 
-After exchange, OCC sends the grant and consent details to the selected TokenService. TokenService allocates the Source ID and writes the access token and refresh grant to private storage. It then saves the ready OAuth Source, its custody reference, and its renewal schedule in one transaction. OCC grants the creator access and records completion against the Source and the authorized Namespace create operation. OCC records the requested scopes and the issuer’s valid initial granted scopes separately, even when the issuer grants more than requested. If the issuer omits `scope`, OCC records the requested scopes as granted. The refresh parser refuses any scope outside the prior grant.
+After exchange, OCC sends the grant and consent details to the selected
+TokenService. A Driver may create a ready Source or return one in `registering`.
+In `packages/occ/src/oauth-consent.ts:publishOAuthSource`, OCC publishes a
+registering Source in the transaction that grants creator access and records
+completion. A Source left in `registering` cannot supply credentials. See
+[Source recovery](../reference/credential-sources.md#read-and-list-sources).
+
+OCC records the requested scopes and the issuer’s valid initial granted scopes separately, even when the issuer grants more than requested. If the issuer omits `scope`, OCC records the requested scopes as granted. The refresh parser refuses any scope outside the prior grant.
 
 ### 5. Renew the grant
 
@@ -186,6 +212,10 @@ Built-in Codex device login uses no Connection Template. See the [Credential sou
 
 ## Changelog
 
+- 2026-12-02 20:17: Explain when consent publishes an OAuth Source and how to recover an interrupted enrollment. (authoring-run/10348763-bd20-43ed-ac7e-d8ff4c10794e - 3d5ebad2b1888b941421eb4d0d415f5d300dc75d)
+
+- 2026-12-02 10:01: Check renewal eligibility before offering a Client for consent. (authoring-run/1779993d-46f4-4d7f-bd0c-b44114a21016 - 2061d9d86fcebc07a56e31a4e4073f6de1c69764)
+
 - 2026-12-02 20:11: Trace the saved manual or MCP callback choice, issuer checks and recovery for incompatible grants. (authoring-run/ecafa18f-a2df-4c9d-aa4b-9563056aed3f - dfa0303238612a9caf9003967edafe0e67b8758c)
 
 - 2026-12-02 09:51: Trace Client token URLs, version-specific callbacks and renewal. (authoring-run/1e4fdc68-d10b-4842-821e-f7d6bcbed327 - 9ce4275d1a98855b34aa73e288adbf80b8f3fa3a)
@@ -193,7 +223,12 @@ Built-in Codex device login uses no Connection Template. See the [Credential sou
 - 2026-12-02 09:50: Trace private Client receipts, Worker retries and Namespace teardown. (authoring-run/a6dbdebd-0031-42ac-9f47-54dc40162d1d - 81550dd77eb887931d09ffeef4ba81d0965b437c)
 
 - 2026-12-02 09:27: Use Static Template and `mode: static` for credentials that an operator supplies. (authoring-run/ebdb9166-ab24-4ed8-985c-14955ce8f653 - 0817674ef5fb62ca19731f4908a84bf5d394abef)
+
+- 2026-11-26 07:39: Trace cleanup evidence in the Credential Client module. (authoring-run/c14b7752-dc1d-449e-9cee-f248859972e8 - c539b52fcf87521d5d18b5bf7ae513c330a1d07c)
+
 - 2026-11-25 14:46: Point Credential Client administration to its own module. (authoring-run/2ae72e91-8611-461a-b01f-65bf8fc3e7a1 - 407247469c435c400c2bf7af763ec69cfebb6b53)
+
+- 2026-11-24 19:38: Record credential client cleanup and retry outcomes. (authoring-run/12bc1c8a-eaac-4de8-a731-f7638d71ab6b - 0865cc4ce1d9308ad66fbb5877dfb57186457e2e)
 
 - 2026-11-24 11:56: Record the OAuth maintenance interval and on-demand renewal. (authoring-run/12723449-2a3d-4726-9b6e-1901a7a00090 - b49a9c6cface9c77134d4e83674c003138169c68)
 

@@ -53,6 +53,12 @@ export type DiscoverMcp = (serverUrl: string, issuer?: string) => Promise<McpAut
 
 /** Code-only collaborator for issuer-owned endpoint validation and pinned token requests. */
 export interface OAuthIssuerOperations {
+  /** Check the selected renewal transport before offering a Client or exchanging a code. */
+  supportsRenewal?(requirements: {
+    readonly tokenUrl: string;
+    readonly method: OAuthClient["tokenEndpointAuthMethod"];
+    readonly requirePublicAddresses: boolean;
+  }): boolean;
   revalidate(
     template: ConnectionTemplateValues & {
       readonly tokenEndpointAuthMethod: OAuthClient["tokenEndpointAuthMethod"];

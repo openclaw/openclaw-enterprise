@@ -6669,23 +6669,35 @@ html:has(#create-agent-form) {
   margin: var(--space-5) 0;
 }
 .workspace-file-tabs {
+  container: workspace-files / inline-size;
+  font-size: var(--text-md);
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   border-bottom: 1px solid var(--line);
   background: var(--color-surface-2);
 }
 .workspace-file-tab {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-1);
+  /* Reserve one line of the status badge even when the file is clean. */
+  --badge-height: calc(var(--text-xs) * var(--text-sm--line-height) + 2 * var(--space-1));
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(var(--badge-height), auto);
+  align-content: start;
+  place-items: start;
+  gap: calc(var(--space-1) / 2);
   min-height: 82px;
-  padding: var(--space-4);
+  padding: var(--space-2) clamp(var(--space-2), 6%, var(--space-4));
+  overflow-wrap: anywhere;
   border: 0;
   border-right: 1px solid var(--line);
   border-radius: 0;
   background: transparent;
   text-align: left;
+}
+@container workspace-files (width < 32em) {
+  .workspace-file-tab {
+    grid-column: span 2;
+  }
 }
 .workspace-file-tab:last-child {
   border-right: 0;
@@ -6708,7 +6720,9 @@ html:has(#create-agent-form) {
 }
 .workspace-file-badge {
   font-size: var(--text-xs);
-  margin-top: var(--space-1);
+  padding-inline: var(--space-1);
+  max-width: 100%;
+  white-space: normal;
 }
 .workspace-file-tab:focus-visible {
   outline: var(--focus-ring);
