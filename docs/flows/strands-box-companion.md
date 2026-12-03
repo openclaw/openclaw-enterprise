@@ -178,6 +178,8 @@ the projection reads `pending` until the Pod's token expires, then fails with
 `CREDENTIAL_SOURCE_VERSION_CHANGED`, even while a withdrawal of a non-model Source waits for Stop.
 A failed credential retires the active revision without Stop, with or without Repository access:
 the Pod stops, its withdrawals close as retired and the Agent has no active version until the next deploy.
+With Repository access, a withdrawal filed before the first activation finishes fails the deployment
+once its retries end, with the same retirement.
 
 After release, [`credsd`](../../deploy/runtime/strands-box/stock-credsd.mjs)
 reads `-refresh` on each rotating token lookup. Git and draft requests share
