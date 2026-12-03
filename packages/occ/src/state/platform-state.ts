@@ -2290,6 +2290,17 @@ function repositories(
       }
       snapshot.connectionTokenCustody.set(key, storedCopy(custody));
     },
+    bringForwardTokenRefresh: async (namespaceId, sourceId, observedVersion, nextRefreshAt) => {
+      const key = agentKey(namespaceId, sourceId);
+      const custody = snapshot.connectionTokenCustody.get(key);
+      if (!custody?.nextRefreshAt || custody.scheduledVersion === observedVersion) {
+        return;
+      }
+      const scheduled = Date.parse(custody.nextRefreshAt);
+      if (scheduled > Date.now() && scheduled > Date.parse(nextRefreshAt)) {
+        snapshot.connectionTokenCustody.set(key, storedCopy({ ...custody, nextRefreshAt }));
+      }
+    },
     recordTokenSchedule: async (namespaceId, sourceId, schedule) => {
       const key = agentKey(namespaceId, sourceId);
       const custody = snapshot.connectionTokenCustody.get(key);
