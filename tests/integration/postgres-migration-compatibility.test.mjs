@@ -1838,7 +1838,8 @@ test(
       [105, "preCredentialClientReceipts"],
       [106, "preOAuthClientTokenUrls"],
       [107, "preCredentialRequestHeaders"],
-      [108, "preDirectTemplateCredentialSources"],
+      [108, "preOAuthSourcePublication"],
+      [109, "preDirectTemplateCredentialSources"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -2323,6 +2324,87 @@ async function assertAgentSubjectUpgrade(spec, insert, upgrade) {
   await insert(spec, 4);
 }
 
+async function assertOAuthSourcePublicationUpgrade(db, namespaceId, upgrade) {
+  const instanceId = randomUUID();
+  const actor = `usr_${randomUUID()}`;
+  await db.app.query(
+    `INSERT INTO occ.token_service_instances(installation_id,id,driver_id,store_identity)
+     SELECT id,$1,'fixture-token-service','fixture-store' FROM occ.installation`,
+    [instanceId],
+  );
+  await db.app.query(
+    "INSERT INTO occ.iam_identities(id,kind,issuer,subject) VALUES($1,'principal','fixture',$1)",
+    [actor],
+  );
+  const insertOAuth = (id, state) =>
+    db.app.query(
+      `INSERT INTO occ.credential_sources
+       (id,namespace_id,name,type,config,owner_capability,state,created_at,token_service_instance_id,
+        oauth_owner_principal_id,oauth_provenance,oauth_account,oauth_requested_scopes,oauth_granted_scopes)
+       VALUES($1,$2,$1,'oauth2-refresh-token','{}','token_service',$3,now(),$4,
+              $5,'builtin_codex','{"accountId":"account","planType":"team","isFedramp":false}','{}','{}')`,
+      [id, namespaceId, state, instanceId, actor],
+    );
+  const refused = { code: "23514", constraint: "credential_sources_owner_capability_valid" };
+  const existing = `cs_${randomUUID()}`;
+  const publishing = `cs_${randomUUID()}`;
+  const interrupted = `cs_${randomUUID()}`;
+  await insertOAuth(existing, "ready");
+  await assert.rejects(insertOAuth(publishing, "registering"), refused);
+  await upgrade();
+
+  // Pending publication can complete or be retired. Neither path may reopen registration.
+  await insertOAuth(publishing, "registering");
+  await insertOAuth(interrupted, "registering");
+  const transition = (id, state) =>
+    db.app.query("UPDATE occ.credential_sources SET state=$2 WHERE id=$1", [id, state]);
+  await transition(publishing, "ready");
+  await transition(interrupted, "deleting");
+  for (const id of [existing, publishing, interrupted]) {
+    await assert.rejects(transition(id, "registering"), { code: "55000" });
+  }
+  await assert.rejects(transition(interrupted, "ready"), { code: "55000" });
+
+  await assert.rejects(
+    db.app.query(
+      `INSERT INTO occ.credential_sources
+       (id,namespace_id,name,type,config,owner_capability,state,created_at,token_service_instance_id)
+       VALUES($1,$2,'Static','static','{}','token_service','registering',now(),$3)`,
+      [`cs_${randomUUID()}`, namespaceId, instanceId],
+    ),
+    refused,
+  );
+  const clientId = `ccr_${randomUUID()}`;
+  await db.app.query(
+    `INSERT INTO occ.oauth_clients
+       (id,kind,namespace_id,display_name,app_id,token_service_instance_id,created_at)
+     VALUES($1,'github-app',$2,'GitHub App','12345',$3,now())`,
+    [clientId, namespaceId, instanceId],
+  );
+  await assert.rejects(
+    db.app.query(
+      `INSERT INTO occ.credential_sources
+       (id,namespace_id,name,type,config,owner_capability,state,created_at,
+        token_service_instance_id,github_app_client_id,github_app_scope)
+       VALUES($1,$2,'GitHub','github-app-installation','{}','token_service','registering',
+              now(),$3,$4,$5::jsonb)`,
+      [
+        `cs_${randomUUID()}`,
+        namespaceId,
+        instanceId,
+        clientId,
+        JSON.stringify({
+          appId: "12345",
+          installationId: "67890",
+          repositories: [{ repositoryId: "30001", repository: "acme/app" }],
+          permissions: { contents: "read", metadata: "read" },
+        }),
+      ],
+    ),
+    refused,
+  );
+}
+
 async function seedGitHubRepoSource(db, namespaceId, instanceId) {
   const clientId = `ccr_${randomUUID()}`;
   const repoSourceId = `cs_${randomUUID()}`;
@@ -2666,9 +2748,9 @@ async function assertDirectTemplateCredentialSourcesUpgrade(
   const directStaticSourceId = `cs_${randomUUID()}`;
   const secondDirectSourceId = `cs_${randomUUID()}`;
 
-  // A GitHub Source with the narrowed 0105 grant must keep its exact scope across 0109.
+  // A GitHub Source with the narrowed 0105 grant must keep its exact scope across 0110.
   const { repoSourceId, scope } = await seedGitHubRepoSource(db, namespaceId, instanceId);
-  // 0109 replaces the validator for every consumer kind; repository bindings stay valid.
+  // 0110 replaces the validator for every consumer kind; repository bindings stay valid.
   const repositoryDeploymentValid = async () =>
     Promise.all(
       ["binary", "agent"].map(async (subjectKind) => {
@@ -3205,7 +3287,8 @@ test(
       [105, "preCredentialClientReceipts"],
       [106, "preOAuthClientTokenUrls"],
       [107, "preCredentialRequestHeaders"],
-      [108, "preDirectTemplateCredentialSources"],
+      [108, "preOAuthSourcePublication"],
+      [109, "preDirectTemplateCredentialSources"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -3376,7 +3459,9 @@ test(
           assert.ok(existingBindings.rows.every((row) => row.first_deployment_digest === null));
           await assertUpgradedAuthentication(db);
         };
-        if (!seedStandalone) {
+        if (history === "preOAuthSourcePublication") {
+          await assertOAuthSourcePublicationUpgrade(db, namespaceId, upgrade);
+        } else if (!seedStandalone) {
           await upgrade();
         }
         if (history === "preHumanAuthenticationResults") {
@@ -5571,7 +5656,8 @@ test(
       [105, "preCredentialClientReceipts"],
       [106, "preOAuthClientTokenUrls"],
       [107, "preCredentialRequestHeaders"],
-      [108, "preDirectTemplateCredentialSources"],
+      [108, "preOAuthSourcePublication"],
+      [109, "preDirectTemplateCredentialSources"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -5725,7 +5811,8 @@ test(
       [105, "preCredentialClientReceipts"],
       [106, "preOAuthClientTokenUrls"],
       [107, "preCredentialRequestHeaders"],
-      [108, "preDirectTemplateCredentialSources"],
+      [108, "preOAuthSourcePublication"],
+      [109, "preDirectTemplateCredentialSources"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -5917,7 +6004,8 @@ test(
       [105, "preCredentialClientReceipts"],
       [106, "preOAuthClientTokenUrls"],
       [107, "preCredentialRequestHeaders"],
-      [108, "preDirectTemplateCredentialSources"],
+      [108, "preOAuthSourcePublication"],
+      [109, "preDirectTemplateCredentialSources"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -5946,7 +6034,8 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
-                [108, "CREATE FUNCTION"],
+                [109, "CREATE FUNCTION"],
+                [108, "ALTER TABLE"],
                 [107, "ALTER TABLE"],
                 [106, "CREATE TRIGGER"],
                 [105, "CREATE TRIGGER"],
@@ -5993,10 +6082,13 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
-        } else if (prefix === 108) {
-          // Abort 0109 at its last function replacement after retiring the old validator.
+        } else if (prefix === 109) {
+          // Abort 0110 at its last function replacement after retiring the old validator.
           failAt =
             "IF to_regprocedure('occ.valid_connection_destinations(jsonb)') IS NOT NULL THEN RETURN; END IF;";
+        } else if (prefix === 108) {
+          // 0109 runs a single constraint ALTER TABLE; reject it on the first DDL tag.
+          failAt = "";
         } else if (prefix === 107) {
           // Abort while restoring immutability after the rewrite.
           failAt = `IF EXISTS (
@@ -6336,9 +6428,9 @@ test(
       );
       const github = journal.entries[104];
       const next = journal.entries[105];
-      const direct = journal.entries[108];
+      const direct = journal.entries[109];
       assert.equal(github.tag, "0105_narrow_github_token_scopes");
-      assert.equal(direct.tag, "0109_direct_template_credential_sources");
+      assert.equal(direct.tag, "0110_direct_template_credential_sources");
       // The preview applied these exact bytes at 0105. Its ledger must never be relabeled as
       // proof that GitHub grants were narrowed, even if both migrations later ran in reverse.
       const previewHash = "22711e5d26c0e223e4e091d75d3a93824fdf9ea579d7e8ef021bbf722fcb8237";

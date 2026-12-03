@@ -651,17 +651,18 @@ interface TokenServiceCredentialSource {
   readonly tokenServiceInstanceId: string;
   /** Private, nonsecret reference interpreted by the selected TokenService. */
   readonly backendRef?: Readonly<Record<string, string>>;
-  readonly state: "ready" | "deleting";
   readonly createdAt: string;
 }
 
 export interface StaticCredentialSource extends TokenServiceCredentialSource {
+  readonly state: "ready" | "deleting";
   readonly type: "static";
   readonly connectionTemplateId?: string;
   readonly config: Readonly<Record<string, string>>;
 }
 
 interface OAuthCredentialSourceBase extends TokenServiceCredentialSource {
+  readonly state: CredentialSourceState;
   readonly type: "oauth2-refresh-token";
 }
 
@@ -680,6 +681,7 @@ export interface GitHubAppInstallationScope {
 }
 
 export interface GitHubAppInstallationCredentialSource extends TokenServiceCredentialSource {
+  readonly state: "ready" | "deleting";
   readonly type: "github-app-installation";
   readonly connectionTemplateId?: never;
   readonly clientId: string;
@@ -727,22 +729,23 @@ export type OAuthBuiltinCodexSourceConsentMetadata = OAuthBuiltinCodexSourceCons
 export type OAuthSourceConsentMetadata =
   OAuthTemplateSourceConsentMetadata | OAuthBuiltinCodexSourceConsentMetadata;
 
-interface CredentialSourceMetadataBase {
+interface CredentialSourceMetadataBase<Source extends CredentialSource> {
+  readonly type: Source["type"];
+  readonly state: Source["state"];
   readonly id: string;
   readonly namespaceId: string;
   readonly name: string;
-  readonly state: "ready" | "deleting";
   readonly createdAt: string;
   readonly ref: CredentialSourceReference;
 }
 
 export type CredentialSourceMetadata =
-  | (CredentialSourceMetadataBase & {
-      readonly type: "static";
+  | (CredentialSourceMetadataBase<StaticCredentialSource> & {
       readonly connectionTemplateId?: string;
       readonly config: Readonly<Record<string, string>>;
     })
-  | (CredentialSourceMetadataBase & { readonly type: "oauth2-refresh-token" } & (
+  | (CredentialSourceMetadataBase<OAuthCredentialSource> &
+      (
         | {
             readonly connectionTemplateId: string;
             readonly consent: OAuthTemplateSourceConsentMetadata;
@@ -752,8 +755,7 @@ export type CredentialSourceMetadata =
             readonly consent: OAuthBuiltinCodexSourceConsentMetadata;
           }
       ))
-  | (CredentialSourceMetadataBase & {
-      readonly type: "github-app-installation";
+  | (CredentialSourceMetadataBase<GitHubAppInstallationCredentialSource> & {
       readonly clientId: string;
       readonly scope: GitHubAppInstallationScope;
     });
