@@ -103,9 +103,13 @@ Sign in as a separate editor and reload. Verify the editor can select the site
 but cannot switch accounts. Deploy, fetch a known commit and verify push denial.
 
 Add `acme/docs` at GitHub after startup. Refresh, grant, select and deploy again.
-Verify a permitted push only after explicit Write approval. Compare configuration
-hashes, process start times, Pod IDs and restart counts. Record revisions, actual
-binaries and redacted results. Label simulated Console and GitHub evidence.
+Fetch both repositories with Read. Then grant Write on `acme/docs` and deploy
+a revision that selects only `acme/docs` with Write. Verify the push succeeds.
+Keep `acme/site` at Read.
+
+Compare configuration hashes, process start times, Pod IDs and restart counts.
+Record revisions, actual binaries and redacted results. Label simulated Console
+and GitHub evidence.
 
 ## 4. OCC enforces each grant through retirement
 
