@@ -39,6 +39,7 @@ import {
   RepositoryBindingSelectionSchema,
   RepositoryBindingSelectionsSchema,
   RepositoryAccessSchema,
+  RepositoryReview,
   RevisionId,
   RequestId,
   ResourceKindSchema,
@@ -1323,6 +1324,8 @@ export const BackendSummarySchema = Type.Object(
 
 export const RepositoryOptionSchema = Type.Object(
   {
+    allowedAccess: Type.Optional(Type.Union([Type.Literal("read"), Type.Literal("write")])),
+    review: Type.Optional(RepositoryReview),
     githubAccess: Type.Optional(
       Type.Object(
         {
@@ -1598,6 +1601,19 @@ export const RepositoryOptionListResponse = Type.Object(
     meta: Type.Object(
       {
         ...Meta.properties,
+        githubInstallations: Type.Optional(
+          Type.Array(
+            Type.Object(
+              {
+                githubAppClientId: CredentialClientId,
+                clientName: Name,
+                githubInstallationId: GitHubNumericId,
+                accountLogin: Name,
+              },
+              { additionalProperties: false },
+            ),
+          ),
+        ),
         notConfigured: Type.Optional(
           Type.Literal(true, {
             description:

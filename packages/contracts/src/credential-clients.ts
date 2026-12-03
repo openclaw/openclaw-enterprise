@@ -22,10 +22,65 @@ export interface GitHubAppRegistration {
   readonly tokenUrl: string;
 }
 
+/** Verified facts shown at review. TokenService derives the URL from the trusted origin. */
+export interface GitHubAppInstallation {
+  readonly installationId: string;
+  readonly accountId: string;
+  readonly accountLogin: string;
+  readonly accountType: "User" | "Organization";
+  readonly permissions: Readonly<Record<string, string>>;
+  readonly suspended: boolean;
+  readonly tokenUrl: string;
+}
+
+export interface GitHubAppDiscovery {
+  readonly appId: string;
+  readonly appName: string;
+  readonly installations: readonly GitHubAppInstallation[];
+}
+
+export interface GitHubDiscoveredRepository {
+  readonly repositoryId: string;
+  readonly repository: string;
+}
+
+export interface GitHubRepositoryDiscovery {
+  readonly installation: GitHubAppInstallation;
+  readonly repositories: readonly GitHubDiscoveredRepository[];
+}
+
+export interface GitHubNamespaceAccess {
+  readonly namespaceId: string;
+  readonly access: "read" | "write";
+  readonly apiLimits?: { readonly pull_requests: "write" };
+}
+
+/** The Installation limit applies across Clients. Assignments belong to one Client and installation. */
+export interface GitHubRepositoryLimit extends GitHubDiscoveredRepository {
+  readonly access: "read" | "write";
+  readonly namespaces: readonly GitHubNamespaceAccess[];
+}
+
+export interface GitHubRepositoryPolicy {
+  readonly version: string;
+  readonly repositories: readonly GitHubRepositoryLimit[];
+}
+
+export type GitHubRepositoryChange =
+  | GitHubRepositoryLimit
+  | (GitHubDiscoveredRepository & {
+      readonly access: "none";
+      readonly namespaces: readonly GitHubNamespaceAccess[];
+    });
+
 /** The signing key is used only within the selected TokenService. */
 export interface GitHubAppClient extends CredentialClientRegistration {
   readonly kind: "github-app";
   readonly appId: string;
+  /** Correlate a lost registration reply without letting the caller choose the store address. */
+  readonly registrationId?: string;
+  /** Absent for a configured Client. An empty list grants no installation access. */
+  readonly installations?: readonly GitHubAppInstallation[];
   /** Exact installation access token URLs authorized for this signing key. */
   readonly allowedTokenUrls: readonly string[];
 }

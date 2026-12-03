@@ -41,18 +41,33 @@ export const RegisterGitHubAppTokenServiceSourceBody = Type.Object(
       ...CredentialClientId,
       description: "OCC registration ID of the GitHub App client.",
     },
+    installationId: Type.Optional(
+      Type.String({
+        pattern: "^[1-9][0-9]{0,15}$",
+        description:
+          "Required with live policy. Choose an approved GitHub installation on this Client.",
+      }),
+    ),
+    policyVersion: Type.Optional(
+      Type.String({
+        format: "uuid",
+        description:
+          "Required with live policy. Use the version returned with the reviewed repository limits.",
+      }),
+    ),
     repositoryRefs: Type.Array(RepositoryBindingRequestSchema.properties.repositoryRef, {
       minItems: 1,
       maxItems: 16,
       uniqueItems: true,
-      description: "Repository references approved for this Namespace in the GitHub registry.",
+      description:
+        "Approved repository references. Use the stable numeric repository IDs with live policy.",
     }),
   },
   {
     $id: "RegisterGitHubAppTokenServiceSourceBody",
     additionalProperties: false,
     description:
-      "Register a GitHub App installation Source. Select a registered App client. The Installation's GitHub registry verifies the App and supplies the installation and permissions for the selected repositories. Agent access requires a separate grant.",
+      "Register a GitHub App installation Source. Select a registered App client. OCC verifies the App, installation and permissions for the selected repositories. Agent access requires a separate grant.",
   },
 );
 

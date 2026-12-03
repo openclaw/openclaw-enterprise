@@ -187,6 +187,14 @@ export type {
   OAuthClient,
   GitHubAppClient,
   GitHubAppRegistration,
+  GitHubAppInstallation,
+  GitHubAppDiscovery,
+  GitHubDiscoveredRepository,
+  GitHubRepositoryDiscovery,
+  GitHubNamespaceAccess,
+  GitHubRepositoryLimit,
+  GitHubRepositoryPolicy,
+  GitHubRepositoryChange,
   CredentialClient,
   OAuthClientAuthMethod,
 } from "./credential-clients.ts";
@@ -2052,6 +2060,10 @@ export type {
   NamespaceLifecycleParticipant,
 } from "./drivers/namespace-lifecycle.ts";
 
+export {
+  GitHubInstallationChangedError,
+  GitHubDiscoveryTokenCleanupError,
+} from "./drivers/token-service/index.ts";
 export type {
   CredentialClientPurpose,
   CredentialClientScope,

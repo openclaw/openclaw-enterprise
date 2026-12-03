@@ -90,7 +90,7 @@ the paths.
 | --- | --- |
 | [Authentication](#authentication) | 23 operations |
 | [Backends](#backends) | 1 operation |
-| [Connections](#connections) | 15 operations |
+| [Connections](#connections) | 20 operations |
 | [Installation](#installation) | 10 operations |
 | [Namespaces](#namespaces) | 9 operations |
 | [Agents](#agents) | 62 operations |
@@ -1529,7 +1529,12 @@ Example response
 | [`PATCH /connection-templates/{connectionTemplateId}`](#patch-connectiontemplatesconnectiontemplateid) | Rename a connection template or create a version with updated settings |
 | [`GET /credential-clients`](#get-credentialclients) | List registered credential clients |
 | [`POST /credential-clients`](#post-credentialclients) | Register an OAuth or GitHub App credential client |
+| [`POST /credential-clients/github-app/preview`](#post-credentialclientsgithubapppreview) | Verify a GitHub App and list installations before storing its key |
 | [`DELETE /credential-clients/{credentialClientId}`](#delete-credentialclientscredentialclientid) | Delete an unused credential client |
+| [`GET /credential-clients/{credentialClientId}/github-app/installations`](#get-credentialclientscredentialclientidgithubappinstallations) | Review GitHub installations for a registered App |
+| [`PUT /credential-clients/{credentialClientId}/github-app/installations`](#put-credentialclientscredentialclientidgithubappinstallations) | Replace approved installations for a GitHub App Client |
+| [`GET /credential-clients/{credentialClientId}/github-app/installations/{installationId}/repositories`](#get-credentialclientscredentialclientidgithubappinstallationsinstallationidrepositories) | Review available repositories and saved access for a GitHub installation |
+| [`PUT /credential-clients/{credentialClientId}/github-app/installations/{installationId}/repositories`](#put-credentialclientscredentialclientidgithubappinstallationsinstallationidrepositories) | Set Installation limits and Namespace assignments for selected repositories |
 | [`POST /credential-clients/{credentialClientId}/rotate`](#post-credentialclientscredentialclientidrotate) | Rotate credential client private material |
 | [`GET /namespaces/{namespaceId}/connection-templates`](#get-namespacesnamespaceidconnectiontemplates) | List connection templates available in this Namespace |
 | [`POST /namespaces/{namespaceId}/connections`](#post-namespacesnamespaceidconnections) | Start consent for a reusable account in this Namespace |
@@ -2354,9 +2359,11 @@ List registered credential clients
 | --- | --- | --- | --- |
 | `data` | `array<object or object>` | Yes | — |
 | `meta` | `object` | Yes | — |
+| `meta.githubAppCustody` | `"occ" or "openshell"` | No | — |
 | `meta.githubAppRegistration` | `object` | No | — |
 | `meta.githubAppRegistration.appId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
 | `meta.githubAppRegistration.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `meta.githubAppScopes` | `array<"namespace" or "installation">` | No | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
 No readable resources
@@ -2437,6 +2444,25 @@ Register an OAuth or GitHub App credential client
 | `namespaceId` | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `privateKey` | `string` | Yes | min length: 1; max length: 20000 |
 
+**`kind: "github-app"`**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `appId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
+| `displayName` | `string` | Yes | min length: 1; max length: 200 |
+| `installations` | `array<object>` | Yes | min items: 1; Only the reviewed installations. OCC verifies the facts and derives the approved URLs before storing the key. |
+| `installations[].accountId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
+| `installations[].accountLogin` | `string` | Yes | min length: 1; max length: 100 |
+| `installations[].accountType` | `"User" or "Organization"` | Yes | — |
+| `installations[].installationId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
+| `installations[].permissions` | `object<string, string>` | Yes | — |
+| `installations[].suspended` | `boolean` | Yes | — |
+| `installations[].tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `kind` | `"github-app"` | Yes | — |
+| `namespaceId` | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `privateKey` | `string` | Yes | min length: 1; max length: 20000 |
+| `registrationId` | `string (uuid)` | Yes | Reuse this request ID to find a registration after a lost reply. |
+
 Example request
 ```json
 {
@@ -2498,6 +2524,100 @@ Example response
 }
 ```
 
+#### `POST /credential-clients/github-app/preview`
+
+<span id="post-credentialclientsgithubapppreview"></span>
+
+Verify a GitHub App and list installations before storing its key
+
+**Operation ID:** `previewGitHubApp`
+
+**Permissions:** Requires administer permission on the requested Installation.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Request body
+
+**Required:** Yes
+
+**Content type:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `appId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
+| `namespaceId` | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `privateKey` | `string` | Yes | min length: 1; max length: 20000 |
+
+Example request
+```json
+{
+  "appId": "789",
+  "privateKey": "example-app-private-key"
+}
+```
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `409` | The requested operation conflicts with the current resource state. |
+| `413` | The request body exceeds the permitted size. |
+| `415` | The request content type is not supported. |
+| `500` | The platform request could not be completed. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.appId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
+| `data.appName` | `string` | Yes | — |
+| `data.installations` | `array<object>` | Yes | — |
+| `data.installations[].accountId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
+| `data.installations[].accountLogin` | `string` | Yes | min length: 1; max length: 100 |
+| `data.installations[].accountType` | `"User" or "Organization"` | Yes | — |
+| `data.installations[].installationId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
+| `data.installations[].permissions` | `object<string, string>` | Yes | — |
+| `data.installations[].suspended` | `boolean` | Yes | — |
+| `data.installations[].tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "appId": "789",
+    "appName": "Example App",
+    "installations": [
+      {
+        "accountId": "456",
+        "accountLogin": "example",
+        "accountType": "Organization",
+        "installationId": "123",
+        "permissions": {
+          "contents": "read",
+          "metadata": "read"
+        },
+        "suspended": false,
+        "tokenUrl": "https://api.github.com/app/installations/123/access_tokens"
+      }
+    ]
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
 #### `DELETE /credential-clients/{credentialClientId}`
 
 <span id="delete-credentialclientscredentialclientid"></span>
@@ -2530,6 +2650,432 @@ Delete an unused credential client
 | `409` | The requested operation conflicts with the current resource state. |
 | `500` | The platform request could not be completed. |
 | `503` | A required dependency is unavailable. |
+
+#### `GET /credential-clients/{credentialClientId}/github-app/installations`
+
+<span id="get-credentialclientscredentialclientidgithubappinstallations"></span>
+
+Review GitHub installations for a registered App
+
+**Operation ID:** `listGitHubAppInstallations`
+
+**Permissions:** Requires administer permission on the requested Installation.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `savedOnly` | query | `"true"` | No | — | "true" |
+| `credentialClientId` | path | `string` | Yes | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ccr_123e4567-e89b-42d3-a456-426614174000" |
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `409` | The requested operation conflicts with the current resource state. |
+| `413` | The request body exceeds the permitted size. |
+| `415` | The request content type is not supported. |
+| `500` | The platform request could not be completed. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.appId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
+| `data.appName` | `string` | Yes | — |
+| `data.approved` | `array<object>` | Yes | — |
+| `data.approved[].accountId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
+| `data.approved[].accountLogin` | `string` | Yes | min length: 1; max length: 100 |
+| `data.approved[].accountType` | `"User" or "Organization"` | Yes | — |
+| `data.approved[].installationId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
+| `data.approved[].permissions` | `object<string, string>` | Yes | — |
+| `data.approved[].suspended` | `boolean` | Yes | — |
+| `data.approved[].tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.installations` | `array<object>` | Yes | — |
+| `data.installations[].accountId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
+| `data.installations[].accountLogin` | `string` | Yes | min length: 1; max length: 100 |
+| `data.installations[].accountType` | `"User" or "Organization"` | Yes | — |
+| `data.installations[].installationId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
+| `data.installations[].permissions` | `object<string, string>` | Yes | — |
+| `data.installations[].suspended` | `boolean` | Yes | — |
+| `data.installations[].tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.version` | `string (uuid)` | Yes | The current repository policy version. Reload after a conflict. |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "appId": "789",
+    "appName": "Example App",
+    "approved": [
+      {
+        "accountId": "456",
+        "accountLogin": "example",
+        "accountType": "Organization",
+        "installationId": "123",
+        "permissions": {
+          "contents": "read",
+          "metadata": "read"
+        },
+        "suspended": false,
+        "tokenUrl": "https://api.github.com/app/installations/123/access_tokens"
+      }
+    ],
+    "installations": [
+      {
+        "accountId": "456",
+        "accountLogin": "example",
+        "accountType": "Organization",
+        "installationId": "123",
+        "permissions": {
+          "contents": "read",
+          "metadata": "read"
+        },
+        "suspended": false,
+        "tokenUrl": "https://api.github.com/app/installations/123/access_tokens"
+      }
+    ],
+    "version": "123e4567-e89b-42d3-a456-426614174000"
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `PUT /credential-clients/{credentialClientId}/github-app/installations`
+
+<span id="put-credentialclientscredentialclientidgithubappinstallations"></span>
+
+Replace approved installations for a GitHub App Client
+
+**Operation ID:** `updateGitHubAppInstallations`
+
+**Permissions:** Requires administer permission on the requested Installation.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `credentialClientId` | path | `string` | Yes | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ccr_123e4567-e89b-42d3-a456-426614174000" |
+
+##### Request body
+
+**Required:** Yes
+
+**Content type:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `installations` | `array<object>` | Yes | — |
+| `installations[].accountId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
+| `installations[].accountLogin` | `string` | Yes | min length: 1; max length: 100 |
+| `installations[].accountType` | `"User" or "Organization"` | Yes | — |
+| `installations[].installationId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
+| `installations[].permissions` | `object<string, string>` | Yes | — |
+| `installations[].suspended` | `boolean` | Yes | — |
+| `installations[].tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `version` | `string (uuid)` | Yes | The current repository policy version. Reload after a conflict. |
+
+Example request
+```json
+{
+  "installations": [
+    {
+      "accountId": "456",
+      "accountLogin": "example",
+      "accountType": "Organization",
+      "installationId": "123",
+      "permissions": {
+        "contents": "read",
+        "metadata": "read"
+      },
+      "suspended": false,
+      "tokenUrl": "https://api.github.com/app/installations/123/access_tokens"
+    }
+  ],
+  "version": "123e4567-e89b-42d3-a456-426614174000"
+}
+```
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `409` | The requested operation conflicts with the current resource state. |
+| `413` | The request body exceeds the permitted size. |
+| `415` | The request content type is not supported. |
+| `500` | The platform request could not be completed. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object or object` | Yes | — |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "allowedTokenUrls": [
+      "https://api.github.com/app/installations/123/access_tokens"
+    ],
+    "appId": "789",
+    "createdAt": "2026-10-01T12:00:00.000Z",
+    "displayName": "Example App",
+    "id": "ccr_123e4567-e89b-42d3-a456-426614174000",
+    "installations": [
+      {
+        "accountId": "456",
+        "accountLogin": "example",
+        "accountType": "Organization",
+        "installationId": "123",
+        "permissions": {
+          "contents": "read",
+          "metadata": "read"
+        },
+        "suspended": false,
+        "tokenUrl": "https://api.github.com/app/installations/123/access_tokens"
+      }
+    ],
+    "kind": "github-app",
+    "registrationId": "123e4567-e89b-42d3-a456-426614174000"
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `GET /credential-clients/{credentialClientId}/github-app/installations/{installationId}/repositories`
+
+<span id="get-credentialclientscredentialclientidgithubappinstallationsinstallationidrepositories"></span>
+
+Review available repositories and saved access for a GitHub installation
+
+**Operation ID:** `listGitHubAppRepositories`
+
+**Permissions:** Requires administer permission on the requested Installation.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `savedOnly` | query | `"true"` | No | — | "true" |
+| `credentialClientId` | path | `string` | Yes | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ccr_123e4567-e89b-42d3-a456-426614174000" |
+| `installationId` | path | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` | "123" |
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `409` | The requested operation conflicts with the current resource state. |
+| `413` | The request body exceeds the permitted size. |
+| `415` | The request content type is not supported. |
+| `500` | The platform request could not be completed. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.installation` | `object` | Yes | — |
+| `data.installation.accountId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
+| `data.installation.accountLogin` | `string` | Yes | min length: 1; max length: 100 |
+| `data.installation.accountType` | `"User" or "Organization"` | Yes | — |
+| `data.installation.installationId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
+| `data.installation.permissions` | `object<string, string>` | Yes | — |
+| `data.installation.suspended` | `boolean` | Yes | — |
+| `data.installation.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.limits` | `array<object>` | Yes | — |
+| `data.limits[].access` | `"read" or "write"` | Yes | — |
+| `data.limits[].namespaces` | `array<object>` | Yes | max items: 128 |
+| `data.limits[].namespaces[].access` | `"read" or "write"` | Yes | — |
+| `data.limits[].namespaces[].apiLimits` | `object` | No | — |
+| `data.limits[].namespaces[].apiLimits.pull_requests` | `"write"` | Yes | — |
+| `data.limits[].namespaces[].namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.limits[].repository` | `string` | Yes | min length: 3; max length: 140 |
+| `data.limits[].repositoryId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
+| `data.repositories` | `array<object>` | Yes | — |
+| `data.repositories[].repository` | `string` | Yes | min length: 3; max length: 140 |
+| `data.repositories[].repositoryId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
+| `data.version` | `string (uuid)` | Yes | The current repository policy version. Reload after a conflict. |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "installation": {
+      "accountId": "456",
+      "accountLogin": "example",
+      "accountType": "Organization",
+      "installationId": "123",
+      "permissions": {
+        "contents": "read",
+        "metadata": "read"
+      },
+      "suspended": false,
+      "tokenUrl": "https://api.github.com/app/installations/123/access_tokens"
+    },
+    "limits": [
+      {
+        "access": "read",
+        "namespaces": [
+          {
+            "access": "read",
+            "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000"
+          }
+        ],
+        "repository": "example/site",
+        "repositoryId": "234"
+      }
+    ],
+    "repositories": [
+      {
+        "repository": "example/site",
+        "repositoryId": "234"
+      }
+    ],
+    "version": "123e4567-e89b-42d3-a456-426614174000"
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `PUT /credential-clients/{credentialClientId}/github-app/installations/{installationId}/repositories`
+
+<span id="put-credentialclientscredentialclientidgithubappinstallationsinstallationidrepositories"></span>
+
+Set Installation limits and Namespace assignments for selected repositories
+
+**Operation ID:** `updateGitHubAppRepositories`
+
+**Permissions:** Requires administer permission on the requested Installation.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `credentialClientId` | path | `string` | Yes | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ccr_123e4567-e89b-42d3-a456-426614174000" |
+| `installationId` | path | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` | "123" |
+
+##### Request body
+
+**Required:** Yes
+
+**Content type:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `changes` | `array<object>` | Yes | min items: 1; max items: 1000; Replace the listed Installation limits and the assignments through this Client and installation. Removing a limit removes every assignment for that repository. Reductions can withdraw deployed access. |
+| `changes[].access` | `"none" or "read" or "write"` | Yes | — |
+| `changes[].namespaces` | `array<object>` | Yes | max items: 128 |
+| `changes[].namespaces[].access` | `"read" or "write"` | Yes | — |
+| `changes[].namespaces[].apiLimits` | `object` | No | — |
+| `changes[].namespaces[].apiLimits.pull_requests` | `"write"` | Yes | — |
+| `changes[].namespaces[].namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `changes[].repository` | `string` | Yes | min length: 3; max length: 140 |
+| `changes[].repositoryId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
+| `version` | `string (uuid)` | Yes | The current repository policy version. Reload after a conflict. |
+
+Example request
+```json
+{
+  "changes": [
+    {
+      "access": "read",
+      "namespaces": [
+        {
+          "access": "read",
+          "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000"
+        }
+      ],
+      "repository": "example/site",
+      "repositoryId": "234"
+    }
+  ],
+  "version": "123e4567-e89b-42d3-a456-426614174000"
+}
+```
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `409` | The requested operation conflicts with the current resource state. |
+| `413` | The request body exceeds the permitted size. |
+| `415` | The request content type is not supported. |
+| `500` | The platform request could not be completed. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.version` | `string (uuid)` | Yes | The current repository policy version. Reload after a conflict. |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "version": "123e4567-e89b-42d3-a456-426614174000"
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
 
 #### `POST /credential-clients/{credentialClientId}/rotate`
 
@@ -4993,13 +5539,16 @@ Create a Namespace-owned Agent
 | `pluginApprovers[].channel` | `string` | Yes | min length: 1; max length: 64; pattern: `^[a-z][a-z0-9_-]*$` |
 | `pluginApprovers[].id` | `string` | Yes | min length: 1; max length: 200; pattern: `^[^\u0000-\u0020\u007f]+$` |
 | `plugins` | `PluginDesiredState` | No | Agent plugin selection map. Keys must be 1-253 characters matching ^[A-Za-z0-9._~:@-]{1,253}$. |
-| `repositoryAccess` | `object` | No | Desired repository access. An omitted profile inherits defaultProfile. When githubAppClientId is set, use the github-repository profile and specify read or write access for every repository. Deploy resolves a finite installation Source. |
+| `repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For live policy select the installation and return the repository ID as repositoryRef, its reviewed full name as repository and the review value from repository options. |
 | `repositoryAccess.defaultProfile` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
 | `repositoryAccess.githubAppClientId` | `string` | No | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `repositoryAccess.githubInstallationId` | `string` | No | pattern: `^[1-9][0-9]{0,15}$` |
 | `repositoryAccess.repositories` | `array<object>` | Yes | max items: 16 |
 | `repositoryAccess.repositories[].access` | `"read" or "write"` | No | — |
 | `repositoryAccess.repositories[].profile` | `string` | No | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
+| `repositoryAccess.repositories[].repository` | `string` | No | min length: 3; max length: 140 |
 | `repositoryAccess.repositories[].repositoryRef` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
+| `repositoryAccess.repositories[].review` | `string` | No | pattern: `^[a-f0-9]{64}$` |
 | `repositoryNetworkPolicy` | `array<object>` | No | max items: 32; Save the initial GitHub grants on this draft atomically. Requires permission to enable editing, save and read the Agent networking policy. Omit for ordinary profile access. |
 | `repositoryNetworkPolicy[].access` | `"read" or "write"` | Yes | — |
 | `repositoryNetworkPolicy[].repository` | `string` | Yes | pattern: `^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$`; Canonical lowercase GitHub owner/name without a .git suffix. |
@@ -5060,13 +5609,16 @@ Example request
 | `data.pluginDriver.id` | `string` | Yes | min length: 1 |
 | `data.pluginDriver.implementation` | `string` | Yes | min length: 1 |
 | `data.plugins` | `PluginDesiredState` | No | Agent plugin selection map. Keys must be 1-253 characters matching ^[A-Za-z0-9._~:@-]{1,253}$. |
-| `data.repositoryAccess` | `object` | No | Desired repository access. An omitted profile inherits defaultProfile. When githubAppClientId is set, use the github-repository profile and specify read or write access for every repository. Deploy resolves a finite installation Source. |
+| `data.repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For live policy select the installation and return the repository ID as repositoryRef, its reviewed full name as repository and the review value from repository options. |
 | `data.repositoryAccess.defaultProfile` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
 | `data.repositoryAccess.githubAppClientId` | `string` | No | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.repositoryAccess.githubInstallationId` | `string` | No | pattern: `^[1-9][0-9]{0,15}$` |
 | `data.repositoryAccess.repositories` | `array<object>` | Yes | max items: 16 |
 | `data.repositoryAccess.repositories[].access` | `"read" or "write"` | No | — |
 | `data.repositoryAccess.repositories[].profile` | `string` | No | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
+| `data.repositoryAccess.repositories[].repository` | `string` | No | min length: 3; max length: 140 |
 | `data.repositoryAccess.repositories[].repositoryRef` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
+| `data.repositoryAccess.repositories[].review` | `string` | No | pattern: `^[a-f0-9]{64}$` |
 | `data.sandboxPolicyEditing` | `boolean` | No | — |
 | `data.servicePrincipalId` | `string` | Yes | min length: 1; max length: 200 |
 | `data.status` | `"active" or "deleting"` | Yes | — |
@@ -5694,13 +6246,16 @@ Create a new Agent and queue first-time provisioning
 | `pluginApprovers[].channel` | `string` | Yes | min length: 1; max length: 64; pattern: `^[a-z][a-z0-9_-]*$` |
 | `pluginApprovers[].id` | `string` | Yes | min length: 1; max length: 200; pattern: `^[^\u0000-\u0020\u007f]+$` |
 | `plugins` | `PluginDesiredState` | No | Agent plugin selection map. Keys must be 1-253 characters matching ^[A-Za-z0-9._~:@-]{1,253}$. |
-| `repositoryAccess` | `object` | No | Desired repository access. An omitted profile inherits defaultProfile. When githubAppClientId is set, use the github-repository profile and specify read or write access for every repository. Deploy resolves a finite installation Source. |
+| `repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For live policy select the installation and return the repository ID as repositoryRef, its reviewed full name as repository and the review value from repository options. |
 | `repositoryAccess.defaultProfile` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
 | `repositoryAccess.githubAppClientId` | `string` | No | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `repositoryAccess.githubInstallationId` | `string` | No | pattern: `^[1-9][0-9]{0,15}$` |
 | `repositoryAccess.repositories` | `array<object>` | Yes | max items: 16 |
 | `repositoryAccess.repositories[].access` | `"read" or "write"` | No | — |
 | `repositoryAccess.repositories[].profile` | `string` | No | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
+| `repositoryAccess.repositories[].repository` | `string` | No | min length: 3; max length: 140 |
 | `repositoryAccess.repositories[].repositoryRef` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
+| `repositoryAccess.repositories[].review` | `string` | No | pattern: `^[a-f0-9]{64}$` |
 | `requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `workspaceDefaultsId` | `string` | No | pattern: `^[a-f0-9]{64}$` |
 
@@ -6041,6 +6596,8 @@ List approved repository choices for Agent creation in one Namespace
 
 | Name | In | Type | Required | Constraints | Example |
 | --- | --- | --- | --- | --- | --- |
+| `githubAppClientId` | query | `string` | No | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ccr_123e4567-e89b-42d3-a456-426614174000" |
+| `githubInstallationId` | query | `string` | No | pattern: `^[1-9][0-9]{0,15}$` | "123" |
 | `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
 
 ##### Responses
@@ -6061,6 +6618,7 @@ List approved repository choices for Agent creation in one Namespace
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `data` | `array<object>` | Yes | max items: 1001 |
+| `data[].allowedAccess` | `"read" or "write"` | No | — |
 | `data[].allowedProfiles` | `array<string>` | Yes | min items: 1; max items: 16; unique items: true |
 | `data[].description` | `string` | No | min length: 1; max length: 512 |
 | `data[].displayName` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
@@ -6068,7 +6626,13 @@ List approved repository choices for Agent creation in one Namespace
 | `data[].githubAccess.access` | `"read" or "write"` | Yes | — |
 | `data[].githubAccess.repository` | `string` | Yes | pattern: `^(?!.*\.git$)(?:[a-z0-9][a-z0-9-]{0,38}/)?[a-z0-9][a-z0-9._-]{0,99}$` |
 | `data[].repositoryRef` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
+| `data[].review` | `string` | No | pattern: `^[a-f0-9]{64}$` |
 | `meta` | `object` | Yes | — |
+| `meta.githubInstallations` | `array<object>` | No | — |
+| `meta.githubInstallations[].accountLogin` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
+| `meta.githubInstallations[].clientName` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
+| `meta.githubInstallations[].githubAppClientId` | `string` | Yes | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `meta.githubInstallations[].githubInstallationId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
 | `meta.notConfigured` | `true` | No | Present when the Installation has no repository settings, so no repository credential Driver is selected. `data` is then empty, and Agent save refuses repository bindings with 409 RESOURCE_CONFLICT. |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
@@ -6319,13 +6883,16 @@ Begin or retry deletion of the requested Agent and its Agent revisions
 | `data.pluginDriver.id` | `string` | Yes | min length: 1 |
 | `data.pluginDriver.implementation` | `string` | Yes | min length: 1 |
 | `data.plugins` | `PluginDesiredState` | No | Agent plugin selection map. Keys must be 1-253 characters matching ^[A-Za-z0-9._~:@-]{1,253}$. |
-| `data.repositoryAccess` | `object` | No | Desired repository access. An omitted profile inherits defaultProfile. When githubAppClientId is set, use the github-repository profile and specify read or write access for every repository. Deploy resolves a finite installation Source. |
+| `data.repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For live policy select the installation and return the repository ID as repositoryRef, its reviewed full name as repository and the review value from repository options. |
 | `data.repositoryAccess.defaultProfile` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
 | `data.repositoryAccess.githubAppClientId` | `string` | No | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.repositoryAccess.githubInstallationId` | `string` | No | pattern: `^[1-9][0-9]{0,15}$` |
 | `data.repositoryAccess.repositories` | `array<object>` | Yes | max items: 16 |
 | `data.repositoryAccess.repositories[].access` | `"read" or "write"` | No | — |
 | `data.repositoryAccess.repositories[].profile` | `string` | No | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
+| `data.repositoryAccess.repositories[].repository` | `string` | No | min length: 3; max length: 140 |
 | `data.repositoryAccess.repositories[].repositoryRef` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
+| `data.repositoryAccess.repositories[].review` | `string` | No | pattern: `^[a-f0-9]{64}$` |
 | `data.sandboxPolicyEditing` | `boolean` | No | — |
 | `data.servicePrincipalId` | `string` | Yes | min length: 1; max length: 200 |
 | `data.status` | `"active" or "deleting"` | Yes | — |
@@ -6481,13 +7048,16 @@ Replace an exact Namespace-owned Agent's editable draft
 | `networkProxy` | `object or null` | No | — |
 | `pluginApprovers` | `PluginApprovers or null` | No | — |
 | `plugins` | `PluginDesiredState` | No | Agent plugin selection map. Keys must be 1-253 characters matching ^[A-Za-z0-9._~:@-]{1,253}$. |
-| `repositoryAccess` | `object` | No | Desired repository access. An omitted profile inherits defaultProfile. When githubAppClientId is set, use the github-repository profile and specify read or write access for every repository. Deploy resolves a finite installation Source. |
+| `repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For live policy select the installation and return the repository ID as repositoryRef, its reviewed full name as repository and the review value from repository options. |
 | `repositoryAccess.defaultProfile` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
 | `repositoryAccess.githubAppClientId` | `string` | No | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `repositoryAccess.githubInstallationId` | `string` | No | pattern: `^[1-9][0-9]{0,15}$` |
 | `repositoryAccess.repositories` | `array<object>` | Yes | max items: 16 |
 | `repositoryAccess.repositories[].access` | `"read" or "write"` | No | — |
 | `repositoryAccess.repositories[].profile` | `string` | No | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
+| `repositoryAccess.repositories[].repository` | `string` | No | min length: 3; max length: 140 |
 | `repositoryAccess.repositories[].repositoryRef` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
+| `repositoryAccess.repositories[].review` | `string` | No | pattern: `^[a-f0-9]{64}$` |
 | `repositoryStandingApproval` | `object or object` | No | — |
 
 Example request
@@ -6551,13 +7121,16 @@ Example request
 | `data.pluginDriver.id` | `string` | Yes | min length: 1 |
 | `data.pluginDriver.implementation` | `string` | Yes | min length: 1 |
 | `data.plugins` | `PluginDesiredState` | No | Agent plugin selection map. Keys must be 1-253 characters matching ^[A-Za-z0-9._~:@-]{1,253}$. |
-| `data.repositoryAccess` | `object` | No | Desired repository access. An omitted profile inherits defaultProfile. When githubAppClientId is set, use the github-repository profile and specify read or write access for every repository. Deploy resolves a finite installation Source. |
+| `data.repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For live policy select the installation and return the repository ID as repositoryRef, its reviewed full name as repository and the review value from repository options. |
 | `data.repositoryAccess.defaultProfile` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
 | `data.repositoryAccess.githubAppClientId` | `string` | No | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.repositoryAccess.githubInstallationId` | `string` | No | pattern: `^[1-9][0-9]{0,15}$` |
 | `data.repositoryAccess.repositories` | `array<object>` | Yes | max items: 16 |
 | `data.repositoryAccess.repositories[].access` | `"read" or "write"` | No | — |
 | `data.repositoryAccess.repositories[].profile` | `string` | No | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
+| `data.repositoryAccess.repositories[].repository` | `string` | No | min length: 3; max length: 140 |
 | `data.repositoryAccess.repositories[].repositoryRef` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
+| `data.repositoryAccess.repositories[].review` | `string` | No | pattern: `^[a-f0-9]{64}$` |
 | `data.sandboxPolicyEditing` | `boolean` | No | — |
 | `data.servicePrincipalId` | `string` | Yes | min length: 1; max length: 200 |
 | `data.status` | `"active" or "deleting"` | Yes | — |
@@ -9049,6 +9622,8 @@ List approved repository choices for updating one Agent
 
 | Name | In | Type | Required | Constraints | Example |
 | --- | --- | --- | --- | --- | --- |
+| `githubAppClientId` | query | `string` | No | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ccr_123e4567-e89b-42d3-a456-426614174000" |
+| `githubInstallationId` | query | `string` | No | pattern: `^[1-9][0-9]{0,15}$` | "123" |
 | `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
 | `agentId` | path | `string` | Yes | pattern: `^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "agt_123e4567-e89b-42d3-a456-426614174000" |
 
@@ -9070,6 +9645,7 @@ List approved repository choices for updating one Agent
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `data` | `array<object>` | Yes | max items: 1001 |
+| `data[].allowedAccess` | `"read" or "write"` | No | — |
 | `data[].allowedProfiles` | `array<string>` | Yes | min items: 1; max items: 16; unique items: true |
 | `data[].description` | `string` | No | min length: 1; max length: 512 |
 | `data[].displayName` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
@@ -9077,7 +9653,13 @@ List approved repository choices for updating one Agent
 | `data[].githubAccess.access` | `"read" or "write"` | Yes | — |
 | `data[].githubAccess.repository` | `string` | Yes | pattern: `^(?!.*\.git$)(?:[a-z0-9][a-z0-9-]{0,38}/)?[a-z0-9][a-z0-9._-]{0,99}$` |
 | `data[].repositoryRef` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
+| `data[].review` | `string` | No | pattern: `^[a-f0-9]{64}$` |
 | `meta` | `object` | Yes | — |
+| `meta.githubInstallations` | `array<object>` | No | — |
+| `meta.githubInstallations[].accountLogin` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
+| `meta.githubInstallations[].clientName` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
+| `meta.githubInstallations[].githubAppClientId` | `string` | Yes | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `meta.githubInstallations[].githubInstallationId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
 | `meta.notConfigured` | `true` | No | Present when the Installation has no repository settings, so no repository credential Driver is selected. `data` is then empty, and Agent save refuses repository bindings with 409 RESOURCE_CONFLICT. |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
@@ -9859,13 +10441,16 @@ Example request
 | `data.pluginDriver.id` | `string` | Yes | min length: 1 |
 | `data.pluginDriver.implementation` | `string` | Yes | min length: 1 |
 | `data.plugins` | `PluginDesiredState` | No | Agent plugin selection map. Keys must be 1-253 characters matching ^[A-Za-z0-9._~:@-]{1,253}$. |
-| `data.repositoryAccess` | `object` | No | Desired repository access. An omitted profile inherits defaultProfile. When githubAppClientId is set, use the github-repository profile and specify read or write access for every repository. Deploy resolves a finite installation Source. |
+| `data.repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For live policy select the installation and return the repository ID as repositoryRef, its reviewed full name as repository and the review value from repository options. |
 | `data.repositoryAccess.defaultProfile` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
 | `data.repositoryAccess.githubAppClientId` | `string` | No | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.repositoryAccess.githubInstallationId` | `string` | No | pattern: `^[1-9][0-9]{0,15}$` |
 | `data.repositoryAccess.repositories` | `array<object>` | Yes | max items: 16 |
 | `data.repositoryAccess.repositories[].access` | `"read" or "write"` | No | — |
 | `data.repositoryAccess.repositories[].profile` | `string` | No | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
+| `data.repositoryAccess.repositories[].repository` | `string` | No | min length: 3; max length: 140 |
 | `data.repositoryAccess.repositories[].repositoryRef` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
+| `data.repositoryAccess.repositories[].review` | `string` | No | pattern: `^[a-f0-9]{64}$` |
 | `data.sandboxPolicyEditing` | `boolean` | No | — |
 | `data.servicePrincipalId` | `string` | Yes | min length: 1; max length: 200 |
 | `data.status` | `"active" or "deleting"` | Yes | — |
@@ -10045,13 +10630,16 @@ Stop one Agent and keep its saved Agent revision and persistent state
 | `data.pluginDriver.id` | `string` | Yes | min length: 1 |
 | `data.pluginDriver.implementation` | `string` | Yes | min length: 1 |
 | `data.plugins` | `PluginDesiredState` | No | Agent plugin selection map. Keys must be 1-253 characters matching ^[A-Za-z0-9._~:@-]{1,253}$. |
-| `data.repositoryAccess` | `object` | No | Desired repository access. An omitted profile inherits defaultProfile. When githubAppClientId is set, use the github-repository profile and specify read or write access for every repository. Deploy resolves a finite installation Source. |
+| `data.repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For live policy select the installation and return the repository ID as repositoryRef, its reviewed full name as repository and the review value from repository options. |
 | `data.repositoryAccess.defaultProfile` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
 | `data.repositoryAccess.githubAppClientId` | `string` | No | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.repositoryAccess.githubInstallationId` | `string` | No | pattern: `^[1-9][0-9]{0,15}$` |
 | `data.repositoryAccess.repositories` | `array<object>` | Yes | max items: 16 |
 | `data.repositoryAccess.repositories[].access` | `"read" or "write"` | No | — |
 | `data.repositoryAccess.repositories[].profile` | `string` | No | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
+| `data.repositoryAccess.repositories[].repository` | `string` | No | min length: 3; max length: 140 |
 | `data.repositoryAccess.repositories[].repositoryRef` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
+| `data.repositoryAccess.repositories[].review` | `string` | No | pattern: `^[a-f0-9]{64}$` |
 | `data.sandboxPolicyEditing` | `boolean` | No | — |
 | `data.servicePrincipalId` | `string` | Yes | min length: 1; max length: 200 |
 | `data.status` | `"active" or "deleting"` | Yes | — |
@@ -11820,13 +12408,15 @@ Register a managed static Source. If you supply connectionTemplateId, OCC valida
 
 **RegisterGitHubAppTokenServiceSourceBody (required fields: `name`, `type`, `clientId`, `repositoryRefs`)**
 
-Register a GitHub App installation Source. Select a registered App client. The Installation's GitHub registry verifies the App and supplies the installation and permissions for the selected repositories. Agent access requires a separate grant.
+Register a GitHub App installation Source. Select a registered App client. OCC verifies the App, installation and permissions for the selected repositories. Agent access requires a separate grant.
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `clientId` | `string` | Yes | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`; OCC registration ID of the GitHub App client. |
+| `installationId` | `string` | No | pattern: `^[1-9][0-9]{0,15}$`; Required with live policy. Choose an approved GitHub installation on this Client. |
 | `name` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
-| `repositoryRefs` | `array<string>` | Yes | min items: 1; max items: 16; unique items: true; Repository references approved for this Namespace in the GitHub registry. |
+| `policyVersion` | `string (uuid)` | No | Required with live policy. Use the version returned with the reviewed repository limits. |
+| `repositoryRefs` | `array<string>` | Yes | min items: 1; max items: 16; unique items: true; Approved repository references. Use the stable numeric repository IDs with live policy. |
 | `type` | `"github-app-installation"` | Yes | — |
 
 Example request

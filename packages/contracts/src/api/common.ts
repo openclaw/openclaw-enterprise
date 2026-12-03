@@ -763,15 +763,29 @@ export const RepositoryBindingSelectionSchema = Type.Object(
   { additionalProperties: false },
 );
 
+const GitHubInstallationId = Type.String({ pattern: "^[1-9][0-9]{0,15}$" });
+export const RepositoryReview = Type.String({ pattern: "^[a-f0-9]{64}$" });
+
+export const RepositoryOptionsQuery = Type.Object(
+  {
+    githubAppClientId: Type.Optional(CredentialClientId),
+    githubInstallationId: Type.Optional(GitHubInstallationId),
+  },
+  { additionalProperties: false },
+);
+
 export const RepositoryAccessSchema = Type.Object(
   {
     defaultProfile: RepositoryBindingSelector,
     githubAppClientId: Type.Optional(CredentialClientId),
+    githubInstallationId: Type.Optional(GitHubInstallationId),
     repositories: Type.Array(
       Type.Object(
         {
           ...RepositoryBindingRequestSchema.properties,
           access: Type.Optional(Type.Union([Type.Literal("read"), Type.Literal("write")])),
+          repository: Type.Optional(Type.String({ minLength: 3, maxLength: 140 })),
+          review: Type.Optional(RepositoryReview),
         },
         { additionalProperties: false },
       ),
@@ -781,7 +795,7 @@ export const RepositoryAccessSchema = Type.Object(
   {
     additionalProperties: false,
     description:
-      "Desired repository access. An omitted profile inherits defaultProfile. When githubAppClientId is set, use the github-repository profile and specify read or write access for every repository. Deploy resolves a finite installation Source.",
+      "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For live policy select the installation and return the repository ID as repositoryRef, its reviewed full name as repository and the review value from repository options.",
   },
 );
 

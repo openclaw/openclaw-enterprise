@@ -6,6 +6,22 @@ const uuid = "123e4567-e89b-42d3-a456-426614174000";
 const id = (prefix: string) => `${prefix}_${uuid}`;
 const time = "2026-10-01T12:00:00.000Z";
 const namespaceId = id("ns");
+const installation = {
+  installationId: "123",
+  accountId: "456",
+  accountLogin: "example",
+  accountType: "Organization",
+  permissions: { metadata: "read", contents: "read" },
+  suspended: false,
+  tokenUrl: "https://api.github.com/app/installations/123/access_tokens",
+};
+const discoveredApp = { appId: "789", appName: "Example App", installations: [installation] };
+const discoveredRepo = { repositoryId: "234", repository: "example/site" };
+const repoLimit = {
+  ...discoveredRepo,
+  access: "read",
+  namespaces: [{ namespaceId, access: "read" }],
+};
 const agentId = id("agt");
 const configurationId = id("cfg");
 const revisionId = id("rev");
@@ -359,6 +375,10 @@ export const parameterExamples = {
   origin: "https://console.example.com",
   oauthClientId,
   credentialClientId: oauthClientId,
+  githubAppClientId: oauthClientId,
+  githubInstallationId: "123",
+  installationId: "123",
+  savedOnly: "true",
   connectionTemplateId,
   key: "review-1",
   expectedConfigurationId: configurationId,
@@ -437,6 +457,9 @@ export const requestExamples = {
     ...oauthClientInput,
     clientSecret: "example-client-secret",
   },
+  previewGitHubApp: { appId: "789", privateKey: "example-app-private-key" },
+  updateGitHubAppInstallations: { version: uuid, installations: [installation] },
+  updateGitHubAppRepositories: { version: uuid, changes: [repoLimit] },
   rotateCredentialClient: { kind: "oauth2", clientSecret: "replacement-example-client-secret" },
   deployAgent: {},
   deployAgentFirst: {
@@ -610,6 +633,25 @@ export const responseExamples = {
   discoverConnectionTemplate: discovered,
   listCredentialClients: [oauthClient],
   createCredentialClient: oauthClient,
+  previewGitHubApp: discoveredApp,
+  listGitHubAppInstallations: { ...discoveredApp, approved: [installation], version: uuid },
+  updateGitHubAppInstallations: {
+    kind: "github-app",
+    id: id("ccr"),
+    registrationId: uuid,
+    displayName: "Example App",
+    appId: "789",
+    installations: [installation],
+    allowedTokenUrls: [installation.tokenUrl],
+    createdAt: time,
+  },
+  listGitHubAppRepositories: {
+    version: uuid,
+    installation,
+    repositories: [discoveredRepo],
+    limits: [repoLimit],
+  },
+  updateGitHubAppRepositories: { version: uuid },
   rotateCredentialClient: oauthClient,
   getInstallation: { id: id("ins"), name: "Engineering", createdAt: time },
   bootstrapInstallation: { id: id("ins"), name: "Engineering", createdAt: time },

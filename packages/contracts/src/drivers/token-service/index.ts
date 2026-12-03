@@ -1,7 +1,10 @@
 import type {
   AccessBinding,
   CredentialClient,
+  GitHubAppDiscovery,
+  GitHubAppInstallation,
   GitHubAppRegistration,
+  GitHubRepositoryDiscovery,
   CredentialSource,
   CredentialSourceReference,
   Namespace,
@@ -36,7 +39,29 @@ export type OAuthClientSecretInstance = CredentialClientSecretOwner & {
 export type GitHubAppClientSecretInstance = CredentialClientSecretOwner & {
   readonly kind: "github-app";
   readonly appId: string;
+  /** The immutable GitHub origin for a live registration. */
+  readonly origin?: string;
 };
+
+type GitHubDiscoveryClient = GitHubAppClientSecretInstance & {
+  readonly origin: string;
+  readonly allowedTokenUrls: readonly string[];
+};
+
+/** Only a complete GitHub observation can invalidate an existing approval. */
+export class GitHubInstallationChangedError extends Error {
+  readonly installation: GitHubAppInstallation | undefined;
+  constructor(installation?: GitHubAppInstallation) {
+    super("GitHub no longer confirms the approved installation. Review its access.");
+    this.installation = installation;
+  }
+}
+
+export class GitHubDiscoveryTokenCleanupError extends Error {
+  constructor() {
+    super("A temporary GitHub discovery token may remain valid until it expires.");
+  }
+}
 
 export type CredentialClientSecretInstance =
   OAuthClientSecretInstance | GitHubAppClientSecretInstance;
@@ -98,6 +123,10 @@ export type SourceRegistrationInput =
       readonly name: string;
       readonly clientId: string;
       readonly repositoryRefs: readonly string[];
+      /** Required when the Installation manages repository access in OCC. */
+      readonly installationId?: string;
+      /** Recheck the reviewed policy version before publishing a live Source. */
+      readonly policyVersion?: string;
       /** Present only when deployment enrolls the Source. Constrain issuance and retire it after last use. */
       readonly deploymentPermissions?: Readonly<Record<string, string>>;
     };
@@ -161,6 +190,20 @@ export interface TokenServiceDriver extends Omit<Driver, "capability"> {
   readonly clientScopes: TokenServiceClientScopes;
   /** The configured App and exact signing destination, when registration is available. */
   readonly githubAppRegistration?: GitHubAppRegistration | undefined;
+  /** Where the selected Driver stores a registered App key. Does not prove read access. */
+  readonly githubAppCustody?: "occ" | "openshell" | undefined;
+  /** Verify the App. Return every installation, or inspect the specified selections on Save. */
+  listGitHubInstallations?(
+    app: { readonly appId: string; readonly privateKey: string } | GitHubDiscoveryClient,
+    signal: AbortSignal,
+    installationIds?: readonly string[],
+  ): Promise<GitHubAppDiscovery>;
+  /** Verify one approved installation and return its complete repository inventory. */
+  listGitHubRepositories?(
+    client: GitHubDiscoveryClient,
+    installation: GitHubAppInstallation,
+    signal: AbortSignal,
+  ): Promise<GitHubRepositoryDiscovery>;
   /** Identify the store without writing material. Supply recoverClientSecret for these reservations. */
   prepareClientSecret?(
     client: CredentialClientSecretRegistration,

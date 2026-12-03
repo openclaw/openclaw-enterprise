@@ -281,11 +281,16 @@
       },
       "RegisterGitHubAppTokenServiceSourceBody": {
         "additionalProperties": false,
-        "description": "Register a GitHub App installation Source. Select a registered App client. The Installation's GitHub registry verifies the App and supplies the installation and permissions for the selected repositories. Agent access requires a separate grant.",
+        "description": "Register a GitHub App installation Source. Select a registered App client. OCC verifies the App, installation and permissions for the selected repositories. Agent access requires a separate grant.",
         "properties": {
           "clientId": {
             "description": "OCC registration ID of the GitHub App client.",
             "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "installationId": {
+            "description": "Required with live policy. Choose an approved GitHub installation on this Client.",
+            "pattern": "^[1-9][0-9]{0,15}$",
             "type": "string"
           },
           "name": {
@@ -294,8 +299,13 @@
             "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$",
             "type": "string"
           },
+          "policyVersion": {
+            "description": "Required with live policy. Use the version returned with the reviewed repository limits.",
+            "format": "uuid",
+            "type": "string"
+          },
           "repositoryRefs": {
-            "description": "Repository references approved for this Namespace in the GitHub registry.",
+            "description": "Approved repository references. Use the stable numeric repository IDs with live policy.",
             "items": {
               "maxLength": 128,
               "minLength": 1,
@@ -13915,7 +13925,7 @@
                             "additionalProperties": false,
                             "properties": {
                               "allowedTokenUrls": {
-                                "description": "The installation token URL saved from the repository registry. Re-register a Client with no approved URL.",
+                                "description": "Exact mint URLs for the signing key. OpenShell fixes these at registration. A removed installation loses local access even if its original URL remains.",
                                 "items": {
                                   "maxLength": 2048,
                                   "pattern": "^https://[^\\s/]",
@@ -13932,9 +13942,61 @@
                                 "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                 "type": "string"
                               },
+                              "installations": {
+                                "items": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "accountId": {
+                                      "pattern": "^[1-9][0-9]{0,15}$",
+                                      "type": "string"
+                                    },
+                                    "accountLogin": {
+                                      "maxLength": 100,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "accountType": {
+                                      "anyOf": [
+                                        { "const": "User", "type": "string" },
+                                        { "const": "Organization", "type": "string" }
+                                      ]
+                                    },
+                                    "installationId": {
+                                      "pattern": "^[1-9][0-9]{0,15}$",
+                                      "type": "string"
+                                    },
+                                    "permissions": {
+                                      "additionalProperties": { "maxLength": 64, "type": "string" },
+                                      "type": "object"
+                                    },
+                                    "suspended": { "type": "boolean" },
+                                    "tokenUrl": {
+                                      "maxLength": 2048,
+                                      "pattern": "^https://[^\\s/]",
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "installationId",
+                                    "accountId",
+                                    "accountLogin",
+                                    "accountType",
+                                    "permissions",
+                                    "suspended",
+                                    "tokenUrl"
+                                  ],
+                                  "type": "object"
+                                },
+                                "type": "array"
+                              },
                               "kind": { "const": "github-app", "type": "string" },
                               "namespaceId": {
                                 "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                "type": "string"
+                              },
+                              "registrationId": {
+                                "description": "Reuse this request ID to find a registration after a lost reply.",
+                                "format": "uuid",
                                 "type": "string"
                               }
                             },
@@ -13955,6 +14017,12 @@
                     "meta": {
                       "additionalProperties": false,
                       "properties": {
+                        "githubAppCustody": {
+                          "anyOf": [
+                            { "const": "occ", "type": "string" },
+                            { "const": "openshell", "type": "string" }
+                          ]
+                        },
                         "githubAppRegistration": {
                           "additionalProperties": false,
                           "properties": {
@@ -13967,6 +14035,15 @@
                           },
                           "required": ["appId", "tokenUrl"],
                           "type": "object"
+                        },
+                        "githubAppScopes": {
+                          "items": {
+                            "anyOf": [
+                              { "const": "namespace", "type": "string" },
+                              { "const": "installation", "type": "string" }
+                            ]
+                          },
+                          "type": "array"
                         },
                         "requestId": {
                           "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
@@ -14144,6 +14221,77 @@
                     },
                     "required": ["kind", "displayName", "appId", "privateKey"],
                     "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "appId": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" },
+                      "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
+                      "installations": {
+                        "description": "Only the reviewed installations. OCC verifies the facts and derives the approved URLs before storing the key.",
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "accountId": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" },
+                            "accountLogin": { "maxLength": 100, "minLength": 1, "type": "string" },
+                            "accountType": {
+                              "anyOf": [
+                                { "const": "User", "type": "string" },
+                                { "const": "Organization", "type": "string" }
+                              ]
+                            },
+                            "installationId": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" },
+                            "permissions": {
+                              "additionalProperties": { "maxLength": 64, "type": "string" },
+                              "type": "object"
+                            },
+                            "suspended": { "type": "boolean" },
+                            "tokenUrl": {
+                              "maxLength": 2048,
+                              "pattern": "^https://[^\\s/]",
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "installationId",
+                            "accountId",
+                            "accountLogin",
+                            "accountType",
+                            "permissions",
+                            "suspended",
+                            "tokenUrl"
+                          ],
+                          "type": "object"
+                        },
+                        "minItems": 1,
+                        "type": "array"
+                      },
+                      "kind": { "const": "github-app", "type": "string" },
+                      "namespaceId": {
+                        "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                        "type": "string"
+                      },
+                      "privateKey": {
+                        "maxLength": 20000,
+                        "minLength": 1,
+                        "type": "string",
+                        "writeOnly": true
+                      },
+                      "registrationId": {
+                        "description": "Reuse this request ID to find a registration after a lost reply.",
+                        "format": "uuid",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "displayName",
+                      "appId",
+                      "privateKey",
+                      "registrationId",
+                      "installations"
+                    ],
+                    "type": "object"
                   }
                 ]
               }
@@ -14234,7 +14382,7 @@
                           "additionalProperties": false,
                           "properties": {
                             "allowedTokenUrls": {
-                              "description": "The installation token URL saved from the repository registry. Re-register a Client with no approved URL.",
+                              "description": "Exact mint URLs for the signing key. OpenShell fixes these at registration. A removed installation loses local access even if its original URL remains.",
                               "items": {
                                 "maxLength": 2048,
                                 "pattern": "^https://[^\\s/]",
@@ -14251,9 +14399,61 @@
                               "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                               "type": "string"
                             },
+                            "installations": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "accountId": {
+                                    "pattern": "^[1-9][0-9]{0,15}$",
+                                    "type": "string"
+                                  },
+                                  "accountLogin": {
+                                    "maxLength": 100,
+                                    "minLength": 1,
+                                    "type": "string"
+                                  },
+                                  "accountType": {
+                                    "anyOf": [
+                                      { "const": "User", "type": "string" },
+                                      { "const": "Organization", "type": "string" }
+                                    ]
+                                  },
+                                  "installationId": {
+                                    "pattern": "^[1-9][0-9]{0,15}$",
+                                    "type": "string"
+                                  },
+                                  "permissions": {
+                                    "additionalProperties": { "maxLength": 64, "type": "string" },
+                                    "type": "object"
+                                  },
+                                  "suspended": { "type": "boolean" },
+                                  "tokenUrl": {
+                                    "maxLength": 2048,
+                                    "pattern": "^https://[^\\s/]",
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "installationId",
+                                  "accountId",
+                                  "accountLogin",
+                                  "accountType",
+                                  "permissions",
+                                  "suspended",
+                                  "tokenUrl"
+                                ],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
                             "kind": { "const": "github-app", "type": "string" },
                             "namespaceId": {
                               "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                              "type": "string"
+                            },
+                            "registrationId": {
+                              "description": "Reuse this request ID to find a registration after a lost reply.",
+                              "format": "uuid",
                               "type": "string"
                             }
                           },
@@ -14381,6 +14581,236 @@
         ]
       }
     },
+    "/credential-clients/github-app/preview": {
+      "post": {
+        "description": "Requires administer permission on the requested Installation.",
+        "operationId": "previewGitHubApp",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "example": {
+                  "summary": "Example request",
+                  "value": { "appId": "789", "privateKey": "example-app-private-key" }
+                }
+              },
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "appId": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" },
+                  "namespaceId": {
+                    "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                    "type": "string"
+                  },
+                  "privateKey": {
+                    "maxLength": 20000,
+                    "minLength": 1,
+                    "type": "string",
+                    "writeOnly": true
+                  }
+                },
+                "required": ["appId", "privateKey"],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": {
+                    "summary": "Example response",
+                    "value": {
+                      "data": {
+                        "appId": "789",
+                        "appName": "Example App",
+                        "installations": [
+                          {
+                            "accountId": "456",
+                            "accountLogin": "example",
+                            "accountType": "Organization",
+                            "installationId": "123",
+                            "permissions": { "contents": "read", "metadata": "read" },
+                            "suspended": false,
+                            "tokenUrl": "https://api.github.com/app/installations/123/access_tokens"
+                          }
+                        ]
+                      },
+                      "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
+                    }
+                  }
+                },
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "data": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "appId": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" },
+                        "appName": { "type": "string" },
+                        "installations": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "accountId": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" },
+                              "accountLogin": {
+                                "maxLength": 100,
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              "accountType": {
+                                "anyOf": [
+                                  { "const": "User", "type": "string" },
+                                  { "const": "Organization", "type": "string" }
+                                ]
+                              },
+                              "installationId": {
+                                "pattern": "^[1-9][0-9]{0,15}$",
+                                "type": "string"
+                              },
+                              "permissions": {
+                                "additionalProperties": { "maxLength": 64, "type": "string" },
+                                "type": "object"
+                              },
+                              "suspended": { "type": "boolean" },
+                              "tokenUrl": {
+                                "maxLength": 2048,
+                                "pattern": "^https://[^\\s/]",
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "installationId",
+                              "accountId",
+                              "accountLogin",
+                              "accountType",
+                              "permissions",
+                              "suspended",
+                              "tokenUrl"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "required": ["appId", "appName", "installations"],
+                      "type": "object"
+                    },
+                    "meta": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "requestId": {
+                          "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
+                        }
+                      },
+                      "required": ["requestId"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["data", "meta"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INVALID_REQUEST" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The request does not match the operation contract."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/UNAUTHENTICATED" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The caller did not provide valid credentials."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/FORBIDDEN" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The caller is not allowed to perform this operation."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/NOT_FOUND" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The requested platform resource was not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/RESOURCE_CONFLICT" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The requested operation conflicts with the current resource state."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/PAYLOAD_TOO_LARGE" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The request body exceeds the permitted size."
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/UNSUPPORTED_MEDIA_TYPE" }
+                },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The request content type is not supported."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INTERNAL_ERROR" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The platform request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/DEPENDENCY_UNAVAILABLE" }
+                },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "A required dependency is unavailable."
+          }
+        },
+        "summary": "Verify a GitHub App and list installations before storing its key",
+        "tags": ["Connections"],
+        "x-openclaw-permissions": [
+          { "action": "administer", "resourceKind": "installation", "scope": "requested" }
+        ]
+      }
+    },
     "/credential-clients/{credentialClientId}": {
       "delete": {
         "description": "Requires administer permission on the requested Installation.",
@@ -14471,6 +14901,1249 @@
           }
         },
         "summary": "Delete an unused credential client",
+        "tags": ["Connections"],
+        "x-openclaw-permissions": [
+          { "action": "administer", "resourceKind": "installation", "scope": "requested" }
+        ]
+      }
+    },
+    "/credential-clients/{credentialClientId}/github-app/installations": {
+      "get": {
+        "description": "Requires administer permission on the requested Installation.",
+        "operationId": "listGitHubAppInstallations",
+        "parameters": [
+          {
+            "description": "Read saved approvals without contacting GitHub. Use this to remove access during an outage.",
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "true"
+              }
+            },
+            "in": "query",
+            "name": "savedOnly",
+            "required": false,
+            "schema": { "const": "true", "type": "string" }
+          },
+          {
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "ccr_123e4567-e89b-42d3-a456-426614174000"
+              }
+            },
+            "in": "path",
+            "name": "credentialClientId",
+            "required": true,
+            "schema": {
+              "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": {
+                    "summary": "Example response",
+                    "value": {
+                      "data": {
+                        "appId": "789",
+                        "appName": "Example App",
+                        "approved": [
+                          {
+                            "accountId": "456",
+                            "accountLogin": "example",
+                            "accountType": "Organization",
+                            "installationId": "123",
+                            "permissions": { "contents": "read", "metadata": "read" },
+                            "suspended": false,
+                            "tokenUrl": "https://api.github.com/app/installations/123/access_tokens"
+                          }
+                        ],
+                        "installations": [
+                          {
+                            "accountId": "456",
+                            "accountLogin": "example",
+                            "accountType": "Organization",
+                            "installationId": "123",
+                            "permissions": { "contents": "read", "metadata": "read" },
+                            "suspended": false,
+                            "tokenUrl": "https://api.github.com/app/installations/123/access_tokens"
+                          }
+                        ],
+                        "version": "123e4567-e89b-42d3-a456-426614174000"
+                      },
+                      "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
+                    }
+                  }
+                },
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "data": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "appId": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" },
+                        "appName": { "type": "string" },
+                        "approved": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "accountId": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" },
+                              "accountLogin": {
+                                "maxLength": 100,
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              "accountType": {
+                                "anyOf": [
+                                  { "const": "User", "type": "string" },
+                                  { "const": "Organization", "type": "string" }
+                                ]
+                              },
+                              "installationId": {
+                                "pattern": "^[1-9][0-9]{0,15}$",
+                                "type": "string"
+                              },
+                              "permissions": {
+                                "additionalProperties": { "maxLength": 64, "type": "string" },
+                                "type": "object"
+                              },
+                              "suspended": { "type": "boolean" },
+                              "tokenUrl": {
+                                "maxLength": 2048,
+                                "pattern": "^https://[^\\s/]",
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "installationId",
+                              "accountId",
+                              "accountLogin",
+                              "accountType",
+                              "permissions",
+                              "suspended",
+                              "tokenUrl"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "installations": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "accountId": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" },
+                              "accountLogin": {
+                                "maxLength": 100,
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              "accountType": {
+                                "anyOf": [
+                                  { "const": "User", "type": "string" },
+                                  { "const": "Organization", "type": "string" }
+                                ]
+                              },
+                              "installationId": {
+                                "pattern": "^[1-9][0-9]{0,15}$",
+                                "type": "string"
+                              },
+                              "permissions": {
+                                "additionalProperties": { "maxLength": 64, "type": "string" },
+                                "type": "object"
+                              },
+                              "suspended": { "type": "boolean" },
+                              "tokenUrl": {
+                                "maxLength": 2048,
+                                "pattern": "^https://[^\\s/]",
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "installationId",
+                              "accountId",
+                              "accountLogin",
+                              "accountType",
+                              "permissions",
+                              "suspended",
+                              "tokenUrl"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "version": {
+                          "description": "The current repository policy version. Reload after a conflict.",
+                          "format": "uuid",
+                          "type": "string"
+                        }
+                      },
+                      "required": ["appId", "appName", "installations", "version", "approved"],
+                      "type": "object"
+                    },
+                    "meta": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "requestId": {
+                          "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
+                        }
+                      },
+                      "required": ["requestId"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["data", "meta"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INVALID_REQUEST" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The request does not match the operation contract."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/UNAUTHENTICATED" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The caller did not provide valid credentials."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/FORBIDDEN" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The caller is not allowed to perform this operation."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/NOT_FOUND" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The requested platform resource was not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/RESOURCE_CONFLICT" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The requested operation conflicts with the current resource state."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/PAYLOAD_TOO_LARGE" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The request body exceeds the permitted size."
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/UNSUPPORTED_MEDIA_TYPE" }
+                },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The request content type is not supported."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INTERNAL_ERROR" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The platform request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/DEPENDENCY_UNAVAILABLE" }
+                },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "A required dependency is unavailable."
+          }
+        },
+        "summary": "Review GitHub installations for a registered App",
+        "tags": ["Connections"],
+        "x-openclaw-permissions": [
+          { "action": "administer", "resourceKind": "installation", "scope": "requested" }
+        ]
+      },
+      "put": {
+        "description": "Requires administer permission on the requested Installation.",
+        "operationId": "updateGitHubAppInstallations",
+        "parameters": [
+          {
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "ccr_123e4567-e89b-42d3-a456-426614174000"
+              }
+            },
+            "in": "path",
+            "name": "credentialClientId",
+            "required": true,
+            "schema": {
+              "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "example": {
+                  "summary": "Example request",
+                  "value": {
+                    "installations": [
+                      {
+                        "accountId": "456",
+                        "accountLogin": "example",
+                        "accountType": "Organization",
+                        "installationId": "123",
+                        "permissions": { "contents": "read", "metadata": "read" },
+                        "suspended": false,
+                        "tokenUrl": "https://api.github.com/app/installations/123/access_tokens"
+                      }
+                    ],
+                    "version": "123e4567-e89b-42d3-a456-426614174000"
+                  }
+                }
+              },
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "installations": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "accountId": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" },
+                        "accountLogin": { "maxLength": 100, "minLength": 1, "type": "string" },
+                        "accountType": {
+                          "anyOf": [
+                            { "const": "User", "type": "string" },
+                            { "const": "Organization", "type": "string" }
+                          ]
+                        },
+                        "installationId": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" },
+                        "permissions": {
+                          "additionalProperties": { "maxLength": 64, "type": "string" },
+                          "type": "object"
+                        },
+                        "suspended": { "type": "boolean" },
+                        "tokenUrl": {
+                          "maxLength": 2048,
+                          "pattern": "^https://[^\\s/]",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "installationId",
+                        "accountId",
+                        "accountLogin",
+                        "accountType",
+                        "permissions",
+                        "suspended",
+                        "tokenUrl"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "version": {
+                    "description": "The current repository policy version. Reload after a conflict.",
+                    "format": "uuid",
+                    "type": "string"
+                  }
+                },
+                "required": ["version", "installations"],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": {
+                    "summary": "Example response",
+                    "value": {
+                      "data": {
+                        "allowedTokenUrls": [
+                          "https://api.github.com/app/installations/123/access_tokens"
+                        ],
+                        "appId": "789",
+                        "createdAt": "2026-10-01T12:00:00.000Z",
+                        "displayName": "Example App",
+                        "id": "ccr_123e4567-e89b-42d3-a456-426614174000",
+                        "installations": [
+                          {
+                            "accountId": "456",
+                            "accountLogin": "example",
+                            "accountType": "Organization",
+                            "installationId": "123",
+                            "permissions": { "contents": "read", "metadata": "read" },
+                            "suspended": false,
+                            "tokenUrl": "https://api.github.com/app/installations/123/access_tokens"
+                          }
+                        ],
+                        "kind": "github-app",
+                        "registrationId": "123e4567-e89b-42d3-a456-426614174000"
+                      },
+                      "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
+                    }
+                  }
+                },
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "data": {
+                      "anyOf": [
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "allowedTokenUrls": {
+                              "description": "Exact token URLs for this Client. An empty list prevents code exchange and renewal.",
+                              "items": {
+                                "maxLength": 2048,
+                                "pattern": "^https://[^\\s/]",
+                                "type": "string"
+                              },
+                              "readOnly": true,
+                              "type": "array",
+                              "uniqueItems": true
+                            },
+                            "clientId": { "maxLength": 256, "minLength": 1, "type": "string" },
+                            "createdAt": { "type": "string" },
+                            "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
+                            "id": {
+                              "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                              "type": "string"
+                            },
+                            "issuer": {
+                              "maxLength": 2048,
+                              "pattern": "^https://[^\\s/]",
+                              "type": "string"
+                            },
+                            "kind": { "const": "oauth2", "type": "string" },
+                            "namespaceId": {
+                              "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                              "type": "string"
+                            },
+                            "tokenEndpointAuthMethod": {
+                              "anyOf": [
+                                { "const": "none", "type": "string" },
+                                { "const": "client_secret_basic", "type": "string" },
+                                { "const": "client_secret_post", "type": "string" }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "displayName",
+                            "clientId",
+                            "tokenEndpointAuthMethod",
+                            "issuer",
+                            "allowedTokenUrls",
+                            "id",
+                            "createdAt"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "allowedTokenUrls": {
+                              "description": "Exact mint URLs for the signing key. OpenShell fixes these at registration. A removed installation loses local access even if its original URL remains.",
+                              "items": {
+                                "maxLength": 2048,
+                                "pattern": "^https://[^\\s/]",
+                                "type": "string"
+                              },
+                              "readOnly": true,
+                              "type": "array",
+                              "uniqueItems": true
+                            },
+                            "appId": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" },
+                            "createdAt": { "type": "string" },
+                            "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
+                            "id": {
+                              "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                              "type": "string"
+                            },
+                            "installations": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "accountId": {
+                                    "pattern": "^[1-9][0-9]{0,15}$",
+                                    "type": "string"
+                                  },
+                                  "accountLogin": {
+                                    "maxLength": 100,
+                                    "minLength": 1,
+                                    "type": "string"
+                                  },
+                                  "accountType": {
+                                    "anyOf": [
+                                      { "const": "User", "type": "string" },
+                                      { "const": "Organization", "type": "string" }
+                                    ]
+                                  },
+                                  "installationId": {
+                                    "pattern": "^[1-9][0-9]{0,15}$",
+                                    "type": "string"
+                                  },
+                                  "permissions": {
+                                    "additionalProperties": { "maxLength": 64, "type": "string" },
+                                    "type": "object"
+                                  },
+                                  "suspended": { "type": "boolean" },
+                                  "tokenUrl": {
+                                    "maxLength": 2048,
+                                    "pattern": "^https://[^\\s/]",
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "installationId",
+                                  "accountId",
+                                  "accountLogin",
+                                  "accountType",
+                                  "permissions",
+                                  "suspended",
+                                  "tokenUrl"
+                                ],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            "kind": { "const": "github-app", "type": "string" },
+                            "namespaceId": {
+                              "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                              "type": "string"
+                            },
+                            "registrationId": {
+                              "description": "Reuse this request ID to find a registration after a lost reply.",
+                              "format": "uuid",
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "id",
+                            "displayName",
+                            "appId",
+                            "allowedTokenUrls",
+                            "createdAt"
+                          ],
+                          "type": "object"
+                        }
+                      ]
+                    },
+                    "meta": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "requestId": {
+                          "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
+                        }
+                      },
+                      "required": ["requestId"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["data", "meta"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INVALID_REQUEST" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The request does not match the operation contract."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/UNAUTHENTICATED" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The caller did not provide valid credentials."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/FORBIDDEN" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The caller is not allowed to perform this operation."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/NOT_FOUND" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The requested platform resource was not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/RESOURCE_CONFLICT" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The requested operation conflicts with the current resource state."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/PAYLOAD_TOO_LARGE" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The request body exceeds the permitted size."
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/UNSUPPORTED_MEDIA_TYPE" }
+                },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The request content type is not supported."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INTERNAL_ERROR" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The platform request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/DEPENDENCY_UNAVAILABLE" }
+                },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "A required dependency is unavailable."
+          }
+        },
+        "summary": "Replace approved installations for a GitHub App Client",
+        "tags": ["Connections"],
+        "x-openclaw-permissions": [
+          { "action": "administer", "resourceKind": "installation", "scope": "requested" }
+        ]
+      }
+    },
+    "/credential-clients/{credentialClientId}/github-app/installations/{installationId}/repositories": {
+      "get": {
+        "description": "Requires administer permission on the requested Installation.",
+        "operationId": "listGitHubAppRepositories",
+        "parameters": [
+          {
+            "description": "Read saved approvals without contacting GitHub. Use this to remove access during an outage.",
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "true"
+              }
+            },
+            "in": "query",
+            "name": "savedOnly",
+            "required": false,
+            "schema": { "const": "true", "type": "string" }
+          },
+          {
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "ccr_123e4567-e89b-42d3-a456-426614174000"
+              }
+            },
+            "in": "path",
+            "name": "credentialClientId",
+            "required": true,
+            "schema": {
+              "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string"
+            }
+          },
+          {
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "123"
+              }
+            },
+            "in": "path",
+            "name": "installationId",
+            "required": true,
+            "schema": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": {
+                    "summary": "Example response",
+                    "value": {
+                      "data": {
+                        "installation": {
+                          "accountId": "456",
+                          "accountLogin": "example",
+                          "accountType": "Organization",
+                          "installationId": "123",
+                          "permissions": { "contents": "read", "metadata": "read" },
+                          "suspended": false,
+                          "tokenUrl": "https://api.github.com/app/installations/123/access_tokens"
+                        },
+                        "limits": [
+                          {
+                            "access": "read",
+                            "namespaces": [
+                              {
+                                "access": "read",
+                                "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000"
+                              }
+                            ],
+                            "repository": "example/site",
+                            "repositoryId": "234"
+                          }
+                        ],
+                        "repositories": [{ "repository": "example/site", "repositoryId": "234" }],
+                        "version": "123e4567-e89b-42d3-a456-426614174000"
+                      },
+                      "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
+                    }
+                  }
+                },
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "data": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "installation": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "accountId": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" },
+                            "accountLogin": { "maxLength": 100, "minLength": 1, "type": "string" },
+                            "accountType": {
+                              "anyOf": [
+                                { "const": "User", "type": "string" },
+                                { "const": "Organization", "type": "string" }
+                              ]
+                            },
+                            "installationId": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" },
+                            "permissions": {
+                              "additionalProperties": { "maxLength": 64, "type": "string" },
+                              "type": "object"
+                            },
+                            "suspended": { "type": "boolean" },
+                            "tokenUrl": {
+                              "maxLength": 2048,
+                              "pattern": "^https://[^\\s/]",
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "installationId",
+                            "accountId",
+                            "accountLogin",
+                            "accountType",
+                            "permissions",
+                            "suspended",
+                            "tokenUrl"
+                          ],
+                          "type": "object"
+                        },
+                        "limits": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "access": {
+                                "anyOf": [
+                                  { "const": "read", "type": "string" },
+                                  { "const": "write", "type": "string" }
+                                ]
+                              },
+                              "namespaces": {
+                                "items": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "access": {
+                                      "anyOf": [
+                                        { "const": "read", "type": "string" },
+                                        { "const": "write", "type": "string" }
+                                      ]
+                                    },
+                                    "apiLimits": {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "pull_requests": { "const": "write", "type": "string" }
+                                      },
+                                      "required": ["pull_requests"],
+                                      "type": "object"
+                                    },
+                                    "namespaceId": {
+                                      "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": ["namespaceId", "access"],
+                                  "type": "object"
+                                },
+                                "maxItems": 128,
+                                "type": "array"
+                              },
+                              "repository": { "maxLength": 140, "minLength": 3, "type": "string" },
+                              "repositoryId": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" }
+                            },
+                            "required": ["repositoryId", "repository", "access", "namespaces"],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "repositories": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "repository": { "maxLength": 140, "minLength": 3, "type": "string" },
+                              "repositoryId": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" }
+                            },
+                            "required": ["repositoryId", "repository"],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "version": {
+                          "description": "The current repository policy version. Reload after a conflict.",
+                          "format": "uuid",
+                          "type": "string"
+                        }
+                      },
+                      "required": ["version", "installation", "repositories", "limits"],
+                      "type": "object"
+                    },
+                    "meta": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "requestId": {
+                          "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
+                        }
+                      },
+                      "required": ["requestId"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["data", "meta"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INVALID_REQUEST" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The request does not match the operation contract."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/UNAUTHENTICATED" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The caller did not provide valid credentials."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/FORBIDDEN" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The caller is not allowed to perform this operation."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/NOT_FOUND" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The requested platform resource was not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/RESOURCE_CONFLICT" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The requested operation conflicts with the current resource state."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/PAYLOAD_TOO_LARGE" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The request body exceeds the permitted size."
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/UNSUPPORTED_MEDIA_TYPE" }
+                },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The request content type is not supported."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INTERNAL_ERROR" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The platform request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/DEPENDENCY_UNAVAILABLE" }
+                },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "A required dependency is unavailable."
+          }
+        },
+        "summary": "Review available repositories and saved access for a GitHub installation",
+        "tags": ["Connections"],
+        "x-openclaw-permissions": [
+          { "action": "administer", "resourceKind": "installation", "scope": "requested" }
+        ]
+      },
+      "put": {
+        "description": "Requires administer permission on the requested Installation.",
+        "operationId": "updateGitHubAppRepositories",
+        "parameters": [
+          {
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "ccr_123e4567-e89b-42d3-a456-426614174000"
+              }
+            },
+            "in": "path",
+            "name": "credentialClientId",
+            "required": true,
+            "schema": {
+              "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string"
+            }
+          },
+          {
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "123"
+              }
+            },
+            "in": "path",
+            "name": "installationId",
+            "required": true,
+            "schema": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "example": {
+                  "summary": "Example request",
+                  "value": {
+                    "changes": [
+                      {
+                        "access": "read",
+                        "namespaces": [
+                          {
+                            "access": "read",
+                            "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000"
+                          }
+                        ],
+                        "repository": "example/site",
+                        "repositoryId": "234"
+                      }
+                    ],
+                    "version": "123e4567-e89b-42d3-a456-426614174000"
+                  }
+                }
+              },
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "changes": {
+                    "description": "Replace the listed Installation limits and the assignments through this Client and installation. Removing a limit removes every assignment for that repository. Reductions can withdraw deployed access.",
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "access": {
+                          "anyOf": [
+                            { "const": "none", "type": "string" },
+                            { "const": "read", "type": "string" },
+                            { "const": "write", "type": "string" }
+                          ]
+                        },
+                        "namespaces": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "access": {
+                                "anyOf": [
+                                  { "const": "read", "type": "string" },
+                                  { "const": "write", "type": "string" }
+                                ]
+                              },
+                              "apiLimits": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "pull_requests": { "const": "write", "type": "string" }
+                                },
+                                "required": ["pull_requests"],
+                                "type": "object"
+                              },
+                              "namespaceId": {
+                                "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                "type": "string"
+                              }
+                            },
+                            "required": ["namespaceId", "access"],
+                            "type": "object"
+                          },
+                          "maxItems": 128,
+                          "type": "array"
+                        },
+                        "repository": { "maxLength": 140, "minLength": 3, "type": "string" },
+                        "repositoryId": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" }
+                      },
+                      "required": ["repositoryId", "repository", "access", "namespaces"],
+                      "type": "object"
+                    },
+                    "maxItems": 1000,
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "version": {
+                    "description": "The current repository policy version. Reload after a conflict.",
+                    "format": "uuid",
+                    "type": "string"
+                  }
+                },
+                "required": ["version", "changes"],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": {
+                    "summary": "Example response",
+                    "value": {
+                      "data": { "version": "123e4567-e89b-42d3-a456-426614174000" },
+                      "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
+                    }
+                  }
+                },
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "data": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "version": {
+                          "description": "The current repository policy version. Reload after a conflict.",
+                          "format": "uuid",
+                          "type": "string"
+                        }
+                      },
+                      "required": ["version"],
+                      "type": "object"
+                    },
+                    "meta": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "requestId": {
+                          "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
+                        }
+                      },
+                      "required": ["requestId"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["data", "meta"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INVALID_REQUEST" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The request does not match the operation contract."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/UNAUTHENTICATED" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The caller did not provide valid credentials."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/FORBIDDEN" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The caller is not allowed to perform this operation."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/NOT_FOUND" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The requested platform resource was not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/RESOURCE_CONFLICT" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The requested operation conflicts with the current resource state."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/PAYLOAD_TOO_LARGE" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The request body exceeds the permitted size."
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/UNSUPPORTED_MEDIA_TYPE" }
+                },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The request content type is not supported."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INTERNAL_ERROR" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The platform request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/DEPENDENCY_UNAVAILABLE" }
+                },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "A required dependency is unavailable."
+          }
+        },
+        "summary": "Set Installation limits and Namespace assignments for selected repositories",
         "tags": ["Connections"],
         "x-openclaw-permissions": [
           { "action": "administer", "resourceKind": "installation", "scope": "requested" }
@@ -14626,7 +16299,7 @@
                           "additionalProperties": false,
                           "properties": {
                             "allowedTokenUrls": {
-                              "description": "The installation token URL saved from the repository registry. Re-register a Client with no approved URL.",
+                              "description": "Exact mint URLs for the signing key. OpenShell fixes these at registration. A removed installation loses local access even if its original URL remains.",
                               "items": {
                                 "maxLength": 2048,
                                 "pattern": "^https://[^\\s/]",
@@ -14643,9 +16316,61 @@
                               "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                               "type": "string"
                             },
+                            "installations": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "accountId": {
+                                    "pattern": "^[1-9][0-9]{0,15}$",
+                                    "type": "string"
+                                  },
+                                  "accountLogin": {
+                                    "maxLength": 100,
+                                    "minLength": 1,
+                                    "type": "string"
+                                  },
+                                  "accountType": {
+                                    "anyOf": [
+                                      { "const": "User", "type": "string" },
+                                      { "const": "Organization", "type": "string" }
+                                    ]
+                                  },
+                                  "installationId": {
+                                    "pattern": "^[1-9][0-9]{0,15}$",
+                                    "type": "string"
+                                  },
+                                  "permissions": {
+                                    "additionalProperties": { "maxLength": 64, "type": "string" },
+                                    "type": "object"
+                                  },
+                                  "suspended": { "type": "boolean" },
+                                  "tokenUrl": {
+                                    "maxLength": 2048,
+                                    "pattern": "^https://[^\\s/]",
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "installationId",
+                                  "accountId",
+                                  "accountLogin",
+                                  "accountType",
+                                  "permissions",
+                                  "suspended",
+                                  "tokenUrl"
+                                ],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
                             "kind": { "const": "github-app", "type": "string" },
                             "namespaceId": {
                               "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                              "type": "string"
+                            },
+                            "registrationId": {
+                              "description": "Reuse this request ID to find a registration after a lost reply.",
+                              "format": "uuid",
                               "type": "string"
                             }
                           },
@@ -18157,7 +19882,7 @@
                               "plugins": { "$ref": "#/components/schemas/def-6" },
                               "repositoryAccess": {
                                 "additionalProperties": false,
-                                "description": "Desired repository access. An omitted profile inherits defaultProfile. When githubAppClientId is set, use the github-repository profile and specify read or write access for every repository. Deploy resolves a finite installation Source.",
+                                "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For live policy select the installation and return the repository ID as repositoryRef, its reviewed full name as repository and the review value from repository options.",
                                 "properties": {
                                   "defaultProfile": {
                                     "maxLength": 128,
@@ -18167,6 +19892,10 @@
                                   },
                                   "githubAppClientId": {
                                     "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                    "type": "string"
+                                  },
+                                  "githubInstallationId": {
+                                    "pattern": "^[1-9][0-9]{0,15}$",
                                     "type": "string"
                                   },
                                   "repositories": {
@@ -18185,12 +19914,18 @@
                                           "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
                                           "type": "string"
                                         },
+                                        "repository": {
+                                          "maxLength": 140,
+                                          "minLength": 3,
+                                          "type": "string"
+                                        },
                                         "repositoryRef": {
                                           "maxLength": 128,
                                           "minLength": 1,
                                           "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
                                           "type": "string"
-                                        }
+                                        },
+                                        "review": { "pattern": "^[a-f0-9]{64}$", "type": "string" }
                                       },
                                       "required": ["repositoryRef"],
                                       "type": "object"
@@ -18682,7 +20417,7 @@
                   "plugins": { "$ref": "#/components/schemas/def-6" },
                   "repositoryAccess": {
                     "additionalProperties": false,
-                    "description": "Desired repository access. An omitted profile inherits defaultProfile. When githubAppClientId is set, use the github-repository profile and specify read or write access for every repository. Deploy resolves a finite installation Source.",
+                    "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For live policy select the installation and return the repository ID as repositoryRef, its reviewed full name as repository and the review value from repository options.",
                     "properties": {
                       "defaultProfile": {
                         "maxLength": 128,
@@ -18694,6 +20429,7 @@
                         "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                         "type": "string"
                       },
+                      "githubInstallationId": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" },
                       "repositories": {
                         "items": {
                           "additionalProperties": false,
@@ -18710,12 +20446,14 @@
                               "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
                               "type": "string"
                             },
+                            "repository": { "maxLength": 140, "minLength": 3, "type": "string" },
                             "repositoryRef": {
                               "maxLength": 128,
                               "minLength": 1,
                               "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
                               "type": "string"
-                            }
+                            },
+                            "review": { "pattern": "^[a-f0-9]{64}$", "type": "string" }
                           },
                           "required": ["repositoryRef"],
                           "type": "object"
@@ -19006,7 +20744,7 @@
                         "plugins": { "$ref": "#/components/schemas/def-6" },
                         "repositoryAccess": {
                           "additionalProperties": false,
-                          "description": "Desired repository access. An omitted profile inherits defaultProfile. When githubAppClientId is set, use the github-repository profile and specify read or write access for every repository. Deploy resolves a finite installation Source.",
+                          "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For live policy select the installation and return the repository ID as repositoryRef, its reviewed full name as repository and the review value from repository options.",
                           "properties": {
                             "defaultProfile": {
                               "maxLength": 128,
@@ -19016,6 +20754,10 @@
                             },
                             "githubAppClientId": {
                               "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                              "type": "string"
+                            },
+                            "githubInstallationId": {
+                              "pattern": "^[1-9][0-9]{0,15}$",
                               "type": "string"
                             },
                             "repositories": {
@@ -19034,12 +20776,18 @@
                                     "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
                                     "type": "string"
                                   },
+                                  "repository": {
+                                    "maxLength": 140,
+                                    "minLength": 3,
+                                    "type": "string"
+                                  },
                                   "repositoryRef": {
                                     "maxLength": 128,
                                     "minLength": 1,
                                     "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
                                     "type": "string"
-                                  }
+                                  },
+                                  "review": { "pattern": "^[a-f0-9]{64}$", "type": "string" }
                                 },
                                 "required": ["repositoryRef"],
                                 "type": "object"
@@ -21161,7 +22909,7 @@
                   "plugins": { "$ref": "#/components/schemas/def-6" },
                   "repositoryAccess": {
                     "additionalProperties": false,
-                    "description": "Desired repository access. An omitted profile inherits defaultProfile. When githubAppClientId is set, use the github-repository profile and specify read or write access for every repository. Deploy resolves a finite installation Source.",
+                    "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For live policy select the installation and return the repository ID as repositoryRef, its reviewed full name as repository and the review value from repository options.",
                     "properties": {
                       "defaultProfile": {
                         "maxLength": 128,
@@ -21173,6 +22921,7 @@
                         "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                         "type": "string"
                       },
+                      "githubInstallationId": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" },
                       "repositories": {
                         "items": {
                           "additionalProperties": false,
@@ -21189,12 +22938,14 @@
                               "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
                               "type": "string"
                             },
+                            "repository": { "maxLength": 140, "minLength": 3, "type": "string" },
                             "repositoryRef": {
                               "maxLength": 128,
                               "minLength": 1,
                               "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
                               "type": "string"
-                            }
+                            },
+                            "review": { "pattern": "^[a-f0-9]{64}$", "type": "string" }
                           },
                           "required": ["repositoryRef"],
                           "type": "object"
@@ -22064,6 +23815,33 @@
             "examples": {
               "example": {
                 "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "ccr_123e4567-e89b-42d3-a456-426614174000"
+              }
+            },
+            "in": "query",
+            "name": "githubAppClientId",
+            "required": false,
+            "schema": {
+              "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string"
+            }
+          },
+          {
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "123"
+              }
+            },
+            "in": "query",
+            "name": "githubInstallationId",
+            "required": false,
+            "schema": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" }
+          },
+          {
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
                 "value": "ns_123e4567-e89b-42d3-a456-426614174000"
               }
             },
@@ -22109,6 +23887,12 @@
                       "items": {
                         "additionalProperties": false,
                         "properties": {
+                          "allowedAccess": {
+                            "anyOf": [
+                              { "const": "read", "type": "string" },
+                              { "const": "write", "type": "string" }
+                            ]
+                          },
                           "allowedProfiles": {
                             "items": {
                               "maxLength": 128,
@@ -22151,7 +23935,8 @@
                             "minLength": 1,
                             "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
                             "type": "string"
-                          }
+                          },
+                          "review": { "pattern": "^[a-f0-9]{64}$", "type": "string" }
                         },
                         "required": ["repositoryRef", "displayName", "allowedProfiles"],
                         "type": "object"
@@ -22162,6 +23947,41 @@
                     "meta": {
                       "additionalProperties": false,
                       "properties": {
+                        "githubInstallations": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "accountLogin": {
+                                "maxLength": 200,
+                                "minLength": 1,
+                                "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$",
+                                "type": "string"
+                              },
+                              "clientName": {
+                                "maxLength": 200,
+                                "minLength": 1,
+                                "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$",
+                                "type": "string"
+                              },
+                              "githubAppClientId": {
+                                "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                "type": "string"
+                              },
+                              "githubInstallationId": {
+                                "pattern": "^[1-9][0-9]{0,15}$",
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "githubAppClientId",
+                              "clientName",
+                              "githubInstallationId",
+                              "accountLogin"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
                         "notConfigured": {
                           "const": true,
                           "description": "Present when the Installation has no repository settings, so no repository credential Driver is selected. `data` is then empty, and Agent save refuses repository bindings with 409 RESOURCE_CONFLICT.",
@@ -22999,7 +24819,7 @@
                         "plugins": { "$ref": "#/components/schemas/def-6" },
                         "repositoryAccess": {
                           "additionalProperties": false,
-                          "description": "Desired repository access. An omitted profile inherits defaultProfile. When githubAppClientId is set, use the github-repository profile and specify read or write access for every repository. Deploy resolves a finite installation Source.",
+                          "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For live policy select the installation and return the repository ID as repositoryRef, its reviewed full name as repository and the review value from repository options.",
                           "properties": {
                             "defaultProfile": {
                               "maxLength": 128,
@@ -23009,6 +24829,10 @@
                             },
                             "githubAppClientId": {
                               "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                              "type": "string"
+                            },
+                            "githubInstallationId": {
+                              "pattern": "^[1-9][0-9]{0,15}$",
                               "type": "string"
                             },
                             "repositories": {
@@ -23027,12 +24851,18 @@
                                     "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
                                     "type": "string"
                                   },
+                                  "repository": {
+                                    "maxLength": 140,
+                                    "minLength": 3,
+                                    "type": "string"
+                                  },
                                   "repositoryRef": {
                                     "maxLength": 128,
                                     "minLength": 1,
                                     "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
                                     "type": "string"
-                                  }
+                                  },
+                                  "review": { "pattern": "^[a-f0-9]{64}$", "type": "string" }
                                 },
                                 "required": ["repositoryRef"],
                                 "type": "object"
@@ -23449,7 +25279,7 @@
                             "plugins": { "$ref": "#/components/schemas/def-6" },
                             "repositoryAccess": {
                               "additionalProperties": false,
-                              "description": "Desired repository access. An omitted profile inherits defaultProfile. When githubAppClientId is set, use the github-repository profile and specify read or write access for every repository. Deploy resolves a finite installation Source.",
+                              "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For live policy select the installation and return the repository ID as repositoryRef, its reviewed full name as repository and the review value from repository options.",
                               "properties": {
                                 "defaultProfile": {
                                   "maxLength": 128,
@@ -23459,6 +25289,10 @@
                                 },
                                 "githubAppClientId": {
                                   "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                  "type": "string"
+                                },
+                                "githubInstallationId": {
+                                  "pattern": "^[1-9][0-9]{0,15}$",
                                   "type": "string"
                                 },
                                 "repositories": {
@@ -23477,12 +25311,18 @@
                                         "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
                                         "type": "string"
                                       },
+                                      "repository": {
+                                        "maxLength": 140,
+                                        "minLength": 3,
+                                        "type": "string"
+                                      },
                                       "repositoryRef": {
                                         "maxLength": 128,
                                         "minLength": 1,
                                         "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
                                         "type": "string"
-                                      }
+                                      },
+                                      "review": { "pattern": "^[a-f0-9]{64}$", "type": "string" }
                                     },
                                     "required": ["repositoryRef"],
                                     "type": "object"
@@ -23969,7 +25809,7 @@
                   "plugins": { "$ref": "#/components/schemas/def-6" },
                   "repositoryAccess": {
                     "additionalProperties": false,
-                    "description": "Desired repository access. An omitted profile inherits defaultProfile. When githubAppClientId is set, use the github-repository profile and specify read or write access for every repository. Deploy resolves a finite installation Source.",
+                    "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For live policy select the installation and return the repository ID as repositoryRef, its reviewed full name as repository and the review value from repository options.",
                     "properties": {
                       "defaultProfile": {
                         "maxLength": 128,
@@ -23981,6 +25821,7 @@
                         "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                         "type": "string"
                       },
+                      "githubInstallationId": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" },
                       "repositories": {
                         "items": {
                           "additionalProperties": false,
@@ -23997,12 +25838,14 @@
                               "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
                               "type": "string"
                             },
+                            "repository": { "maxLength": 140, "minLength": 3, "type": "string" },
                             "repositoryRef": {
                               "maxLength": 128,
                               "minLength": 1,
                               "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
                               "type": "string"
-                            }
+                            },
+                            "review": { "pattern": "^[a-f0-9]{64}$", "type": "string" }
                           },
                           "required": ["repositoryRef"],
                           "type": "object"
@@ -24323,7 +26166,7 @@
                         "plugins": { "$ref": "#/components/schemas/def-6" },
                         "repositoryAccess": {
                           "additionalProperties": false,
-                          "description": "Desired repository access. An omitted profile inherits defaultProfile. When githubAppClientId is set, use the github-repository profile and specify read or write access for every repository. Deploy resolves a finite installation Source.",
+                          "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For live policy select the installation and return the repository ID as repositoryRef, its reviewed full name as repository and the review value from repository options.",
                           "properties": {
                             "defaultProfile": {
                               "maxLength": 128,
@@ -24333,6 +26176,10 @@
                             },
                             "githubAppClientId": {
                               "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                              "type": "string"
+                            },
+                            "githubInstallationId": {
+                              "pattern": "^[1-9][0-9]{0,15}$",
                               "type": "string"
                             },
                             "repositories": {
@@ -24351,12 +26198,18 @@
                                     "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
                                     "type": "string"
                                   },
+                                  "repository": {
+                                    "maxLength": 140,
+                                    "minLength": 3,
+                                    "type": "string"
+                                  },
                                   "repositoryRef": {
                                     "maxLength": 128,
                                     "minLength": 1,
                                     "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
                                     "type": "string"
-                                  }
+                                  },
+                                  "review": { "pattern": "^[a-f0-9]{64}$", "type": "string" }
                                 },
                                 "required": ["repositoryRef"],
                                 "type": "object"
@@ -35675,6 +37528,33 @@
             "examples": {
               "example": {
                 "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "ccr_123e4567-e89b-42d3-a456-426614174000"
+              }
+            },
+            "in": "query",
+            "name": "githubAppClientId",
+            "required": false,
+            "schema": {
+              "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string"
+            }
+          },
+          {
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "123"
+              }
+            },
+            "in": "query",
+            "name": "githubInstallationId",
+            "required": false,
+            "schema": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" }
+          },
+          {
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
                 "value": "ns_123e4567-e89b-42d3-a456-426614174000"
               }
             },
@@ -35735,6 +37615,12 @@
                       "items": {
                         "additionalProperties": false,
                         "properties": {
+                          "allowedAccess": {
+                            "anyOf": [
+                              { "const": "read", "type": "string" },
+                              { "const": "write", "type": "string" }
+                            ]
+                          },
                           "allowedProfiles": {
                             "items": {
                               "maxLength": 128,
@@ -35777,7 +37663,8 @@
                             "minLength": 1,
                             "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
                             "type": "string"
-                          }
+                          },
+                          "review": { "pattern": "^[a-f0-9]{64}$", "type": "string" }
                         },
                         "required": ["repositoryRef", "displayName", "allowedProfiles"],
                         "type": "object"
@@ -35788,6 +37675,41 @@
                     "meta": {
                       "additionalProperties": false,
                       "properties": {
+                        "githubInstallations": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "accountLogin": {
+                                "maxLength": 200,
+                                "minLength": 1,
+                                "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$",
+                                "type": "string"
+                              },
+                              "clientName": {
+                                "maxLength": 200,
+                                "minLength": 1,
+                                "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$",
+                                "type": "string"
+                              },
+                              "githubAppClientId": {
+                                "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                "type": "string"
+                              },
+                              "githubInstallationId": {
+                                "pattern": "^[1-9][0-9]{0,15}$",
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "githubAppClientId",
+                              "clientName",
+                              "githubInstallationId",
+                              "accountLogin"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
                         "notConfigured": {
                           "const": true,
                           "description": "Present when the Installation has no repository settings, so no repository credential Driver is selected. `data` is then empty, and Agent save refuses repository bindings with 409 RESOURCE_CONFLICT.",
@@ -39592,7 +41514,7 @@
                         "plugins": { "$ref": "#/components/schemas/def-6" },
                         "repositoryAccess": {
                           "additionalProperties": false,
-                          "description": "Desired repository access. An omitted profile inherits defaultProfile. When githubAppClientId is set, use the github-repository profile and specify read or write access for every repository. Deploy resolves a finite installation Source.",
+                          "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For live policy select the installation and return the repository ID as repositoryRef, its reviewed full name as repository and the review value from repository options.",
                           "properties": {
                             "defaultProfile": {
                               "maxLength": 128,
@@ -39602,6 +41524,10 @@
                             },
                             "githubAppClientId": {
                               "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                              "type": "string"
+                            },
+                            "githubInstallationId": {
+                              "pattern": "^[1-9][0-9]{0,15}$",
                               "type": "string"
                             },
                             "repositories": {
@@ -39620,12 +41546,18 @@
                                     "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
                                     "type": "string"
                                   },
+                                  "repository": {
+                                    "maxLength": 140,
+                                    "minLength": 3,
+                                    "type": "string"
+                                  },
                                   "repositoryRef": {
                                     "maxLength": 128,
                                     "minLength": 1,
                                     "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
                                     "type": "string"
-                                  }
+                                  },
+                                  "review": { "pattern": "^[a-f0-9]{64}$", "type": "string" }
                                 },
                                 "required": ["repositoryRef"],
                                 "type": "object"
@@ -40339,7 +42271,7 @@
                         "plugins": { "$ref": "#/components/schemas/def-6" },
                         "repositoryAccess": {
                           "additionalProperties": false,
-                          "description": "Desired repository access. An omitted profile inherits defaultProfile. When githubAppClientId is set, use the github-repository profile and specify read or write access for every repository. Deploy resolves a finite installation Source.",
+                          "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For live policy select the installation and return the repository ID as repositoryRef, its reviewed full name as repository and the review value from repository options.",
                           "properties": {
                             "defaultProfile": {
                               "maxLength": 128,
@@ -40349,6 +42281,10 @@
                             },
                             "githubAppClientId": {
                               "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                              "type": "string"
+                            },
+                            "githubInstallationId": {
+                              "pattern": "^[1-9][0-9]{0,15}$",
                               "type": "string"
                             },
                             "repositories": {
@@ -40367,12 +42303,18 @@
                                     "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
                                     "type": "string"
                                   },
+                                  "repository": {
+                                    "maxLength": 140,
+                                    "minLength": 3,
+                                    "type": "string"
+                                  },
                                   "repositoryRef": {
                                     "maxLength": 128,
                                     "minLength": 1,
                                     "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
                                     "type": "string"
-                                  }
+                                  },
+                                  "review": { "pattern": "^[a-f0-9]{64}$", "type": "string" }
                                 },
                                 "required": ["repositoryRef"],
                                 "type": "object"
