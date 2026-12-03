@@ -25,7 +25,9 @@ import {
   strandsBoxPullRequestCreationRequest,
   strandsBoxRepositoryCredentialRequests,
   strandsBoxRepositoryMetadataRequest,
+  supportsStrandsBoxCredentialDeployment,
 } from "../../apps/controller/src/composition/strands-box-credential-admission.ts";
+import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts";
 import {
   supportsStockPolicy,
   validStockConfiguration,
@@ -1489,15 +1491,36 @@ process.exit(1);
   const context = await preparedHarness();
   const { deployment } = render(context);
   const customController = "system:serviceaccount:kube-system:custom-replicaset";
-  const piped = spawnSync(process.execPath, [script, customController], {
-    input: JSON.stringify(deployment),
-    encoding: "utf8",
-    env: {
-      ...process.env,
-      PATH: `${binDir}${delimiter}${process.env.PATH ?? ""}`,
-    },
+  // kubectl may not have produced the manifest when the checker first reads its pipe.
+  const piped = await new Promise<{ stdout: string }>((resolve, reject) => {
+    const child = spawn(process.execPath, [script, customController], {
+      env: {
+        ...process.env,
+        PATH: `${binDir}${delimiter}${process.env.PATH ?? ""}`,
+      },
+      timeout: 10_000,
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.setEncoding("utf8").on("data", (chunk) => {
+      stderr += chunk;
+    });
+    child.on("error", reject);
+    child.stdin.on("error", reject);
+    child.stdin.write(" ");
+    const timer = setTimeout(() => child.stdin.end(JSON.stringify(deployment)), 250);
+    child.on("close", (status) => {
+      clearTimeout(timer);
+      if (status === 0) {
+        resolve({ stdout });
+      } else {
+        reject(new Error(`check.mjs exited with ${status}: ${stderr}`));
+      }
+    });
   });
-  assert.equal(piped.status, 0, piped.stderr);
   assert.match(piped.stdout, /^rendered Agent approved$/mu);
   assert.match(piped.stdout, /^wrong creator denied$/mu);
   assert.match(piped.stdout, /^ordinary tenant enforcement denied$/mu);
@@ -1896,15 +1919,21 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
     }),
     true,
   );
+  const reasons: string[] = [];
+  const explain = (reason: string) => reasons.push(reason);
   assert.equal(
     supportsStockPolicy(combinedDeployment, {
       endpoints: [
         { host: "api.openai.com", ports: [443] },
         { host: "api.stripe.com", ports: [443] },
       ],
+      explain,
     }),
     false,
   );
+  assert.deepEqual(reasons.splice(0), [
+    "Strands Box does not list api.linear.app:443 in policy.network.endpoints. An Installation administrator must add it to the Strands Box Driver configuration.",
+  ]);
   // A saved policy is checked by name shape only: a name the reserved-name rule now blocks still
   // passes (admission refuses it first), while a malformed name is refused.
   assert.equal(isAllowedDirectCredentialEnvironment("OCE_RESERVED"), false);
@@ -1992,10 +2021,18 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
             allowed: [{ ...route, subject: "agent" as const }, reports, other],
           },
         },
-        { endpoints: apiOptions.policy.network.endpoints },
+        { endpoints: apiOptions.policy.network.endpoints, explain },
       ),
       expected,
       path,
+    );
+    assert.deepEqual(
+      reasons.splice(0),
+      expected
+        ? []
+        : [
+            "On Strands Box, a credential path on api.stripe.com overlaps the model route, a repository route or another binding at /v1/reports. Remove one of the overlapping bindings or narrow its path.",
+          ],
     );
   }
   // Direct binding overlapping model prefix on api.openai.com is refused.
@@ -2051,7 +2088,8 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
       ["/user", true],
       ["/repos/acme/app-tools", true],
       ["/repos/acme/**", false],
-      ["/repos/acme/app", false],
+      // Admission refuses a direct GET identical to the public metadata request.
+      ["/repos/acme/app", !publish],
       ["/repos/acme/app/pulls/1", !publish],
     ] as const) {
       const direct = {
@@ -2210,4 +2248,53 @@ test("stock-credsd uses Object.hasOwn when looking up refresh tokens and ignores
     },
     expires_at: "2026-12-01T01:00:00.000Z",
   });
+});
+
+test("the Box credential deployment hook returns false for a refusal it names", async () => {
+  const { sandbox, deployment } = await stagedStockFixture();
+  const proxy = new StrandsBoxCredentialProxyDriver(sandbox);
+  assert.equal(
+    supportsStrandsBoxCredentialDeployment({ sandbox, proxy, policy: deployment }),
+    true,
+  );
+  const id = "cs_unlisted";
+  const request = {
+    subject: "agent" as const,
+    host: "api.unlisted.example",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http" as const, method: "GET" as const, path: "/v1/**" },
+  };
+  const bindingRef = `credential_source:${id}`;
+  const policy = {
+    ...deployment,
+    bindings: [
+      ...deployment.bindings,
+      {
+        bindingRef,
+        sourceRef: { ...deployment.bindings[0]!.sourceRef, id },
+        consumer: { kind: "credential_source" as const, sourceId: id },
+        projection: { environment: "UNLISTED_TOKEN" },
+      },
+    ],
+    injectionPolicies: [
+      ...deployment.injectionPolicies,
+      { bindingRef, allowedRequests: [{ ...request, presentation: { header: "authorization" } }] },
+    ],
+    networkAccessPolicy: { allowed: [...deployment.networkAccessPolicy.allowed, request] },
+  };
+  // The Worker rechecks a staged revision with this hook and refuses unless it returns true.
+  assert.equal(supportsStrandsBoxCredentialDeployment({ sandbox, proxy, policy }), false);
+  const reasons: string[] = [];
+  assert.equal(
+    supportsStrandsBoxCredentialDeployment({
+      sandbox,
+      proxy,
+      policy,
+      explain: (reason) => reasons.push(reason),
+    }),
+    false,
+  );
+  assert.deepEqual(reasons, [
+    "Strands Box does not list api.unlisted.example:443 in policy.network.endpoints. An Installation administrator must add it to the Strands Box Driver configuration.",
+  ]);
 });

@@ -192,7 +192,7 @@ export function strandsBoxAgentModelGrant({
 
 export const supportsStrandsBoxCredentialDeployment: NonNullable<
   ControllerOptions["supportsCredentialDeployment"]
-> = ({ sandbox, proxy, policy }) => {
+> = ({ sandbox, proxy, policy, explain }) => {
   if (
     !(sandbox instanceof StrandsBoxSandboxDriver) ||
     !(proxy instanceof StrandsBoxCredentialProxyDriver)
@@ -211,6 +211,7 @@ export const supportsStrandsBoxCredentialDeployment: NonNullable<
     supportsStockPolicy(policy, {
       endpoints: sandbox.configuredNetworkEndpoints,
       allowRepositoryAccess: grant.allowRepositoryAccess,
+      ...(explain ? { explain } : {}),
     })
   );
 };
