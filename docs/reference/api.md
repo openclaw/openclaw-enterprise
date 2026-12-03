@@ -42,9 +42,12 @@ A NUL character or an unpaired UTF-16 surrogate in any request body string,
 object key or path parameter is refused with `400 INVALID_REQUEST`.
 Agent HTTP chat bodies bypass this persisted-text validation because OCC
 does not store their content; path parameters still use it.
-A JSON body with a value more than 24 levels below its root is refused
-with `400 INVALID_REQUEST` and a `TOO_DEEP` detail before it is parsed,
-so that answer comes before any other body error.
+The depth limit is 24 levels below the JSON body root.
+Within its 448 KiB body limit, Agent create preflight skips the `configuration`
+wrapper when counting depth under `/configuration/values`, so those values
+can reach the same depth as in a Configuration write.
+A value beyond its depth limit is refused with `400 INVALID_REQUEST` and a
+`TOO_DEEP` detail before JSON parsing.
 Operations that take a request body list `413` and `415`. Any request whose
 declared body size exceeds the route's limit is refused with
 `413 PAYLOAD_TOO_LARGE`, and any POST, PUT, PATCH or DELETE request with a
@@ -1574,6 +1577,7 @@ List all Installation-wide and Namespace-scoped connection templates
 | `data[].current.createdAt` | `string` | Yes | — |
 | `data[].current.destinations` | `array<object>` | Yes | min items: 1 |
 | `data[].current.destinations[].host` | `string` | Yes | — |
+| `data[].current.destinations[].methods` | `array<"GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD">` | No | min items: 1; max items: 6; unique items: true; Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates. |
 | `data[].current.destinations[].path` | `string` | Yes | — |
 | `data[].current.destinations[].port` | `integer` | Yes | — |
 | `data[].current.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
@@ -1709,6 +1713,7 @@ Create an Installation-wide or Namespace-scoped connection template
 | `authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `destinations` | `array<object>` | Yes | min items: 1 |
 | `destinations[].host` | `string` | Yes | min length: 1; max length: 253 |
+| `destinations[].methods` | `array<"GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD">` | No | min items: 1; max items: 6; unique items: true; Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates. |
 | `destinations[].path` | `string` | No | min length: 1; max length: 512; pattern: `^/` |
 | `destinations[].port` | `integer` | No | minimum: 1; maximum: 65535 |
 | `displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -1783,6 +1788,7 @@ Example request
 | `data.current.createdAt` | `string` | Yes | — |
 | `data.current.destinations` | `array<object>` | Yes | min items: 1 |
 | `data.current.destinations[].host` | `string` | Yes | — |
+| `data.current.destinations[].methods` | `array<"GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD">` | No | min items: 1; max items: 6; unique items: true; Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates. |
 | `data.current.destinations[].path` | `string` | Yes | — |
 | `data.current.destinations[].port` | `integer` | Yes | — |
 | `data.current.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
@@ -2040,6 +2046,7 @@ Get one connection template
 | `data.current.createdAt` | `string` | Yes | — |
 | `data.current.destinations` | `array<object>` | Yes | min items: 1 |
 | `data.current.destinations[].host` | `string` | Yes | — |
+| `data.current.destinations[].methods` | `array<"GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD">` | No | min items: 1; max items: 6; unique items: true; Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates. |
 | `data.current.destinations[].path` | `string` | Yes | — |
 | `data.current.destinations[].port` | `integer` | Yes | — |
 | `data.current.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
@@ -2174,6 +2181,7 @@ Rename a connection template or create a version with updated settings
 | `authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `destinations` | `array<object>` | Yes | min items: 1 |
 | `destinations[].host` | `string` | Yes | min length: 1; max length: 253 |
+| `destinations[].methods` | `array<"GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD">` | No | min items: 1; max items: 6; unique items: true; Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates. |
 | `destinations[].path` | `string` | No | min length: 1; max length: 512; pattern: `^/` |
 | `destinations[].port` | `integer` | No | minimum: 1; maximum: 65535 |
 | `displayName` | `string` | No | min length: 1; max length: 200 |
@@ -2231,6 +2239,7 @@ Example request
 | `data.current.createdAt` | `string` | Yes | — |
 | `data.current.destinations` | `array<object>` | Yes | min items: 1 |
 | `data.current.destinations[].host` | `string` | Yes | — |
+| `data.current.destinations[].methods` | `array<"GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD">` | No | min items: 1; max items: 6; unique items: true; Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates. |
 | `data.current.destinations[].path` | `string` | Yes | — |
 | `data.current.destinations[].port` | `integer` | Yes | — |
 | `data.current.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
@@ -2657,6 +2666,7 @@ List connection templates available in this Namespace
 | `data[].current.createdAt` | `string` | Yes | — |
 | `data[].current.destinations` | `array<object>` | Yes | min items: 1 |
 | `data[].current.destinations[].host` | `string` | Yes | — |
+| `data[].current.destinations[].methods` | `array<"GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD">` | No | min items: 1; max items: 6; unique items: true; Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates. |
 | `data[].current.destinations[].path` | `string` | Yes | — |
 | `data[].current.destinations[].port` | `integer` | Yes | — |
 | `data[].current.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
@@ -4957,7 +4967,8 @@ Create a Namespace-owned Agent
 | --- | --- | --- | --- |
 | `backendId` | `string or null` | No | — |
 | `configurationId` | `string` | Yes | pattern: `^cfg_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `credentialSources` | `array<object>` | No | max items: 64; unique items: true; Credential Source IDs selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values. |
+| `credentialSources` | `array<object>` | No | max items: 64; unique items: true; Credential Source bindings selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. Direct template-associated Sources include a placeholder environment variable name. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values. |
+| `credentialSources[].environment` | `string` | No | min length: 1; max length: 128; pattern: `^[A-Z][A-Z0-9_]*$`; Caller-chosen placeholder environment variable name for a direct template-associated Credential Source. Must match ^[A-Z][A-Z0-9_]*$, be at most 128 characters, and avoid reserved runtime, OS, and driver variable names. |
 | `credentialSources[].sourceId` | `string` | Yes | pattern: `^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `executionMode` | `"embedded" or "dedicated"` | No | — |
 | `expectedConfigurationGeneration` | `integer` | No | minimum: 1; maximum: 9007199254740991 |
@@ -5024,7 +5035,8 @@ Example request
 | `data.backendId` | `string or null` | Yes | — |
 | `data.configurationId` | `string` | Yes | pattern: `^cfg_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.createdAt` | `string (date-time)` | Yes | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
-| `data.credentialSources` | `array<object>` | No | max items: 64; unique items: true; Credential Source IDs selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values. |
+| `data.credentialSources` | `array<object>` | No | max items: 64; unique items: true; Credential Source bindings selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. Direct template-associated Sources include a placeholder environment variable name. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values. |
+| `data.credentialSources[].environment` | `string` | No | min length: 1; max length: 128; pattern: `^[A-Z][A-Z0-9_]*$`; Caller-chosen placeholder environment variable name for a direct template-associated Credential Source. Must match ^[A-Z][A-Z0-9_]*$, be at most 128 characters, and avoid reserved runtime, OS, and driver variable names. |
 | `data.credentialSources[].sourceId` | `string` | Yes | pattern: `^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.desiredRuntimeState` | `"running" or "stopped"` | Yes | — |
 | `data.executionMode` | `"embedded" or "dedicated"` | Yes | — |
@@ -6282,7 +6294,8 @@ Begin or retry deletion of the requested Agent and its Agent revisions
 | `data.backendId` | `string or null` | Yes | — |
 | `data.configurationId` | `string` | Yes | pattern: `^cfg_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.createdAt` | `string (date-time)` | Yes | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
-| `data.credentialSources` | `array<object>` | No | max items: 64; unique items: true; Credential Source IDs selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values. |
+| `data.credentialSources` | `array<object>` | No | max items: 64; unique items: true; Credential Source bindings selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. Direct template-associated Sources include a placeholder environment variable name. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values. |
+| `data.credentialSources[].environment` | `string` | No | min length: 1; max length: 128; pattern: `^[A-Z][A-Z0-9_]*$`; Caller-chosen placeholder environment variable name for a direct template-associated Credential Source. Must match ^[A-Z][A-Z0-9_]*$, be at most 128 characters, and avoid reserved runtime, OS, and driver variable names. |
 | `data.credentialSources[].sourceId` | `string` | Yes | pattern: `^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.desiredRuntimeState` | `"running" or "stopped"` | Yes | — |
 | `data.executionMode` | `"embedded" or "dedicated"` | Yes | — |
@@ -6454,7 +6467,8 @@ Replace an exact Namespace-owned Agent's editable draft
 | --- | --- | --- | --- |
 | `backendId` | `string or null` | No | — |
 | `configurationId` | `string` | No | pattern: `^cfg_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `credentialSources` | `array<object>` | No | max items: 64; unique items: true; Credential Source IDs selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values. |
+| `credentialSources` | `array<object>` | No | max items: 64; unique items: true; Credential Source bindings selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. Direct template-associated Sources include a placeholder environment variable name. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values. |
+| `credentialSources[].environment` | `string` | No | min length: 1; max length: 128; pattern: `^[A-Z][A-Z0-9_]*$`; Caller-chosen placeholder environment variable name for a direct template-associated Credential Source. Must match ^[A-Z][A-Z0-9_]*$, be at most 128 characters, and avoid reserved runtime, OS, and driver variable names. |
 | `credentialSources[].sourceId` | `string` | Yes | pattern: `^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `executionMode` | `"embedded" or "dedicated"` | No | — |
 | `gatewayManagedMode` | `boolean` | No | Whether OCE restricts Gateway-local administration. Defaults on when the selected Compute Driver supports it, otherwise off. Changing the setting requires Installation administer permission and takes effect on deployment. |
@@ -6512,7 +6526,8 @@ Example request
 | `data.backendId` | `string or null` | Yes | — |
 | `data.configurationId` | `string` | Yes | pattern: `^cfg_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.createdAt` | `string (date-time)` | Yes | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
-| `data.credentialSources` | `array<object>` | No | max items: 64; unique items: true; Credential Source IDs selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values. |
+| `data.credentialSources` | `array<object>` | No | max items: 64; unique items: true; Credential Source bindings selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. Direct template-associated Sources include a placeholder environment variable name. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values. |
+| `data.credentialSources[].environment` | `string` | No | min length: 1; max length: 128; pattern: `^[A-Z][A-Z0-9_]*$`; Caller-chosen placeholder environment variable name for a direct template-associated Credential Source. Must match ^[A-Z][A-Z0-9_]*$, be at most 128 characters, and avoid reserved runtime, OS, and driver variable names. |
 | `data.credentialSources[].sourceId` | `string` | Yes | pattern: `^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.desiredRuntimeState` | `"running" or "stopped"` | Yes | — |
 | `data.executionMode` | `"embedded" or "dedicated"` | Yes | — |
@@ -7467,7 +7482,8 @@ Example request
 | `data.configurationId` | `string` | Yes | pattern: `^cfg_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.configurationKind` | `"agent"` | Yes | — |
 | `data.createdAt` | `string (date-time)` | Yes | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
-| `data.credentialSources` | `array<object>` | No | max items: 64; unique items: true; Credential Source IDs selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values. |
+| `data.credentialSources` | `array<object>` | No | max items: 64; unique items: true; Credential Source bindings selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. Direct template-associated Sources include a placeholder environment variable name. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values. |
+| `data.credentialSources[].environment` | `string` | No | min length: 1; max length: 128; pattern: `^[A-Z][A-Z0-9_]*$`; Caller-chosen placeholder environment variable name for a direct template-associated Credential Source. Must match ^[A-Z][A-Z0-9_]*$, be at most 128 characters, and avoid reserved runtime, OS, and driver variable names. |
 | `data.credentialSources[].sourceId` | `string` | Yes | pattern: `^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.gatewayManagedMode` | `boolean` | Yes | Gateway managed mode requested for this Agent version. It does not report Gateway runtime state. |
 | `data.harness` | `object` | Yes | — |
@@ -9812,7 +9828,8 @@ Example request
 | `data.backendId` | `string or null` | Yes | — |
 | `data.configurationId` | `string` | Yes | pattern: `^cfg_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.createdAt` | `string (date-time)` | Yes | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
-| `data.credentialSources` | `array<object>` | No | max items: 64; unique items: true; Credential Source IDs selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values. |
+| `data.credentialSources` | `array<object>` | No | max items: 64; unique items: true; Credential Source bindings selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. Direct template-associated Sources include a placeholder environment variable name. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values. |
+| `data.credentialSources[].environment` | `string` | No | min length: 1; max length: 128; pattern: `^[A-Z][A-Z0-9_]*$`; Caller-chosen placeholder environment variable name for a direct template-associated Credential Source. Must match ^[A-Z][A-Z0-9_]*$, be at most 128 characters, and avoid reserved runtime, OS, and driver variable names. |
 | `data.credentialSources[].sourceId` | `string` | Yes | pattern: `^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.desiredRuntimeState` | `"running" or "stopped"` | Yes | — |
 | `data.executionMode` | `"embedded" or "dedicated"` | Yes | — |
@@ -9997,7 +10014,8 @@ Stop one Agent and keep its saved Agent revision and persistent state
 | `data.backendId` | `string or null` | Yes | — |
 | `data.configurationId` | `string` | Yes | pattern: `^cfg_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.createdAt` | `string (date-time)` | Yes | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
-| `data.credentialSources` | `array<object>` | No | max items: 64; unique items: true; Credential Source IDs selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values. |
+| `data.credentialSources` | `array<object>` | No | max items: 64; unique items: true; Credential Source bindings selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. Direct template-associated Sources include a placeholder environment variable name. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values. |
+| `data.credentialSources[].environment` | `string` | No | min length: 1; max length: 128; pattern: `^[A-Z][A-Z0-9_]*$`; Caller-chosen placeholder environment variable name for a direct template-associated Credential Source. Must match ^[A-Z][A-Z0-9_]*$, be at most 128 characters, and avoid reserved runtime, OS, and driver variable names. |
 | `data.credentialSources[].sourceId` | `string` | Yes | pattern: `^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.desiredRuntimeState` | `"running" or "stopped"` | Yes | — |
 | `data.executionMode` | `"embedded" or "dedicated"` | Yes | — |
@@ -13026,6 +13044,7 @@ Create a reusable Namespace-owned Agent Preset
 | `template` | `object` | Yes | Reusable partial Agent launch settings. Scalar values may use {{ vars.name }}. Admission validates template syntax and credential boundaries. Ordinary creation APIs validate concrete launch settings. |
 | `template.agent` | `object` | No | — |
 | `template.agent.backendId` | `SafeJsonValue` | No | — |
+| `template.agent.credentialSources` | `SafeJsonValue` | No | — |
 | `template.agent.executionMode` | `SafeJsonValue` | No | — |
 | `template.agent.harnessAuth` | `SafeJsonValue` | No | — |
 | `template.agent.initialWorkspaceFiles` | `object` | No | — |
@@ -13152,6 +13171,7 @@ Example request
 | `data.template` | `object` | Yes | Reusable partial Agent launch settings. Scalar values may use {{ vars.name }}. Admission validates template syntax and credential boundaries. Ordinary creation APIs validate concrete launch settings. |
 | `data.template.agent` | `object` | No | — |
 | `data.template.agent.backendId` | `SafeJsonValue` | No | — |
+| `data.template.agent.credentialSources` | `SafeJsonValue` | No | — |
 | `data.template.agent.executionMode` | `SafeJsonValue` | No | — |
 | `data.template.agent.harnessAuth` | `SafeJsonValue` | No | — |
 | `data.template.agent.initialWorkspaceFiles` | `object` | No | — |
@@ -13340,6 +13360,7 @@ Read one exact Namespace-owned Preset
 | `data.template` | `object` | Yes | Reusable partial Agent launch settings. Scalar values may use {{ vars.name }}. Admission validates template syntax and credential boundaries. Ordinary creation APIs validate concrete launch settings. |
 | `data.template.agent` | `object` | No | — |
 | `data.template.agent.backendId` | `SafeJsonValue` | No | — |
+| `data.template.agent.credentialSources` | `SafeJsonValue` | No | — |
 | `data.template.agent.executionMode` | `SafeJsonValue` | No | — |
 | `data.template.agent.harnessAuth` | `SafeJsonValue` | No | — |
 | `data.template.agent.initialWorkspaceFiles` | `object` | No | — |
@@ -13482,6 +13503,7 @@ Update a Preset without changing existing Agents
 | `template` | `object` | No | Reusable partial Agent launch settings. Scalar values may use {{ vars.name }}. Admission validates template syntax and credential boundaries. Ordinary creation APIs validate concrete launch settings. |
 | `template.agent` | `object` | No | — |
 | `template.agent.backendId` | `SafeJsonValue` | No | — |
+| `template.agent.credentialSources` | `SafeJsonValue` | No | — |
 | `template.agent.executionMode` | `SafeJsonValue` | No | — |
 | `template.agent.harnessAuth` | `SafeJsonValue` | No | — |
 | `template.agent.initialWorkspaceFiles` | `object` | No | — |
@@ -13608,6 +13630,7 @@ Example request
 | `data.template` | `object` | Yes | Reusable partial Agent launch settings. Scalar values may use {{ vars.name }}. Admission validates template syntax and credential boundaries. Ordinary creation APIs validate concrete launch settings. |
 | `data.template.agent` | `object` | No | — |
 | `data.template.agent.backendId` | `SafeJsonValue` | No | — |
+| `data.template.agent.credentialSources` | `SafeJsonValue` | No | — |
 | `data.template.agent.executionMode` | `SafeJsonValue` | No | — |
 | `data.template.agent.harnessAuth` | `SafeJsonValue` | No | — |
 | `data.template.agent.initialWorkspaceFiles` | `object` | No | — |

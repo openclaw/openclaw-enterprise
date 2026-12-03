@@ -11,7 +11,7 @@ import test, { type TestContext } from "node:test";
 import { createServer as createTcpServer, connect, type Server, Socket } from "node:net";
 import { PassThrough } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
-import { randomUUID, createHash } from "node:crypto";
+import { randomUUID, createHash, createHmac } from "node:crypto";
 import {
   framed,
   openGatewayChannel,
@@ -35,7 +35,10 @@ import {
   connectStockControl,
   pipeStockBox,
 } from "../../deploy/runtime/strands-box/stock-launch-transport.mjs";
-import { holdStockKey } from "../../deploy/runtime/strands-box/stock-stage.mjs";
+import {
+  holdStockCredentials,
+  holdStockKey,
+} from "../../deploy/runtime/strands-box/stock-stage.mjs";
 import { nativeStatus } from "../../deploy/runtime/strands-box/status.mjs";
 import {
   readWorkspaceOutcome,
@@ -1683,5 +1686,238 @@ test(
 
     payload = "x".repeat(1025);
     await assert.rejects(readWorkspaceOutcome(socketPath), /Invalid workspace outcome size/u);
+  },
+);
+
+test(
+  "stock staging routes direct static and rotating Sources to credsd, binds multi-static materialProof, and inner.mjs enforces phantoms",
+  { timeout: 10000 },
+  async (t) => {
+    const tls = await harnessTlsFixture(t);
+    const { directory, cert, certPath } = tls;
+    async function controlPair(name: string) {
+      const path = join(directory, name);
+      const [listener, launcher] = await Promise.all([
+        acceptStockControl(cert, path, certPath),
+        connectStockControl(path),
+      ]);
+      t.after(() => {
+        listener.destroy();
+        launcher.destroy();
+      });
+      return { listener, launcher };
+    }
+    const modelSourceId = `cs_${randomUUID()}`;
+    const staticDirectId = `cs_${randomUUID()}`;
+    const oauthDirectId = `cs_${randomUUID()}`;
+    const configurationId = `cfg_${randomUUID()}`;
+    const target = {
+      sourceId: modelSourceId,
+      configurationId,
+      sources: [
+        {
+          sourceId: modelSourceId,
+          bindingRef: "model",
+          environment: "OPENAI_API_KEY",
+          presentation: "bearer",
+          rotating: false,
+        },
+        {
+          sourceId: staticDirectId,
+          bindingRef: `credential_source:${staticDirectId}`,
+          environment: "STRIPE_API_KEY",
+          presentation: "bearer",
+          rotating: false,
+          credsd: ["api_0"],
+        },
+        {
+          sourceId: oauthDirectId,
+          bindingRef: `credential_source:${oauthDirectId}`,
+          environment: "LINEAR_TOKEN",
+          presentation: "bearer",
+          rotating: true,
+          credsd: ["api_1"],
+        },
+      ],
+    };
+    const owner = { configurationId, podUid: randomUUID(), sandboxId: randomUUID() };
+    const modelDelivery = {
+      sourceId: modelSourceId,
+      version: "model-v1",
+      value: "sk-model-synthetic-value-1234",
+    };
+    const staticDelivery = {
+      sourceId: staticDirectId,
+      version: "stripe-v1",
+      value: "sk-stripe-synthetic-value-5678",
+    };
+    const oauthDelivery = {
+      sourceId: oauthDirectId,
+      version: "linear-v1",
+      value: "lin-oauth-synthetic-value-9012",
+      expiresAt: "2026-12-01T02:00:00.000Z",
+    };
+    const { listener, launcher } = await controlPair("direct-control.sock");
+    const { diagnostic } = await supervisor(t, {
+      staged: { tls, control: listener, target },
+    });
+    const materialPath = join(directory, "direct-material.json");
+    const releasePath = join(directory, "direct-release");
+    const proofKey = createHash("sha256").update(randomUUID()).digest("hex");
+    await writeFile(
+      materialPath,
+      JSON.stringify({
+        ...owner,
+        proofKey,
+        deliveries: [modelDelivery, staticDelivery, oauthDelivery],
+      }),
+    );
+    const stagedRecord = once(listener, "data");
+    const pending = holdStockCredentials(
+      launcher,
+      target,
+      owner.podUid,
+      "box-config",
+      "box-policy",
+      materialPath,
+      releasePath,
+    );
+    await stagedRecord;
+    const response = await diagnostic("/revisions/test-revision/readiness");
+    const body = JSON.parse(response.split("\r\n\r\n")[1]!) as {
+      staged: {
+        challenge: string;
+        materialProof: string;
+        configHash: string;
+        policyHash: string;
+        versions: Record<string, string>;
+      };
+    };
+    const expectedProof = createHmac("sha256", Buffer.from(proofKey, "hex"))
+      .update(body.staged.challenge)
+      .update("\0")
+      .update(modelDelivery.sourceId)
+      .update("\0")
+      .update(modelDelivery.value)
+      .update("\0")
+      .update(staticDelivery.sourceId)
+      .update("\0")
+      .update(staticDelivery.value)
+      .digest("hex");
+    assert.equal(body.staged.materialProof, expectedProof);
+    assert.deepEqual(body.staged.versions, {
+      [modelSourceId]: "model-v1",
+      [staticDirectId]: "stripe-v1",
+      [oauthDirectId]: "linear-v1",
+    });
+    const { challenge, configHash, policyHash, versions } = body.staged;
+    await writeFile(
+      releasePath,
+      JSON.stringify({ ...owner, challenge, configHash, policyHash, versions }),
+    );
+    const held = await pending;
+    // Outer launcher env holds ONLY OPENAI_API_KEY; direct static and OAuth keys go exclusively to stock-credsd.
+    assert.deepEqual(held.env, {
+      OPENAI_API_KEY: modelDelivery.value,
+    });
+    assert.equal(Object.hasOwn(held.env, "STRIPE_API_KEY"), false);
+    assert.deepEqual(held.credsd, [
+      {
+        credential: "api_0",
+        sourceId: staticDirectId,
+        rotating: false,
+        format: "bearer",
+        initial: {
+          version: staticDelivery.version,
+          value: staticDelivery.value,
+        },
+      },
+      {
+        credential: "api_1",
+        sourceId: oauthDirectId,
+        rotating: true,
+        format: "bearer",
+        initial: {
+          version: oauthDelivery.version,
+          value: oauthDelivery.value,
+          expiresAt: oauthDelivery.expiresAt,
+        },
+      },
+    ]);
+
+    // Reject non-model descriptors lacking credsd or duplicating credsd credential names.
+    for (const [label, badSources] of [
+      [
+        "missing-credsd",
+        [
+          target.sources[0]!,
+          {
+            sourceId: staticDirectId,
+            bindingRef: `credential_source:${staticDirectId}`,
+            environment: "STRIPE_API_KEY",
+            presentation: "bearer",
+            rotating: false,
+          },
+        ],
+      ],
+      ["empty-credsd", [target.sources[0]!, { ...target.sources[1]!, credsd: [] }]],
+      [
+        "dup-credsd",
+        [target.sources[0]!, target.sources[1]!, { ...target.sources[2]!, credsd: ["api_0"] }],
+      ],
+    ] as const) {
+      const { launcher: badControl } = await controlPair(`bad-${label}.sock`);
+      await assert.rejects(
+        holdStockCredentials(
+          badControl,
+          { ...target, sources: badSources },
+          owner.podUid,
+          "box-config",
+          "box-policy",
+          materialPath,
+          releasePath,
+        ),
+        /Invalid stock Strands Box source descriptor/u,
+      );
+    }
+
+    // inner.mjs enforces phantom format on direct envs and rejects CREDSD_SOCKET or manifest overrides.
+    const manifestPath = join(directory, "direct-workload.json");
+    const validPhantoms = {
+      OPENAI_API_KEY: `strands_box_${"a".repeat(64)}`,
+      STRIPE_API_KEY: `strands_box_${"b".repeat(64)}`,
+      LINEAR_TOKEN: `strands_box_${"c".repeat(64)}`,
+    };
+    const secretValue = "sk-never-logged-direct-secret";
+    for (const { env, environment } of [
+      // Missing direct phantom
+      { env: { OPENAI_API_KEY: validPhantoms.OPENAI_API_KEY }, environment: {} },
+      // Raw secret instead of phantom on direct env
+      { env: { ...validPhantoms, STRIPE_API_KEY: secretValue }, environment: {} },
+      // CREDSD_SOCKET leaked into child process.env
+      { env: { ...validPhantoms, CREDSD_SOCKET: "/run/strands-box/credsd.sock" }, environment: {} },
+      // CREDSD_SOCKET present in manifest.environment
+      { env: validPhantoms, environment: { CREDSD_SOCKET: "/run/strands-box/credsd.sock" } },
+      // Direct env overridden in manifest.environment
+      { env: validPhantoms, environment: { STRIPE_API_KEY: secretValue } },
+    ]) {
+      await writeFile(
+        manifestPath,
+        JSON.stringify({
+          stockTransport: true,
+          stockStaged: target,
+          environment,
+          secretEnvironment: {},
+        }),
+      );
+      const child = spawnSync(
+        process.execPath,
+        ["deploy/runtime/strands-box/inner.mjs", manifestPath],
+        { env, encoding: "utf8", timeout: 3000 },
+      );
+      assert.equal(child.status, 1);
+      assert.match(child.stderr, /Invalid Strands Box credential environment/u);
+      assert.equal(child.stderr.includes(secretValue), false);
+    }
   },
 );

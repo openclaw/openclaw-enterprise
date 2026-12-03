@@ -91,6 +91,7 @@ export interface DeploymentCredentialBinding {
         readonly requirement: string;
         readonly connection: string;
       }
+    | { readonly kind: "credential_source"; readonly sourceId: string }
     | { readonly kind: "model"; readonly providerId: string }
     | { readonly kind: "repository" };
 }
