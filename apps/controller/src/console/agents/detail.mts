@@ -7389,41 +7389,60 @@ export async function renderAgentDetail(
           }
           // The Agent already holds the new list: a failed grant names its Source and leaves the
           // list saved; the deploy checks the grant again.
-          const grantFailures: { sourceId: string; error: unknown }[] = [];
+          const grantFailures = new Map<string, string[]>();
           if (directEntries.length > 0 && context.installationAdmin !== false) {
             sayDirect("Direct API credentials saved. Checking credential source access…");
+            // Refresh replaces the page signal. A refocus can also remove the editor when the
+            // Agent is deleting without replacing the page. Recheck before each IAM request.
+            const grantIsCurrent = () => context.isCurrent() && directForm.isConnected;
+            let grantMutation = false;
+            const grantContext: DetailContext = {
+              ...context,
+              request: (grantPath, options) => {
+                if (!grantIsCurrent()) {
+                  throw new DOMException("View closed", "AbortError");
+                }
+                grantMutation = options?.method === "POST";
+                return context.request(grantPath, {
+                  ...options,
+                  preserveStatusOnBodyError: (status) => grantProblemFor(status) !== null,
+                });
+              },
+            };
             for (const entry of directEntries) {
               try {
-                await ensureCredentialOperateBinding(context, current, {
+                await ensureCredentialOperateBinding(grantContext, current, {
                   kind: "credential_source",
                   namespaceId,
                   id: entry.sourceId,
                 });
               } catch (error) {
-                if (requestFailure(error).status === 401) {
+                if (!grantIsCurrent()) {
+                  return;
+                }
+                const status = requestFailure(error).status;
+                if (status === 401) {
                   throw error;
                 }
-                grantFailures.push({ sourceId: entry.sourceId, error });
+                const reason =
+                  grantMutation && grantProblemFor(status) === "refused"
+                    ? "The request to grant it was refused; an Installation administrator can grant it."
+                    : describeFailure(error, { mutation: grantMutation });
+                const sources = grantFailures.get(reason) ?? [];
+                sources.push(directEditor.sourceName(entry.sourceId) ?? entry.sourceId);
+                grantFailures.set(reason, sources);
               }
             }
           }
           if (context.isCurrent()) {
             context.drafts.forget("directCredentials");
             data.setDirectCredentialsUnsaved(false);
-            if (grantFailures.length > 0) {
-              const reason = grantFailures.every(
-                ({ error }) => grantProblemFor(requestFailure(error).status) === "refused",
-              )
-                ? "The request to grant it was refused; an Installation administrator can grant it."
-                : describeFailure(
-                    grantFailures.find(
-                      ({ error }) => grantProblemFor(requestFailure(error).status) !== "refused",
-                    )!.error,
-                  );
-              const sourceNames = grantFailures
-                .map(({ sourceId }) => directEditor.sourceName(sourceId) ?? sourceId)
-                .join(", ");
-              directCredentialsSavedNotice = `Direct API credentials saved, but this Agent’s access to ${sourceNames} is not confirmed. ${reason} Deploy checks it again. Select Save direct API credentials to try again.`;
+            if (grantFailures.size > 0) {
+              const failures = Array.from(
+                grantFailures,
+                ([reason, sources]) => `${sources.join(", ")} is not confirmed. ${reason}`,
+              ).join(" Access to ");
+              directCredentialsSavedNotice = `Direct API credentials saved, but this Agent’s access to ${failures} Deploy checks it again. Select Save direct API credentials to try again.`;
               directCredentialsSavedTone = "warning";
             } else {
               directCredentialsSavedNotice =

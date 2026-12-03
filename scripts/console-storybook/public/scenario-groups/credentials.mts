@@ -907,10 +907,13 @@ export function credentialsScenarios({
           environment: "BILLING_TOKEN",
         },
       ],
-      rules: [{ suffix: "/iam/access-bindings", method: "POST", status: 403 }],
+      rules: [
+        { suffix: "/iam/access-bindings", method: "POST", status: 403, once: true },
+        { suffix: "/iam/access-bindings", method: "POST", status: 503 },
+      ],
       actions: [click("Save direct API credentials")],
       description:
-        "The Agent saves both direct API credentials, but the requests to grant the Agent access to the two Sources are refused (403). The warning names both Sources, says Deploy checks access again, and says that Save direct API credentials retries the grant.",
+        "The Agent saves both direct API credentials. The first grant is refused (403) and the second returns 503. Check that the warning names the Source that needs an Installation administrator and the Source whose grant needs checking before retrying.",
     },
     credentialsDirectStopRequired: {
       group: "Components/Credentials",

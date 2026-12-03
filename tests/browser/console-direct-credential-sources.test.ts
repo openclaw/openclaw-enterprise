@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import type { ServerResponse } from "node:http";
+import type { Locator, Page } from "playwright";
+import type { createFastifyApp } from "../../apps/controller/src/index.ts";
 import test, { type TestContext } from "node:test";
 import { InstalledDriver, type PlatformStateStore } from "../../packages/occ/src/index.ts";
 import {
   AgentResponse,
+  IAMRoleListResponse,
   CredentialSourceSchema,
   PresetResponse,
   type CredentialSourceWire,
@@ -14,6 +18,8 @@ import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/b
 import { sandboxNamespaceLifecycleBinding } from "../../apps/controller/src/composition/namespace-lifecycle.ts";
 import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
+import { refocus } from "./console-refocus-helpers.ts";
+import { trackSettledFetches, waitForIdleFetches } from "./console-fetch-accounting.ts";
 import { apiErrorResponse } from "../helpers/api-error-response.ts";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 import { installDeviceTokenService } from "../helpers/device-token-service.ts";
@@ -41,10 +47,17 @@ const defaultCodexPreset: unknown = JSON.parse(
 );
 const createUrl = (namespace: { id: string }) => `/console/agents/new?namespace=${namespace.id}`;
 
+type RouteHandler = Parameters<ReturnType<typeof createFastifyApp>["get"]>[1]["handler"];
+type OnSend = (
+  request: Parameters<RouteHandler>[0],
+  reply: Parameters<RouteHandler>[1],
+  payload: unknown,
+) => Promise<unknown>;
+
 async function createDirectSourceFixture(
   t: TestContext,
   label: string,
-  options: { withDeploymentDrivers?: boolean; recordOperations?: boolean } = {},
+  options: { withDeploymentDrivers?: boolean; recordOperations?: boolean; onSend?: OnSend } = {},
 ) {
   const secretDriver = createTestSecretDriver({ id: `direct-source-${randomUUID()}` });
   let state: PlatformStateStore | undefined;
@@ -181,6 +194,7 @@ async function createDirectSourceFixture(
     : undefined;
 
   const { fixture, namespace } = await createReadyConsoleNamespace(t, label, {
+    ...(options.onSend ? { onSend: options.onSend } : {}),
     secretDriver,
     defaultPresets: [defaultCodexPreset],
     modelCredentialSourcePresets: ["openai", "codex-pat"],
@@ -1485,14 +1499,14 @@ test("a direct API credential save from a page whose direct list changed elsewhe
     .waitFor({ state: "detached" });
 });
 
-test("a direct API credential save names every Source whose grant failed and says how to retry", async (t) => {
+async function openDirectGrantSave(t: TestContext, options: { onSend?: OnSend } = {}) {
   const {
     fixture,
     namespace,
     createStaticTemplate,
     enrollTemplateSource,
     enrollOpenAiModelSource,
-  } = await createDirectSourceFixture(t, "Direct grant failures");
+  } = await createDirectSourceFixture(t, "Direct grant failures", options);
   const reportsTemplateId = await createStaticTemplate("Reports API", "reports.example.test");
   const reportsSource = await enrollTemplateSource("Reports API key", reportsTemplateId);
   const archiveSource = await enrollTemplateSource("Reports archive key", reportsTemplateId);
@@ -1509,6 +1523,7 @@ test("a direct API credential save names every Source whose grant failed and say
   );
   const agentPath = `/namespaces/${namespace.id}/agents/${agent.id}`;
   const { page } = await newPage(t, fixture);
+  await trackSettledFetches(page);
   await login(
     page,
     fixture,
@@ -1529,6 +1544,31 @@ test("a direct API credential save names every Source whose grant failed and say
   }
 
   const bindingsUrl = `${fixture.origin}/namespaces/${namespace.id}/iam/access-bindings`;
+  return {
+    fixture,
+    namespace,
+    agent,
+    agentPath,
+    page,
+    directCard,
+    bindingsUrl,
+    reportsSource,
+    archiveSource,
+    modelSource,
+  };
+}
+
+test("a direct API credential save names every Source whose grant failed and says how to retry", async (t) => {
+  const {
+    fixture,
+    agentPath,
+    page,
+    directCard,
+    bindingsUrl,
+    reportsSource,
+    archiveSource,
+    modelSource,
+  } = await openDirectGrantSave(t);
   let grantPosts = 0;
   await page.route(bindingsUrl, async (route) => {
     if (route.request().method() !== "POST") {
@@ -1561,6 +1601,302 @@ test("a direct API credential save names every Source whose grant failed and say
     { sourceId: archiveSource.id, environment: "ARCHIVE_TOKEN" },
   ]);
 });
+
+test("Refresh during a direct credential grant prevents another grant from the retired editor", async (t) => {
+  const { fixture, namespace, agent, page, directCard, bindingsUrl, reportsSource } =
+    await openDirectGrantSave(t);
+  const posts: { subjectId: string; resourceId: string }[] = [];
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(bindingsUrl, async (route) => {
+    if (route.request().method() !== "POST") {
+      await route.continue();
+      return;
+    }
+    const { subjectId, resourceId } = route.request().postDataJSON();
+    posts.push({ subjectId, resourceId });
+    if (resourceId === reportsSource.id) {
+      // Do not forward this request. A later grant goes to the real controller.
+      await held;
+      await route.fulfill(apiErrorResponse(403, "FORBIDDEN", "Access denied."));
+      return;
+    }
+    await route.continue();
+  });
+  const first = page.waitForRequest(
+    (request) => request.url() === bindingsUrl && request.method() === "POST",
+  );
+  await directCard
+    .getByRole("button", { name: "Save direct API credentials", exact: true })
+    .click();
+  const reports = await first;
+  const cancelled = page.waitForEvent("requestfailed", (request) => request === reports);
+  const oldForm = await directCard.locator("form").elementHandle();
+  try {
+    await page.getByRole("button", { name: "Refresh", exact: true }).click();
+    await oldForm.waitForElementState("hidden");
+  } finally {
+    release();
+  }
+  assert.match((await cancelled).failure()?.errorText ?? "", /ERR_ABORTED/);
+  await directCard.getByLabel("Environment variable", { exact: true }).nth(1).waitFor();
+  await waitForIdleFetches(page);
+  assert.deepEqual(posts, [{ subjectId: agent.servicePrincipalId, resourceId: reportsSource.id }]);
+  assert.deepEqual(await fixture.addedAccessBindings(namespace.id), []);
+});
+
+async function saveUntilPolicyRead(t: TestContext, page: Page, directCard: Locator, url: string) {
+  const held = Promise.withResolvers<void>();
+  t.after(() => held.resolve());
+  await page.exposeFunction("holdGrantPolicyRead", () => held.promise);
+  // Pause after the real 200 body has been parsed. Aborting fetch can no longer retract it.
+  await page.evaluate((url) => {
+    const probe = Object.assign(globalThis, { grantPolicyRead: false });
+    const read = Response.prototype.json;
+    Response.prototype.json = async function () {
+      const body = await read.call(this);
+      if (this.url === url) {
+        Response.prototype.json = read;
+        probe.grantPolicyRead = true;
+        await (
+          globalThis as typeof globalThis & { holdGrantPolicyRead(): Promise<void> }
+        ).holdGrantPolicyRead();
+      }
+      return body;
+    };
+  }, url);
+  const policy = page.waitForResponse(
+    (response) => response.url() === url && response.request().method() === "GET",
+  );
+  await directCard
+    .getByRole("button", { name: "Save direct API credentials", exact: true })
+    .click();
+  assert.equal((await policy).status(), 200);
+  await page.waitForFunction(() => "grantPolicyRead" in window && window.grantPolicyRead === true);
+  return held;
+}
+
+test("a refocus that shows deletion stops the retired editor before it creates a role", async (t) => {
+  const { fixture, namespace, agentPath, page, directCard, bindingsUrl } =
+    await openDirectGrantSave(t);
+  const { page: other } = await newPage(t, fixture);
+  await login(other, fixture, new URL("/console/agents", fixture.origin).toString());
+  const rolesPath = `/namespaces/${namespace.id}/iam/roles`;
+  const rolesUrl = fixture.origin + rolesPath;
+  const requests = apiRequests(page, fixture.origin);
+  const roles = async () =>
+    fixture.fixtureResponse(
+      await fixture.request("GET", rolesPath),
+      200,
+      IAMRoleListResponse,
+      "read Namespace roles",
+    ).data;
+  const before = await roles();
+  assert.deepEqual(before, []);
+  const held = await saveUntilPolicyRead(t, page, directCard, rolesUrl);
+  try {
+    const deleted = await other.request.delete(fixture.origin + agentPath, {
+      headers: { origin: fixture.origin },
+    });
+    assert.equal(deleted.status(), 202);
+    await refocus(page);
+    await directCard.waitFor({ state: "detached", timeout: 8000 });
+    await page.getByText("Deleting", { exact: true }).first().waitFor({ timeout: 8000 });
+  } finally {
+    held.resolve();
+  }
+  await waitForIdleFetches(page);
+  assert.deepEqual(pathRequests(requests, "POST", rolesPath), []);
+  assert.deepEqual(pathRequests(requests, "POST", new URL(bindingsUrl).pathname), []);
+  assert.deepEqual(await roles(), before);
+  assert.deepEqual(await fixture.addedAccessBindings(namespace.id), []);
+});
+
+test("Refresh after reading the policy prevents the retired editor from writing a binding", async (t) => {
+  const { fixture, namespace, page, directCard, bindingsUrl } = await openDirectGrantSave(t);
+  const requests = apiRequests(page, fixture.origin);
+  const held = await saveUntilPolicyRead(t, page, directCard, bindingsUrl);
+  const oldForm = await directCard.locator("form").elementHandle();
+  try {
+    await page.getByRole("button", { name: "Refresh", exact: true }).click();
+    await oldForm.waitForElementState("hidden");
+  } finally {
+    held.resolve();
+  }
+  await directCard.getByLabel("Environment variable", { exact: true }).nth(1).waitFor();
+  await waitForIdleFetches(page);
+  assert.deepEqual(pathRequests(requests, "POST", new URL(bindingsUrl).pathname), []);
+  assert.deepEqual(await fixture.addedAccessBindings(namespace.id), []);
+});
+
+test("session expiry during a direct grant returns to sign-in without granting the next Source", async (t) => {
+  const { fixture, namespace, page, directCard, bindingsUrl, reportsSource } =
+    await openDirectGrantSave(t);
+  const posts: string[] = [];
+  await page.route(bindingsUrl, async (route) => {
+    if (route.request().method() !== "POST") {
+      await route.continue();
+      return;
+    }
+    posts.push(route.request().postDataJSON().resourceId);
+    await route.fulfill(apiErrorResponse(401, "UNAUTHENTICATED", "Sign in again."));
+  });
+  const first = page.waitForResponse(
+    (response) => response.url() === bindingsUrl && response.request().method() === "POST",
+  );
+  await directCard
+    .getByRole("button", { name: "Save direct API credentials", exact: true })
+    .click();
+  assert.equal((await first).status(), 401);
+  await page.getByRole("button", { name: "Sign in", exact: true }).waitFor();
+  await waitForIdleFetches(page);
+  assert.deepEqual(posts, [reportsSource.id]);
+  assert.deepEqual(await fixture.addedAccessBindings(namespace.id), []);
+});
+
+test("a refused direct grant stays distinct from an unanswered grant on the current page", async (t) => {
+  const {
+    fixture,
+    namespace,
+    agent,
+    agentPath,
+    page,
+    directCard,
+    bindingsUrl,
+    reportsSource,
+    archiveSource,
+  } = await openDirectGrantSave(t);
+  let archiveStatus: number | undefined;
+  await page.route(bindingsUrl, async (route) => {
+    if (route.request().method() !== "POST") {
+      await route.continue();
+      return;
+    }
+    if (route.request().postDataJSON().resourceId === reportsSource.id) {
+      await route.fulfill(apiErrorResponse(403, "FORBIDDEN", "Access denied."));
+      return;
+    }
+    // The controller grants Archive, but its successful reply never reaches the editor.
+    const response = await route.fetch();
+    archiveStatus = response.status();
+    await route.fulfill(apiErrorResponse(503, "DEPENDENCY_UNAVAILABLE", "Try again later."));
+  });
+  const replies: number[] = [];
+  page.on("response", (response) => {
+    if (response.url() === bindingsUrl && response.request().method() === "POST") {
+      replies.push(response.status());
+    }
+  });
+  await directCard
+    .getByRole("button", { name: "Save direct API credentials", exact: true })
+    .click();
+  const text = await directCard
+    .getByText(/^Direct API credentials saved, but this Agent’s access to/)
+    .innerText();
+  assert.deepEqual(replies, [403, 503]);
+  assert.equal(archiveStatus, 201);
+  const bindings = await fixture.addedAccessBindings(namespace.id);
+  assert.equal(bindings.length, 1);
+  const [binding] = bindings;
+  assert.ok(binding && "resourceId" in binding);
+  assert.equal(binding.subjectId, agent.servicePrincipalId);
+  assert.equal(binding.resourceKind, "credential_source");
+  assert.equal(binding.resourceId, archiveSource.id);
+  const saved = fixture.fixtureResponse(
+    await fixture.request("GET", agentPath),
+    200,
+    AgentResponse,
+    "read saved Agent after mixed grants",
+  ).data;
+  assert.deepEqual(saved.credentialSources?.slice(-2), [
+    { sourceId: reportsSource.id, environment: "REPORTS_TOKEN" },
+    { sourceId: archiveSource.id, environment: "ARCHIVE_TOKEN" },
+  ]);
+  assert.match(
+    text,
+    /Reports API key is not confirmed\. The request to grant it was refused; an Installation administrator can grant it\./,
+  );
+  assert.match(text, /Reports archive key is not confirmed\. Outcome unknown\./);
+  assert.doesNotMatch(text, /read could not be completed/);
+});
+
+for (const [status, reason] of [
+  [400, "The API refused this request as malformed."],
+  [403, "The request to grant it was refused; an Installation administrator can grant it."],
+  [404, "Resource unavailable in this Namespace."],
+  [409, "The request conflicts with the current state."],
+  [429, "Too many requests. Try again in 17 seconds."],
+] as const) {
+  test(`an interrupted grant body preserves a received ${status} while an unreadable success stays unconfirmed`, async (t) => {
+    let interrupted: ServerResponse | undefined;
+    const { fixture, namespace, page, directCard, bindingsUrl, reportsSource, archiveSource } =
+      await openDirectGrantSave(t, {
+        async onSend(request, reply, payload) {
+          if (request.method !== "POST" || !request.url.endsWith("/iam/access-bindings")) {
+            return payload;
+          }
+          assert.ok(typeof payload === "string");
+          reply.hijack();
+          const headers: Record<string, string | number | string[] | undefined> =
+            reply.getHeaders();
+          // The controller refused the first POST before any write. Vary its wire status to
+          // exercise each definitive refusal. Keep the real 201 on the second POST.
+          assert.ok(reply.statusCode === 403 || reply.statusCode === 201);
+          const wireStatus = reply.statusCode === 403 ? status : reply.statusCode;
+          reply.raw.writeHead(wireStatus, {
+            ...(wireStatus === 429 ? { "retry-after": "17" } : {}),
+            ...headers,
+            "content-length": Buffer.byteLength(payload),
+          });
+          reply.raw.write(payload.slice(0, 10));
+          interrupted = reply.raw;
+          return payload;
+        },
+      });
+    t.after(() => {
+      interrupted?.destroy();
+    });
+    const original = [...fixture.policy.bindings];
+    await page.route(bindingsUrl, async (route) => {
+      if (
+        route.request().method() === "POST" &&
+        route.request().postDataJSON().resourceId === reportsSource.id
+      ) {
+        // Withdraw administration only for the first POST, so the controller really refuses it.
+        fixture.policy.bindings.splice(0);
+      }
+      await route.continue();
+    });
+    const nextHeaders = () =>
+      page.waitForResponse((r) => r.url() === bindingsUrl && r.request().method() === "POST", {
+        timeout: 10000,
+      });
+    const first = nextHeaders();
+    await directCard
+      .getByRole("button", { name: "Save direct API credentials", exact: true })
+      .click();
+    assert.equal((await first).status(), status);
+    fixture.policy.bindings.splice(0, fixture.policy.bindings.length, ...original);
+    const second = nextHeaders();
+    assert.ok(interrupted);
+    interrupted.destroy();
+    assert.equal((await second).status(), 201);
+    assert.ok(interrupted);
+    interrupted.destroy();
+    const text = await directCard
+      .getByText(/^Direct API credentials saved, but this Agent’s access to/)
+      .innerText({ timeout: 10000 });
+    const bindings = await fixture.addedAccessBindings(namespace.id);
+    assert.equal(bindings.length, 1);
+    const [binding] = bindings;
+    assert.ok(binding && "resourceId" in binding);
+    assert.equal(binding.resourceId, archiveSource.id);
+    assert.ok(text.includes(`Reports API key is not confirmed. ${reason}`), text);
+    assert.match(text, /Reports archive key is not confirmed\. Outcome unknown\./);
+  });
+}
 
 test("a direct API credential save with an unknown outcome holds the page until Reload", async (t) => {
   const {

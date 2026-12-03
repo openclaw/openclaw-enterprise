@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
 updated: 2026-12-03
-last_updated_session: authoring-run/2843eebf-3600-483e-b02d-b052743946d5
+last_updated_session: authoring-run/490234e1-0459-40a1-a651-2a7bb20e748b
 ---
 
 # Console Agent editing and runtime requests
@@ -259,10 +259,9 @@ source**. Pending access survives navigation and holds deployment until confirme
 members' unverified grants do not. Administrator Namespace IAM denials also hold deployment.
 Admission remains authoritative; confirmed access does not prove provider readiness.
 
-Direct credential Save rereads the Agent. A direct list unlike the loaded one sends no PATCH
-and asks for **Reload direct API credentials**. After PATCH, `operate` grants (skipped for known members)
-try every Source; failures keep the list saved, name the Sources and leave Save to retry. `401`
-ends the session.
+Direct Save refuses a changed list on reread and asks for **Reload direct API credentials**.
+After PATCH, known members skip grants. Refresh, deletion or session expiry (401) stops further
+requests. The list stays saved and the warning groups Sources by next step.
 
 Authentication and JSON Save preflight 403 call `detail.mts:retireSaveRead`. The shell's
 `onProtectedReadDenied` clears that Agent's scoped drafts and retires its view before
@@ -334,5 +333,7 @@ Moved to [Agent stop and deletion](agent-stop-and-deletion.md#8-confirm-deletion
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-03 12:59: Guard direct grants. (authoring-run/490234e1-0459-40a1-a651-2a7bb20e748b - 02eab1431fb911bed892db6b636d98df20497915)
 
 [Console Agent editing documentation history](agent-editing/history.md) preserves the older dated entries.
