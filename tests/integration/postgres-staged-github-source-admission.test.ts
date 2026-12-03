@@ -43,6 +43,7 @@ import { decodeGitHubAppSourceCredential } from "../../apps/controller/src/drive
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import {
+  ANY_EXECUTABLE,
   isNativeStagedRepositoryRevision,
   type AgentRevision,
   type ComputeRevisionContext,
@@ -3421,15 +3422,17 @@ test(
       ...curl,
       requestPolicy: { type: "http", method: "GET", path },
     });
+    // The public metadata request keeps curl; every process may use the direct route.
+    const directGet = { ...curlGet("/user"), binary: ANY_EXECUTABLE };
     assert.deepEqual(
       admitted.networkAccessPolicy.allowed.filter(({ host }) => host === "api.github.com"),
-      [curlGet("/repos/org-b/app"), curlGet("/user")],
+      [curlGet("/repos/org-b/app"), directGet],
     );
     const direct = admitted.bindings.find(({ consumer }) => consumer.kind === "credential_source");
     assert.deepEqual(
       admitted.injectionPolicies.find(({ bindingRef }) => bindingRef === direct?.bindingRef)
         ?.allowedRequests,
-      [{ ...curlGet("/user"), presentation: { header: "authorization" } }],
+      [{ ...directGet, presentation: { header: "authorization" } }],
     );
     assert.equal(
       secondRevisions[0]!.credentialDeployment?.bindings.find(
