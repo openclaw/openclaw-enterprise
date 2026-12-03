@@ -18,8 +18,10 @@ Read the enforcement boundary below before deploying.
   support from a saved Configuration or a ready Pod.
 - Working native Linux sandbox enforcement in the Harness environment. For
   Kubernetes, follow the [runtime and seccomp setup](../../testing/kubernetes.md).
-  Do not select a SandboxDriver that replaces this policy with external
-  containment unless its policy has independently been verified.
+  The OpenShell SandboxDriver replaces this policy: it drops
+  `appServer.networkProxy` and selects full access, so OpenShell's egress
+  policy, not this allowlist, bounds tools. Select no other replacing
+  SandboxDriver unless its policy has independently been verified.
 - A model available to your credential and supporting Codex hosted search, plus
   the model API key and permission to create a Secret in the current Namespace. Follow [Harness authentication](../../reference/harness-execution.md#harness-authentication)
   for credential authorization and delivery.
@@ -63,7 +65,7 @@ Open **Agents → Create Agent**, choose **Standard Codex**, and supply:
 Select **Use Preset** and review the draft; the API key remains masked. With
 supported Dedicated provisioning, such as Kubernetes, **Create Agent** stores it
 as a Secret in the current Namespace, binds it, grants the Agent `operate` on it,
-creates gateway runtime credentials, and deploys the first revision; check it on
+creates gateway runtime credentials, and deploys the first version; check it on
 the Agent page. Otherwise it saves a draft: follow the
 [credentials and deployment procedure](../../reference/console/create-and-deploy.md#initial-runtime-credentials).
 To bind an API key Secret already in the Namespace, choose **Use existing
@@ -92,7 +94,7 @@ The template grants these exact hostnames with value `allow` under
 | `proxy.golang.org`                         | Go modules and automatic toolchain selection.                                                                                                  |
 | `sum.golang.org`, `storage.googleapis.com` | Automatic Go toolchain checksum verification and redirected archive download.                                                                  |
 
-These hosts were observed on 2026-09-24 while building source revision
+These hosts were observed on 2026-09-24 while building source commit
 `63a70947fed440a875b2e6338d0a22500f9a9f5e` on Linux amd64 with Node 24.16.0,
 pnpm 11.15.1, and Go 1.27.0. A second fresh container repeated the build with
 only these hosts permitted by an HTTPS CONNECT proxy. Both runs started with
@@ -127,7 +129,7 @@ host when Go downloads it through its module proxy.
 
 ## Enforcement boundary
 
-The native bridge requests a workspace-write permission profile with its managed
+Without a SandboxDriver, the native bridge requests a workspace-write permission profile with its managed
 network proxy enabled, `mode: limited`, and the build allowlist above. In Codex
 0.160.0, limited mode passes only `GET`, `HEAD`, and `OPTIONS` requests, so Git
 over HTTPS fails: `git ls-remote` or clone sends a `POST` to `git-upload-pack`
@@ -169,16 +171,20 @@ the checks below. Do not copy a host's general network allowlist.
 
 On your selected runtime, verify all of these through a fresh gateway session:
 
-1. Read effective app-server thread configuration: the named permission profile
-   contains only the listed build hosts, the approval policy is `on-request`, and search is cached.
+1. Check the effective app-server thread configuration. The named permission
+   profile should allow exactly the hostnames you reviewed for this Configuration,
+   with no wildcards or broader grants. For an unchanged Preset, these are the
+   listed build hosts. Confirm that approval is `on-request` and search is cached.
    Inspect the rendered runtime configuration as well as the saved draft. On
    Kubernetes, that is the gateway's `/etc/openclaw/openclaw.json`.
-2. Execute a tool request to a listed package host, then to a known reachable,
-   operator-controlled hostname outside the allowlist. Confirm success for the
-   listed host and native proxy denial for the unlisted host. The Harness log
-   records `CONNECT allowed`, `CONNECT blocked … reason=not_allowed`, or
-   `MITM blocked by method policy`. Attempt direct-IP/proxy-bypass access from
-   the same sandbox. A timeout alone does not establish policy enforcement.
+2. From a sandboxed tool, confirm an HTTPS `GET` succeeds at a known working
+   URL on an approved host. Test each hostname you added with an HTTPS `GET`
+   and check its `CONNECT allowed` entry in the Harness log. Send an HTTPS
+   `GET` to a reachable, operator-controlled hostname outside the allowlist.
+   Require `CONNECT blocked … reason=not_allowed` for that hostname. A `403`
+   or `MITM blocked by method policy` alone does not prove hostname denial.
+   Attempt direct-IP/proxy-bypass access from the same sandbox. A timeout alone
+   does not establish policy enforcement.
 3. Confirm a normal model turn and cached hosted-search result succeed while
    direct web fetch and browser access remain unavailable.
 4. In an isolated test copy, allow one controlled hostname and verify that it
@@ -189,7 +195,3 @@ If the runtime rejects or ignores the network/search fields, stop deployment
 and select compatible images. Do not switch to danger-full-access or live
 search to make it work. A sandbox startup failure requires fixing the runtime
 or seccomp prerequisites.
-
-[Preset integration coverage](../../testing/local.md#standard-codex-preset)
-checks installation and draft creation. It does not substitute for the native
-enforcement and model checks above.

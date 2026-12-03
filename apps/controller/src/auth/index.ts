@@ -1,23 +1,23 @@
 import { isNonEmptyString } from "@openclaw-enterprise/utils";
-import { createHash, createHmac, randomUUID } from "node:crypto";
-import { domainToASCII } from "node:url";
+import { createHmac, randomUUID } from "node:crypto";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { APIError, betterAuth, type Auth, type BetterAuthOptions } from "better-auth";
 import { splitSetCookieHeader } from "better-auth/cookies";
-import { hashPassword } from "better-auth/crypto";
 import { memoryAdapter, type MemoryDB } from "better-auth/adapters/memory";
 import { apiKey } from "@better-auth/api-key";
 import type { ApiKey } from "@better-auth/api-key/types";
-import { parse as parseDomain } from "tldts";
-import type { ServicePrincipal } from "@openclaw-enterprise/contracts";
+import type { AuditEvent, ServicePrincipal } from "@openclaw-enterprise/contracts";
 import {
   NativeIAMDriver,
   createAuthPrincipalSeed,
+  validateAuthAccountPrincipalSeed,
   type AuthPrincipalSeed,
   type AuthPrincipalSeedOptions,
 } from "@openclaw-enterprise/iam";
 import {
+  PostgresCommitOutcomeUnknownError,
   PostgresHumanAuthentication,
+  CallerStateDeniedError,
   ScopeViolationError,
   type HumanAuthenticationActivation,
   type HumanAuthenticationActivationHooks,
@@ -29,21 +29,33 @@ import {
   type SchemaAuthAdapterOptionsV1,
   type PostgresPlatformState,
   type PreparedPasswordAccount,
+  type PlatformUnitOfWork,
 } from "@openclaw-enterprise/occ";
 import type { IAMDriver } from "@openclaw-enterprise/contracts";
 import {
   createHumanLogin,
-  githubLoginConfiguration,
-  githubProviderId,
   googleProviderId,
-  type GitHubLoginConfiguration,
   CALLBACK_DENIALS,
   PASSWORD_DENIAL_AUDIT_UNAVAILABLE,
-} from "./github.ts";
-import type { ExternalProviderName } from "./github.ts";
+} from "./human-login.ts";
+import type { ExternalProviderName } from "./human-login.ts";
 import { googleLoginConfiguration, type GoogleSignInConfiguration } from "./google.ts";
 import { oidcLoginConfiguration, oidcProviderId, type OidcSignInConfiguration } from "./oidc.ts";
+import { resolveOidcEnrollmentPolicy } from "./oidc-enrollment.ts";
 import { sessionBindingKey, sessionKeyHeader, sessionKeyMatches } from "./session-binding.ts";
+import { sessionAuthority } from "./session-authority.ts";
+import { createServiceKeyVerification } from "./service-key-verification.ts";
+import { createServiceKeyMutations, type ServiceKeyAudit } from "./service-keys.ts";
+import { createPasswordSignOut } from "./password-sign-out.ts";
+import { createPasswordSessions } from "./password-sessions.ts";
+import {
+  authLibraryFailureEvent,
+  authLibraryLog,
+  withAuthLogContext,
+  type AuthLibraryOperation,
+  type AuthLogRequest,
+} from "./library-log.ts";
+import { scryptPasswordHasher, type PasswordHasher } from "./password-hasher.ts";
 import { resolveClientAddress, type ClientAddressConfiguration } from "./client-address.ts";
 import {
   SignInRateLimited,
@@ -62,7 +74,6 @@ import {
   type KnownDeviceAccountState,
 } from "./known-device.ts";
 
-export { githubLoginConfiguration, type GitHubLoginConfiguration } from "./github.ts";
 export {
   googleLoginConfiguration,
   type GoogleLoginConfiguration,
@@ -73,6 +84,7 @@ export {
   type OidcLoginConfiguration,
   type OidcSignInConfiguration,
 } from "./oidc.ts";
+export { scryptPasswordHasher, type PasswordHasher } from "./password-hasher.ts";
 
 /**
  * Who may sign in with a password in the guarded profile: every enrolled account
@@ -87,7 +99,6 @@ export type PasswordSlowLaneFloors = Pick<
 >;
 
 export interface HumanLoginConfiguration {
-  readonly github?: GitHubLoginConfiguration;
   readonly google?: GoogleSignInConfiguration;
   readonly oidc?: OidcSignInConfiguration;
   /** Set only for `recovery-only`; absent means every enrolled account keeps its password. */
@@ -109,29 +120,35 @@ export function passwordSignInPolicy(
 }
 
 /**
- * Parses every external sign-in provider. The recovery user ID (still named
- * OCC_AUTH_GITHUB_RECOVERY_USER_ID) seeds the guarded profile, so it is required exactly
+ * Parses every external sign-in provider. The recovery user ID
+ * (OCC_AUTH_RECOVERY_USER_ID) seeds the guarded profile, so it is required exactly
  * when at least one provider is configured. Recovery-only password sign-in needs a
  * provider: without one it would leave only the recovery account able to sign in.
  */
 export function humanLoginConfiguration(
   environment: Readonly<Record<string, string | undefined>>,
 ): HumanLoginConfiguration {
-  const github = githubLoginConfiguration(environment);
+  if (
+    Object.keys(environment).some(
+      (key) => key.startsWith("OCC_AUTH_GITHUB_") && environment[key] !== undefined,
+    )
+  ) {
+    throw new Error(
+      "Direct GitHub sign-in settings are retired. Use OIDC; see docs/guides/deploy/oidc-upgrade.md.",
+    );
+  }
   const google = googleLoginConfiguration(environment);
   const oidc = oidcLoginConfiguration(environment);
-  const recoveryUserId = environment.OCC_AUTH_GITHUB_RECOVERY_USER_ID;
+  const recoveryUserId = environment.OCC_AUTH_RECOVERY_USER_ID;
   const passwordSignIn = passwordSignInPolicy(environment);
-  if (github === undefined && google === undefined && oidc === undefined) {
+  if (google === undefined && oidc === undefined) {
     if (recoveryUserId !== undefined) {
       throw new Error(
-        "External sign-in requires client ID, client secret and recovery user ID for GitHub, Google or OIDC.",
+        "External sign-in requires client ID, client secret and recovery user ID for Google or OIDC.",
       );
     }
     if (passwordSignIn !== "all") {
-      throw new Error(
-        "OCC_AUTH_PASSWORD_SIGN_IN=recovery-only requires GitHub, Google or OIDC sign-in.",
-      );
+      throw new Error("OCC_AUTH_PASSWORD_SIGN_IN=recovery-only requires Google or OIDC sign-in.");
     }
     return {};
   }
@@ -143,7 +160,6 @@ export function humanLoginConfiguration(
     throw new Error("OIDC sign-in requires its provider settings and a recovery user ID.");
   }
   return {
-    ...(github === undefined ? {} : { github }),
     ...(google === undefined ? {} : { google: { ...google, recoveryUserId: recoveryUserId! } }),
     ...(oidc === undefined ? {} : { oidc: { ...oidc, recoveryUserId: recoveryUserId! } }),
     ...(passwordSignIn === "all" ? {} : { passwordSignIn }),
@@ -163,25 +179,38 @@ import type {
 } from "../admission/admission-verifier.ts";
 import { AdmissionFailure, UNTRUSTED_ORIGIN_MESSAGE } from "../admission/admission-verifier.ts";
 import { RequestFailure, unstorableTextFailure } from "../http/errors.ts";
-import { betterAuthIssuer, validHttpBaseURL } from "./configuration.ts";
+import {
+  betterAuthIssuer,
+  deriveSharedCookieDomain,
+  validateAuthSecret,
+  validHttpBaseURL,
+} from "./configuration.ts";
 
-export { betterAuthIssuer, OCC_BETTER_AUTH_ISSUER_PREFIX } from "./configuration.ts";
+export {
+  betterAuthIssuer,
+  deriveSharedCookieDomain,
+  normalizeSharedCookieDomain,
+  hostnameMatchesSharedCookieDomain,
+  OCC_BETTER_AUTH_ISSUER_PREFIX,
+} from "./configuration.ts";
 
-export const OCC_AUTH_COOKIE_PREFIX = "openclaw_occ";
 const LOCAL_PASSWORD_MIN_LENGTH = 12;
 const LOCAL_PASSWORD_MAX_LENGTH = 128;
+export const OCC_AUTH_COOKIE_PREFIX = "openclaw_occ";
 export const OCC_SHARED_AUTH_COOKIE_PREFIX = "openclaw_occ_shared";
 export const OCC_SERVICE_KEY_HEADER = "x-api-key";
 const SERVICE_KEY_CONFIG = "occ-service";
+const serviceKeyVerification = createServiceKeyVerification();
 // The createServiceKey schema allows 1 to 32 characters, which Ajv counts in code points.
 // Better Auth counts UTF-16 units, so its own cap is twice that: a 32-emoji name is 64 units.
 // The schema stays the authority; storage is unbounded text.
 export const SERVICE_KEY_NAME_MAX_LENGTH = 32;
 const SERVICE_KEY_NAME_MAX_UTF16_UNITS = SERVICE_KEY_NAME_MAX_LENGTH * 2;
-const SAFE_COOKIE_DOMAIN =
-  /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 type ControllerPlugins = (
-  ReturnType<typeof apiKey> | ReturnType<typeof createHumanLogin>["plugin"]
+  | ReturnType<typeof apiKey>
+  | ReturnType<typeof createHumanLogin>["plugin"]
+  | ReturnType<typeof createServiceKeyVerification>["plugin"]
+  | ReturnType<typeof createPasswordSignOut>
 )[];
 type ControllerBetterAuth = Auth<BetterAuthOptions & { plugins: ControllerPlugins }>;
 
@@ -193,6 +222,14 @@ export interface ServiceKey {
   readonly expiresAt: string;
 }
 
+interface ServiceKeyIssue {
+  readonly principal: ServicePrincipal;
+  readonly name: string;
+  readonly expiresIn?: number;
+}
+
+type IssuedServiceKey = ServiceKey & { readonly key: string };
+
 export interface ControllerAuthOptions {
   readonly mode: "development" | "production";
   readonly installationId: string;
@@ -200,8 +237,9 @@ export interface ControllerAuthOptions {
   readonly secret: string;
   readonly database?: BetterAuthOptions["database"];
   readonly memoryDatabase?: MemoryDB;
-  readonly secureCookies?: boolean;
-  readonly sharedCookieDomain?: string;
+  readonly agentDomain: string;
+  /** Shared sessions are the default; native exchange keeps the parent session host-only. */
+  readonly sessionMode?: "shared-cookie" | "host-only-exchange";
   readonly humanLogin?: ReturnType<typeof createHumanLogin>;
   /** Trusted proxies whose client-address header keys sign-in admission. */
   readonly clientAddress?: ClientAddressConfiguration;
@@ -220,18 +258,22 @@ export interface ControllerAuthOptions {
    */
   readonly passwordSlowLaneFloors?: PasswordSlowLaneFloors;
   /**
+   * Hashes and verifies every local password. Default `scryptPasswordHasher`; the server
+   * leaves it unset. Tests that do not exercise hashing pass a cheap one built in their own
+   * helpers, so fixtures do not spend a full scrypt per account and sign-in.
+   */
+  readonly passwordHasher?: PasswordHasher;
+  /**
    * The password-only profile's known-device account state (see known-device.ts). Without
-   * it, and without an external provider, entries are bound to the user and a hash of its
-   * stored password hash, read through Better Auth.
+   * it, and without an external provider, no known-device entries are issued.
    */
   readonly knownDeviceState?: KnownDeviceAccountState;
   /**
-   * Password-only profile: audits each password sign-in Better Auth accepted (with the
-   * account) or refused (without it). The guarded profile audits in State itself.
+   * Password-only sign-in refusal observations. PostgreSQL records successful sign-ins in the
+   * State transaction that creates the session.
    */
   readonly passwordSignInAudit?: {
-    accepted(userId: string): Promise<void>;
-    refused(): Promise<void>;
+    refused(requestId: string): Promise<void>;
   };
   /** Receives runtime operational events, such as a sign-in lane entering the slow lane. */
   readonly onOperationalEvent?: (event: Readonly<Record<string, unknown>>) => void;
@@ -253,7 +295,7 @@ export interface PostgresControllerAuthOptions extends Omit<
   readonly pool: SchemaAuthPoolV1;
   readonly state?: PostgresPlatformState;
   readonly iamDriver?: IAMDriver;
-  readonly github?: GitHubLoginConfiguration;
+  readonly defaultUserGroupIds?: readonly string[];
   readonly google?: GoogleSignInConfiguration;
   readonly oidc?: OidcSignInConfiguration;
   /** Guarded profile only: `recovery-only` admits only the recovery account's password. */
@@ -281,6 +323,50 @@ export interface ProvisionAuthAccountInput {
   readonly name?: string;
 }
 
+/** The administrator account writer requires its authority on the creating State unit. */
+export type ProvisionAuthAccount = (
+  seed: AuthPrincipalSeed,
+  auditEvent: AuditEvent,
+  prepared: PreparedAuthAccount,
+  external: { readonly providerId: string; readonly subject: string } | undefined,
+  authority: {
+    readonly holdSession: (unit: PlatformUnitOfWork) => Promise<void>;
+    readonly authorize: (unit: PlatformUnitOfWork) => Promise<AuditEvent>;
+  },
+) => Promise<void>;
+
+export function createPostgresAuthAccountProvisioner({
+  state,
+  installationId,
+}: {
+  readonly state: PostgresPlatformState;
+  readonly installationId: string;
+}): ProvisionAuthAccount {
+  const persistence = new PostgresHumanAuthentication(
+    state,
+    installationId,
+    betterAuthIssuer(installationId),
+  );
+  return async (seed, auditEvent, prepared, external, authority) => {
+    if (
+      authority === undefined ||
+      typeof authority.holdSession !== "function" ||
+      typeof authority.authorize !== "function"
+    ) {
+      throw new ScopeViolationError("Account provisioning requires complete assigning authority.");
+    }
+    await persistence.provisionPasswordAccount(prepared, seed, auditEvent, external, {
+      holdSession: authority.holdSession,
+      authorize: async (unit) => {
+        const currentAuditEvent = await authority.authorize(unit);
+        const current = await state.loadNativeIAMStateInTransaction(unit, installationId);
+        validateAuthAccountPrincipalSeed(seed, current, installationId);
+        return currentAuditEvent;
+      },
+    });
+  };
+}
+
 export {
   AuthAccountRoleInvalidError,
   AuthAccountRoleNotFoundError,
@@ -289,14 +375,12 @@ export {
 } from "@openclaw-enterprise/iam";
 
 export interface ControllerAuth {
+  readonly nativeBrowser?: PostgresHumanAuthentication["nativeBrowser"];
   readonly auth: ControllerBetterAuth;
   readonly issuer: string;
   readonly sessionCookieName: string;
   readonly sharedCookieDomain?: string;
   readonly admissionVerifier: ControllerAdmissionVerifier;
-  readonly githubEnabled: boolean;
-  /** Provider-instance key for GitHub identities; set only while GitHub sign-in is configured. */
-  readonly githubProviderId?: string;
   /** Users this startup's activation left unenrolled (no Principal or not exactly one password). */
   readonly activationSkipped?: readonly string[];
   /** Who may sign in with a password: `recovery-only` only in the guarded profile. */
@@ -306,9 +390,6 @@ export interface ControllerAuth {
    * no identity for a configured provider. They cannot sign in until one is attached.
    */
   readonly withoutExternalIdentity?: readonly string[];
-  githubStart(request: FastifyRequest, reply: FastifyReply): Promise<void>;
-  githubCallback(request: FastifyRequest, reply: FastifyReply): Promise<void>;
-  githubResult(request: FastifyRequest, reply: FastifyReply): Promise<void>;
   readonly googleEnabled: boolean;
   /** Provider-instance key for Google identities; set only while Google sign-in is configured. */
   readonly googleProviderId?: string;
@@ -327,12 +408,6 @@ export interface ControllerAuth {
     userId: string,
     actor: HumanAuthenticationActor,
   ): Promise<HumanAuthenticationAccount>;
-  attachGitHub?(
-    userId: string,
-    subject: string,
-    actor: HumanAuthenticationActor,
-    expectedVersion: number,
-  ): Promise<unknown>;
   attachGoogle?(
     userId: string,
     subject: string,
@@ -383,34 +458,19 @@ export interface ControllerAuth {
   signOut(request: FastifyRequest, reply: FastifyReply): Promise<void>;
   session(request: FastifyRequest, reply: FastifyReply): Promise<void>;
   resolveSession(request: FastifyRequest): Promise<AuthenticatedSession | undefined>;
-  createServiceKey(input: {
-    readonly principal: ServicePrincipal;
-    readonly name: string;
-    readonly expiresIn?: number;
-  }): Promise<ServiceKey & { readonly key: string }>;
+  withSessionAuthority<T>(session: AuthenticatedSession, work: () => Promise<T>): Promise<T>;
+  holdSession(
+    unit: PlatformUnitOfWork,
+    session: AuthenticatedSession,
+    request: FastifyRequest,
+  ): Promise<void>;
+  createServiceKey(input: ServiceKeyIssue): Promise<IssuedServiceKey>;
   getServiceKey(id: string): Promise<ServiceKey | undefined>;
   revokeServiceKey(key: ServiceKey): Promise<void>;
-}
-
-export function normalizeSharedCookieDomain(domain: string | undefined): string | undefined {
-  const trimmed = domain?.trim().replace(/^\./, "").replace(/\.$/, "");
-  if (!isNonEmptyString(trimmed)) {
-    return undefined;
-  }
-  const normalized = domainToASCII(trimmed).toLowerCase();
-  if (!SAFE_COOKIE_DOMAIN.test(normalized)) {
-    throw new Error("OCC_AUTH_COOKIE_DOMAIN must be a DNS parent domain.");
-  }
-  const parsed = parseDomain(normalized, { allowPrivateDomains: true, validateHostname: true });
-  if (parsed.isIp || parsed.domain === null || parsed.publicSuffix === normalized) {
-    throw new Error("OCC_AUTH_COOKIE_DOMAIN must not be a public suffix.");
-  }
-  return normalized;
-}
-
-export function hostnameMatchesSharedCookieDomain(hostname: string, domain: string): boolean {
-  const normalizedHost = domainToASCII(hostname.trim().replace(/\.$/, "")).toLowerCase();
-  return normalizedHost === domain || normalizedHost.endsWith(`.${domain}`);
+  readonly serviceKeyMutations?: {
+    issue(input: ServiceKeyIssue, audit: ServiceKeyAudit): Promise<IssuedServiceKey>;
+    revoke(key: ServiceKey, event: AuditEvent): Promise<boolean>;
+  };
 }
 
 function authHeaders(headers: AdmissionHeaders | FastifyRequest["headers"] | undefined): Headers {
@@ -447,48 +507,11 @@ function sessionHeaders(
   return prepared;
 }
 
-function sessionCookieNames(prefix: string): readonly string[] {
-  return [`${prefix}.session_token`, `__Secure-${prefix}.session_token`];
-}
-
-function activeSessionCookieName(
-  prefix: string,
-  secureOrigin: boolean,
-  humanLogin: boolean,
-): string {
-  const name = `${prefix}.session_token`;
-  if (!secureOrigin) {
-    return name;
-  }
-  return `${humanLogin ? "__Host-" : "__Secure-"}${name}`;
-}
-
-function hostOnlySessionCookieClearance(enabled: boolean, activePrefix: string): readonly string[] {
-  if (!enabled) {
-    return [];
-  }
-  const names = new Set([
-    ...sessionCookieNames(OCC_AUTH_COOKIE_PREFIX),
-    ...sessionCookieNames(activePrefix),
-  ]);
-  return [...names].map((name) => {
-    const secure = name.startsWith("__Secure-") ? "; Secure" : "";
-    return `${name}=; Max-Age=0; Path=/; HttpOnly${secure}; SameSite=Lax`;
-  });
-}
-
-function setAuthHeaders(
-  reply: FastifyReply,
-  headers?: Headers | null,
-  additionalCookies: readonly string[] = [],
-): void {
+function setAuthHeaders(reply: FastifyReply, headers?: Headers | null): void {
   if (!headers) {
-    if (additionalCookies.length > 0) {
-      reply.header("set-cookie", [...additionalCookies]);
-    }
     return;
   }
-  const cookies: string[] = [...additionalCookies];
+  const cookies: string[] = [];
   headers.forEach((value, name) => {
     if (name.toLowerCase() === "set-cookie") {
       cookies.push(...splitSetCookieHeader(value));
@@ -557,8 +580,8 @@ function serviceKeyNameRefusal(error: unknown): boolean {
 
 /** A curated auth endpoint answered 5xx: its database or audit store failed. */
 class AuthDependencyUnavailable extends Error {
-  constructor() {
-    super("Authentication dependency unavailable.");
+  constructor(cause?: unknown) {
+    super("Authentication dependency unavailable.", cause === undefined ? undefined : { cause });
     this.name = "AuthDependencyUnavailable";
   }
 }
@@ -574,12 +597,9 @@ class DenialAuditUnavailable extends Error {
   }
 }
 
-// The Console reason for each GitHub allowlist refusal (RFC-0061), for an attached identity
-// whose account is disabled, for a provider that could not answer, and for a callback that
-// failed inside OCE (`unavailable`). No other value reaches the redirect.
+// Only account disablement and provider unavailability have specific Console reasons.
+// Other callback failures use the generic rejection or unavailable response.
 const callbackReasons: Readonly<Record<(typeof CALLBACK_DENIALS)[number], string>> = {
-  MEMBERSHIP_REQUIRED: "membership",
-  MEMBERSHIP_UNAVAILABLE: "membership-unavailable",
   ACCOUNT_DISABLED: "account-disabled",
   PROVIDER_UNAVAILABLE: "provider-unavailable",
 };
@@ -778,7 +798,96 @@ function safeAuthenticatedSession(response: unknown): AuthenticatedSession | und
   return { id, userId, expiresAt: expiry.toISOString() };
 }
 
+/** What an auth endpoint says when it fails: `refused` for a refusal, `action` names it. */
+interface AuthEndpointFailure {
+  /** The one answer to every refusal, so it says nothing about the account or the factor. */
+  readonly refused: string;
+  /** Names the operation in the outage answer, for example "Sign-in". */
+  readonly action: string;
+}
+
+function waitDuration(seconds: number): string {
+  return seconds === 1 ? "1 second" : `${seconds} seconds`;
+}
+
+// The status already tells a rate limit and an outage apart from a refusal, and Retry-After
+// already carries the wait, so these answers reveal nothing the refusal hides.
+function authFailureMessage(error: unknown, status: number, failure: AuthEndpointFailure): string {
+  // A malformed request names its offending field, as on every API route. Every caller
+  // checks the Origin before it reads any credential, so naming the refused Origin
+  // reveals nothing about the session or password; keep it that way, because the
+  // endpoint's own message would misdirect a CLI user.
+  if (error instanceof RequestFailure) {
+    return error.message;
+  }
+  if (error instanceof AdmissionFailure && error.reason === "untrusted_origin") {
+    return UNTRUSTED_ORIGIN_MESSAGE;
+  }
+  if (status === 429) {
+    // Only the password limiter sets a wait; the external sign-in budgets refill each minute.
+    return error instanceof SignInRateLimited
+      ? `Too many attempts. Wait ${waitDuration(error.retryAfterSeconds)}, then try again.`
+      : "Too many attempts. Wait a minute, then try again.";
+  }
+  if (status === 503) {
+    return `${failure.action} is temporarily unavailable. Try again shortly. If it continues, ask an operator to check the API logs.`;
+  }
+  return failure.refused;
+}
+
+/**
+ * The request an auth library call serves, for its log lines: never the path or query. Reading
+ * it never throws, so logging cannot change an answer.
+ */
+function authLogRequest(request: FastifyRequest): AuthLogRequest | undefined {
+  try {
+    const route = request.routeOptions.url;
+    return {
+      requestId: request.id,
+      method: request.method,
+      ...(route === undefined ? {} : { route }),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+// The curated endpoints runPrivateEndpoint calls, as log operations.
+function privateEndpointOperation(path: string): AuthLibraryOperation {
+  if (path === "/oce/password") {
+    return "sign-in-password";
+  }
+  if (path === "/oce/sign-out") {
+    return "sign-out";
+  }
+  if (path.endsWith("/callback")) {
+    return "provider-callback";
+  }
+  return path.endsWith("/result") ? "provider-result" : "provider-start";
+}
+
+const commitOutcomeUnknownRequests = new WeakSet<FastifyRequest>();
+
+/** Whether an auth endpoint answered 503 after an uncertain PostgreSQL commit outcome. */
+export function isAuthCommitOutcomeUnknown(request: FastifyRequest): boolean {
+  return commitOutcomeUnknownRequests.has(request);
+}
+
+function isCommitOutcomeUnknown(error: unknown): boolean {
+  const seen = new Set<unknown>();
+  let current: unknown = error;
+  while (current !== null && typeof current === "object" && !seen.has(current)) {
+    if (current instanceof PostgresCommitOutcomeUnknownError) {
+      return true;
+    }
+    seen.add(current);
+    current = (current as { readonly cause?: unknown }).cause;
+  }
+  return false;
+}
+
 async function sendAuthEndpoint(
+  operation: AuthLibraryOperation,
   request: FastifyRequest,
   reply: FastifyReply,
   run: () => Promise<{
@@ -787,17 +896,41 @@ async function sendAuthEndpoint(
     readonly status?: number;
   } | null>,
   data: (response: unknown) => unknown,
-  failureMessage: string,
-  additionalCookies: readonly string[] = [],
+  failureText: AuthEndpointFailure,
 ): Promise<void> {
   try {
-    const result = await run();
-    setAuthHeaders(reply, result?.headers, additionalCookies);
+    const result = await withAuthLogContext(operation, authLogRequest(request), run);
+    setAuthHeaders(reply, result?.headers);
     reply.status(result?.status ?? 200).send({
       data: data(result?.response ?? null),
       meta: { requestId: request.id },
     });
   } catch (error) {
+    if (isCommitOutcomeUnknown(error)) {
+      commitOutcomeUnknownRequests.add(request);
+      try {
+        const operationId =
+          (request.routeOptions?.schema as { readonly operationId?: string } | undefined)
+            ?.operationId ?? operation;
+        request.log.error({
+          event: "http.commit_outcome_unknown",
+          requestId: request.id,
+          operationId,
+          code: "COMMIT_OUTCOME_UNKNOWN",
+        });
+      } catch {
+        // A failed diagnostic must never replace the 503 response.
+      }
+      reply.status(503).send({
+        error: {
+          code: "DEPENDENCY_UNAVAILABLE",
+          message:
+            "The operation outcome is unknown. Do not retry automatically; inspect current state before a deliberate new action.",
+        },
+        meta: { requestId: request.id },
+      });
+      return;
+    }
     const failure = authFailure(error);
     if (error instanceof SignInRateLimited) {
       reply.header("retry-after", String(error.retryAfterSeconds));
@@ -805,16 +938,7 @@ async function sendAuthEndpoint(
     reply.status(failure.status).send({
       error: {
         code: failure.code,
-        // A malformed request names its offending field, as on every API route. Every caller
-        // checks the Origin before it reads any credential, so naming the refused Origin
-        // reveals nothing about the session or password; keep it that way, because the
-        // endpoint's own message would misdirect a CLI user.
-        message:
-          error instanceof RequestFailure
-            ? error.message
-            : error instanceof AdmissionFailure && error.reason === "untrusted_origin"
-              ? UNTRUSTED_ORIGIN_MESSAGE
-              : failureMessage,
+        message: authFailureMessage(error, failure.status, failureText),
       },
       meta: { requestId: request.id },
     });
@@ -876,6 +1000,7 @@ export class ControllerAdmissionVerifier implements AdmissionVerifier {
         401,
         "UNAUTHENTICATED",
         "Controller API bearer authentication is disabled.",
+        "authorization_header",
       );
     }
     if (request.requestedScope.installationId !== this.#installationId) {
@@ -883,11 +1008,20 @@ export class ControllerAdmissionVerifier implements AdmissionVerifier {
     }
 
     const headers = authHeaders(request.headers);
+    const logRequest: AuthLogRequest = {
+      requestId: request.requestId,
+      method: request.method,
+      ...(request.route === undefined ? {} : { route: request.route }),
+    };
     // An explicitly supplied key never falls back to a potentially more privileged cookie.
     if (headers.has(OCC_SERVICE_KEY_HEADER)) {
-      const result = await this.#auth.api.verifyApiKey({
-        body: { key: headers.get(OCC_SERVICE_KEY_HEADER)!, configId: SERVICE_KEY_CONFIG },
-      });
+      const result = await withAuthLogContext("verify-api-key", logRequest, () =>
+        serviceKeyVerification.verify(() =>
+          this.#auth.api.verifyApiKey({
+            body: { key: headers.get(OCC_SERVICE_KEY_HEADER)!, configId: SERVICE_KEY_CONFIG },
+          }),
+        ),
+      );
       if (!result.valid || !result.key) {
         throw new AdmissionFailure(401, "UNAUTHENTICATED", "A valid service API key is required.");
       }
@@ -910,12 +1044,14 @@ export class ControllerAdmissionVerifier implements AdmissionVerifier {
       };
     }
 
-    const session = await this.#auth.api.getSession({
-      headers: sessionHeaders(headers, this.#sessionCookieName),
-      query: { disableCookieCache: true, disableRefresh: true },
-      asResponse: false,
-      returnHeaders: true,
-    });
+    const session = await withAuthLogContext("verify-session", logRequest, () =>
+      this.#auth.api.getSession({
+        headers: sessionHeaders(headers, this.#sessionCookieName),
+        query: { disableCookieCache: true, disableRefresh: true },
+        asResponse: false,
+        returnHeaders: true,
+      }),
+    );
     const response = session && "response" in session ? session.response : session;
     const authenticatedSession = safeAuthenticatedSession(response);
     if (authenticatedSession === undefined) {
@@ -962,58 +1098,101 @@ function serviceKeyDetails(
   };
 }
 
+/** Bootstrap-only registration; routine issuance never accepts supplied key material. */
+export async function registerBootstrapServiceKey(
+  options: PostgresControllerAuthOptions,
+  principal: ServicePrincipal,
+  key: string,
+): Promise<ServiceKey> {
+  if (!/^occ_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(key)) {
+    throw new Error(
+      "Bootstrap service key must encode 32 random bytes as unpadded base64url with occ_ prefix.",
+    );
+  }
+  const auth = controllerAuth(
+    { ...options, database: await createOccAuthDatabase(options.pool) },
+    key,
+  );
+  const { key: _plaintext, ...registered } = await auth.createServiceKey({
+    principal,
+    name: "bootstrap-admin",
+  });
+  return registered;
+}
+
 export function createControllerAuth(options: ControllerAuthOptions): ControllerAuth {
+  return controllerAuth(options);
+}
+
+function controllerAuth(
+  options: ControllerAuthOptions & {
+    readonly passwordSessions?: ReturnType<typeof createPasswordSessions>;
+    readonly serviceKeyState?: PostgresPlatformState;
+  },
+  bootstrapKey?: string,
+): ControllerAuth {
   if (options.mode !== "development" && options.mode !== "production") {
     throw new Error("Controller auth requires an explicit runtime mode.");
   }
-  if (!isNonEmptyString(options.secret) || options.secret.length < 32) {
-    throw new Error("OCC_AUTH_SECRET must contain at least 256 bits of secret material.");
-  }
+  validateAuthSecret(options.secret);
   if (!validHttpBaseURL(options.baseURL)) {
     throw new Error("OCC_AUTH_BASE_URL must be an absolute HTTP origin URL.");
   }
 
   const expectedBrowserOrigin = new URL(options.baseURL).origin;
-  const sharedCookieDomain = normalizeSharedCookieDomain(options.sharedCookieDomain);
-  if (
-    sharedCookieDomain !== undefined &&
-    !hostnameMatchesSharedCookieDomain(new URL(expectedBrowserOrigin).hostname, sharedCookieDomain)
-  ) {
-    throw new Error("OCC_AUTH_COOKIE_DOMAIN must contain the OCC_AUTH_BASE_URL host.");
+  const sessionMode = options.sessionMode ?? "shared-cookie";
+  if (sessionMode !== "shared-cookie" && sessionMode !== "host-only-exchange") {
+    throw new Error("Session mode must be shared-cookie or host-only-exchange.");
   }
-  if (
-    sharedCookieDomain !== undefined &&
-    (new URL(options.baseURL).protocol !== "https:" || options.secureCookies === false)
-  ) {
-    throw new Error("OCC_AUTH_COOKIE_DOMAIN requires secure HTTPS session cookies.");
-  }
+  const derivedCookieDomain = deriveSharedCookieDomain(options.baseURL, options.agentDomain);
+  const hostBoundSession = sessionMode === "host-only-exchange";
+  const sharedCookieDomain = hostBoundSession ? undefined : derivedCookieDomain;
   const humanLogin = options.humanLogin;
-  const secureOrigin = new URL(options.baseURL).protocol === "https:";
-  const hostBoundSession = humanLogin !== undefined && secureOrigin;
-  const cookiePrefix =
-    sharedCookieDomain === undefined ? OCC_AUTH_COOKIE_PREFIX : OCC_SHARED_AUTH_COOKIE_PREFIX;
-  const sessionCookieName = activeSessionCookieName(
-    cookiePrefix,
-    secureOrigin,
-    humanLogin !== undefined,
-  );
-  const hostOnlySessionCookieCleanup = hostOnlySessionCookieClearance(
-    sharedCookieDomain !== undefined,
-    cookiePrefix,
-  );
+  const passwordSessions = options.passwordSessions;
+  const serviceKeyMutations =
+    options.serviceKeyState === undefined
+      ? undefined
+      : createServiceKeyMutations(
+          options.serviceKeyState,
+          options.installationId,
+          SERVICE_KEY_CONFIG,
+        );
+  if (
+    hostBoundSession &&
+    (humanLogin?.oidcProviderId === undefined || humanLogin.googleProviderId !== undefined)
+  ) {
+    throw new Error("Host-only exchange requires guarded OIDC sign-in without Google.");
+  }
+  const cookiePrefix = hostBoundSession ? OCC_AUTH_COOKIE_PREFIX : OCC_SHARED_AUTH_COOKIE_PREFIX;
+  const sessionCookieName = `${hostBoundSession ? "__Host-" : "__Secure-"}${cookiePrefix}.session_token`;
   const issuer = betterAuthIssuer(options.installationId);
-  if (humanLogin !== undefined && typeof options.database !== "function") {
+  const withSessionAuthority = sessionAuthority();
+  if (
+    (humanLogin !== undefined ||
+      passwordSessions !== undefined ||
+      serviceKeyMutations !== undefined) &&
+    typeof options.database !== "function"
+  ) {
     throw new Error("The human authentication profile requires its guarded State adapter.");
   }
+  const humanDatabase =
+    typeof options.database === "function"
+      ? (humanLogin?.database(options.database) ??
+        passwordSessions?.database(options.database) ??
+        options.database)
+      : options.database;
+  const database =
+    serviceKeyMutations !== undefined && typeof humanDatabase === "function"
+      ? serviceKeyMutations.database(humanDatabase)
+      : humanDatabase;
+  const passwordHasher = options.passwordHasher ?? scryptPasswordHasher;
   const auth = betterAuth<BetterAuthOptions & { plugins: ControllerPlugins }>({
     appName: "OpenClaw Control Plane",
     baseURL: options.baseURL,
     basePath: "/auth",
     secret: options.secret,
     database:
-      (humanLogin && typeof options.database === "function"
-        ? humanLogin.database(options.database)
-        : options.database) ??
+      database ??
       memoryAdapter(
         options.memoryDatabase ?? {
           user: [],
@@ -1026,8 +1205,17 @@ export function createControllerAuth(options: ControllerAuthOptions): Controller
     ...(humanLogin === undefined
       ? {
           // Credential refusals are Better Auth warnings with no request or account; the
-          // sign-in audit records them instead. Errors still reach the console.
-          logger: { level: "error" },
+          // sign-in audit records them instead. Errors go to the structured log when there
+          // is one (a refused API key as one informational line), else to the console.
+          logger: {
+            level: "error",
+            ...(options.onOperationalEvent === undefined
+              ? {}
+              : { log: authLibraryLog(options.onOperationalEvent) }),
+          },
+          // As in the guarded profile, so the router never prints an unclassified exception to
+          // the console. Nothing on this profile calls the router today, so it changes no response.
+          onAPIError: { throw: true },
         }
       : {
           session: {
@@ -1036,21 +1224,22 @@ export function createControllerAuth(options: ControllerAuthOptions): Controller
             cookieCache: { enabled: false },
           },
           logger: { disabled: true },
-          onAPIError: {
-            onError(error) {
-              // Better Call logs unclassified exceptions even when the auth logger is disabled.
-              throw error instanceof APIError
-                ? error
-                : APIError.fromStatus("SERVICE_UNAVAILABLE", {
-                    message: "Authentication dependency unavailable.",
-                  });
-            },
-          },
+          // Better Call logs an unclassified exception to the console even when the auth
+          // logger is disabled, and since Better Auth 1.7.9 `onAPIError.onError` can only
+          // observe it. Throwing leaves the router without logging; runPrivateEndpoint owns
+          // the error, logs it as one structured line and answers it as a dependency failure.
+          onAPIError: { throw: true },
         }),
+    ...(bootstrapKey === undefined
+      ? {}
+      : { logger: { disabled: true }, onAPIError: { throw: true } }),
     plugins: [
-      ...(humanLogin === undefined ? [] : [humanLogin.plugin]),
+      ...(humanLogin === undefined
+        ? [createPasswordSignOut(passwordSessions?.revoke)]
+        : [humanLogin.plugin]),
       apiKey({
         configId: SERVICE_KEY_CONFIG,
+        ...(bootstrapKey === undefined ? {} : { customKeyGenerator: async () => bootstrapKey }),
         defaultPrefix: "occ_",
         enableMetadata: true,
         enableSessionForAPIKeys: false,
@@ -1059,6 +1248,7 @@ export function createControllerAuth(options: ControllerAuthOptions): Controller
         rateLimit: { enabled: false },
         keyExpiration: { defaultExpiresIn: 30 * 24 * 60 * 60 },
       }),
+      serviceKeyVerification.plugin,
     ],
     emailAndPassword: {
       enabled: true,
@@ -1066,6 +1256,10 @@ export function createControllerAuth(options: ControllerAuthOptions): Controller
       requireEmailVerification: false,
       minPasswordLength: LOCAL_PASSWORD_MIN_LENGTH,
       maxPasswordLength: LOCAL_PASSWORD_MAX_LENGTH,
+      password: {
+        hash: (password) => passwordHasher.hash(password),
+        verify: (input) => passwordHasher.verify(input),
+      },
     },
     trustedOrigins: [options.baseURL],
     rateLimit: { enabled: humanLogin === undefined },
@@ -1078,47 +1272,27 @@ export function createControllerAuth(options: ControllerAuthOptions): Controller
             useSecureCookies: false,
             cookies: { session_token: { name: sessionCookieName } },
           }
-        : {}),
-      ...(sharedCookieDomain === undefined
-        ? {}
-        : { crossSubDomainCookies: { enabled: true, domain: sharedCookieDomain } }),
+        : {
+            useSecureCookies: true,
+            crossSubDomainCookies: { enabled: true, domain: derivedCookieDomain },
+          }),
       defaultCookieAttributes: {
         httpOnly: true,
         path: "/",
         sameSite: "lax",
-        secure:
-          hostBoundSession ||
-          sharedCookieDomain !== undefined ||
-          (options.secureCookies ?? options.mode === "production"),
+        secure: true,
       },
     },
   });
   const api = auth.api;
   // The known-device cookie is host-only (__Host-) whenever the origin is HTTPS. With an
   // external provider its name follows the curated endpoints that issue it.
-  const knownDeviceSecure =
-    humanLogin?.knownDeviceSecure ?? (secureOrigin && options.secureCookies !== false);
+  const knownDeviceSecure = humanLogin?.knownDeviceSecure ?? true;
   // What a known-device entry is bound to: with an external provider, the guarded account
-  // state (versions and enabled state); otherwise the composition's password state.
+  // state (versions and enabled state); otherwise the composition's password state. Without
+  // either, no entry is issued.
   const knownDeviceState: KnownDeviceAccountState =
-    humanLogin?.knownDeviceState ??
-    options.knownDeviceState ??
-    (async (email) => {
-      const found = await (
-        await auth.$context
-      ).internalAdapter.findUserByEmail(email, { includeAccounts: true });
-      const credentials = (found?.accounts ?? []).filter(
-        (account) =>
-          account.providerId === "credential" &&
-          typeof account.password === "string" &&
-          account.password.length > 0,
-      );
-      if (found === null || credentials.length !== 1) {
-        return undefined;
-      }
-      const passwordHash = createHash("sha256").update(credentials[0]!.password!).digest("hex");
-      return `adapter\0${found.user.id}\0${credentials[0]!.id}\0${passwordHash}`;
-    });
+    humanLogin?.knownDeviceState ?? options.knownDeviceState ?? (async () => undefined);
   // Bound fresh proof reads before account access. Signed keys constrain resources only;
   // a refused or failed proof retains those constraints on the ordinary shared lane.
   const knownDeviceReads = keyedAdmission(
@@ -1156,7 +1330,7 @@ export function createControllerAuth(options: ControllerAuthOptions): Controller
         if (humanLogin !== undefined) {
           // The recovery account is the documented way in when a provider is down, so
           // strangers spending its email can slow it but never refuse it.
-          if (humanLogin.isRecoveryEmail(email)) {
+          if (await humanLogin.isRecoveryEmail(email)) {
             return true;
           }
           // Recovery-only: every other password is refused unread, reserved or not.
@@ -1208,6 +1382,7 @@ export function createControllerAuth(options: ControllerAuthOptions): Controller
     }
     return Object.freeze({
       id: preparedId(context, "user"),
+      emailVerified: true,
       email,
       name: accountName({ ...input, email }),
       passwordHash: await context.password.hash(password),
@@ -1229,7 +1404,7 @@ export function createControllerAuth(options: ControllerAuthOptions): Controller
         id: prepared.id,
         email: prepared.email,
         name: prepared.name,
-        emailVerified: true,
+        emailVerified: prepared.emailVerified,
         createdAt: new Date(),
         updatedAt: new Date(),
       },
@@ -1260,7 +1435,7 @@ export function createControllerAuth(options: ControllerAuthOptions): Controller
     const prepared = await prepareAccount(input);
     const context = await auth.$context;
     const created = await context.internalAdapter.createUser(
-      { email: prepared.email, name: prepared.name, emailVerified: true },
+      { email: prepared.email, name: prepared.name, emailVerified: prepared.emailVerified },
       { method: "admin" },
     );
     try {
@@ -1317,13 +1492,31 @@ export function createControllerAuth(options: ControllerAuthOptions): Controller
     if (body !== undefined) {
       headers.set("content-type", "application/json");
     }
-    const response = await auth.handler(
-      new Request(url, {
-        method: request.method,
-        headers,
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      }),
-    );
+    const authRequest = new Request(url, {
+      method: request.method,
+      headers,
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    let response: Response;
+    try {
+      response = await withAuthLogContext(
+        privateEndpointOperation(path),
+        authLogRequest(request),
+        () => auth.handler(authRequest),
+      );
+    } catch (error) {
+      // Better Auth answers its own APIErrors; it throws only an error it cannot classify
+      // (onAPIError.throw), such as a database or audit failure. Its message may hold
+      // dependency detail, so only the operation and its code or class name are logged.
+      try {
+        withAuthLogContext(privateEndpointOperation(path), authLogRequest(request), () =>
+          options.onOperationalEvent?.(authLibraryFailureEvent(error)),
+        );
+      } catch {
+        // Logging never changes the answer.
+      }
+      throw new AuthDependencyUnavailable(error);
+    }
     if (!response.ok) {
       if (response.status === 429) {
         throw APIError.fromStatus("TOO_MANY_REQUESTS", {
@@ -1349,16 +1542,15 @@ export function createControllerAuth(options: ControllerAuthOptions): Controller
 
   // Browser endpoints for one external provider; its absence is a 403 (start/result) or
   // the console error redirect (callback), as before.
-  function externalProviderRoutes(name: "github" | "google" | "oidc", label: string) {
+  function externalProviderRoutes(name: "google" | "oidc", label: string) {
     const configured =
-      name === "github"
-        ? humanLogin?.githubProviderId !== undefined
-        : name === "google"
-          ? humanLogin?.googleProviderId !== undefined
-          : humanLogin?.oidcProviderId !== undefined;
+      name === "google"
+        ? humanLogin?.googleProviderId !== undefined
+        : humanLogin?.oidcProviderId !== undefined;
     return {
       async start(request: FastifyRequest, reply: FastifyReply): Promise<void> {
         await sendAuthEndpoint(
+          "provider-start",
           request,
           reply,
           () => {
@@ -1371,7 +1563,7 @@ export function createControllerAuth(options: ControllerAuthOptions): Controller
             return runPrivateEndpoint(request, `/oce/providers/${name}/start`);
           },
           (value) => value,
-          `${label} sign-in could not be started.`,
+          { refused: `${label} sign-in could not be started.`, action: `${label} sign-in` },
         );
       },
       async callback(request: FastifyRequest, reply: FastifyReply): Promise<void> {
@@ -1404,6 +1596,7 @@ export function createControllerAuth(options: ControllerAuthOptions): Controller
       async result(request: FastifyRequest, reply: FastifyReply): Promise<void> {
         reply.header("cache-control", "no-store");
         await sendAuthEndpoint(
+          "provider-result",
           request,
           reply,
           () => {
@@ -1418,17 +1611,17 @@ export function createControllerAuth(options: ControllerAuthOptions): Controller
             const sessionKey = (value as { readonly sessionKey?: unknown } | null)?.sessionKey;
             return { sessionKey: isNonEmptyString(sessionKey) ? sessionKey : null };
           },
-          `${label} sign-in could not be confirmed.`,
+          { refused: `${label} sign-in could not be confirmed.`, action: `${label} sign-in` },
         );
       },
     };
   }
-  const githubRoutes = externalProviderRoutes("github", "GitHub");
   const googleRoutes = externalProviderRoutes("google", "Google");
   const oidcRoutes = externalProviderRoutes("oidc", "OIDC");
 
   async function signInEmail(request: FastifyRequest, reply: FastifyReply): Promise<void> {
     await sendAuthEndpoint(
+      "sign-in-password",
       request,
       reply,
       async () => {
@@ -1511,33 +1704,25 @@ export function createControllerAuth(options: ControllerAuthOptions): Controller
             if (unstorableEmail !== undefined) {
               throw unstorableEmail;
             }
-            result = await api.signInEmail({
-              body: { ...body, rememberMe: true },
-              headers: authHeaders(request.headers),
-              asResponse: false,
-              returnHeaders: true,
-              returnStatus: true,
-            });
+            const signIn = () =>
+              api.signInEmail({
+                body: { ...body, rememberMe: true },
+                headers: authHeaders(request.headers),
+                asResponse: false,
+                returnHeaders: true,
+                returnStatus: true,
+              });
+            result = await (passwordSessions?.run(request.id, signIn) ?? signIn());
           } catch (error) {
             if (audit !== undefined && countsAsSignInFailure(error)) {
               try {
-                await audit.refused();
+                await audit.refused(request.id);
               } catch (auditError) {
                 // Denial audits fail closed (503), but the wrong password still spends budget.
                 throw new DenialAuditUnavailable(auditError);
               }
             }
             throw error;
-          }
-          if (audit !== undefined) {
-            try {
-              await audit.accepted(result.response.user.id);
-            } catch (error) {
-              // No unaudited session is handed out.
-              const context = await auth.$context;
-              await context.internalAdapter.deleteSession(result.response.token).catch(() => {});
-              throw error;
-            }
           }
           // Only a successful sign-in marks the browser as a known device for this email.
           // Rejections throw; a success leaves the status unset (200).
@@ -1559,23 +1744,29 @@ export function createControllerAuth(options: ControllerAuthOptions): Controller
           ? { authenticated: true, sessionKey }
           : { authenticated: true };
       },
-      "The caller did not provide valid authentication credentials.",
-      hostOnlySessionCookieCleanup,
+      {
+        refused: "The caller did not provide valid authentication credentials.",
+        action: "Sign-in",
+      },
     );
   }
 
   async function signOut(request: FastifyRequest, reply: FastifyReply): Promise<void> {
     await sendAuthEndpoint(
+      "sign-out",
       request,
       reply,
       async () => {
         // Better Auth server API calls skip origin middleware without a Request context.
         requireSessionMutationOrigin(authHeaders(request.headers), expectedBrowserOrigin);
         const headers = sessionHeaders(request.headers, sessionCookieName);
-        if (sessionKeyHeader(headers) !== undefined) {
-          // A pinned tab ends only its own session; a cookie replaced by another
-          // sign-in is neither revoked nor cleared.
-          const current = responseSessionId(
+        const pinnedKey = sessionKeyHeader(headers);
+        let currentSessionId: string | undefined;
+        if (pinnedKey !== undefined || !humanLogin) {
+          if (pinnedKey !== undefined) {
+            requireSessionKey(headers, options.secret, undefined);
+          }
+          currentSessionId = responseSessionId(
             await api.getSession({
               headers,
               query: { disableCookieCache: true, disableRefresh: true },
@@ -1584,34 +1775,46 @@ export function createControllerAuth(options: ControllerAuthOptions): Controller
               returnStatus: false,
             }),
           );
-          if (current === undefined) {
-            throw new AdmissionFailure(401, "UNAUTHENTICATED", "The session key does not match.");
+          if (pinnedKey !== undefined) {
+            // A pinned tab ends only its own session; a cookie replaced by another
+            // sign-in is neither revoked nor cleared.
+            if (currentSessionId === undefined) {
+              throw new AdmissionFailure(401, "UNAUTHENTICATED", "The session key does not match.");
+            }
+            requireSessionKey(headers, options.secret, currentSessionId);
           }
-          requireSessionKey(headers, options.secret, current);
         }
+        // Guarded logout already holds the user in its original State transaction.
         if (humanLogin) {
           return runPrivateEndpoint(request, "/oce/sign-out");
         }
-        return api.signOut({
-          headers,
-          asResponse: false,
-          returnHeaders: true,
-          returnStatus: true,
-        });
+        const signOut = () =>
+          api.signOut({
+            headers,
+            asResponse: false,
+            returnHeaders: true,
+            returnStatus: true,
+          });
+        const revoke = () => passwordSessions?.run(request.id, signOut) ?? signOut();
+        return currentSessionId === undefined
+          ? revoke()
+          : withSessionAuthority(currentSessionId, revoke);
       },
       (response) => response,
-      "The controller session could not be revoked.",
-      hostOnlySessionCookieCleanup,
+      { refused: "The controller session could not be revoked.", action: "Sign-out" },
     );
   }
 
   async function session(request: FastifyRequest, reply: FastifyReply): Promise<void> {
     await sendAuthEndpoint(
+      "session-check",
       request,
       reply,
       async () => {
         const headers = sessionHeaders(request.headers, sessionCookieName);
         requireSessionKey(headers, options.secret, undefined);
+        // An old session check can finish after a fresh sign-in in another tab.
+        // Its response must never clear the new session's browser cookie.
         const result = await api.getSession({
           headers,
           query: { disableCookieCache: true, disableRefresh: true },
@@ -1620,10 +1823,11 @@ export function createControllerAuth(options: ControllerAuthOptions): Controller
           returnStatus: true,
         });
         requireSessionKey(headers, options.secret, responseSessionId(result?.response));
+        result?.headers?.delete("set-cookie");
         return result;
       },
       (response) => safeSessionResponse(response, options.secret),
-      "The controller session could not be resolved.",
+      { refused: "The controller session could not be resolved.", action: "The session check" },
     );
   }
 
@@ -1633,18 +1837,55 @@ export function createControllerAuth(options: ControllerAuthOptions): Controller
     const headers = sessionHeaders(request.headers, sessionCookieName);
     requireSessionKey(headers, options.secret, undefined);
     const session = safeAuthenticatedSession(
-      await api.getSession({
-        headers,
-        query: { disableCookieCache: true, disableRefresh: true },
-        asResponse: false,
-        returnHeaders: false,
-        returnStatus: false,
-      }),
+      await withAuthLogContext("resolve-session", authLogRequest(request), () =>
+        api.getSession({
+          headers,
+          query: { disableCookieCache: true, disableRefresh: true },
+          asResponse: false,
+          returnHeaders: false,
+          returnStatus: false,
+        }),
+      ),
     );
     if (session !== undefined) {
       requireSessionKey(headers, options.secret, session.id);
     }
     return session;
+  }
+
+  async function createServiceKey({
+    principal,
+    name,
+    expiresIn,
+  }: ServiceKeyIssue): Promise<IssuedServiceKey> {
+    // The server-only userId parameter is the plugin's referenceId. It identifies the
+    // existing IAM automation identity and creates no human account or session.
+    let created;
+    try {
+      created = await withAuthLogContext("create-service-key", undefined, () =>
+        api.createApiKey({
+          body: {
+            configId: SERVICE_KEY_CONFIG,
+            userId: principal.id,
+            name,
+            ...(expiresIn === undefined ? {} : { expiresIn }),
+            metadata: {
+              installationId: options.installationId,
+              ...(principal.namespaceId === undefined
+                ? {}
+                : { namespaceId: principal.namespaceId }),
+            },
+          },
+        }),
+      );
+    } catch (error) {
+      throw serviceKeyNameRefusal(error) ? new ServiceKeyNameRefused(error) : error;
+    }
+    const metadata = serviceKeyDetails(created, options.installationId);
+    if (metadata === undefined) {
+      throw new Error("Invalid service key metadata.");
+    }
+    return { ...metadata, key: created.key };
   }
 
   return {
@@ -1673,12 +1914,8 @@ export function createControllerAuth(options: ControllerAuthOptions): Controller
         account,
         seedOptions,
       ),
-    githubEnabled: humanLogin?.githubProviderId !== undefined,
     humanProfile: humanLogin === undefined ? "password" : "guarded",
     passwordSignIn: humanLogin?.passwordSignIn ?? "all",
-    githubStart: githubRoutes.start,
-    githubCallback: githubRoutes.callback,
-    githubResult: githubRoutes.result,
     googleEnabled: humanLogin?.googleProviderId !== undefined,
     googleStart: googleRoutes.start,
     googleCallback: googleRoutes.callback,
@@ -1692,30 +1929,14 @@ export function createControllerAuth(options: ControllerAuthOptions): Controller
     signOut,
     session,
     resolveSession,
-    async createServiceKey({ principal, name, expiresIn }) {
-      // The server-only userId parameter is the plugin's referenceId; no human
-      // account or session is created for this existing IAM automation identity.
-      let created;
-      try {
-        created = await api.createApiKey({
-          body: {
-            configId: SERVICE_KEY_CONFIG,
-            userId: principal.id,
-            name,
-            ...(expiresIn === undefined ? {} : { expiresIn }),
-            metadata: {
-              installationId: options.installationId,
-              ...(principal.namespaceId === undefined
-                ? {}
-                : { namespaceId: principal.namespaceId }),
-            },
-          },
-        });
-      } catch (error) {
-        throw serviceKeyNameRefusal(error) ? new ServiceKeyNameRefused(error) : error;
+    withSessionAuthority: (session, work) => withSessionAuthority(session.id, work),
+    holdSession: async (_unit, session, request) => {
+      const current = await resolveSession(request);
+      if (current?.id !== session.id || current.userId !== session.userId) {
+        throw new CallerStateDeniedError("The assigning session is no longer current.");
       }
-      return { ...serviceKeyDetails(created, options.installationId)!, key: created.key };
     },
+    createServiceKey,
     async getServiceKey(id) {
       const context = await auth.$context;
       const key = await context.adapter.findOne<ApiKey>({
@@ -1738,6 +1959,15 @@ export function createControllerAuth(options: ControllerAuthOptions): Controller
         ],
       });
     },
+    ...(serviceKeyMutations === undefined
+      ? {}
+      : {
+          serviceKeyMutations: {
+            issue: (input: ServiceKeyIssue, audit: ServiceKeyAudit) =>
+              serviceKeyMutations.issue(audit, () => createServiceKey(input)),
+            revoke: serviceKeyMutations.revoke,
+          },
+        }),
   };
 }
 
@@ -1834,7 +2064,7 @@ export async function hashLocalPassword(password: string): Promise<string> {
       `Passwords must contain ${LOCAL_PASSWORD_MIN_LENGTH} to ${LOCAL_PASSWORD_MAX_LENGTH} characters.`,
     );
   }
-  return hashPassword(password);
+  return scryptPasswordHasher.hash(password);
 }
 
 export async function createPostgresControllerAuth(
@@ -1844,18 +2074,27 @@ export async function createPostgresControllerAuth(
     pool,
     state,
     iamDriver,
-    github,
     google,
-    oidc,
+    oidc: configuredOidc,
+    defaultUserGroupIds = [],
     passwordSignIn,
     onWarning,
     onUnmatchedCallback,
     ...controllerOptions
   } = options;
+  const oidc =
+    configuredOidc === undefined
+      ? undefined
+      : {
+          ...configuredOidc,
+          enrollment:
+            configuredOidc.enrollment === undefined
+              ? undefined
+              : resolveOidcEnrollmentPolicy(configuredOidc.enrollment, defaultUserGroupIds),
+        };
   // Sessions from an external provider instance outside this set (removed, or a changed
   // issuer or client ID) stop authenticating; password sessions are unaffected.
   const externalProviderIds = [
-    ...(github === undefined ? [] : [githubProviderId(github)]),
     ...(google === undefined ? [] : [googleProviderId(google)]),
     ...(oidc === undefined ? [] : [oidcProviderId(oidc)]),
   ];
@@ -1866,14 +2105,17 @@ export async function createPostgresControllerAuth(
           state,
           options.installationId,
           betterAuthIssuer(options.installationId),
-          { externalProviderIds },
+          {
+            externalProviderIds,
+            ...(passwordSignIn === undefined ? {} : { passwordSignIn }),
+          },
         );
   // Any external provider activates the guarded profile; all share its recovery user.
-  const recoveryUserId = github?.recoveryUserId ?? google?.recoveryUserId ?? oidc?.recoveryUserId;
+  const recoveryUserId = google?.recoveryUserId ?? oidc?.recoveryUserId;
   const guarded = recoveryUserId !== undefined;
-  const providerLabel = github !== undefined ? "GitHub" : google !== undefined ? "Google" : "OIDC";
+  const providerLabel = google !== undefined ? "Google" : "OIDC";
   if (!guarded && passwordSignIn !== undefined) {
-    throw new Error("Recovery-only password sign-in requires GitHub, Google or OIDC sign-in.");
+    throw new Error("Recovery-only password sign-in requires Google or OIDC sign-in.");
   }
   if (!guarded && persistence && (await persistence.recoveryDesignation())) {
     throw new Error(
@@ -1882,25 +2124,27 @@ export async function createPostgresControllerAuth(
   }
   if (guarded) {
     if (
-      [github, google, oidc].some(
+      [google, oidc].some(
         (provider) => provider !== undefined && provider.recoveryUserId !== recoveryUserId,
       )
     ) {
-      throw new Error("GitHub, Google and OIDC sign-in require the same recovery user ID.");
+      throw new Error("Google and OIDC sign-in require the same recovery user ID.");
     }
     if (!persistence || !(iamDriver instanceof NativeIAMDriver)) {
       throw new Error(
         `${providerLabel} sign-in requires original PostgreSQL State and the native IAM Driver.`,
       );
     }
-    if (options.sharedCookieDomain !== undefined) {
-      throw new Error(
-        `${providerLabel} sign-in supports host-only cookies without shared native administration.`,
-      );
-    }
+
     if (options.mode === "production" && new URL(options.baseURL).protocol !== "https:") {
       throw new Error(`Production ${providerLabel} sign-in requires HTTPS.`);
     }
+  }
+  if (oidc?.enrollment !== undefined) {
+    await persistence!.validateEnrollment({
+      groupIds: oidc.enrollment.groupIds,
+      role: oidc.enrollment.createAccount.role,
+    });
   }
   const humanLogin = !guarded
     ? undefined
@@ -1908,7 +2152,6 @@ export async function createPostgresControllerAuth(
         persistence!,
         {
           recoveryUserId,
-          ...(github === undefined ? {} : { github }),
           ...(google === undefined ? {} : { google }),
           ...(oidc === undefined ? {} : { oidc }),
           ...(passwordSignIn === undefined ? {} : { passwordSignIn }),
@@ -1916,14 +2159,22 @@ export async function createPostgresControllerAuth(
         options.baseURL,
         {
           trustedClientAddress: controllerOptions.clientAddress !== undefined,
+          enrollmentPrincipal: (account, role) =>
+            createAuthPrincipalSeed(
+              options.installationId,
+              betterAuthIssuer(options.installationId),
+              account,
+              role == null ? { grant: "none" } : { roleId: role.id, scope: role.scope },
+            ),
           ...(controllerOptions.onOperationalEvent === undefined
             ? {}
             : { onOperationalEvent: controllerOptions.onOperationalEvent }),
           ...(onUnmatchedCallback === undefined ? {} : { onUnmatchedCallback }),
         },
       );
-  const auth = createControllerAuth({
+  const auth = controllerAuth({
     ...controllerOptions,
+    ...(state === undefined ? {} : { serviceKeyState: state }),
     ...(humanLogin === undefined ? {} : { humanLogin }),
     // Password-only: bind known-device entries to the password method's authentication
     // version, which the database bumps on every password change. The guarded profile's
@@ -1938,9 +2189,16 @@ export async function createPostgresControllerAuth(
     ...(humanLogin !== undefined || persistence === undefined
       ? {}
       : {
+          passwordSessions: createPasswordSessions(persistence),
           passwordSignInAudit: {
-            accepted: (userId: string) => persistence.recordPasswordLogin(userId),
-            refused: () => persistence.recordDenied("INVALID_CREDENTIALS"),
+            refused: (requestId: string) =>
+              persistence.recordDenied(
+                "INVALID_CREDENTIALS",
+                undefined,
+                undefined,
+                undefined,
+                requestId,
+              ),
           },
         }),
     database: await createOccAuthDatabase(pool),
@@ -1961,7 +2219,7 @@ export async function createPostgresControllerAuth(
       onWarning?.({
         event: "authentication.recovery-seed-warning",
         message:
-          "OCC_AUTH_GITHUB_RECOVERY_USER_ID differs from the recorded recovery designation, which is kept.",
+          "OCC_AUTH_RECOVERY_USER_ID differs from the recorded recovery designation, which is kept.",
       });
     }
     activationSkipped = activation.skipped;
@@ -1969,29 +2227,30 @@ export async function createPostgresControllerAuth(
     if (!designation) {
       throw new Error("Recovery designation is unavailable.");
     }
-    // The recovery account's password lane stays admitted under sign-in floods. It follows the
-    // stored designation, never the environment seed, which may name a replaced holder.
-    humanLogin!.designateRecovery(designation.email);
     if (passwordSignIn === "recovery-only") {
       withoutExternalIdentity = await persistence!.accountsWithoutExternalIdentity(
-        [
-          humanLogin!.githubProviderId,
-          humanLogin!.googleProviderId,
-          humanLogin!.oidcProviderId,
-        ].filter((providerId): providerId is string => providerId !== undefined),
+        [humanLogin!.googleProviderId, humanLogin!.oidcProviderId].filter(
+          (providerId): providerId is string => providerId !== undefined,
+        ),
       );
     }
   }
   return {
     ...auth,
+    holdSession: async (unit, session) => {
+      if (guarded) {
+        await persistence!.holdSession(unit, session.userId, session.id);
+      }
+      if (!(await unit.installations.holdAuthenticationSession(session.id, session.userId))) {
+        throw new CallerStateDeniedError("The assigning session is no longer current.");
+      }
+    },
+    ...(guarded && persistence ? { nativeBrowser: persistence.nativeBrowser } : {}),
     ...(activationSkipped.length === 0 ? {} : { activationSkipped }),
     ...(withoutExternalIdentity.length === 0 ? {} : { withoutExternalIdentity }),
     ...(humanLogin === undefined
       ? {}
       : {
-          ...(humanLogin.githubProviderId === undefined
-            ? {}
-            : { githubProviderId: humanLogin.githubProviderId }),
           ...(humanLogin.googleProviderId === undefined
             ? {}
             : { googleProviderId: humanLogin.googleProviderId }),
@@ -2000,23 +2259,6 @@ export async function createPostgresControllerAuth(
             : { oidcProviderId: humanLogin.oidcProviderId }),
           readAccount: (userId: string, actor: HumanAuthenticationActor) =>
             persistence!.readAccount(userId, actor),
-          ...(humanLogin.githubProviderId === undefined
-            ? {}
-            : {
-                attachGitHub: (
-                  userId: string,
-                  subject: string,
-                  actor: HumanAuthenticationActor,
-                  expectedVersion: number,
-                ) =>
-                  persistence!.attachExternal(
-                    userId,
-                    humanLogin.githubProviderId!,
-                    subject,
-                    actor,
-                    expectedVersion,
-                  ),
-              }),
           ...(humanLogin.googleProviderId === undefined
             ? {}
             : {
@@ -2065,18 +2307,19 @@ export async function createPostgresControllerAuth(
             actor: HumanAuthenticationActor,
             expectedVersion: number,
           ) => {
-            const { email, ...replaced } = await persistence!.replaceRecovery(
+            const replaced = await persistence!.replaceRecovery(
               userId,
               principalId,
               expectedCurrentUserId,
               actor,
               expectedVersion,
             );
-            // Move the reserved password lane to the committed holder's email. The email comes
-            // from the replacing transaction, so no later read can fail and leave the old holder
-            // on the lane.
-            humanLogin.designateRecovery(email);
-            return replaced;
+            return {
+              userId: replaced.userId,
+              principalId: replaced.principalId,
+              methodId: replaced.methodId,
+              changed: replaced.changed,
+            };
           },
           enrolAccount: (userId: string, actor: HumanAuthenticationActor) =>
             persistence!.enrolAccount(userId, actor),

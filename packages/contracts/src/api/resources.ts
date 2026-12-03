@@ -1,21 +1,32 @@
+import { SandboxPolicyDecisionSchema } from "../sandbox-policy.ts";
 import { Type } from "typebox";
 import { ComputePreparationFailureEvidenceSchema } from "../compute-preparation.ts";
+import { ConnectionDestinationsSchema } from "./connection-templates.ts";
+import { OAuthScope } from "./oauth.ts";
 
 import {
   AgentId,
   AgentProvisioningWorkId,
+  RepositoryNetworkGrantSchema,
   PresetId,
   PresetTemplateSchema,
   ConfigurationGeneration,
   ConfigurationId,
   ConfigurationKindSchema,
   ConfigurationValues,
+  ConnectionTemplateId,
+  CredentialClientId,
   CredentialSourceConfig,
   CredentialSourceId,
   CredentialSourceReference,
   CredentialSourceSecrets,
   CredentialSourceType,
+  DeviceAuthorizationSessionId,
+  GatewayManagedModeSchema,
+  AgentNetworkProxySchema,
   HarnessExecutionModeSchema,
+  RevisionHarnessSchema,
+  ModelProviderId,
   HarnessAuthBindingSchema,
   AgentCredentialSourcesSchema,
   InstallationId,
@@ -29,14 +40,15 @@ import {
   RepositoryBindingSelectionsSchema,
   RepositoryAccessSchema,
   RevisionId,
+  RequestId,
   ResourceKindSchema,
   SecretBindings,
   SecretId,
   SecretReference,
-  ServiceAccountCredentialSchema,
   ServiceAccountId,
   Timestamp,
   WorkspaceFileName,
+  PluginCatalogHarnessId,
   PluginApprovalModeSchema,
   PluginReviewerSchema,
 } from "./common.ts";
@@ -67,7 +79,7 @@ const RuntimeFailureCauseSchema = Type.Object(
         maxLength: 32,
         pattern: "^[A-Za-z0-9_-]{1,32}$",
         description:
-          "A fixed token for the kind, such as exit-1, signal-SIGKILL, error-ENOBUFS, format, rate_limit, billing, no_model, turn-failed, tool-event, no-reply, json or shape. Never native output.",
+          "A fixed token for the kind, such as exit-1, signal-SIGKILL, error-ENOBUFS, format, rate_limit, billing, no_model, turn-failed, tool-event, no-reply, json or shape. A Codex token ends -attempt2, such as rate_limit-attempt2, when a retried check failed again. Never native output.",
       }),
     ),
   },
@@ -81,7 +93,14 @@ export const AgentDeviceAuthorizationResponse = Type.Object(
   {
     data: Type.Object(
       {
-        source: SecretReference,
+        session: Type.Object(
+          { id: DeviceAuthorizationSessionId, namespaceId: NamespaceId },
+          {
+            additionalProperties: false,
+            description: "Device-login handle for the poll and cancel operations.",
+          },
+        ),
+        source: Type.Optional(CredentialSourceReference),
         status: Type.Union([Type.Literal("pending"), Type.Literal("ready")]),
         verificationUrl: Type.String({ format: "uri" }),
         userCode: Type.String(),
@@ -110,6 +129,53 @@ const PluginCatalogLinkSchema = Type.Object(
   { additionalProperties: false },
 );
 
+const pluginPackageInput = {
+  archiveBase64: Type.String({
+    minLength: 4,
+    maxLength: 4 * Math.ceil((16 * 1024 * 1024) / 3),
+    description: "A base64-encoded plugin or marketplace tar archive, optionally gzip-compressed.",
+  }),
+  marketplaceEntry: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
+};
+const pluginDigest = Type.String({ pattern: "^[a-f0-9]{64}$" });
+export const InspectPluginPackageBody = Type.Object(pluginPackageInput, {
+  additionalProperties: false,
+});
+export const PublishPluginPackageBody = Type.Object(
+  { ...pluginPackageInput, digest: pluginDigest, archiveSha256: pluginDigest },
+  { additionalProperties: false },
+);
+export const PluginPackagePreviewResponse = Type.Object(
+  {
+    data: Type.Object(
+      {
+        name: Type.String(),
+        version: Type.Optional(Type.String()),
+        description: Type.Optional(Type.String()),
+        format: Type.Union([Type.Literal("agent-plugins"), Type.Literal("claude")]),
+        digest: pluginDigest,
+        archiveSha256: pluginDigest,
+        skills: Type.Array(Type.String()),
+        mcpServers: Type.Array(
+          Type.Object(
+            { name: Type.String(), url: Type.String(), bearerEnv: Type.Optional(Type.String()) },
+            { additionalProperties: false },
+          ),
+        ),
+        unsupported: Type.Array(
+          Type.Object(
+            { component: Type.String(), reason: Type.String() },
+            { additionalProperties: false },
+          ),
+        ),
+      },
+      { additionalProperties: false },
+    ),
+    meta: Meta,
+  },
+  { additionalProperties: false },
+);
+
 const PluginCatalogEntrySchema = Type.Object(
   {
     id: Type.String(),
@@ -124,6 +190,7 @@ const PluginCatalogEntrySchema = Type.Object(
     unavailableReason: Type.Optional(Type.String()),
     unavailableHelp: Type.Optional(PluginCatalogLinkSchema),
     selectableWithoutTools: Type.Optional(Type.Boolean()),
+    policyScope: Type.Optional(Type.Literal("enablement_only")),
     tools: Type.Union([
       Type.Null(),
       Type.Array(
@@ -146,12 +213,53 @@ const PluginCatalogEntrySchema = Type.Object(
   { additionalProperties: false },
 );
 
+const PluginCredentialSlotSchema = Type.Object(
+  {
+    pluginId: Type.String(),
+    releaseSha256: Type.String({ pattern: "^[a-f0-9]{64}$" }),
+    id: Type.String(),
+    label: Type.String(),
+    serverUrl: Type.Optional(Type.String()),
+    toolDiscovery: Type.Optional(Type.Literal(true)),
+    issuers: Type.Optional(Type.Array(Type.String())),
+    recipient: Type.Optional(
+      Type.Union([
+        Type.Object(
+          { mode: Type.Literal("manual"), tokenUrl: Type.String() },
+          { additionalProperties: false },
+        ),
+        Type.Object(
+          {
+            mode: Type.Literal("mcp_discovery"),
+            serverUrl: Type.String(),
+            resource: Type.String(),
+          },
+          { additionalProperties: false },
+        ),
+      ]),
+    ),
+    sources: Type.Array(
+      Type.Object({ id: CredentialSourceId, name: Type.String() }, { additionalProperties: false }),
+    ),
+  },
+  { additionalProperties: false },
+);
+
+const SavedPluginCredentialSlotSchema = Type.Object(
+  {
+    ...PluginCredentialSlotSchema.properties,
+    boundSourceId: Type.Optional(CredentialSourceId),
+  },
+  { additionalProperties: false },
+);
+
 export const AgentPluginCatalogResponse = Type.Object(
   {
     data: Type.Object(
       {
         plugins: Type.Array(PluginCatalogEntrySchema),
         nextCursor: Type.Union([Type.String(), Type.Null()]),
+        credentialSlots: Type.Optional(Type.Array(PluginCredentialSlotSchema)),
         setup: Type.Optional(
           Type.Object(
             { message: Type.String(), links: Type.Array(PluginCatalogLinkSchema) },
@@ -207,6 +315,12 @@ const RuntimeEvidenceTimestamp = Type.String({
 const PluginPolicyCapabilitiesSchema = Type.Object(
   {
     driver: Type.Ref("PluginDriverIdentity"),
+    policyScopeByPlugin: Type.Optional(
+      Type.Record(
+        Type.String(),
+        Type.Union([Type.Literal("enablement_only"), Type.Literal("tool_human_approval")]),
+      ),
+    ),
     approvers: Type.Optional(
       Type.Object(
         { agent: Type.Boolean(), plugin: Type.Boolean(), tools: Type.Boolean() },
@@ -245,6 +359,10 @@ export const AgentPluginPolicyCapabilitiesResponse = Type.Object(
       {
         ...PluginPolicyCapabilitiesSchema.properties,
         discoveryCredential: PluginDiscoveryCredentialSchema,
+        hostedCredential: Type.Optional(
+          Type.Union([Type.Literal("codex_account"), Type.Literal("api_key")]),
+        ),
+        credentialSlots: Type.Optional(Type.Array(SavedPluginCredentialSlotSchema)),
       },
       { additionalProperties: false },
     ),
@@ -253,18 +371,78 @@ export const AgentPluginPolicyCapabilitiesResponse = Type.Object(
   { additionalProperties: false },
 );
 
+const CredentialSourceFieldSchema = Type.Object(
+  {
+    name: Type.String({ minLength: 1 }),
+    required: Type.Boolean(),
+    description: Type.Optional(Type.String()),
+    issuerRotated: Type.Optional(Type.Boolean()),
+  },
+  { additionalProperties: false },
+);
+
+const CredentialSourceCatalogSchema = Type.Object(
+  {
+    type: CredentialSourceType,
+    config: Type.Array(CredentialSourceFieldSchema),
+    secrets: Type.Array(CredentialSourceFieldSchema),
+    rotation: Type.Union([Type.Literal("none"), Type.Literal("external"), Type.Literal("refresh")]),
+    deviceAuthorization: Type.Optional(
+      Type.Object({ harnessId: Type.String({ minLength: 1 }) }, { additionalProperties: false }),
+    ),
+    harnessAuth: Type.Optional(
+      Type.Object(
+        {
+          modelProvider: Type.String({ minLength: 1 }),
+          loginMode: Type.Union([
+            Type.Literal("api_key"),
+            Type.Literal("codex_pat"),
+            Type.Literal("chatgptAuthTokens"),
+          ]),
+        },
+        { additionalProperties: false },
+      ),
+    ),
+  },
+  { additionalProperties: false },
+);
+
+const InstallationPluginDiscoverySchema = Type.Object(
+  { credential: PluginDiscoveryCredentialSchema },
+  { additionalProperties: false },
+);
+
 const InstallationCapabilitiesSchema = Type.Object(
   {
+    nativeAdmin: Type.Optional(Type.Literal(true)),
+    deviceAuthorization: Type.Optional(Type.Literal(true)),
+    modelCredentialSourcePresets: Type.Optional(
+      Type.Array(Type.Union([Type.Literal("openai"), Type.Literal("codex-pat")])),
+    ),
+    credentialSources: Type.Optional(
+      Type.Object(
+        { types: Type.Array(CredentialSourceCatalogSchema) },
+        { additionalProperties: false },
+      ),
+    ),
     agentProvisioning: Type.Optional(
       Type.Object(
         { executionModes: Type.Array(HarnessExecutionModeSchema, { minItems: 1, maxItems: 2 }) },
         { additionalProperties: false },
       ),
     ),
-    pluginDiscovery: Type.Optional(
-      Type.Object({ credential: PluginDiscoveryCredentialSchema }, { additionalProperties: false }),
+    pluginCatalogs: Type.Optional(
+      Type.Array(
+        Type.Object(
+          {
+            harnessId: PluginCatalogHarnessId,
+            pluginPolicies: PluginPolicyCapabilitiesSchema,
+            pluginDiscovery: Type.Optional(InstallationPluginDiscoverySchema),
+          },
+          { additionalProperties: false },
+        ),
+      ),
     ),
-    pluginPolicies: Type.Optional(PluginPolicyCapabilitiesSchema),
     nativeWorkers: Type.Optional(
       Type.Object(
         { support: Type.Union([Type.Literal("pinned-runtime"), Type.Literal("custom-image")]) },
@@ -273,6 +451,35 @@ const InstallationCapabilitiesSchema = Type.Object(
           description:
             "Present only when dedicated native OpenClaw can be admitted, and says where its native worker support comes from.",
         },
+      ),
+    ),
+    openclaw: Type.Optional(
+      Type.Object(
+        {
+          executionModes: Type.Array(HarnessExecutionModeSchema, {
+            maxItems: 2,
+            uniqueItems: true,
+            description:
+              "The OpenClaw execution modes this Installation's Sandbox Driver and runtime let an Agent deploy. Agent save refuses Embedded with a selected Sandbox Driver, and Dedicated when the Sandbox Driver's settings refuse it (settingRefusals); it saves Dedicated without a Sandbox Driver that can provision it, which deploy refuses. Empty when no mode can deploy: a selected Sandbox Driver refuses Embedded execution, Dedicated needs one that can provision dedicated OpenClaw with settings that allow it, and a selected Sandbox Driver that is unavailable admits neither.",
+          }),
+          settingRefusals: Type.Optional(
+            Type.Object(
+              { dedicated: Type.Optional(Type.String({ minLength: 1 })) },
+              {
+                additionalProperties: false,
+                description:
+                  "Present when the selected Sandbox Driver can provision a mode missing from executionModes but its settings refuse it. Each value is the message Agent save and deploy return for that mode, naming the setting an operator changes. Absent for other reasons a mode is missing.",
+              },
+            ),
+          ),
+          sandboxDriverUnavailable: Type.Optional(
+            Type.Literal(true, {
+              description:
+                "Present while the selected Sandbox Driver is unavailable. executionModes is then empty until it returns, and Agent save and deploy answer 503 DEPENDENCY_UNAVAILABLE.",
+            }),
+          ),
+        },
+        { additionalProperties: false },
       ),
     ),
   },
@@ -307,6 +514,8 @@ export const NamespaceSchema = Type.Object(
 
 export const AgentSchema = Type.Object(
   {
+    modelProviderId: Type.Optional(ModelProviderId),
+    sandboxPolicyEditing: Type.Optional(Type.Boolean()),
     id: AgentId,
     namespaceId: NamespaceId,
     name: Name,
@@ -316,9 +525,11 @@ export const AgentSchema = Type.Object(
     harnessAuth: Type.Union([HarnessAuthBindingSchema, Type.Null()]),
     credentialSources: Type.Optional(AgentCredentialSourcesSchema),
     executionMode: HarnessExecutionModeSchema,
+    gatewayManagedMode: GatewayManagedModeSchema,
+    networkProxy: Type.Optional(AgentNetworkProxySchema),
+    pluginDriver: Type.Optional(Type.Ref("PluginDriverIdentity")),
     plugins: Type.Optional(Type.Ref("PluginDesiredState")),
     pluginApprovers: Type.Optional(Type.Ref("PluginApprovers")),
-    repositoryBindings: Type.Optional(RepositoryBindingSelectionsSchema),
     repositoryAccess: Type.Optional(RepositoryAccessSchema),
     desiredRuntimeState: Type.Union([Type.Literal("running"), Type.Literal("stopped")]),
     activeRevisionId: Type.Optional(RevisionId),
@@ -334,8 +545,8 @@ const ConfigurationReadErrorSchema = Type.Object(
     field: Type.Union([
       Type.Literal("plugins"),
       Type.Literal("pluginApprovers"),
-      Type.Literal("repositoryBindings"),
       Type.Literal("repositoryAccess"),
+      Type.Literal("networkProxy"),
       Type.Literal("harnessAuth"),
       Type.Literal("credentialSources"),
       Type.Literal("secretBindings"),
@@ -347,7 +558,7 @@ const ConfigurationReadErrorSchema = Type.Object(
 );
 
 const agentReadDescription =
-  "An Agent with readable saved settings, or Agent metadata with configurationReadError (code SAVED_CONFIGURATION_UNREADABLE and the unreadable field). The error variant omits plugins, pluginApprovers, repositoryBindings, repositoryAccess, harnessAuth, and credentialSources.";
+  "An Agent with readable saved settings, or Agent metadata with configurationReadError (code SAVED_CONFIGURATION_UNREADABLE and the unreadable field). The error variant omits pluginDriver, plugins, pluginApprovers, repositoryAccess, networkProxy, harnessAuth, and credentialSources.";
 
 export const AgentReadSchema = Type.Union(
   [
@@ -355,10 +566,11 @@ export const AgentReadSchema = Type.Union(
     Type.Object(
       {
         ...Type.Omit(AgentSchema, [
+          "pluginDriver",
           "plugins",
           "pluginApprovers",
-          "repositoryBindings",
           "repositoryAccess",
+          "networkProxy",
           "harnessAuth",
           "credentialSources",
         ]).properties,
@@ -463,7 +675,7 @@ export const SecretConsumersSchema = Type.Object(
     agents: Type.Array(AgentId, {
       maxItems: SECRET_CONSUMER_LIMIT,
       description:
-        "Readable Agents whose draft, active revision, or pending deployment references the Secret. Each needs a new deployment to receive a rotated value.",
+        "Agents that you can read. Each Agent has a Secret reference in its saved settings, selected Agent revision, or pending deployment. Deploy each Agent again to use a rotated value.",
     }),
     configurations: Type.Array(ConfigurationId, {
       maxItems: SECRET_CONSUMER_LIMIT,
@@ -495,10 +707,29 @@ export const SecretConsumersSchema = Type.Object(
   },
 );
 
+export const SecretCallerPermissionsSchema = Type.Object(
+  {
+    update: Type.Boolean({
+      description:
+        "Whether the selected IAM Driver allows you to replace this Secret's value now (Secret update). Advisory only: lifecycle state or a later authorization decision can still prevent the operation.",
+    }),
+    delete: Type.Boolean({
+      description:
+        "Whether the selected IAM Driver allows you to delete this Secret now (Secret delete). Advisory only: current references, lifecycle state or a later authorization decision can still prevent the operation.",
+    }),
+  },
+  {
+    additionalProperties: false,
+    description:
+      "What the selected IAM Driver allows you to do to this Secret now. Checking it records no authorization denial. Returned by the exact Secret read only.",
+  },
+);
+
 export const SecretDetailSchema = Type.Object(
   {
     ...SecretSchema.properties,
     consumers: SecretConsumersSchema,
+    callerPermissions: SecretCallerPermissionsSchema,
   },
   { additionalProperties: false },
 );
@@ -522,7 +753,7 @@ export const CredentialRefreshStatusSchema = Type.Object(
   {
     additionalProperties: false,
     description:
-      "Token refresh status reported by the selected Credential Refresh Driver for a refresh-type source. It never contains tokens or refresh material.",
+      "Credential refresh status for a refresh-type source. It never contains tokens or refresh material.",
   },
 );
 
@@ -540,28 +771,209 @@ export const CredentialSourceStatusSchema = Type.Object(
   {
     additionalProperties: false,
     description:
-      "Live status reported by the selected Credential Gateway. It never contains credential values.",
+      "Source admission or owner status. For protected sources, ready does not attest an installed enforcing Sandbox; current supervisor evidence is checked separately. Never contains credential values.",
   },
 );
 
-export const CredentialSourceSchema = Type.Object(
+const CredentialSourceState = Type.Union([
+  Type.Literal("registering"),
+  Type.Literal("ready"),
+  Type.Literal("deleting"),
+]);
+
+const CredentialSourceCommon = {
+  id: CredentialSourceId,
+  namespaceId: NamespaceId,
+  name: Name,
+  state: CredentialSourceState,
+  createdAt: Type.String({ format: "date-time" }),
+  ref: CredentialSourceReference,
+  status: Type.Optional(CredentialSourceStatusSchema),
+};
+
+const OAuthConsentCommon = {
+  ownerPrincipalId: Type.String(),
+  requestedScopes: Type.Array(OAuthScope),
+  grantedScopes: Type.Array(OAuthScope),
+  revocationRequestedBy: Type.Optional(Type.String()),
+  revokedAt: Type.Optional(Type.String({ format: "date-time" })),
+};
+
+export const OAuthTemplateSourceConsentSchema = Type.Object(
+  {
+    ...OAuthConsentCommon,
+    kind: Type.Literal("connection_template"),
+    version: Type.Integer({ minimum: 1 }),
+    oauthClientId: Type.String(),
+    issuer: Type.String(),
+    tokenUrl: Type.String(),
+    clientId: Type.String(),
+    destinations: Type.Array(ConnectionDestinationsSchema.items),
+    resource: Type.Optional(Type.String()),
+    mcpServerUrl: Type.Optional(Type.String()),
+  },
+  {
+    additionalProperties: false,
+    description:
+      "Original OAuth consent and non-secret client and provider metadata. It never contains credential material.",
+  },
+);
+
+const CodexAccountText = Type.String({ minLength: 1, maxLength: 512 });
+export const OAuthBuiltinCodexSourceConsentSchema = Type.Object(
+  {
+    ...OAuthConsentCommon,
+    kind: Type.Literal("builtin_codex"),
+    issuer: Type.String(),
+    tokenUrl: Type.String(),
+    clientId: Type.String(),
+    account: Type.Object(
+      {
+        accountId: CodexAccountText,
+        planType: CodexAccountText,
+        isFedramp: Type.Boolean(),
+        userId: Type.Optional(CodexAccountText),
+        email: Type.Optional(CodexAccountText),
+        accountUserId: Type.Optional(CodexAccountText),
+      },
+      { additionalProperties: false },
+    ),
+  },
+  {
+    additionalProperties: false,
+    description:
+      "Authorization for the fixed, server-owned Codex OAuth preset. Never contains tokens.",
+  },
+);
+
+export const OAuthSourceConsentSchema = Type.Union([
+  OAuthTemplateSourceConsentSchema,
+  OAuthBuiltinCodexSourceConsentSchema,
+]);
+
+const DirectCapable = Type.Optional(
+  Type.Boolean({
+    description:
+      "Present in list results for a Source with a Connection Template: the result of list-time checks for a direct API credential binding. `true` when the Source is ready, the selected TokenService instance owns it, and its Template (with active consent, for OAuth) qualifies; `false` otherwise (for example MCP discovery, OAuth without methods on every destination, or a destination not on port 443). It is not an error contract for saving: saving the Agent separately checks `operate` permission on each Source and validates each binding.",
+  }),
+);
+
+export const StaticCredentialSourceSchema = Type.Object(
+  {
+    ...CredentialSourceCommon,
+    state: Type.Union([Type.Literal("ready"), Type.Literal("deleting")]),
+    type: Type.Literal("static"),
+    connectionTemplateId: Type.Optional(ConnectionTemplateId),
+    directCapable: DirectCapable,
+    config: CredentialSourceConfig,
+  },
+  { additionalProperties: false },
+);
+
+export const OAuthCredentialSourceSchema = Type.Union([
+  Type.Object(
+    {
+      ...CredentialSourceCommon,
+      type: Type.Literal("oauth2-refresh-token"),
+      connectionTemplateId: ConnectionTemplateId,
+      directCapable: DirectCapable,
+      consent: OAuthTemplateSourceConsentSchema,
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      ...CredentialSourceCommon,
+      type: Type.Literal("oauth2-refresh-token"),
+      consent: OAuthBuiltinCodexSourceConsentSchema,
+    },
+    { additionalProperties: false },
+  ),
+]);
+
+const GitHubNumericId = Type.String({ pattern: "^[1-9][0-9]{0,15}$" });
+export const GitHubAppInstallationCredentialSourceSchema = Type.Object(
+  {
+    ...CredentialSourceCommon,
+    type: Type.Literal("github-app-installation"),
+    clientId: CredentialClientId,
+    scope: Type.Object(
+      {
+        appId: GitHubNumericId,
+        installationId: GitHubNumericId,
+        repositories: Type.Array(
+          Type.Object(
+            { repositoryId: GitHubNumericId, repository: Type.String({ minLength: 3 }) },
+            { additionalProperties: false },
+          ),
+          { minItems: 1, maxItems: 16 },
+        ),
+        permissions: Type.Record(
+          Type.String(),
+          Type.Union([Type.Literal("read"), Type.Literal("write")]),
+          {
+            minProperties: 1,
+          },
+        ),
+      },
+      { additionalProperties: false },
+    ),
+  },
+  {
+    $id: "GitHubAppInstallationCredentialSource",
+    additionalProperties: false,
+    description: "GitHub App installation Source metadata and requested repository permissions.",
+  },
+);
+
+export const CredentialSourceSchema = Type.Union([
+  StaticCredentialSourceSchema,
+  OAuthCredentialSourceSchema,
+  Type.Object(GitHubAppInstallationCredentialSourceSchema.properties, {
+    additionalProperties: false,
+  }),
+]);
+
+const LegacyCredentialSourceSchema = Type.Object(
   {
     id: CredentialSourceId,
     namespaceId: NamespaceId,
     name: Name,
     type: CredentialSourceType,
-    config: CredentialSourceConfig,
-    secrets: CredentialSourceSecrets,
-    state: Type.Union([
-      Type.Literal("registering"),
-      Type.Literal("ready"),
-      Type.Literal("deleting"),
+    ownerCapability: Type.Union([
+      Type.Literal("credential_gateway"),
+      Type.Literal("credential_proxy"),
     ]),
+    config: CredentialSourceConfig,
+    egress: Type.Optional(
+      Type.Object(
+        {
+          adoption: Type.Union([
+            Type.Literal("live"),
+            Type.Literal("prepared"),
+            Type.Literal("credential_free"),
+          ]),
+          retention: Type.Literal("none"),
+        },
+        {
+          additionalProperties: false,
+          description:
+            "Protected live static, eligible prepared, or explicitly credential-free metadata access. Each profile requires its own grant; missing material never selects credential-free access. Runtime readiness requires current authenticated supervisor evidence.",
+        },
+      ),
+    ),
+    secrets: CredentialSourceSecrets,
+    state: CredentialSourceState,
     ref: CredentialSourceReference,
     status: Type.Optional(CredentialSourceStatusSchema),
   },
   { additionalProperties: false },
 );
+
+const CredentialSourceResultSchema = Type.Union([
+  CredentialSourceSchema,
+  LegacyCredentialSourceSchema,
+]);
 
 export const AgentRuntimeCredentialStatusSchema = Type.Object(
   {
@@ -600,8 +1012,184 @@ export const AgentRuntimeImagesResponse = Type.Object(
   { additionalProperties: false },
 );
 
+// Caller-permission summaries let clients gate controls; the API still authorizes every
+// request. Each flag reports only the primary IAM action of the named operation.
+export const AgentCallerPermissionsResponse = Type.Object(
+  {
+    data: Type.Object(
+      {
+        update: Type.Boolean({
+          description:
+            "Whether the selected IAM Driver allows Agent update now. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation.",
+        }),
+        deploy: Type.Boolean({
+          description:
+            "Whether the selected IAM Driver allows Agent deploy now. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation.",
+        }),
+        operate: Type.Boolean({
+          description:
+            "Whether the selected IAM Driver allows Agent operate (used for Stop) now. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation.",
+        }),
+        delete: Type.Boolean({
+          description:
+            "Whether the selected IAM Driver allows Agent delete now. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation.",
+        }),
+        administer: Type.Boolean({
+          description:
+            "Whether the selected IAM Driver allows Agent administer now, which native admin UI access needs. Advisory only: other required permissions (native admin UI also needs a signed-in console session), lifecycle state, or a later authorization decision can still prevent the operation.",
+        }),
+        configurationUpdate: Type.Boolean({
+          description:
+            "Whether the selected IAM Driver allows update of the Agent's Configuration now, which saving its draft Configuration needs. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation.",
+        }),
+        configurationRead: Type.Boolean({
+          description:
+            "Whether the selected IAM Driver allows read of the Agent's Configuration now, which each Agent update needs. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation.",
+        }),
+        configurationSecretsOperate: Type.Boolean({
+          description:
+            "Whether the selected IAM Driver allows Secret operate now on every Secret that the Agent's Configuration binds. Each Configuration save needs it for the Secrets it binds: the Secrets in its `secretBindings`, or every bound Secret when it omits them. `true` when the Configuration binds no Secret. Reported only to a caller with Configuration read and update; otherwise `false`. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation.",
+        }),
+        configurationSecretsOperateDeniedBindings: Type.Array(Type.String({ minLength: 1 }), {
+          maxItems: 64,
+          description:
+            "The names of the Agent's Configuration Secret bindings whose bound Secret the selected IAM Driver does not allow Secret operate on now, sorted. A Configuration save that submits `secretBindings` needs Secret operate only on the Secrets it submits, so a save that binds each listed name to another Secret does not need it on the Secrets they bind now. A save that omits `secretBindings` keeps every binding. Empty when `configurationSecretsOperate` is `true`, and when it is not reported: reported only to a caller with Configuration read and update. Advisory only: other required permissions, lifecycle state, the Secrets a save binds, or a later authorization decision can still prevent the operation.",
+        }),
+        agentSourcesOperate: Type.Boolean({
+          description:
+            "Whether the selected IAM Driver allows, now, the source grants that each Agent update checks: Secret operate on every Secret that the Agent's Configuration binds and on a Secret Harness authentication source, credential source operate on every credential source the Agent lists or uses for Harness authentication, and ServiceAccount read on a ServiceAccount Harness authentication source. `true` when the Agent and its Configuration bind no source. Reported only to a caller with Agent update and Configuration read whose Agent settings are readable; otherwise `false`. Advisory only: other required permissions, lifecycle state, sources that an update adds, or a later authorization decision can still prevent the operation.",
+        }),
+        sandboxPolicyRead: Type.Boolean({
+          description:
+            "Whether the selected IAM Driver allows read now on the Agent's sandbox policy, which reading its network policy and policy suggestions needs. Advisory only: other required permissions, Sandbox Driver support, or a later authorization decision can still prevent the read.",
+        }),
+        readLogs: Type.Boolean({
+          description:
+            "Whether the selected IAM Driver allows reading the Agent's runtime log text now: Agent `read_logs`, or Agent `administer` when no Restriction denies `read_logs`. Advisory only: other required permissions, Compute Driver support, or a later authorization decision can still prevent the read.",
+        }),
+      },
+      { additionalProperties: false },
+    ),
+    meta: Meta,
+  },
+  { additionalProperties: false },
+);
+
+// Kept apart from the Agent answer, which list pages read for each row: this one reads every
+// readable Secret in the Namespace.
+export const AgentSecretPermissionsResponse = Type.Object(
+  {
+    data: Type.Object(
+      {
+        operateDenied: Type.Array(Type.String({ minLength: 1 }), {
+          description:
+            "The IDs of the Namespace's Secrets that the caller may read but the selected IAM Driver does not allow Secret operate on now, sorted. Binding a Secret to this Agent's Configuration or as its Harness authentication source needs Secret operate on it, and so does deploying a draft that binds it. Empty when it is not reported: reported only to a caller with read on the Namespace and on the Agent's Configuration, and update on the Agent or its Configuration or deploy on the Agent. A caller with deploy but neither update gets only the Secrets the draft binds: its Configuration's Secret bindings and a Secret Harness authentication source. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation.",
+        }),
+        unreadableOperateDenied: Type.Integer({
+          minimum: 0,
+          description:
+            "How many of the Secrets the draft binds the caller may neither read nor Secret operate now: its Configuration's Secret bindings and a Secret Harness authentication source. Deploying the draft needs Secret operate on each. A count only: the caller may not read them, so their IDs are never reported. 0 when it is not reported, under the same conditions as `operateDenied`. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation.",
+        }),
+      },
+      { additionalProperties: false },
+    ),
+    meta: Meta,
+  },
+  { additionalProperties: false },
+);
+
+// Kept apart from the Namespace answer, which every Namespace page reads: this one reads every
+// readable Secret in the Namespace.
+export const NamespaceSecretPermissionsResponse = Type.Object(
+  {
+    data: Type.Object(
+      {
+        operateDenied: Type.Array(Type.String({ minLength: 1 }), {
+          description:
+            "The IDs of the Namespace's Secrets that the caller may read but the selected IAM Driver does not allow Secret operate on now, sorted. Agent creation needs Secret operate on each Secret it binds or uses: its Harness authentication source, its Configuration's Secret bindings, and a directory search Secret. Empty when it is not reported: reported only to a caller who may create an Agent in this Namespace. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation.",
+        }),
+      },
+      { additionalProperties: false },
+    ),
+    meta: Meta,
+  },
+  { additionalProperties: false },
+);
+
+// A member who may create Agents here cannot read the Installation; this answer gives that caller
+// the capabilities the Agent create form needs (RFC-0026).
+export const NamespaceAgentCapabilitiesResponse = Type.Object(
+  {
+    data: Type.Object(
+      {
+        capabilities: Type.Omit(InstallationCapabilitiesSchema, ["agentProvisioning"], {
+          additionalProperties: false,
+          description:
+            "The Installation capabilities that apply to Agent creation in this Namespace, as GET /installation reports them. It includes browser-access availability and omits agentProvisioning, which needs Installation administration.",
+        }),
+      },
+      { additionalProperties: false },
+    ),
+    meta: Meta,
+  },
+  { additionalProperties: false },
+);
+
+export const NamespaceCallerPermissionsResponse = Type.Object(
+  {
+    data: Type.Object(
+      {
+        publishPlugins: Type.Boolean({
+          description: "Whether the caller may publish plugin releases in this Namespace.",
+        }),
+        delete: Type.Boolean({
+          description:
+            "Whether the selected IAM Driver allows deletion of this exact Namespace now. Advisory only: remaining resources, required Preset deletion permissions, or a later authorization decision can still prevent deletion.",
+        }),
+        agents: Type.Object(
+          {
+            create: Type.Boolean({
+              description:
+                "Whether the selected IAM Driver allows Agent creation in this Namespace now. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation.",
+            }),
+          },
+          { additionalProperties: false },
+        ),
+        secrets: Type.Object(
+          {
+            create: Type.Boolean({
+              description:
+                "Whether the selected IAM Driver allows Secret creation in this Namespace now. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation.",
+            }),
+          },
+          { additionalProperties: false },
+        ),
+        installation: Type.Object(
+          {
+            administer: Type.Boolean({
+              description:
+                "Whether the selected IAM Driver allows Installation administer now, which Installation-wide operations such as listing Backends need. The check targets the Installation, not this Namespace. Advisory only: a later authorization decision can still prevent the operation.",
+            }),
+          },
+          { additionalProperties: false },
+        ),
+      },
+      { additionalProperties: false },
+    ),
+    meta: Meta,
+  },
+  { additionalProperties: false },
+);
+
 export const AgentProvisioningStatusSchema = Type.Object(
   {
+    requestId: Type.Optional(
+      Type.String({
+        ...RequestId,
+        description:
+          "The client request ID stored when this job was admitted. Older controllers omit it. The separate meta.requestId identifies the current HTTP request.",
+      }),
+    ),
     workId: Type.String({ minLength: 1, maxLength: 200 }),
     status: Type.Union([
       Type.Literal("queued"),
@@ -628,6 +1216,37 @@ export const AgentProvisioningStatusSchema = Type.Object(
           message: Type.String({ minLength: 1, maxLength: 256 }),
         },
         { additionalProperties: false },
+      ),
+    ),
+    progress: Type.Optional(
+      Type.Object(
+        {
+          phase: Type.Literal("deployment", {
+            description: "Handoff is done; the job waits for its initial deployment.",
+          }),
+          lastAttempt: Type.Union(
+            [
+              Type.Null(),
+              Type.Object(
+                {
+                  at: Timestamp,
+                  code: Type.String({ minLength: 1, maxLength: 64 }),
+                  message: Type.String({ minLength: 1 }),
+                },
+                { additionalProperties: false },
+              ),
+            ],
+            {
+              description:
+                "With `agent_revision:read`, this can report the deployment's named wait. Otherwise it reports the job's own `PROVISIONING_DEPLOYMENT_PENDING`, or null if the job has not recorded that wait. The controller writes the message; a refusal can include a code restricted to uppercase letters, digits, and underscores.",
+            },
+          ),
+        },
+        {
+          additionalProperties: false,
+          description:
+            "Present while a job past handoff is queued or running. The job defers without spending attempts while it waits, so `attemptCount` can stay 0.",
+        },
       ),
     ),
   },
@@ -688,7 +1307,14 @@ export const ServiceAccountSchema = Type.Object(
     name: Name,
     credential: Type.Optional(
       Type.Object(
-        { kind: ServiceAccountCredentialSchema.properties.kind },
+        {
+          kind: Type.Union([
+            Type.Literal("api_key"),
+            Type.Literal("oauth_access_token"),
+            Type.Literal("access_token"),
+          ]),
+          sourceId: Type.Optional(CredentialSourceId),
+        },
         { additionalProperties: false },
       ),
     ),
@@ -706,6 +1332,21 @@ export const BackendSummarySchema = Type.Object(
 
 export const RepositoryOptionSchema = Type.Object(
   {
+    githubAccess: Type.Optional(
+      Type.Object(
+        {
+          ...RepositoryNetworkGrantSchema.properties,
+          repository: Type.String({
+            pattern: "^(?!.*\\.git$)(?:[a-z0-9][a-z0-9-]{0,38}/)?[a-z0-9][a-z0-9._-]{0,99}$",
+          }),
+        },
+        {
+          additionalProperties: false,
+          description:
+            "Maximum repository grant for a native GitHub selection. An installation-relative name is qualified from the selected GitHub Source before saving a network policy.",
+        },
+      ),
+    ),
     repositoryRef: RepositoryBindingSelectionSchema.properties.repositoryRef,
     displayName: Name,
     description: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })),
@@ -740,6 +1381,14 @@ export const InstallationDeploymentInventorySchema = Type.Object(
                 executionMode: AgentSchema.properties.executionMode,
                 activeRevisionId: Type.Optional(RevisionId),
                 deploymentInProgress: Type.Boolean(),
+                repositoryWorkerRestart: Type.Optional(
+                  Type.Union([
+                    Type.Literal("original-worker-required"),
+                    Type.Literal("reverification-supported"),
+                    Type.Literal("not-applicable"),
+                    Type.Literal("unknown"),
+                  ]),
+                ),
               },
               { additionalProperties: false },
             ),
@@ -786,7 +1435,7 @@ export const SecretDetailResponse = Type.Object(
 );
 
 export const CredentialSourceResponse = Type.Object(
-  { data: CredentialSourceSchema, meta: Meta },
+  { data: CredentialSourceResultSchema, meta: Meta },
   {
     $id: "CredentialSourceResponse",
     additionalProperties: false,
@@ -800,12 +1449,12 @@ export const CredentialWithdrawalSchema = Type.Object(
     revisionId: Type.String({
       ...RevisionId,
       description:
-        "The revision whose withdrawal is reported: the active one, unless an earlier revision not yet retired or a later admitted one still has a `pending` withdrawal of the source (one with no attempt queued first). So `revoked` means every revision that may run with the source confirmed it.",
+        "Identifies the Agent revision for the reported withdrawal. This is the selected Agent revision unless another Agent revision that can still run has a `pending` withdrawal for this source. A status read first reports a `pending` withdrawal with no queued or running attempt. `revoked` means every Agent revision that can still run with this source has confirmed withdrawal.",
     }),
     credentialSourceId: CredentialSourceId,
     state: Type.Union([Type.Literal("pending"), Type.Literal("revoked")], {
       description:
-        "`revoked` only after the Credential Gateway confirmed that the revision's placeholders no longer resolve.",
+        "`revoked` only after the Credential Gateway confirms that the Agent revision's placeholders no longer resolve.",
     }),
     requestedBy: Type.String({
       minLength: 1,
@@ -825,7 +1474,7 @@ export const CredentialWithdrawalSchema = Type.Object(
     lastAttemptAt: Type.Optional(Type.String({ format: "date-time" })),
     withdrawalInProgress: Type.Boolean({
       description:
-        "`true` while a withdrawal attempt is queued or running. A `pending` withdrawal with `false` has no attempt queued; unless revision maintenance queues one, send the withdraw request again to retry it.",
+        "`true` while a withdrawal attempt is queued or running. A `pending` withdrawal with `false` has no queued or running attempt. OCC maintenance can queue a new attempt. To request another attempt, send the withdraw request again.",
     }),
   },
   { additionalProperties: false },
@@ -837,7 +1486,7 @@ export const CredentialWithdrawalResponse = Type.Object(
 );
 
 export const CredentialSourceListResponse = Type.Object(
-  { data: Type.Array(CredentialSourceSchema), meta: Meta },
+  { data: Type.Array(CredentialSourceResultSchema), meta: Meta },
   { additionalProperties: false },
 );
 
@@ -954,9 +1603,17 @@ export const BackendListResponse = Type.Object(
 
 export const RepositoryOptionListResponse = Type.Object(
   {
-    data: Type.Array(RepositoryOptionSchema, { maxItems: 1000 }),
+    data: Type.Array(RepositoryOptionSchema, { maxItems: 1001 }),
     meta: Type.Object(
-      { ...Meta.properties, descriptionsPending: Type.Boolean() },
+      {
+        ...Meta.properties,
+        notConfigured: Type.Optional(
+          Type.Literal(true, {
+            description:
+              "Present when the Installation has no repository settings, so no repository credential Driver is selected. `data` is then empty, and Agent save refuses repository bindings with 409 RESOURCE_CONFLICT.",
+          }),
+        ),
+      },
       { additionalProperties: false },
     ),
   },
@@ -984,7 +1641,7 @@ export const RepositoryRevisionStateSchema = Type.Object(
       },
       { additionalProperties: false },
     ),
-    deadlineWallMs: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
+    deadlineWallMs: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
     bindings: RepositoryBindingSelectionsSchema,
   },
   { additionalProperties: false },
@@ -1001,17 +1658,22 @@ export const AgentRevisionSchema = Type.Object(
     configurationKind: ConfigurationKindSchema,
     configurationGeneration: ConfigurationGeneration,
     configuration: ConfigurationValues,
-    harness: Type.Object(
-      {
-        id: Type.String({ minLength: 1 }),
-        version: Type.String({ minLength: 1 }),
-        mode: HarnessExecutionModeSchema,
-      },
-      { additionalProperties: false },
-    ),
+    gatewayManagedMode: Type.Boolean({
+      description:
+        "Gateway managed mode requested for this Agent version. It does not report Gateway runtime state.",
+    }),
+    networkProxy: Type.Optional(AgentNetworkProxySchema),
+    harness: RevisionHarnessSchema,
     compute: Type.Object(
       { id: Type.String({ minLength: 1 }), implementation: Type.String({ minLength: 1 }) },
       { additionalProperties: false },
+    ),
+    sandboxDriverId: Type.Optional(
+      Type.String({
+        minLength: 1,
+        description:
+          "The Sandbox Driver that provisions this version. Absent when the version runs without a Sandbox, so it has no Sandbox log source and records no policy denials.",
+      }),
     ),
     secretDriverId: Type.Optional(Type.String({ minLength: 1 })),
     secretBindings: Type.Optional(SecretBindings),
@@ -1033,13 +1695,36 @@ export const AgentRevisionSchema = Type.Object(
   { additionalProperties: false },
 );
 
+export const FirstDeploymentReceiptSchema = Type.Object(
+  {
+    revisionId: RevisionId,
+    namespaceId: NamespaceId,
+    agentId: AgentId,
+    configurationId: ConfigurationId,
+    configurationGeneration: ConfigurationGeneration,
+    createdAt: Timestamp,
+  },
+  { additionalProperties: false },
+);
+export const FirstDeploymentReceiptResponse = Type.Object(
+  { data: FirstDeploymentReceiptSchema, meta: Meta },
+  { additionalProperties: false },
+);
+export const FirstDeploymentRecoveryResponse = Type.Object(
+  {
+    data: Type.Union([FirstDeploymentReceiptSchema, Type.Null()]),
+    meta: Meta,
+  },
+  { additionalProperties: false },
+);
+
 export const AgentRevisionResponse = Type.Object(
   { data: AgentRevisionSchema, meta: Meta },
   { additionalProperties: false },
 );
 
 const agentRevisionReadDescription =
-  "An immutable revision with readable saved settings, or revision metadata with configurationReadError (code SAVED_CONFIGURATION_UNREADABLE and the unreadable field). The error variant omits saved configuration fields.";
+  "Returns an Agent revision with saved settings that cannot change. If OCC cannot read them, the response omits saved configuration fields and includes `configurationReadError` with code `SAVED_CONFIGURATION_UNREADABLE` and the unreadable field.";
 
 export const AgentRevisionReadSchema = Type.Union(
   [
@@ -1069,10 +1754,75 @@ export const AgentRevisionReadResponse = Type.Object(
   { additionalProperties: false },
 );
 
+// List items omit the native configuration document and other admitted snapshot payloads.
+// They retain the Harness descriptor and any recorded Harness settings; historical rows
+// may predate those settings. Detail reads report unreadable saved configuration.
+export const AgentRevisionSummarySchema = Type.Object(
+  {
+    ...Type.Pick(AgentRevisionSchema, [
+      "id",
+      "namespaceId",
+      "agentId",
+      "revision",
+      "backendId",
+      "configurationId",
+      "configurationGeneration",
+      "networkProxy",
+      "createdAt",
+    ]).properties,
+    harness: Type.Object(
+      {
+        ...RevisionHarnessSchema.properties,
+        overrides: Type.Optional(RevisionHarnessSchema.properties.overrides),
+        configuration: Type.Optional(RevisionHarnessSchema.properties.configuration),
+      },
+      {
+        additionalProperties: false,
+        description:
+          "Older revisions omit overrides and configuration when Harness settings were not recorded.",
+      },
+    ),
+    // The outcome a Versions list marks beside each version (finding 2422).
+    deploymentStatus: Type.Union(
+      [
+        Type.Literal("queued"),
+        Type.Literal("running"),
+        Type.Literal("succeeded"),
+        Type.Literal("failed"),
+        Type.Null(),
+      ],
+      {
+        description:
+          "The status that reading this revision's deployment would report, or `null` when OCC has no deployment record for it.",
+      },
+    ),
+    deploymentErrorCode: Type.Union([Type.String({ minLength: 1 }), Type.Null()], {
+      description:
+        "The `error.code` that reading this revision's deployment would report, or `null` when it reports no error. It tells a failure from a deployment that a newer version or a Stop ended.",
+    }),
+  },
+  {
+    description:
+      "Agent revision metadata with the Harness descriptor and any recorded Harness settings, without the native configuration document. Read this Agent revision for its full saved configuration or a `configurationReadError` when those settings are unreadable.",
+  },
+);
+
 export const AgentRevisionListResponse = Type.Object(
   {
-    data: Type.Array(AgentRevisionReadSchema, { description: agentRevisionReadDescription }),
-    meta: Meta,
+    data: Type.Array(AgentRevisionSummarySchema, {
+      maxItems: 100,
+      description: "Agent revisions that you can read, newest first.",
+    }),
+    meta: Type.Object(
+      {
+        ...Meta.properties,
+        nextCursor: Type.Union([Type.String({ maxLength: 32 }), Type.Null()], {
+          description:
+            "Pass this value as `cursor` to read older Agent revisions. OCC returns a cursor only when it finds an older Agent revision that you can read during this request. A later page can be empty if access changes. `null` means OCC found no older Agent revision that you can read.",
+        }),
+      },
+      { additionalProperties: false },
+    ),
   },
   { additionalProperties: false },
 );
@@ -1088,6 +1838,20 @@ export const AgentDeploymentStatusSchema = Type.Object(
       Type.Literal("succeeded"),
       Type.Literal("failed"),
     ]),
+    repositoryAccess: Type.Optional(
+      Type.Object(
+        {
+          state: Type.Literal("redeploy-required"),
+          code: Type.Literal("REPOSITORY_EXECUTION_REDEPLOY_REQUIRED"),
+          message: Type.String(),
+        },
+        {
+          additionalProperties: false,
+          description:
+            "Present when completed maintenance for this exact revision recorded that repository access requires a new revision. This condition does not change the original deployment result. Absence does not establish current repository access health.",
+        },
+      ),
+    ),
     cleanup: Type.Union(
       [
         Type.Null(),
@@ -1103,7 +1867,7 @@ export const AgentDeploymentStatusSchema = Type.Object(
       ],
       {
         description:
-          "Durable retirement of this exact revision, independent of its deployment outcome. Null means no retirement obligation was registered; succeeded confirms cleanup completed.",
+          "Status of recorded runtime retirement and session disposal for retiring or nonserving Agent revisions. Session disposal reports its current queue state. `null` means there is no applicable work record. `succeeded` means the applicable records show completion at the time of the read.",
       },
     ),
     progress: Type.Union(
@@ -1194,7 +1958,7 @@ export const AgentDeploymentStatusSchema = Type.Object(
       ],
       {
         description:
-          "Null unless deployment failed. A failure contains code, a fixed safe message, and optional allowlisted data. CONVERGENCE_DEADLINE_EXCEEDED may include data.timeoutMs and data.runtimeFailure with bounded startup-failure evidence. RUNTIME_MODEL_PROBE_FAILED may include data.runtimeFailure with the classified cause of the startup model check failure. Native error text is never returned.",
+          "`null` unless deployment failed. A failure contains `code`, a fixed safe message, and optional data with known fields. `CONVERGENCE_DEADLINE_EXCEEDED` can include `data.timeoutMs` and `data.runtimeFailure` with startup failure details. A component, check, or code unknown to the runtime is shown as `UNRECOGNIZED`. `RUNTIME_MODEL_PROBE_FAILED` can include `data.runtimeFailure` with the cause of the failed startup model check. The response never includes native error text.",
       },
     ),
     warnings: Type.Array(
@@ -1321,6 +2085,7 @@ export const RuntimeLogRecordSchema = Type.Union([
         Type.Literal("unknown"),
       ]),
       message: RuntimeMessage,
+      decision: Type.Optional(SandboxPolicyDecisionSchema),
       subsystem: Type.Optional(Type.String({ maxLength: 512 })),
       fields: Type.Optional(
         Type.Record(
@@ -1363,6 +2128,48 @@ export const RuntimeLogRecordSchema = Type.Union([
     { additionalProperties: false },
   ),
 ]);
+
+export const AgentHarnessStatusSchema = Type.Object(
+  {
+    state: Type.Union([
+      Type.Literal("running"),
+      Type.Literal("starting"),
+      Type.Literal("lost"),
+      Type.Literal("unknown"),
+    ]),
+    code: Type.Optional(
+      Type.Union([
+        Type.Literal("SANDBOX_MISSING"),
+        Type.Literal("SANDBOX_DELETING"),
+        Type.Literal("SANDBOX_STOPPED"),
+        Type.Literal("SANDBOX_FAILED"),
+        Type.Literal("HARNESS_EXITED"),
+        Type.Literal("HARNESS_RESTARTING"),
+        Type.Literal("UNAVAILABLE"),
+      ]),
+    ),
+    exitCode: Type.Optional(
+      Type.Integer({
+        minimum: -2147483648,
+        maximum: 2147483647,
+        description: "Present only with HARNESS_RESTARTING: the Harness process's last exit code.",
+      }),
+    ),
+    restarts: Type.Optional(
+      Type.Integer({
+        minimum: 1,
+        maximum: 4294967295,
+        description:
+          "Present only with HARNESS_RESTARTING: the restart number in the current crash loop (1 for a first restart).",
+      }),
+    ),
+  },
+  {
+    additionalProperties: false,
+    description:
+      "The Sandbox Driver reports this provider-owned Harness Sandbox (OpenShell). `lost` means that the Sandbox does not serve this Agent revision. OCC will not restart it. Deploy the Agent again to replace it. `starting` with `HARNESS_RESTARTING` means that the provider is restarting a Harness process that exited.",
+  },
+);
 
 export const AgentRuntimeDescriptionSchema = Type.Object(
   {
@@ -1452,50 +2259,7 @@ export const AgentRuntimeDescriptionSchema = Type.Object(
       ),
       { maxItems: 4 },
     ),
-    harness: Type.Optional(
-      Type.Object(
-        {
-          state: Type.Union([
-            Type.Literal("running"),
-            Type.Literal("starting"),
-            Type.Literal("lost"),
-            Type.Literal("unknown"),
-          ]),
-          code: Type.Optional(
-            Type.Union([
-              Type.Literal("SANDBOX_MISSING"),
-              Type.Literal("SANDBOX_DELETING"),
-              Type.Literal("SANDBOX_STOPPED"),
-              Type.Literal("SANDBOX_FAILED"),
-              Type.Literal("HARNESS_EXITED"),
-              Type.Literal("HARNESS_RESTARTING"),
-              Type.Literal("UNAVAILABLE"),
-            ]),
-          ),
-          exitCode: Type.Optional(
-            Type.Integer({
-              minimum: -2147483648,
-              maximum: 2147483647,
-              description:
-                "Present only with HARNESS_RESTARTING: the Harness process's last exit code.",
-            }),
-          ),
-          restarts: Type.Optional(
-            Type.Integer({
-              minimum: 1,
-              maximum: 4294967295,
-              description:
-                "Present only with HARNESS_RESTARTING: the restart number in the current crash loop (1 for a first restart).",
-            }),
-          ),
-        },
-        {
-          additionalProperties: false,
-          description:
-            "A provider-owned Harness Sandbox (OpenShell) as its Sandbox Driver records it. lost means the Sandbox is not serving this revision and OCC will not restart it; deploy the Agent again to replace it. starting with HARNESS_RESTARTING means the provider is restarting a Harness process that exited.",
-        },
-      ),
-    ),
+    harness: Type.Optional(AgentHarnessStatusSchema),
   },
   { additionalProperties: false },
 );
@@ -1503,6 +2267,24 @@ export const AgentRuntimeDescriptionSchema = Type.Object(
 export const AgentRuntimeResponse = Type.Object(
   { data: AgentRuntimeDescriptionSchema, meta: Meta },
   { $id: "AgentRuntimeResponse", additionalProperties: false },
+);
+
+export const AgentHarnessStatusResponse = Type.Object(
+  {
+    data: Type.Object(
+      {
+        status: Type.Union([Type.Literal("observed"), Type.Literal("unobserved")], {
+          description:
+            "`observed` when OCC read the Sandbox record of the running Agent's active revision. `unobserved` when there is nothing to read: the Agent is stopped, deleting or has no active revision, its Harness is not dedicated, or the selected Sandbox Driver keeps no lifecycle record.",
+        }),
+        revisionId: Type.Optional(RevisionId),
+        harness: Type.Optional(AgentHarnessStatusSchema),
+      },
+      { additionalProperties: false },
+    ),
+    meta: Meta,
+  },
+  { additionalProperties: false },
 );
 
 export const AgentRuntimeLogPageSchema = Type.Object(
@@ -1563,6 +2345,7 @@ export type ServiceAccountWire = Type.Static<typeof ServiceAccountSchema>;
 export type BackendSummaryWire = Type.Static<typeof BackendSummarySchema>;
 export type AgentReadWire = Type.Static<typeof AgentReadSchema>;
 export type AgentRevisionReadWire = Type.Static<typeof AgentRevisionReadSchema>;
+export type AgentRevisionSummaryWire = Type.Static<typeof AgentRevisionSummarySchema>;
 export type AgentReadResponse = Type.Static<typeof AgentReadResponse>;
 export type AgentRevisionReadResponse = Type.Static<typeof AgentRevisionReadResponse>;
 export type AgentWire = Type.Static<typeof AgentSchema>;
@@ -1577,6 +2360,9 @@ export type AgentRevisionWire = Type.Static<typeof AgentRevisionSchema>;
 export type AgentDeploymentStatusWire = Type.Static<typeof AgentDeploymentStatusSchema>;
 export type AgentDeploymentDiagnosticsWire = Type.Static<typeof AgentDeploymentDiagnosticsSchema>;
 export type InstallationResponse = Type.Static<typeof InstallationResponse>;
+export type NamespaceAgentCapabilitiesResponse = Type.Static<
+  typeof NamespaceAgentCapabilitiesResponse
+>;
 export type InstallationDeploymentInventoryResponse = Type.Static<
   typeof InstallationDeploymentInventoryResponse
 >;
@@ -1635,10 +2421,17 @@ export const PresetResponse = Type.Object(
   { data: PresetSchema, meta: Meta },
   { additionalProperties: false },
 );
+// A list item names a Preset without its template (up to 1 MiB); read the exact Preset for it.
+export const PresetSummarySchema = Type.Pick(
+  PresetSchema,
+  ["id", "namespaceId", "name", "createdAt"],
+  { description: "Preset summary without its template. Read the exact Preset for the template." },
+);
 export const PresetListResponse = Type.Object(
-  { data: Type.Array(PresetSchema), meta: Meta },
+  { data: Type.Array(PresetSummarySchema), meta: Meta },
   { additionalProperties: false },
 );
 export type PresetWire = Type.Static<typeof PresetSchema>;
+export type PresetSummaryWire = Type.Static<typeof PresetSummarySchema>;
 export type PresetResponse = Type.Static<typeof PresetResponse>;
 export type PresetListResponse = Type.Static<typeof PresetListResponse>;

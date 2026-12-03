@@ -1,0 +1,96 @@
+# Tool, approval, and send audit
+
+Use the [Agent audit API](audit-log.md#read-an-agents-audit-events) to trace
+tool calls, policy reviews, network decisions, and authorized sends. See
+[Agent runtime activity](audit-log.md#agent-runtime-activity) for session, turn,
+and model records.
+
+## Tools, approvals, and policy
+
+Follow a tool call by revision, session, turn, and `toolCallId` (for example, a
+[hosted MCP plugin](plugins-configure.md#configure-a-hosted-mcp-plugin) set to
+**Every action** approval). Without a verified turn, a managed MCP call carries
+revision scope only; without a verified native ID, its `local-` ID groups one
+dispatch. Each action carries the `openclaw.runtime.` prefix.
+
+| Action                   | Recorded fact                                                                                    |
+| ------------------------ | ------------------------------------------------------------------------------------------------ |
+| `tool_call.requested`    | Caller requested the named tool.                                                                 |
+| `policy.decided`         | Policy allowed, required review, or refused the request.                                         |
+| `approval.requested`     | Review opened (`approvalId`).                                                                    |
+| `approval.resolved`      | Review decision (human decisions may include `reviewerId`).                                      |
+| `tool_attempt.admitted`  | OCC saved admission; later checks can still refuse execution.                                    |
+| `tool_attempt.started`   | Managed policy began dispatch, or the runtime reported start.                                    |
+| `tool_attempt.completed` | Outcome for that `attemptId`.                                                                    |
+| `tool_content.linked`    | Eligible history link; read via the [content request](audit-log.md#open-the-message-for-a-turn). |
+
+`observedBy` names the reporter: `managed_mcp` (managed MCP policy),
+`gateway_hook` (pre-dispatch check), or `runtime` (runtime observations; the
+only source permitted to emit automatic reviews). Missing admission or
+completion leaves the outcome unknown. Duplicate native attempts record a
+`gateway_tool_audit` denial unless aborted, leaving the original running. Human
+decisions come from OpenClaw’s private decision event or the managed MCP
+approval dialog (shared credentials cannot identify a human). Native call IDs
+are caller-supplied; Codex omits internal tool retries.
+
+- **Embedded OpenClaw and dedicated Codex:** turn-scoped calls wait for durable
+  `tool_attempt.admitted` (managed MCP also requires durable request, policy,
+  and approval writes) and fail closed when OCC cannot write, including past the
+  90 % [headroom tier](audit-log.md#manage-audit-storage).
+- **Dedicated OpenClaw workers:** Sandbox shell, file, browser, and computer
+  tools skip the Gateway hook, report asynchronously (`runtime`), and run during
+  audit outages. Gateway-hosted tools (`sessions_spawn`) and managed MCP stay
+  gated. Wrapper Code Mode `exec` starts are omitted only on dedicated OpenClaw
+  workers; inner tool calls keep separate records.
+
+Automatic reviews set `reviewTrigger` (`unavailable` when omitted, including
+Codex Guardian). Identical automatic verdicts deduplicate; a `classifierReason`
+link appears only when one matching automatic `approval.resolved` row exists for
+that revision, call, tool, and `approvalId` with matching status and no conflict.
+
+## Linked tool content and filtering
+
+With direct `read_audit` and `read_audit_content` grants on the Agent, fetch
+`tool_content.linked` fields via the
+[content request](audit-log.md#open-the-message-for-a-turn):
+
+- **`arguments`:** `path` for file tools (`read`, `write`, `edit`, `delete`,
+  `read_file`, `write_file`, `delete_file`), or simple file commands (`cat`,
+  `ls`, `head`, `tail`, `stat`, `wc`, `pwd`, `rm`, `touch`, `mkdir`, `rmdir`,
+  `cp`, `mv`, plus Codex `bash -c` wrappers) and optional `cwd` for `exec`
+  (Codex `bash`/`exec_command` normalize to `exec`).
+- **`classifierReason`:** trimmed rationale from a terminal automatic review
+  (`approved`, `denied`, `timed_out`, `aborted`) in the last 16 reviews on a
+  `toolResult`, max 2,000 UTF-16 code units.
+
+Fields are capped at 4 KiB (UTF-8), checked raw and NFKC-normalized (after
+`Denied: `), and withheld when matching:
+
+- `[A-Za-z0-9+_-]{20,}` mixing case and digits; 32–64-char hex keys mixing
+  letters and digits; or non-path ≥36-char base64 tokens with ≤2 `/` (AWS-style
+  keys) mixing case and digits.
+- Bearer/Basic headers, PEM private-key headers, prefixed API tokens, or control
+  characters.
+- Credential words (`password`, `passwd`, `secret`, `token`, `api key`,
+  `access key`, `private key`) in prose, or credential substrings in paths or
+  commands (e.g. `api_token.txt`).
+- URLs (`scheme://`), flags other than `--help`/`--version`, or structured,
+  escaped, or URL-encoded delimiters (`:`, `=`, `{`, `}`, `["`, `['`, escapes,
+  `%22`/`%27`/`%3a`/`%3d`/`%5c`/`%7b`/`%7d`, colon lookalikes).
+
+No filter catches every secret in prose; restrict `read_audit_content`. A file
+path does not prove Sandbox access succeeded.
+
+<a id="recover-local-tool-audit-state"></a>
+
+On `Runtime audit could not start`, the Gateway refuses gated tools (worker
+Sandbox tools still run). Fix the queue directory or permissions and restart;
+see [Recover delayed runtime events](audit-log.md#recover-delayed-runtime-events).
+
+## Network decisions and external sends
+
+The optional [OpenShell exporter](openshell-audit.md) reports network decisions
+after enforcement for enrolled Sandboxes; outages can leave gaps. OCC commits
+`repository_send` (`receiptId`) and `egress_send` (`senderId`,
+`senderGeneration`, `instanceId`, `useId`, `attemptId`) authorization with the
+receipt; check the receipt owner for outcomes.

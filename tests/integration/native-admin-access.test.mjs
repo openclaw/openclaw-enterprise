@@ -1,36 +1,60 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:https";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { getCACertificates, setDefaultCACertificates } from "node:tls";
 import test from "node:test";
 
+import defaultCodexPreset from "../../deploy/presets/default-codex.json" with { type: "json" };
 import { deriveNativeAdminHost } from "../../apps/controller/src/gateway/native-admin.ts";
-import { createControllerAuth } from "../../apps/controller/src/auth/index.ts";
-import { createFastifyApp } from "../../apps/controller/src/index.ts";
-import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
-import { resolveApprovedHarness } from "../../apps/controller/src/composition/production-harness.ts";
-import { createOccLogger } from "../../apps/controller/src/logging.ts";
+import { assertApiError } from "../helpers/api-error.ts";
 import {
-  InMemoryPlatformState,
-  NoActiveAgentRevisionError,
-  OpenClawController,
-  ResourceConflictError,
-} from "../../packages/occ/src/index.ts";
-import { signInToControllerApp } from "../helpers/auth-session.mjs";
-import { createConsoleAppFixture } from "../helpers/console-app.mjs";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+  authBaseURL,
+  createNativeAdminSetup,
+  createSiblingAgent,
+  nativeAuthority,
+  nativeDomain,
+  nativeStatus,
+  publicOrigin,
+} from "./native-admin-access-fixture.ts";
+import { grantRole } from "../helpers/iam-grants.ts";
+import { signInToControllerApp } from "../helpers/auth-session.ts";
+import { createConsoleAppFixture, denialsDuring } from "../helpers/console-app.mjs";
+import { createReadyComputeDriver } from "../helpers/development.ts";
+import {
+  createHarnessConfiguration,
+  withNativeAdminGateway,
+} from "../helpers/harness-configuration.ts";
+import { sharedRsaPrivateKeyPem } from "../fixtures/repository-credentials/shared-keys.ts";
+import { selfSigned } from "../helpers/certificates.ts";
+import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
+import { registerNativeAdminHttpIntegrityCases } from "./native-admin-http-integrity-cases.ts";
+import {
+  registerNativeAdminSessionOriginCases,
+  registerNativeAdminSessionRecoveryCase,
+  registerNativeAdminSharedCookieCases,
+} from "./native-admin-shared-session-cases.ts";
+import {
+  continueNativeAdminProxyCase,
+  registerNativeAdminAvailabilityCases,
+  registerNativeAdminCopiedLinkCase,
+  registerNativeAdminDeniedBackCase,
+  registerNativeAdminHostResolutionCase,
+  registerNativeAdminRevisionDecodingCase,
+} from "./native-admin-browser-access-cases.ts";
+import {
+  errorRecord,
+  registerNativeAdminAuthorityStatusCase,
+  registerNativeAdminExplicitStopCase,
+  registerNativeAdminPresetCase,
+  registerNativeAdminProxyCase,
+} from "./native-admin-authority-cases.ts";
+import { registerNativeAdminComputeOwnerCases } from "./native-admin-compute-owner-cases.ts";
+import { OpenClawController } from "../../packages/occ/src/index.ts";
 
-const cookieDomain = "oce.example.test";
-const nativeDomain = `agents.${cookieDomain}`;
-const publicOrigin = `https://console.${cookieDomain}`;
-const authBaseURL = `https://console.${cookieDomain}`;
 const nativeGatewayApiKey = `native-gateway-private-key-${randomUUID()}`;
 
+/** @param {string} installationId @param {string} namespaceId @param {string} agentId @param {string} [domain] @param {string} [origin] */
 function nativeOriginForAgent(
   installationId,
   namespaceId,
@@ -43,88 +67,150 @@ function nativeOriginForAgent(
   return `${publicUrl.protocol}//${publicUrl.host}`;
 }
 
+/** @param {string} nativeOrigin */
 function nativeAdminHarnessConfiguration(nativeOrigin) {
-  const configuration = createHarnessConfiguration("openclaw", "gpt-4.1");
-  return {
-    ...configuration,
-    gateway: {
-      ...configuration.gateway,
-      controlUi: { enabled: true, allowedOrigins: [nativeOrigin] },
-      auth: {
-        mode: "trusted-proxy",
-        trustedProxy: {
-          userHeader: "x-occ-identity",
-          allowUsers: ["occ-workspace-files"],
-          deviceAutoApprove: { enabled: true, scopes: ["operator.admin"] },
-        },
-        identityScopes: { "occ-workspace-files": ["operator.admin"] },
-      },
+  const configuration = withNativeAdminGateway(
+    createHarnessConfiguration("openclaw", "gpt-4.1"),
+    nativeOrigin,
+  );
+  // Preserve read/write device coverage: the machine identity supplies admin.
+  Object.assign(configuration.gateway.auth.trustedProxy, {
+    deviceAutoApprove: {
+      enabled: true,
+      scopes: ["operator.read", "operator.write"],
     },
-  };
+  });
+  return configuration;
 }
 
+/** @param {number} upstreamPort @param {{ exclusiveReplacement?: boolean | ((revision: import("../../packages/contracts/src/index.ts").AgentRevision) => boolean) }} [options] */
 function nativeComputeDriver(upstreamPort, { exclusiveReplacement = false } = {}) {
-  return {
+  const driver = createReadyComputeDriver("native-admin-compute", {
     // Kubernetes dedicated revisions stop their predecessors before they start.
-    ...(exclusiveReplacement ? { requiresStoppedPredecessors: () => true } : {}),
-    id: "native-admin-compute",
-    capability: "compute",
+    ...(exclusiveReplacement
+      ? {
+          requiresStoppedPredecessors:
+            typeof exclusiveReplacement === "function" ? exclusiveReplacement : () => true,
+        }
+      : {}),
     implementation: "native-admin-test-upstream",
     validateHarnessAuth() {},
-    async ensureNamespace(namespace) {
-      return { namespaceId: namespace.id, namespaceReady: true };
-    },
-    async deleteNamespace(namespace) {
-      return { namespaceId: namespace.id, namespaceDeleted: true };
-    },
-    async prepareRevision(revision) {
-      return {
-        namespaceId: revision.namespaceId,
-        agentId: revision.agentId,
-        revisionId: revision.id,
-        ready: true,
-      };
-    },
-    async retireRevision() {},
+    /** @param {import("../../packages/contracts/src/index.ts").AgentRevision} revision */
     getGatewayEndpoint(revision) {
       return `wss://localhost:${upstreamPort}/namespaces/${revision.namespaceId}/agents/${revision.agentId}/`;
     },
-  };
+    /** @param {import("../../packages/contracts/src/index.ts").AgentRevision} revision @param {Parameters<NonNullable<import("../../packages/contracts/src/index.ts").ComputeDriver["getGatewayBrowserRequest"]>>[1]} input */
+    async getGatewayBrowserRequest(revision, { principalId, mode }) {
+      return {
+        endpoint: `wss://localhost:${upstreamPort}/native-browser/namespaces/${revision.namespaceId}/agents/${revision.agentId}/`,
+        subject: `test:${principalId}`,
+        headers: {
+          "x-occ-identity": `test:${principalId}`,
+          "x-occ-browser-key": "server-browser-credential",
+          "x-openclaw-scopes": mode === "admin" ? "operator.admin" : "operator.sessions.write",
+        },
+      };
+    },
+  });
+  // The HTTPS upstream is no OC Gateway, so this Compute applies no managed mode.
+  const { supportsGatewayManagedMode: _managedMode, ...nativeDriver } = driver;
+  return nativeDriver;
 }
 
-async function startNativeHttpsUpstream(t) {
-  const directory = await mkdtemp(join(tmpdir(), "openclaw-native-admin-upstream-"));
-  t.after(async () => rm(directory, { recursive: true, force: true }));
-  const keyPath = join(directory, "tls.key");
-  const certPath = join(directory, "tls.crt");
-  const generated = spawnSync(
-    "openssl",
-    [
-      "req",
-      "-x509",
-      "-newkey",
-      "rsa:2048",
-      "-nodes",
-      "-days",
-      "2",
-      "-keyout",
-      keyPath,
-      "-out",
-      certPath,
-      "-subj",
-      "/CN=localhost",
-      "-addext",
-      "subjectAltName=DNS:localhost,IP:127.0.0.1",
-    ],
-    { encoding: "utf8" },
-  );
-  assert.equal(generated.status, 0, generated.stderr || generated.error?.message);
+/** @typedef {import("./native-admin-http-integrity-cases.ts").NativeAdminHttpObservations} NativeAdminHttpObservations */
+/** @typedef {import("./native-admin-http-integrity-cases.ts").NativeAdminStream} NativeAdminStream */
 
+/**
+ * @param {import("node:test").TestContext} t
+ * @param {{ captureWire?: boolean }} [options]
+ */
+async function startNativeHttpsUpstream(t, { captureWire = false } = {}) {
+  const directory = await temporaryDirectory(t, "openclaw-native-admin-upstream-");
+  const { key, cert } = await selfSigned(directory, {
+    keyPem: sharedRsaPrivateKeyPem("native-admin-upstream"),
+    days: 2,
+  });
+
+  /** @type {NativeAdminHttpObservations["requests"]} */
   const requests = [];
-  const cert = await readFile(certPath, "utf8");
-  const server = createServer({ key: await readFile(keyPath), cert }, async (request, response) => {
+  /** @type {NativeAdminHttpObservations["parsedRequests"]} */
+  const parsedRequests = [];
+  /** @type {NativeAdminHttpObservations["wire"]} */
+  const wire = [];
+  /** @type {NativeAdminHttpObservations["streams"]} */
+  const streams = new Map();
+  /** @type {NativeAdminHttpObservations["parserErrors"]} */
+  const parserErrors = [];
+  /** @type {Set<import("node:tls").TLSSocket>} */
+  const sockets = new Set();
+  // While set, every request gets this short 503 text/plain answer, like the route proxy's own
+  // reply for a Gateway that refuses connections (a held or restarting container).
+  /** @type {{ text: string | undefined }} */
+  const routeProxy = { text: undefined };
+  /**
+   * @param {import("node:http").ServerResponse} response
+   * @param {string} name
+   * @param {number} statusCode
+   * @param {{ contentLength?: number, continuous?: boolean }} [options]
+   */
+  const startStream = (response, name, statusCode, { contentLength, continuous = false } = {}) => {
+    /** @type {(result: Awaited<NativeAdminStream["close"]>) => void} */
+    let resolveClosed;
+    /** @type {NativeAdminStream} */
+    const control = {
+      closed: false,
+      finished: false,
+      watchdogExpired: false,
+      writes: 0,
+      close: new Promise((resolve) => {
+        resolveClosed = resolve;
+      }),
+      reset: () => response.destroy(),
+    };
+    streams.set(name, control);
+    const prefix = `native-${name}-prefix\n`;
+    /** @type {NodeJS.Timeout | undefined} */
+    let interval;
+    const deadline = setTimeout(() => {
+      control.watchdogExpired = true;
+      response.destroy();
+    }, 4_000);
+    response.once("close", () => {
+      clearTimeout(deadline);
+      clearInterval(interval);
+      control.closed = true;
+      control.finished = response.writableFinished;
+      resolveClosed({ finished: control.finished, writes: control.writes });
+    });
+    response.writeHead(statusCode, {
+      "content-type": "text/plain; charset=utf-8",
+      ...(contentLength === undefined ? {} : { "content-length": String(contentLength) }),
+    });
+    response.write(prefix);
+    control.writes++;
+    if (continuous) {
+      interval = setInterval(() => {
+        if (control.writes >= 100) {
+          response.end();
+          return;
+        }
+        response.write(`native-${name}-tick\n`);
+        control.writes++;
+      }, 20);
+    }
+  };
+  const server = createServer({ key, cert }, async (request, response) => {
+    parsedRequests.push({
+      method: request.method,
+      url: request.url,
+      headers: { ...request.headers },
+    });
+    /** @type {Uint8Array[]} */
     const chunks = [];
-    for await (const chunk of request) {
+    /** @type {AsyncIterable<unknown>} */
+    const body = request;
+    for await (const chunk of body) {
+      assert.ok(chunk instanceof Uint8Array, "the HTTPS request must deliver bytes");
       chunks.push(chunk);
     }
     requests.push({
@@ -133,6 +219,48 @@ async function startNativeHttpsUpstream(t) {
       headers: { ...request.headers },
       body: Buffer.concat(chunks).toString("utf8"),
     });
+    if (routeProxy.text !== undefined) {
+      const text = routeProxy.text;
+      response.writeHead(503, { "content-type": "text/plain", "content-length": text.length });
+      response.end(text);
+      return;
+    }
+    if (request.url?.endsWith("/integrity-response-reset")) {
+      startStream(response, "response-reset", 200);
+      return;
+    }
+    if (request.url?.endsWith("/integrity-response-short")) {
+      startStream(response, "response-short", 200, { contentLength: 512 });
+      return;
+    }
+    if (request.url?.endsWith("/integrity-response-pre-header")) {
+      request.socket.destroy();
+      return;
+    }
+    if (request.url?.endsWith("/integrity-response-complete")) {
+      response.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
+      response.end("native-complete-body\n");
+      return;
+    }
+    if (request.url?.endsWith("/integrity-response-headers")) {
+      response.writeHead(200, {
+        "clear-site-data": '"cookies"',
+        "set-cookie": "invented_native_integrity=never-publish; Path=/",
+        "content-security-policy": "default-src 'self'",
+        "content-type": "text/plain; charset=utf-8",
+        "x-native-upstream": "integrity-headers",
+      });
+      response.end("native-header-body\n");
+      return;
+    }
+    if (request.url?.endsWith("/api/users/integrity-avatar-stream/avatar")) {
+      startStream(response, "avatar-stream", 502, { continuous: true });
+      return;
+    }
+    if (request.url?.endsWith("/integrity-client-stream")) {
+      startStream(response, "client-stream", 200, { continuous: true });
+      return;
+    }
     if (request.url?.includes("/upstream-unavailable")) {
       // OpenClaw's answer when a Gravatar fallback cannot be fetched.
       response.writeHead(502, { "content-type": "application/json" });
@@ -169,267 +297,211 @@ async function startNativeHttpsUpstream(t) {
     });
     response.end("native admin upstream\n");
   });
+  // Register after HTTPS installs its parser: Node's data-listener wrapper then
+  // leaves optimized socket consumption and exposes the same decrypted bytes.
+  server.on("secureConnection", (socket) => {
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
+    if (!captureWire) {
+      return;
+    }
+    /** @type {NativeAdminHttpObservations["wire"][number]} */
+    const observation = { chunks: [], bytes: 0, overflow: false };
+    wire.push(observation);
+    socket.prependListener("data", (/** @type {Buffer} */ chunk) => {
+      if (observation.bytes + chunk.length > 65_536) {
+        observation.overflow = true;
+        return;
+      }
+      observation.chunks.push(Buffer.from(chunk));
+      observation.bytes += chunk.length;
+    });
+  });
+  if (captureWire) {
+    server.on("clientError", (error, socket) => {
+      parserErrors.push({ code: error.code });
+      socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+    });
+  }
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   t.after(
     () =>
-      new Promise((resolve, reject) =>
-        server.close((error) => (error ? reject(error) : resolve())),
-      ),
+      new Promise((resolve, reject) => {
+        for (const control of streams.values()) {
+          control.reset();
+        }
+        for (const socket of sockets) {
+          socket.destroy();
+        }
+        server.close((error) => (error ? reject(error) : resolve()));
+      }),
   );
   const address = server.address();
-  assert.equal(typeof address, "object");
-  assert.notEqual(address, null);
-  return { port: address.port, requests, cert };
-}
-
-async function createNativeAdminFixture(t, options = {}) {
-  const upstream = await startNativeHttpsUpstream(t);
-  const fixture = await createConsoleAppFixture(t, {
-    ...(options.state === undefined ? {} : { state: options.state }),
-    publicOrigin: options.publicOrigin ?? publicOrigin,
-    authBaseURL: options.authBaseURL ?? authBaseURL,
-    authCookieDomain: options.cookieDomain ?? cookieDomain,
-    authSecureCookies: options.authSecureCookies ?? true,
-    development: options.development ?? { enabled: false },
-    auditSink: options.auditSink,
-    nativeAdmin: {
-      enabled: options.nativeAdminEnabled ?? true,
-      domain: options.nativeDomain ?? nativeDomain,
-      sharedCookieDomain: options.cookieDomain ?? cookieDomain,
-    },
-    nativeAdminGatewayApiKey: async () => nativeGatewayApiKey,
-    computeDriver: nativeComputeDriver(upstream.port, {
-      exclusiveReplacement: options.exclusiveReplacement,
-    }),
-  });
-  await fixture.bootstrap("Native admin access test");
-  const namespace = await fixture.createNamespace("Native admin", {
-    ready: true,
-  });
-  const agent = await fixture.createAgent(
-    namespace.id,
-    "Native admin Agent",
-    createHarnessConfiguration("openclaw", "gpt-4.1"),
-  );
-  const nativeOrigin = nativeOriginForAgent(
-    fixture.controller.installation.id,
-    namespace.id,
-    agent.id,
-    options.nativeDomain ?? nativeDomain,
-    options.publicOrigin ?? publicOrigin,
-  );
-  await fixture.updateConfiguration(
-    namespace.id,
-    agent.configurationId,
-    nativeAdminHarnessConfiguration(nativeOrigin),
-  );
-  const revision = await fixture.controller.deployAgent(
-    adminPrincipal(fixture).id,
-    { namespaceId: namespace.id, agentId: agent.id },
-    resolveApprovedHarness,
-  );
-  await fixture.activateRevision(namespace.id, agent.id, revision.id, undefined);
-  const current = await fixture.request("GET", `/namespaces/${namespace.id}/agents/${agent.id}`);
-  assert.equal(current.data.desiredRuntimeState, "running");
-  const session = await fixture.signIn();
+  assert.ok(address !== null && typeof address === "object");
   return {
-    fixture,
-    upstream,
-    namespace,
-    agent: current.data,
-    revision,
-    session,
+    port: address.port,
+    requests,
+    parsedRequests,
+    wire,
+    streams,
+    parserErrors,
+    cert,
+    routeProxy,
   };
 }
 
-function adminPrincipal(fixture) {
-  const principal = fixture.policy.identities.find((identity) => identity.kind === "principal");
-  assert.ok(principal, "fixture IAM policy must contain the signed-in administrator");
-  return principal;
-}
+/** @typedef {Omit<import("./native-admin-access-fixture.ts").ConsoleFixture, "controller"> & { readonly controller: unknown }} UncheckedControllerFixture */
+/** @typedef {UncheckedControllerFixture & { readonly controller: OpenClawController }} CheckedControllerFixture */
 
-async function nativeStatus({ fixture, namespace, agent }, options = {}) {
-  return fixture.request(
-    "GET",
-    `/namespaces/${namespace.id}/agents/${agent.id}/native-admin`,
-    options,
-  );
-}
-
-async function injectJson(fixture, method, url, { headers = {}, body } = {}) {
-  return fixture.app.inject({
-    method,
-    url,
-    headers: {
-      ...Object.fromEntries(Object.entries(headers).filter(([, value]) => value !== undefined)),
-      ...(body === undefined ? {} : { "content-type": "application/json" }),
+/** @param {UncheckedControllerFixture} fixture @returns {asserts fixture is CheckedControllerFixture} */
+function installControllerCheck(fixture) {
+  const descriptor = Object.getOwnPropertyDescriptors(fixture).controller;
+  assert.ok(descriptor?.get, "the console fixture must expose its live controller getter");
+  const readController = descriptor.get;
+  Object.defineProperty(fixture, "controller", {
+    ...descriptor,
+    get() {
+      const controller = readController.call(fixture);
+      assert.ok(controller instanceof OpenClawController, "bootstrap must create a controller");
+      return controller;
     },
-    ...(body === undefined ? {} : { payload: JSON.stringify(body) }),
   });
 }
 
-function nativeAuthority(native) {
-  return new URL(native.origin).host;
+/** @param {UncheckedControllerFixture} fixture @returns {CheckedControllerFixture} */
+function checkNativeAdminConsoleFixture(fixture) {
+  installControllerCheck(fixture);
+  return fixture;
 }
 
-function sessionCookieName(cookieHeader) {
-  const [name] = cookieHeader.split("=", 1);
-  assert.ok(name.length > 0, "session cookie header must start with a cookie name");
-  return name;
+/**
+ * @param {import("node:test").TestContext} t
+ * @param {{
+ *   state?: import("../../packages/occ/src/index.ts").PlatformStateStore,
+ *   upstream?: {captureWire?: boolean},
+ *   publicOrigin?: string,
+ *   authBaseURL?: string,
+ *   development?: import("../../apps/controller/src/index.ts").ControllerAppOptions["development"],
+ *   auditSink?: import("../../packages/audit/src/index.ts").InMemoryAuditSink,
+ *   logger?: import("../../apps/controller/src/logging.ts").OccLogger,
+ *   recordOperations?: boolean,
+ *   nativeAdminEnabled?: boolean,
+ *   nativeDomain?: string,
+ *   configure?: (origin: string) => object,
+ *   exclusiveReplacement?: boolean | ((revision: import("../../packages/contracts/src/index.ts").AgentRevision) => boolean),
+ * }} [options]
+ */
+async function createNativeAdminFixture(t, options = {}) {
+  const upstream = await startNativeHttpsUpstream(t, options.upstream);
+  const rawFixture = await createConsoleAppFixture(t, {
+    ...(options.state === undefined ? {} : { state: options.state }),
+    publicOrigin: options.publicOrigin ?? publicOrigin,
+    authBaseURL: options.authBaseURL ?? authBaseURL,
+    development: options.development ?? { enabled: false },
+    ...(options.auditSink === undefined ? {} : { auditSink: options.auditSink }),
+    ...(options.logger === undefined ? {} : { logger: options.logger }),
+    ...(options.recordOperations === undefined
+      ? {}
+      : { recordOperations: options.recordOperations }),
+    nativeAdmin: {
+      enabled: options.nativeAdminEnabled ?? true,
+      domain: options.nativeDomain ?? nativeDomain,
+    },
+    nativeAdminGatewayApiKey: async () => nativeGatewayApiKey,
+    // The HTTPS upstream simulates the native admin endpoint; it is not an OC Gateway.
+    agentGatewayManagedMode: false,
+    computeDriver: nativeComputeDriver(
+      upstream.port,
+      options.exclusiveReplacement === undefined
+        ? {}
+        : { exclusiveReplacement: options.exclusiveReplacement },
+    ),
+  });
+  const fixture = checkNativeAdminConsoleFixture(rawFixture);
+  return { fixture, upstream, ...(await completeNativeAdminFixture(fixture, options)) };
 }
 
-async function createAgentPermissionSession(context, label, permissions, bindingScope = {}) {
+const { completeFixture: completeNativeAdminFixture, createLiveNativeAgent } =
+  createNativeAdminSetup({ nativeOriginForAgent, nativeAdminHarnessConfiguration });
+
+// A signed-in account whose one Role holds `permissions` in the Namespace, bound across it or,
+// with `resource`, to that one resource.
+/**
+ * @param {Pick<import("./native-admin-access-fixture.ts").NativeAdminFixture, "fixture" | "namespace" | "agent">} context
+ * @param {string} label
+ * @param {import("../helpers/iam-grants.ts").ActionsByKind} permissions
+ * @param {Parameters<typeof grantRole>[2]["resource"]} [resource]
+ */
+async function createAgentPermissionSession(context, label, permissions, resource) {
   const limited = await context.fixture.createAccountWithPolicy(label, (principal) => {
-    const roleId = `role-${label}-${randomUUID()}`;
-    context.fixture.policy.roles.push({
-      id: roleId,
+    grantRole(context.fixture.policy, principal.id, {
+      id: `role-${label}-${randomUUID()}`,
+      bindingId: `binding-${label}-${randomUUID()}`,
       namespaceId: context.namespace.id,
       permissions,
-    });
-    context.fixture.policy.bindings.push({
-      id: `binding-${label}-${randomUUID()}`,
-      namespaceId: context.namespace.id,
-      subjectKind: "identity",
-      subjectId: principal.id,
-      roleId,
-      ...bindingScope,
+      resource,
     });
   });
   return context.fixture.signIn(limited.credentials);
 }
 
-async function createReadOperateSession(context, label = "native-admin-read-operate") {
-  return createAgentPermissionSession(context, label, [
-    { action: "read", resourceKind: "agent" },
-    { action: "operate", resourceKind: "agent" },
-  ]);
+/** @param {import("./native-admin-access-fixture.ts").NativeAdminFixture} context @param {string} [label] */
+async function createReadOnlySession(context, label = "native-admin-read-only") {
+  return createAgentPermissionSession(context, label, { agent: ["read"] });
 }
 
+/** @param {import("./native-admin-access-fixture.ts").NativeAdminFixture} context @param {string} [label] */
 async function createExactAgentAdministerSession(context, label = "native-admin-exact-administer") {
   return createAgentPermissionSession(
     context,
     label,
-    [{ action: "administer", resourceKind: "agent" }],
-    { resourceKind: "agent", resourceId: context.agent.id },
+    { agent: ["administer"] },
+    { kind: "agent", id: context.agent.id },
   );
 }
 
+// An exact Agent administer binding names one Agent: the same session asking for a second
+// Agent's status in the Namespace gets `deniedText` for it, audited once for that Agent.
+/** @param {import("./native-admin-access-fixture.ts").NativeAdminFixture} context @param {import("./native-admin-access-fixture.ts").Session} session @param {(resource: string) => string} deniedText */
+async function assertSiblingStatusDenied(context, session, deniedText) {
+  const sibling = await createSiblingAgent(context);
+  const { response, denials } = await denialsDuring(context.fixture.auditSink, () =>
+    nativeStatus({ ...context, agent: sibling }, { session }),
+  );
+  assertApiError(response, 403, "FORBIDDEN");
+  assert.equal(errorRecord(response.body).message, deniedText(`Agent ${sibling.id}`));
+  assert.deepEqual(denials, [{ action: "operate", kind: "agent", id: sibling.id }]);
+}
+
+/** @param {import("node:test").TestContext} t @param {string} cert */
 function trustLocalUpstreamCertificate(t, cert) {
   const previous = getCACertificates("default");
   setDefaultCACertificates([...previous, cert]);
   t.after(() => setDefaultCACertificates(previous));
 }
 
-test("native admin status requires exact Agent administer and reports lifecycle availability", async (t) => {
-  const context = await createNativeAdminFixture(t);
+export const nativeAdminCaseDependencies = {
+  createNativeAdminFixture,
+  nativeOriginForAgent,
+  createReadOnlySession,
+  createExactAgentAdministerSession,
+  createAgentPermissionSession,
+  assertSiblingStatusDenied,
+  trustLocalUpstreamCertificate,
+};
 
-  const available = await nativeStatus(context);
-  assert.equal(available.status, 200);
-  assert.equal(available.data.status, "available");
-  assert.equal(available.data.activeRevisionId, context.revision.id);
-  assert.match(available.data.host, new RegExp(`\\.${nativeDomain.replaceAll(".", "\\.")}$`));
-  assert.equal(new URL(available.data.url).hostname, available.data.host);
-  assert.equal(new URL(available.data.url).pathname, "/");
-  assert.equal(available.data.bootstrapUrl, undefined);
+registerNativeAdminAuthorityStatusCase(test, nativeAdminCaseDependencies);
 
-  const exactAdministerOnlySession = await createExactAgentAdministerSession(
-    context,
-    "native-admin-status-exact-administer",
-  );
-  const exactAvailable = await nativeStatus(context, { session: exactAdministerOnlySession });
-  assert.equal(exactAvailable.status, 200);
-  assert.equal(exactAvailable.data.status, "available");
+registerNativeAdminPresetCase(
+  test,
+  nativeAdminCaseDependencies,
+  createLiveNativeAgent,
+  nativeAdminHarnessConfiguration,
+  defaultCodexPreset,
+);
 
-  // An IAM outage is a dependency failure, never an Agent lifecycle state: the console must
-  // not read it as "unavailable" (deploying) for an Agent the caller may not even administer.
-  const authorize = context.fixture.iamDriver.authorize;
-  context.fixture.iamDriver.authorize = async () => {
-    throw new Error("IAM outage");
-  };
-  let iamOutage;
-  try {
-    iamOutage = await nativeStatus(context);
-  } finally {
-    context.fixture.iamDriver.authorize = authorize;
-  }
-  assert.equal(iamOutage.status, 503);
-  assert.equal(iamOutage.body.error.code, "DEPENDENCY_UNAVAILABLE");
-
-  const limitedSession = await createReadOperateSession(context, "native-admin-reader");
-  const denied = await nativeStatus(context, { session: limitedSession });
-  assert.equal(denied.status, 403);
-  assert.equal(denied.body.error.code, "FORBIDDEN");
-
-  const missingStatus = await context.fixture.request(
-    "GET",
-    `/namespaces/${context.namespace.id}/agents/agt_${randomUUID()}/native-admin`,
-  );
-  assert.equal(missingStatus.status, 404);
-  assert.equal(missingStatus.body.error.code, "NOT_FOUND");
-
-  const stopped = await context.fixture.request(
-    "POST",
-    `/namespaces/${context.namespace.id}/agents/${context.agent.id}/stop`,
-  );
-  assert.equal(stopped.status, 202);
-  const stoppedStatus = await nativeStatus(context);
-  assert.equal(stoppedStatus.status, 200);
-  assert.equal(stoppedStatus.data.status, "stopped");
-  assert.equal(stoppedStatus.data.host, available.data.host);
-
-  // Completed stop reconciliation clears the selected revision but retains historical revisions.
-  const cleared = await context.fixture.controller.transact((state) =>
-    state.agents.compareAndClearActiveRevision(
-      context.namespace.id,
-      context.agent.id,
-      context.revision.id,
-    ),
-  );
-  assert.equal(cleared.desiredRuntimeState, "stopped");
-  assert.equal(cleared.activeRevisionId, undefined);
-  const controllerStatus = () =>
-    context.fixture.controller.getAdministerableActiveAgentRevision(
-      adminPrincipal(context.fixture).id,
-      context.namespace.id,
-      context.agent.id,
-    );
-  await assert.rejects(controllerStatus, ResourceConflictError);
-  const fullyStopped = await nativeStatus(context, { session: exactAdministerOnlySession });
-  assert.equal(fullyStopped.status, 200);
-  assert.deepEqual(fullyStopped.data, { status: "stopped" });
-  const stillDenied = await nativeStatus(context, { session: limitedSession });
-  assert.equal(stillDenied.status, 403);
-  assert.equal(stillDenied.body.error.code, "FORBIDDEN");
-  const serviceKey = await issueServiceKeyForNativeAgent(context);
-  const serviceDenied = await injectJson(
-    context.fixture,
-    "GET",
-    `/namespaces/${context.namespace.id}/agents/${context.agent.id}/native-admin`,
-    { headers: { "x-api-key": serviceKey } },
-  );
-  assert.equal(serviceDenied.statusCode, 403);
-  assert.equal(serviceDenied.json().error.code, "FORBIDDEN");
-  // The denial tells key holders what to use instead; it names no Agent state.
-  assert.equal(
-    serviceDenied.json().error.message,
-    "Native admin UI requires a signed-in console session; service API keys cannot open it.",
-  );
-
-  // Redeployment makes the Agent desired-running before a worker selects the new revision.
-  const pending = await context.fixture.deployAgent(context.namespace.id, context.agent.id);
-  await assert.rejects(controllerStatus, NoActiveAgentRevisionError);
-  const unavailable = await nativeStatus(context, { session: exactAdministerOnlySession });
-  assert.equal(unavailable.status, 200);
-  assert.deepEqual(unavailable.data, { status: "unavailable" });
-  await context.fixture.activateRevision(context.namespace.id, context.agent.id, pending.id);
-  const restored = await nativeStatus(context, { session: exactAdministerOnlySession });
-  assert.equal(restored.status, 200);
-  assert.equal(restored.data.status, "available");
-  assert.equal(restored.data.activeRevisionId, pending.id);
-});
-
-test("native admin status is unavailable while a newer revision replaces the active workload", async (t) => {
+test("native admin stays available before the shared stop boundary, then becomes unavailable", async (t) => {
   // Without exclusive replacement the active revision keeps serving during a redeploy.
   const shared = await createNativeAdminFixture(t);
   await shared.fixture.deployAgent(shared.namespace.id, shared.agent.id);
@@ -438,12 +510,23 @@ test("native admin status is unavailable while a newer revision replaces the act
   assert.equal(stillServing.data.status, "available");
   assert.equal(stillServing.data.activeRevisionId, shared.revision.id);
 
-  const context = await createNativeAdminFixture(t, { exclusiveReplacement: true });
+  const context = await createNativeAdminFixture(t, {
+    exclusiveReplacement: (revision) => revision.revision === 2,
+  });
   const available = await nativeStatus(context);
   assert.equal(available.data.status, "available");
-  // The worker stops the active revision before the newer one starts; if that one fails,
-  // the old revision stays recorded as active with nothing serving.
   const replacement = await context.fixture.deployAgent(context.namespace.id, context.agent.id);
+  const waiting = await nativeStatus(context);
+  assert.equal(waiting.data.status, "available");
+  assert.equal(waiting.data.activeRevisionId, context.revision.id);
+  await context.fixture.controller.transact((state) =>
+    state.agents.recordPredecessorReplacement(context.namespace.id, context.agent.id, {
+      predecessorRevisionId: context.revision.id,
+      candidateRevisionId: replacement.id,
+      phase: "stopping",
+    }),
+  );
+  // A stopped predecessor stays unavailable even if a newer candidate fails.
   const replacing = await nativeStatus(context);
   assert.equal(replacing.status, 200);
   assert.deepEqual(replacing.data, { status: "unavailable" });
@@ -453,579 +536,84 @@ test("native admin status is unavailable while a newer revision replaces the act
   );
   assert.equal(agent.data.activeRevisionId, context.revision.id);
 
+  const nextReplacement = await context.fixture.deployAgent(context.namespace.id, context.agent.id);
+  assert.deepEqual((await nativeStatus(context)).data, { status: "unavailable" });
+
   await context.fixture.activateRevision(
     context.namespace.id,
     context.agent.id,
-    replacement.id,
+    nextReplacement.id,
     context.revision.id,
   );
   const restored = await nativeStatus(context);
   assert.equal(restored.data.status, "available");
-  assert.equal(restored.data.activeRevisionId, replacement.id);
+  assert.equal(restored.data.activeRevisionId, nextReplacement.id);
 });
 
-test("native admin disabled status still requires exact Agent administer", async (t) => {
-  const context = await createNativeAdminFixture(t, { nativeAdminEnabled: false });
+registerNativeAdminExplicitStopCase(test, nativeAdminCaseDependencies);
 
-  const disabled = await nativeStatus(context);
-  assert.equal(disabled.status, 200);
-  assert.equal(disabled.data.status, "disabled");
+registerNativeAdminAvailabilityCases(test, nativeAdminCaseDependencies);
 
-  const administerOnlySession = await createExactAgentAdministerSession(
-    context,
-    "native-admin-disabled-exact-administer",
-  );
-  const administerOnlyDisabled = await nativeStatus(context, { session: administerOnlySession });
-  assert.equal(administerOnlyDisabled.status, 200);
-  assert.equal(administerOnlyDisabled.data.status, "disabled");
+registerNativeAdminSharedCookieCases(test, nativeAdminCaseDependencies);
 
-  const limitedSession = await createReadOperateSession(context, "native-admin-disabled-reader");
-  const denied = await nativeStatus(context, { session: limitedSession });
-  assert.equal(denied.status, 403);
-  assert.equal(denied.body.error.code, "FORBIDDEN");
+registerNativeAdminCopiedLinkCase(test, nativeAdminCaseDependencies);
 
-  const missingStatus = await context.fixture.request(
-    "GET",
-    `/namespaces/${context.namespace.id}/agents/agt_${randomUUID()}/native-admin`,
-  );
-  assert.equal(missingStatus.status, 404);
-  assert.equal(missingStatus.body.error.code, "NOT_FOUND");
-});
+registerNativeAdminSessionRecoveryCase(test, nativeAdminCaseDependencies);
 
-async function issueServiceKeyForNativeAgent(context) {
-  const principal = {
-    id: `native-admin-service-${randomUUID()}`,
-    kind: "service_principal",
-    namespaceId: context.namespace.id,
-  };
-  const roleId = `native-admin-service-role-${randomUUID()}`;
-  context.fixture.policy.identities.push(principal);
-  context.fixture.policy.roles.push({
-    id: roleId,
-    namespaceId: context.namespace.id,
-    permissions: [{ action: "administer", resourceKind: "agent" }],
-  });
-  context.fixture.policy.bindings.push({
-    id: `native-admin-service-binding-${randomUUID()}`,
-    namespaceId: context.namespace.id,
-    subjectKind: "identity",
-    subjectId: principal.id,
-    roleId,
-    resourceKind: "agent",
-    resourceId: context.agent.id,
-  });
-  const issued = await context.fixture.request("POST", "/api/auth/service-keys", {
-    body: {
-      servicePrincipalId: principal.id,
-      namespaceId: context.namespace.id,
-      name: "native-admin-service-key",
-    },
-  });
-  assert.equal(issued.status, 201);
-  assert.match(issued.data.key, /^occ_/);
-  return issued.data.key;
-}
+registerNativeAdminProxyCase(
+  test,
+  nativeAdminCaseDependencies,
+  nativeGatewayApiKey,
+  createLiveNativeAgent,
+  continueNativeAdminProxyCase,
+);
+registerNativeAdminHostResolutionCase(test, nativeAdminCaseDependencies);
 
-test("native admin shared session configuration validates cookie scope and rejects keys", async (t) => {
-  const context = await createNativeAdminFixture(t);
-  const status = await nativeStatus(context);
-  const cookie = context.session.setCookie.join("\n");
-  assert.match(cookie, /(?:__Secure-)?openclaw_occ_shared\.session_token=/);
-  assert.match(cookie, /Domain=oce\.example\.test/i);
-  assert.match(cookie, /HttpOnly/i);
-  assert.match(cookie, /SameSite=Lax/i);
-  assert.doesNotMatch(cookie, /__Host-occ_native_admin=/);
+registerNativeAdminRevisionDecodingCase(test, nativeAdminCaseDependencies);
 
-  const serviceKey = await issueServiceKeyForNativeAgent(context);
-  for (const deniedHeaders of [
-    { "x-api-key": serviceKey },
-    { cookie: context.session.cookie, "x-api-key": serviceKey },
-  ]) {
-    const denied = await injectJson(context.fixture, "GET", "/", {
-      headers: {
-        host: nativeAuthority(status.data),
-        origin: status.data.origin,
-        ...deniedHeaders,
-      },
-    });
-    assert.equal(denied.statusCode, 403, denied.body);
-    assert.equal(denied.headers["set-cookie"], undefined);
-  }
+registerNativeAdminSessionOriginCases(test, nativeAdminCaseDependencies);
 
-  for (const invalid of [
-    {
-      label: "public suffix",
-      options: {
-        publicOrigin: "https://console.example.com",
-        nativeDomain: "agents.example.com",
-        cookieDomain: "com",
-      },
-    },
-    {
-      label: "suffix without DNS-label boundary",
-      options: {
-        publicOrigin: "https://console.oce.example.test",
-        nativeDomain: "agents.oce.example.test",
-        cookieDomain: "ce.example.test",
-      },
-    },
-    {
-      label: "Agent suffix outside shared cookie domain",
-      options: {
-        publicOrigin: "https://console.oce.example.test",
-        nativeDomain: "agents.other.example.test",
-        cookieDomain: "oce.example.test",
-      },
-    },
-  ]) {
-    await assert.rejects(
-      createNativeAdminFixture(t, invalid.options),
-      /COOKIE_DOMAIN|cookie domain|public suffix|Native admin/i,
-      `${invalid.label} must fail closed at startup`,
-    );
-  }
-});
+registerNativeAdminComputeOwnerCases(
+  test,
+  nativeAdminCaseDependencies,
+  nativeComputeDriver,
+  nativeGatewayApiKey,
+  signInToControllerApp,
+);
 
-test("native admin proxy strips browser credentials and preserves the Agent gateway base path", async (t) => {
-  const context = await createNativeAdminFixture(t);
-  const status = await nativeStatus(context);
-  const administerOnlySession = await createExactAgentAdministerSession(
-    context,
-    "native-admin-proxy-exact-administer",
-  );
-  const nativeCookie = administerOnlySession.cookie;
-  const nativeSessionKey = (
-    await injectJson(context.fixture, "GET", "/api/auth/session", {
-      headers: { cookie: nativeCookie },
-    })
-  ).json().data.sessionKey;
-  assert.match(nativeSessionKey, /^[A-Za-z0-9_-]{43}$/);
+registerNativeAdminDeniedBackCase(test, nativeAdminCaseDependencies);
 
-  trustLocalUpstreamCertificate(t, context.upstream.cert);
-
-  const proxied = await injectJson(context.fixture, "GET", "/settings/profile?tab=devices", {
-    headers: {
-      host: nativeAuthority(status.data),
-      origin: status.data.origin,
-      cookie: nativeCookie,
-      "x-forwarded-for": "203.0.113.1",
-      "x-occ-identity": "must-not-forward",
-      "x-openclaw-scopes": "must-not-forward",
-      "x-safe-client-header": "preserved",
-      "x-occ-session-key": nativeSessionKey,
-    },
-  });
-  assert.equal(proxied.statusCode, 200, proxied.body);
-  assert.equal(proxied.headers["x-native-upstream"], "reached");
-  assert.equal(proxied.headers["set-cookie"], undefined);
-  assert.match(String(proxied.headers["content-security-policy"]), /default-src 'self'/);
-  assert.match(String(proxied.headers["content-security-policy"]), /worker-src 'none'/);
-
-  assert.equal(context.upstream.requests.length, 1);
-  const observed = context.upstream.requests[0];
-  assert.equal(
-    observed.url,
-    `/namespaces/${context.namespace.id}/agents/${context.agent.id}/settings/profile?tab=devices`,
-  );
-  assert.equal(observed.headers.origin, status.data.origin);
-  assert.equal(observed.headers["x-safe-client-header"], "preserved");
-  assert.equal(observed.headers["x-api-key"], nativeGatewayApiKey);
-  for (const header of [
-    "authorization",
-    "cookie",
-    "x-forwarded-for",
-    "x-occ-identity",
-    "x-occ-session-key",
-    "x-openclaw-scopes",
-  ]) {
-    assert.equal(observed.headers[header], undefined, `${header} must not reach native upstream`);
-  }
-
-  const nativeHeaders = {
-    host: nativeAuthority(status.data),
-    origin: status.data.origin,
-    cookie: nativeCookie,
-  };
-  const nativeCookieName = sessionCookieName(nativeCookie);
-  const deniedRequests = [
-    { url: "/", headers: { origin: "https://untrusted.example.test" } },
-    { url: "/", headers: { origin: "null" } },
-    { url: "/", headers: { authorization: "Bearer must-not-forward" } },
-    { url: "/", headers: { host: `sibling.${nativeDomain}:9443` } },
-    { url: "/", headers: { host: `${status.data.host}:9444` } },
-    { url: "/api/auth/get-session", headers: { cookie: "" } },
-    { url: "/api/auth/get-session", headers: { cookie: "openclaw_occ.session_token=legacy" } },
-    {
-      url: "/api/auth/get-session",
-      headers: { cookie: `${nativeCookieName}=legacy; ${nativeCookie}` },
-    },
-    {
-      url: "/api/auth/get-session",
-      headers: { cookie: `${nativeCookie}; ${nativeCookieName}=legacy` },
-    },
-    // A session key narrows the shared cookie; a foreign or malformed key is refused.
-    { url: "/", headers: { "x-occ-session-key": "A".repeat(43) } },
-    { url: "/", headers: { "x-occ-session-key": "malformed" } },
-    { url: "/__occ/native-admin/unknown" },
-    { url: "/assets/%2e%2e%2fother-agent" },
-    { url: "/assets/%252e%252e%252fother-agent" },
-    { url: "/assets/%5cother-agent" },
-    { url: "/settings", method: "POST", headers: { origin: undefined } },
-    { url: "/sw.js", headers: { "service-worker": "script" } },
-  ];
-  for (const deniedRequest of deniedRequests) {
-    const denied = await injectJson(
-      context.fixture,
-      deniedRequest.method ?? "GET",
-      deniedRequest.url,
-      {
-        headers: { ...nativeHeaders, ...deniedRequest.headers },
-      },
-    );
-    assert.equal(denied.statusCode, 403, `${deniedRequest.url}: ${denied.body}`);
-    assert.equal(denied.headers["set-cookie"], undefined);
-  }
-  assert.equal(
-    context.upstream.requests.length,
-    1,
-    "rejected requests must not reach native gateway",
-  );
-
-  // A native-host path that happens to match an OCC route still goes to native.
-  const collision = await injectJson(context.fixture, "GET", "/api/auth/get-session", {
-    headers: nativeHeaders,
-  });
-  assert.equal(collision.statusCode, 200);
-  assert.equal(collision.body, "native admin upstream\n");
-  assert.equal(context.upstream.requests.length, 2);
-
-  // A user photo the Gateway cannot fetch is a missing photo, not a Gateway failure.
-  const avatar = await injectJson(
-    context.fixture,
-    "GET",
-    "/api/users/upstream-unavailable/avatar?v=1",
-    { headers: nativeHeaders },
-  );
-  assert.equal(avatar.statusCode, 404, avatar.body);
-  assert.equal(avatar.body, "");
-  assert.equal(avatar.headers["cache-control"], "no-store");
-  assert.equal(context.upstream.requests.length, 3);
-  const otherFailure = await injectJson(context.fixture, "GET", "/upstream-unavailable", {
-    headers: nativeHeaders,
-  });
-  assert.equal(otherFailure.statusCode, 502, otherFailure.body);
-  assert.match(otherFailure.body, /avatar_upstream_unavailable/);
-  assert.equal(context.upstream.requests.length, 4);
-
-  const rootRedirect = await injectJson(context.fixture, "GET", "/redirect-root", {
-    headers: nativeHeaders,
-  });
-  assert.equal(rootRedirect.statusCode, 302, rootRedirect.body);
-  assert.equal(
-    rootRedirect.headers.location,
-    `${status.data.origin}/settings/profile?from=redirect`,
-  );
-  assert.match(String(rootRedirect.headers["content-security-policy"]), /default-src 'self'/);
-  assert.match(String(rootRedirect.headers["content-security-policy"]), /worker-src 'none'/);
-  assert.equal(context.upstream.requests.length, 5);
-
-  const externalRedirect = await injectJson(context.fixture, "GET", "/redirect-external", {
-    headers: nativeHeaders,
-  });
-  assert.equal(externalRedirect.statusCode, 502, externalRedirect.body);
-  assert.equal(externalRedirect.headers.location, undefined);
-  assert.equal(context.upstream.requests.length, 6);
-
-  const reservedRedirect = await injectJson(context.fixture, "GET", "/redirect-reserved", {
-    headers: nativeHeaders,
-  });
-  assert.equal(reservedRedirect.statusCode, 502, reservedRedirect.body);
-  assert.equal(reservedRedirect.headers.location, undefined);
-  assert.equal(context.upstream.requests.length, 7);
-
-  context.fixture.policy.restrictions.push({
-    id: `restriction-native-admin-proxy-${randomUUID()}`,
-    namespaceId: context.namespace.id,
-    action: "administer",
-    resourceKind: "agent",
-    resourceId: context.agent.id,
-    effect: "deny",
-  });
-  const iamDenied = await injectJson(context.fixture, "GET", "/settings/profile?after=iam", {
-    headers: nativeHeaders,
-  });
-  assert.equal(iamDenied.statusCode, 403, iamDenied.body);
-  assert.equal(iamDenied.headers["set-cookie"], undefined);
-  assert.equal(
-    context.upstream.requests.length,
-    7,
-    "authorization-denied proxy requests must not reach native gateway",
-  );
-});
-test("native Agent requests retain their own origin boundary", async (t) => {
-  const context = await createNativeAdminFixture(t);
-  const status = await nativeStatus(context);
-  trustLocalUpstreamCertificate(t, context.upstream.cert);
-  const response = await injectJson(context.fixture, "POST", "/settings", {
-    headers: {
-      host: nativeAuthority(status.data),
-      origin: status.data.origin,
-      cookie: context.session.cookie,
-      "sec-fetch-site": "same-origin",
-    },
-  });
-  assert.equal(response.statusCode, 200, response.body);
-  assert.equal(context.upstream.requests.length, 1);
-});
-
-test("session mutations reject sibling origins before changing Agent or audit state", async (t) => {
-  const auditSink = new InMemoryAuditSink();
-  const context = await createNativeAdminFixture(t, { auditSink });
+/** @type {import("./native-admin-http-integrity-cases.ts").CreateNativeAdminHttpFixture} */
+async function liveNativeAdminFixture(t, options = {}) {
+  const context = await createNativeAdminFixture(t, options);
+  // The console fixture returns untyped JSON. Check only the fields the wire cases consume.
+  /** @type {unknown} */
   const native = (await nativeStatus(context)).data;
-  const agentPath = `/namespaces/${context.namespace.id}/agents/${context.agent.id}`;
-  const cookie = context.session.cookie;
-  const before = auditSink.events.length;
-
-  // A sibling can submit a bodyless request with the shared cookie without reading it.
-  const noCookie = await injectJson(context.fixture, "POST", `${agentPath}/stop`, {
-    headers: { origin: native.origin, "sec-fetch-site": "same-site" },
-  });
-  assert.equal(noCookie.statusCode, 401);
-  const badOrigins = [
-    { origin: native.origin, "sec-fetch-site": "same-site", "sec-fetch-mode": "no-cors" },
-    { origin: "https://other.oce.example.test", "sec-fetch-site": "same-site" },
-    {},
-    { origin: "null" },
-    { origin: `${publicOrigin}/path` },
-    { origin: publicOrigin, "sec-fetch-site": "cross-site" },
-    { origin: publicOrigin, "sec-fetch-site": "same-site" },
-    { origin: publicOrigin, "sec-fetch-site": "invalid" },
-  ];
-  for (const headers of badOrigins) {
-    const response = await injectJson(context.fixture, "POST", `${agentPath}/stop`, {
-      headers: { cookie, ...headers },
-    });
-    assert.equal(response.statusCode, 403, `${JSON.stringify(headers)}: ${response.body}`);
-    // The refusal says what is missing instead of a generic admission boundary.
-    assert.match(response.json().error.message, /^A trusted browser origin is required: /);
-  }
-  // Reads need no Origin to be admitted; the account route then names the same requirement.
-  const accountRead = await injectJson(context.fixture, "GET", "/api/auth/accounts/any-account", {
-    headers: { cookie },
-  });
-  assert.equal(accountRead.statusCode, 403, accountRead.body);
-  assert.equal(
-    accountRead.json().error.message,
-    "A current human session and trusted browser origin are required.",
+  assert.ok(
+    native && typeof native === "object" && "origin" in native && typeof native.origin === "string",
+    "the native status must expose an origin",
   );
-  for (const path of [
-    `${agentPath}/deploy`,
-    "/api/auth/accounts",
-    "/api/auth/service-keys",
-    `/namespaces/${context.namespace.id}/iam/roles`,
-  ]) {
-    const response = await injectJson(context.fixture, "POST", path, {
-      headers: { cookie, origin: native.origin, "sec-fetch-site": "same-site" },
-    });
-    assert.equal(response.statusCode, 403, `${path}: ${response.body}`);
-  }
-  assert.equal(auditSink.events.length, before);
-  const unchanged = await context.fixture.request("GET", agentPath);
-  assert.equal(unchanged.data.desiredRuntimeState, "running");
-  const safeRead = await injectJson(context.fixture, "GET", agentPath, { headers: { cookie } });
-  assert.equal(safeRead.statusCode, 200);
-
-  const key = await issueServiceKeyForNativeAgent(context);
-  const role = context.fixture.policy.roles.find((item) =>
-    item.id.startsWith("native-admin-service-role-"),
-  );
-  role.permissions.push({ action: "operate", resourceKind: "agent" });
-  const badKey = await injectJson(context.fixture, "POST", `${agentPath}/stop`, {
-    headers: { cookie, "x-api-key": "invalid", origin: publicOrigin },
-  });
-  assert.equal(badKey.statusCode, 401);
-  const keyStop = await injectJson(context.fixture, "POST", `${agentPath}/stop`, {
-    headers: { "x-api-key": key },
-  });
-  assert.equal(keyStop.statusCode, 202, keyStop.body);
-  const deployed = await injectJson(context.fixture, "POST", `${agentPath}/deploy`, {
-    headers: { cookie, origin: publicOrigin, "sec-fetch-site": "same-origin" },
-  });
-  assert.equal(deployed.statusCode, 202, deployed.body);
-  const keyFromSibling = await injectJson(context.fixture, "POST", `${agentPath}/stop`, {
-    headers: { cookie, "x-api-key": key, origin: native.origin, "sec-fetch-site": "same-site" },
-  });
-  assert.equal(keyFromSibling.statusCode, 202, keyFromSibling.body);
-  const stopped = await injectJson(context.fixture, "POST", `${agentPath}/stop`, {
-    headers: { cookie, origin: publicOrigin },
-  });
-  assert.equal(stopped.statusCode, 202, stopped.body);
-});
-
-test("sign-out requires the console origin for session requests", async (t) => {
-  const context = await createNativeAdminFixture(t);
-  for (const headers of [
-    {},
-    { origin: "https://other.oce.example.test" },
-    { origin: publicOrigin, "sec-fetch-site": "cross-site" },
-  ]) {
-    const denied = await injectJson(context.fixture, "POST", "/api/auth/sign-out", {
-      headers: { cookie: context.session.cookie, ...headers },
-    });
-    assert.equal(denied.statusCode, 403, denied.body);
-    const session = await injectJson(context.fixture, "GET", "/api/auth/session", {
-      headers: { cookie: context.session.cookie },
-    });
-    assert.equal(session.json().data.authenticated, true);
-  }
-  const allowed = await injectJson(context.fixture, "POST", "/api/auth/sign-out", {
-    headers: {
-      cookie: context.session.cookie,
-      origin: publicOrigin,
-      "sec-fetch-site": "same-origin",
+  /** @type {unknown} */
+  const agentId = context.agent.id;
+  assert.ok(typeof agentId === "string", "the live Agent must expose an ID");
+  const session = await createExactAgentAdministerSession(context, "native-http-integrity");
+  trustLocalUpstreamCertificate(t, context.upstream.cert);
+  const address = context.fixture.app.server.address();
+  assert.ok(address !== null && typeof address === "object");
+  return {
+    upstream: context.upstream,
+    namespaceId: context.namespace.id,
+    agentId,
+    nativeOrigin: native.origin,
+    nativeGatewayApiKey,
+    createReadOnlySession: (label) => createReadOnlySession(context, label),
+    port: address.port,
+    nativeHeaders: {
+      host: nativeAuthority(native),
+      origin: native.origin,
+      cookie: session.cookie,
     },
-  });
-  assert.equal(allowed.statusCode, 200, allowed.body);
-});
-
-for (const changedField of [undefined, "id", "implementation"]) {
-  test(`native admin retains the revision Compute owner after restart: ${changedField ?? "matching"}`, async (t) => {
-    const state = new InMemoryPlatformState();
-    const context = await createNativeAdminFixture(t, { state });
-    const { fixture, upstream, namespace, agent, revision } = context;
-    trustLocalUpstreamCertificate(t, upstream.cert);
-    const originalCompute = fixture.controller.selectedDriver("compute");
-    assert.deepEqual(revision.compute, {
-      id: originalCompute.id,
-      implementation: originalCompute.implementation,
-    });
-
-    // Reopen the same committed revision with a fresh registry, as on controller restart.
-    // In particular, changing only implementation must not mutate a registered Driver.
-    const controller = new OpenClawController(fixture.controller.installation, {
-      state,
-      recordOperations: false,
-    });
-    controller.registerDriver(fixture.iamDriver);
-    controller.selectDriver("iam", fixture.iamDriver.id);
-    const calls = { endpoint: 0, key: 0 };
-    const compute = {
-      ...nativeComputeDriver(upstream.port),
-      ...(changedField === undefined ? {} : { [changedField]: `replacement-${changedField}` }),
-      getGatewayEndpoint(selectedRevision) {
-        calls.endpoint += 1;
-        assert.equal(selectedRevision.id, revision.id);
-        return originalCompute.getGatewayEndpoint(selectedRevision);
-      },
-    };
-    controller.registerDriver(compute);
-    controller.selectDriver("compute", compute.id);
-    const auth = createControllerAuth({
-      installationId: controller.installation.id,
-      mode: "development",
-      baseURL: authBaseURL,
-      secret: `native-restart-test-${randomUUID()}-${randomUUID()}`,
-      memoryDatabase: fixture.memoryDatabase,
-      sharedCookieDomain: cookieDomain,
-      secureCookies: true,
-    });
-    const logLines = [];
-    const app = createFastifyApp({
-      controller,
-      iamDriver: fixture.iamDriver,
-      auth,
-      logger: createOccLogger({
-        component: "native-admin-test",
-        level: "info",
-        destination: {
-          write(chunk) {
-            logLines.push(...String(chunk).split("\n").filter(Boolean));
-            return true;
-          },
-        },
-      }),
-      auditSink: new InMemoryAuditSink(),
-      development: { enabled: false },
-      resolveHarness: resolveApprovedHarness,
-      publicOrigin,
-      nativeAdmin: { enabled: true, domain: nativeDomain, sharedCookieDomain: cookieDomain },
-      nativeAdminGatewayApiKey: async () => {
-        calls.key += 1;
-        return nativeGatewayApiKey;
-      },
-    });
-    t.after(() => app.close());
-    const session = await signInToControllerApp(app, fixture.credentials);
-    const headers = { cookie: session.cookie, origin: publicOrigin };
-    const status = await injectJson(
-      { app },
-      "GET",
-      `/namespaces/${namespace.id}/agents/${agent.id}/native-admin`,
-      { headers },
-    );
-    const host = new URL(nativeOriginForAgent(controller.installation.id, namespace.id, agent.id))
-      .host;
-    const proxy = await injectJson({ app }, "GET", "/", {
-      headers: { ...headers, host, origin: `https://${host}` },
-    });
-    // A console poll repeats the status read; the mismatch is still warned only once.
-    const repeated = await injectJson(
-      { app },
-      "GET",
-      `/namespaces/${namespace.id}/agents/${agent.id}/native-admin`,
-      { headers },
-    );
-    assert.equal(repeated.statusCode, status.statusCode);
-    const mismatchLogs = logLines
-      .map((line) => JSON.parse(line))
-      .filter((line) => line.event === "native_admin.compute_owner_mismatch");
-    if (changedField === undefined) {
-      assert.deepEqual(mismatchLogs, []);
-      assert.equal(status.statusCode, 200);
-      assert.equal(status.json().data.status, "available");
-      assert.equal(proxy.statusCode, 200);
-      assert.equal(proxy.body, "native admin upstream\n");
-      assert.equal(calls.endpoint, 3);
-      assert.equal(calls.key, 1);
-      assert.equal(upstream.requests.length, 1);
-    } else {
-      assert.equal(status.statusCode, 503);
-      assert.equal(status.json().error.code, "DEPENDENCY_UNAVAILABLE");
-      // Agent-host admission retains its existing non-disclosing refusal envelope.
-      assert.equal(proxy.statusCode, 403);
-      assert.deepEqual(calls, { endpoint: 0, key: 0 });
-      assert.equal(upstream.requests.length, 0);
-      // One operator line names both owners and the recovery; no endpoint or key.
-      assert.equal(mismatchLogs.length, 1, logLines.join("\n"));
-      const [logged] = mismatchLogs;
-      assert.equal(logged.severity, "WARN");
-      assert.deepEqual(
-        {
-          namespaceId: logged.namespaceId,
-          agentId: logged.agentId,
-          revisionId: logged.revisionId,
-          revisionCompute: logged.revisionCompute,
-          selectedCompute: logged.selectedCompute,
-        },
-        {
-          namespaceId: namespace.id,
-          agentId: agent.id,
-          revisionId: revision.id,
-          revisionCompute: revision.compute,
-          selectedCompute: { id: compute.id, implementation: compute.implementation },
-        },
-      );
-      assert.match(logged.message, /Select that Compute Driver again/);
-      const text = logLines.join("\n");
-      assert.ok(!text.includes(nativeGatewayApiKey), "the gateway key must not be logged");
-      assert.ok(
-        !text.includes(originalCompute.getGatewayEndpoint(revision)),
-        "the private gateway endpoint must not be logged",
-      );
-    }
-    const persisted = await state.read((view) =>
-      view.revisions.findRevision(namespace.id, agent.id, revision.id),
-    );
-    assert.deepEqual(persisted, revision, "selection changes must not rewrite the active revision");
-  });
+  };
 }
+
+registerNativeAdminHttpIntegrityCases(test, liveNativeAdminFixture);

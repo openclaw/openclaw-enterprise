@@ -15,8 +15,8 @@ selects it; an Agent cannot choose its own Sandbox.
 [OpenShell](../../reference/drivers/openshell-sandbox.md) is the bundled
 integration for dedicated Codex. The stock OpenShell gateway version documented
 there cannot honor the projected identity and app-server token Secret reference
-that OCC requires. Its paired [Credential Gateway](../../reference/drivers/openshell-credential-gateway.md)
-keeps the model API key out of the Harness. Local verification uses development-only workarounds; it is not a
+that OCC requires. Managed Source delivery uses TokenService and the paired
+Credential Proxy. The Harness receives a placeholder. Local verification uses development-only workarounds; it is not a
 supported production deployment path. If the selected Sandbox cannot enforce
 required containment or preserve workload identity, deployment stops.
 
@@ -38,3 +38,10 @@ controls, workload IAM, or credential isolation. Consult
 for the current boundaries and
 [OpenShell troubleshooting](../../reference/drivers/openshell-sandbox.md#troubleshooting)
 for compatibility and admission failures.
+
+## Per-Agent network additions
+
+With a supporting Driver, operators can delegate bounded network additions for
+one Agent and enable user editing separately. Use the [Policy denials workflow](agent-sandbox-policy.md)
+to inspect observations, review a grant, and confirm application. See the
+[policy contract](../../reference/sandbox-policies.md) for authority and limits.

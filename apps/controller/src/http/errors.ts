@@ -1,22 +1,34 @@
+import { PluginPackageInspectionError } from "@openclaw-enterprise/contracts";
 import type { FastifyError, FastifyReply } from "fastify";
-import { PresetValidationError } from "@openclaw-enterprise/contracts";
+import {
+  ConnectionTemplateValidationError,
+  PresetValidationError,
+} from "@openclaw-enterprise/contracts";
 import { UNTRUSTED_ORIGIN_MESSAGE } from "../admission/admission-verifier.ts";
 import {
   AgentCredentialSourceBindingError,
   AgentDeletingError,
+  AgentAuditRevisionUnavailableError,
   AgentPrincipalAuthorizationError,
   AuthorizationDeniedError,
+  CallerStateDeniedError,
   DeletionRetryOwnedError,
   ChannelDirectoryError,
   ChannelCredentialError,
+  ConfigurationGenerationConflictError,
   ConfigurationHarnessError,
+  NetworkProxyValidationError,
+  NetworkProxyEnforcementUnavailableError,
   ConfigurationSizeError,
-  CredentialGatewayNotConfiguredError,
   CredentialSourceConfigError,
   CredentialSourceDriverError,
+  CredentialTokenUnsettledError,
   CredentialWithdrawalInProgressError,
+  CredentialWithdrawalNotFoundError,
   DependencyUnavailableError,
+  CredentialDeliveryFailedError,
   DeviceAuthorizationStartError,
+  BrowserAuthorizationError,
   IAMAccessBindingRoleError,
   IAMPolicyValidationError,
   IAMRoleInUseError,
@@ -30,8 +42,15 @@ import {
   NativeWorkerSupportError,
   PluginPolicyValidationError,
   PostgresCommitOutcomeUnknownError,
+  QualifiedAuthorizationDeniedError,
+  HiddenResourceAuthorizationDeniedError,
   ResourceConflictError,
   ResourceStateConflictError,
+  RetryLaterError,
+  ProtectedExecutionNetworkPolicyError,
+  RepositoryBindingSelectionError,
+  RepositoryGitProfileUnsupportedError,
+  RepositoryGitSenderUnqualifiedError,
   RuntimeCredentialsForbiddenByClusterError,
   RuntimeLogsError,
   ScopeViolationError,
@@ -39,13 +58,20 @@ import {
   SecretDriverOwnershipError,
   SecretValueError,
   ServiceAccountDriverNotConfiguredError,
+  TokenServiceSourceInputError,
   type RuntimeLogsErrorCode,
 } from "@openclaw-enterprise/occ";
 import {
   ConfigurationOwnershipError,
   ConfigurationValidationError,
-} from "../drivers/configuration/kubernetes/index.ts";
+} from "../configuration-errors.ts";
 import { loggedErrorText, resemblesCredential } from "../logging.ts";
+import {
+  agentPrincipalDenialMessage,
+  callerDenialMessage,
+  GENERIC_DENIAL,
+  type DeniedRequest,
+} from "./caller-denial.ts";
 import {
   collapseScalarUnions,
   jsonPointer,
@@ -58,6 +84,13 @@ export class RequestFailure extends Error {
   readonly status: number;
   readonly code: string;
   readonly details?: readonly ErrorDetail[];
+  registrationRetryAfterSeconds?: number;
+  reason?: "revision_unavailable" | "message_unavailable";
+  remainingResources?: readonly {
+    kind: string;
+    count: number;
+    ids: readonly string[];
+  }[];
 
   constructor(status: number, code: string, message: string, details?: readonly ErrorDetail[]) {
     super(message);
@@ -81,6 +114,22 @@ export function failure(
 
 export function dependencyUnavailable(): RequestFailure {
   return failure(503, "DEPENDENCY_UNAVAILABLE", "A required platform dependency is unavailable.");
+}
+
+/**
+ * A workspace file read or write on an Agent with no active version: a lifecycle state the caller
+ * can change, not an outage (finding D768). `stopped` is an Agent that is stopped or was never
+ * deployed; otherwise its deployment is still activating. Raised only after the Agent grant, for
+ * the Agent ID the request named.
+ */
+export function workspaceWithoutRunningVersion(agentId: string, stopped: boolean): RequestFailure {
+  return failure(
+    409,
+    "RESOURCE_CONFLICT",
+    stopped
+      ? `Agent ${agentId} has no running version, so its workspace files cannot be read or written. Deploy it, then try again.`
+      : `Agent ${agentId} has no running version yet: its deployment is still starting, so its workspace files cannot be read or written. Try again when the deployment finishes.`,
+  );
 }
 
 /**
@@ -139,12 +188,24 @@ export function responseHeaders(reply: FastifyReply, requestId: string): void {
 
 export function canonicalFailure(reply: FastifyReply, error: RequestFailure): void {
   responseHeaders(reply, reply.request.id);
+  if (error.registrationRetryAfterSeconds !== undefined) {
+    reply.header("retry-after", String(error.registrationRetryAfterSeconds));
+  }
+  const reason =
+    error.reason ??
+    (error.registrationRetryAfterSeconds === undefined
+      ? undefined
+      : "credential_registration_pending");
   reply.status(error.status).send({
     error: {
       code: error.code,
+      ...(reason === undefined ? {} : { reason }),
       // Some messages come from Drivers or name submitted values; none may break the cap.
       message: capped(error.message),
       ...(error.details === undefined ? {} : { details: error.details }),
+      ...(error.remainingResources === undefined
+        ? {}
+        : { remainingResources: error.remainingResources }),
     },
     meta: { requestId: reply.request.id },
   });
@@ -202,6 +263,8 @@ const DETAIL_PROBLEMS: Readonly<Record<ErrorDetail["code"], string>> = Object.fr
   INVALID_VALUE: "has an unsupported value",
   TOO_LONG: "is too long",
   TOO_DEEP: "is nested too deeply",
+  INVALID_RANGE: "has an invalid range",
+  OUTSIDE_CEILING: "exceeds the delegation ceiling",
 });
 
 // A path that lost segments to the cap names an ancestor of the offending field, which may
@@ -214,6 +277,8 @@ const SHORTENED_PATH_PROBLEMS: Readonly<Record<ErrorDetail["code"], string>> = O
   INVALID_VALUE: "contains a field that has an unsupported value",
   TOO_LONG: "contains a field that is too long",
   TOO_DEEP: "contains a field that is nested too deeply",
+  INVALID_RANGE: "contains an invalid range",
+  OUTSIDE_CEILING: "contains a grant exceeding the delegation ceiling",
 });
 
 // The error contract caps messages at 256 characters.
@@ -359,25 +424,45 @@ export function unstorableTextFailure(
     readonly parent?: Node;
     readonly key?: string;
   }
-  const pending: Node[] = [{ value }];
+  function* children(parent: Node): Generator<Node> {
+    const value = parent.value;
+    if (Array.isArray(value)) {
+      for (let index = 0; index < value.length; index += 1) {
+        yield { value: value[index], parent, key: String(index) };
+      }
+    } else if (value !== null && typeof value === "object") {
+      for (const key in value) {
+        if (Object.hasOwn(value, key)) {
+          yield { value: (value as Record<string, unknown>)[key], parent, key };
+        }
+      }
+    }
+  }
+  // Keep only the active ancestors, advancing one sibling at a time. A refusal in the first
+  // entry must not allocate pairs or pending nodes for the rest of a wide container.
+  const pending: Iterator<Node>[] = [];
+  let node: Node | undefined = { value };
   let found: { readonly node: Node; readonly problem: "nul" | "surrogate" } | undefined;
-  while (found === undefined && pending.length > 0) {
-    const node = pending.pop()!;
+  while (node !== undefined) {
     // A key is checked when its entry is visited, so keys and values share document order.
     const problem =
       (node.key === undefined ? undefined : unstorableText(node.key)) ??
       (typeof node.value === "string" ? unstorableText(node.value) : undefined);
     if (problem !== undefined) {
       found = { node, problem };
-    } else if (node.value !== null && typeof node.value === "object") {
-      const entries = Array.isArray(node.value)
-        ? node.value.map((entry, index) => [String(index), entry] as const)
-        : Object.entries(node.value);
-      // Reversed onto the stack, so the walk reports the first offender in document order.
-      // (A loop, not push(...entries): a large array would exceed the argument limit.)
-      for (let index = entries.length - 1; index >= 0; index -= 1) {
-        const [key, entry] = entries[index]!;
-        pending.push({ value: entry, parent: node, key });
+      break;
+    }
+    if (node.value !== null && typeof node.value === "object") {
+      pending.push(children(node));
+    }
+    node = undefined;
+    while (pending.length > 0) {
+      const next = pending[pending.length - 1]!.next();
+      if (next.done) {
+        pending.pop();
+      } else {
+        node = next.value;
+        break;
       }
     }
   }
@@ -404,8 +489,8 @@ export function unstorableTextFailure(
 }
 
 /**
- * Names each remaining kind and as many of its resource IDs as fit the 256-character
- * message contract; a kind whose IDs do not all fit says how many are left.
+ * Names each remaining kind and as many of its readable resource IDs as fit the 256-character
+ * message contract; a kind with more resources than it names says how many are left.
  */
 function namespaceNotEmptyMessage(error: NamespaceNotEmptyError): string {
   const prefix = "The requested Namespace is not empty.";
@@ -416,14 +501,15 @@ function namespaceNotEmptyMessage(error: NamespaceNotEmptyError): string {
   const render = (): string => {
     const parts = error.contents.map((kind) => {
       const ids = error.ids[kind] ?? [];
+      const total = error.counts[kind] ?? 0;
       const count = shown.get(kind) ?? 0;
-      if (ids.length === 0) {
+      if (total === 0) {
         return kind;
       }
       if (count === 0) {
-        return `${kind} (${ids.length})`;
+        return `${kind} (${total})`;
       }
-      const more = ids.length - count;
+      const more = total - count;
       return `${kind} (${ids.slice(0, count).join(", ")}${more === 0 ? "" : ` and ${more} more`})`;
     });
     return `${prefix} It still contains: ${parts.join(", ")}.`;
@@ -534,6 +620,11 @@ export function dependencyUnavailableLogFields(error: Error): {
   };
 }
 
+// Names the requested source and which versions have each source (finding D762). The source is
+// one the contract accepts, so the text never echoes free input.
+const runtimeLogSourceUnavailable = (source: string) =>
+  `This Agent version has no ${source} log source. Every version has gateway; only a Dedicated Agent has agent, and only a version deployed with a Sandbox Driver has sandbox.`;
+
 const RUNTIME_LOG_FAILURES: Readonly<
   Record<RuntimeLogsErrorCode, { readonly status: number; readonly message: string }>
 > = Object.freeze({
@@ -547,7 +638,7 @@ const RUNTIME_LOG_FAILURES: Readonly<
   },
   RUNTIME_LOGS_SOURCE_UNAVAILABLE: {
     status: 400,
-    message: "This Agent version has no such runtime log source.",
+    message: runtimeLogSourceUnavailable("such"),
   },
   RUNTIME_LOGS_RATE_LIMITED: {
     status: 429,
@@ -577,13 +668,84 @@ const RUNTIME_LOG_FAILURES: Readonly<
   },
 });
 
-export function requestFailure(error: unknown): RequestFailure {
+type DiscoveryFailureReason =
+  | Exclude<ChannelDirectoryError["reason"], "invalid_request">
+  | ModelDiscoveryError["reason"]
+  | PluginDiscoveryError["reason"];
+
+const DISCOVERY_FAILURE_STATUS: Record<DiscoveryFailureReason, number> = {
+  credentials_rejected: 400,
+  missing_scope: 400,
+  rate_limited: 429,
+  invalid_response: 503,
+  unavailable: 503,
+};
+
+const CHANNEL_DIRECTORY_MESSAGES: Record<
+  Exclude<ChannelDirectoryError["reason"], "invalid_request">,
+  string
+> = {
+  credentials_rejected:
+    "The channel provider rejected the selected credential. Check it and retry.",
+  missing_scope:
+    "The channel credential lacks directory permissions. Update its provider scopes and retry.",
+  rate_limited: "The channel provider rate-limited directory lookup. Wait and retry.",
+  invalid_response:
+    "The channel provider returned an invalid directory response. Retry or enter an exact ID.",
+  unavailable: "Channel directory lookup is unavailable. Retry or enter an exact ID.",
+};
+
+const MODEL_DISCOVERY_MESSAGES: Record<ModelDiscoveryError["reason"], string> = {
+  credentials_rejected:
+    "The provider rejected model discovery. Check the selected credential and its permission to list models, then retry or enter a model ID manually.",
+  rate_limited:
+    "The provider rate-limited model discovery. Wait and retry, or enter a model ID manually.",
+  invalid_response:
+    "The provider returned an invalid model list. Retry or enter a model ID manually.",
+  unavailable: "The provider model service is unavailable. Retry or enter a model ID manually.",
+};
+
+const PLUGIN_DISCOVERY_MESSAGES: Record<PluginDiscoveryError["reason"], string> = {
+  credentials_rejected:
+    "The plugin service rejected this credential. Check its permission to list plugins, then retry.",
+  rate_limited: "The plugin service rate-limited discovery. Wait and retry.",
+  invalid_response: "The plugin service returned an invalid response. Retry discovery.",
+  unavailable: "The plugin service is unavailable. Retry discovery.",
+};
+
+function discoveryFailure<Reason extends DiscoveryFailureReason>(
+  prefix: string,
+  reason: Reason,
+  messages: Record<Reason, string>,
+): RequestFailure | undefined {
+  // Only recognized reasons may select a public message or contribute to its code.
+  if (typeof reason !== "string" || !Object.hasOwn(messages, reason)) {
+    return undefined;
+  }
+  return failure(
+    DISCOVERY_FAILURE_STATUS[reason],
+    `${prefix}_${reason.toUpperCase()}`,
+    messages[reason],
+  );
+}
+
+/**
+ * Maps an error to its client answer. `denied` describes the request for a caller's denial;
+ * without it the denial names no resource ID.
+ */
+export function requestFailure(error: unknown, denied?: DeniedRequest): RequestFailure {
   if (error instanceof RequestFailure) {
     return error;
   }
   if (error instanceof RuntimeLogsError) {
     const mapped = RUNTIME_LOG_FAILURES[error.code];
-    return failure(mapped.status, error.code, mapped.message);
+    return failure(
+      mapped.status,
+      error.code,
+      error.code === "RUNTIME_LOGS_SOURCE_UNAVAILABLE"
+        ? runtimeLogSourceUnavailable(error.source ?? "such")
+        : mapped.message,
+    );
   }
   if (error instanceof RuntimeCredentialsForbiddenByClusterError) {
     return failure(
@@ -594,12 +756,12 @@ export function requestFailure(error: unknown): RequestFailure {
   }
   if (error instanceof ChannelCredentialError) {
     const messages = {
-      role_mismatch: "The selected Secret has the wrong token role for this field.",
+      role_mismatch: "The selected credential has the wrong token role for this field.",
       credentials_rejected:
-        "The channel provider rejected this credential. Check the selected Secret.",
+        "The channel provider rejected the selected credential. Check it and retry.",
       unavailable:
         "Channel credential validation is temporarily unavailable. Retry before deploying.",
-      binding_required: "Select an environment-backed Secret for this channel credential.",
+      binding_required: "Select a bound environment credential for this channel field.",
     };
     return failure(
       error.reason === "unavailable" ? 503 : 400,
@@ -610,104 +772,39 @@ export function requestFailure(error: unknown): RequestFailure {
     );
   }
   if (error instanceof ChannelDirectoryError) {
-    switch (error.reason) {
-      case "credentials_rejected":
-        return failure(
-          400,
-          "CHANNEL_DIRECTORY_CREDENTIALS_REJECTED",
-          "The channel provider rejected the selected credential. Check the Secret and retry.",
-        );
-      case "missing_scope":
-        return failure(
-          400,
-          "CHANNEL_DIRECTORY_MISSING_SCOPE",
-          "The channel credential lacks directory permissions. Update its provider scopes and retry.",
-        );
-      case "rate_limited":
-        return failure(
-          429,
-          "CHANNEL_DIRECTORY_RATE_LIMITED",
-          "The channel provider rate-limited directory lookup. Wait and retry.",
-        );
-      case "invalid_response":
-        return failure(
-          503,
-          "CHANNEL_DIRECTORY_INVALID_RESPONSE",
-          "The channel provider returned an invalid directory response. Retry or enter an exact ID.",
-        );
-      case "unavailable":
-        return failure(
-          503,
-          "CHANNEL_DIRECTORY_UNAVAILABLE",
-          "Channel directory lookup is unavailable. Retry or enter an exact ID.",
-        );
+    if (error.reason === "invalid_request") {
+      return failure(
+        400,
+        "INVALID_REQUEST",
+        "The directory request does not match this channel provider. Check its settings and retry.",
+        error.details,
+      );
+    }
+    const mapped = discoveryFailure("CHANNEL_DIRECTORY", error.reason, CHANNEL_DIRECTORY_MESSAGES);
+    if (mapped !== undefined) {
+      return mapped;
     }
   }
   if (error instanceof ModelDiscoveryError) {
-    switch (error.reason) {
-      case "credentials_rejected":
-        return failure(
-          400,
-          "MODEL_DISCOVERY_CREDENTIALS_REJECTED",
-          "The provider rejected model discovery. Check the selected credential and its permission to list models, then retry or enter a model ID manually.",
-        );
-      case "rate_limited":
-        return failure(
-          429,
-          "MODEL_DISCOVERY_RATE_LIMITED",
-          "The provider rate-limited model discovery. Wait and retry, or enter a model ID manually.",
-        );
-      case "invalid_response":
-        return failure(
-          503,
-          "MODEL_DISCOVERY_INVALID_RESPONSE",
-          "The provider returned an invalid model list. Retry or enter a model ID manually.",
-        );
-      case "unavailable":
-        return failure(
-          503,
-          "MODEL_DISCOVERY_UNAVAILABLE",
-          "The provider model service is unavailable. Retry or enter a model ID manually.",
-        );
+    const mapped = discoveryFailure("MODEL_DISCOVERY", error.reason, MODEL_DISCOVERY_MESSAGES);
+    if (mapped !== undefined) {
+      return mapped;
     }
   }
   if (error instanceof DeviceAuthorizationStartError) {
-    // Device login starts at auth.openai.com from the API Pods, which the chart's default
-    // network policy does not allow, so name that cause when no connection was made.
+    // Name the API server's connectivity boundary only when its issuer request could not get a response.
     return failure(
       503,
       "DEPENDENCY_UNAVAILABLE",
       error.reason === "unreachable"
-        ? "OCC could not reach the sign-in service at auth.openai.com. An operator must allow HTTPS egress from the API Pods to it (Helm api.modelDiscoveryCidrs or the cluster's egress policy), then try again."
-        : "The sign-in service could not start device login. Try again.",
+        ? "OCC could not reach the sign-in service at auth.openai.com. Ask an operator to check API Pod DNS, routing, and HTTPS connectivity, then try again."
+        : "Device login could not start. Try again.",
     );
   }
   if (error instanceof PluginDiscoveryError) {
-    switch (error.reason) {
-      case "credentials_rejected":
-        return failure(
-          400,
-          "PLUGIN_DISCOVERY_CREDENTIALS_REJECTED",
-          "The plugin service rejected this credential. Check its permission to list plugins, then retry.",
-        );
-      case "rate_limited":
-        return failure(
-          429,
-          "PLUGIN_DISCOVERY_RATE_LIMITED",
-          "The plugin service rate-limited discovery. Wait and retry.",
-        );
-      case "invalid_response":
-        return failure(
-          503,
-          "PLUGIN_DISCOVERY_INVALID_RESPONSE",
-          "The plugin service returned an invalid response. Retry discovery.",
-        );
-      case "unavailable":
-        return failure(
-          503,
-          "PLUGIN_DISCOVERY_UNAVAILABLE",
-          "The plugin service is unavailable. Retry discovery.",
-        );
+    const mapped = discoveryFailure("PLUGIN_DISCOVERY", error.reason, PLUGIN_DISCOVERY_MESSAGES);
+    if (mapped !== undefined) {
+      return mapped;
     }
   }
   if (error instanceof IAMAccessBindingRoleError) {
@@ -724,12 +821,23 @@ export function requestFailure(error: unknown): RequestFailure {
     return failure(409, "RESOURCE_CONFLICT", error.message);
   }
   if (error instanceof CredentialSourceConfigError) {
+    // OCC's catalog check names a submitted field, which can be any key: cap the message and
+    // escape the detail path.
+    return failure(
+      400,
+      "INVALID_REQUEST",
+      capped(error.message),
+      pointerDetail(`/${error.group}`, error.field),
+    );
+  }
+  if (error instanceof ConnectionTemplateValidationError) {
     return failure(400, "INVALID_REQUEST", error.message, [
-      { path: `/config/${error.field}`, code: "INVALID_VALUE" },
+      { path: `/${error.field}`, code: "INVALID_VALUE" },
     ]);
   }
-  if (error instanceof CredentialGatewayNotConfiguredError) {
-    return failure(409, "CREDENTIAL_GATEWAY_NOT_CONFIGURED", error.message);
+  if (error instanceof CredentialTokenUnsettledError) {
+    // Names only the retry time; raised only after delete on the source and its lookup.
+    return failure(409, "CREDENTIAL_TOKEN_UNSETTLED", error.message);
   }
   if (error instanceof CredentialWithdrawalInProgressError) {
     // A fixed message naming the way out; raised only after delete on the source and its lookup.
@@ -742,12 +850,18 @@ export function requestFailure(error: unknown): RequestFailure {
   if (error instanceof SecretValueError) {
     return failure(400, "INVALID_REQUEST", error.message, [{ path: "/value", code: error.code }]);
   }
+  if (error instanceof PluginPackageInspectionError) {
+    return failure(422, "INVALID_REQUEST", error.message);
+  }
   if (error instanceof ConfigurationHarnessError) {
     return failure(400, "INVALID_REQUEST", error.message);
   }
   if (error instanceof AgentCredentialSourceBindingError) {
     // Either field can break the rule (an update may drop the source from the list), so
     // the message names it and no detail points at one field.
+    return failure(400, "INVALID_REQUEST", error.message);
+  }
+  if (error instanceof RepositoryBindingSelectionError) {
     return failure(400, "INVALID_REQUEST", error.message);
   }
   if (error instanceof SecretBindingValidationError) {
@@ -763,6 +877,9 @@ export function requestFailure(error: unknown): RequestFailure {
           ? [{ path: destination.bindingsPath, code: destination.code }]
           : pointerDetail(destination.bindingsPath, destination.key, destination.code),
     );
+  }
+  if (error instanceof NetworkProxyValidationError) {
+    return failure(400, "INVALID_REQUEST", error.message);
   }
   if (error instanceof NativeWorkerSupportError) {
     return failure(400, "INVALID_REQUEST", error.message);
@@ -794,19 +911,49 @@ export function requestFailure(error: unknown): RequestFailure {
     return failure(400, "INVALID_REQUEST", "The supplied configuration is invalid.");
   }
   if (error instanceof ConfigurationOwnershipError) {
-    return failure(503, "DEPENDENCY_UNAVAILABLE", "A required platform dependency is unavailable.");
+    return dependencyUnavailable();
   }
   if (error instanceof NamespaceNotReadyError) {
     return failure(409, "NAMESPACE_NOT_READY", "The requested Namespace is not ready.");
   }
   if (error instanceof NamespaceNotEmptyError) {
-    return failure(409, "NAMESPACE_NOT_EMPTY", namespaceNotEmptyMessage(error));
+    const result = failure(409, "NAMESPACE_NOT_EMPTY", namespaceNotEmptyMessage(error));
+    result.remainingResources = error.contents.slice(0, 7).map((kind) => ({
+      kind,
+      count: error.counts[kind] ?? 0,
+      ids: (error.ids[kind] ?? []).slice(0, 20),
+    }));
+    return result;
   }
   if (error instanceof AgentDeletingError) {
     return failure(409, "AGENT_DELETING", "The requested Agent is being deleted.");
   }
+  if (error instanceof AgentAuditRevisionUnavailableError) {
+    const result = failure(404, "NOT_FOUND", error.message);
+    result.reason = "revision_unavailable";
+    return result;
+  }
+  if (error instanceof BrowserAuthorizationError) {
+    if (error.code === "renewal_unsupported") {
+      return failure(
+        409,
+        "RESOURCE_CONFLICT",
+        "The selected TokenService cannot renew OAuth grants for this connection.",
+      );
+    }
+    return failure(
+      409,
+      "RESOURCE_CONFLICT",
+      error.recoveryAction === "fix_configuration"
+        ? "An administrator must correct the connection template before connecting this account."
+        : "The connection did not complete. Connect again.",
+    );
+  }
   if (error instanceof NotImplementedError) {
     return failure(501, "NOT_IMPLEMENTED", error.message);
+  }
+  if (error instanceof NetworkProxyEnforcementUnavailableError) {
+    return failure(503, "DEPENDENCY_UNAVAILABLE", error.message);
   }
   if (error instanceof PostgresCommitOutcomeUnknownError) {
     return failure(
@@ -823,28 +970,123 @@ export function requestFailure(error: unknown): RequestFailure {
     // A fixed message naming the fix; raised only after the source's grant and lookup.
     return failure(503, "DEPENDENCY_UNAVAILABLE", error.message);
   }
+  if (error instanceof RetryLaterError) {
+    // A fixed message naming the wait or the restart; raised only after the caller's grant and
+    // lookup (finding 2536).
+    const result = failure(503, "DEPENDENCY_UNAVAILABLE", error.message);
+    if (error.retryAfterSeconds !== undefined) {
+      result.registrationRetryAfterSeconds = error.retryAfterSeconds;
+    }
+    return result;
+  }
+  if (error instanceof CredentialDeliveryFailedError) {
+    return failure(503, "DEPENDENCY_UNAVAILABLE", error.message);
+  }
   if (isDependencyUnavailable(error)) {
-    return failure(503, "DEPENDENCY_UNAVAILABLE", "A required platform dependency is unavailable.");
+    return dependencyUnavailable();
+  }
+  if (error instanceof ConfigurationGenerationConflictError) {
+    // The detail marks a stale read, which a reread fixes, apart from other Configuration
+    // conflicts such as a provisioning reservation, which a reread does not (finding 1511).
+    return failure(409, "RESOURCE_CONFLICT", error.message, [
+      { path: "/expectedGeneration", code: "INVALID_VALUE" },
+    ]);
+  }
+  if (error instanceof RepositoryGitProfileUnsupportedError) {
+    // Finding 2204: raised only after the deploy grant, with a fixed message naming the
+    // supported delivery profiles.
+    return failure(409, RepositoryGitProfileUnsupportedError.code, error.message);
+  }
+  if (error instanceof RepositoryGitSenderUnqualifiedError) {
+    // Finding 2199: raised only after the deploy grant, with a fixed message naming the
+    // Installation capability and the supported alternatives.
+    return failure(409, RepositoryGitSenderUnqualifiedError.code, error.message);
+  }
+  if (error instanceof ProtectedExecutionNetworkPolicyError) {
+    // Finding 2053: raised only after the caller's policy or deploy grants, with a fixed message.
+    return failure(409, "SANDBOX_POLICY_PROTECTED_EXECUTION", error.message);
   }
   if (error instanceof ResourceStateConflictError) {
-    return failure(409, "RESOURCE_CONFLICT", error.message);
+    return failure(409, "RESOURCE_CONFLICT", error.message, error.details);
   }
   if (error instanceof ResourceConflictError) {
     return failure(409, "RESOURCE_CONFLICT", "The requested platform resource already exists.");
   }
-  if (error instanceof ScopeViolationError) {
+  if (error instanceof TokenServiceSourceInputError) {
+    if (error.reason === "client_secret_invalid") {
+      return failure(
+        400,
+        "INVALID_REQUEST",
+        "Supply a nonempty Client secret or signing key of at most 8,192 UTF-8 bytes.",
+      );
+    }
+    if (error.reason === "client_endpoints_invalid") {
+      return failure(
+        400,
+        "INVALID_REQUEST",
+        "Supply up to 16 distinct canonical HTTPS token URLs without queries, each at most 2,048 UTF-8 bytes.",
+      );
+    }
+    return failure(
+      400,
+      "INVALID_REQUEST",
+      error.reason === "line_break_not_allowed"
+        ? "Static credentials for this TokenService must not contain carriage returns (CR) or line feeds (LF)."
+        : "Static sources accept an approved provider_preset configuration. Supply one nonempty UTF-8 credential without NUL; its encoded value must fit the Secret storage limit.",
+    );
+  }
+  if (
+    error instanceof ScopeViolationError ||
+    error instanceof HiddenResourceAuthorizationDeniedError
+  ) {
     return failure(404, "NOT_FOUND", "The requested platform resource was not found.");
+  }
+  if (error instanceof CredentialWithdrawalNotFoundError) {
+    // Raised only after Agent read, with a fixed message about that Agent's active version.
+    return failure(404, "NOT_FOUND", error.message);
   }
   if (error instanceof DeletionRetryOwnedError) {
     // The caller holds delete on this exact resource; only the retry condition is named.
     return failure(403, "FORBIDDEN", error.message);
   }
   if (error instanceof AgentPrincipalAuthorizationError) {
-    // Only the Agent's own principal is named; caller denials stay generic below.
+    // The Agent's own principal lacks the grant; the caller's denial is below. The text names a
+    // stored resource only when the caller sent or may read it (finding 2592).
+    return failure(
+      403,
+      "FORBIDDEN",
+      capped(agentPrincipalDenialMessage(error, denied?.requested, denied?.agentPrincipalRecovery)),
+    );
+  }
+  if (error instanceof CallerStateDeniedError) {
+    // Fixed text about the caller's own account, session or job, not about a grant.
     return failure(403, "FORBIDDEN", error.message);
   }
   if (isAuthorizationDenied(error)) {
-    return failure(403, "FORBIDDEN", "The exact platform operation was not authorized.");
+    // The caller's own denial names the grant it checked, never the IAM decision's reason, so a
+    // Restriction and a missing grant read the same (finding 2534). Only a check of the caller's
+    // own grant is named: a decision for another principal, such as an Agent's service principal
+    // checked without naming it, stays generic, since its grant would read as the caller's own
+    // (finding 2586).
+    const own =
+      error.checkedPrincipalId !== undefined && error.checkedPrincipalId === denied?.actorId;
+    return failure(
+      403,
+      "FORBIDDEN",
+      error.authorization === undefined || !own
+        ? GENERIC_DENIAL
+        : capped(
+            callerDenialMessage(
+              error.authorization,
+              denied?.requested,
+              error instanceof QualifiedAuthorizationDeniedError
+                ? error.qualifier
+                : denied?.administratorRestricted === true
+                  ? "administrator_restricted"
+                  : undefined,
+            ),
+          ),
+    );
   }
   if (error instanceof Error) {
     const candidate = error as FastifyError;
@@ -865,13 +1107,9 @@ export function requestFailure(error: unknown): RequestFailure {
         return failure(401, "UNAUTHENTICATED", "The caller did not provide valid credentials.");
       }
       if (status === 403) {
-        return failure(403, "FORBIDDEN", "The exact platform operation was not authorized.");
+        return failure(403, "FORBIDDEN", GENERIC_DENIAL);
       }
-      return failure(
-        503,
-        "DEPENDENCY_UNAVAILABLE",
-        "A required platform dependency is unavailable.",
-      );
+      return dependencyUnavailable();
     }
     if (candidate.code === "FST_ERR_CTP_BODY_TOO_LARGE") {
       return failure(413, "PAYLOAD_TOO_LARGE", "The request body exceeds the permitted size.");
@@ -906,7 +1144,10 @@ export function requestFailure(error: unknown): RequestFailure {
           ? reason === "untrusted_origin"
             ? UNTRUSTED_ORIGIN_MESSAGE
             : "The request did not satisfy the configured admission boundary."
-          : "A valid session cookie or service API key is required: the credential sent is missing, invalid, expired, or revoked. Send service API keys in the x-api-key header; Authorization bearer tokens are not accepted.",
+          : // Header advice only for a request that sent an Authorization header (finding D762).
+            reason === "authorization_header"
+            ? "The API does not accept an Authorization header. Send a service API key in the x-api-key header, or sign in for a session cookie."
+            : "A valid session cookie or service API key is required: the credential sent is missing, invalid, expired, or revoked. Sign in again, or use a current service API key.",
       );
     }
   }

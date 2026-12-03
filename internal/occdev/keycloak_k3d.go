@@ -68,24 +68,10 @@ func developmentSignIn(env map[string]string) (string, error) {
 	default:
 		return "", fmt.Errorf("OCC_DEVELOPMENT_SIGN_IN must be keycloak or unset")
 	}
-	if env["OCC_DEVELOPMENT_COMPUTE_DRIVER"] != "kubernetes" || env["OCC_DEVELOPMENT_CONTROL_PLANE"] != "kubernetes" {
-		return "", fmt.Errorf("OCC_DEVELOPMENT_SIGN_IN=keycloak requires OCC_DEVELOPMENT_COMPUTE_DRIVER=kubernetes and OCC_DEVELOPMENT_CONTROL_PLANE=kubernetes: only the Kubernetes-only profile installs the gateway routing and HTTPS Console that OIDC sign-in needs")
-	}
-	if sandbox := env["OCC_DEVELOPMENT_SANDBOX_DRIVER"]; sandbox != "" && sandbox != "none" {
-		return "", fmt.Errorf("OCC_DEVELOPMENT_SIGN_IN=keycloak requires OCC_DEVELOPMENT_SANDBOX_DRIVER=none: the %s sandbox profile installs no gateway routing or HTTPS Console", sandbox)
+	if err := resolveProfile(env).checkKeycloakSignIn(); err != nil {
+		return "", err
 	}
 	return value, nil
-}
-
-// CheckDevelopmentSignIn refuses OCC_DEVELOPMENT_SIGN_IN for the Docker Compute
-// profile, whose startup script does not read it.
-func CheckDevelopmentSignIn(getenv func(string) string) error {
-	env := map[string]string{}
-	for _, key := range []string{"OCC_DEVELOPMENT_SIGN_IN", "OCC_DEVELOPMENT_COMPUTE_DRIVER", "OCC_DEVELOPMENT_CONTROL_PLANE", "OCC_DEVELOPMENT_SANDBOX_DRIVER"} {
-		env[key] = getenv(key)
-	}
-	_, err := developmentSignIn(env)
-	return err
 }
 
 func developmentKeycloakHost(cluster string) string {
@@ -376,20 +362,6 @@ func developmentKeycloakManifests(in developmentKeycloakInput) []any {
 				"issuerRef":  map[string]string{"group": "cert-manager.io", "kind": "Issuer", "name": issuer},
 			},
 		},
-		map[string]any{
-			"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": kubernetesMetadata("openclaw-development-api-keycloak-egress", in.PlatformNamespace, labels),
-			"spec": map[string]any{
-				"podSelector": map[string]any{"matchLabels": map[string]string{"app.kubernetes.io/name": "openclaw-enterprise", "app.kubernetes.io/instance": "openclaw-enterprise", "app.kubernetes.io/component": "api"}},
-				"policyTypes": []string{"Egress"},
-				"egress": []any{map[string]any{
-					"to": []any{map[string]any{
-						"namespaceSelector": map[string]any{"matchLabels": map[string]string{"kubernetes.io/metadata.name": "envoy-gateway-system"}},
-						"podSelector":       map[string]any{"matchLabels": map[string]string{"gateway.envoyproxy.io/owning-gateway-name": developmentKeycloakGateway, "gateway.envoyproxy.io/owning-gateway-namespace": namespace}},
-					}},
-					"ports": []any{map[string]any{"protocol": "TCP", "port": developmentKeycloakEnvoyTargetPort}},
-				}},
-			},
-		},
 		developmentKeycloakDNS(in.Cluster),
 	}
 }
@@ -433,7 +405,7 @@ func developmentKeycloakTLSMirror(source []byte) (map[string]any, []byte, error)
 
 func developmentKeycloakRedirectURI(cluster string, browserPort int) string {
 	console, _, _ := developmentBrowserHosts(cluster)
-	return fmt.Sprintf("https://%s:%d/api/auth/providers/oidc/callback", console, browserPort)
+	return developmentBrowserOrigin(console, browserPort) + "/api/auth/providers/oidc/callback"
 }
 
 // installDevelopmentKeycloak runs after the chart, whose routing CA Issuer
@@ -572,8 +544,11 @@ func verifyDevelopmentKeycloakClient(ctx context.Context, client *http.Client, c
 	var token struct {
 		AccessToken string `json:"access_token"`
 	}
-	if err := developmentKeycloakDo(client, request, &token); err != nil || token.AccessToken == "" {
-		return fmt.Errorf("Keycloak administrator sign-in failed: %v", err)
+	if err := developmentKeycloakDo(client, request, &token); err != nil {
+		return fmt.Errorf("Keycloak administrator sign-in failed: %w", err)
+	}
+	if token.AccessToken == "" {
+		return fmt.Errorf("Keycloak administrator sign-in returned an empty access token")
 	}
 	var clients []struct {
 		ID           string   `json:"id"`
@@ -673,9 +648,8 @@ func developmentKeycloakSubject(realm []byte, username string) (string, error) {
 	return "", fmt.Errorf("%s has no user %s with a fixed ID", developmentKeycloakRealmFile, username)
 }
 
-// developmentKeycloakEgressCIDRs accepts only the dedicated Gateway's Service.
-// These pre-DNAT hosts complement the selector-scoped post-DNAT 10443 policy.
-func developmentKeycloakEgressCIDRs(data []byte) ([]string, error) {
+// validateDevelopmentKeycloakService accepts only the dedicated Gateway's Service.
+func validateDevelopmentKeycloakService(data []byte) error {
 	var service struct {
 		Metadata struct {
 			Name      string            `json:"name"`
@@ -696,41 +670,39 @@ func developmentKeycloakEgressCIDRs(data []byte) ([]string, error) {
 		} `json:"spec"`
 	}
 	if err := json.Unmarshal(data, &service); err != nil {
-		return nil, fmt.Errorf("read Keycloak Envoy Service: %w", err)
+		return fmt.Errorf("read Keycloak Envoy Service: %w", err)
 	}
 	if service.Metadata.Name != developmentKeycloakEnvoyService || service.Metadata.Namespace != "envoy-gateway-system" || service.Spec.Type != "NodePort" {
-		return nil, fmt.Errorf("Keycloak Envoy Service identity does not match the owned publication")
+		return fmt.Errorf("Keycloak Envoy Service identity does not match the owned publication")
 	}
 	for key, want := range map[string]string{
 		"gateway.envoyproxy.io/owning-gateway-name":      developmentKeycloakGateway,
 		"gateway.envoyproxy.io/owning-gateway-namespace": developmentKeycloakNamespace,
 	} {
 		if service.Metadata.Labels[key] != want || service.Spec.Selector[key] != want {
-			return nil, fmt.Errorf("Keycloak Envoy Service is not owned by the dedicated Gateway")
+			return fmt.Errorf("Keycloak Envoy Service is not owned by the dedicated Gateway")
 		}
 	}
 	if len(service.Spec.Ports) != 1 || service.Spec.Ports[0].Protocol != "TCP" || service.Spec.Ports[0].Port != 443 || service.Spec.Ports[0].TargetPort != developmentKeycloakEnvoyTargetPort || service.Spec.Ports[0].NodePort != developmentKeycloakNodePort {
-		return nil, fmt.Errorf("Keycloak Envoy Service does not expose the expected TLS listener")
+		return fmt.Errorf("Keycloak Envoy Service does not expose the expected TLS listener")
 	}
 	if len(service.Spec.ClusterIPs) == 0 || service.Spec.ClusterIP != service.Spec.ClusterIPs[0] {
-		return nil, fmt.Errorf("Keycloak Envoy Service has no consistent ClusterIP addresses")
+		return fmt.Errorf("Keycloak Envoy Service has no consistent ClusterIP addresses")
 	}
-	cidrs := make([]string, 0, len(service.Spec.ClusterIPs))
 	for _, value := range service.Spec.ClusterIPs {
 		address, err := netip.ParseAddr(value)
 		if err != nil || !address.IsGlobalUnicast() || !address.Is4() || address.Zone() != "" {
-			return nil, fmt.Errorf("Keycloak Envoy Service requires a unicast IPv4 ClusterIP supported by auth.oidc.egressCidrs")
+			return fmt.Errorf("Keycloak Envoy Service requires a unicast IPv4 ClusterIP")
 		}
-		cidrs = append(cidrs, netip.PrefixFrom(address, address.BitLen()).String())
 	}
-	return cidrs, nil
+	return nil
 }
 
 // developmentKeycloakSignInValues derives the second Helm pass from the first:
 // OIDC sign-in against the development Keycloak, the bootstrap administrator as
-// the recovery account, and passwords for that account only. OIDC supports
-// host-only cookies only, so the chart requires native Agent administration,
-// and its shared cookie domain, to be off. Every key is an existing chart value.
+// the recovery account, and passwords for that account only. It preserves native
+// Agent administration and the hosts used to derive the shared session cookie scope.
+// Every key is an existing chart value.
 func developmentKeycloakSignInValues(first []byte, cluster, recoveryUserID string, service []byte) ([]byte, error) {
 	if !developmentRecoveryUserID.MatchString(recoveryUserID) {
 		return nil, fmt.Errorf("the development administrator's user ID is not a valid auth.recoveryUserId")
@@ -743,8 +715,7 @@ func developmentKeycloakSignInValues(first []byte, cluster, recoveryUserID strin
 	if baseURL, _ := auth["baseUrl"].(string); !strings.HasPrefix(baseURL, "https://") {
 		return nil, fmt.Errorf("Keycloak sign-in needs the first Helm pass's HTTPS auth.baseUrl")
 	}
-	cidrs, err := developmentKeycloakEgressCIDRs(service)
-	if err != nil {
+	if err := validateDevelopmentKeycloakService(service); err != nil {
 		return nil, err
 	}
 	issuer := developmentKeycloakIssuer(cluster)
@@ -761,9 +732,7 @@ func developmentKeycloakSignInValues(first []byte, cluster, recoveryUserID strin
 		"clientIdKey":      "client-id",
 		"clientSecretKey":  "client-secret",
 		"displayName":      developmentKeycloakSignInName,
-		"egressCidrs":      cidrs,
 	}
-	values["agentNativeAdmin"] = map[string]any{"enabled": false}
 	return json.Marshal(values)
 }
 
@@ -793,7 +762,7 @@ func (r *runner) signInDevelopmentKeycloak(ctx context.Context, state *developme
 		return err
 	}
 	consoleHost, _, _ := developmentBrowserHosts(state.Cluster)
-	origin := fmt.Sprintf("https://%s:%d", consoleHost, state.BrowserPort)
+	origin := developmentBrowserOrigin(consoleHost, state.BrowserPort)
 	address := fmt.Sprintf("127.0.0.1:%d", state.BrowserPort)
 
 	// The password-only first pass: read the administrator's user ID.
@@ -829,7 +798,7 @@ func (r *runner) signInDevelopmentKeycloak(ctx context.Context, state *developme
 		return err
 	}
 	fmt.Fprintln(r.opts.Out, "Enabling Keycloak sign-in (second Helm pass)...")
-	if err := r.helmUpgrade(ctx, state, valuesPath, timeout); err != nil {
+	if err := r.helmUpgrade(ctx, state, valuesPath, timeout, "--install"); err != nil {
 		return err
 	}
 
@@ -863,8 +832,13 @@ type developmentConsole struct {
 // only ca. It needs no name resolution, so *.localhost names work everywhere.
 func newDevelopmentConsole(origin, address string, ca []byte) (*developmentConsole, error) {
 	parsed, err := url.Parse(origin)
-	if err != nil || parsed.Scheme != "https" || parsed.Port() == "" {
+	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" {
 		return nil, fmt.Errorf("invalid Console origin %q", origin)
+	}
+	// A canonical origin omits the default port; the transport dials host:443.
+	expected := parsed.Host
+	if parsed.Port() == "" {
+		expected = net.JoinHostPort(parsed.Hostname(), "443")
 	}
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(ca) {
@@ -878,7 +852,7 @@ func newDevelopmentConsole(origin, address string, ca []byte) (*developmentConso
 	transport := &http.Transport{
 		TLSClientConfig: &tls.Config{RootCAs: pool, ServerName: parsed.Hostname(), MinVersion: tls.VersionTLS12},
 		DialContext: func(ctx context.Context, network, target string) (net.Conn, error) {
-			if target != parsed.Host {
+			if target != expected {
 				return nil, fmt.Errorf("unexpected Console address %s", target)
 			}
 			return dialer.DialContext(ctx, network, address)
@@ -997,7 +971,7 @@ func (c *developmentConsole) attachOIDC(ctx context.Context, userID, subject str
 // the two CAs a browser must trust and the host name it must resolve.
 func developmentKeycloakInstructions(state *developmentState) string {
 	consoleHost, _, _ := developmentBrowserHosts(state.Cluster)
-	return fmt.Sprintf(`Keycloak sign-in: open https://%s:%d/console/ and choose Continue with %s.
+	return fmt.Sprintf(`Keycloak sign-in: open %s/console/ and choose Continue with %s.
   Keycloak user: %s
   Keycloak password file: %s
   Trust in the browser: %s (Console) and %s (Keycloak)
@@ -1005,7 +979,7 @@ func developmentKeycloakInstructions(state *developmentState) string {
   Keycloak issuer: %s
   Keycloak administrator password file: %s
   Password sign-in is for the recovery account (the administrator) only.
-`, consoleHost, state.BrowserPort, developmentKeycloakSignInName, developmentKeycloakSignInUser,
+`, developmentBrowserOrigin(consoleHost, state.BrowserPort), developmentKeycloakSignInName, developmentKeycloakSignInUser,
 		filepath.Join(state.directory, "keycloak-alice-password"),
 		filepath.Join(state.directory, "browser-ca.crt"), filepath.Join(state.directory, "gateway-ca.crt"),
 		developmentKeycloakHost(state.Cluster), developmentKeycloakIssuer(state.Cluster),

@@ -1,13 +1,35 @@
+import { AGENT_CHAT_BODY_LIMIT, relayAgentChat } from "./http/agent-chat.ts";
+import { sandboxPolicyHandlers } from "./http/sandbox-policy.ts";
+import { createAgentAuditReader, getAgentAuditEventMessage } from "./http/agent-audit.ts";
+import {
+  registerOpenShellRuntimeAudit,
+  type OpenShellRuntimeAuditOptions,
+} from "./http/openshell-runtime-audit.ts";
+import {
+  registerGatewayRuntimeAudit,
+  type GatewayRuntimeAuditWriter,
+} from "./http/runtime-audit.ts";
+import { isAgentAutomationOperation, relayAgentAutomation } from "./http/agent-automations.ts";
 import swagger from "@fastify/swagger";
 import type { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
 import { AuditEventFactory, type AuditSink } from "@openclaw-enterprise/audit";
 import {
+  API_REQUEST_AUDIT_ACTIONS,
   AgentDeploymentDiagnosticsResponse,
   AgentRuntimeCredentialResponse,
   AgentRuntimeLogsResponse,
   AgentRuntimeResponse,
+  ConnectionTemplateSchema,
+  OAuthConnectionTemplateVersionSchema,
+  StaticKeyConnectionTemplateVersionSchema,
+  ModelProviderSchema,
+  ModelProviderModelSchema,
   CredentialSourceResponse,
-  ErrorDetail as ErrorDetailSchema,
+  RegisterTokenServiceSourceBody,
+  RegisterGitHubAppTokenServiceSourceBody,
+  UpdateTokenServiceSourceBody,
+  PushAgentCredentialsBody,
+  PushAgentCredentialsResponse,
   ErrorResponse,
   JsonValue,
   occApiRoutes,
@@ -20,51 +42,51 @@ import {
   PRESET_JSON_MAX_BYTES,
   SecretResponse,
   type AgentRuntimeLogsQuery,
+  type ApiRequestAuditObservation,
   type AuditEvent,
   type AuditEventKind,
   type AuthorizationEvidence,
   type BackendSummary,
-  type ChannelDriver,
+  type ChannelProviderDriver,
   type ComputeDriver,
   type ConfigurationDriver,
   type IAMDriver,
   type Installation,
   type OccApiRoute,
+  type DiscoverSavedAgentPluginDetailsBody,
   type PermissionAction,
-  type ResourceKind,
   type ResourceRef,
   type SandboxDriver,
   type SecretDriver,
-  type SecretReference,
-  type UpdateWorkspaceFileBody,
-  type WorkspaceFileName,
+  type CredentialSourceReference,
 } from "@openclaw-enterprise/contracts";
 import {
   AuthAccountRoleInvalidError,
   AuthAccountRoleNotFoundError,
   NativeIAMDriver,
-  type AuthPrincipalSeed,
 } from "@openclaw-enterprise/iam";
 import {
   AgentPrincipalAuthorizationError,
+  AuditAppendUnavailableError,
   AuthorizationDeniedError,
   DeletionRetryOwnedError,
-  BOOTSTRAP_DEFAULT_NAMESPACE_NAME,
   ComputeProvisioningRefusedError,
   createRuntimeLogCursorCodec,
   DependencyUnavailableError,
+  CredentialDeliveryFailedError,
+  DeviceAuthorizationScopeMismatchError,
   DeviceAuthorizationStartError,
-  ResourceConflictError,
+  PostgresCommitOutcomeUnknownError,
+  ResourceStateConflictError,
   RuntimeCredentialsForbiddenByClusterError,
   RuntimeLogsError,
   UserAlreadyExistsError,
   type DeployAgentAuthorization,
   type HarnessResolver,
   type OpenClawController,
+  type PlatformUnitOfWork,
 } from "@openclaw-enterprise/occ";
 import { isNonEmptyString } from "@openclaw-enterprise/utils";
-import SerializerSelector from "@fastify/fast-json-stringify-compiler";
-import ajvFormats from "ajv-formats";
 import Fastify, {
   LogController,
   type FastifyBaseLogger,
@@ -74,31 +96,38 @@ import Fastify, {
   type FastifySchema,
   type HTTPMethods,
   type InjectOptions,
+  type RouteGenericInterface,
 } from "fastify";
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { AdmittedCaller } from "./admission/admission-verifier.ts";
 import {
+  DEVELOPMENT_BROWSER_ORIGIN_RULE,
+  isDevelopmentBrowserOrigin,
+} from "./auth/configuration.ts";
+import {
+  isAuthCommitOutcomeUnknown,
   OCC_SERVICE_KEY_HEADER,
   SERVICE_KEY_NAME_MAX_LENGTH,
   ServiceKeyNameRefused,
   type ClientAddressConfiguration,
   type ControllerAuth,
-  type PreparedAuthAccount,
+  type ProvisionAuthAccount,
 } from "./auth/index.ts";
 import { CONSOLE_CONTENT_SECURITY_POLICY, readConsoleAsset } from "./console-assets.ts";
-import {
-  ControllerWorkspaceFileUnknownOutcomeError,
-  isAllowedWorkspaceFileName,
-  type ControllerWorkspaceFileReadResult,
-  type ControllerWorkspaceFilesAccess,
-  type ControllerWorkspaceFileWriteResult,
-} from "./gateway/contracts.ts";
+import { createBootstrapResources } from "./composition/installation-bootstrap.ts";
+import { discoverMcpAuthorization } from "./connections/mcp-discovery.ts";
+import { listManagedMcpToolNames } from "./connections/mcp-tool-discovery.ts";
+import type { ConsoleTheme } from "./console-theme.ts";
+import type { ControllerWorkspaceFilesAccess } from "./gateway/contracts.ts";
+import { normalizeNativeAdminDomain } from "./gateway/native-admin.ts";
 import type { NativeAdminAccessConfig } from "./gateway/native-admin.ts";
 import { createAgentHandlers } from "./http/agents.ts";
+import { createDeviceAuthorizationHandlers } from "./http/device-authorization.ts";
+import { callerDenialMessage, GENERIC_DENIAL, requestedValues } from "./http/caller-denial.ts";
 import { configurationHandlers } from "./http/configurations.ts";
 import { credentialSourceHandlers } from "./http/credential-sources.ts";
-import { jsonPointer, type ErrorDetail } from "./http/error-details.ts";
+import { jsonPointer } from "./http/error-details.ts";
 import {
   canonicalFailure,
   cappedPath,
@@ -117,9 +146,26 @@ import { MAX_JSON_BODY_DEPTH, tooDeepFailure, tooDeepJsonPath } from "./http/jso
 import {
   createNativeAdminAccess,
   nativeAdminStatusOperation,
+  nativeAdminLaunchOperation,
+  nativeAdminConfirmOperation,
+  nativeAdminLaunchSchema,
   nativeAdminStatusSchema,
+  nativeAdminReturnOperation,
+  nativeAdminReturnSchema,
+  limitNativeAdminReturn,
 } from "./http/native-admin.ts";
+import { permissionAdvice } from "./http/permission-advice.ts";
+import { createAuthRouteSchemas, installationAuthOperation } from "./http/auth-schemas.ts";
+import { routePermissionMetadata, type RequiredPermission } from "./http/permission-metadata.ts";
 import { presetHandlers } from "./http/presets.ts";
+import { connectionTemplateHandlers } from "./http/connection-templates.ts";
+import {
+  connectionCallbackOperation,
+  connectionCallbackRoutes,
+  createConnectionCallback,
+  documentConnectionCallback,
+  namespaceConnectionHandlers,
+} from "./http/connections.ts";
 import {
   isRuntimeLogDownload,
   RUNTIME_LOG_DOWNLOAD_ACTION,
@@ -130,28 +176,63 @@ import {
   runtimeLogQuery,
   type AgentRuntimeLogsConfig,
 } from "./http/runtime-logs.ts";
+import { RequestRateLimiter } from "./http/request-rate-limiter.ts";
+import {
+  cachedRequestValidators,
+  cachedResponseSerializers,
+  defaultPrecompiledRouteCompilers,
+  formatsPlugin,
+} from "./http/route-compilers.ts";
 import { secretHandlers } from "./http/secrets.ts";
 import { serviceAccountHandlers } from "./http/service-accounts.ts";
-import type { RequestContext, ResourceHandlers } from "./http/types.ts";
+import type { RequestContext, RequestOperation, ResourceHandlers } from "./http/types.ts";
+import { createWorkspaceFileHandlers, WORKSPACE_FILE_BODY_LIMIT } from "./http/workspace-files.ts";
+
+declare module "fastify" {
+  interface FastifyContextConfig {
+    auditManagementRequest?: true;
+  }
+}
+
+export { cachedRequestValidators, cachedResponseSerializers } from "./http/route-compilers.ts";
+
+class AccountPrincipalAccessDeniedError extends AuthorizationDeniedError {
+  readonly userId: string;
+  readonly principalId: string;
+
+  constructor(userId: string, principalId: string, evidence: AuthorizationEvidence) {
+    super("The caller does not hold every grant of the target account's Principal.", evidence);
+    this.userId = userId;
+    this.principalId = principalId;
+  }
+}
 
 export interface DevelopmentAdmission {
   readonly enabled: boolean;
   readonly installationId?: string;
+  /** Exact browser origin for a loopback-owned development endpoint. */
+  readonly browserOrigin?: string;
   readonly trustedCidrs?: readonly string[];
 }
 
 export interface ControllerAppOptions {
+  readonly consoleTheme?: ConsoleTheme;
   readonly metrics?: import("./metrics/index.ts").OccMetrics;
   readonly controller?: OpenClawController;
   readonly createController?: (installation: Installation) => OpenClawController;
   readonly iamDriver: IAMDriver;
   readonly computeDriver?: ComputeDriver;
   readonly configurationDriver?: ConfigurationDriver;
-  readonly channelDriver?: ChannelDriver;
+  readonly channelDrivers?: readonly ChannelProviderDriver[];
   readonly secretDriver?: SecretDriver;
   readonly sandboxDriver?: SandboxDriver;
   readonly resolveHarness: HarnessResolver;
   readonly auditSink: AuditSink;
+  readonly gatewayRuntimeAuditWriter?: GatewayRuntimeAuditWriter;
+  readonly openShellRuntimeAudit?: OpenShellRuntimeAuditOptions;
+  /** Durable sink for required HTTP admission and result records. */
+  readonly durableRequestAuditSink?: AuditSink;
+  readonly agentAuditCursorSecret?: string;
   readonly backendSummaries?: readonly BackendSummary[];
   readonly observabilityUrl?: string;
   readonly development: DevelopmentAdmission;
@@ -159,7 +240,13 @@ export interface ControllerAppOptions {
   readonly auth: ControllerAuth;
   readonly workspaceFilesAccess?: ControllerWorkspaceFilesAccess;
   readonly workspaceFileRequestTimeoutMs?: number;
+  readonly discoverMcpAuthorization?: typeof discoverMcpAuthorization;
+  readonly managedMcpDiscoveryTransport?: Pick<
+    NonNullable<Parameters<typeof listManagedMcpToolNames>[3]>,
+    "resolveHost" | "fetch"
+  >;
   readonly nativeAdmin?: NativeAdminAccessConfig;
+  /** Private Agent gateway transport credential, shared by native browser and HTTP chat relays. */
   readonly nativeAdminGatewayApiKey?: () => Promise<string>;
   /**
    * How often a native admin WebSocket rechecks its admission (default 25 s). The server
@@ -170,12 +257,7 @@ export interface ControllerAppOptions {
   readonly agentRuntimeLogs?: AgentRuntimeLogsConfig;
   readonly publicOrigin?: string;
   /** Writes the prepared account with its Principal, bindings and enrolment atomically. */
-  readonly provisionAuthAccount?: (
-    seed: AuthPrincipalSeed,
-    auditEvent: AuditEvent,
-    prepared: PreparedAuthAccount,
-    external?: { readonly providerId: string; readonly subject: string },
-  ) => Promise<void>;
+  readonly provisionAuthAccount?: ProvisionAuthAccount;
   readonly auditEventFactory?: AuditEventFactory;
   readonly logger?: FastifyBaseLogger;
   /** Production proxies allowed to send forwarded headers; admission ignores those headers. */
@@ -184,24 +266,6 @@ export interface ControllerAppOptions {
 
 export interface ControllerApp {
   fetch(request: Request): Promise<Response>;
-}
-
-interface RequiredPermission {
-  readonly action: PermissionAction;
-  readonly resourceKind: ResourceKind;
-  readonly scope: "requested" | "installation" | "namespace" | "each_returned" | "request_body";
-  readonly condition?:
-    | "associated_service_account"
-    | "existing_namespace"
-    | "bound_secret"
-    | "directory_lookup"
-    | "selected_secret"
-    | "iam_binding_target"
-    | "provisioning_work"
-    | "missing_runtime_credentials"
-    | "authenticated_plugin_discovery"
-    | "read_logs_alternative"
-    | "bound_credential_source";
 }
 
 interface DocumentedFastifySchema extends FastifySchema {
@@ -227,9 +291,6 @@ const PRESET_BODY_LIMIT = 6 * PRESET_JSON_MAX_BYTES + 8 * 1024;
 // bindings, each a 253-character name and a reference: under 32 KiB), all written with
 // six-byte JSON escapes. Like Preset writes, these routes check the grant before the body.
 const CONFIGURATION_BODY_LIMIT = 6 * (1024 * 1024 + 32 * 1024);
-const WORKSPACE_FILE_CONTENT_LIMIT = 16 * 1024;
-// 16 KiB of content may need six bytes per UTF-8 byte in JSON (`\u0001`), plus `{"content":""}`.
-const WORKSPACE_FILE_BODY_LIMIT = 6 * WORKSPACE_FILE_CONTENT_LIMIT + 1024;
 // Path parameters such as IAM Role and AccessBinding IDs hold up to 200 characters (code
 // points). The router compares a parameter's decoded UTF-16 length, so 200 characters need
 // at most 400 units; its default of 100 refused contract-valid IDs before any handler ran.
@@ -242,8 +303,10 @@ const RESOURCE_ID_PREFIX = {
   configurationId: "cfg_",
   serviceAccountId: "sa_",
   secretId: "sec_",
+  sessionId: "sec_",
   credentialSourceId: "cs_",
   agentId: "agt_",
+  auditEventId: "aud_",
   revisionId: "rev_",
   deploymentId: "rev_",
 } as const;
@@ -254,63 +317,15 @@ const RESOURCE_ID = Object.fromEntries(
   ]),
 ) as Readonly<Record<keyof typeof RESOURCE_ID_PREFIX, RegExp>>;
 
-function formatsPlugin(ajv: Parameters<typeof ajvFormats.default>[0]) {
-  return ajvFormats.default(ajv);
-}
-
-// Fastify compiles one response serializer per route and status code, and rebuilds its
-// serializer factory for every route in a plugin that added shared schemas; each
-// fast-json-stringify build then re-validates every shared schema. That was about 1,100
-// builds (830 of them the same ErrorResponse reference) and most of the API's boot at the
-// chart's 500m CPU limit. A serializer depends only on its schema, the shared schemas and
-// the serializer options, so build each distinct combination once.
-function cachedResponseSerializers(): SerializerSelector.SerializerFactory {
-  const buildSerializerCompiler = SerializerSelector();
-  const sharedSchemaIds = new WeakMap<object, number>();
-  // Never pruned. That is safe only while every serializer is built at route registration,
-  // a fixed set. Compiling per request (reply.compileSerializationSchema or serializeInput
-  // with a schema assembled at request time) would grow this Map without bound; such a
-  // route must set its own serializerCompiler.
-  const serializers = new Map<string, SerializerSelector.Serializer>();
-  let nextSharedSchemaId = 0;
-  const sharedSchemaId = (schema: object) => {
-    let id = sharedSchemaIds.get(schema);
-    if (id === undefined) {
-      id = nextSharedSchemaId++;
-      sharedSchemaIds.set(schema, id);
-    }
-    return id;
-  };
-  return (externalSchemas, options) => {
-    const compile = buildSerializerCompiler(externalSchemas, options);
-    const sharedSchemas = Object.entries((externalSchemas ?? {}) as Record<string, unknown>);
-    // Shared schemas are keyed by object identity in a WeakMap; a context with any shared
-    // schema that is not a plain object compiles uncached instead.
-    if (sharedSchemas.some(([, schema]) => typeof schema !== "object" || schema === null)) {
-      return compile;
-    }
-    // Fastify passes the same stored schema objects each time; identity names the set.
-    const shared = sharedSchemas
-      .map(([id, schema]) => `${id}=${sharedSchemaId(schema as object)}`)
-      .join(",");
-    const prefix = `${JSON.stringify(options ?? {})}|${shared}|`;
-    // Route schemas are fixed at registration. A schema JSON cannot express (a cycle or a
-    // BigInt keyword) compiles uncached rather than failing registration here.
-    return (route) => {
-      let key: string;
-      try {
-        key = prefix + JSON.stringify(route.schema);
-      } catch {
-        return compile(route);
-      }
-      let serializer = serializers.get(key);
-      if (serializer === undefined) {
-        serializer = compile(route);
-        serializers.set(key, serializer);
-      }
-      return serializer;
-    };
-  };
+// Runs only after the JSON parser refused a body, to tell text that is not JSON from JSON its
+// poisoning guard refused.
+function isJson(text: string): boolean {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function ipv4(value: string): number | undefined {
@@ -383,6 +398,16 @@ function validateTrustedDevelopmentCidrs(development: DevelopmentAdmission): voi
   }
 }
 
+function developmentBrowserOrigin(development: DevelopmentAdmission): URL | undefined {
+  if (development.browserOrigin === undefined) {
+    return undefined;
+  }
+  if (!development.enabled || !isDevelopmentBrowserOrigin(development.browserOrigin)) {
+    throw new Error(`The development browser origin must be ${DEVELOPMENT_BROWSER_ORIGIN_RULE}.`);
+  }
+  return new URL(development.browserOrigin);
+}
+
 function validAuthorizationEvidence(value: unknown): value is AuthorizationEvidence {
   if (typeof value !== "object" || value === null) {
     return false;
@@ -399,7 +424,19 @@ function validAuthorizationEvidence(value: unknown): value is AuthorizationEvide
   ].every((entries) => Array.isArray(entries) && entries.every(isNonEmptyString));
 }
 
-function validateConfiguration(value: unknown, depth = 0, path = ""): void {
+// Agent preflight wraps a Configuration write one level below the body root.
+const PREFLIGHT_CONFIGURATION_VALUES = ["configuration", "values"] as const;
+
+function extraJsonDepthBelow(operationId: string | undefined) {
+  return operationId === "validateAgentCreate" ? PREFLIGHT_CONFIGURATION_VALUES : undefined;
+}
+
+function validateConfiguration(
+  value: unknown,
+  extraLevelPath?: string,
+  depth = 0,
+  path = "",
+): void {
   // The JSON body parser already refuses deeper bodies; this keeps the rule for any other input.
   if (depth > MAX_JSON_BODY_DEPTH) {
     throw tooDeepFailure(path);
@@ -409,17 +446,19 @@ function validateConfiguration(value: unknown, depth = 0, path = ""): void {
   }
   if (Array.isArray(value)) {
     for (const [index, entry] of value.entries()) {
-      validateConfiguration(entry, depth + 1, `${path}/${index}`);
+      validateConfiguration(entry, undefined, depth + 1, `${path}/${index}`);
     }
     return;
   }
   for (const [key, entry] of Object.entries(value)) {
+    const entryPath = `${path}/${jsonPointer(key)}`;
     if (key === "__proto__" || key === "constructor" || key === "prototype") {
       throw failure(400, "INVALID_REQUEST", "The supplied configuration is invalid.", [
-        { path: cappedPath(`${path}/${jsonPointer(key)}`), code: "INVALID_VALUE" },
+        { path: cappedPath(entryPath), code: "INVALID_VALUE" },
       ]);
     }
-    validateConfiguration(entry, depth + 1, `${path}/${jsonPointer(key)}`);
+    const entryDepth = entryPath === extraLevelPath ? depth : depth + 1;
+    validateConfiguration(entry, extraLevelPath, entryDepth, entryPath);
   }
 }
 
@@ -433,8 +472,15 @@ function authorizesBeforeBody(operation: OccApiRoute): boolean {
   );
 }
 
+function isPluginReleaseUpload(operation: OccApiRoute): boolean {
+  return (
+    operation.operationId === "previewPluginRelease" ||
+    operation.operationId === "publishPluginRelease"
+  );
+}
+
 function operationTarget(
-  operation: OccApiRoute,
+  operation: RequestOperation,
   installationId: string,
   params: Readonly<Record<string, unknown>>,
 ): ResourceRef {
@@ -481,7 +527,10 @@ function operationTarget(
   }
   if (
     (operation.operationId === "createCredentialSource" ||
-      operation.operationId === "listCredentialSources") &&
+      operation.operationId === "listCredentialSources" ||
+      operation.operationId === "listUsableConnectionTemplates" ||
+      operation.operationId === "listEligibleOAuthClients" ||
+      operation.operationId === "startNamespaceConnection") &&
     namespaceId
   ) {
     return { kind: "credential_source", id: namespaceId, namespaceId };
@@ -495,6 +544,8 @@ function operationTarget(
   }
   if (
     (operation.operationId === "createAgent" ||
+      operation.operationId === "validateAgentCreate" ||
+      operation.operationId === "getNamespaceAgentCapabilities" ||
       operation.operationId === "provisionAgent" ||
       operation.operationId === "listRepositoryOptions") &&
     namespaceId
@@ -521,511 +572,15 @@ function operationTarget(
   return { kind: "installation", id: installationId };
 }
 
-function requiredPermissions(operation: OccApiRoute): readonly RequiredPermission[] {
-  const permission = {
-    action: operation.iamAction,
-    resourceKind: operation.resourceKind,
-  };
-
-  if (operation.operationId.endsWith("DeviceAuthorization")) {
-    const saved = operation.operationId.includes("SavedAgent");
-    return [
-      {
-        action: saved ? "update" : "create",
-        resourceKind: "agent",
-        scope: saved ? "requested" : "namespace",
-      },
-      ...(saved
-        ? [{ action: "read" as const, resourceKind: "agent" as const, scope: "requested" as const }]
-        : []),
-      {
-        action: operation.operationId.startsWith("start") ? "create" : "operate",
-        resourceKind: "secret",
-        scope: operation.operationId.startsWith("start") ? "namespace" : "requested",
-      },
-    ];
-  }
-
-  if (operation.operationId === "createNamespace") {
-    return [
-      { ...permission, scope: "installation" },
-      {
-        action: "administer",
-        resourceKind: "installation",
-        scope: "requested",
-        condition: "existing_namespace",
-      },
-    ];
-  }
-
-  if (
-    operation.operationId === "createConfiguration" ||
-    operation.operationId === "updateConfiguration"
-  ) {
-    return [
-      {
-        ...permission,
-        scope: operation.operationId === "createConfiguration" ? "namespace" : "requested",
-      },
-      {
-        action: "operate",
-        resourceKind: "secret",
-        scope: operation.operationId === "createConfiguration" ? "request_body" : "requested",
-        condition: "bound_secret",
-      },
-    ];
-  }
-
-  if (
-    operation.operationId === "discoverAgentPlugins" ||
-    operation.operationId === "discoverAgentPluginDetails"
-  ) {
-    return [
-      { ...permission, scope: "namespace" },
-      {
-        action: "operate",
-        resourceKind: "secret",
-        scope: "request_body",
-        condition: "selected_secret",
-      },
-    ];
-  }
-
-  if (operation.operationId === "createSecret") {
-    return [{ ...permission, scope: "namespace" }];
-  }
-
-  if (
-    operation.operationId === "createCredentialSource" ||
-    operation.operationId === "updateCredentialSource"
-  ) {
-    // Mirrors OCC readCredentialSourceSecrets: operate on each Secret whose value the
-    // gateway receives (an update re-sends the current references when it names none).
-    const create = operation.operationId === "createCredentialSource";
-    return [
-      { ...permission, scope: create ? "namespace" : "requested" },
-      {
-        action: "operate",
-        resourceKind: "secret",
-        scope: create ? "request_body" : "requested",
-        condition: "bound_secret",
-      },
-    ];
-  }
-
-  if (operation.operationId === "lookupChannelDirectory") {
-    return [
-      {
-        action: "operate",
-        resourceKind: "secret",
-        scope: "request_body",
-        condition: "directory_lookup",
-      },
-      {
-        action: "create",
-        resourceKind: "agent",
-        scope: "namespace",
-        condition: "directory_lookup",
-      },
-      {
-        action: "update",
-        resourceKind: "agent",
-        scope: "request_body",
-        condition: "directory_lookup",
-      },
-      {
-        action: "update",
-        resourceKind: "configuration",
-        scope: "request_body",
-        condition: "directory_lookup",
-      },
-    ];
-  }
-
-  if (operation.operationId === "createIAMAccessBinding") {
-    return [
-      { action: "administer", resourceKind: "installation", scope: "requested" },
-      { action: "read", resourceKind: "namespace", scope: "requested" },
-      {
-        action: "read",
-        resourceKind: "agent",
-        scope: "request_body",
-        condition: "iam_binding_target",
-      },
-      {
-        action: "read",
-        resourceKind: "agent_revision",
-        scope: "request_body",
-        condition: "iam_binding_target",
-      },
-      {
-        action: "read",
-        resourceKind: "configuration",
-        scope: "request_body",
-        condition: "iam_binding_target",
-      },
-      {
-        action: "read",
-        resourceKind: "credential_source",
-        scope: "request_body",
-        condition: "iam_binding_target",
-      },
-      {
-        action: "read",
-        resourceKind: "namespace",
-        scope: "request_body",
-        condition: "iam_binding_target",
-      },
-      {
-        action: "read",
-        resourceKind: "preset",
-        scope: "request_body",
-        condition: "iam_binding_target",
-      },
-      {
-        action: "read",
-        resourceKind: "secret",
-        scope: "request_body",
-        condition: "iam_binding_target",
-      },
-      {
-        action: "read",
-        resourceKind: "service_account",
-        scope: "request_body",
-        condition: "iam_binding_target",
-      },
-    ];
-  }
-
-  if (
-    operation.operationId === "listIAMRoles" ||
-    operation.operationId === "createIAMRole" ||
-    operation.operationId === "getIAMRole" ||
-    operation.operationId === "deleteIAMRole" ||
-    operation.operationId === "listIAMAccessBindings" ||
-    operation.operationId === "getIAMAccessBinding" ||
-    operation.operationId === "deleteIAMAccessBinding" ||
-    operation.operationId === "listIAMServicePrincipals" ||
-    operation.operationId === "createIAMServicePrincipal" ||
-    operation.operationId === "getIAMServicePrincipal"
-  ) {
-    return [
-      { action: "administer", resourceKind: "installation", scope: "requested" },
-      { action: "read", resourceKind: "namespace", scope: "requested" },
-    ];
-  }
-
-  if (
-    operation.operationId === "provisionAgent" ||
-    operation.operationId === "createAgent" ||
-    operation.operationId === "updateAgent" ||
-    operation.operationId === "deployAgent"
-  ) {
-    return [
-      {
-        ...permission,
-        scope:
-          operation.operationId === "createAgent" || operation.operationId === "provisionAgent"
-            ? "namespace"
-            : "requested",
-      },
-      ...(operation.operationId === "provisionAgent"
-        ? [
-            {
-              action: "create" as const,
-              resourceKind: "configuration" as const,
-              scope: "namespace" as const,
-            },
-            {
-              action: "administer" as const,
-              resourceKind: "installation" as const,
-              scope: "requested" as const,
-            },
-          ]
-        : [
-            {
-              action: "read" as const,
-              resourceKind: "configuration" as const,
-              scope: "requested" as const,
-            },
-          ]),
-      ...(operation.operationId === "deployAgent"
-        ? [
-            {
-              action: "read" as const,
-              resourceKind: "agent" as const,
-              scope: "requested" as const,
-              condition: "missing_runtime_credentials" as const,
-            },
-            {
-              action: "operate" as const,
-              resourceKind: "agent" as const,
-              scope: "requested" as const,
-              condition: "missing_runtime_credentials" as const,
-            },
-          ]
-        : []),
-      {
-        action: "read",
-        resourceKind: "service_account",
-        scope: "requested",
-        condition: "associated_service_account",
-      },
-      {
-        action: "operate",
-        resourceKind: "secret",
-        scope: "requested",
-        condition: "bound_secret",
-      },
-      // Mirrors OCC authorizeHarnessAuthSource and authorizeAgentCredentialSources. Agent
-      // provisioning refuses credential sources, so it needs no such grant.
-      ...(operation.operationId === "provisionAgent"
-        ? []
-        : [
-            {
-              action: "operate" as const,
-              resourceKind: "credential_source" as const,
-              scope:
-                operation.operationId === "createAgent"
-                  ? ("request_body" as const)
-                  : ("requested" as const),
-              condition: "bound_credential_source" as const,
-            },
-          ]),
-    ];
-  }
-
-  if (
-    operation.operationId === "getAgentProvisioning" ||
-    operation.operationId === "retryAgentProvisioning"
-  ) {
-    // Mirrors OCC authorizeProvisioningRequest, then authorizeProvisioningRecord.
-    return [
-      { action: "create", resourceKind: "agent", scope: "namespace" },
-      { action: "create", resourceKind: "configuration", scope: "namespace" },
-      { action: "administer", resourceKind: "installation", scope: "requested" },
-      ...(["read", "operate", "deploy"] as const).map((action) => ({
-        action,
-        resourceKind: "agent" as const,
-        scope: "requested" as const,
-        condition: "provisioning_work" as const,
-      })),
-      ...(["read", "update"] as const).map((action) => ({
-        action,
-        resourceKind: "configuration" as const,
-        scope: "requested" as const,
-        condition: "provisioning_work" as const,
-      })),
-      {
-        action: "read",
-        resourceKind: "service_account",
-        scope: "requested",
-        condition: "associated_service_account",
-      },
-      {
-        action: "operate",
-        resourceKind: "secret",
-        scope: "requested",
-        condition: "bound_secret",
-      },
-    ];
-  }
-
-  if (operation.operationId === "provisionAgentRuntimeCredentials") {
-    return [
-      { ...permission, scope: "requested" },
-      { action: "read", resourceKind: "agent", scope: "requested" },
-    ];
-  }
-
-  if (
-    operation.operationId === "getSavedAgentPluginPolicyCapabilities" ||
-    operation.operationId === "discoverSavedAgentPlugins" ||
-    operation.operationId === "discoverSavedAgentPluginDetails"
-  ) {
-    return [
-      { ...permission, scope: "requested" },
-      { action: "read", resourceKind: "agent", scope: "requested" },
-      ...(operation.operationId === "getSavedAgentPluginPolicyCapabilities"
-        ? []
-        : [
-            {
-              action: "operate" as const,
-              resourceKind: "secret" as const,
-              scope: "requested" as const,
-              condition: "authenticated_plugin_discovery" as const,
-            },
-          ]),
-    ];
-  }
-
-  if (operation.operationId === "diagnoseAgentDeployment") {
-    return [
-      { action: "operate", resourceKind: "agent", scope: "requested" },
-      { action: "read", resourceKind: "agent", scope: "requested" },
-      { action: "read", resourceKind: "agent_revision", scope: "requested" },
-    ];
-  }
-
-  if (operation.operationId === "getAgentDeploymentRuntime") {
-    return [
-      { action: "operate", resourceKind: "agent", scope: "requested" },
-      { action: "read", resourceKind: "agent", scope: "requested" },
-      { action: "read", resourceKind: "agent_revision", scope: "requested" },
-    ];
-  }
-
-  if (operation.operationId === "getAgentDeploymentRuntimeLogs") {
-    return [
-      { action: "read_logs", resourceKind: "agent", scope: "requested" },
-      {
-        action: "administer",
-        resourceKind: "agent",
-        scope: "requested",
-        condition: "read_logs_alternative",
-      },
-      { action: "read", resourceKind: "agent", scope: "requested" },
-    ];
-  }
-
-  switch (operation.authorizationTarget) {
-    case "namespace_collection":
-      return [{ ...permission, scope: "namespace" }];
-    case "namespace_candidates":
-      return [{ ...permission, scope: "each_returned" }];
-    case "namespace_and_agent_candidates":
-      return [
-        { action: "read", resourceKind: "namespace", scope: "requested" },
-        { ...permission, scope: "each_returned" },
-      ];
-    case "namespace_and_service_account_candidates":
-    case "namespace_and_secret_candidates":
-    case "namespace_and_preset_candidates":
-    case "namespace_and_credential_source_candidates":
-      return [
-        { action: "read", resourceKind: "namespace", scope: "requested" },
-        { ...permission, scope: "each_returned" },
-      ];
-    case "agent_collection":
-      return [
-        { ...permission, scope: "requested" },
-        { action: "read", resourceKind: "agent_revision", scope: "each_returned" },
-      ];
-    default:
-      return [{ ...permission, scope: "requested" }];
-  }
-}
-
-function permissionDescription(
-  permissions: readonly RequiredPermission[],
-  operation?: OccApiRoute,
-): string {
-  if (
-    operation?.operationId === "getAgentProvisioning" ||
-    operation?.operationId === "retryAgentProvisioning"
-  ) {
-    const verb = operation.operationId === "getAgentProvisioning" ? "read" : "retry";
-    // The provisioning_work rows are described here, not per row.
-    return `Requires create permission for Agent and Configuration resources in the requested Namespace and administer permission on the Installation. These are checked from the request path before any lookup, so a caller without them gets 403 whether or not the Namespace or work item exists. Only the principal that started the work can ${verb} it. The caller also needs read, operate and deploy permission on the work's Agent and read and update permission on its Configuration once the work has created them, operate permission on each Secret the work binds or uses for Harness authentication, and read permission on its Harness ServiceAccount when present. OCC re-checks these grants against the initiator while the work runs.`;
-  }
-  const names: Record<ResourceKind, string> = {
-    installation: "Installation",
-    namespace: "Namespace",
-    configuration: "Configuration",
-    preset: "Preset",
-    service_account: "ServiceAccount",
-    secret: "Secret",
-    agent: "Agent",
-    agent_revision: "AgentRevision",
-    credential_source: "CredentialSource",
-  };
-
-  const description = permissions
-    .map(({ action, resourceKind, scope, condition }) => {
-      const name = names[resourceKind];
-      if (condition === "associated_service_account") {
-        return `Requires ${action} permission on each currently associated or newly associated ${name} when present.`;
-      }
-      if (condition === "directory_lookup") {
-        if (resourceKind === "secret") {
-          return "Requires operate permission on the exact Secret named by secretId.";
-        }
-        if (action === "create") {
-          return "Without an edit target, requires Agent create permission in the Namespace.";
-        }
-        return `With ${resourceKind === "agent" ? "agentId" : "configurationId"}, requires update permission on that exact ${name}.`;
-      }
-      if (condition === "existing_namespace") {
-        return `Requires ${action} permission on the ${name} when selecting an existing Kubernetes namespace.`;
-      }
-      if (condition === "selected_secret") {
-        return `Requires ${action} permission on the exact same-Namespace ${name} when a Secret reference is supplied.`;
-      }
-      if (condition === "bound_secret") {
-        if (operation?.operationId === "provisionAgent") {
-          return `Requires ${action} permission on each existing ${name} reference supplied in provisioning inputs.`;
-        }
-        if (operation?.operationId === "createConfiguration") {
-          return `Requires ${action} permission on each ${name} supplied in request body Secret bindings.`;
-        }
-        if (operation?.operationId === "updateConfiguration") {
-          return `Requires ${action} permission on each ${name} bound by the resulting Configuration.`;
-        }
-        if (operation?.operationId === "createCredentialSource") {
-          return `Requires ${action} permission on each ${name} named in the request body secrets.`;
-        }
-        if (operation?.operationId === "updateCredentialSource") {
-          return `Requires ${action} permission on each ${name} the source references after the update, including its current references when the request omits secrets.`;
-        }
-        return `Requires ${action} permission on each bound ${name} when Secret bindings are present or selected.`;
-      }
-      if (condition === "bound_credential_source") {
-        if (operation?.operationId === "createAgent") {
-          return `Requires ${action} permission on each ${name} listed in credentialSources or named by a credential-source harnessAuth.`;
-        }
-        if (operation?.operationId === "updateAgent") {
-          return `Requires ${action} permission on each ${name} the Agent lists or names in harnessAuth, before and after the update.`;
-        }
-        return `Requires ${action} permission on each ${name} the Agent lists or names in harnessAuth.`;
-      }
-      if (condition === "missing_runtime_credentials") {
-        return `Requires ${action} permission on the Agent when the selected Compute Driver must generate missing runtime credentials for its first deployment.`;
-      }
-      if (condition === "authenticated_plugin_discovery") {
-        return `Requires ${action} permission on the Agent's bound ${name} when the selected Plugin Driver requires a discovery credential.`;
-      }
-      if (condition === "read_logs_alternative") {
-        return `Without read_logs, ${action} permission on the requested ${name} also admits the read.`;
-      }
-      if (condition === "iam_binding_target") {
-        return `Requires ${action} permission on the request body ${name} when the AccessBinding targets that resource kind.`;
-      }
-      switch (scope) {
-        case "installation":
-          return `Requires ${action} permission for ${name} resources in the Installation.`;
-        case "namespace":
-          return `Requires ${action} permission for ${name} resources in the requested Namespace.`;
-        case "each_returned":
-          return `Only ${name} resources with individual ${action} permission are returned.`;
-        default:
-          return `Requires ${action} permission on the requested ${name}.`;
-      }
-    })
-    .join(" ");
-
-  if (operation?.operationId === "deployAgent") {
-    return `${description} Deployment also requires the owning Agent service principal to have operate permission on each bound Secret and on each ${names.credential_source} the Agent lists.`;
-  }
-  return description;
-}
-
 function clientInstallation(
   installation: Readonly<Installation>,
   computeDriver: Readonly<ComputeDriver> | undefined,
+  nativeAdminEnabled: boolean,
 ): Record<string, unknown> {
   const agentProvisioning = computeDriver?.agentProvisioning;
   const capabilities = {
     ...installation.capabilities,
+    ...(nativeAdminEnabled ? { nativeAdmin: true } : {}),
     ...(agentProvisioning === undefined
       ? {}
       : {
@@ -1040,8 +595,160 @@ function clientInstallation(
   };
 }
 
+// Fastify closes the listener before this child hook runs. Disconnected handlers and
+// in-flight result audits can still need State. Keep it alive until they settle.
+function requestAuditDrain(routes: FastifyInstance) {
+  const pending = new Map<string, string>();
+  type Uncertain = "COMMIT_OUTCOME_UNKNOWN" | "AUDIT_RESULT_UNCONFIRMED";
+  let closing:
+    | {
+        done: () => void;
+        finished: boolean;
+        started: number;
+        reconcile?: { requestId: string; code: Uncertain };
+      }
+    | undefined;
+
+  function report(level: "info" | "warn", event: Record<string, unknown>) {
+    try {
+      routes.log[level](event);
+    } catch {
+      // A failed diagnostic must neither skip the wait nor prevent State cleanup.
+    }
+  }
+  void routes.register(async (scope) => {
+    scope.addHook("onClose", (_instance, done) => {
+      const first = pending.entries().next();
+      if (first.done) {
+        closing = { done, finished: true, started: performance.now() };
+        done();
+        return;
+      }
+      closing = { done, finished: false, started: performance.now() };
+      const [requestId, operationId] = first.value;
+      report("info", {
+        event: "http.audit_drain_started",
+        pending: pending.size,
+        requestId,
+        operationId,
+      });
+    });
+  });
+
+  return {
+    start(requestId: string, operationId: string) {
+      if (closing !== undefined) {
+        if (!closing.finished) {
+          // Fastify still runs onSend for this 503 response. Hold State open until
+          // its result audit settles so it cannot race State cleanup.
+          pending.set(requestId, operationId);
+        }
+        throw dependencyUnavailable();
+      }
+      // Chat can hijack the response and bypass onSend.
+      if (operationId !== "chatWithAgent") {
+        pending.set(requestId, operationId);
+      }
+    },
+    beginResult(requestId: string, operationId: string) {
+      if (!closing?.finished) {
+        pending.set(requestId, operationId);
+      }
+    },
+    finish(requestId: string, saved: boolean, commitUnknown: boolean) {
+      if (!pending.delete(requestId) || closing === undefined || closing.finished) {
+        return;
+      }
+      if (commitUnknown || !saved) {
+        closing.reconcile ??= {
+          requestId,
+          code: commitUnknown ? "COMMIT_OUTCOME_UNKNOWN" : "AUDIT_RESULT_UNCONFIRMED",
+        };
+      }
+      if (pending.size === 0) {
+        closing.finished = true;
+        const event = {
+          event: "http.audit_drain_finished",
+          durationMs: Math.round(performance.now() - closing.started),
+        };
+        if (closing.reconcile !== undefined) {
+          report("warn", { ...event, outcome: "reconcile", ...closing.reconcile });
+        } else {
+          report("info", { ...event, outcome: "recorded" });
+        }
+        closing.done();
+      }
+    },
+  };
+}
+
+// Fastify does not wait for hijacked chat relays on close. Abort active relays and hold State
+// open briefly so each relay's terminal audit can finish before root onClose ends the pool.
+function agentChatDrain(routes: FastifyInstance) {
+  const active = new Set<{ readonly abort: AbortController; readonly done: Promise<void> }>();
+  let closing = false;
+  void routes.register(async (scope) => {
+    scope.addHook("onClose", async () => {
+      closing = true;
+      if (active.size === 0) {
+        return;
+      }
+      const pending: Promise<void>[] = [];
+      for (const entry of active) {
+        if (!entry.abort.signal.aborted) {
+          entry.abort.abort(
+            failure(503, "DEPENDENCY_UNAVAILABLE", "The controller is shutting down."),
+          );
+        }
+        pending.push(entry.done);
+      }
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          Promise.allSettled(pending),
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, 5_000);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    });
+  });
+
+  return {
+    track(work: (abort: AbortController) => Promise<void>): Promise<void> {
+      if (closing) {
+        throw dependencyUnavailable();
+      }
+      const abort = new AbortController();
+      let resolveDone!: () => void;
+      const done = new Promise<void>((resolve) => {
+        resolveDone = resolve;
+      });
+      const entry = { abort, done };
+      active.add(entry);
+      return work(abort).finally(() => {
+        active.delete(entry);
+        resolveDone();
+      });
+    },
+  };
+}
+
 export function createFastifyApp(options: ControllerAppOptions): FastifyInstance {
+  const readManagedMcpToolNames = (
+    endpoint: string,
+    accessToken: string,
+    signal?: AbortSignal,
+    guard?: Parameters<typeof listManagedMcpToolNames>[3],
+  ) =>
+    listManagedMcpToolNames(endpoint, accessToken, signal, {
+      ...options.managedMcpDiscoveryTransport,
+      ...guard,
+    });
   const development = Object.freeze({ ...options.development });
+  const browserOrigin = developmentBrowserOrigin(development);
   if (
     options.controller &&
     development.installationId !== undefined &&
@@ -1052,6 +759,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     );
   }
   const bodyLimit = options.maxBodyBytes ?? DEFAULT_BODY_LIMIT;
+  const precompiledRouteCompilers = defaultPrecompiledRouteCompilers();
   if (!Number.isSafeInteger(bodyLimit) || bodyLimit < 1) {
     throw new Error("The controller request-body limit must be a positive integer.");
   }
@@ -1068,10 +776,12 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     throw new Error("The native admin WebSocket lease interval must be a positive integer.");
   }
   let publicOrigin: string | undefined;
+  let publicOriginHost: string | undefined;
   if (options.publicOrigin !== undefined) {
     try {
       const parsed = new URL(options.publicOrigin);
       publicOrigin = parsed.origin;
+      publicOriginHost = parsed.host;
       if (
         parsed.username ||
         parsed.password ||
@@ -1142,7 +852,12 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       },
       plugins: [formatsPlugin],
     },
-    schemaController: { compilersFactory: { buildSerializer: cachedResponseSerializers() } },
+    schemaController: {
+      compilersFactory: {
+        buildValidator: cachedRequestValidators(precompiledRouteCompilers),
+        buildSerializer: cachedResponseSerializers(precompiledRouteCompilers),
+      },
+    },
   }).withTypeProvider<TypeBoxTypeProvider>();
 
   // Shutdown (app.close) drains admitted requests, but Node and Fastify close only the
@@ -1175,12 +890,29 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     app.initialConfig.onConstructorPoisoning ?? "error",
   );
   app.addContentTypeParser("application/json", { parseAs: "string" }, (request, body, done) => {
-    const tooDeep = tooDeepJsonPath(body as string);
+    const operationId = (request.routeOptions.schema as DocumentedFastifySchema | undefined)
+      ?.operationId;
+    const tooDeep = tooDeepJsonPath(
+      body as string,
+      MAX_JSON_BODY_DEPTH,
+      extraJsonDepthBelow(operationId),
+    );
     if (tooDeep !== undefined) {
       done(tooDeepFailure(tooDeep), undefined);
       return;
     }
-    parseJson(request, body as string, done);
+    parseJson(request, body as string, (error, parsed) => {
+      // Text that is not JSON at all gets its own message (finding D762). Valid JSON the
+      // poisoning guard refused, such as a __proto__ key, keeps the generic contract message.
+      if (
+        (error as { code?: unknown } | null)?.code === "FST_ERR_CTP_INVALID_JSON_BODY" &&
+        !isJson(body as string)
+      ) {
+        done(failure(400, "INVALID_REQUEST", "The request body is not valid JSON."), undefined);
+        return;
+      }
+      done(error, parsed);
+    });
   });
   app.addSchema(JsonValue);
   app.addSchema(PluginDriverIdentitySchema);
@@ -1189,8 +921,42 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
   app.addSchema(PluginToolDefaultsSchema);
   app.addSchema(PluginDesiredSelectionSchema);
   app.addSchema(PluginDesiredStateSchema);
+  app.addSchema(ErrorResponse);
+  app.addSchema(AgentDeploymentDiagnosticsResponse);
+  app.addSchema(AgentRuntimeResponse);
+  app.addSchema(AgentRuntimeLogsResponse);
+  app.addSchema(AgentRuntimeCredentialResponse);
+  app.addSchema(SecretResponse);
+  app.addSchema(CredentialSourceResponse);
+  app.addSchema(OAuthConnectionTemplateVersionSchema);
+  app.addSchema(ConnectionTemplateSchema);
+  app.addSchema(StaticKeyConnectionTemplateVersionSchema);
+  app.addSchema(ModelProviderModelSchema);
+  app.addSchema(ModelProviderSchema);
+  app.addSchema(RegisterTokenServiceSourceBody);
+  app.addSchema(RegisterGitHubAppTokenServiceSourceBody);
+  app.addSchema(UpdateTokenServiceSourceBody);
+  app.addSchema(PushAgentCredentialsBody);
+  app.addSchema(PushAgentCredentialsResponse);
   void app.register(swagger, {
     convertConstToEnum: false,
+    refResolver: {
+      buildLocalReference(schema, _baseUri, _fragment, index) {
+        // Standalone contracts have public names. Keep Swagger's names and titles for route schemas.
+        if (typeof schema.$id === "string") {
+          schema.title ??= schema.$id;
+          switch (schema.$id) {
+            case "RegisterTokenServiceSourceBody":
+            case "RegisterGitHubAppTokenServiceSourceBody":
+            case "UpdateTokenServiceSourceBody":
+            case "PushAgentCredentialsBody":
+            case "PushAgentCredentialsResponse":
+              return schema.$id;
+          }
+        }
+        return `def-${index}`;
+      },
+    },
     openapi: {
       openapi: "3.1.0",
       info: {
@@ -1218,67 +984,61 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
   const admissions = new WeakMap<FastifyRequest, AdmittedCaller>();
   const contexts = new WeakMap<FastifyRequest, RequestContext>();
   const requestStartedAt = new WeakMap<FastifyRequest, bigint>();
+  const requestAuditState = new WeakMap<
+    FastifyRequest,
+    {
+      denialObserved: boolean;
+      resultSelected: boolean;
+      readTarget?: ResourceRef;
+      reasonCode?: "COMMIT_OUTCOME_UNKNOWN" | "PERMISSION_CHECK_UNAVAILABLE";
+    }
+  >();
+  const requestAuditSink = options.durableRequestAuditSink;
+  const drain = requestAuditSink === undefined ? undefined : requestAuditDrain(app);
+  const chatDrain = agentChatDrain(app);
+  if (options.gatewayRuntimeAuditWriter !== undefined) {
+    registerGatewayRuntimeAudit(app, options.gatewayRuntimeAuditWriter);
+  }
+  if (options.openShellRuntimeAudit !== undefined) {
+    registerOpenShellRuntimeAudit(app, options.openShellRuntimeAudit);
+  }
   const factory = options.auditEventFactory ?? new AuditEventFactory();
-  const createAuthAccountOperation = {
+  const readAgentAudit =
+    options.agentAuditCursorSecret === undefined
+      ? undefined
+      : createAgentAuditReader(options.agentAuditCursorSecret);
+  const createAuthAccountOperation = installationAuthOperation({
     operationId: "createAuthAccount",
     method: "POST",
     path: "/api/auth/accounts",
     action: "openclaw.auth.accounts.create",
-    iamAction: "administer",
-    resourceKind: "installation",
-    authorizationTarget: "installation",
-    summary: "Create an administrator-controlled local auth account",
-    tags: ["Authentication"],
-    schema: {
-      body: {
-        type: "object",
-        additionalProperties: false,
-        required: ["email", "password"],
-        properties: {
-          email: { type: "string", minLength: 3, maxLength: 320 },
-          password: { type: "string", minLength: 12, maxLength: 128 },
-          name: { type: "string", minLength: 1, maxLength: 200 },
-          roleId: { type: "string", minLength: 1, maxLength: 200 },
-          github: {
-            type: "object",
-            additionalProperties: false,
-            required: ["subject"],
-            properties: { subject: { type: "string", pattern: "^[1-9][0-9]{0,19}$" } },
-          },
-        },
+    summary: "Create a local auth account as an Installation administrator",
+  });
+  const serviceKeyOperations = (
+    [
+      {
+        operationId: "createServiceKey",
+        method: "POST",
+        path: "/api/auth/service-keys",
+        action: "openclaw.auth.service-keys.create",
+        summary: "Issue a service API key",
       },
-    },
-  } as unknown as OccApiRoute;
-  const serviceKeyOperations = [
-    {
-      operationId: "createServiceKey",
-      method: "POST",
-      path: "/api/auth/service-keys",
-      action: "openclaw.auth.service-keys.create",
-      summary: "Issue a service API key",
-    },
-    {
-      operationId: "revokeServiceKey",
-      method: "DELETE",
-      path: "/api/auth/service-keys/:keyId",
-      action: "openclaw.auth.service-keys.revoke",
-      summary: "Revoke a service API key",
-    },
-  ].map((operation) => ({
-    ...operation,
-    iamAction: "administer",
-    resourceKind: "installation",
-    authorizationTarget: "installation",
-    tags: ["Authentication"],
-    schema: {},
-  })) as unknown as readonly OccApiRoute[];
+      {
+        operationId: "revokeServiceKey",
+        method: "DELETE",
+        path: "/api/auth/service-keys/:keyId",
+        action: "openclaw.auth.service-keys.revoke",
+        summary: "Revoke a service API key",
+      },
+    ] as const
+  ).map(installationAuthOperation);
   const runtimeLogLimiter = new RuntimeLogLimiter();
   const runtimeLogCursor =
     options.agentRuntimeLogs?.enabled === true
       ? createRuntimeLogCursorCodec(options.agentRuntimeLogs.cursorSecret)
       : undefined;
   function event(
-    operation: OccApiRoute,
+    operation: RequestOperation,
     request: FastifyRequest,
     resource: ResourceRef,
     kind: AuditEventKind,
@@ -1376,7 +1136,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
   }
 
   /** Log views and downloads share a route and permissions but not an audit action. */
-  function auditAction(operation: OccApiRoute, request: FastifyRequest): string {
+  function auditAction(operation: RequestOperation, request: FastifyRequest): string {
     return operation.operationId === "getAgentDeploymentRuntimeLogs" &&
       isRuntimeLogDownload(request.query as AgentRuntimeLogsQuery)
       ? RUNTIME_LOG_DOWNLOAD_ACTION
@@ -1419,119 +1179,48 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     }
   }
 
-  function workspaceFileRequestSignal(
-    request: FastifyRequest,
-    reply: FastifyReply,
-    timeoutMs: number,
-  ): { readonly signal: AbortSignal; readonly dispose: () => void } {
-    const controller = new AbortController();
-    const abort = (message: string) => {
-      if (!controller.signal.aborted) {
-        controller.abort(new Error(message));
-      }
-    };
-    const timeout = setTimeout(
-      () => abort(`The workspace file request exceeded its ${timeoutMs}ms deadline.`),
-      timeoutMs,
-    );
-    timeout.unref?.();
-    const onRequestAborted = () =>
-      abort("The HTTP client disconnected before the workspace file request completed.");
-    const onReplyClosed = () => {
+  function pluginDiscoveryRequestSignal(reply: FastifyReply): AbortSignal {
+    // The POST can finish parsing and its client disconnect while IAM resolves the caller.
+    if (reply.raw.destroyed) {
+      return AbortSignal.abort();
+    }
+    const disconnected = new AbortController();
+    reply.raw.once("close", () => {
       if (!reply.raw.writableEnded) {
-        abort("The HTTP client disconnected before the workspace file request completed.");
+        disconnected.abort();
       }
-    };
-    if (request.raw.aborted) {
-      abort("The HTTP client disconnected before the workspace file request.");
-    }
-    request.raw.once("aborted", onRequestAborted);
-    reply.raw.once("close", onReplyClosed);
-    return {
-      signal: controller.signal,
-      dispose() {
-        clearTimeout(timeout);
-        request.raw.off("aborted", onRequestAborted);
-        reply.raw.off("close", onReplyClosed);
-      },
-    };
-  }
-
-  async function withWorkspaceFileRequestSignal<T>(
-    signal: AbortSignal,
-    operation: Promise<T>,
-    abortError: () => Error = dependencyUnavailable,
-  ): Promise<T> {
-    if (signal.aborted) {
-      // The operation has already started; observe any rejection after the HTTP deadline.
-      void operation.catch(() => {});
-      throw abortError();
-    }
-    let abort: (() => void) | undefined;
-    const aborted = new Promise<never>((_, reject) => {
-      abort = () => reject(abortError());
-      signal.addEventListener("abort", abort, { once: true });
     });
-    try {
-      return await Promise.race([operation, aborted]);
-    } finally {
-      if (abort !== undefined) {
-        signal.removeEventListener("abort", abort);
-      }
-    }
-  }
-
-  function workspaceFileAuditEvent(
-    operation: OccApiRoute,
-    request: FastifyRequest,
-    resource: ResourceRef,
-    context: RequestContext,
-    filename: WorkspaceFileName,
-    result?: { readonly outcome: "success" | "failure"; readonly reasonCode?: string },
-  ): AuditEvent {
-    const base = event(operation, request, resource, "mutation", context, undefined, result);
-    return {
-      ...base,
-      details: {
-        ...base.details,
-        workspaceFileName: filename,
-      },
-    };
-  }
-
-  function validateWorkspaceFileBody(body: UpdateWorkspaceFileBody): void {
-    const details: ErrorDetail[] = [];
-    if (Buffer.byteLength(body.content, "utf8") > WORKSPACE_FILE_CONTENT_LIMIT) {
-      details.push({ path: "/content", code: "TOO_LONG" });
-    }
-    const isWellFormed = (
-      String.prototype as unknown as { isWellFormed: (this: string) => boolean }
-    ).isWellFormed;
-    if (body.content.includes("\u0000") || !isWellFormed.call(body.content)) {
-      details.push({ path: "/content", code: "INVALID_VALUE" });
-    }
-    if (details.length > 0) {
-      throw failure(
-        400,
-        "INVALID_REQUEST",
-        "The request does not match the operation contract.",
-        details,
-      );
-    }
+    return disconnected.signal;
   }
 
   async function requireInstallationAdmin(
     request: FastifyRequest,
-    operation: OccApiRoute,
+    operation: RequestOperation,
     context: RequestContext,
   ) {
     const target: ResourceRef = { kind: "installation", id: installationId };
-    let selected: IAMDriver;
+    const selected = selectedIAMDriver();
+    const decision = await installationAdminDecision(selected, context.actorId, target);
+    if (!decision.allowed) {
+      await denial(operation, request, "authorization_denial", context, decision.evidence);
+      throw failure(
+        403,
+        "FORBIDDEN",
+        callerDenialMessage({ action: "administer", resource: target }),
+      );
+    }
+    return { selected, target, decision };
+  }
+
+  async function installationAdminDecision(
+    selected: IAMDriver,
+    actorId: string,
+    target: ResourceRef,
+  ) {
     let decision;
     try {
-      selected = selectedIAMDriver();
       decision = await selected.authorize({
-        principalId: context.actorId,
+        principalId: actorId,
         action: "administer",
         resource: target,
       });
@@ -1547,15 +1236,40 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     ) {
       throw dependencyUnavailable();
     }
-    if (!decision.allowed) {
-      await denial(operation, request, "authorization_denial", context, decision.evidence);
-      throw failure(403, "FORBIDDEN", "The exact platform operation was not authorized.");
+    return decision;
+  }
+
+  // Report the primary IAM decision without auditing a mutation the caller never attempted.
+  async function callerDecision(actorId: string, action: PermissionAction, resource: ResourceRef) {
+    const selected = selectedIAMDriver();
+    let decision;
+    try {
+      decision = await selected.authorize({ principalId: actorId, action, resource });
+    } catch {
+      throw dependencyUnavailable();
     }
-    return { selected, target, decision };
+    if (
+      !decision ||
+      typeof decision.allowed !== "boolean" ||
+      typeof decision.reason !== "string" ||
+      decision.driverId !== selected.id ||
+      !validAuthorizationEvidence(decision.evidence)
+    ) {
+      throw dependencyUnavailable();
+    }
+    return { allowed: decision.allowed, restricted: decision.evidence.restrictionIds.length > 0 };
+  }
+
+  async function callerMay(
+    actorId: string,
+    action: PermissionAction,
+    resource: ResourceRef,
+  ): Promise<boolean> {
+    return (await callerDecision(actorId, action, resource)).allowed;
   }
 
   async function denial(
-    operation: OccApiRoute,
+    operation: RequestOperation,
     request: FastifyRequest,
     kind: "authorization_denial",
     context?: RequestContext,
@@ -1565,14 +1279,23 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       readonly decisionReason: string;
       readonly reasonCode?: string;
       readonly details: Readonly<Record<string, unknown>>;
+      readonly requireAuditWrite?: true;
     },
   ): Promise<void> {
+    const audit = requestAuditState.get(request);
+    if (audit !== undefined) {
+      audit.denialObserved = true;
+    }
     try {
+      // Chat has no Namespace path input, so it needs the stored Agent target.
+      // Other operations keep the requested audit target, separate from enforcement.
       await options.auditSink.append(
         event(
           operation,
           request,
-          operationTarget(operation, installationId, request.params as Record<string, unknown>),
+          operation.operationId === "chatWithAgent" && authorization !== undefined
+            ? authorization.resource
+            : operationTarget(operation, installationId, request.params as Record<string, unknown>),
           kind,
           context,
           evidence,
@@ -1580,17 +1303,19 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           authorization,
         ),
       );
-    } catch {
-      throw failure(
-        503,
-        "DEPENDENCY_UNAVAILABLE",
-        "A required platform dependency is unavailable.",
-      );
+    } catch (error) {
+      if (audit !== undefined && controller !== undefined) {
+        logRequestAuditFailure(request, operation, auditAction(operation, request), error);
+        if (explanation?.requireAuditWrite !== true) {
+          return;
+        }
+      }
+      throw dependencyUnavailable();
     }
   }
 
   async function rejectedMutation(
-    operation: OccApiRoute,
+    operation: RequestOperation,
     request: FastifyRequest,
     context: RequestContext,
     reasonCode: string,
@@ -1607,13 +1332,160 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           { outcome: "failure", reasonCode },
         ),
       );
-    } catch {
-      throw failure(
-        503,
-        "DEPENDENCY_UNAVAILABLE",
-        "A required platform dependency is unavailable.",
-      );
+    } catch (error) {
+      if (requestAuditState.has(request) && controller !== undefined) {
+        logRequestAuditFailure(request, operation, auditAction(operation, request), error);
+        return;
+      }
+      throw dependencyUnavailable();
     }
+  }
+
+  function logRequestAuditFailure(
+    request: FastifyRequest,
+    operation: { readonly operationId: string },
+    action: string,
+    error: unknown,
+  ): void {
+    let code = "AUDIT_WRITE_FAILED";
+    if (error instanceof PostgresCommitOutcomeUnknownError) {
+      code = "AUDIT_COMMIT_OUTCOME_UNKNOWN";
+    } else if (error instanceof AuditAppendUnavailableError && error.reasonCode !== undefined) {
+      code = error.reasonCode;
+    }
+    app.log.error({
+      event: "http.audit_append_failed",
+      requestId: request.id,
+      action,
+      operationId: operation.operationId,
+      code,
+    });
+  }
+
+  async function appendRequestAudit(
+    sink: AuditSink,
+    request: FastifyRequest,
+    operation: { readonly operationId: string; readonly method: string },
+    observation: ApiRequestAuditObservation,
+  ): Promise<boolean> {
+    const context = contexts.get(request);
+    const resource: ResourceRef = ("readTarget" in observation
+      ? observation.readTarget
+      : undefined) ?? { kind: "installation", id: installationId };
+    try {
+      await sink.append(
+        factory.create({
+          installationId,
+          ...(resource.namespaceId === undefined ? {} : { namespaceId: resource.namespaceId }),
+          kind: "api_request",
+          action: observation.action,
+          outcome: observation.outcome,
+          resource,
+          actor: context === undefined ? { unresolved: true } : { principalId: context.actorId },
+          requestId: request.id,
+          ...(context === undefined ? {} : { admissionDecisionId: context.admissionDecisionId }),
+          ...("reasonCode" in observation ? { reasonCode: observation.reasonCode } : {}),
+          details: {
+            operationId: operation.operationId,
+            method: request.method === "HEAD" ? "HEAD" : operation.method,
+            ...("statusCode" in observation ? { statusCode: observation.statusCode } : {}),
+          },
+        }),
+      );
+      return true;
+    } catch (error) {
+      logRequestAuditFailure(request, operation, observation.action, error);
+      return false;
+    }
+  }
+
+  function setAuditReadTarget(request: FastifyRequest, resource: ResourceRef): void {
+    const audit = requestAuditState.get(request);
+    if (audit !== undefined) {
+      audit.readTarget = resource;
+    }
+  }
+
+  function markChatCheckUnavailable(request: FastifyRequest): void {
+    const audit = requestAuditState.get(request);
+    if (audit !== undefined) {
+      audit.reasonCode = "PERMISSION_CHECK_UNAVAILABLE";
+    }
+  }
+
+  async function requireRequestAuditAdmission(
+    request: FastifyRequest,
+    operation: { readonly operationId: string; readonly method: string },
+  ): Promise<void> {
+    const audit = requestAuditState.get(request);
+    if (
+      requestAuditSink !== undefined &&
+      controller !== undefined &&
+      audit !== undefined &&
+      !audit.resultSelected
+    ) {
+      drain?.start(request.id, operation.operationId);
+      if (
+        !(await appendRequestAudit(requestAuditSink, request, operation, {
+          action: API_REQUEST_AUDIT_ACTIONS.admitted,
+          outcome: "success",
+        }))
+      ) {
+        throw dependencyUnavailable();
+      }
+    }
+  }
+
+  async function resolveAuditedIdentity(request: FastifyRequest, operation: RequestOperation) {
+    await resolveIdentity(request, operation);
+    await requireRequestAuditAdmission(request, operation);
+  }
+
+  function requestAuditHooks(operation: { readonly operationId: string; readonly method: string }) {
+    if (requestAuditSink === undefined) {
+      return {};
+    }
+    return {
+      config: { auditManagementRequest: true as const },
+      onSend: async (request: FastifyRequest, reply: FastifyReply, payload: unknown) => {
+        const audit = requestAuditState.get(request);
+        if (audit === undefined || audit.resultSelected || controller === undefined) {
+          return payload;
+        }
+        // Record the first selected response once, even if a transport error re-enters onSend.
+        audit.resultSelected = true;
+        if (isAuthCommitOutcomeUnknown(request)) {
+          audit.reasonCode = "COMMIT_OUTCOME_UNKNOWN";
+        }
+        const statusCode = reply.statusCode;
+        let outcome: "success" | "denied" | "failure" = "success";
+        if (
+          statusCode < 500 &&
+          (audit.denialObserved || statusCode === 401 || statusCode === 403)
+        ) {
+          outcome = "denied";
+        } else if (statusCode >= 400) {
+          outcome = "failure";
+        }
+        const readTarget =
+          outcome === "success" && statusCode === 200 ? audit.readTarget : undefined;
+        // Admission can stop work. A result write must preserve the response already selected.
+        let saved = false;
+        drain?.beginResult(request.id, operation.operationId);
+        try {
+          saved = await appendRequestAudit(requestAuditSink, request, operation, {
+            action: API_REQUEST_AUDIT_ACTIONS.result,
+            outcome,
+            statusCode,
+            ...(readTarget === undefined ? {} : { readTarget }),
+            ...(audit.reasonCode === undefined ? {} : { reasonCode: audit.reasonCode }),
+          });
+        } finally {
+          drain?.finish(request.id, saved, audit.reasonCode === "COMMIT_OUTCOME_UNKNOWN");
+        }
+        return payload;
+      },
+    };
   }
 
   const nativeAdmin = createNativeAdminAccess({
@@ -1632,21 +1504,76 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     auditSink: options.auditSink,
   });
 
+  const connectionOrigin = publicOrigin ?? browserOrigin?.origin;
   const handlers: ResourceHandlers = {
+    ...namespaceConnectionHandlers(connectionOrigin),
     ...resourceHandlers,
+    ...sandboxPolicyHandlers,
     ...createAgentHandlers({
+      nativeAdmin: options.nativeAdmin,
+      publicOrigin,
+      installationId,
       resolveHarness: options.resolveHarness,
       requireCredentialCsrf: (request) => requireWorkspaceFileCsrf(request, true),
       rejectDeployment: (request, context) =>
         rejectedMutation(context.operation, request, context, "NAMESPACE_NOT_READY"),
     }),
+    ...createDeviceAuthorizationHandlers({
+      auditSink: options.auditSink,
+      // Start phases belong in the factory input, before audit details are sanitized and frozen.
+      transitionEvent: ({ context, request }, resource, details) =>
+        event(context.operation, request, resource, "mutation", context, undefined, {
+          outcome: "success",
+          details,
+        }),
+    }),
+    ...createWorkspaceFileHandlers({
+      access: options.workspaceFilesAccess,
+      timeoutMs: workspaceFileRequestTimeoutMs,
+      auditSink: options.auditSink,
+      requireCsrf: requireWorkspaceFileCsrf,
+      isAuditManaged: (request) => requestAuditState.has(request),
+      logAuditFailure: (request, operation, error) =>
+        logRequestAuditFailure(request, operation, operation.action, error),
+    }),
   };
 
+  app.addHook("onRoute", (route) => {
+    if (route.config?.auditManagementRequest !== true) {
+      return;
+    }
+    const handle = route.handler;
+    route.handler = async function (request, reply) {
+      // Wait for the asynchronous onSend audit when a handler called reply.send().
+      const payload: unknown = await handle.call(this, request, reply);
+      return payload === undefined ? reply : payload;
+    };
+  });
+
+  const chatBodyDeadlines = new WeakMap<FastifyRequest, ReturnType<typeof setTimeout>>();
   app.addHook("onRequest", async (request, reply) => {
+    if (request.routeOptions.url === "/agents/:agentId/chat") {
+      const timer = setTimeout(() => {
+        if (!reply.sent) {
+          reply.header("connection", "close");
+          reply.raw.once("finish", () => request.raw.destroy());
+          void reply.code(408).send({
+            error: { code: "REQUEST_TIMEOUT", message: "The request body deadline expired." },
+            meta: { requestId: request.id },
+          });
+        }
+      }, 60_000);
+      chatBodyDeadlines.set(request, timer);
+      request.raw.once("end", () => clearTimeout(timer));
+      request.raw.once("aborted", () => clearTimeout(timer));
+    }
     requestStartedAt.set(request, process.hrtime.bigint());
     responseHeaders(reply, request.id);
     if (await nativeAdmin.interceptHttp(request, reply)) {
       return;
+    }
+    if (request.routeOptions.config.auditManagementRequest === true) {
+      requestAuditState.set(request, { denialObserved: false, resultSelected: false });
     }
     const contentLength = request.headers["content-length"];
     if (
@@ -1658,6 +1585,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
   });
 
   app.addHook("onResponse", async (request, reply) => {
+    clearTimeout(chatBodyDeadlines.get(request));
     const startedAt = requestStartedAt.get(request);
     const durationMs =
       startedAt === undefined ? undefined : Number(process.hrtime.bigint() - startedAt) / 1_000_000;
@@ -1675,6 +1603,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       method: request.method,
       route: request.routeOptions.url ?? "unmatched",
       status: reply.statusCode,
+      nativeAdmissionReason: nativeAdmin.httpAdmissionReason(request),
       ...(durationMs === undefined ? {} : { durationMs: Math.round(durationMs * 1000) / 1000 }),
     });
   });
@@ -1698,11 +1627,14 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     });
   }
 
-  async function admit(request: FastifyRequest, operation: OccApiRoute): Promise<void> {
+  async function admit(request: FastifyRequest, operation: RequestOperation): Promise<void> {
     if (
       request.headers[OCC_SERVICE_KEY_HEADER] !== undefined &&
       (operation === createAuthAccountOperation ||
-        operation.operationId === "bootstrapInstallation")
+        operation.operationId === "bootstrapInstallation" ||
+        operation.operationId === "listAgentAuditEvents" ||
+        operation.operationId === "getAgentAuditEventMessage" ||
+        isAgentAutomationOperation(operation.operationId))
     ) {
       throw failure(401, "UNAUTHENTICATED", "A human controller session is required.");
     }
@@ -1712,7 +1644,17 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       operation.operationId !== "listRepositoryOptions" &&
       operation.operationId !== "listAgentRepositoryOptions" &&
       operation.operationId !== "getAgentDeploymentRuntimeLogs" &&
-      operation.operationId !== "deleteServiceAccount"
+      operation.operationId !== "deleteServiceAccount" &&
+      operation.operationId !== "stopAgent" &&
+      operation.operationId !== "listAgentRevisions" &&
+      operation.operationId !== "listAgentAuditEvents" &&
+      operation.operationId !== "listEligibleOAuthClients" &&
+      operation.operationId !== "listAgentAutomations" &&
+      operation.operationId !== "listAgentAutomationRuns" &&
+      operation.operationId !== "deleteAgentAutomation" &&
+      operation.operationId !== "recoverAgentFirstDeployment" &&
+      operation.operationId !== "completeNamespaceConnection" &&
+      operation.operationId !== "completeNamespaceConnectionAtCallback"
     ) {
       throw failure(
         400,
@@ -1738,10 +1680,14 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
 
     const host = request.headers.host;
     let hostname: string;
+    let requestHost: string;
     try {
-      hostname = new URL(`http://${host ?? "127.0.0.1"}`).hostname;
+      const parsed = new URL(`http://${host ?? "127.0.0.1"}`);
+      hostname = parsed.hostname;
+      requestHost = parsed.host;
     } catch {
       hostname = "";
+      requestHost = "";
     }
     const remoteAddress = request.raw.socket.remoteAddress ?? "127.0.0.1";
     const origin = request.headers.origin;
@@ -1755,6 +1701,10 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     } else if (Array.isArray(origin)) {
       originAllowed = false;
     }
+    const browserEndpointAllowed =
+      browserOrigin !== undefined &&
+      requestHost === browserOrigin.host &&
+      (origin === undefined || origin === browserOrigin.origin);
     // Forwarded headers are never used for admission. They are tolerated only from a
     // configured trusted proxy, which adds them to every request it relays.
     const forwarded =
@@ -1768,8 +1718,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     if (
       forwarded ||
       (development.enabled &&
-        (!LOOPBACK_HOSTNAMES.has(hostname) ||
-          !originAllowed ||
+        (((!LOOPBACK_HOSTNAMES.has(hostname) || !originAllowed) && !browserEndpointAllowed) ||
           !trustedDevelopmentAddress(development, remoteAddress)))
     ) {
       throw failure(
@@ -1787,6 +1736,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         requestId: request.id,
         method: request.method,
         routeId: operation.operationId,
+        ...(request.routeOptions.url === undefined ? {} : { route: request.routeOptions.url }),
         requestedScope: {
           installationId,
           ...(typeof params.namespaceId === "string" ? { namespaceId: params.namespaceId } : {}),
@@ -1804,7 +1754,11 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         headers: request.headers,
       });
     } catch (error) {
-      throw requestFailure(error);
+      const mapped = requestFailure(error);
+      if (operation.operationId === "chatWithAgent" && mapped.status >= 500) {
+        markChatCheckUnavailable(request);
+      }
+      throw mapped;
     }
 
     if (
@@ -1819,24 +1773,19 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         admitted.admittedScope.namespaceId !== params.namespaceId)
     ) {
       await denial(operation, request, "authorization_denial");
-      throw failure(
-        503,
-        "DEPENDENCY_UNAVAILABLE",
-        "A required platform dependency is unavailable.",
-      );
+      throw dependencyUnavailable();
     }
 
     admissions.set(request, admitted);
   }
 
-  async function resolveIdentity(request: FastifyRequest, operation: OccApiRoute): Promise<void> {
+  async function resolveIdentity(
+    request: FastifyRequest,
+    operation: RequestOperation,
+  ): Promise<void> {
     const admitted = admissions.get(request);
     if (!admitted) {
-      throw failure(
-        503,
-        "DEPENDENCY_UNAVAILABLE",
-        "A required platform dependency is unavailable.",
-      );
+      throw dependencyUnavailable();
     }
     let selected: IAMDriver;
     let identity;
@@ -1856,11 +1805,10 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
             },
       );
     } catch {
-      throw failure(
-        503,
-        "DEPENDENCY_UNAVAILABLE",
-        "A required platform dependency is unavailable.",
-      );
+      if (operation.operationId === "chatWithAgent") {
+        markChatCheckUnavailable(request);
+      }
+      throw dependencyUnavailable();
     }
 
     if (
@@ -1875,11 +1823,12 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           identity.subject !== admitted.externalIdentity.subject)
     ) {
       await denial(operation, request, "authorization_denial");
-      throw failure(403, "FORBIDDEN", "The exact platform operation was not authorized.");
+      throw failure(403, "FORBIDDEN", GENERIC_DENIAL);
     }
 
     const context: RequestContext = {
       actorId: identity.id,
+      ...(admitted.method === "session" && { sessionId: admitted.session.id }),
       issuer: admitted.externalIdentity.issuer,
       subject: admitted.externalIdentity.subject,
       admissionDecisionId: admitted.decisionId,
@@ -1888,11 +1837,17 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     contexts.set(request, context);
     if (
       admitted.method === "api_key" &&
+      operation.operationId !== "chatWithAgent" &&
       admitted.admittedScope.namespaceId !== undefined &&
       admitted.admittedScope.namespaceId !== (request.params as Record<string, unknown>).namespaceId
     ) {
       await denial(operation, request, "authorization_denial", context);
-      throw failure(403, "FORBIDDEN", "The admitted Namespace does not match.");
+      // Names only the key's own Namespace, never the requested one (finding D763).
+      throw failure(
+        403,
+        "FORBIDDEN",
+        `This service key works only in Namespace ${admitted.admittedScope.namespaceId}; this request is outside it. Ask an Installation administrator to run it.`,
+      );
     }
   }
 
@@ -1931,6 +1886,29 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     );
   }
 
+  // Each OCC transaction that writes durable authority (an Owner binding or deploy-time grants)
+  // holds a session caller's session through COMMIT, as Namespace policy writes do (#2311), so a
+  // sign-out or account disable cannot commit in between. Other work runs unchanged.
+  function performFenced(
+    request: FastifyRequest,
+    reply: FastifyReply,
+    operation: OccApiRoute,
+  ): Promise<void> {
+    const admitted = admissions.get(request);
+    if (
+      operation.operationId === "chatWithAgent" ||
+      controller === undefined ||
+      admitted?.method !== "session"
+    ) {
+      return perform(request, reply, operation);
+    }
+    const { session } = admitted;
+    return controller.withAuthorityFence(
+      (unit) => options.auth.holdSession(unit, session, request),
+      () => perform(request, reply, operation),
+    );
+  }
+
   async function perform(
     request: FastifyRequest,
     reply: FastifyReply,
@@ -1938,16 +1916,71 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
   ): Promise<void> {
     const context = contexts.get(request);
     if (!context) {
-      throw failure(
-        503,
-        "DEPENDENCY_UNAVAILABLE",
-        "A required platform dependency is unavailable.",
+      throw dependencyUnavailable();
+    }
+    if (operation.operationId === "chatWithAgent") {
+      const admission = admissions.get(request);
+      if (controller === undefined || admission === undefined) {
+        throw dependencyUnavailable();
+      }
+      const activeController = controller;
+      return chatDrain.track((abort) =>
+        relayAgentChat({
+          installationId,
+          controller: activeController,
+          request,
+          reply,
+          context,
+          admission,
+          factory,
+          auditSink: options.auditSink,
+          gatewayApiKey: options.nativeAdminGatewayApiKey,
+          abort,
+          permissionCheckUnavailable: () => markChatCheckUnavailable(request),
+          auditFailure: (error) =>
+            logRequestAuditFailure(request, operation, operation.action, error),
+          reauthenticate: async () => {
+            await admit(request, operation);
+            await resolveIdentity(request, operation);
+            if (contexts.get(request)?.actorId !== context.actorId) {
+              throw dependencyUnavailable();
+            }
+          },
+        }),
       );
     }
     const params = request.params as Record<string, string>;
     const body = request.body as Record<string, unknown> | undefined;
     if (body !== undefined) {
-      validateConfiguration(body);
+      const extraLevelBelow = extraJsonDepthBelow(operation.operationId);
+      validateConfiguration(
+        body,
+        extraLevelBelow === undefined
+          ? undefined
+          : `/${extraLevelBelow.map(jsonPointer).join("/")}`,
+      );
+    }
+
+    // TODO(RFC-0034): Remove this guard when the ModelProvider implementation is available.
+    if (
+      (body &&
+        "modelProviderId" in body &&
+        ["createAgent", "provisionAgent", "validateAgentCreate", "updateAgent"].includes(
+          operation.operationId,
+        )) ||
+      [
+        "listModelProviders",
+        "getModelProvider",
+        "createModelProvider",
+        "updateModelProvider",
+        "listUsableModelProviders",
+      ].includes(operation.operationId)
+    ) {
+      throw failure(
+        501,
+        "NOT_IMPLEMENTED",
+        "Named model providers are unavailable on this controller.",
+      );
     }
 
     if (operation.operationId === "bootstrapInstallation") {
@@ -1962,11 +1995,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           context,
         );
         if (!options.createController) {
-          throw failure(
-            503,
-            "DEPENDENCY_UNAVAILABLE",
-            "A required platform dependency is unavailable.",
-          );
+          throw dependencyUnavailable();
         }
         const installation: Installation = {
           id: installationId,
@@ -1988,25 +2017,27 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           created.registerDriver(options.secretDriver);
           created.selectDriver("secret", options.secretDriver.id);
         }
-        if (options.channelDriver) {
-          created.registerDriver(options.channelDriver);
-          created.selectDriver("channel", options.channelDriver.id);
+        if (options.channelDrivers) {
+          created.installChannelDrivers(options.channelDrivers);
         }
         if (options.sandboxDriver) {
           created.registerDriver(options.sandboxDriver);
           created.selectDriver("sandbox", options.sandboxDriver.id);
         }
         await created.transact(async (unit) => {
-          await created.createNamespace(context.actorId, {
-            name: BOOTSTRAP_DEFAULT_NAMESPACE_NAME,
-          });
+          await createBootstrapResources(created, context.actorId);
           await unit.audit.append(
             event(operation, request, target, "bootstrap", context, decision.evidence),
           );
         });
+        await created.applyIAMConfiguration();
         controller = created;
         reply.status(201).send({
-          data: clientInstallation(created.installation, options.computeDriver),
+          data: clientInstallation(
+            created.installation,
+            options.computeDriver,
+            options.nativeAdmin?.enabled === true,
+          ),
           meta: { requestId: request.id },
         });
         return;
@@ -2019,11 +2050,66 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       throw failure(404, "NOT_FOUND", "The requested platform resource was not found.");
     }
 
+    if (operation.operationId === "discoverInstallationConfigurations") {
+      const configurations = await controller.discoverConfigurations(context.actorId, {
+        scope: "installation",
+      });
+      reply.send({ data: { configurations }, meta: { requestId: request.id } });
+      return;
+    }
+
+    const templateHandler = connectionTemplateHandlers[operation.operationId];
+    if (templateHandler) {
+      const admitted = admissions.get(request);
+      if (!admitted) {
+        throw failure(503, "DEPENDENCY_UNAVAILABLE", "The request admission is unavailable.");
+      }
+      const session = admitted.method === "session" ? admitted.session : undefined;
+      const run = () =>
+        templateHandler({
+          ...(session && {
+            holdSession: (unit: PlatformUnitOfWork) =>
+              options.auth.holdSession(unit, session, request),
+          }),
+          publicOrigin: connectionOrigin,
+          meta: { requestId: request.id },
+          discover: options.discoverMcpAuthorization ?? discoverMcpAuthorization,
+          controller: controller!,
+          actorId: context.actorId,
+          request,
+          reply,
+          mutationEvent: (details) =>
+            event(
+              operation,
+              request,
+              { kind: "installation", id: installationId },
+              "mutation",
+              context,
+              undefined,
+              {
+                outcome: "success",
+                details,
+              },
+            ),
+        });
+      if (
+        session &&
+        operation.method !== "GET" &&
+        operation.operationId !== "discoverConnectionTemplate"
+      ) {
+        await options.auth.withSessionAuthority(session, run);
+      } else {
+        await run();
+      }
+      return;
+    }
+
     if (operation.operationId === "getInstallation") {
       reply.send({
         data: clientInstallation(
           await controller.getInstallation(context.actorId),
           options.computeDriver,
+          options.nativeAdmin?.enabled === true,
         ),
         meta: { requestId: request.id },
       });
@@ -2093,10 +2179,44 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       throw failure(400, "INVALID_REQUEST", "The request does not match the operation contract.");
     }
     if (operation.operationId === "getNamespace") {
+      const namespace = await controller.getNamespace(context.actorId, namespaceId);
+      setAuditReadTarget(request, {
+        kind: "namespace",
+        id: namespace.id,
+        namespaceId: namespace.id,
+      });
       reply.send({
-        data: await controller.getNamespace(context.actorId, namespaceId),
+        data: namespace,
         meta: { requestId: request.id },
       });
+      return;
+    }
+
+    if (operation.operationId === "getNamespaceAgentCapabilities") {
+      reply.send({
+        data: {
+          capabilities: {
+            ...(await controller.getNamespaceAgentCapabilities(context.actorId, namespaceId)),
+            ...(options.nativeAdmin?.enabled ? { nativeAdmin: true } : {}),
+          },
+        },
+        meta: { requestId: request.id },
+      });
+      return;
+    }
+
+    if (
+      operation.operationId === "getNamespaceCallerPermissions" ||
+      operation.operationId === "getNamespaceSecretPermissions"
+    ) {
+      const data = await permissionAdvice[operation.operationId]({
+        controller,
+        actorId: context.actorId,
+        namespaceId,
+        installationId,
+        callerMay,
+      });
+      reply.send({ data, meta: { requestId: request.id } });
       return;
     }
 
@@ -2122,59 +2242,6 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       return;
     }
 
-    if (
-      operation.operationId === "startAgentDeviceAuthorization" ||
-      operation.operationId === "startSavedAgentDeviceAuthorization" ||
-      operation.operationId === "pollAgentDeviceAuthorization" ||
-      operation.operationId === "pollSavedAgentDeviceAuthorization" ||
-      operation.operationId === "cancelAgentDeviceAuthorization" ||
-      operation.operationId === "cancelSavedAgentDeviceAuthorization"
-    ) {
-      const agentId = params.agentId;
-      let result;
-      if (operation.operationId.startsWith("start")) {
-        result = await controller.startAgentDeviceAuthorization(
-          context.actorId,
-          namespaceId,
-          body?.harnessId as string,
-          agentId,
-        );
-      } else if (operation.operationId.startsWith("poll")) {
-        result = await controller.pollAgentDeviceAuthorization(
-          context.actorId,
-          namespaceId,
-          params.secretId as string,
-          agentId,
-        );
-      } else {
-        await controller.cancelAgentDeviceAuthorization(
-          context.actorId,
-          namespaceId,
-          params.secretId as string,
-          agentId,
-        );
-      }
-      // Clients poll on the provider interval; audit the transition, not every pending poll.
-      if (result?.status !== "pending" || operation.operationId.startsWith("start")) {
-        await options.auditSink.append(
-          event(
-            operation,
-            request,
-            { kind: "agent", id: agentId ?? namespaceId, namespaceId },
-            "mutation",
-            context,
-          ),
-        );
-      }
-      reply.header("cache-control", "no-store");
-      if (result === undefined) {
-        reply.status(204).send();
-      } else {
-        reply.send({ data: result, meta: { requestId: request.id } });
-      }
-      return;
-    }
-
     if (operation.operationId === "discoverAgentModels") {
       const models = await controller.discoverAgentModels(context.actorId, namespaceId, {
         provider: body?.provider as string,
@@ -2186,34 +2253,80 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       return;
     }
 
-    if (operation.operationId === "discoverAgentPlugins") {
-      const catalog = await controller.discoverAgentPlugins(context.actorId, namespaceId, {
-        ...(body?.oauthLogin === undefined
-          ? {}
-          : { oauthLogin: body.oauthLogin as SecretReference }),
-        ...(body?.secretRef === undefined
-          ? { accessToken: body?.accessToken as string }
-          : { secretRef: body.secretRef as SecretReference }),
-        ...(body?.cursor === undefined ? {} : { cursor: body.cursor as string }),
-        ...(body?.q === undefined ? {} : { q: body.q as string }),
-      });
+    if (isPluginReleaseUpload(operation)) {
+      const result = await controller.importPluginRelease(
+        context.actorId,
+        namespaceId,
+        {
+          archiveBase64: body?.archiveBase64 as string,
+          ...(body?.marketplaceEntry === undefined
+            ? {}
+            : { marketplaceEntry: body.marketplaceEntry as string }),
+        },
+        operation.operationId === "publishPluginRelease"
+          ? {
+              digest: body?.digest as string,
+              archiveSha256: body?.archiveSha256 as string,
+              audit: (digest: string) =>
+                event(
+                  operation,
+                  request,
+                  { kind: "namespace", id: namespaceId, namespaceId },
+                  "mutation",
+                  context,
+                  undefined,
+                  { outcome: "success", details: { digest } },
+                ),
+            }
+          : undefined,
+      );
       reply.header("cache-control", "no-store");
-      reply.send({ data: catalog, meta: { requestId: request.id } });
+      reply.send({ data: result, meta: { requestId: request.id } });
       return;
     }
 
-    if (operation.operationId === "discoverAgentPluginDetails") {
-      const plugin = await controller.discoverAgentPluginDetails(context.actorId, namespaceId, {
-        ...(body?.oauthLogin === undefined
+    if (
+      operation.operationId === "discoverAgentPlugins" ||
+      operation.operationId === "discoverAgentPluginDetails"
+    ) {
+      const input = {
+        harnessId: body?.harnessId as "codex" | "openclaw",
+        ...(body?.credentialSource === undefined
           ? {}
-          : { oauthLogin: body.oauthLogin as SecretReference }),
-        ...(body?.secretRef === undefined
-          ? { accessToken: body?.accessToken as string }
-          : { secretRef: body.secretRef as SecretReference }),
-        pluginId: body?.pluginId as string,
-      });
+          : { credentialSource: body.credentialSource as CredentialSourceReference }),
+      };
+      const result =
+        operation.operationId === "discoverAgentPlugins"
+          ? await controller.discoverAgentPlugins(
+              context.actorId,
+              namespaceId,
+              {
+                ...input,
+                ...(body?.cursor === undefined ? {} : { cursor: body.cursor as string }),
+                ...(body?.q === undefined ? {} : { q: body.q as string }),
+              },
+              pluginDiscoveryRequestSignal(reply),
+            )
+          : await controller.discoverAgentPluginDetails(
+              context.actorId,
+              namespaceId,
+              {
+                ...input,
+                pluginId: body?.pluginId as string,
+                ...(body?.managedConnection === undefined
+                  ? {}
+                  : {
+                      managedConnection: body.managedConnection as {
+                        slot: string;
+                        sourceId: string;
+                      },
+                    }),
+              },
+              pluginDiscoveryRequestSignal(reply),
+              readManagedMcpToolNames,
+            );
       reply.header("cache-control", "no-store");
-      reply.send({ data: plugin, meta: { requestId: request.id } });
+      reply.send({ data: result, meta: { requestId: request.id } });
       return;
     }
 
@@ -2234,12 +2347,13 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         namespaceId,
         params.agentId as string,
         {
-          ...(body?.oauthLogin === undefined
+          ...(body?.credentialSource === undefined
             ? {}
-            : { oauthLogin: body.oauthLogin as SecretReference }),
+            : { credentialSource: body.credentialSource as CredentialSourceReference }),
           ...(body?.cursor === undefined ? {} : { cursor: body.cursor as string }),
           ...(body?.q === undefined ? {} : { q: body.q as string }),
         },
+        pluginDiscoveryRequestSignal(reply),
       );
       reply.header("cache-control", "no-store");
       reply.send({ data: catalog, meta: { requestId: request.id } });
@@ -2251,12 +2365,9 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         context.actorId,
         namespaceId,
         params.agentId as string,
-        {
-          pluginId: body?.pluginId as string,
-          ...(body?.oauthLogin === undefined
-            ? {}
-            : { oauthLogin: body.oauthLogin as SecretReference }),
-        },
+        body as DiscoverSavedAgentPluginDetailsBody,
+        pluginDiscoveryRequestSignal(reply),
+        readManagedMcpToolNames,
       );
       reply.header("cache-control", "no-store");
       reply.send({ data: plugin, meta: { requestId: request.id } });
@@ -2265,7 +2376,10 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
 
     if (operation.operationId === "lookupChannelDirectory") {
       const directory = await controller.lookupChannelDirectory(context.actorId, namespaceId, {
-        secretId: body?.secretId as string,
+        sourceId: body?.sourceId as string,
+        // Clients written before provider selection omit it; their lookups are Slack lookups.
+        provider: (body?.provider as string | undefined) ?? "slack",
+        ...(body?.context === undefined ? {} : { context: body.context as Record<string, string> }),
         kind: body?.kind as "users" | "channels",
         ...(body?.query === undefined ? {} : { query: body.query as string }),
         ...(body?.cursor === undefined ? {} : { cursor: body.cursor as string }),
@@ -2284,12 +2398,33 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     if (resourceHandler) {
       await resourceHandler({
         controller,
+        resolveHarness: options.resolveHarness,
         context,
         request,
         reply,
         params,
         body,
         namespaceId,
+        setAuditReadTarget: (resource) => setAuditReadTarget(request, resource),
+        callerMay: (action, resource) => callerMay(context.actorId, action, resource),
+        transactIAM: async (work) => {
+          const admitted = admissions.get(request);
+          if (admitted === undefined) {
+            throw failure(503, "DEPENDENCY_UNAVAILABLE", "The request admission is unavailable.");
+          }
+          if (admitted.method !== "session") {
+            return controller!.transact(work);
+          }
+          return options.auth.withSessionAuthority(admitted.session, () =>
+            controller!.transact(async (unit) => {
+              await options.auth.holdSession(unit, admitted.session, request);
+              const result = await work(unit);
+              // Recheck the session after the protected policy and audit work.
+              await options.auth.holdSession(unit, admitted.session, request);
+              return result;
+            }),
+          );
+        },
         mutationEvent: (resource, details, authorization, failure) => {
           const recorded = event(
             operation,
@@ -2317,199 +2452,84 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       throw failure(400, "INVALID_REQUEST", "The request does not match the operation contract.");
     }
 
-    if (
-      operation.operationId === "getAgentWorkspaceFile" ||
-      operation.operationId === "putAgentWorkspaceFile"
-    ) {
-      const deadlineMs = workspaceFileRequestTimeoutMs;
-      const workspaceFileSignal = workspaceFileRequestSignal(request, reply, deadlineMs);
-      const signal = workspaceFileSignal.signal;
-      const deadline = new Date(Date.now() + deadlineMs);
-      try {
-        requireWorkspaceFileCsrf(request, operation.operationId === "putAgentWorkspaceFile");
-        if (options.workspaceFilesAccess === undefined) {
-          throw dependencyUnavailable();
-        }
-        const filename = params.name;
-        if (filename === undefined || !isAllowedWorkspaceFileName(filename)) {
-          throw failure(
-            400,
-            "INVALID_REQUEST",
-            "The request does not match the operation contract.",
-          );
-        }
-        if (signal.aborted) {
-          throw dependencyUnavailable();
-        }
-        const { agent, revision } = await withWorkspaceFileRequestSignal(
-          signal,
-          operation.operationId === "getAgentWorkspaceFile"
-            ? controller.getReadableActiveAgentRevision(context.actorId, namespaceId, agentId)
-            : controller.getOperableActiveAgentRevision(context.actorId, namespaceId, agentId),
-        );
-        const target = { kind: "agent" as const, id: agent.id, namespaceId: agent.namespaceId };
-        if (signal.aborted) {
-          throw dependencyUnavailable();
-        }
-
-        if (operation.operationId === "getAgentWorkspaceFile") {
-          let result: ControllerWorkspaceFileReadResult;
-          try {
-            if (signal.aborted) {
-              throw dependencyUnavailable();
-            }
-            result = await withWorkspaceFileRequestSignal(
-              signal,
-              options.workspaceFilesAccess.read({
-                revision,
-                filename,
-                signal,
-                deadline,
-              }),
-            );
-          } catch {
-            throw dependencyUnavailable();
-          }
-          if (result.status === "missing") {
-            throw failure(404, "NOT_FOUND", "The requested workspace file was not found.");
-          }
-          if (result.status === "unavailable") {
-            throw dependencyUnavailable();
-          }
-          const isWellFormed = (
-            String.prototype as unknown as { isWellFormed: (this: string) => boolean }
-          ).isWellFormed;
-          if (
-            Buffer.byteLength(result.file.content, "utf8") > WORKSPACE_FILE_CONTENT_LIMIT ||
-            result.file.content.includes("\u0000") ||
-            !isWellFormed.call(result.file.content)
-          ) {
-            throw dependencyUnavailable();
-          }
-          reply.send({
-            data: { name: filename, content: result.file.content },
-            meta: { requestId: request.id },
-          });
-          return;
-        }
-
-        const writeBody = body as unknown as UpdateWorkspaceFileBody;
-        validateWorkspaceFileBody(writeBody);
-        let result: ControllerWorkspaceFileWriteResult;
-        try {
-          if (signal.aborted) {
-            throw dependencyUnavailable();
-          }
-          result = await withWorkspaceFileRequestSignal(
-            signal,
-            options.workspaceFilesAccess.write({
-              revision,
-              filename,
-              content: writeBody.content,
-              signal,
-              deadline,
-            }),
-            () =>
-              new ControllerWorkspaceFileUnknownOutcomeError(
-                "The workspace file write reached the OCC request deadline before the controller observed its outcome.",
-              ),
-          );
-        } catch (error) {
-          if (error instanceof ControllerWorkspaceFileUnknownOutcomeError) {
-            try {
-              await withWorkspaceFileRequestSignal(
-                signal,
-                options.auditSink.append(
-                  workspaceFileAuditEvent(operation, request, target, context, filename, {
-                    outcome: "failure",
-                    reasonCode: "UNKNOWN_OUTCOME",
-                  }),
-                ),
-                () => new ControllerWorkspaceFileUnknownOutcomeError(error.message),
-              );
-            } catch {
-              throw failure(503, "UNKNOWN_OUTCOME", error.message);
-            }
-            throw failure(503, "UNKNOWN_OUTCOME", error.message);
-          }
-          try {
-            await withWorkspaceFileRequestSignal(
-              signal,
-              options.auditSink.append(
-                workspaceFileAuditEvent(operation, request, target, context, filename, {
-                  outcome: "failure",
-                  reasonCode: "DEPENDENCY_UNAVAILABLE",
-                }),
-              ),
-            );
-          } catch {
-            throw dependencyUnavailable();
-          }
-          throw dependencyUnavailable();
-        }
-        if (result.status === "missing") {
-          try {
-            await withWorkspaceFileRequestSignal(
-              signal,
-              options.auditSink.append(
-                workspaceFileAuditEvent(operation, request, target, context, filename, {
-                  outcome: "failure",
-                  reasonCode: "FILE_MISSING",
-                }),
-              ),
-            );
-          } catch {
-            throw dependencyUnavailable();
-          }
-          throw failure(404, "NOT_FOUND", "The requested workspace file was not found.");
-        }
-        if (result.status === "unavailable") {
-          try {
-            await withWorkspaceFileRequestSignal(
-              signal,
-              options.auditSink.append(
-                workspaceFileAuditEvent(operation, request, target, context, filename, {
-                  outcome: "failure",
-                  reasonCode: "DEPENDENCY_UNAVAILABLE",
-                }),
-              ),
-            );
-          } catch {
-            throw dependencyUnavailable();
-          }
-          throw dependencyUnavailable();
-        }
-        try {
-          await withWorkspaceFileRequestSignal(
-            signal,
-            options.auditSink.append(
-              workspaceFileAuditEvent(operation, request, target, context, filename, {
-                outcome: "success",
-              }),
-            ),
-            () =>
-              new ControllerWorkspaceFileUnknownOutcomeError(
-                "The workspace file was written, but its final audit outcome could not be persisted before the request ended.",
-              ),
-          );
-        } catch {
-          throw failure(
-            503,
-            "UNKNOWN_OUTCOME",
-            "The workspace file was written, but its final audit outcome could not be persisted.",
-          );
-        }
-        reply.send({
-          data: {
-            name: filename,
-            size: Buffer.byteLength(writeBody.content, "utf8"),
-          },
-          meta: { requestId: request.id },
-        });
-        return;
-      } finally {
-        workspaceFileSignal.dispose();
+    if (isAgentAutomationOperation(operation.operationId)) {
+      if (admissions.get(request)?.method !== "session") {
+        throw failure(403, "FORBIDDEN", "Agent automations require a human controller session.");
       }
+      await relayAgentAutomation({
+        controller,
+        actorId: context.actorId,
+        operation,
+        request,
+        reply,
+        gatewayApiKey: options.nativeAdminGatewayApiKey,
+        auditMutation: async (reason) => {
+          await options.auditSink.append(
+            event(
+              operation,
+              request,
+              { kind: "agent", id: agentId, namespaceId },
+              "mutation",
+              context,
+              undefined,
+              reason === undefined ? undefined : { outcome: "failure", reasonCode: reason },
+            ),
+          );
+        },
+      });
+      return;
+    }
+
+    if (
+      operation.operationId === "listAgentAuditEvents" ||
+      operation.operationId === "getAgentAuditEventMessage"
+    ) {
+      const admitted = admissions.get(request);
+      if (admitted?.method !== "session") {
+        throw failure(401, "UNAUTHENTICATED", "A human controller session is required.");
+      }
+      if (readAgentAudit === undefined) {
+        throw failure(501, "NOT_IMPLEMENTED", "Agent audit is disabled.");
+      }
+      const auditRead = {
+        controller,
+        auth: options.auth,
+        session: admitted.session,
+        factory,
+        actorId: context.actorId,
+        admissionDecisionId: admitted.decisionId,
+        namespaceId,
+        agentId,
+        request,
+        reply,
+      };
+      if (operation.operationId === "getAgentAuditEventMessage") {
+        if (!options.gatewayRuntimeAuditWriter) {
+          throw failure(501, "NOT_IMPLEMENTED", "Gateway runtime audit is disabled.");
+        }
+        return getAgentAuditEventMessage(
+          auditRead,
+          params.auditEventId!,
+          options.nativeAdminGatewayApiKey,
+        );
+      }
+      return readAgentAudit(auditRead);
+    }
+
+    if (
+      operation.operationId === "getAgentCallerPermissions" ||
+      operation.operationId === "getAgentSecretPermissions"
+    ) {
+      const data = await permissionAdvice[operation.operationId]({
+        controller,
+        actorId: context.actorId,
+        namespaceId,
+        agentId,
+        callerDecision,
+        callerMay,
+      });
+      reply.send({ data, meta: { requestId: request.id } });
+      return;
     }
 
     if (
@@ -2537,6 +2557,9 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         }
       };
       reply.raw.once("close", onClose);
+      if (request.raw.aborted || reply.raw.destroyed) {
+        onClose();
+      }
       try {
         if (operation.operationId === "getAgentDeploymentRuntime") {
           const description = await controller!.describeAgentRuntime(
@@ -2562,12 +2585,13 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
             [{ path: "/cursor", code: "INVALID_VALUE" }],
           );
         }
+        const logQuery = runtimeLogQuery(query);
         const page = await controller!.readAgentRuntimeLogs(
           context.actorId,
           namespaceId,
           agentId,
           params.deploymentId as string,
-          runtimeLogQuery(query),
+          logQuery,
           {
             codec: runtimeLogCursor,
             signal: disconnected.signal,
@@ -2597,9 +2621,9 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
             .header("content-type", "text/plain; charset=utf-8")
             .header(
               "content-disposition",
-              `attachment; filename="${runtimeLogDownloadFileName(page, agentId)}"`,
+              `attachment; filename="${runtimeLogDownloadFileName(page, agentId, logQuery.previous)}"`,
             )
-            .send(runtimeLogDownloadBody(page, agentId));
+            .send(runtimeLogDownloadBody(page, agentId, logQuery.previous));
           return;
         }
         reply.send({ data: runtimeLogPageBody(page), meta: { requestId: request.id } });
@@ -2613,47 +2637,8 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
   }
 
   void app.register(async (routes) => {
-    const meta = {
-      type: "object",
-      additionalProperties: false,
-      required: ["requestId"],
-      properties: { requestId: { type: "string" } },
-    };
-    const envelope = (data: Record<string, unknown>) => ({
-      type: "object",
-      additionalProperties: false,
-      required: ["data", "meta"],
-      properties: { data, meta },
-    });
-    const error = {
-      type: "object",
-      additionalProperties: false,
-      required: ["error", "meta"],
-      properties: {
-        error: {
-          type: "object",
-          additionalProperties: false,
-          required: ["code", "message"],
-          properties: {
-            code: { type: "string" },
-            message: { type: "string" },
-            // Schema 400s point at the rejected field; without this the serializer drops it.
-            details: { type: "array", maxItems: 32, items: ErrorDetailSchema },
-          },
-        },
-        meta,
-      },
-    };
-    const responses = (success: Record<string, unknown>, status = 200) => ({
-      [status]: { description: status === 201 ? "Created" : "OK", ...envelope(success) },
-      401: { description: "Unauthorized", ...error },
-      503: { description: "Service Unavailable", ...error },
-    });
-    // Every route that reads a body answers an oversized one 413 and a non-JSON one 415.
-    const bodyErrors = {
-      413: { description: "Payload Too Large", ...error },
-      415: { description: "Unsupported Media Type", ...error },
-    };
+    const authSchemas = createAuthRouteSchemas();
+    const { bodyErrors, envelope, error, responses } = authSchemas;
     // Refuse request text that cannot be stored unchanged, as on OCC API routes.
     const refuseUnstorableText = (request: FastifyRequest, body: unknown = request.body) => {
       const unstorable =
@@ -2662,109 +2647,16 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         throw unstorable;
       }
     };
-    const accountBody = (
-      createAuthAccountOperation.schema as {
-        readonly body: { readonly properties: Record<string, unknown> };
-      }
-    ).body;
-    const account = {
-      type: "object",
-      additionalProperties: true,
-      required: ["id", "email", "name", "principalId"],
-      properties: {
-        id: { type: "string" },
-        email: { type: "string", format: "email" },
-        name: { type: "string" },
-        principalId: { type: "string" },
-      },
-    };
-
     for (const operation of serviceKeyOperations) {
       const creating = operation.method === "POST";
-      const serviceKey = {
-        type: "object",
-        additionalProperties: false,
-        required: ["id", "servicePrincipalId", "name", "expiresAt", "key"],
-        properties: {
-          id: { type: "string" },
-          servicePrincipalId: { type: "string" },
-          namespaceId: { type: "string" },
-          name: { type: "string" },
-          expiresAt: { type: "string", format: "date-time" },
-          key: { type: "string" },
-        },
-      };
       routes.route({
-        method: operation.method as HTTPMethods,
+        method: operation.method,
         url: operation.path,
-        schema: {
-          operationId: operation.operationId,
-          summary: operation.summary,
-          description: creating
-            ? "Requires a session or Installation-scoped service key with administer on the Installation. Issues a Better Auth key for an existing non-Agent ServicePrincipal in its exact scope when the caller already holds every IAM grant of that ServicePrincipal at the same or a broader scope; creates no identity or IAM grant. The plaintext key is returned only here."
-            : "Requires a session or Installation-scoped service key with administer on the Installation, plus every IAM grant of the key's ServicePrincipal, as for issuance. Deletes the stored Better Auth key; subsequent requests cannot authenticate with it.",
-          tags: [...operation.tags],
-          security: [{ sessionCookie: [] }, { serviceApiKey: [] }],
-          "x-openclaw-permissions": [
-            { action: "administer", resourceKind: "installation", scope: "requested" },
-          ],
-          ...(creating
-            ? {
-                body: {
-                  type: "object",
-                  additionalProperties: false,
-                  required: ["servicePrincipalId", "name"],
-                  properties: {
-                    servicePrincipalId: { type: "string", minLength: 1, maxLength: 200 },
-                    namespaceId: { type: "string", pattern: RESOURCE_ID.namespaceId.source },
-                    name: {
-                      type: "string",
-                      minLength: 1,
-                      maxLength: SERVICE_KEY_NAME_MAX_LENGTH,
-                      pattern: "\\S",
-                    },
-                    expiresIn: {
-                      type: "integer",
-                      minimum: 86400,
-                      maximum: 31536000,
-                      description: "Lifetime in seconds; defaults to 30 days.",
-                    },
-                  },
-                },
-              }
-            : {
-                params: {
-                  type: "object",
-                  additionalProperties: false,
-                  required: ["keyId"],
-                  properties: { keyId: { type: "string", minLength: 1, maxLength: 200 } },
-                },
-              }),
-          response: {
-            ...responses(
-              creating
-                ? serviceKey
-                : {
-                    type: "object",
-                    additionalProperties: false,
-                    required: ["id", "revoked"],
-                    properties: {
-                      id: { type: "string" },
-                      revoked: { type: "boolean", const: true },
-                    },
-                  },
-              creating ? 201 : 200,
-            ),
-            400: { description: "Bad Request", ...error },
-            403: { description: "Forbidden", ...error },
-            404: { description: "Not Found", ...error },
-            409: { description: "Conflict", ...error },
-            ...(creating ? bodyErrors : {}),
-          },
-        } as DocumentedFastifySchema,
+        ...requestAuditHooks(operation),
+        schema: authSchemas.serviceKey(operation, RESOURCE_ID.namespaceId.source),
         onRequest: async (request) => admit(request, operation),
         preValidation: async (request) => refuseUnstorableText(request),
-        preHandler: async (request) => resolveIdentity(request, operation),
+        preHandler: async (request) => resolveAuditedIdentity(request, operation),
         handler: async (request, reply) => {
           const context = contexts.get(request);
           if (!context) {
@@ -2881,15 +2773,20 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
             await requireCoverage(principal.id);
             let key;
             try {
-              key = await options.auth.createServiceKey({
+              const input = {
                 principal,
                 name: body.name,
                 ...(body.expiresIn === undefined ? {} : { expiresIn: body.expiresIn }),
-              });
-              await options.auditSink.append(audit(key));
+              };
+              if (options.auth.serviceKeyMutations === undefined) {
+                key = await options.auth.createServiceKey(input);
+                await options.auditSink.append(audit(key));
+              } else {
+                key = await options.auth.serviceKeyMutations.issue(input, audit);
+              }
             } catch (error) {
-              // Never return an unaudited credential; remove it if audit persistence fails.
-              if (key) {
+              // The standalone development auth adapter compensates a failed separate audit.
+              if (options.auth.serviceKeyMutations === undefined && key) {
                 await options.auth.revokeServiceKey(key).catch(() => {});
               }
               // The schema admitted this name, so a refusal is a contract mismatch, not an
@@ -2901,6 +2798,12 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
                   `The request does not match the operation contract: body /name is too long (expected at most ${SERVICE_KEY_NAME_MAX_LENGTH} characters).`,
                   [{ path: "/name", code: "TOO_LONG" }],
                 );
+              }
+              if (
+                error instanceof PostgresCommitOutcomeUnknownError ||
+                error instanceof AuditAppendUnavailableError
+              ) {
+                throw error;
               }
               throw dependencyUnavailable();
             }
@@ -2918,11 +2821,25 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
             }
             // Revocation requires the same authority as issuance.
             await requireCoverage(key.servicePrincipalId);
+            let removed = true;
             try {
-              await options.auth.revokeServiceKey(key);
-              await options.auditSink.append(audit(key));
-            } catch {
+              if (options.auth.serviceKeyMutations === undefined) {
+                await options.auth.revokeServiceKey(key);
+                await options.auditSink.append(audit(key));
+              } else {
+                removed = await options.auth.serviceKeyMutations.revoke(key, audit(key));
+              }
+            } catch (error) {
+              if (
+                error instanceof PostgresCommitOutcomeUnknownError ||
+                error instanceof AuditAppendUnavailableError
+              ) {
+                throw error;
+              }
               throw dependencyUnavailable();
+            }
+            if (!removed) {
+              throw failure(404, "NOT_FOUND", "The service API key was not found.");
             }
             reply.send({ data: { id: key.id, revoked: true }, meta: { requestId: request.id } });
           }
@@ -2933,6 +2850,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     routes.get(
       "/api/auth/providers",
       {
+        ...requestAuditHooks({ operationId: "getAuthProviders", method: "GET" }),
         schema: {
           operationId: "getAuthProviders",
           summary: "List configured browser sign-in methods",
@@ -2941,9 +2859,8 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           response: responses({
             type: "object",
             additionalProperties: false,
-            required: ["github", "google", "oidc", "password", "sessionBinding"],
+            required: ["google", "oidc", "password", "sessionBinding"],
             properties: {
-              github: { type: "boolean" },
               google: { type: "boolean" },
               oidc: { type: "boolean" },
               oidcSignIn: {
@@ -2969,20 +2886,18 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       },
       async (request, reply) => {
         reply.header("cache-control", "no-store");
-        const github = options.auth.githubEnabled === true;
         const google = options.auth.googleEnabled === true;
         const oidc = options.auth.oidcEnabled === true;
         const password = options.auth.passwordSignIn !== "recovery-only";
         return {
           data: {
-            github,
             google,
             oidc,
             ...(oidc && options.auth.oidcSignIn !== undefined
               ? { oidcSignIn: options.auth.oidcSignIn }
               : {}),
             password,
-            sessionBinding: github || google || oidc,
+            sessionBinding: google || oidc,
           },
           meta: { requestId: request.id },
         };
@@ -2990,16 +2905,18 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     );
     // Handlers resolve on each request, as before: options.auth is read lazily.
     const externalSignInProviders = [
-      { name: "github", label: "GitHub", article: "a", operation: "GitHub" },
       { name: "google", label: "Google", article: "a", operation: "Google" },
       { name: "oidc", label: "OIDC", article: "an", operation: "Oidc" },
     ] as const;
     for (const provider of externalSignInProviders) {
+      const startOperationId = `start${provider.operation}SignIn`;
+      const resultOperationId = `confirm${provider.operation}SignIn`;
       routes.post(
         `/api/auth/providers/${provider.name}/start`,
         {
+          ...requestAuditHooks({ operationId: startOperationId, method: "POST" }),
           schema: {
-            operationId: `start${provider.operation}SignIn`,
+            operationId: startOperationId,
             summary: `Start ${provider.label} sign-in for an enrolled account`,
             description:
               "Requires the exact configured browser Origin and, when Sec-Fetch-Site is present, same-origin. Creates a one-use browser-bound login attempt and returns its public attemptId for the result exchange; does not create an account or grant access.",
@@ -3021,6 +2938,8 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         },
         async (request, reply) => options.auth[`${provider.name}Start`](request, reply),
       );
+      // The login producer records callbacks bound to a real attempt. Unmatched callbacks do
+      // not identify an actor or an attempt and use only the existing operational counter.
       routes.get(
         `/api/auth/providers/${provider.name}/callback`,
         {
@@ -3039,8 +2958,9 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       routes.post(
         `/api/auth/providers/${provider.name}/result`,
         {
+          ...requestAuditHooks({ operationId: resultOperationId, method: "POST" }),
           schema: {
-            operationId: `confirm${provider.operation}SignIn`,
+            operationId: resultOperationId,
             summary: `Confirm which session ${provider.article} ${provider.label} sign-in created`,
             description:
               "Requires the configured browser Origin, the one-use login receipt cookie set by the callback, the matching attemptId and the session cookie that callback issued. Returns that session's sessionKey; never issues or extends a session.",
@@ -3070,45 +2990,57 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       );
     }
 
-    const accountParams = {
-      type: "object",
-      additionalProperties: false,
-      required: ["userId"],
-      properties: { userId: { type: "string", minLength: 1, maxLength: 200 } },
-    };
-    const accountReadOperation = {
+    function accountAdmission(operation: RequestOperation) {
+      return {
+        onRequest: async (request: FastifyRequest) => admit(request, operation),
+        preValidation: async (request: FastifyRequest) => {
+          refuseUnstorableText(request);
+          await resolveIdentity(request, operation);
+        },
+        preHandler: async (request: FastifyRequest) =>
+          requireRequestAuditAdmission(request, operation),
+      };
+    }
+
+    const accountReadOperation = installationAuthOperation({
       operationId: "getAuthAccount",
       method: "GET",
       path: "/api/auth/accounts/:userId",
       action: "openclaw.auth.accounts.read",
-      iamAction: "administer",
-      resourceKind: "installation",
-      authorizationTarget: "installation",
-      tags: ["Authentication"],
       summary: "Inspect current human account state",
-      schema: {},
-    } as unknown as OccApiRoute;
+    });
     // Account state and its controls live in the guarded external sign-in profile; the
     // password-only profile has no account version, disabled state, or bound sessions.
     function accountControlsUnsupported(): RequestFailure {
       return failure(
         409,
         "RESOURCE_CONFLICT",
-        "Account controls require GitHub, Google or OIDC sign-in; the password-only profile does not support them.",
+        "Account controls require Google or OIDC sign-in; the password-only profile does not support them.",
       );
     }
     async function humanAccountActor(
       request: FastifyRequest,
-      operation: OccApiRoute,
+      operation: RequestOperation,
       context: RequestContext,
       targetUserId?: string,
     ) {
       const admitted = admissions.get(request);
+      const origin = request.headers.origin;
+      const fetchMode = request.headers["sec-fetch-mode"];
+      // A browser GET from the Console omits Origin. Its Fetch Metadata is scoped
+      // to the requested host, so match the configured Console authority as well.
+      const sameOriginBrowserRead =
+        request.method === "GET" &&
+        origin === undefined &&
+        request.headers.host?.toLowerCase() === publicOriginHost &&
+        request.headers["sec-fetch-site"] === "same-origin" &&
+        (fetchMode === "cors" || fetchMode === "same-origin") &&
+        request.headers["sec-fetch-dest"] === "empty";
       if (
         admitted?.method !== "session" ||
         admitted.session.userId !== context.subject ||
         publicOrigin === undefined ||
-        request.headers.origin !== publicOrigin
+        (origin !== publicOrigin && !sameOriginBrowserRead)
       ) {
         throw failure(
           403,
@@ -3165,58 +3097,88 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         userId: admitted.session.userId,
         sessionId: admitted.session.id,
         principalId: context.actorId,
+        authorize: async (scope: {
+          readonly targetPrincipalId?: string;
+          readonly successorPrincipalId?: string;
+        }) => {
+          // State invokes this after its locks, on the same transaction as the write.
+          // Throw evidence back to the HTTP error handler; auditing here opens another unit.
+          const resource: ResourceRef = { kind: "installation", id: installationId };
+          let current;
+          let covered = true;
+          let successor;
+          try {
+            current = await selected.authorize({
+              principalId: context.actorId,
+              action: "administer",
+              resource,
+            });
+            if (targetUserId !== undefined) {
+              covered =
+                scope.targetPrincipalId !== undefined &&
+                (await selected.coversIdentityAccess({
+                  principalId: context.actorId,
+                  targetIdentityId: scope.targetPrincipalId,
+                })) === true;
+            }
+            if (scope.successorPrincipalId !== undefined) {
+              successor = await selected.authorize({
+                principalId: scope.successorPrincipalId,
+                action: "administer",
+                resource,
+              });
+            }
+          } catch {
+            throw dependencyUnavailable();
+          }
+          if (
+            typeof current.allowed !== "boolean" ||
+            typeof current.reason !== "string" ||
+            current.driverId !== selected.id ||
+            !validAuthorizationEvidence(current.evidence)
+          ) {
+            throw dependencyUnavailable();
+          }
+          if (!current.allowed) {
+            throw new AuthorizationDeniedError(
+              current.reason,
+              current.evidence,
+              { action: "administer", resource },
+              context.actorId,
+            );
+          }
+          if (!covered) {
+            throw new AccountPrincipalAccessDeniedError(
+              targetUserId!,
+              scope.targetPrincipalId!,
+              current.evidence,
+            );
+          }
+          if (scope.successorPrincipalId !== undefined) {
+            if (
+              successor === undefined ||
+              typeof successor.allowed !== "boolean" ||
+              typeof successor.reason !== "string" ||
+              successor.driverId !== selected.id ||
+              !validAuthorizationEvidence(successor.evidence)
+            ) {
+              throw dependencyUnavailable();
+            }
+            if (!successor.allowed) {
+              throw new ResourceStateConflictError(
+                "The recovery account must administer the Installation.",
+              );
+            }
+          }
+        },
       };
     }
     routes.get(
       accountReadOperation.path,
       {
-        schema: {
-          operationId: accountReadOperation.operationId,
-          summary: accountReadOperation.summary,
-          description:
-            "Requires a current human Native IAM Installation administrator and trusted Origin. Returns guarded present state, not a receipt for any prior operation.",
-          tags: ["Authentication"],
-          security: [{ sessionCookie: [] }],
-          "x-openclaw-permissions": [
-            { action: "administer", resourceKind: "installation", scope: "requested" },
-          ],
-          params: accountParams,
-          response: {
-            ...responses({
-              type: "object",
-              additionalProperties: false,
-              required: ["userId", "principalId", "version", "disabled", "methods"],
-              properties: {
-                userId: { type: "string" },
-                principalId: { type: "string" },
-                version: { type: "integer", minimum: 1 },
-                disabled: { type: "boolean" },
-                methods: {
-                  type: "array",
-                  items: {
-                    type: "object",
-                    additionalProperties: false,
-                    required: ["methodId", "providerId", "subject"],
-                    properties: {
-                      methodId: { type: "string" },
-                      providerId: { type: "string" },
-                      subject: { type: "string" },
-                    },
-                  },
-                },
-              },
-            }),
-            400: { description: "Bad Request", ...error },
-            403: { description: "Forbidden", ...error },
-            404: { description: "Not Found", ...error },
-            409: { description: "Conflict", ...error },
-          },
-        },
-        onRequest: async (request) => admit(request, accountReadOperation),
-        preValidation: async (request) => {
-          refuseUnstorableText(request);
-          await resolveIdentity(request, accountReadOperation);
-        },
+        ...requestAuditHooks(accountReadOperation),
+        schema: authSchemas.readAccount(accountReadOperation),
+        ...accountAdmission(accountReadOperation),
       },
       async (request, reply) => {
         const context = contexts.get(request);
@@ -3236,12 +3198,6 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     );
 
     const accountOperations = [
-      {
-        operationName: "github",
-        path: "/api/auth/accounts/:userId/providers/github",
-        operationId: "attachGitHubIdentity",
-        summary: "Attach an exact GitHub identity to an existing account",
-      },
       {
         operationName: "google",
         path: "/api/auth/accounts/:userId/providers/google",
@@ -3279,77 +3235,20 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         summary: "Detach an external sign-in identity from an account",
       },
     ] as const;
-    const methodParams = {
-      type: "object",
-      additionalProperties: false,
-      required: ["userId", "methodId"],
-      properties: {
-        userId: { type: "string", minLength: 1, maxLength: 200 },
-        methodId: { type: "string", minLength: 1, maxLength: 200 },
-      },
-    };
     for (const { operationName, path, operationId, summary } of accountOperations) {
-      const operation = {
+      const operation = installationAuthOperation({
         operationId,
         method: "POST",
         path,
         action: `openclaw.auth.accounts.${operationName}`,
-        iamAction: "administer",
-        resourceKind: "installation",
-        authorizationTarget: "installation",
-        tags: ["Authentication"],
         summary,
-        schema: {},
-      } as unknown as OccApiRoute;
+      });
       routes.post(
         operation.path,
         {
-          schema: {
-            operationId: operation.operationId,
-            summary: operation.summary,
-            description:
-              "Requires a current human Native IAM Installation administrator who holds every grant of the target account's Principal, trusted Origin and expectedVersion from a guarded account read. Commits state and audit together. An unknown outcome must be inspected without automatic retry; present state does not attribute the earlier request.",
-            tags: [...operation.tags],
-            security: [{ sessionCookie: [] }],
-            "x-openclaw-permissions": [
-              { action: "administer", resourceKind: "installation", scope: "requested" },
-            ],
-            params: operationName === "detach" ? methodParams : accountParams,
-            body: {
-              type: "object",
-              additionalProperties: false,
-              required:
-                operationName === "github" || operationName === "google" || operationName === "oidc"
-                  ? ["subject", "expectedVersion"]
-                  : ["expectedVersion"],
-              properties: {
-                expectedVersion: { type: "integer", minimum: 1, maximum: 2147483647 },
-                ...(operationName === "github"
-                  ? { subject: { type: "string", pattern: "^[1-9][0-9]{0,19}$" } }
-                  : operationName === "google" || operationName === "oidc"
-                    ? { subject: { type: "string", pattern: "^[\\x21-\\x7E]{1,255}$" } }
-                    : {}),
-              },
-            },
-            response: {
-              ...responses({
-                type: "object",
-                additionalProperties: false,
-                required: ["userId"],
-                properties: { userId: { type: "string" } },
-              }),
-              400: { description: "Bad Request", ...error },
-              403: { description: "Forbidden", ...error },
-              404: { description: "Not Found", ...error },
-              409: { description: "Conflict", ...error },
-              ...bodyErrors,
-            },
-          },
-          onRequest: async (request) => admit(request, operation),
-          preValidation: async (request) => {
-            refuseUnstorableText(request);
-            await resolveIdentity(request, operation);
-          },
+          ...requestAuditHooks(operation),
+          schema: authSchemas.changeAccount(operation, operationName),
+          ...accountAdmission(operation),
         },
         async (request, reply) => {
           const context = contexts.get(request);
@@ -3362,13 +3261,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
             throw accountControlsUnsupported();
           }
           const { expectedVersion } = request.body as { expectedVersion: number };
-          if (operationName === "github") {
-            if (!options.auth.attachGitHub || !options.auth.githubEnabled) {
-              throw failure(409, "RESOURCE_CONFLICT", "GitHub sign-in is not configured.");
-            }
-            const { subject } = request.body as { subject: string };
-            await options.auth.attachGitHub(userId, subject, actor, expectedVersion);
-          } else if (operationName === "google") {
+          if (operationName === "google") {
             if (!options.auth.attachGoogle || !options.auth.googleEnabled) {
               throw failure(409, "RESOURCE_CONFLICT", "Google sign-in is not configured.");
             }
@@ -3394,50 +3287,21 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       );
     }
 
-    const recoveryResponse = {
-      type: "object",
-      additionalProperties: false,
-      required: ["userId", "principalId", "methodId"],
-      properties: {
-        userId: { type: "string" },
-        principalId: { type: "string" },
-        methodId: { type: "string" },
-      },
-    };
-    const recoveryReadOperation = {
+    const recoveryReadOperation = installationAuthOperation({
       operationId: "getAuthRecovery",
       method: "GET",
       path: "/api/auth/recovery",
       action: "openclaw.auth.recovery.read",
-      iamAction: "administer",
-      resourceKind: "installation",
-      authorizationTarget: "installation",
-      tags: ["Authentication"],
       summary: "Inspect the recovery account designation",
-      schema: {},
-    } as unknown as OccApiRoute;
+    });
     routes.get(
       recoveryReadOperation.path,
       {
-        schema: {
-          operationId: recoveryReadOperation.operationId,
-          summary: recoveryReadOperation.summary,
-          description:
-            "Requires a current human Native IAM Installation administrator and trusted Origin. Returns the present designation, whose password the database protects; not a receipt for any prior operation.",
-          tags: ["Authentication"],
-          security: [{ sessionCookie: [] }],
-          "x-openclaw-permissions": [
-            { action: "administer", resourceKind: "installation", scope: "requested" },
-          ],
-          response: {
-            ...responses(recoveryResponse),
-            403: { description: "Forbidden", ...error },
-            404: { description: "Not Found", ...error },
-            409: { description: "Conflict", ...error },
-          },
-        },
+        ...requestAuditHooks(recoveryReadOperation),
+        schema: authSchemas.readRecovery(recoveryReadOperation),
         onRequest: async (request) => admit(request, recoveryReadOperation),
         preValidation: async (request) => resolveIdentity(request, recoveryReadOperation),
+        preHandler: async (request) => requireRequestAuditAdmission(request, recoveryReadOperation),
       },
       async (request, reply) => {
         const context = contexts.get(request);
@@ -3455,59 +3319,19 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       },
     );
 
-    const recoveryReplaceOperation = {
+    const recoveryReplaceOperation = installationAuthOperation({
       operationId: "replaceAuthRecovery",
       method: "POST",
       path: "/api/auth/recovery",
       action: "openclaw.auth.recovery.replace",
-      iamAction: "administer",
-      resourceKind: "installation",
-      authorizationTarget: "installation",
-      tags: ["Authentication"],
-      summary: "Move the recovery designation to another administrator",
-      schema: {},
-    } as unknown as OccApiRoute;
+      summary: "Move the recovery designation to another Installation administrator",
+    });
     routes.post(
       recoveryReplaceOperation.path,
       {
-        schema: {
-          operationId: recoveryReplaceOperation.operationId,
-          summary: recoveryReplaceOperation.summary,
-          description:
-            "Requires a current human Native IAM Installation administrator and trusted Origin who holds every IAM grant of the current holder's Principal (else 403). The target must be an enrolled, enabled account with one password whose Principal administers the Installation. expectedCurrentUserId comes from the recovery read and expectedVersion from the target's account read. Commits state and audit together; an unknown outcome must be inspected without automatic retry.",
-          tags: ["Authentication"],
-          security: [{ sessionCookie: [] }],
-          "x-openclaw-permissions": [
-            { action: "administer", resourceKind: "installation", scope: "requested" },
-          ],
-          body: {
-            type: "object",
-            additionalProperties: false,
-            required: ["userId", "expectedCurrentUserId", "expectedVersion"],
-            properties: {
-              userId: { type: "string", minLength: 1, maxLength: 200 },
-              expectedCurrentUserId: { type: "string", minLength: 1, maxLength: 200 },
-              expectedVersion: { type: "integer", minimum: 1, maximum: 2147483647 },
-            },
-          },
-          response: {
-            ...responses({
-              ...recoveryResponse,
-              required: [...recoveryResponse.required, "changed"],
-              properties: { ...recoveryResponse.properties, changed: { type: "boolean" } },
-            }),
-            400: { description: "Bad Request", ...error },
-            403: { description: "Forbidden", ...error },
-            404: { description: "Not Found", ...error },
-            409: { description: "Conflict", ...error },
-            ...bodyErrors,
-          },
-        },
-        onRequest: async (request) => admit(request, recoveryReplaceOperation),
-        preValidation: async (request) => {
-          refuseUnstorableText(request);
-          await resolveIdentity(request, recoveryReplaceOperation);
-        },
+        ...requestAuditHooks(recoveryReplaceOperation),
+        schema: authSchemas.replaceRecovery(recoveryReplaceOperation),
+        ...accountAdmission(recoveryReplaceOperation),
       },
       async (request, reply) => {
         const context = contexts.get(request);
@@ -3532,9 +3356,8 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           throw accountControlsUnsupported();
         }
         // The new holder must administer the Installation, as startup requires of the seed. This
-        // check runs before the State transaction. That is sound because Installation-scoped access
-        // bindings have no online revocation path (deleteAccessBinding is Namespace-scoped), and
-        // every controller start re-checks the current holder's authority.
+        // preflight gives an early refusal. State rechecks the exact locked successor's authority
+        // under its policy fence before committing the replacement.
         let principal;
         let decision;
         const selected = selectedIAMDriver();
@@ -3575,55 +3398,19 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       },
     );
 
-    const enrolOperation = {
+    const enrolOperation = installationAuthOperation({
       operationId: "enrolAuthAccount",
       method: "POST",
       path: "/api/auth/accounts/:userId/enrol",
       action: "openclaw.auth.accounts.enrol",
-      iamAction: "administer",
-      resourceKind: "installation",
-      authorizationTarget: "installation",
-      tags: ["Authentication"],
       summary: "Enrol an existing account that activation skipped",
-      schema: {},
-    } as unknown as OccApiRoute;
+    });
     routes.post(
       enrolOperation.path,
       {
-        schema: {
-          operationId: enrolOperation.operationId,
-          summary: enrolOperation.summary,
-          description:
-            "Requires a current human Native IAM Installation administrator and trusted Origin. The account must already have its IAM Principal and exactly one password. Idempotent; enrolment grants no access beyond the account's existing IAM bindings.",
-          tags: ["Authentication"],
-          security: [{ sessionCookie: [] }],
-          "x-openclaw-permissions": [
-            { action: "administer", resourceKind: "installation", scope: "requested" },
-          ],
-          params: accountParams,
-          response: {
-            ...responses({
-              type: "object",
-              additionalProperties: false,
-              required: ["userId", "principalId", "version", "created"],
-              properties: {
-                userId: { type: "string" },
-                principalId: { type: "string" },
-                version: { type: "integer", minimum: 1 },
-                created: { type: "boolean" },
-              },
-            }),
-            400: { description: "Bad Request", ...error },
-            403: { description: "Forbidden", ...error },
-            404: { description: "Not Found", ...error },
-            409: { description: "Conflict", ...error },
-          },
-        },
-        onRequest: async (request) => admit(request, enrolOperation),
-        preValidation: async (request) => {
-          refuseUnstorableText(request);
-          await resolveIdentity(request, enrolOperation);
-        },
+        ...requestAuditHooks(enrolOperation),
+        schema: authSchemas.enrolAccount(enrolOperation),
+        ...accountAdmission(enrolOperation),
       },
       async (request, reply) => {
         const context = contexts.get(request);
@@ -3643,6 +3430,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     routes.post(
       "/api/auth/sign-in/email",
       {
+        ...requestAuditHooks({ operationId: "signInEmail", method: "POST" }),
         schema: {
           operationId: "signInEmail",
           summary: "Sign in with email and password",
@@ -3650,15 +3438,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
             "Authenticates a local account and issues a user session cookie. In both profiles, repeated failed attempts for one email, or from one client address behind a trusted proxy, spend the password budget and may return 429 once it is spent. A successful sign-in also sets an HttpOnly known-device cookie; later attempts for that email from the same browser spend the browser's own budget instead of the email's. The cookie never authenticates. An email with a NUL character or an unpaired UTF-16 surrogate is refused with 400 INVALID_REQUEST and spends budget like a rejected password; the password is not checked for either.",
           tags: ["Authentication"],
           security: [],
-          body: {
-            type: "object",
-            additionalProperties: false,
-            required: ["email", "password"],
-            properties: {
-              email: accountBody.properties.email,
-              password: accountBody.properties.password,
-            },
-          },
+          body: authSchemas.passwordBody,
           response: {
             // A browser Origin other than the console's, or a cross-site fetch, is refused
             // before the credentials are read.
@@ -3683,6 +3463,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     routes.post(
       "/api/auth/sign-out",
       {
+        ...requestAuditHooks({ operationId: "signOut", method: "POST" }),
         schema: {
           operationId: "signOut",
           summary: "Sign out of the current session",
@@ -3701,6 +3482,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     routes.get(
       "/api/auth/session",
       {
+        ...requestAuditHooks({ operationId: "getAuthSession", method: "GET" }),
         schema: {
           operationId: "getAuthSession",
           summary: "Inspect authentication without revealing session tokens",
@@ -3742,28 +3524,13 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       },
       async (request, reply) => options.auth.session(request, reply),
     );
-    routes.post(
-      "/api/auth/accounts",
+    const accountCreateAudit = requestAuditHooks(createAuthAccountOperation);
+    routes.post<RouteGenericInterface, { rateLimit: RequestRateLimiter }>(
+      createAuthAccountOperation.path,
       {
-        schema: {
-          ...createAuthAccountOperation.schema,
-          operationId: createAuthAccountOperation.operationId,
-          summary: createAuthAccountOperation.summary,
-          description:
-            "Requires administer permission on the Installation. Creates a Better Auth account and an explicit IAM Principal in one transaction. Supplying roleId also creates a binding to that existing IAM Role; omitting roleId creates no grants. Public signup remains disabled. An optional github.subject attaches that GitHub identity in the same transaction; it conflicts when GitHub sign-in is not configured or the identity is already assigned.",
-          tags: [...createAuthAccountOperation.tags],
-          security: [{ sessionCookie: [] }],
-          "x-openclaw-permissions": [
-            { action: "administer", resourceKind: "installation", scope: "requested" },
-          ],
-          response: {
-            ...responses(account, 201),
-            400: { description: "Bad Request", ...error },
-            403: { description: "Forbidden", ...error },
-            409: { description: "Conflict", ...error },
-            ...bodyErrors,
-          },
-        },
+        ...accountCreateAudit,
+        config: { ...accountCreateAudit.config, rateLimit: new RequestRateLimiter(10, 1 / 6) },
+        schema: authSchemas.createAccount(createAuthAccountOperation),
         onRequest: async (request) => admit(request, createAuthAccountOperation),
         preValidation: async (request) => {
           // Passwords are hashed before persistence; their existing schema and hashing
@@ -3777,22 +3544,16 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           );
           await resolveIdentity(request, createAuthAccountOperation);
         },
+        preHandler: async (request) =>
+          requireRequestAuditAdmission(request, createAuthAccountOperation),
       },
       async (request, reply) => {
         const context = contexts.get(request);
         if (!context) {
-          throw failure(
-            503,
-            "DEPENDENCY_UNAVAILABLE",
-            "A required platform dependency is unavailable.",
-          );
+          throw dependencyUnavailable();
         }
         if (options.provisionAuthAccount === undefined) {
-          throw failure(
-            503,
-            "DEPENDENCY_UNAVAILABLE",
-            "A required platform dependency is unavailable.",
-          );
+          throw dependencyUnavailable();
         }
 
         const body = request.body as Record<string, unknown> | undefined;
@@ -3800,13 +3561,11 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         const password = body?.password;
         const name = body?.name;
         const roleId = body?.roleId;
-        const github = body?.github as { subject?: unknown } | undefined;
         if (
           !isNonEmptyString(email) ||
           !isNonEmptyString(password) ||
           (roleId !== undefined && !isNonEmptyString(roleId)) ||
-          (name !== undefined && !isNonEmptyString(name)) ||
-          (github !== undefined && !isNonEmptyString(github.subject))
+          (name !== undefined && !isNonEmptyString(name))
         ) {
           throw failure(
             400,
@@ -3815,31 +3574,38 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           );
         }
 
-        const { target, decision } = await requireInstallationAdmin(
+        const { selected, target, decision } = await requireInstallationAdmin(
           request,
           createAuthAccountOperation,
           context,
         );
 
-        const githubProviderId = options.auth.githubEnabled
-          ? options.auth.githubProviderId
-          : undefined;
-        if (github !== undefined && githubProviderId === undefined) {
-          throw failure(409, "RESOURCE_CONFLICT", "GitHub sign-in is not configured.");
+        // Charge the authorized Principal before hashing; new sessions and target
+        // email addresses must not reset an administrator's account-creation budget.
+        const retryAfter = request.routeOptions.config.rateLimit.consume(context.actorId);
+        if (retryAfter !== undefined) {
+          reply.header("retry-after", String(retryAfter));
+          throw failure(
+            429,
+            "RATE_LIMITED",
+            "Too many account creation requests. Wait before retrying.",
+          );
         }
-        const external =
-          github === undefined
-            ? undefined
-            : { providerId: githubProviderId!, subject: github.subject as string };
+
         const prepared = await options.auth.prepareAccount({
           email,
           password,
           ...(name === undefined ? {} : { name }),
         });
-        const seed = options.auth.principalSeed(
-          prepared,
-          roleId === undefined ? { grant: "none" } : { roleId },
-        );
+        // Each new account joins the configured `iam.defaultUserGroups` in its creating unit.
+        const groupIds = controller?.defaultUserGroupIds ?? [];
+        const seed = {
+          ...options.auth.principalSeed(
+            prepared,
+            roleId === undefined ? { grant: "none" } : { roleId },
+          ),
+          ...(groupIds.length === 0 ? {} : { groupIds }),
+        };
         const baseAuditEvent = event(
           createAuthAccountOperation,
           request,
@@ -3849,38 +3615,74 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           decision.evidence,
         );
         // Record who was enrolled and what they were granted; never the email or password.
+        const accountDetails = {
+          principalId: seed.principal.id,
+          ...(roleId === undefined ? { grant: "none" } : { roleId }),
+          ...(groupIds.length === 0 ? {} : { groupIds }),
+        };
         const auditEvent: AuditEvent = {
           ...baseAuditEvent,
-          details: {
-            ...baseAuditEvent.details,
-            principalId: seed.principal.id,
-            ...(roleId === undefined ? { grant: "none" } : { roleId }),
-          },
+          details: { ...baseAuditEvent.details, ...accountDetails },
         };
         try {
-          await options.provisionAuthAccount(seed, auditEvent, prepared, external);
+          const admitted = admissions.get(request);
+          if (admitted === undefined) {
+            throw dependencyUnavailable();
+          }
+          if (admitted.method !== "session") {
+            throw failure(401, "UNAUTHENTICATED", "A human controller session is required.");
+          }
+          const session = admitted.session;
+          const provision = () =>
+            options.provisionAuthAccount!(seed, auditEvent, prepared, undefined, {
+              holdSession: (unit: PlatformUnitOfWork) =>
+                options.auth.holdSession(unit, session, request),
+              authorize: async () => {
+                // State calls this after its authority locks, on the account's original unit.
+                // Let the HTTP error handler audit a denial after that unit rolls back.
+                const current = await installationAdminDecision(selected, context.actorId, target);
+                if (!current.allowed) {
+                  throw new AuthorizationDeniedError(
+                    current.reason,
+                    current.evidence,
+                    { action: "administer", resource: target },
+                    context.actorId,
+                  );
+                }
+                return event(
+                  createAuthAccountOperation,
+                  request,
+                  target,
+                  "mutation",
+                  context,
+                  current.evidence,
+                  { outcome: "success", details: accountDetails },
+                );
+              },
+            });
+          await options.auth.withSessionAuthority(session, provision);
         } catch (error) {
           // The account, Principal and audit commit in one transaction, so nothing is
           // compensated here. Dependency errors keep their class: an unknown COMMIT
           // outcome must reach the caller as unknown, never as a plain outage.
-          throw error instanceof RequestFailure || error instanceof DependencyUnavailableError
+          throw error instanceof RequestFailure ||
+            error instanceof AuthorizationDeniedError ||
+            error instanceof DependencyUnavailableError
             ? error
             : error instanceof UserAlreadyExistsError
               ? failure(409, "RESOURCE_CONFLICT", "The requested platform resource already exists.")
-              : external !== undefined && error instanceof ResourceConflictError
-                ? failure(409, "RESOURCE_CONFLICT", "The external identity is already assigned.")
-                : error instanceof AuthAccountRoleNotFoundError ||
-                    error instanceof AuthAccountRoleInvalidError
-                  ? failure(
-                      400,
-                      "INVALID_REQUEST",
-                      "The request does not match the operation contract.",
-                    )
-                  : Object.assign(
-                      new DependencyUnavailableError("Auth account provisioning failed."),
-                      // The API log names the cause's class and code, never its message.
-                      { cause: error },
-                    );
+              : error instanceof AuthAccountRoleNotFoundError ||
+                  error instanceof AuthAccountRoleInvalidError
+                ? failure(
+                    400,
+                    "INVALID_REQUEST",
+                    "The request does not match the operation contract.",
+                  )
+                : Object.assign(
+                    new DependencyUnavailableError("Auth account provisioning failed."),
+                    // The API log names the cause's class and code, never its message.
+                    { cause: error },
+                  );
         }
         const account = prepared;
         reply.status(201).send({
@@ -3897,47 +3699,164 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
   });
 
   void app.register(async (routes) => {
-    routes.addSchema(ErrorResponse);
-    routes.addSchema(AgentDeploymentDiagnosticsResponse);
-    routes.addSchema(AgentRuntimeResponse);
-    routes.addSchema(AgentRuntimeLogsResponse);
-    routes.addSchema(AgentRuntimeCredentialResponse);
-    routes.addSchema(SecretResponse);
-    routes.addSchema(CredentialSourceResponse);
+    const nativeReturnAudit = requestAuditHooks(nativeAdminReturnOperation);
+    routes.get<RouteGenericInterface, { rateLimit: RequestRateLimiter }>(
+      nativeAdminReturnOperation.path,
+      {
+        ...nativeReturnAudit,
+        schema: nativeAdminReturnSchema,
+        // Bound session admission per direct peer. Proxies share this more generous budget;
+        // the resolver separately limits expensive lookups by authenticated principal.
+        config: { ...nativeReturnAudit.config, rateLimit: new RequestRateLimiter(60, 5) },
+        onRequest: async (request, reply) => {
+          limitNativeAdminReturn(request.routeOptions.config.rateLimit, request.ip, reply);
+          await admit(request, nativeAdminReturnOperation);
+        },
+        preHandler: async (request) => resolveAuditedIdentity(request, nativeAdminReturnOperation),
+      },
+      nativeAdmin.resolveReturn,
+    );
+    const callback = createConnectionCallback({
+      publicOrigin: connectionOrigin,
+      withCurrentSession: (request, work) => {
+        const admitted = admissions.get(request);
+        if (admitted?.method !== "session") {
+          throw failure(403, "FORBIDDEN", "A current browser session is required.");
+        }
+        return options.auth.withSessionAuthority(admitted.session, () =>
+          work((unit) => options.auth.holdSession(unit, admitted.session, request)),
+        );
+      },
+      getController: () => controller,
+      getContext: (request) => contexts.get(request),
+      auditEvent: (request, context, target) =>
+        event(
+          connectionCallbackOperation,
+          request,
+          target,
+          "mutation",
+          context,
+          undefined,
+          undefined,
+          {
+            action: "create",
+            // OCC supplies the saved connection after consuming and authorizing its attempt.
+            resource: {
+              kind: "credential_source",
+              id: target.namespaceId!,
+              namespaceId: target.namespaceId!,
+            },
+          },
+        ),
+      auditFailure: (request, context, reasonCode) =>
+        rejectedMutation(connectionCallbackOperation, request, context, reasonCode),
+    });
+    const callbackLimit = new RequestRateLimiter(60, 5);
+    for (const [path, schema] of connectionCallbackRoutes) {
+      const callbackOperation = {
+        ...connectionCallbackOperation,
+        operationId: schema.operationId,
+        path,
+      };
+      const connectionCallbackAudit = requestAuditHooks(callbackOperation);
+      routes.get<RouteGenericInterface, { rateLimit: RequestRateLimiter }>(
+        path,
+        {
+          ...connectionCallbackAudit,
+          schema,
+          config: {
+            ...connectionCallbackAudit.config,
+            rateLimit: callbackLimit,
+            swaggerTransform: documentConnectionCallback,
+          },
+          onRequest: async (request, reply) => {
+            reply.header("referrer-policy", "no-referrer").header("cache-control", "no-store");
+            const retryAfter = request.routeOptions.config.rateLimit.consume(request.ip);
+            if (retryAfter !== undefined) {
+              reply.header("retry-after", String(retryAfter));
+              throw failure(
+                429,
+                "RATE_LIMITED",
+                "Too many OAuth callback requests. Wait before retrying.",
+              );
+            }
+            await admit(request, callbackOperation);
+          },
+          preHandler: async (request) => resolveAuditedIdentity(request, callbackOperation),
+        },
+        callback,
+      );
+    }
     routes.route({
       method: "GET",
       url: nativeAdminStatusOperation.path,
+      ...requestAuditHooks(nativeAdminStatusOperation),
       schema: nativeAdminStatusSchema,
       onRequest: async (request) => admit(request, nativeAdminStatusOperation),
-      preHandler: async (request) => resolveIdentity(request, nativeAdminStatusOperation),
+      preHandler: async (request) => resolveAuditedIdentity(request, nativeAdminStatusOperation),
       handler: nativeAdmin.status,
     });
+    for (const [operation, handler, confirm] of [
+      [nativeAdminLaunchOperation, nativeAdmin.launch, false],
+      [nativeAdminConfirmOperation, nativeAdmin.confirm, true],
+    ] as const) {
+      routes.route({
+        method: "POST",
+        url: operation.path,
+        ...requestAuditHooks(operation),
+        schema: nativeAdminLaunchSchema(confirm),
+        onRequest: async (request, reply) => {
+          reply.header("cache-control", "no-store");
+          reply.header("referrer-policy", "no-referrer");
+          await admit(request, operation);
+        },
+        preHandler: async (request) => resolveAuditedIdentity(request, operation),
+        handler,
+      });
+    }
+    const pluginUploadRateLimit = new RequestRateLimiter(20, 1 / 3);
+
     for (const operation of occApiRoutes) {
-      const permissions = requiredPermissions(operation);
+      // Bootstrap has its own admission boundary. A runtime log view has a separate disclosure
+      // gate and can also return a download.
+      const auditRequest = operation.operationId !== "getAgentDeploymentRuntimeLogs";
+      const requireAdmission = auditRequest && operation.operationId !== "bootstrapInstallation";
+      const { description, permissions } = routePermissionMetadata(operation);
       const schema: DocumentedFastifySchema = {
         ...operation.schema,
         operationId: operation.operationId,
         summary: operation.summary,
-        description: permissionDescription(permissions, operation),
+        description,
         tags: [...operation.tags],
         "x-openclaw-permissions": permissions,
-        ...(operation.operationId === "bootstrapInstallation"
+        ...(operation.operationId === "bootstrapInstallation" ||
+        operation.operationId === "listAgentAuditEvents" ||
+        operation.operationId === "getAgentAuditEventMessage" ||
+        isAgentAutomationOperation(operation.operationId)
           ? { security: [{ sessionCookie: [] }] }
           : {}),
       } as DocumentedFastifySchema;
-      routes.route({
+      const route: Parameters<
+        typeof routes.route<RouteGenericInterface, { auditManagementRequest?: true }>
+      >[0] = {
         method: operation.method as HTTPMethods,
         url: operation.path,
+        ...(auditRequest ? requestAuditHooks(operation) : {}),
+        ...(operation.operationId === "chatWithAgent" ? { bodyLimit: AGENT_CHAT_BODY_LIMIT } : {}),
         ...(operation.operationId === "putAgentWorkspaceFile"
           ? { bodyLimit: WORKSPACE_FILE_BODY_LIMIT }
-          : operation.operationId === "createAgent" || operation.operationId === "provisionAgent"
-            ? { bodyLimit: options.maxBodyBytes ?? AGENT_CREATE_BODY_LIMIT }
-            : operation.operationId === "createPreset" || operation.operationId === "updatePreset"
-              ? { bodyLimit: options.maxBodyBytes ?? PRESET_BODY_LIMIT }
-              : operation.operationId === "createConfiguration" ||
-                  operation.operationId === "updateConfiguration"
-                ? { bodyLimit: options.maxBodyBytes ?? CONFIGURATION_BODY_LIMIT }
-                : {}),
+          : isPluginReleaseUpload(operation)
+            ? { bodyLimit: options.maxBodyBytes ?? 4 * Math.ceil((16 * 1024 * 1024) / 3) + 1024 }
+            : operation.operationId === "createAgent" ||
+                operation.operationId === "validateAgentCreate" ||
+                operation.operationId === "provisionAgent"
+              ? { bodyLimit: options.maxBodyBytes ?? AGENT_CREATE_BODY_LIMIT }
+              : operation.operationId === "createPreset" || operation.operationId === "updatePreset"
+                ? { bodyLimit: options.maxBodyBytes ?? PRESET_BODY_LIMIT }
+                : operation.operationId === "createConfiguration" ||
+                    operation.operationId === "updateConfiguration"
+                  ? { bodyLimit: options.maxBodyBytes ?? CONFIGURATION_BODY_LIMIT }
+                  : {}),
         schema,
         onRequest: async (request) => {
           await admit(request, operation);
@@ -3951,6 +3870,9 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
             request.body !== undefined ||
             Number(request.headers["content-length"] ?? 0) > 0 ||
             request.headers["transfer-encoding"] !== undefined;
+          if (operation.operationId === "deployAgent" && !hasRequestBody) {
+            request.body = {};
+          }
           if (!Object.hasOwn(operation.schema, "body") && hasRequestBody) {
             throw failure(
               400,
@@ -3960,16 +3882,69 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           }
           const unstorable =
             unstorableTextFailure("params", request.params) ??
-            unstorableTextFailure("body", request.body);
+            (operation.operationId === "chatWithAgent"
+              ? undefined
+              : unstorableTextFailure("body", request.body));
           if (unstorable !== undefined) {
             throw unstorable;
           }
         },
-        ...(authorizesBeforeBody(operation)
+        ...(authorizesBeforeBody(operation) || isPluginReleaseUpload(operation)
           ? {}
           : { preHandler: async (request: FastifyRequest) => resolveIdentity(request, operation) }),
-        handler: async (request, reply) => perform(request, reply, operation),
-      });
+        handler: async (request, reply) => {
+          if (!requireAdmission || requestAuditSink === undefined) {
+            return performFenced(request, reply, operation);
+          }
+          // Admission here means the request can enter the handler. The handler still
+          // checks the caller's permission for the exact operation and target.
+          await requireRequestAuditAdmission(request, operation);
+          if (controller === undefined) {
+            await performFenced(request, reply, operation);
+          } else {
+            await controller.withRequestAuditId(request.id, () =>
+              performFenced(request, reply, operation),
+            );
+          }
+          // Wait for an asynchronous onSend hook when perform called reply.send().
+          return reply;
+        },
+      };
+      if (isPluginReleaseUpload(operation)) {
+        const { method: _method, url: _url, handler, onRequest: _onRequest, ...shared } = route;
+        routes.post<
+          RouteGenericInterface,
+          { auditManagementRequest?: true; rateLimit: RequestRateLimiter }
+        >(
+          operation.path,
+          {
+            ...shared,
+            config: { ...shared.config, rateLimit: pluginUploadRateLimit },
+            onRequest: async (request, reply) => {
+              await admit(request, operation);
+              await resolveIdentity(request, operation);
+              const context = contexts.get(request)!;
+              const retryAfter = request.routeOptions.config.rateLimit.consume(context.actorId);
+              if (retryAfter !== undefined) {
+                reply.header("retry-after", String(retryAfter));
+                throw failure(
+                  429,
+                  "RATE_LIMITED",
+                  "Too many plugin upload requests. Wait before retrying.",
+                );
+              }
+              if (controller === undefined) {
+                throw failure(404, "NOT_FOUND", "The requested platform resource was not found.");
+              }
+              const params = request.params as Record<string, string>;
+              await controller.authorizePluginPublication(context.actorId, params.namespaceId!);
+            },
+          },
+          handler,
+        );
+      } else {
+        routes.route(route);
+      }
     }
   });
 
@@ -3986,9 +3961,35 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
 
   async function serveConsole(request: FastifyRequest, reply: FastifyReply): Promise<void> {
     const pathname = request.url.split("?", 1)[0] ?? "";
-    const asset = await readConsoleAsset(pathname);
-    reply.header("content-security-policy", CONSOLE_CONTENT_SECURITY_POLICY);
+    const asset = await readConsoleAsset(
+      pathname,
+      request.headers["accept-encoding"],
+      options.consoleTheme,
+    );
+    if (asset.contentType.startsWith("text/html") || pathname.startsWith("/console/theme/")) {
+      reply.header("cache-control", "no-store");
+    }
+    const nativeFormOrigin =
+      options.nativeAdmin?.enabled &&
+      options.nativeAdmin.sessionMode === "host-only-exchange" &&
+      publicOrigin
+        ? ` https://*.${normalizeNativeAdminDomain(options.nativeAdmin.domain)}${new URL(publicOrigin).port ? `:${new URL(publicOrigin).port}` : ""}`
+        : "";
+    reply.header(
+      "content-security-policy",
+      CONSOLE_CONTENT_SECURITY_POLICY.replace(
+        "form-action 'self'",
+        `form-action 'self'${nativeFormOrigin}`,
+      ),
+    );
     reply.header("content-type", asset.contentType);
+    reply.header("content-length", asset.body.length);
+    if (asset.variesByEncoding) {
+      reply.header("vary", "Accept-Encoding");
+    }
+    if (asset.contentEncoding !== undefined) {
+      reply.header("content-encoding", asset.contentEncoding);
+    }
     reply.status(asset.statusCode).send(request.method === "HEAD" ? undefined : asset.body);
   }
 
@@ -4010,16 +4011,158 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       );
       return;
     }
+    // No route has this path's shape, so the answer says that rather than "resource not found"
+    // (finding D764). It reads only the path, never stored state, so it is the same for every ID.
+    const trimmed = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
     canonicalFailure(
       reply,
-      failure(404, "NOT_FOUND", "The requested platform resource was not found."),
+      failure(
+        404,
+        "NOT_FOUND",
+        trimmed !== pathname && methodRoutes.some(({ pattern }) => pattern.test(trimmed))
+          ? "No API route has this path: remove the trailing slash."
+          : "No API route has this path. Check it against the API reference.",
+      ),
     );
   });
 
+  /**
+   * Which IDs a caller's own denial may name: those the request carried and, for a resource read
+   * from stored state, such as a Secret an Agent or Configuration binds, that resource when the
+   * caller may already read it (finding 2594) and may read every record the route's path names,
+   * such as that Agent or Configuration: the binding is part of that record (finding 2614). Only the
+   * caller's own denial of an action other than read or create asks; an IAM failure while asking
+   * only hides the ID.
+   */
+  async function nameableIds(
+    error: unknown,
+    actorId: string | undefined,
+    sent: (value: string) => boolean,
+    owners: readonly ResourceRef[],
+  ): Promise<(value: string) => boolean> {
+    if (
+      actorId === undefined ||
+      !isAuthorizationDenied(error) ||
+      isDependencyUnavailable(error) ||
+      error instanceof AgentPrincipalAuthorizationError ||
+      error.authorization === undefined ||
+      error.checkedPrincipalId !== actorId
+    ) {
+      return sent;
+    }
+    const { action, resource } = error.authorization;
+    if (
+      action === "read" ||
+      action === "create" ||
+      resource.kind === "installation" ||
+      sent(resource.id)
+    ) {
+      return sent;
+    }
+    for (const reference of [...owners, resource]) {
+      if (!(await callerMay(actorId, "read", reference).catch(() => false))) {
+        return sent;
+      }
+    }
+    return (value) => value === resource.id || sent(value);
+  }
+
+  /**
+   * The records a route's path names that bind other resources, for `nameableIds`: an Agent, a
+   * Configuration (its Secret bindings) or a credential source (its Secrets).
+   */
+  function routeOwners(request: FastifyRequest): ResourceRef[] {
+    const params = request.params as Record<string, unknown> | undefined;
+    const namespaceId = params?.namespaceId;
+    if (typeof namespaceId !== "string") {
+      return [];
+    }
+    return (
+      [
+        ["agentId", "agent"],
+        ["configurationId", "configuration"],
+        ["credentialSourceId", "credential_source"],
+      ] as const
+    ).flatMap(([param, kind]) => {
+      const id = params?.[param];
+      return typeof id === "string" ? [{ kind, id, namespaceId }] : [];
+    });
+  }
+
+  /**
+   * Whether `error` is the caller's own create denial, by a Restriction, while the caller
+   * administers the Installation: only then does the text name the Restriction (finding D769).
+   * Administration is the non-auditing check the Namespace permission answer makes; a failed
+   * check keeps the plain text.
+   */
+  async function administratorRestricted(error: unknown, actorId: string | undefined) {
+    if (
+      actorId === undefined ||
+      !isAuthorizationDenied(error) ||
+      isDependencyUnavailable(error) ||
+      error.checkedPrincipalId !== actorId ||
+      error.authorization?.action !== "create" ||
+      error.authorization.resource.kind === "namespace" ||
+      (error.evidence?.restrictionIds.length ?? 0) === 0
+    ) {
+      return false;
+    }
+    return callerMay(actorId, "administer", { kind: "installation", id: installationId }).catch(
+      () => false,
+    );
+  }
+
   app.setErrorHandler(async (error, request, reply) => {
-    let mapped = requestFailure(error);
+    // A caller's own denial names a resource ID only when this request carried it or the caller
+    // may already read that resource.
+    const requestContext = contexts.get(request);
+    const actorId = requestContext?.actorId;
+    const credentialRetry = requestContext?.operation.operationId === "pushAgentCredentials";
+    const sent = requestedValues(request);
+    const sources = credentialRetry
+      ? (request.body as { readonly sources?: unknown } | undefined)?.sources
+      : undefined;
+    // This operation's explicit Source selection is a reference list. "all" does not name IDs.
+    const requested = Array.isArray(sources)
+      ? (value: string) => sent(value) || sources.includes(value)
+      : sent;
+    let mapped = requestFailure(error, {
+      requested: await nameableIds(error, actorId, requested, routeOwners(request)),
+      ...(actorId === undefined ? {} : { actorId }),
+      ...(credentialRetry ? { agentPrincipalRecovery: "retry_credential_delivery" as const } : {}),
+      ...((await administratorRestricted(error, actorId)) ? { administratorRestricted: true } : {}),
+    });
     if (error instanceof RuntimeLogsError && error.retryAfterSeconds !== undefined) {
       reply.header("retry-after", String(error.retryAfterSeconds));
+    }
+    if (error instanceof DeviceAuthorizationScopeMismatchError) {
+      const context = contexts.get(request);
+      if (
+        context &&
+        (context.operation.operationId === "pollAgentDeviceAuthorization" ||
+          context.operation.operationId === "pollSavedAgentDeviceAuthorization" ||
+          context.operation.operationId === "cancelAgentDeviceAuthorization" ||
+          context.operation.operationId === "cancelSavedAgentDeviceAuthorization")
+      ) {
+        try {
+          await denial(
+            context.operation,
+            request,
+            "authorization_denial",
+            context,
+            undefined,
+            undefined,
+            {
+              decisionReason: "The device login does not belong to the requested scope.",
+              reasonCode: "DEVICE_AUTHORIZATION_SCOPE_MISMATCH",
+              details: {},
+              requireAuditWrite: true,
+            },
+          );
+        } catch (auditError) {
+          mapped = requestFailure(auditError);
+        }
+      }
     }
     if (isAuthorizationDenied(error) && !isDependencyUnavailable(error)) {
       const context = contexts.get(request);
@@ -4037,7 +4180,9 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
               undefined,
               undefined,
               {
-                decisionReason: error.message,
+                decisionReason: credentialRetry
+                  ? "Grant the Agent service principal credential_source:operate on the Source, then retry credential delivery."
+                  : error.message,
                 reasonCode: "AGENT_PRINCIPAL_NOT_AUTHORIZED",
                 details: {
                   servicePrincipalId: error.principalId,
@@ -4050,6 +4195,21 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
               },
             );
           } else {
+            let explanation: Parameters<typeof denial>[6];
+            if (error instanceof DeletionRetryOwnedError) {
+              explanation = {
+                decisionReason:
+                  "A deletion can be retried only by its initiating actor while it holds delete.",
+                details: { initiatingActorId: error.initiatingActorId },
+              };
+            }
+            if (error instanceof AccountPrincipalAccessDeniedError) {
+              explanation = {
+                decisionReason: error.message,
+                reasonCode: "ACCOUNT_PRINCIPAL_GRANTS_NOT_COVERED",
+                details: { userId: error.userId, principalId: error.principalId },
+              };
+            }
             await denial(
               context.operation,
               request,
@@ -4057,13 +4217,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
               context,
               error.evidence,
               error.authorization,
-              error instanceof DeletionRetryOwnedError
-                ? {
-                    decisionReason:
-                      "A deletion can be retried only by its initiating actor while it holds delete.",
-                    details: { initiatingActorId: error.initiatingActorId },
-                  }
-                : undefined,
+              explanation,
             );
           }
         } catch (auditError) {
@@ -4099,12 +4253,21 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         event: "device_authorization.start_failed",
         requestId: request.id,
         route: request.routeOptions.url ?? "unmatched",
-        host: "auth.openai.com",
+        boundary: "token_service",
         reason: error.reason,
         failure: error.failure,
       });
     }
-    if (
+    if (error instanceof CredentialDeliveryFailedError) {
+      const params = request.params as { namespaceId?: string; credentialSourceId?: string };
+      app.log.warn({
+        event: "credential.delivery_failed",
+        requestId: request.id,
+        namespaceId: params.namespaceId,
+        credentialSourceId: params.credentialSourceId,
+        code: "CREDENTIAL_DELIVERY_FAILED",
+      });
+    } else if (
       mapped.status === 503 &&
       mapped.code === "DEPENDENCY_UNAVAILABLE" &&
       error instanceof Error &&
@@ -4136,7 +4299,23 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         code: mapped.code,
       });
     }
+    const operation = contexts.get(request)?.operation;
+    const audit = requestAuditState.get(request);
+    if (audit !== undefined && operation !== undefined) {
+      if (error instanceof AuditAppendUnavailableError) {
+        logRequestAuditFailure(request, operation, auditAction(operation, request), error);
+      } else if (error instanceof PostgresCommitOutcomeUnknownError) {
+        audit.reasonCode = "COMMIT_OUTCOME_UNKNOWN";
+        app.log.error({
+          event: "http.commit_outcome_unknown",
+          requestId: request.id,
+          operationId: operation.operationId,
+          code: "COMMIT_OUTCOME_UNKNOWN",
+        });
+      }
+    }
     canonicalFailure(reply, mapped);
+    return reply;
   });
 
   return app;

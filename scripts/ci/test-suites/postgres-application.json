@@ -6,21 +6,26 @@
   "fileConcurrency": 8,
   "parallelFiles": [
     "tests/integration/postgres-worker-agent-revision.test.mjs",
-    "tests/integration/postgres-worker-agent-revision-replacement.test.mjs",
-    "tests/integration/postgres-worker-agent-revision-refused-wait.test.mjs",
-    "tests/integration/postgres-worker-agent-revision-stop.test.mjs",
-    "tests/integration/postgres-worker-agent-revision-yielded-redeploy.test.mjs",
-    "tests/integration/postgres-worker-agent-revision-refused-stop.test.mjs",
-    "tests/integration/postgres-worker-agent-revision-credential-sources.test.mjs",
+    "tests/integration/postgres-worker-agent-revision-lifecycle.test.ts",
+    "tests/integration/postgres-worker-agent-revision-convergence.test.ts",
+    "tests/integration/postgres-worker-repository-roles.test.ts",
+    "tests/integration/postgres-worker-agent-revision-replacement.test.ts",
+    "tests/integration/postgres-worker-agent-revision-refused-wait.test.ts",
+    "tests/integration/postgres-worker-agent-revision-cleanup-failure.test.ts",
+    "tests/integration/postgres-worker-agent-revision-stop.test.ts",
+    "tests/integration/postgres-worker-agent-revision-yielded-redeploy.test.ts",
+    "tests/integration/postgres-worker-agent-revision-refused-stop.test.ts",
+    "tests/integration/postgres-worker-agent-revision-credential-sources.test.ts",
     "tests/integration/postgres-worker-agent-revision-health.test.mjs",
-    "tests/integration/postgres-worker-agent-revision-teardown.test.mjs",
-    "tests/integration/postgres-native-iam-policy-barrier.test.mjs",
-    "tests/integration/auth-maintain.test.mjs",
-    "tests/integration/occ-metrics.test.mjs"
+    "tests/integration/postgres-native-iam-policy-barrier.test.ts",
+    "tests/integration/postgres-worker-agent-revision-teardown.test.ts",
+    "tests/integration/postgres-worker-harness-exposure.test.ts",
+    "tests/integration/auth-maintain.test.ts",
+    "tests/integration/occ-metrics.test.ts"
   ],
   "files": [
     {
-      "path": "tests/integration/occ-metrics.test.mjs",
+      "path": "tests/integration/occ-metrics.test.ts",
       "expectedTests": [
         "API metrics follow real authenticated routes and keep replica registries isolated",
         "metrics settings reject exposed development binds and disabled stray settings",
@@ -29,7 +34,7 @@
       ]
     },
     {
-      "path": "tests/integration/postgres-native-iam-policy-barrier.test.mjs",
+      "path": "tests/integration/postgres-native-iam-policy-barrier.test.ts",
       "expectedTests": [
         "xid8 comparison preserves the tuple transaction ID across epochs",
         "native IAM barrier fixture rejects unsafe connection targets before connecting",
@@ -41,42 +46,112 @@
       "expectedTests": [
         "worker revalidates admitted repository selections through the concrete GitHub Driver and Unix control",
         "the revision worker activates admitted candidates, retires predecessors, and rejects revoked, malformed, and wrong-owner effects",
-        "the revision worker rejects associated-account access revoked after admission before invoking Compute",
-        "the revision worker rejects managed ServiceAccount issuance revoked after admission before Compute",
-        "the revision worker retries transient Backend binding read failures without activating",
+        "a transient failure at the convergence deadline still retires an OAuth bootstrap last seen running",
+        "a restarted worker refuses explicit deny-all before preparing an ordinary revision",
+        "a queued scoped deployment cannot replace an unscoped revision",
+        "an IAM change committed during the lock wait prevents Compute binding",
+        "an IAM change committed during the lock wait prevents exclusive predecessor stop",
+        "a current claim refuses revoked policy authority before repository credential preparation",
+        "a current claim refuses revoked policy authority before repository credential preparation after binding",
+        "a current claim refuses revoked policy authority before binding",
+        "a current claim refuses revoked policy authority before preparation",
+        "a current claim refuses revoked policy authority before activation before commit",
+        "a current claim refuses revoked policy authority before activation after commit",
+        "a recovered exclusive refusal fences predecessor repair while a shared preparation is outstanding",
+        "a prior deferred scoped attempt fences shared predecessor maintenance after refusal",
+        "shared predecessor maintenance can repair after a scoped candidate was never started",
+        "repository policy successor with legacy Compute enforcement during predecessor maintenance",
+        "repository policy successor with missing Compute enforcement during predecessor maintenance",
+        "repository policy successor with refused Compute enforcement during predecessor maintenance",
+        "repository policy successor with supported Compute enforcement during predecessor maintenance",
+        "repository policy successor with later supported Compute enforcement during predecessor maintenance",
+        "predecessor maintenance cannot retire its runtime for a scoped deployment with revoked policy authority",
+        "repository policy successor with refused after stop began Compute enforcement during predecessor maintenance",
+        "repository policy successor with missing work Compute enforcement during predecessor maintenance",
+        "repository policy successor with mismatched work Compute enforcement during predecessor maintenance",
+        "a held repository policy successor without enforcement cannot supersede or reprepare an older shared revision",
+        "a held repository policy successor without enforcement cannot supersede or reprepare an older exclusive revision",
+        "an active predecessor handles a held shared successor with missing repository policy enforcement",
+        "a queued revision does not hide a shared Gateway held by a scoped revision",
+        "predecessor maintenance leaves a converging scoped Gateway in place",
+        "an active predecessor handles a held shared successor with refused repository policy enforcement",
+        "an active predecessor handles a held shared successor with supported repository policy enforcement",
+        "an active predecessor handles a held shared successor with legacy repository policy enforcement",
+        "an overdue deployment cannot retire its active revision on behalf of an unenforceable held successor",
+        "a successor claim prevents preparation on shared Compute before the stale signal aborts",
+        "a successor claim prevents activation before commit before the stale signal aborts",
+        "a successor claim prevents activation after commit before the stale signal aborts",
+        "queued repository policy refuses revoked sandbox_policy read before Compute",
+        "queued repository policy refuses revoked sandbox_policy update before Compute",
+        "queued repository policy refuses revoked agent manage_policy before Compute",
+        "one worker reconciles embedded OpenClaw and dedicated Codex but rejects unapproved pinned Harnesses",
+        "api_key revision dispatch rechecks Configuration and exact harness Secret grants without backend Secret reads",
+        "codex_pat revision dispatch rechecks Configuration and exact harness Secret grants without backend Secret reads",
+        "revision dispatch refuses a different selected Secret Driver before binding or activating the Agent",
+        "a Kubernetes 403 on a private Secret write fails deployment on the first attempt",
+        "a Kubernetes 403 on a private Secret write during maintenance preparation keeps the maintenance chain",
+        "a Kubernetes 403 on a private Secret write during maintenance activation keeps the maintenance chain"
+      ]
+    },
+    {
+      "path": "tests/integration/postgres-worker-agent-revision-lifecycle.test.ts",
+      "expectedTests": [
         "an older revision retry is superseded without preparing or retiring a newer active revision",
-        "deployment status judges claim liveness by the database clock, not the controller clock",
+        "a stop orders the running revision by the database clock, not the controller clock",
+        "a lost retirement claim preserves the activated replacement and cannot complete stolen work"
+      ]
+    },
+    {
+      "path": "tests/integration/postgres-worker-agent-revision-convergence.test.ts",
+      "expectedTests": [
+        "an expired claim keeps a started deployment running under any controller clock",
+        "revision cleanup status reads queued until claimed, running between attempts and its result once recorded",
         "real PostgreSQL preserves the failure budget while an Agent runtime converges",
         "terminal Compute preparation persists failure and resumes exact cleanup after worker restart",
         "an overdue Agent runtime fails closed without activating its incomplete revision",
         "an OAuth bootstrap still running at the convergence deadline retires its revision with the failure",
-        "the convergence deadline judges work age by the database clock, not the controller clock",
-        "a stop orders the running revision by the database clock, not the controller clock",
-        "a transient failure at the convergence deadline still retires an OAuth bootstrap last seen running",
-        "one worker reconciles embedded OpenClaw and dedicated Codex but rejects unapproved pinned Harnesses",
-        "a lost retirement claim preserves the activated replacement and cannot complete stolen work",
-        "api_key revision dispatch rechecks Configuration and exact harness Secret grants without backend Secret reads",
-        "codex_pat revision dispatch rechecks Configuration and exact harness Secret grants without backend Secret reads",
-        "revision dispatch refuses a different selected Secret Driver before binding or activating the Agent",
-        "revision dispatch never substitutes a later ChatGPT credential or reconfigured Backend for its admitted snapshot"
+        "the convergence deadline judges work age by the database clock, not the controller clock"
       ]
     },
     {
-      "path": "tests/integration/postgres-worker-agent-revision-credential-sources.test.mjs",
+      "path": "tests/integration/postgres-worker-repository-roles.test.ts",
       "expectedTests": [
-        "credential withdrawal work revokes from the active revision without redeploying it",
-        "a withdrawal that outlasts its attempts in a gateway outage is retried later and revoked without a replay",
-        "a withdrawal in a long outage backs off to 5 minutes, stops after its last retry, and a replay starts again",
-        "a withdrawal retried after an outage leaves one denied to its requester for a replay",
-        "a withdrawal whose last attempt outlives its lease is retried later and revoked without a replay",
-        "a terminally failing credential withdrawal takes the Namespace and Agent before its withdrawal rows",
-        "maintenance of a withdrawn revision retries the withdrawal and stops once it is revoked",
-        "a deployment retry never re-attaches a source withdrawn while it was finishing",
-        "a withdrawal reaches a deployment admitted before it, which activates without the source",
-        "a withdrawal reaches the predecessor that runs until its successor's deployment activates",
-        "a withdrawn Harness source fails a deployment admitted before the withdrawal",
-        "a withdrawal whose requester lost Agent operate fails once with a denial, and another operator's replay completes it",
-        "maintenance keeps re-queuing withdrawals after a withdrawn source loses its Agent grant"
+        "retained protocol 1 consumes committed disposal with lost session ID and no sender",
+        "retained protocol 1 consumes committed disposal with saved session ID and no sender",
+        "retained protocol 3 consumes committed disposal with lost session ID and no sender",
+        "retained protocol 3 consumes committed disposal with saved session ID and no sender",
+        "worker refuses repository credentials when repositoryPolicy is present with the wrong id",
+        "worker refuses repository credentials when repositoryPolicy is present with the wrong implementation",
+        "worker refuses repository credentials when repositoryPolicy is absent",
+        "worker refuses repository credentials when nativeRepositorySender is present with the wrong id",
+        "worker refuses repository credentials when nativeRepositorySender is present with the wrong implementation",
+        "worker refuses repository credentials when nativeRepositorySender is absent",
+        "worker startup binds built-in repository provisioning without public registration",
+        "built-in Worker settles legacy admission through the original repository sender",
+        "live repository cleanup uses the persisted owner with revision identity only"
+      ]
+    },
+    {
+      "path": "tests/integration/postgres-worker-agent-revision-credential-sources.test.ts",
+      "expectedTests": [
+        "Slack Sources validate app and bot and bind Gateway-only fields during provisioning and deployment",
+        "Slack Source provisioning refuses unsupported Harness topology and delivery before custody",
+        "Slack Source provisioning rechecks exact grants after custody",
+        "Slack Source provisioning rechecks target authority before custody and provider use",
+        "Slack Source provisioning refuses a Source deleted during custody before provider use",
+        "Slack Source deployment fences embedded topology and changed Configuration",
+        "manual Agent push fully preflights deployed Source authority and recovers a stale serving copy",
+        "standalone activation commits the prepared revision and delivers an active Source PATCH",
+        "standalone activation refuses a source grant removed during preparation",
+        "the Worker activates an eligible OAuth grant but refuses expired custody without renewing it",
+        "the Worker denies reuse of a staged Gateway credential after Source authority is revoked",
+        "the Worker permanently refuses Gateway credentials that exceed one Kubernetes Secret",
+        "the Worker rechecks the exact Source grant after OCC TokenService reads custody and before Gateway launch",
+        "the Worker removes an abandoned Gateway Source copy after Deployment retries and Pod termination",
+        "the Worker reports a withdrawn Gateway Source before resolving or staging credentials",
+        "the Worker reports an OAuth reconnect requirement during activation",
+        "the Worker reports an OAuth reconnect requirement during preparation",
+        "the Worker retains failed-preparation cleanup while an abandoned Gateway Source revision cannot be read"
       ]
     },
     {
@@ -86,19 +161,20 @@
       ]
     },
     {
-      "path": "tests/integration/postgres-worker-agent-revision-refused-stop.test.mjs",
+      "path": "tests/integration/postgres-worker-agent-revision-refused-stop.test.ts",
       "expectedTests": [
         "a refused candidate whose stop keeps failing shows the refusal in deployment status"
       ]
     },
     {
-      "path": "tests/integration/postgres-worker-agent-revision-replacement.test.mjs",
+      "path": "tests/integration/postgres-worker-agent-revision-replacement.test.ts",
       "expectedTests": [
-        "exclusive replacement blocks overlap, supersedes old maintenance and recovers through a new revision"
+        "exclusive replacement blocks overlap, supersedes old maintenance and recovers through a new revision",
+        "a stop during preparation prevents activation before a later deployment"
       ]
     },
     {
-      "path": "tests/integration/postgres-worker-agent-revision-yielded-redeploy.test.mjs",
+      "path": "tests/integration/postgres-worker-agent-revision-yielded-redeploy.test.ts",
       "expectedTests": [
         "a redeploy's predecessor stop yields during its Gateway drain and the replacement starts after it",
         "a newer deployment admitted while a predecessor stop is yielded supersedes it and starts last",
@@ -113,35 +189,69 @@
       ]
     },
     {
-      "path": "tests/integration/postgres-worker-agent-revision-refused-wait.test.mjs",
+      "path": "tests/integration/postgres-worker-agent-revision-refused-wait.test.ts",
       "expectedTests": [
         "a refused candidate superseded while its stop fails is stopped before it completes"
       ]
     },
     {
-      "path": "tests/integration/postgres-worker-agent-revision-teardown.test.mjs",
+      "path": "tests/integration/postgres-worker-agent-revision-cleanup-failure.test.ts",
       "expectedTests": [
-        "worker restart resumes repository maintenance and repairs only Compute's exact missing subset once"
+        "a refusal whose Compute cleanup also failed fails deployment on the first attempt",
+        "a Kubernetes API outage whose Compute cleanup also failed waits past the attempt budget, then the deployment activates",
+        "a Sandbox gateway outage whose Compute cleanup also failed waits past the attempt budget, then the deployment activates",
+        "an activation refusal whose Compute cleanup also failed fails deployment at once (after 0 pending passes)",
+        "an activation refusal whose Compute cleanup also failed fails deployment at once (after 1 pending passes)",
+        "a maintenance outage whose Compute cleanup also failed waits on its dependency and keeps the chain"
       ]
     },
     {
-      "path": "tests/integration/postgres-worker-agent-revision-stop.test.mjs",
+      "path": "tests/integration/postgres-worker-agent-revision-teardown.test.ts",
       "expectedTests": [
+        "a stopped first deployment keeps reporting repository disposal after replacement activates",
+        "repository service outage during Agent stop still stops Compute and retains durable closing work",
+        "worker restart resumes repository maintenance and repairs only Compute's exact missing subset once",
+        "finite Git removal survives a restarted Compute refusing the stored repository policy",
+        "the original deployment withdraws finite Git after losing policy-edit authority",
+        "the original deployment handles Stop after losing policy-edit authority"
+      ]
+    },
+    {
+      "path": "tests/integration/postgres-worker-agent-revision-stop.test.ts",
+      "expectedTests": [
+        "deployment inventory survives retained completed repository cleanup and preserves deployment guards",
+        "Agent deletion completes with unresolved repository sessions retained as evidence",
         "Agent stop clears only the exact active pointer after Compute shutdown and retries safely",
+        "a stop admitted after the last running check waits for the claimed revision work, then stops the Agent",
+        "ordinary activation retains maintenance when a later failed deployment supersedes Stop",
         "Agent stop cleans a terminal candidate without an active revision",
         "Agent stop reauthorizes the recorded actor before Compute mutation",
         "Agent delete reauthorizes the recorded actor before Compute mutation",
         "a deployment during active cleanup supersedes the remaining Agent stop effects",
         "a deployment during candidate cleanup supersedes the remaining Agent stop effects",
-        "maintenance retains its real lease across consecutive short predecessor retirements"
+        "maintenance retains its real lease across consecutive short predecessor retirements",
+        "a never-ready OCC-owned Namespace deletes without tenant grants or participant cleanup",
+        "a Namespace whose Compute ensure completed keeps participant cleanup when the participant ensure failed",
+        "a ready Namespace still runs participant cleanup before Compute teardown",
+        "a delete that lands during participant setup keeps the durable participants-ran stamp",
+        "a delete that lands before the participants-ran stamp settles the ensure work as superseded",
+        "a blocked delete of a ready Namespace stays permanent and records its bounded reason",
+        "Namespace reads keep persistence-only participant facts internal"
       ]
     },
     {
-      "path": "tests/integration/auth-maintain.test.mjs",
+      "path": "tests/integration/auth-maintain.test.ts",
       "expectedTests": [
         "auth:maintain requires an explicit writers-stopped claim for every change",
         "auth:maintain rejects undeclared commands before configuration",
         "stopped maintenance activates, repairs, resets, purges and returns to the legacy profile"
+      ]
+    },
+    {
+      "path": "tests/integration/postgres-worker-harness-exposure.test.ts",
+      "expectedTests": [
+        "the worker withdraws native Harness exposures of revisions that get no preparation pass",
+        "a native candidate that fails for good has its Harness exposure withdrawn by the sweep"
       ]
     }
   ]

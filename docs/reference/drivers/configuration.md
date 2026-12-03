@@ -1,10 +1,14 @@
+---
+kind: reference/driver
+---
+
 # ConfigurationDriver contract
 
 ## Overview
 
 `ConfigurationDriver` stores native Agent configuration for a specific OpenClaw
 Namespace. OpenClaw Control Plane (OCC) assigns resource IDs, owns generations,
-authorizes requests, and creates immutable revision snapshots. The Driver owns
+authorizes requests, and creates Agent revisions. The Driver owns
 the storage representation; it does not deploy Agents or authorize callers.
 
 Trusted Installation YAML requires this capability. It defaults to bundled
@@ -15,7 +19,7 @@ development uses filesystem storage. See [Driver selection](selection.md).
 
 ### Operations and ownership
 
-The [shared interface](../../../packages/contracts/src/index.ts) requires all five
+The [shared interface](../../../packages/contracts/src/drivers/configuration/index.ts) requires all five
 core methods. Optional value validation supports Preset admission.
 
 | Method                        | Contract                                                                                                        |
@@ -30,6 +34,11 @@ A Configuration has `id`, `namespaceId`, `kind`, `generation`, `values`, and
 `createdAt`. The current kind is `agent`; `values` is native OpenClaw JSON. OCC
 checks returned resources against its metadata. A result for another Namespace,
 ID, kind, or generation cannot substitute for the requested resource.
+
+The optional `inspectExact(configuration)` must return the matching document,
+including its values. Return `undefined` only for confirmed absence. Throw on
+a mismatch or backend failure. Returning `undefined` for either could let OCC
+delete the metadata while the stored document survives.
 
 ### Optional validation
 
@@ -67,19 +76,21 @@ interface has no startup or disposal method. Resource operations begin when OCC
 accepts a request; shutting down the process does not delete configurations.
 
 OCC starts new configurations at generation 1 and checks generation before
-accepting a replacement. It reads and retains the prior document during an
-update or deletion so it can attempt to restore it on transaction rollback; after
-a create it registers deletion for rollback. OCC refuses deletion while an Agent
+accepting a replacement. Before calling `create`, OCC registers a rollback action
+to delete the new document. Before updating or deleting an existing document,
+OCC keeps a copy so it can attempt to restore it on rollback. If the document
+is already missing, OCC can delete the remaining metadata only when the
+Driver's optional `inspectExact` confirms its absence. OCC refuses deletion while an Agent
 still references the Configuration. This is not permission for callers to roll
 back generations themselves. See the [persistence flow](../../flows/configuration-driver/persistence-and-revisions.md).
 
 Deployment reads the selected Configuration and freezes the effective values in
-the AgentRevision. Later storage updates or deletion cannot change that revision.
+the `AgentRevision`. Later storage updates or deletion cannot change that saved version.
 
 ## Limits
 
 - The current resource kind is `agent`. This Driver does not select Harnesses,
-  restart workloads, or update previously admitted revisions.
+  restart workloads, or update previously saved versions.
 - A backend can reject values it cannot represent. Size, storage permissions, and
   conflict behavior specific to Kubernetes are documented in [Kubernetes Configuration storage](../configuration/kubernetes.md).
 - Installed packages must implement all five methods and provide their own closed
@@ -90,9 +101,18 @@ the AgentRevision. Later storage updates or deletion cannot change that revision
 | Symptom                                     | What to check                                                                                                                                                                |
 | ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | A read fails or returns an invalid resource | Check Namespace, ID, kind, and generation against OCC metadata; verify the selected backend can read the owned document. Do not adopt another object.                        |
-| An update conflicts                         | Reload the current generation and resubmit the intended change. If an OCC transaction failed, check the backend before retrying because restoration can fail independently.  |
+| An update conflicts                         | Reload if GET succeeds; otherwise check the backend for failed restoration and see the recovery guidance below before retrying.                                              |
 | Deletion is rejected                        | Find the Agent that still references the Configuration and change that reference through OCC before retrying.                                                                |
 | Storage is unavailable                      | Check selected-Driver startup settings, backend availability, and resource permissions. For Kubernetes use the [storage and RBAC reference](../configuration/kubernetes.md). |
+
+If rollback leaves the Driver document ahead of OCC metadata, Configuration
+GET and fresh deployment return `503 DEPENDENCY_UNAVAILABLE`; GET cannot reload.
+
+After confirming that condition, an authorized PATCH can recover a document
+1 to 100 generations ahead if its ID, Namespace, kind and creation time match
+the metadata. Confirm the intended full replacement values before submitting.
+If supplied, `expectedGeneration` must match the OCC metadata generation. OCC
+advances metadata to one beyond the stored generation, so numbers can be skipped.
 
 ## Implementations
 
@@ -101,10 +121,10 @@ the AgentRevision. Later storage updates or deletion cannot change that revision
 - [Kubernetes Configuration storage](../configuration/kubernetes.md): default for
   trusted YAML; one OCC-owned ConfigMap per Configuration in the tenant Namespace. Its [implementation](../../../apps/controller/src/drivers/configuration/kubernetes/index.ts)
   validates ownership and storage before use.
-- [Filesystem development Driver](../../../apps/controller/src/drivers/configuration/filesystem/index.ts): default Compose storage beneath `OCC_DEVELOPMENT_CONFIGURATION_ROOT`, persisted in a controller-only named volume. It writes through an exclusively created private temporary file, closes it before atomic rename, and removes that file if writing or renaming fails. Cleanup targets only that write's file; the prior destination stays intact until rename succeeds. Directories use `0700` and files `0600`. It validates safe IDs; OCC still validates the document.
+- [Filesystem development Driver](../../../apps/controller/src/drivers/configuration/filesystem/index.ts): default Compose storage beneath `OCC_DEVELOPMENT_CONFIGURATION_ROOT`, persisted in a controller-only named volume. It writes through an exclusively created private temporary file, closes it before atomic rename, and removes that file if writing or renaming fails. Cleanup targets only that write's file; the prior destination stays intact until rename succeeds. Directories use `0700` and files `0600`. It sets the open temporary file to `0600` before writing, so an owner-masking umask cannot make a successful replacement unreadable. It validates safe IDs; OCC still validates the document.
 
 ## Related
 
 - [Configuration resource](../configuration.md), [settings](../settings.md), and [deployment](../../guides/deploy.md)
 - [Configuration execution flow](../../flows/configuration-driver.md)
-- [OCC resource operations](../../../packages/occ/src/index.ts)
+- [OCC resource operations](../../../packages/occ/src/configuration-operations.ts)

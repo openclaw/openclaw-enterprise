@@ -11,6 +11,11 @@ packages:
 minimumReleaseAge: 10080
 minimumReleaseAgeStrict: true
 minimumReleaseAgeIgnoreMissingTime: false
+verifyDepsBeforeRun: error
+# cross-spawn 7.1.2 fixes CVE-2026-137199 (GHSA-ghv9-86vm-4v8m).
+# TODO: remove on or after 2026-12-06 04:00 UTC, when 7.1.2 passes the seven-day window.
+minimumReleaseAgeExclude:
+  - cross-spawn@7.1.2
 
 allowBuilds:
   esbuild: true

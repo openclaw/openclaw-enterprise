@@ -1,10 +1,20 @@
 import {
   type AgentRevision,
+  assertExecutionAdmission,
+  CODEX_PLUGIN_DRIVER_IMPLEMENTATION,
+  OPENCLAW_PLUGIN_DRIVER_IMPLEMENTATION,
   type PluginDesiredState,
+  pluginRuntimeHarnessRequirement,
   validPluginRevisionState,
   validPluginApprovers,
 } from "@openclaw-enterprise/contracts";
 import { codexApprovalPolicy } from "@openclaw-enterprise/occ";
+import {
+  type CodexPublicGithubRead,
+  PUBLIC_GITHUB_READ_SKILL,
+  publicGithubReadSkill,
+} from "../repo/github/public-read/codex.ts";
+import { harnessEgressEnrollment, type HarnessEgressEnrollment } from "./egress-enrollment.ts";
 
 export const PLUGIN_RUNTIME_DIRECTORY = "/etc/openclaw/plugin-runtime";
 export const PLUGIN_RUNTIME_MANIFEST = "runtime.json";
@@ -45,12 +55,14 @@ export interface CodexRepositoryBrokerNetworkPolicy {
 export interface CodexModelEndpoint {
   readonly baseUrl: string;
   readonly modelProvider: "openai-compatible";
+  readonly supportsStandaloneWebSearch?: true;
 }
 
 export type PluginRuntimeSpec =
   | {
       readonly kind: "openclaw";
       readonly selections: PluginDesiredState;
+      readonly importedReleases?: NonNullable<AgentRevision["plugins"]>["importedReleases"];
       readonly pluginApprovers?: AgentRevision["pluginApprovers"];
     }
   | {
@@ -59,35 +71,30 @@ export type PluginRuntimeSpec =
       readonly approvalPolicy?: string | undefined;
       readonly pluginApprovers?: AgentRevision["pluginApprovers"];
       readonly repositoryBrokerNetworkPolicy?: CodexRepositoryBrokerNetworkPolicy;
+      readonly publicGithubRead?: CodexPublicGithubRead;
       readonly modelEndpoint?: CodexModelEndpoint;
+      readonly providerTools?: "none";
+      readonly egressEnrollment?: HarnessEgressEnrollment;
     };
 
 function validateDriverMatchesRuntime(
   revision: Readonly<AgentRevision>,
   runtime: PluginRuntimeSpec,
 ): void {
-  if (runtime.kind === "codex") {
-    if (!(
-      (revision.harness.id === "codex" && revision.harness.mode === "dedicated") ||
-      (revision.harness.id === "openclaw" && revision.harness.mode === "embedded")
-    )) {
-      throw new Error(
-        "Codex plugin runtime artifacts require a dedicated Codex Harness or embedded OpenClaw Harness.",
-      );
-    }
-    if (revision.plugins?.driver.implementation !== "occ/codex-plugin") {
-      throw new Error("Codex plugin runtime artifacts require the Codex PluginDriver.");
-    }
-    return;
+  const [implementation, artifacts, driver] =
+    runtime.kind === "codex"
+      ? [CODEX_PLUGIN_DRIVER_IMPLEMENTATION, "Codex plugin runtime artifacts", "Codex PluginDriver"]
+      : [
+          OPENCLAW_PLUGIN_DRIVER_IMPLEMENTATION,
+          "OpenClaw plugin runtime artifacts",
+          "OpenClaw PluginDriver",
+        ];
+  const harness = pluginRuntimeHarnessRequirement(implementation, revision.harness);
+  if (harness !== undefined) {
+    throw new Error(`${artifacts} require ${harness}.`);
   }
-  if (
-    revision.harness.id !== "openclaw" ||
-    (revision.harness.mode !== "embedded" && revision.harness.mode !== "dedicated")
-  ) {
-    throw new Error("OpenClaw plugin runtime artifacts require an OpenClaw Harness.");
-  }
-  if (revision.plugins?.driver.implementation !== "occ/openclaw-plugin") {
-    throw new Error("OpenClaw plugin runtime artifacts require the OpenClaw PluginDriver.");
+  if (revision.plugins?.driver.implementation !== implementation) {
+    throw new Error(`${artifacts} require the ${driver}.`);
   }
 }
 
@@ -95,6 +102,7 @@ function pluginFreeRuntimeForRevision(
   revision: Readonly<AgentRevision>,
   repositoryBrokerNetworkPolicy?: CodexRepositoryBrokerNetworkPolicy,
   openaiBaseUrl?: string,
+  publicGithubRead?: CodexPublicGithubRead,
 ): PluginRuntimeSpec | undefined {
   if (!validPluginApprovers(revision.pluginApprovers)) {
     throw new Error("AgentRevision plugin approvers are invalid.");
@@ -104,6 +112,12 @@ function pluginFreeRuntimeForRevision(
       kind: "codex",
       selections: {},
       approvalPolicy: codexSessionApprovalPolicy(revision),
+      ...(revision.egressPlan === undefined
+        ? {}
+        : {
+            providerTools: protectedProviderTools(revision),
+            egressEnrollment: harnessEgressEnrollment(revision.egressPlan),
+          }),
       ...(revision.pluginApprovers === undefined
         ? {}
         : { pluginApprovers: revision.pluginApprovers }),
@@ -111,6 +125,7 @@ function pluginFreeRuntimeForRevision(
         ? {}
         : { modelEndpoint: { baseUrl: openaiBaseUrl, modelProvider: "openai-compatible" } }),
       ...(repositoryBrokerNetworkPolicy === undefined ? {} : { repositoryBrokerNetworkPolicy }),
+      ...(publicGithubRead === undefined ? {} : { publicGithubRead }),
     };
   }
   if (repositoryBrokerNetworkPolicy !== undefined) {
@@ -130,10 +145,20 @@ export function pluginRuntimeSpecForRevision(
   revision: Readonly<AgentRevision>,
   repositoryBrokerNetworkPolicy?: CodexRepositoryBrokerNetworkPolicy,
   openaiBaseUrl?: string,
+  publicGithubRead?: CodexPublicGithubRead,
 ): PluginRuntimeSpec | undefined {
+  assertExecutionAdmission(revision);
+  if (publicGithubRead !== undefined && revision.executionAdmission.mode !== "unprotected") {
+    throw new Error("The public GitHub reader cannot be selected for protected execution.");
+  }
   const state = revision.plugins;
   if (state === undefined) {
-    return pluginFreeRuntimeForRevision(revision, repositoryBrokerNetworkPolicy, openaiBaseUrl);
+    return pluginFreeRuntimeForRevision(
+      revision,
+      repositoryBrokerNetworkPolicy,
+      openaiBaseUrl,
+      publicGithubRead,
+    );
   }
   if (!validPluginRevisionState(state) || !validPluginApprovers(revision.pluginApprovers)) {
     throw new Error("AgentRevision plugin selections are invalid.");
@@ -150,15 +175,44 @@ export function pluginRuntimeSpecForRevision(
           kind: "codex",
           selections: state.plugins,
           approvalPolicy: codexSessionApprovalPolicy(revision),
+          ...(revision.egressPlan === undefined
+            ? {}
+            : {
+                providerTools: protectedProviderTools(revision),
+                egressEnrollment: harnessEgressEnrollment(revision.egressPlan),
+              }),
           pluginApprovers: revision.pluginApprovers,
           ...(openaiBaseUrl === undefined
             ? {}
             : { modelEndpoint: { baseUrl: openaiBaseUrl, modelProvider: "openai-compatible" } }),
           ...(repositoryBrokerNetworkPolicy === undefined ? {} : { repositoryBrokerNetworkPolicy }),
+          ...(publicGithubRead === undefined ? {} : { publicGithubRead }),
         }
-      : { kind: "openclaw", selections: state.plugins, pluginApprovers: revision.pluginApprovers };
+      : {
+          kind: "openclaw",
+          selections: state.plugins,
+          pluginApprovers: revision.pluginApprovers,
+          ...(state.importedReleases && { importedReleases: state.importedReleases }),
+        };
   validateDriverMatchesRuntime(revision, runtime);
   return runtime;
+}
+
+function protectedProviderTools(revision: Readonly<AgentRevision>): "none" {
+  const routes = revision.egressPlan?.routes;
+  if (
+    routes === undefined ||
+    routes.some(({ binding: { grant } }) =>
+      grant.kind === "inference"
+        ? grant.providerTools !== "none"
+        : grant.kind !== "prepared_scope" &&
+          grant.kind !== "github_repository_metadata" &&
+          grant.kind !== "credential_free_repository_metadata",
+    )
+  ) {
+    throw new Error("Unsupported protected inference tool grant.");
+  }
+  return "none";
 }
 
 // The admission rule (codexApprovalPolicy), checked again on the revision being prepared.
@@ -173,20 +227,27 @@ function codexToml(
   runtime: Extract<PluginRuntimeSpec, { readonly kind: "codex" }>,
   approvalPolicy: string | undefined,
   pluginDefaults: boolean,
+  enableFeatures = Object.values(runtime.selections).some((selection) => selection.enabled),
 ): string {
   const plugins = `${
-    Object.keys(runtime.selections).length === 0
-      ? CODEX_NO_PLUGIN_FEATURES_TOML
-      : CODEX_SELECTED_PLUGIN_FEATURES_TOML
+    enableFeatures ? CODEX_SELECTED_PLUGIN_FEATURES_TOML : CODEX_NO_PLUGIN_FEATURES_TOML
   }${pluginDefaults ? CODEX_PLUGIN_DEFAULTS_TOML : ""}`;
   const configuration =
-    approvalPolicy === undefined
+    (runtime.providerTools === "none" ? 'web_search = "disabled"\n\n' : "") +
+    (approvalPolicy === undefined
       ? plugins
-      : `approval_policy = ${JSON.stringify(approvalPolicy)}\n\n${plugins}`;
+      : `approval_policy = ${JSON.stringify(approvalPolicy)}\n\n${plugins}`);
   const endpoint = runtime.modelEndpoint;
+  if (
+    runtime.providerTools === "none" &&
+    runtime.egressEnrollment?.inference === true &&
+    endpoint === undefined
+  ) {
+    throw new Error("Protected inference requires an explicit normalized model endpoint.");
+  }
   return endpoint === undefined
     ? configuration
-    : `model_provider = ${JSON.stringify(endpoint.modelProvider)}\n\n${configuration}\n[model_providers.${endpoint.modelProvider}]\nname = "OpenAI-compatible"\nbase_url = ${JSON.stringify(endpoint.baseUrl)}\nwire_api = "responses"\nrequires_openai_auth = true\nsupports_websockets = false\n`;
+    : `model_provider = ${JSON.stringify(endpoint.modelProvider)}\n\n${configuration}\n[model_providers.${endpoint.modelProvider}]\nname = "OpenAI-compatible"\nbase_url = ${JSON.stringify(endpoint.baseUrl)}\nwire_api = "responses"\nrequires_openai_auth = true\nsupports_websockets = false\n${endpoint.supportsStandaloneWebSearch === true && runtime.providerTools !== "none" ? "supports_standalone_web_search = true\n" : ""}${runtime.providerTools === "none" ? "request_max_retries = 0\nstream_max_retries = 0\n" : ""}`;
 }
 
 /**
@@ -213,6 +274,9 @@ function configMapData(
   return Object.freeze({
     [PLUGIN_RUNTIME_MANIFEST]: JSON.stringify(runtimeManifest(runtime)),
     ...(codexConfig === undefined ? {} : { [PLUGIN_RUNTIME_CODEX_CONFIG]: codexConfig }),
+    ...(runtime.kind === "codex" && runtime.publicGithubRead !== undefined
+      ? { [PUBLIC_GITHUB_READ_SKILL]: publicGithubReadSkill(runtime.publicGithubRead) }
+      : {}),
   });
 }
 
@@ -228,8 +292,9 @@ export function pluginRuntimeConfigMapData(
  * prepared before a controller upgrade keeps the files its Pods mounted until the Agent
  * is deployed again. Only Codex `config.toml` changed: on 2026-10-09 #508 added the
  * `[plugins._default]` table and #1995 the native `approval_policy`, and on 2026-10-10
- * `on-failure` became `on-request` there.
- * TODO: remove once no Codex revision prepared before that last change can still be active;
+ * `on-failure` became `on-request` there. Before selection-scoped plugin routes, a
+ * nonempty selection enabled plugin features even if every plugin was disabled.
+ * TODO: remove once no Codex revision prepared before these changes can still be active;
  * deploying the Agent again replaces it.
  */
 export function pluginRuntimeEarlierConfigMapData(
@@ -239,11 +304,14 @@ export function pluginRuntimeEarlierConfigMapData(
     return [];
   }
   const current = codexConfigurationToml(runtime);
-  return [
-    codexToml(runtime, runtime.approvalPolicy, true),
-    codexToml(runtime, undefined, true),
-    codexToml(runtime, undefined, false),
-  ]
+  const hadSelections = Object.keys(runtime.selections).length > 0;
+  const earlier = new Set([
+    codexToml(runtime, nativeCodexApprovalPolicy(runtime.approvalPolicy), true, hadSelections),
+    codexToml(runtime, runtime.approvalPolicy, true, hadSelections),
+    codexToml(runtime, undefined, true, hadSelections),
+    codexToml(runtime, undefined, false, hadSelections),
+  ]);
+  return [...earlier]
     .filter((config) => config !== current)
     .map((config) => configMapData(runtime, config));
 }
@@ -267,12 +335,21 @@ function runtimeManifest(runtime: PluginRuntimeSpec): Readonly<Record<string, un
   return {
     kind: runtime.kind,
     selections: runtime.selections,
+    ...(runtime.kind === "codex" && runtime.egressEnrollment !== undefined
+      ? { egressEnrollment: runtime.egressEnrollment }
+      : {}),
+    ...(runtime.kind === "codex" && runtime.providerTools !== undefined
+      ? { providerTools: runtime.providerTools }
+      : {}),
     ...(runtime.kind === "codex" && runtime.modelEndpoint !== undefined
       ? { modelEndpoint: runtime.modelEndpoint }
       : {}),
     ...(runtime.pluginApprovers === undefined ? {} : { pluginApprovers: runtime.pluginApprovers }),
     ...(runtime.kind === "codex" && runtime.repositoryBrokerNetworkPolicy !== undefined
       ? { repositoryBrokerNetworkPolicy: runtime.repositoryBrokerNetworkPolicy }
+      : {}),
+    ...(runtime.kind === "codex" && runtime.publicGithubRead !== undefined
+      ? { publicGithubRead: runtime.publicGithubRead }
       : {}),
   };
 }

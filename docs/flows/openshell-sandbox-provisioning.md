@@ -1,64 +1,56 @@
 ---
 created: "2026-09-21"
-updated: 2026-10-13
-last_updated_session: agent:roboclaw:dashboard:9d0532e1-befb-4fc3-935e-7cd2a0c72110
+updated: 2026-12-02
+last_updated_session: authoring-run/6b7430b0-7515-43bc-9a7c-e7e67f5540a8
 ---
 
 # OpenShell Sandbox provisioning flow
 
 ## Overview
 
-Kubernetes Compute delegates dedicated Codex and native OpenClaw Harnesses to
-the OpenShell Sandbox Driver. Operator mode owns a Workspace for each OCC
-Namespace; managed mode fails before mutation. Model access uses a
-[credential source](credential-source-lifecycle.md), without granting the Agent
-Secret permission. Dedicated Codex receives revision-owned provider files and
-authenticates Gateway requests through OpenShell's bearer-passthrough exposure.
-Compute uses that advertised endpoint instead of the direct Harness Service.
-
-The development Driver puts the expiring workspace-node setup envelope in a
-revision-owned provider file. The Harness signs the bootstrap token that the
-Gateway receives, while network policy limits its use to the node executable
-and Agent Gateway endpoint. This exposes the token to the Sandbox and is not a
-production credential-delivery contract.
-
-Both Kubernetes-only and Compose development control planes install the pinned
-Gateway and render the workspace chart, without compatibility projections.
+See [managed service provisioning](openshell-managed-workload.md).
 
 ## Entry Points
 
-- Trigger: a worker reconciles an Agent revision that selects the OpenShell
-  Sandbox Driver and Kubernetes Compute Driver.
-- Source: `apps/controller/src/drivers/sandbox/openshell.ts:ensureNamespace`
-- Source: `apps/controller/src/drivers/sandbox/openshell.ts:provisionHarness`
+- Trigger: worker reconciliation with OpenShell Sandbox and Kubernetes Compute.
+- Source: `apps/controller/src/drivers/sandbox/openshell/driver.ts:ensureNamespace`
+- Source: `apps/controller/src/drivers/sandbox/openshell/driver.ts:provisionHarness`
 - Source: `apps/controller/src/drivers/compute/kubernetes/index.ts:prepareRevision`
-- Assumptions: the Installation selected Kubernetes Compute, the OpenShell
-  Sandbox, and the OpenShell Credential Gateway through one `openshell` Backend;
-  the tenant Namespace and baseline isolation exist; and the Gateway is ready in
-  operator workspace mode.
+- Assumptions: `openshell` Backend; ready operator-mode Gateway; Namespace isolation
+  [excludes Gateway authority](../reference/drivers/openshell-sandbox.md#gateway-kubernetes-authority).
 
 ## Flow
 
 ```mermaid
 graph TD
-  A["<b>Reconcile revision</b><br/>Worker selects Drivers"] --> B["<b>Prepare Namespace</b><br/>Kubernetes isolation"]
-  B --> C{"<b>Workspace mode</b><br/>Installation setting"}
-  C -- "managed" --> X["<b>Reject configuration</b><br/>Before mutation"]
-  C -- "operator" --> D["<b>Reconcile resources</b><br/>Labels and workspace chart"]
-  D --> E["<b>Own Workspace</b><br/>Create or adopt"]
-  E --> F["<b>Derive Harness</b><br/>Compute requirements"]
+  %%{init: {"flowchart": {"htmlLabels": true}}}%%
+  A["<b>Reconcile Namespace</b><br/>Worker selects Drivers"] --> B["<b>Prepare Namespace</b><br/>Kubernetes isolation"]
+  B --> C{"<b>Integration mode</b><br/>Installation setting"}
+  C -- "service" --> X["<b>Reject configuration</b><br/>Before mutation"]
+  C -- "legacy" --> D["<b>Reconcile resources</b><br/>Labels and workspace chart"]
+  D --> G0["<b>Ensure configured gateway</b><br/>Owned resources and health"]
+  G0 --> E["<b>Own Workspace</b><br/>Create or adopt"]
+  E --> A0["<b>Namespace ready</b><br/>Deployment permitted"]
+  A0 --> F["<b>Derive Harness</b><br/>Compute requirements"]
   F --> K0["<b>Start Agent Gateway</b><br/>Fail-closed transport"]
   K0 --> Y0{"<b>Node setup</b><br/>Material exists?"}
   Y0 -- "no" --> R0["<b>Retry preparation</b><br/>No provider or Sandbox"]
   Y0 -- "yes" --> Q["<b>Attach model source</b><br/>Credential provider"]
-  Q --> G{"<b>Codex inputs valid?</b><br/>Verifier and files"}
+  Q --> G{"<b>Harness inputs valid?</b><br/>Provider files"}
   G -- "no" --> R["<b>Reject provisioning</b><br/>Candidate stays inactive"]
   G -- "yes" --> W["<b>Reconcile runtime provider</b><br/>Files and literal setup"]
-  W --> H["<b>Create Sandbox</b><br/>Providers and exposure"]
-  H --> V{"<b>Harness</b>"}
+  W --> W0{"<b>Native OpenClaw?</b>"}
+  W0 -- "yes" --> W1["<b>Prepare writable subpaths</b><br/>Private ownership; retain entries"]
+  W1 --> W2["<b>Stop preparer</b><br/>Deployment and Pods gone"]
+  W2 --> H["<b>Create Sandbox</b><br/>Providers and exposure"]
+  W0 -- "no" --> H
+  H --> I["<b>Initialize workspace</b><br/>Private ExecSandbox stdin"]
+  I --> V{"<b>Harness</b>"}
   V -- "Codex" --> J["<b>Resolve exposure</b><br/>Advertised WebSocket origin"]
-  J --> K["<b>Replace Gateway</b><br/>Provider route and bearer token"]
-  K --> M["<b>Wait for Harness</b><br/>Compute readiness"]
+  J --> K["<b>Prepare Gateway route</b><br/>When no predecessor owns it"]
+  K --> C1{"<b>Read Codex requirements</b><br/>Harness readiness"}
+  C1 -- "refused" --> R
+  C1 -- "compatible" --> M["<b>Wait for Harness</b><br/>Compute readiness"]
   V -- "OpenClaw" --> T["<b>Sandbox ready</b><br/>No inbound exposure"]
   T --> M
   M --> Y{"<b>Workspace node</b><br/>Connected?"}
@@ -66,22 +58,34 @@ graph TD
   R1 --> Y
   Y -- "yes" --> S{"<b>Attachment status</b><br/>All ready?"}
   S -- "failed, withheld, revoked" --> R
-  S -- "ready" --> Z{"<b>Active Harness</b>"}
-  Z -- "Codex" --> L["<b>Run model turn</b><br/>Gateway to Codex"]
-  Z -- "OpenClaw" --> U["<b>Run two sessions</b>"]
-  L --> N["<b>Delete Sandbox</b><br/>Revision cleanup"]
+  S -- "ready" --> NG{"<b>Native OpenClaw?</b>"}
+  NG -- "yes" --> NR["<b>Confirm Gateway</b><br/>Node binding and rollout"]
+  NG -- "no" --> P1["<b>Publish revision</b><br/>Commit active selection"]
+  NR --> P1
+  P1 --> Z{"<b>Activate Harness</b>"}
+  Z -- "Codex" --> C2{"<b>Recheck Codex readiness</b><br/>Before replacing Gateway"}
+  C2 -- "refused" --> R2["<b>Fail deployment</b><br/>Published selection retained"]
+  C2 -- "serving" --> L["<b>Run model turn</b><br/>Gateway to Codex"]
+  Z -- "OpenClaw" --> U["<b>Run native turn</b>"]
+  L -- "Git withdrawn" --> D1["<b>Fence delivery</b><br/>OCC commits intent"]
+  D1 --> D2{"<b>Verify reduction</b><br/>Exact execution"}
+  D2 -- "pending" --> D2
+  D2 -- "withdrawn" --> L
+  D2 -- "cannot prove" --> D3["<b>Request retirement</b><br/>Caller decides"]
+  L --> N["<b>Delete Sandbox</b><br/>Version cleanup"]
   U --> N
   N --> O["<b>Delete Workspace</b><br/>Namespace cleanup"]
-  O --> P["<b>Delete Namespace</b><br/>Compute cleanup"]
+  O --> P0["<b>Delete owned gateway</b><br/>Operator resources retained"]
+  P0 --> P["<b>Delete Namespace</b><br/>Compute cleanup"]
 
   classDef state fill:#EDF2F7,stroke:#879AB0,color:#25364A,stroke-width:1px
   classDef operation fill:#EBF3F0,stroke:#7F9D93,color:#2B4038,stroke-width:1px
   classDef gate fill:#F7F1E5,stroke:#B3A078,color:#514532,stroke-width:1px
   classDef blocked fill:#F3F4F6,stroke:#98A2AE,color:#44505F,stroke-width:1px
-  class A,B,F state
-  class D,E,Q,W,H,J,K,L,M,N,O,P,R1,T,U operation
-  class C,G,S,V,Y,Y0,Z gate
-  class X,R,R0 blocked
+  class A,B,F,D1 state
+  class D,E,I,Q,W,W1,W2,H,J,K,L,M,N,O,P,P1,R1,T,U,NR operation
+  class C,C1,C2,G,S,V,Y,Y0,Z,W0,D2,NG gate
+  class X,R,R0,R2,D3 blocked
   linkStyle default stroke:#8B949E,stroke-width:1px
 ```
 
@@ -93,260 +97,320 @@ graph TD
 `internal/occdev/openshell.go:prepareOpenShell`,
 `internal/occdev/kubernetes.go:writeInstallation`
 
-The written Installation declares the `openshell` Backend, Gateway endpoint,
-Sandbox and a Credential Gateway whose `binaries` list holds native Codex for
-x64 and ARM64 runtimes, whatever the launcher host. Credential-source profiles,
-not Sandbox policy, govern egress.
+[downloadVerified](../../internal/occdev/openshell_assets.go) streams archives;
+[launcher](../../internal/occdev/routing_manifest.go) and [CI](../../scripts/ci/routing.ts)
+cap manifests at 32 MiB. Network/HTTP 408/429/5xx/618 failures allow eight cancelable
+60-second attempts starting within 120 seconds. Retries remove partial `0600`
+archives, preserving existing files.
 
-`scripts/dev-up` validates Kubernetes/OpenShell and invokes `occ dev up`.
-Compose is default; `OCC_DEVELOPMENT_CONTROL_PLANE=kubernetes` selects
-Kubernetes-only. Before state creation, Kubernetes-only rejects API-port
-collisions and records engine, cluster, namespace, port and key destination.
-Both verify the pinned archive, package charts and import digest-pinned
-Gateway/Sandbox/supervisor images. Kubernetes-only builds or selects controller/runtime images, imports them
-with PostgreSQL and resolves in-cluster digests.
+The launcher enables `enable_gateway_service_routing` in the OpenShell chart.
+OCC and the Agent Gateway use this listener for HTTP and WebSocket connections
+to the Harness. OpenShell 0.1.11 disables the listener's service routes by default.
 
-After Agent Sandbox rollout failure, `prepareOpenShell` calls
-`internal/occdev/agent_sandbox_rollout_diagnostics.go:captureAgentSandboxRollout`
-once before returning the original error for rollback. Synchronous capture
-selects the fixed Deployment, controller-UID-linked ReplicaSets/Pods and associated Warning
-reasons. It excludes messages, environment, full labels and logs, and marks
-unavailable, malformed or oversized results.
+`prepareOpenShell`/[installAgentSandbox](../../scripts/ci/openshell.ts) validate cached/pulled native
+manifest/config/CRI identity before apply (`Never`); CRI misses retry. Overrides remain intact.
+[`importOpenShellImage`](../../internal/occdev/openshell_image.go) journals staging-tag/engine-ID intent before creation.
+`imageCommand` accepts Podman 6 exit `125` only for the complete absence diagnostic
+naming the requested image, with empty/`[]` stdout.
+Return/rollback/`dev down` reconcile without clusters/Compose. Incomplete inspection
+or uncertain/replaced tags retain state.
 
-Capture gets a fresh 15-second context, three-second request/command timeouts,
-256 KiB/command and a 32 KiB record cap. Direct commands are awaited; 200 ms pipe
-draining does not terminate arbitrary descendants. Error-output writes ignore
-failures; writer latency/durability are outside the subprocess budget. Capture
-neither retries nor diagnoses the failure.
+[first-agent](../../scripts/first-agent.ts) and the [operator check](../../internal/occdev/check.go)
+share controller readiness diagnostics.
 
-After Helm, `network.providerHarness` records Gateway
-ClusterIP, Pod selector and TCP/8080. The Agent Gateway aliases only the advertised hostname to that IP, preserving
-HTTP Host for routing. NetworkPolicy lets it reach only those Pods/port.
+[captureAgentSandboxRollout](../../internal/occdev/agent_sandbox_rollout_diagnostics.go) reports Deployment,
+UID-linked ReplicaSets/Pods and Warning reasons once, preserving rollback errors. It excludes
+messages, environment, full labels and logs, marking unavailable/malformed/oversized results.
+Limits: 15 seconds total, three seconds/256 KiB per command, 32 KiB per record, no retries.
+The 200 ms drain cannot terminate descendants.
 
-Compose runs PostgreSQL, OCC and its k3d-targeting worker; Kubernetes-only uses
-`oce-system` and in-cluster authentication. Both install private Envoy routing
-and operator Workspaces, limiting Gateway access to API, worker, supervisor
-callbacks and dedicated Agent Gateways. See
-[local deployment guides](../guides/deploy/local-kubernetes-development.md).
+`network.providerHarness` identifies the Gateway ClusterIP and Pod selector.
+Agent Gateways retain the HTTP Host and connect only to those Pods on TCP/8080.
+`docs/snippets/openshell-quickstart/kubernetes/service-policies.py` grants that port
+to the API, worker, supervisors and Agent Gateways using live ownership labels.
+Supervisor grants accumulate per Namespace. Protected Git preserves DNS and API
+egress through ready endpoints. Empty discovery warns and removes stale rules.
+Failed discovery aborts. Uninstall removes recorded policies.
 
-Cleanup validates recorded engine/state before deleting the named cluster and
-Compose project/volumes; partial cleanup retains recovery state.
+`internal/occdev/sandbox_network_policy.go:loadSandboxNetworkPolicies` validates
+persisted policies (maximum 1 MiB) before adding them to generated rules.
+Cleanup verifies cluster, project and volume ownership.
+See [startup network policy](../guides/deploy/local-sandbox-network-policy.md).
+
+### 0.1. Check Harness mode support
+
+Agent saves check Sandbox mode in `packages/occ/src/agent-harness-topology.ts:validateSavedAgentTopology`.
+Provisioning and deployment call `packages/occ/src/agent-harness-topology.ts:requireDedicatedNativeSupport`.
+Status reads the stored revision result.
 
 ### 1. Prepare the Namespace and OpenShell Workspace
 
-`apps/controller/src/drivers/compute/kubernetes/index.ts:ensureNamespace`
+`packages/occ/src/namespace-lifecycle.ts:reconcileNamespaceLifecycle`,
+`apps/controller/src/composition/namespace-lifecycle.ts:sandboxNamespaceLifecycleBinding`
 
-Compute establishes quota, limits and baseline NetworkPolicies before
-`SandboxDriver.ensureNamespace`. Managed mode rejects before Kubernetes or
-Gateway use. Operator mode applies namespace labels, workspace-chart resources
-and provider NetworkPolicies, then checks health; optional namespace-local
-readiness comes first. Development uses the central Gateway endpoint.
+After Compute isolation, OCC invokes Sandbox with placement and cancellation.
+`apps/controller/src/drivers/sandbox/openshell/namespace-gateway.ts:reconcileNamespaceGateway` prepares configured gateways;
+operator mode checks health and owns the Workspace.
 
-`apps/controller/src/backends/openshell.ts:clientForNamespace` passes raw
-endpoints, including bracketed IPv6, unchanged to the gRPC client. HTTP
-origins keep port 80 explicit; HTTPS and nondefault ports retain their behavior.
+`apps/controller/src/backends/openshell/backend.ts:clientForNamespace` passes raw endpoints (including
+bracketed IPv6) unchanged to gRPC. HTTP retains explicit port 80; HTTPS and nondefault ports are unchanged.
 
-The Driver uses Compute's physical namespace name for the Workspace. It reads
-it, creates it if missing, or rereads after concurrent `ALREADY_EXISTS`.
-Adoption requires its expected name, OCC Namespace ID label, managed-by label
-and active phase; conflicts fail Namespace preparation. Compute's `oce-` plus
-15-character digest fits OpenShell's 19-character limit.
+Compute names Workspaces `oce-` plus a 15-character digest (19 characters total).
+The Driver creates missing Workspaces and rereads after `ALREADY_EXISTS`. Adoption requires
+matching name, OCC Namespace ID, managed-by labels and active phase. Conflicts fail preparation.
 
 ### 2. Derive the provider-owned Harness request
 
 `apps/controller/src/drivers/compute/kubernetes/index.ts:prepareRevision`
 
-With `provisionHarness`, Compute derives image, command, labels, environment,
-mounts, optional identity, and resources from its ordinary Deployment shape.
-First-deploy preparation starts the Gateway on fail-closed transport, leaving
-the Agent Service inactive. Until Gateway readiness and its Agent-owned node
-setup Secret exist, preparation stays incomplete without attaching credentials
-or creating providers/Sandboxes. Compute then adds that Secret reference and
-invokes the SandboxDriver.
-The local OpenShell profile disables projected workload identity. If it is
-enabled, OpenShell rejects the revision before Gateway mutation because the
-pinned API cannot preserve the exact Agent ServiceAccount and token.
-For a `credential_source` revision it renders only `CODEX_LOGIN_MODE=api_key`,
-no model Secret, and calls `CredentialGatewayDriver.attachForRevision`. The
-attachments, one provider name per source, go into
-`requirements.credentialAttachments`. Compute passes those requirements and the
-immutable revision to OpenShell instead of creating the Deployment itself.
-For Codex, it reads the exact Agent transport Secret in the control plane and
-adds only its SHA-256 verifier as `APP_TOKEN_SHA`. It turns the admitted
-plugin-runtime snapshot into `runtime.json` and `config.toml` workload-file
-requirements and removes their ConfigMap paths from the remaining environment.
+`harnessLaunch` prepares inputs; `sandboxRequirements` adds operator-mode PVC
+mounts. The Agent Service remains inactive; Gateway transport fails closed.
+For managed credentials, Compute prepares an idle Sandbox. The Worker
+reauthorizes each selected Source and asks Credential Proxy to configure its
+Provider and placeholder. The launcher receives the model binding and, for
+Codex OAuth, trusted account metadata. The Agent transport Secret still
+supplies its separate app-server authentication. See [prepare credential delivery](credential-source-lifecycle.md#3-prepare-credential-delivery).
 
-The credential gateway derives the profile from immutable `config.base_url`,
-defaulting to OpenAI `/v1`. Its shared validator rejects invalid endpoints before
-[registration](credential-source-lifecycle.md#1-admit-the-registration-request).
-The profile binds credentials to the full base path, including prefixes such as
-`/api/v1`, followed by `/**`. `attachForRevision` rejects custom endpoints for
-native OpenClaw. For Codex,
-`apps/controller/src/drivers/compute/plugin-runtime.ts:codexConfigurationToml`
-selects a named provider with the normalized endpoint and HTTPS Responses transport.
+`configureAgent` sets full access/user review across login modes and removes `appServer.networkProxy`.
+`deploy/runtime/openclaw-codex-full-access-profile.patch` sends the endpoint's
+`:danger-full-access` profile for threads/turns; constrained threads fail
+before a turn. First Agent warns that PAT `workspace-write` breaks shell tools; `--replace-key` deploys current policy.
+OpenShell blocks nested bubblewrap; model readiness does not prove shell execution.
+
+`KubernetesComputeDriver.admitRevision` persists the launch selection.
+`codexLaunchEntrypoint` selects by revision, authentication, protection and workspace node.
+Existing revisions retain encoding; new PAT/workspace setup children are packed on first use.
+
+For a [Codex PAT Source](../reference/credential-sources/managed-static.md#codex-pat),
+`prepareHarnessAuth` selects native login. Startup verifies login using a placeholder in private `auth.json`.
+`openShellPatRecovery` requires exact upgrade refusals, a later same-thread HTTPS fallback,
+then a nonempty answer and tool-free completion. Terminal HTTPS 401/403 leaves the Harness
+unready with `AUTHENTICATION_FAILED`.
+OCC matches the model preset against the configured provider and admits
+the exact destination and requests. Compute prepares the executable and verifies
+the [admitted model projection](credential-source-lifecycle.md#2-bind-and-admit-an-agent-revision)
+matches the selected Harness.
 
 ### 3. Validate and serialize the Sandbox
 
-`apps/controller/src/drivers/sandbox/openshell.ts:provisionHarness`
+`apps/controller/src/drivers/sandbox/openshell/driver.ts:provisionHarness`
 
-Only dedicated Codex or OpenClaw revisions pinned to this Driver are accepted.
-Kubernetes, filesystem, process and binary-scoped network policy use the
-`v0.1.3-pre.2` wire contract. Landlock is required; unsupported enums, inherited
-keys, old `passthrough` TLS spelling and missing executable paths fail before
-launch. Readiness `timeoutMs` must be a positive safe integer. The Installation
-loader names it; startup instead logs `startup-error` / `STARTUP_FAILED` before
-Kubernetes calls. Duplicate names and reserved `workspace-node-enrollment` fail
-before Driver construction. Rename them, retaining binaries and endpoints.
+`apps/controller/src/drivers/compute/kubernetes/index.ts:admitRevision` freezes
+[scratch](../reference/drivers/kubernetes-compute/configuration.md#scratch-volumes).
+The claim survives Agent cleanup. `verifyScratchVolume` checks it after shutdown.
+`workspaceVolumeMounts` preserves writable `/sandbox/scratch`.
 
-After the setup-Secret gate above, `provisionHarness` creates or adopts the
-runtime provider with the final node envelope, never a placeholder. Renewal
-version-fences `UpdateProvider` to `node_setup_json` only. A configured
-post-create delay gives the process time to listen. Compute then rolls the
-Gateway to the exposed route and waits for that Deployment before observing
-workspace-node enrollment.
+`sandboxDataMount` rejects scratch selection and overlapping paths.
+`OpenShellGitRuntime.prepare` sets process-scoped `safe.directory` for the mount
+and enables `push.negotiate`.
 
-Dedicated Codex requires one lowercase `APP_TOKEN_SHA`, no `APP_SERVER_TOKEN`,
-and two bounded plugin-free runtime inputs. Selected plugins, repository broker
-configuration, malformed files, and other Secret-backed environment fail before
-Gateway mutation.
+Dedicated Harnesses require Landlock. The Driver checks filesystem, process, and
+[binary-scoped network policy](agent-sandbox-policy.md) before Kubernetes calls.
+Labels outside `allowed_pod_labels` fail with `SANDBOX_POD_LABELS_NOT_PERMITTED`.
 
-The shared `oce-codex-runtime` profile backs a revision-owned provider with
-read-only `runtime.json`, `config.toml`, and `node-setup.json`. The last file holds
-the validated Agent-owned setup Secret’s complete expiring envelope, including
-`bootstrapToken`. This development diagnostic avoids credential rewriting:
-OpenClaw signs that token in its device proof.
-Before renewal, the Driver requires the same endpoint and TLS fingerprint, an
-expired stored envelope, a later live expiry, and unchanged runtime and CA
-configuration. The Sandbox network policy limits the connection to the exact
-Gateway endpoint and `/usr/local/bin/node`. Foreign ownership or other drift
-fails before Sandbox creation.
+`provisionHarness` creates or adopts providers. Renewal checks the version and
+updates only `node_setup_json`. `sandboxCommand` adds workspace links, setup wait,
+and account bootstrap. OpenShell caps arguments at 32 KiB each and 256 KiB total.
+Tests target 64 KiB serialized.
+`filesystemPolicy` defaults to read/execute access for `/opt/devtools`.
+`provisionStagedHarness` selects the forwarding supervisor only for OpenClaw
+revisions with a saved direct binding. Detaching a Provider preserves the command.
+`verifyExistingSandbox` compares the full spec; differences require
+[revision recovery](../guides/topics/agent-troubleshoot.md#an-openshell-agent-stops-answering).
+`internal/occdev/kubernetes.go:openShellInstallationConfiguration` omits the
+development startup delay. Compute rolls the Gateway before enrollment; `harnessStatus` gates readiness.
 
-The Driver mounts a revision-scoped Agent PVC subpath at
-`/sandbox/.openclaw-runtime`; persistent subpaths mount below
-`/sandbox/.openclaw-mounts`. It rewrites admitted `/home/node` paths beneath the
-runtime home, declared as `harnessHome` for native hook credentials. Codex hook
-commands trust the provider-file Gateway CA and reach the Gateway route only when
-the node does: an in-cluster routing hostname or two clusters. Exact mount paths
-such as `OPENCLAW_NODE_STATE_DIR` use a process-created `state` child, so atomic
-writes cross neither a symlink nor a root-owned mount. Workspace, node identity, sessions, and generated images
-remain separate. `/tmp` stays on the bounded ephemeral image layer.
+Dedicated Codex requires one lowercase `APP_TOKEN_SHA` and two runtime files,
+each at most 65,536 bytes. `APP_SERVER_TOKEN` is forbidden. A second model proxy,
+malformed files and other Secret-backed environment fail before Gateway mutation.
 
-Credential attachments must use the OCC `oce-cs-` name shape and cannot repeat
-a static provider. The profile binds them to the exact native Codex executable;
-a changed runtime dependency path fails the startup model probe.
+After login, `agentRuntimeEntrypoint` calls
+`apps/controller/src/drivers/compute/kubernetes/codex-plugin-stdio.ts:withCodexPluginStdio`.
+Clean exit permits verifier WebSocket startup; failure triggers group TERM/KILL.
+Readiness does not attest HMAC plugin status.
 
-Native OpenClaw uses a separate verification bridge, not a supported local
-first-Agent path.
+`oce-codex-runtime` and `oce-openclaw-runtime` supply read-only setup and Gateway CA.
+Only Codex accepts `runtime.json` and `config.toml`. `harnessRuntimeCredentials`
+reads the projected Secret once.
+`packages/utils/src/workspace-node-setup.ts:validateWorkspaceNodeSetupSecret`
+checks ownership and setup material for `node-setup.json`, including `bootstrapToken`.
+Provider output stays private. Failures raise `OpenShellSandboxConfigurationFailure`.
+TLS-pinned setup requires `wss://` at admission and replacement because device
+proofs sign the literal token. Renewal requires expired stored setup, later live
+expiry, and the same endpoint, TLS fingerprint, runtime, and CA. Policy binds
+the Gateway to `/usr/local/bin/node`. Foreign ownership or drift blocks creation.
+
+State uses `/sandbox/.openclaw-runtime`; subpaths use `/sandbox/.openclaw-mounts`.
+Admitted `/home/node` paths relocate to `harnessHome` for hooks. Codex hooks
+use provider-file Gateway CA and node-reachable routing.
+`apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts:agentWithNodeEntrypoint`
+and `NATIVE_WORKER_ENTRYPOINT` set `0700` and clear setgid before setup/migration;
+permission failures stop startup. [Writable runtime state](../reference/drivers/openshell-sandbox.md#writable-runtime-state)
+owns state-child isolation, retained permissions and temporary paths.
+
+`prepareNativeWorkspace` creates missing scratch directories and requires
+existing ones to be process-owned `0700`. Managed preparation uses a restricted
+revision Deployment for other subpaths. It checks ownership and mode before
+UID-fenced foreground deletion. Completed preparation exits successfully on
+SIGTERM. Sandbox creation waits for all writer Pods. When `ReplicaFailure`
+names a Pod quota that a new read shows full, the preparer is removed and
+Compute returns pending `NAMESPACE_POD_QUOTA_EXCEEDED`; the next pass prepares
+again. Admission requires
+`userNamespaces: false`, one optional operator-mode ServiceAccount, and the pinned
+Gateway's default identity. Preparation has no model credentials, ServiceAccount
+tokens, capabilities, or direct Pod creation.
+
+After readiness, `initializeWorkspace` validates the setup Secret's Namespace,
+Agent, and setup identity. Authenticated `ExecSandbox` sends the initializer
+and JSON stdin. Each attempt has 270 seconds to lock and initialize. With fewer
+than 250 seconds left, it can only verify the completion marker. The worker
+retries pending setup without a marker. The Harness waits for completion.
+See [document initialization](workspace-files.md#2-deployment-initializes-storage-before-execution).
 
 ### 4. Call the versioned gateway contract
 
-`apps/controller/src/drivers/sandbox/openshell-gateway-client.ts:createSandbox`
+`apps/controller/src/backends/openshell/gateway-client.ts:createSandbox`
 
-The client sends the Sandbox identity, spec, Namespace Workspace scope, and a
-`request_id`: the revision UUID first. OpenShell keeps a `request_id` whose create
-errored server-side unresolved forever, so when the Gateway refuses one
-(`REQUEST_OUTCOME_UNCERTAIN`, `REQUEST_ID_PAYLOAD_MISMATCH`, or
-`REQUEST_REPLAY_UNAVAILABLE`) and `getSandbox` finds no Sandbox, the Driver tries
-the next of 16 IDs: the revision UUID, then 15 derived from it. Each failing pass
-spends one ID; the Workspace-unique Sandbox name prevents duplicates. Unresolved
-IDs never expire. Once the controller
-identity holds 1000 unresolved or unexpired admission records, OpenShell rejects
-every new `request_id` with `RESOURCE_EXHAUSTED`, so repeated server-side create
-failures count against that quota. Completed records expire after 24 hours.
-`unary` maps that exact refusal to `OpenShellAdmissionLimitError`, a
-`TransientDependencyError` (`SANDBOX_ADMISSION_LIMIT_REACHED`): revision
-provisioning waits for it until the convergence deadline without spending
-attempts; Namespace work retries it as usual. Codex requests one unnamed
-bearer-passthrough exposure for `APP_SERVER_PORT` and requires its `service_urls`
-entry. Native
-OpenClaw connects outbound, so it requests no exposure and rejects any returned
-URL. The Driver
-calls `getSandbox` first and creates only an absent Sandbox; it adopts an
-existing or `ALREADY_EXISTS` Sandbox only when its Workspace, labels,
-annotations, and full spec match the request and it is not deleting or stopped.
-For Codex, `GetService` must also return the unnamed bearer-passthrough endpoint
-on the admitted port. Workspace `sandbox:write` is the trust boundary because a
-holder can replace the Sandbox.
+Send Workspace-scoped identity/spec, a unique name and `request_id` (revision UUID, then 15 derived IDs).
+After `REQUEST_OUTCOME_UNCERTAIN`, `REQUEST_ID_PAYLOAD_MISMATCH` or `REQUEST_REPLAY_UNAVAILABLE`,
+advance only if `getSandbox` confirms absence. At 1,000 live/unresolved records, `RESOURCE_EXHAUSTED`
+([`SANDBOX_ADMISSION_LIMIT_REACHED`](../reference/drivers/openshell-sandbox.md#troubleshooting)) defers preparation until its deadline without spending attempts. Namespace work retries.
+For [Sandbox startup refusals](../reference/drivers/openshell-sandbox/harness-providers.md#sandbox-startup-refusals),
+`describePrepareRevisionFailure` passes the code and stage to `worker.compute-prepare-failed`.
 
-The Backend shares one client per endpoint and retries failed setup. Unary calls
-check cancellation after setup and credential preparation, before dispatch.
-Setup cancellation waits for the pending step; it cannot bound stalled
-initialization or file reads. After dispatch, cancellation rejects the caller and
-cancels local gRPC, not necessarily the remote mutation. The lifecycle must
-recover uncertain effects.
+`sandboxLaunchSpec` sends [sizing](../reference/drivers/openshell-sandbox.md#configuration)
+in `template.resources` and mounts in `template.driver_config`.
+Sandbox and preparation omit RuntimeClass and PSA exemptions. Adoption normalizes
+both Structs and requires matching Workspace, labels, annotations and spec, even
+on `ALREADY_EXISTS`. Stopped or deleting Sandboxes are ineligible. Workspace `sandbox:write`
+permits replacement. Each Harness has one unnamed bearer-passthrough
+`APP_SERVER_PORT` exposure. Only Codex returns its URL. A retained native exposure closes after
+[`withdrawHarnessExposure`](../../apps/controller/src/worker/harness-exposure-sweep.ts)
+confirms withdrawal, or after adoption or recreation with `workspaceNodeEnrolled`.
 
-`GetService` returns a normalized URL for local clients and the advertised
-hostname/port for workload transport. The Driver requires the unnamed
-bearer-passthrough exposure on the admitted app-server port; `harnessEndpoint`
-returns its WebSocket origin and provider-local `/sandbox/enterprise` workspace
-root. Missing, malformed or changed exposure fails closed.
+HTTP `400` or `404` requires a recorded release acknowledgment and authenticated
+WebSocket in `observeHeldRepositoryGitPreview` and `enrollHarness`. Other
+non-`200` responses stay pending or refuse enrollment without upgrading.
 
-The revision provider survives an uncertain create; revision cleanup deletes
-the Sandbox first.
+The Backend reuses clients and retries setup. Cancellation follows
+setup/credential preparation; stalled initialization/file reads have no cancellation deadline.
+After dispatch it stops local gRPC, but remote mutations may require recovery.
 
-The runtime opens provider files through their reported absolute paths. Any
-Gateway failure prevents readiness.
+`GetService` separates control/workload addresses. `harnessEndpoint` returns the WebSocket
+origin and `sandboxDataMount.mountPath` (default `/sandbox/enterprise`). Native hooks
+use `harnessHome` (`0700`). Invalid or changed exposure fails closed.
 
-OpenShell's supervisor opens the node connection. Kubernetes-only uses the
-in-cluster WSS route; Compose uses the Agent Gateway Service URL. In both cases,
-policy binds the node executable and supervisor to the exact destination. The
-supervisor relaunches an exited node and falls back to direct signaling when
-process-group signaling returns `EPERM`.
+`apps/controller/src/drivers/sandbox/openshell/driver.ts:harnessStatus` calls
+`apps/controller/src/backends/openshell/service-transport.ts:serviceCodexReadinessStatus`
+on the exact Harness exposure. After bearer-authenticated initialization, `configRequirements/read`
+denials fail preparation or activation with `RUNTIME_CODEX_PERMISSION_POLICY_INCOMPATIBLE`.
+`worker.completed.failure` records fixed categories even when candidate stop defers.
+Missing/malformed replies stay `starting`; null means no managed policy.
+Requirements allow 1 MiB; other replies and notifications share 16 KiB. Each message and
+exchange caps at 1 MiB + 16 KiB. Within that cap, complete correlated usable requirements over
+1 MiB yield `RUNTIME_CODEX_REQUIREMENTS_TOO_LARGE`.
+
+For `credential_source`/`codex_pat`, the same connection sends `getAuthStatus` with
+`includeToken:false` and `refreshToken:false`. Only `personalAccessToken`, null `authToken`
+and `requiresOpenaiAuth:true` permit serving; other replies stay `starting`. The Gateway checks
+real thread grants. Native OpenClaw uses the authenticated WebSocket handshake. Unavailable WebSockets
+permit held-failure reads. Timeouts yield transient `SANDBOX_GATEWAY_UNAVAILABLE`.
+
+Provider files use reported absolute paths. Gateway failure blocks readiness.
+Providers survive uncertain creates; cleanup deletes their Sandbox first.
+
+Both control planes use the Gateway's scoped WSS node route. Envoy rewrites
+worker-transfer paths and attributes clients. Policy binds executable/host/port.
+On process-group `EPERM`, the supervisor signals the process directly.
 
 ### 5. Observe readiness or clean up
 
 `apps/controller/src/drivers/compute/kubernetes/index.ts:prepareRevision`
 
-After creation, Compute verifies revision ownership. With `harnessEndpoint`, it
-resolves the provider endpoint and replaces the first Gateway’s fail-closed
-template. The resulting Deployment receives that exact
-origin as `APP_SERVER_URL`, the provider-local root as
-`OPENCLAW_REMOTE_WORKSPACE_ROOT`, and, in the owned k3d profile, an exact host
-alias to the provider address. Compute grants Gateway egress only to the
-configured provider peer and port, leaves the direct Agent Service on its
-inactive selector, and omits the Compute-owned Harness route. A serving
-predecessor is not rewritten during successor preparation; activation resolves
-the candidate endpoint again before cutover. A provisioning Driver without
-`harnessEndpoint` keeps the Kubernetes Service or private-route path and the
-canonical `/home/node/workspace` root.
+Compute verifies Namespace, Agent, ServicePrincipal and revision IDs.
+Codex `harnessEndpoint` sets `APP_SERVER_URL`, `OPENCLAW_REMOTE_WORKSPACE_ROOT`
+and `OPENCLAW_CODEX_PROVIDER_PERMISSION_PROFILE`; owned k3d pins the provider host.
+`gatewayConfigurationDocument` maps `/home/node/workspace` to the Sandbox root
+without Harness storage mounts. `gatewayNativeHookRelayConfiguration` uses
+`harnessHome` and Compute-owned relay URL/auth. Egress permits only the provider
+peer/port; the direct Agent Service stays inactive without a Harness route.
+Dedicated replacement stops earlier runtimes before candidate preparation.
+`apps/controller/src/worker.ts:finalizeRevision` publishes selection before the
+activation check. Permanent activation refusal fails deployment and keeps the
+selection, Gateway, and predecessor.
+Without `harnessEndpoint`, Codex uses Kubernetes transport and `/home/node/workspace`.
+Native OpenClaw enrolls outbound into its admitted workspace.
 
-Compute then waits for the provider-owned Harness Pod and exact workspace node.
-Missing enrollment keeps the revision inactive. The dedicated Harness wrapper
-rereads the provider setup before every node retry and retains the latest valid
-value while the projection is unavailable. It relaunches the workspace-node
-process one second after every exit without capping attempts, so Gateway rollout
-does not strand the Sandbox. Shutdown stops the retry loop.
+Activation requires the Harness Pod and enrolled Secret node. Each retry rereads
+provider setup, retaining valid values during projection outages. The Codex
+supervisor restarts workspace-node one second after every exit until shutdown.
 
-For bound sources
-Compute calls `attachmentStatus`, which reads
-`GetSandboxProviderStatus`. `pending` or a missing status retries; `failed`,
-`withheld`, `revoked`, or `absent` fails the revision; only `ready` for every
-attachment completes preparation. On revision
-shutdown, `shutdownRevisionRuntime` calls `cleanup` with the revision. The
-Gateway client sends `DeleteSandbox` with the same `workspace_scope`; a missing
-Sandbox is an idempotent success. Codex cleanup then verifies and deletes the
-revision provider. Namespace cleanup removes the shared profile after its
-runtime providers are gone.
+`apps/controller/src/drivers/egress-proxy/openshell-request-hook-preview.ts:previewPolicyAndRecipient`
+checks policy, recipient and launcher proof. Strict grants require `PRE_CREDENTIALS`;
+legacy preview accepts absent binding fields.
 
-Namespace deletion calls `cleanup` without a revision after revision resources
-are gone. OpenShell verifies Workspace ownership, deletes remaining owned runtime
-providers and the shared profile, sends idempotent `DeleteWorkspace`, then removes
-workspace-chart resources and NetworkPolicies in reverse order. A terminating
-Workspace remains retryable after a lost response. Compute deletes the Kubernetes
-namespace only after this cleanup succeeds.
+`apps/controller/src/drivers/egress-proxy/openshell-git-runtime.ts:observeHeldPreview`
+arms one-use denial: `git-write` probes
+`/<owner>/<repo>.git/oce-observe-request/<nonce>.git/info/refs`;
+installation-shaped providers, including `github-repository`, probe
+`/oce-observe-request/<nonce>.git/info/refs`. Both use `service=git-upload-pack`.
+The HTTPS launcher sends no credentials. The authority sends every request under either
+probe prefix to the denial handler before binding lookup. Only the exact challenge qualifies.
+Observation alone cannot release the Harness.
+
+`attachmentStatus`/`GetSandboxProviderStatus` retries pending/missing status;
+`failed`, `withheld`, `revoked` or `absent` fails preparation. Version `cleanup`
+calls `GetSandbox`, `DeleteSandbox`, then deletes runtime and Git providers/profile.
+Absence requires `GetWorkspace` and another `GetSandbox`. `cleanupNativeWorkspace`
+retires interrupted preparers without a Sandbox, refusing foreign/replaced resources.
+
+Namespace `cleanup` verifies Workspace ownership, removes owned runtime/Git
+providers and profiles, sends idempotent `DeleteWorkspace`, then removes chart
+resources/NetworkPolicies in reverse order. Lost responses retry terminating
+Workspaces. Managed gateways with no ready Pod or an unavailable transport proceed
+to owned-resource cleanup; provider and authorization refusals still block it.
+Compute deletes the Kubernetes namespace only after cleanup succeeds.
+
+### 6. Withdraw Git without retiring the execution
+
+`apps/controller/src/drivers/egress-proxy/openshell-registration.ts:createOpenShellCapabilities`
+keeps the transport inside the installed Driver. The Token Service supplies material;
+`packages/occ/src/state/credential-deliveries.ts:CredentialDeliveries` stores target, binding,
+fence, desired and observed policy, installed and pending material versions. Unknown
+writes survive restart. A forward migration preserves receipts and fences former writers.
+
+On withdrawal, `apps/controller/src/drivers/egress-proxy/openshell-git-route-store.ts:expire`
+fences delivery and commits reduction intent through
+`packages/occ/src/state/credential-delivery-reductions.ts:CredentialDeliveryReductions`.
+`apps/controller/src/drivers/egress-proxy/openshell-expired-git.ts:subtractExpiredOpenShellGit`
+conditionally detaches Git, independently verifying reduced generation, original process/network,
+retained providers and model attachment. Applied detaches require observation; only unapplied
+intent repeats. Replacement cannot settle it.
+
+With one Git binding and separate model authorization, removing the last Git route preserves the
+conversation. Multiple independent Git bindings remain unsupported. Generic `withdrawBinding`
+returns `retire-runtime`. Compute reports `CREDENTIAL_WITHDRAWAL_REQUIRES_RUNTIME_RETIREMENT`
+without Sandbox deletion or a detachment claim. The worker keeps that source pending and
+attempts other authorized withdrawals. Retirement remains separate.
 
 ## Debugging and verification
 
-See [OpenShell tests](../testing/openshell.md) for commands and prerequisites.
-In Compose, `network.providerHarness.address` must match the `openshell-gateway`
-ClusterIP, the Agent Gateway must use `ws://*.openshell.localhost:8080/`, and its
-direct Service stays inactive. Protected k3d must prove provider files,
-verifier-only authorization, enrollment, model turns, cleanup, containment and
-networking. Native OpenClaw remains verification-only.
+The [quickstart chat probe](../snippets/openshell-quickstart/chat.mts) runs in the
+ready API Pod. It waits on the ID from its only `chat.send`, then reads history.
+A malformed reply fails the command and closes the WebSocket.
+
+See [test prerequisites](../testing/openshell.md). Compose requires the provider
+ClusterIP, advertised `ws://*.openshell.localhost:8080/` route, and inactive
+direct Service. Native model proof requires Landlock.
+
+`tests/integration/runtime-image-node-state-permissions.test.ts` checks packaged
+setup, retry and restart under setgid parents. It excludes Kubernetes and model execution.
 
 ## Related docs
 
-- [OpenShell Sandbox Driver](../reference/drivers/openshell-sandbox.md) and [OpenShell Credential Gateway](../reference/drivers/openshell-credential-gateway.md)
+- [Agent Sandbox policy admission and live application](agent-sandbox-policy.md)
+
+- [OpenShell Sandbox Driver](../reference/drivers/openshell-sandbox.md) and [Credential Proxy](../reference/drivers/credential-proxy.md)
 - [Credential source lifecycle](credential-source-lifecycle.md)
 - [OpenShell tests](../testing/openshell.md)
 - [Kubernetes Compute Driver](../reference/drivers/kubernetes-compute.md)
@@ -358,32 +422,27 @@ networking. Native OpenClaw remains verification-only.
 
 ## Changelog
 
-- 2026-10-13 14:11: Reconcile setup-Secret ordering and preserve service-IPv6 history alongside credential endpoint safeguards. (agent:roboclaw:dashboard:9d0532e1-befb-4fc3-935e-7cd2a0c72110 - 90268463bbd255c3c13a0e0bdeb437728189eb1a)
+- 2026-12-02 09:37: Enable Harness service routing in the Gateway chart. (authoring-run/6b7430b0-7515-43bc-9a7c-e7e67f5540a8 - a3b9c544caa2d8a74afa0613f62f5bb1e49bfeb8)
 
-- 2026-10-10 13:04: Reconcile native hook HOME/CA flow with endpoint safeguards; trim repeated narration. (agent:roboclaw:dashboard:9d0532e1-befb-4fc3-935e-7cd2a0c72110 - 90268463bbd255c3c13a0e0bdeb437728189eb1a)
+- 2026-12-02 05:36: Explain how a revision selects its staged supervisor. (authoring-run/8394b4c5-f543-4ab6-ae2f-a8d26abd0100 - bfaa8b7b8ed6b4e5e476acaf098b5d472ede4f67)
 
-- 2026-10-10 12:40: Declare the Sandbox HOME for native hook credentials; hooks trust the file-delivered Gateway CA. (fix-1017)
+- 2026-11-22 10:40: Link the exposure sweep. (authoring-run/88a02f98-14c3-4a30-af11-58217411a763 - ac82af3d6e61946fc2a6874eeb39363c9ba8c3f5)
 
-- 2026-10-09 23:18: Accept bracketed IPv6 endpoints. (authoring-run/6eefb93e-33fb-450a-9657-51ebe15a686e - 21f34928437fb7d6f4391ba4af5d3e15bf9ce480)
+- 2026-11-20 19:04: Refresh sources. (authoring-run/8a8bde8b-71de-4de5-80bf-e32f0e335c34 - 220f62d86ceb3dfc6f66dbee7c6f86cda50e5d05)
+- 2026-11-20 08:39: Stop native workspace preparation at a full Pod quota and report the pending quota reason. (authoring-run/275abc15-117c-45f0-920d-9ff2e08084c9 - e54145b9772eb083b2cb9a33ffef6274d99eb269)
 
-- 2026-10-09 20:27: Integrate main lifecycle, native workspace and readiness contracts without dropping endpoint safeguards. (agent:roboclaw:dashboard:9d0532e1-befb-4fc3-935e-7cd2a0c72110 - 90268463bbd255c3c13a0e0bdeb437728189eb1a)
+- 2026-11-20 08:09: Serialize sizing. (01a1f50f-138b-756e-be12-ada2880622e2 - 6967d8e4dea2b4c5bb769c8697e7d4cfd046c55a)
 
-- 2026-10-09 19:45: Cover both runtime architectures in the development credential policy. (authoring-run/1e7118f7-bdb0-4564-894c-02f990f75e67 - bd540bcdef63cdc719e73192e4dbe99c365953c3)
+- 2026-11-19 10:42: Trace Sandbox startup refusal diagnostics. (authoring-run/3c318cd8-e481-47d2-9b58-d22f1fd3b01e - 6ff25175b2158ca12e49137cb980295af001a98c)
 
-- 2026-10-09 15:30: Record bounded Agent Sandbox failure metadata before the original error returns and rollback proceeds; tighten setup prose. (authoring-run/54f8d1c2-fb6e-4074-999f-5185af50a86f - 8bfec22f49b207c16afce21bd9a941ee0e9cd95d)
+- 2026-11-19 09:27: Trace the packaged tool grant and exact Sandbox adoption. (authoring-run/8bccbe00-7528-4259-ac29-fa076bc32b2a - ec602263727fa848a921a86d755cb38293bfab76)
 
-- 2026-10-06 22:10: Preserve HTTP port 80 when creating the OpenShell gRPC target. (authoring-run/88f2e095-3f3a-4d9b-a878-663034cdde6e - 2fc8320cf8bfbf9d7ea20757ef3fe32d7157e6aa)
+- 2026-11-18 14:08: Accept Podman cache misses. (authoring-run/cfd6b388-34b4-46c3-8b54-88867893a604 - f07a2b05a8db5e88142ca1a2c9fd90f0ec812284)
 
-- 2026-10-06 11:17: Reconciled endpoint flow with current namespace and provider provisioning; condensed repeated prose. (agent:roboclaw:dashboard:9d0532e1-befb-4fc3-935e-7cd2a0c72110 - b6dc6b87a461ad33374e133d15cc739d8e074fea)
+- 2026-11-16 13:04: Remove RuntimeClass selection. (01a1e535-91ca-7273-913f-aaacfd69c1c2 - edbe5ec43)
 
-- 2026-10-05 16:17: Documented version-fenced workspace-node setup renewal through the revision provider and supervisor refresh. (authoring-run/4f3e6ccd-a967-48c8-9d5d-f29a6d338d7d - fd9a082e2587432bde6282748a82e3025a64fd1a)
+- 2026-11-16 13:30: Trace Gateway reply checks in the operator turn helper. (authoring-run/e9ccbf5f-ad37-4b03-80d1-9af4109c533d - 7a8e52f38b378151c8c08ef1b6dd466ab24834bb)
 
-- 2026-10-05 11:36: Trace pre-registration endpoint validation and condense repeated setup and runtime details. (agent:roboclaw:dashboard:9d0532e1-befb-4fc3-935e-7cd2a0c72110 - 9958ef0412565864efba7b13995536d7c2a51d22)
-
-- 2026-10-05 00:06: Bind immutable credential-source endpoints to provider profiles and Codex runtime configuration while retaining existing default endpoint limits for other consumers. (authoring-run/4e4824a1-f107-44c2-90bf-00fe13ff650c - d269c6d03)
-
-- 2026-10-05 12:50: Removed repeated setup and wire-contract detail while preserving the current OpenShell provisioning sequence and moved older entries to the history page. (authoring-run/fd7f6cdb-1d1d-40d5-8d4a-d6d80cd946e7 - 4b5afe0cb653f7dd99fccdb2e3432cbf60e6a03e)
-
-- 2026-10-02 16:26: Passed OpenShell's provider-local workspace root to the dedicated Gateway while preserving the canonical Kubernetes Harness root. (authoring-run/3bf937d5-c422-419e-af2d-754abe024ca4 - 987c8c2b4ace1e152262ef6920b6d0f9ff26a086)
+- 2026-11-14 14:53: Explain workspace lock and retry timing. (authoring-run/e22da2ae-8be7-42d3-876f-6355fa901e9f - 8a15b18175c508fe54672fc12ea0ff5a0847967d)
 
 [OpenShell Sandbox provisioning documentation history](openshell-sandbox-provisioning/history.md) preserves the older dated entries.

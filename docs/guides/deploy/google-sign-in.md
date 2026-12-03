@@ -1,28 +1,26 @@
 # Enable Google sign-in
 
-Google sign-in is an optional second identity provider next to
-[GitHub sign-in](production-installation.md#enable-github-browser-sign-in). Email and
-password stay the default. An Installation administrator attaches a person's Google
-identity to an existing OpenClaw Enterprise (OCE) account; that person can then sign in
-with Google or with the account password. Google sign-in creates no account, performs
-no signup, and never matches accounts by email address.
+Google sign-in can run alone or alongside [generic OIDC](oidc-sign-in.md). An
+Installation administrator attaches a Google identity to an existing OpenClaw
+Enterprise (OCE) account. Google sign-in never creates an account or matches
+accounts by email. Password sign-in is available by default. With
+`auth.passwordSignIn: recovery-only`, only the designated recovery account
+can sign in with a password.
 
 Google uses the same guarded
-[single-controller profile](../../reference/authentication/external-sign-in.md#github-sign-in-for-existing-accounts)
-as GitHub: the exact `Origin` checks, PKCE (`S256`), one-use state, the host-only
+[single-controller profile](../../reference/authentication/external-sign-in.md#external-sign-in-profile)
+as OIDC: the exact `Origin` checks, PKCE (`S256`), one-use state, the host-only
 `__Host-` browser-binding cookie, the keyed admission limiter, the eight-hour session
-rules, and the `attemptId`, login receipt, and one-use result exchange. Password
-fallback, account disablement, detach, and the recovery account work unchanged. You can
-enable Google alone or together with GitHub.
+rules, and the `attemptId`, login receipt, and one-use result exchange. The same account disablement and recovery rules apply.
 
 ## Requirements
 
-- Everything the [GitHub profile](../../reference/authentication/external-sign-in.md#github-sign-in-for-existing-accounts)
+- Everything the [external sign-in profile](../../reference/authentication/external-sign-in.md#external-sign-in-profile)
   requires: one serving controller, PostgreSQL State, native IAM, one canonical HTTPS
   Console origin, and `agentNativeAdmin.enabled: false`.
 - A controller image that includes Google sign-in: a
-  [published image](production-installation.md#use-published-images) from a revision that
-  has it, or [your own build](production-installation.md#build-and-publish-production-images).
+  [published image](production-installation.md#use-published-images) from a commit that
+  includes it, or [your own build](production-installation.md#build-and-publish-production-images).
 - A Google Cloud project where you can create an OAuth client.
 - API Pod HTTPS egress to `oauth2.googleapis.com` (code exchange) and
   `www.googleapis.com` (signing keys). Browsers, not the API, reach
@@ -49,7 +47,7 @@ endpoints as fixed values. It does not fetch the discovery document at runtime.
 ## Configure the chart
 
 Create a dedicated Secret. It must differ from every other Secret the chart reads,
-including `auth.github.secretName`:
+including `auth.oidc.secretName`:
 
 ```bash
 kubectl -n openclaw-system create secret generic occ-google-login \
@@ -68,34 +66,30 @@ auth:
     clientIdKey: client-id
     clientSecretKey: client-secret
     allowedDomains: [] # optional, for example ["example.com"]
-    egressCidrs: [] # optional IPv4 CIDRs
 agentNativeAdmin:
   enabled: false
 ```
 
-`auth.recoveryUserId` is required whenever GitHub or Google is enabled, including a
+`auth.recoveryUserId` is required whenever OIDC or Google is enabled, including a
 Google-only install. It names an existing local password administrator; read it as that
 administrator from `data.user.id` of `GET /api/auth/session`. The chart passes it as
-`OCC_AUTH_GITHUB_RECOVERY_USER_ID`, which designates the recovery account for either
+`OCC_AUTH_RECOVERY_USER_ID`, which designates the recovery account for either
 provider. Rendering fails on incomplete Google values, a shared Secret, an HTTP base URL,
 native administration, an invalid CIDR, or an allowed domain that is not a DNS name. It
 also fails when `allowedDomains` is set without `auth.google.enabled`.
 
-The chart adds the API-only NetworkPolicy
-`openclaw-enterprise-api-google-login-egress` on TCP 443. Empty
-`auth.google.egressCidrs` allows any address except link-local `169.254.0.0/16`. Google
-publishes no small, stable address range for these hosts, so narrow egress with an egress
-proxy rather than static CIDRs.
+The API uses the chart's unrestricted [control-plane egress](../../reference/settings/production.md#required-production-controller-environment).
+Verify DNS and HTTPS connectivity to the Google token and key endpoints.
 
 The API reads these variables; see
 [production settings](../../reference/settings/production.md#google-sign-in):
 
-| Variable                           | Source                                                    |
-| ---------------------------------- | --------------------------------------------------------- |
-| `OCC_AUTH_GOOGLE_CLIENT_ID`        | `auth.google` Secret key `clientIdKey`                    |
-| `OCC_AUTH_GOOGLE_CLIENT_SECRET`    | `auth.google` Secret key `clientSecretKey`                |
-| `OCC_AUTH_GOOGLE_ALLOWED_DOMAINS`  | `auth.google.allowedDomains`, comma-joined when non-empty |
-| `OCC_AUTH_GITHUB_RECOVERY_USER_ID` | `auth.recoveryUserId`                                     |
+| Variable                          | Source                                                    |
+| --------------------------------- | --------------------------------------------------------- |
+| `OCC_AUTH_GOOGLE_CLIENT_ID`       | `auth.google` Secret key `clientIdKey`                    |
+| `OCC_AUTH_GOOGLE_CLIENT_SECRET`   | `auth.google` Secret key `clientSecretKey`                |
+| `OCC_AUTH_GOOGLE_ALLOWED_DOMAINS` | `auth.google.allowedDomains`, comma-joined when non-empty |
+| `OCC_AUTH_RECOVERY_USER_ID`       | `auth.recoveryUserId`                                     |
 
 ## Restrict hosted domains
 
@@ -108,22 +102,23 @@ email address itself is never used for identity or authorization.
 ## Enable it
 
 Enable Google during the same stopped maintenance as the
-[GitHub procedure](production-installation.md#enable-github-browser-sign-in): verify
+[external sign-in procedure](production-installation.md#enable-external-browser-sign-in): verify
 password recovery, create the Secret, set the values above, close ingress, stop
 identity writers, run `helm upgrade`, and verify through
 [restricted access](auth-maintenance.md#close-ingress-and-use-restricted-access) before
-reopening ingress. If the guarded profile is already active through GitHub, adding
+reopening ingress. If the guarded profile is already active through OIDC, adding
 Google needs no new activation, but still use one serving controller and stopped
 writers for the upgrade.
 
 `GET /api/auth/providers` then returns `google: true`, and the Console shows
-**Continue with Google**. Once every ordinary account has an identity,
-[recovery-only password sign-in](../../reference/authentication/external-sign-in.md#recovery-only-password-sign-in)
-leaves passwords to the recovery account. Activation is one-way: keep at least one provider configured,
-or startup refuses. To return to password-only sign-in, follow
-[sign-in maintenance](auth-maintenance.md#deactivate-external-sign-in), then set
-`auth.google.enabled: false` as well; without Helm also remove the
-`OCC_AUTH_GOOGLE_*` variables.
+**Continue with Google**. Before you enable
+[recovery-only password sign-in](../../reference/authentication/external-sign-in.md#recovery-only-password-sign-in),
+have each enabled user other than the recovery administrator verify a fresh
+sign-in with an attached provider.
+
+While the guarded profile is active, the API requires Google or OIDC at
+startup. To return to password-only sign-in, follow
+[Deactivate external sign-in](auth-maintenance.md#deactivate-external-sign-in).
 
 ## Find a person's Google subject
 
@@ -159,12 +154,20 @@ jq -n --arg subject '<google sub>' --argjson version "$VERSION" \
 
 The subject is 1–255 printable ASCII characters without spaces. The call returns `409`
 when Google is not configured, the version is stale, the account is disabled, or another
-account holds the subject ("The external identity is already assigned."). Attachment
-advances the account version and ends the account's existing sessions. The account read then lists a method whose `providerId` starts with
-`google:`. Detach it with
-`POST /api/auth/accounts/:userId/methods/:methodId/detach`, as for GitHub. Detaching ends
-every session of the account, password sessions included; the password keeps working for
-new sign-ins.
+account holds the subject ("The external identity is already assigned."). A new attachment
+advances the account version and ends existing sessions. The account read
+lists a method whose `providerId` starts with `google:`.
+
+Before detaching a Google identity, have the person verify a fresh sign-in
+to the same account with a method they will keep. Under `recovery-only`,
+anyone other than the recovery administrator needs another working external
+identity. It can use the same Google provider. If you plan to disable Google,
+verify sign-in without Google.
+
+Use the current account version and method ID with
+`POST /api/auth/accounts/:userId/methods/:methodId/detach`. Detaching ends
+every session for that account, including password sessions. The password
+sign-in policy still applies.
 
 ## Rotation and outages
 
@@ -176,10 +179,10 @@ Rotating only the client secret keeps attachments and invalidates pending sign-i
 attempts. Rotating `OCC_AUTH_SECRET` also fails attempts in flight.
 
 A Google outage, blocked egress, or rejected ID token fails that sign-in closed and
-returns the browser to `/console/?authError=google`; password sign-in is unaffected. An
+returns the browser to `/console/?authError=google`. The password sign-in policy still applies. An
 outage adds `authReason=provider-unavailable`, and the Console says Google sign-in is
 unavailable right now.
-Google start and callback share GitHub's admission budget, so enabling both does not
+Google start and callback share the OIDC admission budget, so enabling both does not
 raise the external sign-in limits.
 
 ## Related

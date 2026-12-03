@@ -2,6 +2,7 @@ import type {
   ServiceAccount,
   ServiceAccountCredential,
   ServiceAccountDriver,
+  StaticCredentialSource,
 } from "@openclaw-enterprise/contracts";
 import {
   DependencyUnavailableError,
@@ -12,23 +13,6 @@ import {
 } from "@openclaw-enterprise/occ";
 import type { Backend } from "@openclaw-enterprise/contracts";
 import type { ChatGPTClient } from "../../backends/chatgpt.ts";
-
-type SecretReference = ServiceAccountCredential["secretRef"];
-
-interface CredentialStorage {
-  storeServiceAccountCredential(input: {
-    readonly namespaceId: string;
-    readonly serviceAccountId: string;
-    readonly accessToken: string;
-  }): Promise<SecretReference>;
-  deleteServiceAccountCredential(input: {
-    readonly namespaceId: string;
-    readonly serviceAccountId: string;
-    readonly secretRef: SecretReference;
-    /** Set by a failed issuance's compensation: delete only a Secret holding this token. */
-    readonly accessToken?: string;
-  }): Promise<void>;
-}
 
 interface ServiceAccountBinding {
   readonly backendId: string;
@@ -46,13 +30,11 @@ export class ChatGPTServiceAccountDriver implements ServiceAccountDriver {
   private readonly client: ChatGPTClient;
   private readonly controller: OpenClawController;
   private readonly state: PostgresPlatformState;
-  private readonly compute: CredentialStorage;
 
   constructor(
     backend: Backend<ChatGPTClient>,
     controller: OpenClawController,
     state: PostgresPlatformState,
-    compute: CredentialStorage,
   ) {
     const id = backend.drivers.service_account;
     if (typeof id !== "string" || id.trim().length === 0) {
@@ -61,7 +43,6 @@ export class ChatGPTServiceAccountDriver implements ServiceAccountDriver {
     this.client = backend.client;
     this.controller = controller;
     this.state = state;
-    this.compute = compute;
     this.backendId = backend.id;
     this.id = id;
   }
@@ -95,40 +76,89 @@ export class ChatGPTServiceAccountDriver implements ServiceAccountDriver {
   }
 
   async createCredential(account: ServiceAccount): Promise<ServiceAccountCredential> {
-    const linked = await this.findBinding(account);
+    let linked = await this.findBinding(account);
     if (linked === undefined) {
       throw new ScopeViolationError("The service account has no exact backend binding.");
     }
-    if (linked.externalCredentialId !== null || account.credential !== undefined) {
+    if (account.credential !== undefined) {
       throw new ResourceConflictError("The service account already has a credential.");
     }
-
+    const originalCredentialId = linked.externalCredentialId;
+    if (linked.externalCredentialId !== null) {
+      await this.client.deleteCredential({
+        accountId: linked.externalAccountId,
+        credentialId: linked.externalCredentialId,
+      });
+      await this.query(
+        `UPDATE occ.service_account_driver_bindings SET external_credential_id = NULL
+         WHERE service_account_id = $1 AND namespace_id = $2 AND driver_id = $3
+           AND external_credential_id = $4`,
+        [account.id, account.namespaceId, this.id, linked.externalCredentialId],
+      );
+      linked = { ...linked, externalCredentialId: null };
+    }
+    const owner = this.controller.selectedDriver("token_service");
     const credential = await this.client.createCredential({
       accountId: linked.externalAccountId,
       name: `occ-${account.id}`,
     });
-    this.controller.registerRollback(() =>
-      this.client.deleteCredential({
-        accountId: linked.externalAccountId,
-        credentialId: credential.id,
-      }),
-    );
-
-    const secretRef = await this.compute.storeServiceAccountCredential({
-      namespaceId: account.namespaceId,
-      serviceAccountId: account.id,
-      accessToken: credential.accessToken,
+    let source: StaticCredentialSource | undefined = undefined;
+    // The provider owns revocation. Never remove custody before revocation is confirmed.
+    this.controller.registerRollback(async () => {
+      try {
+        await this.client.deleteCredential({
+          accountId: linked.externalAccountId,
+          credentialId: credential.id,
+        });
+      } catch (error) {
+        // A known failed compensation must retain the exact private issuer ID.
+        await this.state.transact(async (unit) => {
+          const retained = await this.state.queryInTransaction(
+            unit,
+            `UPDATE occ.service_account_driver_bindings SET external_credential_id = $4
+             WHERE service_account_id = $1 AND namespace_id = $2 AND driver_id = $3
+               AND external_credential_id IS NOT DISTINCT FROM $5`,
+            [account.id, account.namespaceId, this.id, credential.id, originalCredentialId],
+          );
+          if (retained.rowCount !== 1) {
+            throw new DependencyUnavailableError(
+              "The exact ServiceAccount issuer receipt could not be retained.",
+            );
+          }
+          if (source) {
+            await unit.serviceAccounts.updateCredential(account.namespaceId, account.id, {
+              kind: "access_token",
+              sourceId: source.id,
+            });
+          }
+        });
+        throw error;
+      }
+      if (source) {
+        await this.removeSource(source);
+      }
     });
-    // Compensations run after ROLLBACK released the account row lock, when another issuance
-    // may already have stored its Secret under the same name: delete only this token's.
-    this.controller.registerRollback(() =>
-      this.compute.deleteServiceAccountCredential({
+    const created = await owner.createSource(
+      {
+        type: "static",
         namespaceId: account.namespaceId,
-        serviceAccountId: account.id,
-        secretRef,
-        accessToken: credential.accessToken,
-      }),
+        name: `${account.name.slice(0, 145)} managed token ${account.id}`,
+        lifecycleConfig: { settings: {} },
+        secret: credential.accessToken,
+        config: { provider_preset: "codex-pat" },
+      },
+      AbortSignal.timeout(30_000),
     );
+    if (
+      created.ownerCapability !== "token_service" ||
+      created.type !== "static" ||
+      created.namespaceId !== account.namespaceId ||
+      created.state !== "ready" ||
+      created.config.provider_preset !== "codex-pat"
+    ) {
+      throw new DependencyUnavailableError("The selected TokenService returned an invalid Source.");
+    }
+    source = created;
 
     const result = await this.query(
       `UPDATE occ.service_account_driver_bindings
@@ -139,7 +169,7 @@ export class ChatGPTServiceAccountDriver implements ServiceAccountDriver {
     if (result.rowCount !== 1) {
       throw new DependencyUnavailableError("The exact service-account Driver binding is missing.");
     }
-    return { kind: "access_token", secretRef };
+    return { kind: "access_token", sourceId: source.id };
   }
 
   async delete(account: ServiceAccount): Promise<void> {
@@ -148,20 +178,25 @@ export class ChatGPTServiceAccountDriver implements ServiceAccountDriver {
       return;
     }
     if (linked.externalCredentialId !== null) {
-      if (account.credential?.kind !== "access_token") {
-        throw new ScopeViolationError("The exact service-account credential is missing.");
-      }
       await this.client.deleteCredential({
         accountId: linked.externalAccountId,
         credentialId: linked.externalCredentialId,
       });
-      await this.compute.deleteServiceAccountCredential({
-        namespaceId: account.namespaceId,
-        serviceAccountId: account.id,
-        secretRef: account.credential.secretRef,
-      });
     }
     await this.client.deleteServiceAccount(linked.externalAccountId);
+  }
+
+  private async removeSource(source: StaticCredentialSource): Promise<void> {
+    await this.controller.transact(async (unit) => {
+      await unit.credentialSources.markCredentialSourceDeleting(source.namespaceId, source.id);
+    });
+    await this.controller.selectedDriver("token_service").removeSource(
+      {
+        sourceRef: { kind: "credential_source", namespaceId: source.namespaceId, id: source.id },
+        tokenServiceInstanceId: source.tokenServiceInstanceId,
+      },
+      AbortSignal.timeout(30_000),
+    );
   }
 
   private async findBinding(account: ServiceAccount): Promise<ServiceAccountBinding | undefined> {
@@ -199,12 +234,9 @@ export class ChatGPTServiceAccountDriver implements ServiceAccountDriver {
   }
 }
 
-export function createChatGPTServiceAccountDriverFactory(
-  backend: Backend<ChatGPTClient>,
-  compute: CredentialStorage,
-) {
+export function createChatGPTServiceAccountDriverFactory(backend: Backend<ChatGPTClient>) {
   return (controller: OpenClawController, state: PostgresPlatformState): void => {
-    const driver = new ChatGPTServiceAccountDriver(backend, controller, state, compute);
+    const driver = new ChatGPTServiceAccountDriver(backend, controller, state);
     controller.registerDriver(driver);
     if (controller.selectDriver("service_account", driver.id) !== driver) {
       throw new Error("The configured ServiceAccount Driver was not selected correctly.");

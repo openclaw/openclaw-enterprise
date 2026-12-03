@@ -1,16 +1,8 @@
 import type { FastifyError } from "fastify";
 
-export interface ErrorDetail {
-  readonly path: string;
-  readonly code:
-    | "REQUIRED"
-    | "UNKNOWN_FIELD"
-    | "INVALID_TYPE"
-    | "INVALID_FORMAT"
-    | "INVALID_VALUE"
-    | "TOO_LONG"
-    | "TOO_DEEP";
-}
+import type { ErrorDetail } from "@openclaw-enterprise/contracts";
+
+export type { ErrorDetail } from "@openclaw-enterprise/contracts";
 
 export function jsonPointer(segment: string): string {
   return segment.replaceAll("~", "~0").replaceAll("/", "~1");
@@ -169,18 +161,31 @@ function unionMembersOf(
   return entries.filter((entry) => unionMemberPrefix(union, entry) !== undefined);
 }
 
-function unionBranch(union: ValidationEntry, member: ValidationEntry): string {
-  return unionBranchPath(union, member)[0] ?? "";
+function groupUnionMembersByBranch(
+  union: ValidationEntry,
+  members: readonly ValidationEntry[],
+): ReadonlyMap<string, readonly ValidationEntry[]> {
+  const branches = new Map<string, ValidationEntry[]>();
+  for (const member of members) {
+    const branch = unionBranchPath(union, member)[0] ?? "";
+    const failures = branches.get(branch);
+    if (failures === undefined) {
+      branches.set(branch, [member]);
+    } else {
+      failures.push(member);
+    }
+  }
+  return branches;
 }
 
 // Inner unions first: a union that is another union's member comes before it. A union inside
 // a referenced schema can have a shorter schema path than the union that refers to it, so
 // path length only breaks ties. Each union's members are found once, so a deeply recursive
 // union costs one pass over the failures per level.
-function innerUnionsFirst(
-  unions: readonly ValidationEntry[],
-  entries: readonly ValidationEntry[],
-): readonly ValidationEntry[] {
+function anyOfUnionsInnerFirst(entries: readonly ValidationEntry[]): readonly ValidationEntry[] {
+  const unions = entries.filter(
+    (entry) => entry.keyword === "anyOf" && typeof entry.schemaPath === "string",
+  );
   const depth = new Map(unions.map((union) => [union, 0]));
   for (const outer of unions) {
     for (const member of unionMembersOf(outer, entries)) {
@@ -190,7 +195,7 @@ function innerUnionsFirst(
       }
     }
   }
-  return [...unions].sort(
+  return unions.sort(
     (left, right) =>
       depth.get(right)! - depth.get(left)! || right.schemaPath.length - left.schemaPath.length,
   );
@@ -280,22 +285,15 @@ function mismatchedUnionShapes(entries: readonly ValidationEntry[]): {
   const selected = new Set<ValidationEntry>();
   // Inner unions first: a nested union that found its shape no longer counts against the
   // outer union's branch that contains it.
-  const unions = innerUnionsFirst(
-    entries.filter((entry) => entry.keyword === "anyOf" && typeof entry.schemaPath === "string"),
-    entries,
-  );
+  const unions = anyOfUnionsInnerFirst(entries);
   for (const union of unions) {
     // A recursive union reports every level with one schema path, so its members cannot be
     // told apart by level.
     if (unions.some((other) => other !== union && other.schemaPath === union.schemaPath)) {
       continue;
     }
-    const branches = new Map<string, ValidationEntry[]>();
     const remaining = entries.filter((entry) => !dropped.has(entry));
-    for (const member of unionMembersOf(union, remaining)) {
-      const branch = unionBranch(union, member);
-      branches.set(branch, [...(branches.get(branch) ?? []), member]);
-    }
+    const branches = groupUnionMembersByBranch(union, unionMembersOf(union, remaining));
     const chosen = discriminatedBranch(union);
     if (chosen !== undefined && branches.has(chosen)) {
       dropped.add(union);
@@ -355,11 +353,7 @@ export function collapseScalarUnions(
     { readonly values: readonly (string | undefined)[]; readonly literals: boolean }
   >();
   // Inner unions first, so an outer union sees which of its members collapsed.
-  const unions = innerUnionsFirst(
-    entries.filter((entry) => entry.keyword === "anyOf" && typeof entry.schemaPath === "string"),
-    entries,
-  );
-  for (const union of unions) {
+  for (const union of anyOfUnionsInnerFirst(entries)) {
     const allMembers = unionMembersOf(union, entries);
     // A collapsed inner union stands for its own members. Every member, collapsed or not, must
     // fail at the union's own value: a recursive union's deeper level shares its schema path,
@@ -374,11 +368,7 @@ export function collapseScalarUnions(
     ) {
       continue;
     }
-    const branches = new Map<string, ValidationEntry[]>();
-    for (const member of members) {
-      const branch = unionBranch(union, member);
-      branches.set(branch, [...(branches.get(branch) ?? []), member]);
-    }
+    const branches = groupUnionMembersByBranch(union, members);
     const values = [...branches.values()].flatMap((failures) => {
       const inner = failures.find((entry) => acceptedBy.has(entry));
       if (inner !== undefined) {

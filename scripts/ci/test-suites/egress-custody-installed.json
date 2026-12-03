@@ -1,0 +1,28 @@
+{
+  "env": {
+    "OCC_TEST_EGRESS_CONNECTED": "1",
+    "OCC_TEST_EGRESS_CUSTODY_INSTALLED": "1"
+  },
+  "requiredEnv": [
+    "OCC_TEST_EGRESS_CONNECTED_INPUTS",
+    "OCC_TEST_EGRESS_CONNECTED_CONTROLLER",
+    "OCC_TEST_EGRESS_CONNECTED_SERVICE_KEY",
+    "OCC_TEST_DATABASE_URL"
+  ],
+  "prepare": {},
+  "files": [
+    {
+      "path": "tests/integration/egress-custody-authorized-wire.test.ts",
+      "expectedTests": [
+        "authorized wrong sink presents copied opening first and splices a pending real reply",
+        "two live authorized streams cannot cross their resolved dispatch handles"
+      ]
+    },
+    {
+      "path": "tests/integration/egress-response-custody-installed-real.test.mjs",
+      "expectedTests": [
+        "explicit protected credential-free read, removal of authority and final route withdrawal"
+      ]
+    }
+  ]
+}

@@ -1,33 +1,25 @@
 # Plan an OpenClaw Enterprise upgrade
 
-Use this checklist before changing an OpenClaw Enterprise (OCE) controller,
-runtime, Helm chart, or Installation configuration in an environment that must
-retain data. It inventories the state an image update does not change by itself.
-
-The checklist complements the
-[production image upgrade procedure](production-upgrade.md) and the
-[persistent local k3d procedure](local-k3d-image-upgrade.md). A custom retained
-Compose or Compose-and-k3d environment has no supported in-place upgrade
-command; use this page as its migration inventory.
+Use this checklist to preserve data across controller, runtime, Helm chart, or
+Installation changes. Follow the [production](production-upgrade.md) or
+[persistent local k3d](local-k3d-image-upgrade.md) procedure. For custom
+Compose or Compose-and-k3d environments, use the checklist as an inventory.
+They have no supported in-place upgrade command.
 
 ## Classify the release
 
 - [ ] Record the candidate OCE source commit, upstream OpenClaw commit, Codex
       version, configured image references, and immutable controller and runtime
-      image digests. Confirm the build source was clean, recorded, and includes
-      this release's required changes. Do not use a moving tag or a configured
-      reference alone as upgrade evidence.
+      image digests. Verify the recorded build source was clean and includes
+      the required changes. Tags alone do not identify the build.
 - [ ] Diff the deployed and candidate source for database migrations, Helm
       templates, Installation schema, bundled Presets, Driver settings, runtime
       dependencies, and required Kubernetes assets.
 - [ ] Confirm the candidate image still ships every `/app/deploy/presets/` file
       that `presets.files` names; the image helper's startup preflight stops
-      before quiescence on a missing one. Images built after #779 (2026-09-30)
-      drop the four `devday*.json` files. The helper refuses Installation
-      changes other than the Plugin Driver, so remove those entries and restart
+      before quiescence on a missing one. The helper refuses Installation
+      changes other than the Plugin Driver, so remove such entries and restart
       first; saved Presets stay.
-      You can add `/app/deploy/presets/swe-preset.json` (formerly
-      `devday.json`) afterward.
 - [ ] On a single-cluster install, run
       `kubectl get namespaces -l openclaw.dev/gateway-namespace -L openclaw.dev/namespace`.
       Releases with the shared tenant namespace refuse to start while a row has
@@ -35,21 +27,142 @@ command; use this page as its migration inventory.
       [split-layout tenant](../../reference/drivers/kubernetes-compute.md#existing-split-layout-installations));
       the image helper's preflight stops before quiescence.
 - [ ] Before the window, render the candidate chart with your live values
-      (`helm template`): releases after 2026-10-05
-      [refuse some values](production-upgrade-recovery.md#correct-values-newer-releases-refuse)
-      older ones accepted. The image helper renders again and runs its startup
-      preflight before stopping anything.
-- [ ] Decide whether this is a controller-only, runtime-only, or coordinated
-      release. A controller-only release does not request Agent deployments,
-      but the new worker can restart existing Agent Pods once and interrupt
-      repository-bound revisions. A runtime
-      release creates new revisions from current Agent and Configuration drafts.
-- [ ] Check controller/runtime compatibility. Upgrade the controller first when
-      it supports the deployed runtime. Use a release-specific sequence when the
-      versions cannot run together.
+      (`helm template --is-upgrade`) and
+      [correct any value it refuses](production-upgrade-recovery.md#correct-values-the-candidate-refuses).
+      The image helper renders again and runs its startup preflight before
+      stopping anything.
+- [ ] Classify the release as controller-only, runtime-only, or coordinated.
+      Controller-only upgrades request no Agent deployments. The new worker
+      can still restart existing Agent Pods once and interrupt repository-bound
+      versions. Runtime upgrades create versions from current Agent and
+      Configuration drafts.
+      Trace inputs to the final runtime stage with
+      `grep -nE '^(FROM|COPY)' deploy/runtime/Dockerfile`, including stages
+      referenced by `COPY --from`. Changes to those inputs, the pinned OpenClaw
+      commit, or the Codex version require a new runtime image. For example,
+      `apps/controller/src/drivers/repo/github/access/client/` ships in the
+      runtime. The controller image supplies Pod specs such as those in
+      `apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts`.
+      Existing Agents get changes when the controller renders their Pods again.
+- [ ] Upgrade the controller first if it supports the deployed runtime.
+      Otherwise, follow the release-specific sequence.
+- [ ] [Check operator access](#check-operator-access) while the incumbent serves traffic.
 - [ ] Freeze concurrent Helm changes, disable OCC autoscalers and restart automation,
-      and stop all other database writers through recovery. For runtime releases,
-      also stop Agent deployments and draft edits and resolve existing deployment work.
+      and stop all other database writers through recovery. Freeze Agent deployments
+      and settle existing deployment work for every release; also freeze draft edits
+      for runtime releases.
+
+### Check operator access
+
+Use the upgrade's OCC CLI, endpoint, CA and protected key file. Verify any
+recorded key expiry falls after the recovery window. Check the Installation
+ID and fleet access before freezing writers. Set `BASELINE` to the release's
+[baseline directory](upgrade-baseline.md#record-the-release-and-its-configuration).
+
+```bash
+(
+  set -euo pipefail
+  installation_id=$(jq -er '.installationId | strings | select(length > 0)' \
+    "${BASELINE:?}/installation-secret.json")
+  /secure/occ/bin/occ --output json installation get |
+    jq -es --arg id "$installation_id" 'length == 1 and .[0].id == $id' >/dev/null
+  /secure/occ/bin/occ --output json installation deployment-inventory |
+    jq -es --arg id "$installation_id" \
+      'length == 1 and .[0].installationId == $id and (.[0].namespaces | type == "array")' >/dev/null
+)
+```
+
+Continue on exit zero, including for an empty fleet. If OCC rejects the key,
+obtain a current key from the Installation administrator and repeat both reads.
+For permission failures, check the [inventory grants](upgrade-baseline.md#record-the-occ-inventory).
+Resolve target or connection errors before maintenance. The helper rechecks the
+inventory before stopping writers.
+
+If several ingress instances serve the HTTPS host, repeat the Installation
+read over fresh connections. Match reads to instances in access logs. Stop
+unless every instance returns the expected ID. Keep TLS verification enabled
+and credentials out of logs.
+
+### Check ReplicaSet capacity
+
+Plan capacity before Helm or stopping workloads. For planning or a stalled
+rollout, use Bash with the release's kubeconfig, context and namespace. Set the
+affected Deployment name.
+
+```bash
+kube=(kubectl --kubeconfig /secure/occ/kubeconfig --context '<reviewed-context>'
+  --namespace '<release-namespace>')
+deployment=openclaw-enterprise-api # repeat for openclaw-enterprise-worker
+"${kube[@]}" get resourcequota -o yaml
+"${kube[@]}" get replicasets
+"${kube[@]}" describe deployment "$deployment"
+"${kube[@]}" get events --field-selector "involvedObject.kind=Deployment,involvedObject.name=$deployment" \
+  --sort-by=.metadata.creationTimestamp
+```
+
+These commands are read-only. A condition or event naming the affected
+Deployment and reporting `exceeded quota` for `count/replicasets.apps` during
+this rollout identifies the cause. A full quota alone does not. Reason names
+vary, and events expire.
+
+For `count/replicasets.apps`, inspect each quota's `spec.hard`, `status.hard`
+and `status.used`. A limit is absent only after a successful full list shows
+none configured for this resource. Capacity is unknown if reads fail or an
+applicable status is missing or has not caught up with the configured limit.
+Ask the namespace owner to resolve uncertainty without adding privileges.
+Compare each limit independently against namespace usage plus needed slots.
+Room under these limits does not guarantee other admission checks will pass.
+
+The unfiltered ReplicaSet list includes current sets, retained history and other
+releases, even with zero replicas. Before Helm, compare each **candidate** Pod
+template rendered with the target values against the Deployment's owned sets.
+Allow for target admission defaults and mutations. Reserve a slot for each
+concurrent rollout unless its resulting template is known to match an owned
+set. If admission is uncertain, reserve the slot. The live Deployment still
+describes the old release and cannot establish a match for the candidate.
+
+After Helm submits the candidate, inspect the live `spec.template` and
+`revisionHistoryLimit` with `"${kube[@]}" get deployment "$deployment" -o yaml`.
+Compare the template with `"${kube[@]}" get replicaset '<set-name>' -o yaml`.
+Check owner UIDs and ignore the generated `pod-template-hash` label. Scaling or
+a generation change alone does not require a new set. Preserve history; do not
+count on cleanup before creation.
+
+If room is insufficient, ask the namespace owner for object capacity. After
+recovery, confirm rollout completion, Ready Pods and expected running `imageID`
+values when checking manually. Do not replay Helm or delete history or data.
+Follow [upgrade recovery](production-upgrade-recovery.md) and preserve any
+existing helper or rollback owner's control.
+
+### Check Job object capacity
+
+For releases that create Jobs, check capacity before Helm. Reuse the Bash
+`kube` array above with the reviewed context and each namespace that receives
+Jobs. Use these read-only commands.
+
+```bash
+"${kube[@]}" get resourcequota -o yaml
+"${kube[@]}" get jobs.batch
+"${kube[@]}" get events --sort-by=.metadata.creationTimestamp
+```
+
+Apply the quota rules above for failed reads, absent limits, missing or stale
+status, and multiple quotas. For each applicable `count/jobs.batch` quota,
+check `spec.hard`, `status.hard` and `status.used`. Add the release's peak number
+of additional Job objects that can exist at once to `status.used`. The sum must
+fit within `status.hard`. Existing usage includes retained completed and failed
+Jobs. Include new Jobs that remain after completion or failure in the peak.
+Plan without relying on cleanup before creation. For example, a quota with a hard limit of 12
+and a used count of 9 leaves room for 3 Jobs. A release that needs 4 additional
+Jobs at once exceeds that limit. Ask the namespace owner about insufficient
+capacity.
+See Kubernetes [object count quota](https://kubernetes.io/docs/concepts/policy/resource-quotas/#quota-on-object-count).
+
+A successful server dry run of one request reserves no capacity. Diagnose a
+quota refusal from the Kubernetes API's rejection of the Job creation request
+naming `count/jobs.batch`, or a corresponding controller event recording that
+rejection. Observing a full quota alone does not prove a creation request was
+refused. Events can expire, and other admission checks can still reject creation.
 
 ## Record the starting state
 
@@ -57,35 +170,65 @@ Create a private evidence directory and record these values before mutation.
 [The pre-upgrade baseline](upgrade-baseline.md) gives commands for many:
 
 - [ ] OCC Installation ID, cluster/context, Helm release or Compose project,
-      source revision, chart revision, and all running image digests.
+      source commit, chart revision, and all running image digests.
 - [ ] Protected Helm values and Installation YAML, plus the live rendered values
       and mounted Installation Secret or file. Resolve unexplained drift first.
 - [ ] Database migration catalog and receipts. Back up PostgreSQL when
       recovery could require restoring control-plane data.
 - [ ] Namespace, Agent, Configuration, Preset, Secret metadata, IAM Role,
-      AccessBinding, Backend, service account, active revision, desired state,
+      AccessBinding, Backend, service account, selected version, desired state,
       deployment work, and audit-record inventories. Never record Secret values.
 - [ ] Kubernetes Namespace labels, RoleBindings, Services, NetworkPolicies,
       Gateway resources, storage classes, seccomp profiles, and supporting
       controller or sidecar versions.
 - [ ] PVC names and UIDs, PV names, representative workspace file hashes,
+      saved OpenClaw chat providers and models (including workers),
       session counts, and gateway state. Back up volumes when recovery could
-      require restoring Agent data.
+      require restoring Agent data. For a streamed backup,
+      including after an interruption, require the producer to finish successfully
+      and compare the archive's byte count and SHA-256 digest at both ends.
+      Reject the backup if either differs or the producer failed. Retain
+      partial output and diagnostics.
+- [ ] When recovery needs data from multiple stores, capture the required stores
+      at one consistent point. Include the selected Configuration Driver's
+      backing store when recovery needs current Configuration values. For the
+      Kubernetes Driver, capture the
+      [Configuration ConfigMaps](../../reference/configuration/kubernetes.md)
+      in their tenant storage namespaces using existing authorized access.
+      Pause all relevant writers throughout capture, or use storage tooling
+      that guarantees consistency across those stores. A PostgreSQL recovery
+      window spanning two disk snapshots does not prove their contents agree.
+      Before booking downtime, restore the database, Gateway state, workspaces,
+      and any required Configuration values together on an isolated copy.
+      Before starting restored services, block production traffic and outbound
+      access to production repository, channel, and model providers. A restored
+      worker can otherwise revoke credentials still in use or send live
+      deliveries. Use isolated test endpoints and credentials.
+      If you restored an Agent, compare a nonsecret revision setting with
+      the baseline through the application. PostgreSQL stores immutable
+      revision snapshots that can differ from drafts. Never print or record
+      sensitive Configuration or Secret material. Reopen an existing session,
+      check a known workspace file and record recovery time.
+      For recovery after production writes,
+      [take a fresh archive of the retained candidate database](upgrade-baseline.md).
+- [ ] If you restored a Configuration, keep production blocked. Read it through
+      the application by exact Namespace and Configuration IDs. Compare its
+      generation and a representative nonsecret setting with the baseline.
+      On this copy, use the candidate controller to save representative release
+      settings. Switch to the intended recovery controller. Save those same
+      values and deploy a test Agent from that Configuration.
 - [ ] Authentication origin, cookie domain, auth-secret identity, TLS material,
       bootstrap key storage, service-principal and service-key identities,
       repository registry metadata, broker sessions, and external provider or
       channel grants.
-- [ ] If CredentialSources are enabled, inventory their IDs, status, bindings,
-      and selected Gateway. Record recovery and rotation procedures for the
-      Gateway's separately managed provider credentials without recording values.
-      Updating a Namespace Secret does not update the Gateway's copy. See the
-      [CredentialSource reference](../../reference/credential-sources.md) for
-      the OpenShell Gateway's production limitations.
+- [ ] Inventory Credential Source IDs, status and Agent bindings. Record the
+      selected TokenService and Credential Proxy and which credentials need
+      [re-enrollment](production-upgrade-credentials.md) when upgrading retired Gateway delivery.
+      Keep Slack Channel startup Secrets in the separate channel inventory.
 - [ ] Compare Agent drafts and persisted Preset plugin policies with the
       candidate's [plugin policy contract](../../reference/agent-plugins.md).
-      Resolve unsupported approval fields or values deliberately, including the
-      former `native`, `prompt`, and `approve` values when upgrading to a
-      candidate that rejects them. Verify intended reviewer and approval behavior
+      Resolve unsupported approval fields or values deliberately. Verify
+      intended reviewer and approval behavior
       before deploying those drafts.
 - [ ] If the dedicated Codex Localhost seccomp profile is used, verify its
       artifact and sandbox probe on every eligible node, including replacement
@@ -97,50 +240,31 @@ Create a private evidence directory and record these values before mutation.
       [broker upgrade and recovery procedure](../repository-credentials/installation.md#select-composition-and-network-access).
 - [ ] If a rollout replaces the worker's enabled repository broker, identify
       running Agents with delivered repository sessions. Plan an interruption
-      and authorized replacement revisions for affected Agents, including for a
+      and authorized replacement versions for affected Agents, including for a
       controller-only release. Review their current drafts and required deploy
       grants. Stop if that recovery cannot be performed safely.
 
 ## Assign every surface a disposition
 
-Give every surface the disposition and operator action listed in
-[upgrade surface dispositions](upgrade-dispositions.md), from controller images
-and database migrations to retained volumes and local profile state.
-
-## Remove legacy RWX workspaces
-
-After recording the baseline and completing any required backups above, remove
-legacy RWX development Agents before deploying the RWO-only controller:
-
-1. Inventory Harness workspace PVC access modes and confirm with their Agent
-   owners which legacy RWX-backed Agents can be discarded. Record these as
-   intentional deletions in the inventory.
-2. Using the current compatible OCE version, delete those Agents through OCE and
-   confirm their workspace PVCs are gone. Deleting an Agent also deletes its
-   Gateway state; this transition does not preserve or migrate its data. Keep the
-   old API and worker running for this cleanup, then quiesce them for the upgrade.
-3. Upgrade only after no legacy RWX Harness claims remain. Recreate any needed
-   Agents with new RWO storage.
-
-Do not change PVC access modes in place. The RWO-only version rejects legacy
-RWX claims during reconciliation and final Agent deletion; upgrading first can
-block both redeployment and cleanup. A failed deletion can already have removed
-Gateway state before rejecting the Harness claim; it does not preserve the whole
-Agent. Existing RWO-backed Agents need no recreation.
+Follow the [operator instructions for each surface](upgrade-dispositions.md).
 
 ## Apply the release in dependency order
 
 1. Install cluster prerequisites (on two clusters, upgrade the
-   [execution chart](../../testing/two-cluster-local.md#upgrade-the-execution-chart)
+   [execution chart](../../testing/kubernetes.md#upgrade-the-execution-chart)
    first) and reconcile protected inputs without replacing retained data.
-2. Run the canonical migration preflight. Stop if the history is unsupported or
-   a required quiescence step is unresolved.
-3. Upgrade the controller, worker, and Console. Wait for database migration,
-   bootstrap, authenticated API recovery, and worker readiness. The old API Pod
-   stops first and finishes admitted requests within its 30-second grace
-   ([shutdown timing](../../flows/production-startup.md#4-start-private-api-and-worker-deployments)).
-4. Reconcile persisted resources that startup intentionally preserves, including
-   same-name Presets. Compare complete objects, not only counts or names.
+2. Run the [upgrade preflight](production-upgrade.md#rehearse-before-the-maintenance-window),
+   including the candidate's canonical migration check. Stop on unsupported
+   history or an unresolved required quiescence step.
+3. Upgrade the controller, worker, and Console. The API Pod’s
+   [30-second grace period](../../flows/production-startup.md#4-start-private-api-and-worker-deployments)
+   can expire mid-request. Keep writers paused through recovery. After forced
+   or uncertain shutdown, wait for the database owner to confirm old transactions
+   have ended. Pod removal, drained ingress connections, and migration checks
+   cannot confirm this. Verify migration, bootstrap, authenticated API recovery,
+   and worker readiness.
+4. Reconcile resources that startup preserves. Compare complete objects,
+   including same-name Presets.
 5. Update runtime image selection only when required. Reload API and worker, then
    deploy the recorded running fleet through OCC.
 6. Reconcile external integrations and cluster-owned supporting services.
@@ -153,30 +277,40 @@ Agent. Existing RWO-backed Agents need no recreation.
       expected controller digest; migration history is canonical.
 - [ ] The authenticated Installation and protected startup configuration agree.
       API and worker selected the same Driver identities.
+- [ ] Repeat the [operator access checks](#check-operator-access) before
+      reopening traffic. Include every restarted or replaced ingress instance.
 - [ ] Namespace, Agent, Configuration, Preset, and Secret-metadata inventories
-      contain the expected IDs, accounting for recorded legacy RWX deletions and
-      newly created replacement Agents. IAM, Backend, service-account, deployment-work,
+      contain the expected IDs. IAM, Backend, service-account, deployment-work,
       and audit-record inventories also reconcile. The controller-only helper
-      requests no deployments, but affected Agents' Pods can restart once on the
-      same image; check for revisions affected by broker restart.
+      requests no deployments. Verify readiness after Agent Pod restarts and
+      check any replacement revisions needed after broker restart.
 - [ ] Persisted Preset templates match the intended source definitions. Missing
       defaults were created, intended same-name copies were updated in place,
       and obsolete copies were handled deliberately.
-- [ ] Runtime releases selected new successful revisions. Gateway and Agent Pods
+- [ ] Runtime releases selected new successful versions. Gateway and Agent Pods
       are ready on the requested digest; stopped Agents were not started.
 - [ ] PVC and PV identities, workspace hashes, gateway state, and representative
-      sessions match the baseline for retained Agents. Recreated legacy RWX Agents
-      have new identities and fresh storage; verify their new RWO claims instead.
-- [ ] Authentication, audit, metrics, traces, and alert delivery still reach
-      their sinks.
-- [ ] A real model response succeeds for each execution mode and provider in
-      scope. Startup and Pod readiness alone do not prove model access.
-- [ ] Required Slack or other channel delivery, repository clone or write,
-      plugin tool policy, workspace access, and native admin UI each pass a
-      representative live check. Where plugin approval is required, verify an
-      approval and a denial through the intended reviewer.
-- [ ] Where CredentialSources are enabled, confirm source status and Agent
-      bindings, then verify a real model response through the selected Gateway.
+      sessions match the baseline.
+- [ ] The configured sign-in paths work and expected operations appear in the
+      audit ledger. Check that configured metrics, traces, and test alerts
+      reach their destinations.
+- [ ] Before resuming, compare each idle chat’s selection with the baseline.
+      If Doctor changed the provider, reselect the intended pair.
+- [ ] For each execution mode and provider in use, verify the expected Agent
+      revision, allowed and denied gateway access, and a fresh reply from the
+      intended model provider.
+      For manual checks, follow [production workload verification](production-agents.md#verify-production-workloads).
+- [ ] Run a representative request for each workflow in use and
+      check its result at the destination. Include relevant channel delivery,
+      repository clone or write, plugin tool policy, workspace access, and
+      native admin UI. For installed integrations, verify negotiated
+      capabilities through the authenticated connection, then verify the
+      downstream operation. Where plugin approval is required, verify approval
+      and denial through the intended reviewer. See
+      [workflow verification](production-handoff.md#verify-the-deployed-workflow).
+- [ ] Confirm TokenService Source status, exact operator and Agent grants,
+      and the active revision's bindings. Verify a real model reply through
+      the selected Credential Proxy delivery path.
 - [ ] Evidence contains the before/after inventory, rendered configuration,
       migration receipt, rollout status, deployment results, and any accepted
       exceptions, but no credential values.
@@ -193,6 +327,15 @@ considering rollback. Do not run an older controller against state it cannot
 read. After a partial runtime failure, keep the healthy control plane and recover
 the affected Agents individually. Never delete persistent resources to make the
 upgrade appear clean.
+
+A write can commit after a timeout or HTTP `503`. Once the database owner
+confirms the transaction has ended, check the resource and its
+[audit record](../../flows/audit-ledger.md) with authorized reads. Do not
+retry a committed write. If the outcome remains unknown, keep writers
+paused and do not retry.
+
+If the candidate accepted writes, preserve them before restoring older data and
+reconcile them before reopening traffic, or repair the candidate in place.
 
 ## Related guides
 

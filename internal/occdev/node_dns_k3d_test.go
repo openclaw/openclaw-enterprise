@@ -256,9 +256,9 @@ nameserver 192.168.65.7
 `
 
 func TestPrepareDevelopmentResolverUsesDockerDesktopBridgeResolverOnMacOS(t *testing.T) {
-	// On Docker Desktop, k3d's default node resolver (the host gateway) drops
-	// queries and every image pull times out. The Mac's own resolver, here a VPN
-	// address, may be reachable only from the host, so it must not be used.
+	// On affected Docker Desktop setups, k3d's default node resolver (the host
+	// gateway) drops queries and image pulls time out. The Mac's own resolver,
+	// here a VPN address, may be reachable only from the host.
 	macResolver := map[string]string{"/etc/resolv.conf": "nameserver 198.51.100.53\n"}
 	const composeNodeImage = "docker.io/rancher/k3s:v1.35.8-k3s1"
 	dockerDesktop := `"info --format {{.OperatingSystem}}") echo 'Docker Desktop' ;;
@@ -332,9 +332,8 @@ func TestPrepareDevelopmentResolverUsesDockerDesktopBridgeResolverOnMacOS(t *tes
 		})
 	}
 
-	// Only Docker Desktop's gateway is known to drop node DNS. Other macOS
-	// engines keep k3d's default without running a probe container, which the
-	// fake engine would refuse.
+	// Other macOS engines keep k3d's default without running a probe container,
+	// which the fake engine would refuse.
 	for _, system := range []string{"OrbStack", "Ubuntu 24.04.3 LTS"} {
 		t.Run(system+" keeps k3d's default", func(t *testing.T) {
 			hostResolverFiles(t, "darwin", macResolver)
@@ -390,7 +389,20 @@ func TestPrepareDevelopmentResolverUsesDockerDesktopBridgeResolverOnMacOS(t *tes
 		}
 	})
 
-	// An empty, IPv6-only, or loopback resolv.conf is a failed probe. Returning
+	t.Run("parent cancellation aborts preparation without a fallback warning", func(t *testing.T) {
+		hostResolverFiles(t, "darwin", macResolver)
+		fakeEngine(t, "docker", "")
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		var warnings bytes.Buffer
+		r := &runner{engine: "docker", env: map[string]string{}, opts: Options{Out: io.Discard, Err: &warnings}}
+		args, err := r.prepareDevelopmentResolver(ctx, &developmentState{directory: t.TempDir()}, openShellK3sImage)
+		if !errors.Is(err, context.Canceled) || len(args) != 0 || warnings.Len() != 0 {
+			t.Fatalf("expected cancellation without a resolver or warning: %v %q %q", err, args, warnings.String())
+		}
+	})
+
+	// A resolv.conf with no usable IPv4 address is a failed probe. Returning
 	// "" with a nil error would keep k3d's default and skip the warning.
 	for _, test := range []struct {
 		name, resolvConf string
@@ -407,6 +419,104 @@ func TestPrepareDevelopmentResolverUsesDockerDesktopBridgeResolverOnMacOS(t *tes
 			keptK3dDefault(t, r, args)
 			if !strings.Contains(warnings, "no usable IPv4 nameserver") || !strings.Contains(warnings, "keeping k3d's default") || !strings.Contains(warnings, "OCC_DEVELOPMENT_K3D_DNS_RESOLVER") {
 				t.Fatalf("missing warning: %q", warnings)
+			}
+		})
+	}
+}
+
+func TestPrepareDevelopmentResolverWithInheritedPipes(t *testing.T) {
+	// The fake Docker CLI waits for a helper that inherits both output pipes.
+	// Keep the helper alive until the test releases it, with a finite lifetime
+	// even if the test process itself exits unexpectedly.
+	const holdPipes = `
+		(
+			: > "$HOLDER/ready"
+			i=0
+			while [ ! -f "$HOLDER/release" ] && [ "$i" -lt 300 ]; do
+				/bin/sleep 0.1
+				i=$((i + 1))
+			done
+			exec >/dev/null 2>&1
+			: > "$HOLDER/closed"
+		) &
+		wait ;;
+`
+	for _, test := range []struct {
+		name, script string
+		cancelParent bool
+	}{
+		{"info timeout", `"info --format {{.OperatingSystem}}")` + holdPipes, false},
+		{"run cancellation", `"info --format {{.OperatingSystem}}") echo 'Docker Desktop' ;;
+"run --rm --network bridge --entrypoint cat ` + openShellK3sImage + ` /etc/resolv.conf")` + holdPipes, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			hostResolverFiles(t, "darwin", nil)
+			fakeEngine(t, "docker", test.script)
+			if !test.cancelParent {
+				previous := dockerDesktopProbeTimeout
+				dockerDesktopProbeTimeout = time.Second
+				t.Cleanup(func() { dockerDesktopProbeTimeout = previous })
+			}
+			dir := t.TempDir()
+			waitFor := func(marker string) {
+				t.Helper()
+				deadline := time.Now().Add(5 * time.Second)
+				for {
+					_, err := os.Stat(filepath.Join(dir, marker))
+					if err == nil {
+						return
+					}
+					if !os.IsNotExist(err) || time.Now().After(deadline) {
+						t.Fatalf("waiting for pipe holder %s: %v", marker, err)
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			var warnings bytes.Buffer
+			r := &runner{engine: "docker", env: map[string]string{"HOLDER": dir}, opts: Options{Out: io.Discard, Err: &warnings}}
+			state := &developmentState{directory: dir}
+			var args []string
+			var err error
+			done := make(chan struct{})
+			t.Cleanup(func() {
+				cancel()
+				if writeErr := os.WriteFile(filepath.Join(dir, "release"), nil, 0o600); writeErr != nil {
+					t.Errorf("release pipe holder: %v", writeErr)
+				}
+				<-done
+				if _, statErr := os.Stat(filepath.Join(dir, "ready")); statErr == nil {
+					waitFor("closed")
+				}
+			})
+			go func() {
+				defer close(done)
+				args, err = r.prepareDevelopmentResolver(ctx, state, openShellK3sImage)
+			}()
+			waitFor("ready")
+			if test.cancelParent {
+				cancel()
+			}
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("resolver waited for the helper to close inherited pipes")
+			}
+			if _, statErr := os.Stat(filepath.Join(dir, "closed")); !os.IsNotExist(statErr) {
+				t.Fatalf("expected the helper to still hold the pipes: %v", statErr)
+			}
+			if len(args) != 0 || r.env["K3D_FIX_DNS"] != "" || r.automaticNodeResolver != "" {
+				t.Fatalf("unexpected resolver change: %q %+v", args, r.env)
+			}
+			if _, statErr := os.Stat(filepath.Join(dir, "node-resolv.conf")); !os.IsNotExist(statErr) {
+				t.Fatalf("expected no resolver file: %v", statErr)
+			}
+			if test.cancelParent {
+				if !errors.Is(err, context.Canceled) || warnings.Len() != 0 {
+					t.Fatalf("expected cancellation without a warning: %v %q", err, warnings.String())
+				}
+			} else if err != nil || !strings.Contains(warnings.String(), "timed out after 1s") || !strings.Contains(warnings.String(), "keeping k3d's default") {
+				t.Fatalf("expected timeout fallback: %v %q", err, warnings.String())
 			}
 		})
 	}

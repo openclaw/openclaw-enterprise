@@ -132,8 +132,17 @@ Compare the saved manifest with live OCC resources, including Collector Pods and
 failure remnants. Stop on uncertain identity, ownership or state; follow
 [recovery](demo-cleanup.md#recover-an-incomplete-setup) after interrupted creation.
 
-Use the Kubernetes API's translated IPv4 addresses as `/32` and port in
-`$OBS_FILES/demo.yaml`:
+Before you create `$OBS_FILES/demo.yaml`, read the saved OCC port with
+`yq '.metrics.port' "$OBS_FILES/occ-before.yaml"`. The example uses the
+`occ.metricsPort` default of `9464`. If the saved port differs, add `metricsPort`
+under `occ` alongside `release`. Set it to the number that `yq` prints.
+
+In `demo.yaml`, give each translated Kubernetes API IPv4 address a `/32` suffix.
+Set `cluster.port` to the actual API endpoint port. The chart defaults to `443`
+and the example uses `6443`.
+
+Write both demo ports as decimal integers from 1 through 65535 with no leading
+zero. Helm rejects the string `"010"` before it changes the policy.
 
 ```yaml
 occ:
@@ -169,13 +178,6 @@ After you update the checkout for an OCC upgrade, rerun this block to pick up
 dashboard and NetworkPolicy changes. A changed configuration restarts Prometheus,
 Grafana, and Loki: their disposable data is lost, and a `kubectl port-forward` to
 Grafana stops working until you start it again.
-
-`cluster.port` and `occ.metricsPort` must be decimal integers from 1 through
-65535 with no leading zero. Defaults are 443 and 9464. A saved string such as
-`"010"` used to install, and Kubernetes applied port 8. Upgrade now rejects that
-spelling before it changes the policy. Set the field to the applied decimal,
-`8` in that example, and rerun the block; the NetworkPolicy port stays 8. See
-the [port notice](../deploy/breaking-changes-archive.md#2026-10-12-demo-networkpolicy-ports-must-be-canonical-decimals).
 
 For a custom release, read its generated Service names with
 `helm get manifest RELEASE -n NAMESPACE` before adapting the port-forward command
@@ -224,9 +226,7 @@ If Secret creation fails, the first may exist. Follow
 
 Create `$OBS_FILES/occ-demo.yaml` from saved values. Replace selector maps because
 Helm merges overlays and can retain old labels. Keep `occ-before.yaml` unchanged
-for restoration. This enables metrics at their existing port; if it is not 9464,
-match demo `occ.metricsPort` to `metrics.port`. Write that port as a decimal
-with no leading zero.
+for restoration. This block enables metrics on the saved port.
 
 ```bash
 (
@@ -426,6 +426,6 @@ Except for a demo install wait timeout (see above), do not rerun failed or inter
 
 ## Remove only the demo
 
-Redirect external Collectors away from Loki first. [Remove only the demo](demo-cleanup.md#remove-only-the-demo) restores the saved OCC revision and verifies the Collector state.
+Redirect external Collectors away from Loki first. [Remove only the demo](demo-cleanup.md#remove-only-the-demo) restores the saved OCC Helm revision and verifies the Collector state.
 
-See [observability acceptance](../../testing/metrics.md#kubernetes-observability-acceptance) for local and CI proof.
+See [observability acceptance](../../testing/local.md#kubernetes-observability-acceptance) for local and CI proof.

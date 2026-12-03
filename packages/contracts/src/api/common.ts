@@ -1,5 +1,13 @@
 import { Type } from "typebox";
 import {
+  maxRepositoryNetworkGrants,
+  repositoryNetworkGrantPattern,
+} from "../repository-network-policy.ts";
+import {
+  DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
+  DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN,
+} from "../secret-bindings.ts";
+import {
   BACKEND_ID_MAX_CHARACTERS,
   BACKEND_ID_PATTERN,
   NAME_MAX_CHARACTERS,
@@ -22,10 +30,18 @@ const UUID_V4 = "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]
 export const InstallationId = Type.String({ pattern: `^ins_${UUID_V4}$` });
 export const NamespaceId = Type.String({ pattern: `^ns_${UUID_V4}$` });
 export const PresetId = Type.String({ pattern: `^pre_${UUID_V4}$` });
+export const ConnectionTemplateId = Type.String({
+  pattern: `^ctp_${UUID_V4}$`,
+});
+export const ModelProviderId = Type.String({
+  pattern: `^mpr_${UUID_V4}$`,
+});
 export const ConfigurationId = Type.String({ pattern: `^cfg_${UUID_V4}$` });
 export const ServiceAccountId = Type.String({ pattern: `^sa_${UUID_V4}$` });
 export const SecretId = Type.String({ pattern: `^sec_${UUID_V4}$` });
+export const DeviceAuthorizationSessionId = Type.String({ pattern: `^sec_${UUID_V4}$` });
 export const CredentialSourceId = Type.String({ pattern: `^cs_${UUID_V4}$` });
+export const CredentialClientId = Type.String({ pattern: `^ccr_${UUID_V4}$` });
 export const IAMRoleId = Type.String({ minLength: 1, maxLength: 200 });
 export const IAMAccessBindingId = Type.String({ minLength: 1, maxLength: 200 });
 export const IAMServicePrincipalId = Type.String({ minLength: 1, maxLength: 200 });
@@ -47,6 +63,75 @@ export const AgentProvisioningWorkId = Type.String({
   maxLength: 200,
   pattern: "^[A-Za-z0-9._~:@/-]{1,200}$",
 });
+export const HarnessSettings = Type.Record(Type.String(), Type.Unknown(), {
+  description: "Nonsecret settings owned and validated by the selected Compute Driver.",
+});
+export const RevisionHarnessSchema = Type.Object(
+  {
+    id: Type.String({ minLength: 1 }),
+    version: Type.String({ minLength: 1 }),
+    mode: HarnessExecutionModeSchema,
+    modelProviderId: Type.Optional(ModelProviderId),
+    overrides: HarnessSettings,
+    configuration: HarnessSettings,
+  },
+  { additionalProperties: false },
+);
+export const SandboxPolicyVersion = Type.Integer({ minimum: 1, maximum: 2147483647 });
+export const AgentDeploymentBody = Type.Object(
+  {
+    harnessOverrides: Type.Optional(HarnessSettings),
+    expectedRepositoryPolicyVersion: Type.Optional(
+      Type.Union([SandboxPolicyVersion, Type.Null()], {
+        description:
+          "Send the reviewed networking policy version to require a saved repository policy at that version. Send null to require no saved repository policy. Omit to skip this check. A version or a saved repository policy requires SandboxPolicy read. An authorized mismatch returns HTTP 409.",
+      }),
+    ),
+  },
+  { additionalProperties: false },
+);
+export const AgentStopQuery = Type.Object(
+  { expectedActiveRevisionId: Type.Optional(RevisionId) },
+  { additionalProperties: false },
+);
+export const FirstDeploymentIntent = Type.Object(
+  {
+    key: Type.String({ minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._~-]*$" }),
+    expectedConfigurationId: ConfigurationId,
+    expectedGeneration: ConfigurationGeneration,
+    harnessOverrides: AgentDeploymentBody.properties.harnessOverrides,
+  },
+  { additionalProperties: false },
+);
+
+// Decimal strings below the maximum either have fewer digits or first differ at
+// one position with a smaller digit. Keep the wire bound tied to the numeric bound.
+const maximumGeneration = String(Number.MAX_SAFE_INTEGER);
+const generationPrefixes = [...maximumGeneration].flatMap((digit, index) => {
+  const minimum = index === 0 ? 1 : 0;
+  const maximum = Number(digit) - 1;
+  return maximum < minimum
+    ? []
+    : [
+        `${maximumGeneration.slice(0, index)}[${minimum}-${maximum}][0-9]{${maximumGeneration.length - index - 1}}`,
+      ];
+});
+// Unlike $, the final assertion also rejects a trailing newline.
+const generationPattern = `^(?:[1-9][0-9]{0,${maximumGeneration.length - 2}}|${generationPrefixes.join("|")}|${maximumGeneration})(?![\\s\\S])`;
+
+/** Path values stay text until the handler converts the validated decimal generation. */
+export const FirstDeploymentRecoveryTuple = Type.Object(
+  {
+    key: FirstDeploymentIntent.properties.key,
+    expectedConfigurationId: ConfigurationId,
+    expectedGeneration: Type.String({
+      pattern: generationPattern,
+      maxLength: maximumGeneration.length,
+    }),
+  },
+  { additionalProperties: false },
+);
+
 export const BackendId = Type.String({
   minLength: 1,
   maxLength: BACKEND_ID_MAX_CHARACTERS,
@@ -169,7 +254,7 @@ export const ServiceAccountDeleteQuery = Type.Object(
     force: Type.Optional(
       Type.Union([Type.Literal("true"), Type.Literal("false")], {
         description:
-          "`true` deletes an account whose issued access token no ChatGPT Backend can revoke, and leaves the token for an administrator to revoke at the provider. With a ChatGPT Backend configured it is ignored and the token is revoked as usual.",
+          "`true` deletes an account whose issued access token no ChatGPT Backend can revoke, and leaves the token for a ChatGPT workspace administrator to revoke at the provider. With a ChatGPT Backend configured it is ignored and the token is revoked as usual.",
       }),
     ),
   },
@@ -225,6 +310,31 @@ export const AgentRuntimeLogsQuery = Type.Object(
       Type.Union([Type.Literal("true"), Type.Literal("false")], {
         description:
           "`true` returns the last 1000 lines as a text/plain attachment and is audited per download; it cannot be combined with `cursor`.",
+      }),
+    ),
+  },
+  { additionalProperties: false },
+);
+
+/**
+ * Query strings are not coerced; `limit` is exact decimal text. The cursor holds only the
+ * revision number the next page starts below (at most 15 digits, so always a safe integer). It
+ * needs no signature: every listed revision is still authorized one by one, and the server only
+ * issues a cursor naming a revision the caller can read.
+ */
+export const AgentRevisionListQuery = Type.Object(
+  {
+    limit: Type.Optional(
+      Type.String({
+        pattern: "^(?:[1-9][0-9]?|100)$",
+        description: "Agent revisions per page, 1 to 100; default 50.",
+      }),
+    ),
+    cursor: Type.Optional(
+      Type.String({
+        maxLength: 32,
+        pattern: "^v1\\.[1-9][0-9]{0,14}$",
+        description: "Opaque cursor from `meta.nextCursor` of the previous page.",
       }),
     ),
   },
@@ -294,22 +404,34 @@ export const HarnessAuthBindingSchema = Type.Union([
     { additionalProperties: false },
   ),
   Type.Object(
-    { method: Type.Literal("oauth"), source: SecretReference },
-    { additionalProperties: false },
-  ),
-  Type.Object(
     { method: Type.Literal("credential_source"), sourceId: CredentialSourceId },
     { additionalProperties: false },
   ),
 ]);
 
+export const MAX_AGENT_CREDENTIAL_SOURCES = 64;
+
+export const DirectCredentialEnvironment = Type.String({
+  minLength: 1,
+  maxLength: DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
+  pattern: DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN.source,
+  description:
+    "Caller-chosen placeholder environment variable name for a direct template-associated Credential Source. Must match ^[A-Z][A-Z0-9_]*$, be at most 128 characters, and avoid reserved runtime, OS, and driver variable names.",
+});
+
 export const AgentCredentialSourcesSchema = Type.Array(
-  Type.Object({ sourceId: CredentialSourceId }, { additionalProperties: false }),
+  Type.Object(
+    {
+      sourceId: CredentialSourceId,
+      environment: Type.Optional(DirectCredentialEnvironment),
+    },
+    { additionalProperties: false },
+  ),
   {
-    maxItems: 8,
+    maxItems: MAX_AGENT_CREDENTIAL_SOURCES,
     uniqueItems: true,
     description:
-      "Every credential source the Agent uses, at each source's endpoints. A credential-source harnessAuth names one entry. The selected Credential Gateway injects them at deployment; the Agent never receives their values.",
+      "Credential Source bindings selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. Direct template-associated Sources include a placeholder environment variable name. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
   },
 );
 
@@ -332,11 +454,12 @@ export const CredentialSourceType = Type.String({
   minLength: 1,
   maxLength: 64,
   pattern: "^[a-z][a-z0-9-]{0,63}$",
-  description: "Source type from the selected Credential Gateway catalog, for example `openai`.",
+  description:
+    "Source type accepted by the Driver registering the credential, for example `openai`.",
 });
 
 export const CredentialSourceConfig = Type.Record(
-  CredentialSourceFieldName,
+  Type.String(),
   Type.String({ minLength: 1, maxLength: 2048 }),
   {
     maxProperties: 32,
@@ -357,17 +480,10 @@ export const CreateCredentialSourceBody = Type.Object(
     config: Type.Optional(CredentialSourceConfig),
     secrets: Type.Optional(CredentialSourceSecrets),
   },
-  { additionalProperties: false },
-);
-
-export const UpdateCredentialSourceBody = Type.Object(
-  {
-    secrets: Type.Optional(CredentialSourceSecrets),
-  },
   {
     additionalProperties: false,
     description:
-      "Re-reads the source's Secret values, or those of replacement Secret references, and updates the Credential Gateway copy. A refresh token field (`refresh_token` of `oauth2-refresh-token`) must reference a new Secret. Non-secret config is immutable.",
+      "Register a prepared or credential-free Source offered by the selected Credential Proxy.",
   },
 );
 
@@ -380,11 +496,14 @@ export const SecretDelivery = Type.Object(
 );
 
 export const SecretBinding = Type.Object(
-  { source: SecretReference, delivery: Type.Optional(SecretDelivery) },
+  {
+    source: Type.Union([SecretReference, CredentialSourceReference]),
+    delivery: Type.Optional(SecretDelivery),
+  },
   {
     additionalProperties: false,
     description:
-      'Maps one destination environment variable to one exact Secret reference. Optional `delivery` defaults to `{ "type": "env" }` during admission.',
+      'Maps one destination environment variable to one exact Namespace Secret or static CredentialSource reference. Optional `delivery` defaults to `{ "type": "env" }` during admission.',
   },
 );
 
@@ -431,86 +550,76 @@ export const DiscoverAgentModelsBody = Type.Object(
   { additionalProperties: false },
 );
 
-const PluginDiscoveryAccessToken = Type.String({
-  minLength: 1,
-  maxLength: 16384,
-  pattern: "\\S",
-  writeOnly: true,
-});
+export const PluginCatalogHarnessId = Type.Union([Type.Literal("openclaw"), Type.Literal("codex")]);
+
+const PluginCatalogPageFields = {
+  harnessId: PluginCatalogHarnessId,
+  cursor: Type.Optional(Type.String({ minLength: 1, maxLength: 8192 })),
+  q: Type.Optional(Type.String({ maxLength: 1024 })),
+};
+const PluginCatalogDetailsFields = {
+  harnessId: PluginCatalogHarnessId,
+  pluginId: Type.String({ minLength: 1, maxLength: 256 }),
+};
 
 // At most one credential source is accepted; the selected Driver determines whether it is required.
 export const DiscoverAgentPluginsBody = Type.Union([
   Type.Object(
-    {
-      oauthLogin: SecretReference,
-      cursor: Type.Optional(Type.String({ minLength: 1, maxLength: 8192 })),
-      q: Type.Optional(Type.String({ maxLength: 1024 })),
-    },
+    { ...PluginCatalogPageFields, credentialSource: CredentialSourceReference },
     { additionalProperties: false },
   ),
-  Type.Object(
-    {
-      cursor: Type.Optional(Type.String({ minLength: 1, maxLength: 8192 })),
-      q: Type.Optional(Type.String({ maxLength: 1024 })),
-    },
-    { additionalProperties: false },
-  ),
-  Type.Object(
-    {
-      accessToken: PluginDiscoveryAccessToken,
-      cursor: Type.Optional(Type.String({ minLength: 1, maxLength: 8192 })),
-      q: Type.Optional(Type.String({ maxLength: 1024 })),
-    },
-    { additionalProperties: false },
-  ),
-  Type.Object(
-    {
-      secretRef: SecretReference,
-      cursor: Type.Optional(Type.String({ minLength: 1, maxLength: 8192 })),
-      q: Type.Optional(Type.String({ maxLength: 1024 })),
-    },
-    { additionalProperties: false },
-  ),
+  Type.Object(PluginCatalogPageFields, { additionalProperties: false }),
 ]);
 
 export const DiscoverAgentPluginDetailsBody = Type.Union([
   Type.Object(
-    { oauthLogin: SecretReference, pluginId: Type.String({ minLength: 1, maxLength: 256 }) },
-    { additionalProperties: false },
-  ),
-  Type.Object(
-    { pluginId: Type.String({ minLength: 1, maxLength: 256 }) },
-    { additionalProperties: false },
-  ),
-  Type.Object(
     {
-      accessToken: PluginDiscoveryAccessToken,
-      pluginId: Type.String({ minLength: 1, maxLength: 256 }),
+      ...PluginCatalogDetailsFields,
+      managedConnection: Type.Object(
+        { slot: Type.String({ minLength: 1, maxLength: 64 }), sourceId: CredentialSourceId },
+        { additionalProperties: false },
+      ),
     },
     { additionalProperties: false },
   ),
   Type.Object(
-    { secretRef: SecretReference, pluginId: Type.String({ minLength: 1, maxLength: 256 }) },
+    { ...PluginCatalogDetailsFields, credentialSource: CredentialSourceReference },
     { additionalProperties: false },
   ),
+  Type.Object(PluginCatalogDetailsFields, { additionalProperties: false }),
 ]);
 
 export const DiscoverSavedAgentPluginsBody = Type.Object(
   {
-    oauthLogin: Type.Optional(SecretReference),
+    credentialSource: Type.Optional(CredentialSourceReference),
     cursor: Type.Optional(Type.String({ minLength: 1, maxLength: 8192 })),
     q: Type.Optional(Type.String({ maxLength: 1024 })),
   },
   { additionalProperties: false },
 );
 
-export const DiscoverSavedAgentPluginDetailsBody = Type.Object(
-  {
-    pluginId: Type.String({ minLength: 1, maxLength: 256 }),
-    oauthLogin: Type.Optional(SecretReference),
-  },
-  { additionalProperties: false },
-);
+export const DiscoverSavedAgentPluginDetailsBody = Type.Union([
+  Type.Object(
+    {
+      pluginId: Type.String({ minLength: 1, maxLength: 256 }),
+      credentialSource: Type.Optional(CredentialSourceReference),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      pluginId: Type.String({ minLength: 1, maxLength: 256 }),
+      managedConnection: Type.Object(
+        {
+          slot: Type.String({ minLength: 1, maxLength: 64 }),
+          sourceId: CredentialSourceId,
+        },
+        { additionalProperties: false },
+      ),
+    },
+    { additionalProperties: false },
+  ),
+]);
 
 export const PermissionActionSchema = Type.Union([
   Type.Literal("create"),
@@ -521,6 +630,10 @@ export const PermissionActionSchema = Type.Union([
   Type.Literal("operate"),
   Type.Literal("administer"),
   Type.Literal("read_logs"),
+  Type.Literal("manage_policy"),
+  Type.Literal("read_audit"),
+  Type.Literal("publish_plugins"),
+  Type.Literal("read_audit_content"),
 ]);
 
 export const ResourceKindSchema = Type.Union([
@@ -533,6 +646,7 @@ export const ResourceKindSchema = Type.Union([
   Type.Literal("agent"),
   Type.Literal("agent_revision"),
   Type.Literal("credential_source"),
+  Type.Literal("sandbox_policy"),
 ]);
 
 export const NamespacePolicyResourceKindSchema = Type.Union([
@@ -541,6 +655,7 @@ export const NamespacePolicyResourceKindSchema = Type.Union([
   Type.Literal("agent_revision"),
   Type.Literal("configuration"),
   Type.Literal("credential_source"),
+  Type.Literal("sandbox_policy"),
   Type.Literal("preset"),
   Type.Literal("secret"),
   Type.Literal("service_account"),
@@ -582,17 +697,24 @@ export const CreateConfigurationBody = Type.Object(
 );
 
 export const UpdateConfigurationBody = Type.Object(
-  { values: ConfigurationValues, secretBindings: Type.Optional(SecretBindings) },
+  {
+    values: ConfigurationValues,
+    secretBindings: Type.Optional(SecretBindings),
+    expectedGeneration: Type.Optional(
+      Type.Integer({
+        minimum: 1,
+        maximum: Number.MAX_SAFE_INTEGER,
+        description:
+          "The generation this update replaces, from the caller's last read. A Configuration at another generation refuses the update with 409 and an `/expectedGeneration` detail, and keeps its content. Omitted, the update replaces whatever generation is current.",
+      }),
+    ),
+  },
   { additionalProperties: false },
 );
 
 export const ServiceAccountCredentialSchema = Type.Object(
   {
-    kind: Type.Union([
-      Type.Literal("api_key"),
-      Type.Literal("access_token"),
-      Type.Literal("oauth_access_token"),
-    ]),
+    kind: Type.Union([Type.Literal("api_key"), Type.Literal("oauth_access_token")]),
     secretRef: Type.Object(
       {
         name: Type.String({
@@ -641,21 +763,25 @@ export const RepositoryBindingSelectionSchema = Type.Object(
   { additionalProperties: false },
 );
 
-export const RepositoryBindingRequestsSchema = Type.Array(RepositoryBindingRequestSchema, {
-  maxItems: 16,
-  description:
-    "Requested repository references and optional profiles. Omission means no bindings on create and preserves bindings on update; an empty update clears bindings. Admission requires unique repository references.",
-});
-
 export const RepositoryAccessSchema = Type.Object(
   {
     defaultProfile: RepositoryBindingSelector,
-    repositories: Type.Array(RepositoryBindingRequestSchema, { maxItems: 16 }),
+    githubAppClientId: Type.Optional(CredentialClientId),
+    repositories: Type.Array(
+      Type.Object(
+        {
+          ...RepositoryBindingRequestSchema.properties,
+          access: Type.Optional(Type.Union([Type.Literal("read"), Type.Literal("write")])),
+        },
+        { additionalProperties: false },
+      ),
+      { maxItems: 16 },
+    ),
   },
   {
     additionalProperties: false,
     description:
-      "Desired repository access. Each omitted repository profile inherits defaultProfile; explicit profiles remain overrides. Mutually exclusive with repositoryBindings in create, provision, and update requests.",
+      "Desired repository access. An omitted profile inherits defaultProfile. When githubAppClientId is set, use the github-repository profile and specify read or write access for every repository. Deploy resolves a finite installation Source.",
   },
 );
 
@@ -663,6 +789,36 @@ export const RepositoryBindingSelectionsSchema = Type.Array(RepositoryBindingSel
   minItems: 1,
   maxItems: 16,
 });
+
+export const GatewayManagedModeSchema = Type.Boolean({
+  description:
+    "Whether OCE restricts Gateway-local administration. Defaults on when the selected Compute Driver supports it, otherwise off. Changing the setting requires Installation administer permission and takes effect on deployment.",
+});
+
+export const AgentNetworkProxySchema = Type.Object(
+  {
+    url: Type.String({
+      minLength: 1,
+      maxLength: 2048,
+      description:
+        "HTTP or HTTPS upstream endpoint for Gateway channel traffic only. Do not include credentials.",
+    }),
+    credentialSecretId: Type.Optional(SecretId),
+  },
+  { additionalProperties: false },
+);
+
+export const RepositoryNetworkGrantSchema = Type.Object(
+  {
+    repository: Type.String({
+      pattern: repositoryNetworkGrantPattern.source,
+      description: "Canonical lowercase GitHub owner/name without a .git suffix.",
+      not: { type: "string", pattern: "\\.git$|\\s" },
+    }),
+    access: Type.Union([Type.Literal("read"), Type.Literal("write")]),
+  },
+  { additionalProperties: false },
+);
 
 export const CreateAgentBody = Type.Object(
   {
@@ -679,15 +835,31 @@ export const CreateAgentBody = Type.Object(
     ),
     workspaceDefaultsId: Type.Optional(Type.String({ pattern: "^[a-f0-9]{64}$" })),
     name: Name,
+    modelProviderId: Type.Optional(ModelProviderId),
     configurationId: ConfigurationId,
+    nativeAdmin: Type.Optional(
+      Type.Boolean({
+        description:
+          "Enable Agent browser access with server-derived settings. Requires Configuration update permission, expectedConfigurationGeneration, and an unreferenced Configuration. Chat requires Agent operate; full administration requires Agent administer.",
+      }),
+    ),
+    expectedConfigurationGeneration: Type.Optional(ConfigurationGeneration),
     backendId: Type.Optional(Type.Union([BackendId, Type.Null()])),
     harnessAuth: Type.Optional(Type.Union([HarnessAuthBindingSchema, Type.Null()])),
     credentialSources: Type.Optional(AgentCredentialSourcesSchema),
     executionMode: Type.Optional(HarnessExecutionModeSchema),
+    gatewayManagedMode: Type.Optional(GatewayManagedModeSchema),
+    networkProxy: Type.Optional(AgentNetworkProxySchema),
     plugins: Type.Optional(Type.Ref("PluginDesiredState")),
     pluginApprovers: Type.Optional(Type.Ref("PluginApprovers")),
-    repositoryBindings: Type.Optional(RepositoryBindingRequestsSchema),
     repositoryAccess: Type.Optional(RepositoryAccessSchema),
+    repositoryNetworkPolicy: Type.Optional(
+      Type.Array(RepositoryNetworkGrantSchema, {
+        description:
+          "Save the initial GitHub grants on this draft atomically. Requires permission to enable editing, save and read the Agent networking policy. Omit for ordinary profile access.",
+        maxItems: maxRepositoryNetworkGrants,
+      }),
+    ),
   },
   { additionalProperties: false },
 );
@@ -704,50 +876,170 @@ export const ProvisionAgentConfigurationBody = Type.Object(
 export const ProvisionAgentBody = Type.Object(
   {
     requestId: RequestId,
+    nativeAdmin: Type.Optional(
+      Type.Boolean({
+        description:
+          "Opt in to native admin UI access on this Agent's exact OCE HTTPS origin before its first deployment. Requires native admin access enabled on the Installation. Defaults to false.",
+      }),
+    ),
     initialWorkspaceFiles: Type.Optional(CreateAgentBody.properties.initialWorkspaceFiles),
     workspaceDefaultsId: Type.Optional(CreateAgentBody.properties.workspaceDefaultsId),
     name: Name,
     configuration: ProvisionAgentConfigurationBody,
+    modelProviderId: Type.Optional(ModelProviderId),
     backendId: Type.Optional(Type.Union([BackendId, Type.Null()])),
     harnessAuth: Type.Optional(
       Type.Union([HarnessAuthBindingSchema, Type.Null()], {
         description:
-          "Dedicated Harness authentication, required. Omitted, null, `runtime` and `credential_source` are refused with 400 INVALID_REQUEST; for a credential source, create the Agent with the source, then deploy it.",
+          "Dedicated Harness authentication, required. Omitted, null and `runtime` are refused with 400 INVALID_REQUEST. A model `credential_source` must be ready and operable by the caller. TokenService Sources require direct Agent creation; guided provisioning returns 409.",
       }),
     ),
     executionMode: Type.Optional(HarnessExecutionModeSchema),
+    gatewayManagedMode: Type.Optional(GatewayManagedModeSchema),
+    networkProxy: Type.Optional(AgentNetworkProxySchema),
     plugins: Type.Optional(Type.Ref("PluginDesiredState")),
     pluginApprovers: Type.Optional(Type.Ref("PluginApprovers")),
-    repositoryBindings: Type.Optional(RepositoryBindingRequestsSchema),
     repositoryAccess: Type.Optional(RepositoryAccessSchema),
+  },
+  { additionalProperties: false },
+);
+
+export const ValidateAgentCreateBody = Type.Object(
+  {
+    modelProviderId: Type.Optional(ModelProviderId),
+    name: Type.Optional(
+      Type.String({
+        minLength: 1,
+        maxLength: NAME_MAX_CHARACTERS,
+        pattern: PLAIN_TEXT_PATTERN,
+        description:
+          "The Agent name create will use. A name that another Agent in the Namespace has is refused with create's `409`.",
+      }),
+    ),
+    initialWorkspaceFiles: Type.Optional(CreateAgentBody.properties.initialWorkspaceFiles),
+    configuration: Type.Object(
+      {
+        kind: ConfigurationKindSchema,
+        values: ConfigurationValues,
+        secretBindings: Type.Optional(SecretBindings),
+      },
+      {
+        additionalProperties: false,
+        description:
+          "The Agent Configuration the caller will save, not yet saved. With `secretBindings`, a channel credential reference without a binding is refused where Configuration create refuses it (the bundled Kubernetes Compute); the bound Secrets are not read. Without them, that check is skipped.",
+      },
+    ),
+    executionMode: Type.Optional(HarnessExecutionModeSchema),
+    gatewayManagedMode: Type.Optional(GatewayManagedModeSchema),
+    networkProxy: Type.Optional(AgentNetworkProxySchema),
+    plugins: Type.Optional(Type.Ref("PluginDesiredState")),
+    pluginApprovers: Type.Optional(Type.Ref("PluginApprovers")),
+    harnessAuth: Type.Optional(
+      Type.Union(
+        [
+          HarnessAuthBindingSchema,
+          Type.Object(
+            { method: Type.Union([Type.Literal("api_key"), Type.Literal("codex_pat")]) },
+            { additionalProperties: false },
+          ),
+          Type.Null(),
+        ],
+        {
+          description:
+            "The Harness authentication Agent create will name, so Agent save's check of it against the execution mode and Compute settings runs here too. For a Secret the caller saves next, send only its `method`. The Secret and credential source are not read; omitted or null skips this check.",
+        },
+      ),
+    ),
   },
   { additionalProperties: false },
 );
 
 export const UpdateAgentBody = Type.Object(
   {
-    configurationId: ConfigurationId,
+    repositoryStandingApproval: Type.Optional(
+      Type.Union([
+        Type.Object(
+          {
+            repositoryRef: Type.String({ pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" }),
+            approvalId: Type.String({ pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" }),
+            approved: Type.Literal(true),
+            duration: Type.Literal("until-removed"),
+            expectedScopeFingerprint: Type.String({ pattern: "^[a-f0-9]{64}$" }),
+          },
+          { additionalProperties: false },
+        ),
+        Type.Object(
+          {
+            repositoryRef: Type.String({ pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" }),
+            approvalId: Type.String({ pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" }),
+            approved: Type.Literal(false),
+            expectedGeneration: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
+          },
+          { additionalProperties: false },
+        ),
+      ]),
+    ),
+    modelProviderId: Type.Optional(Type.Union([ModelProviderId, Type.Null()])),
+    configurationId: Type.Optional(ConfigurationId),
     backendId: Type.Optional(Type.Union([BackendId, Type.Null()])),
     harnessAuth: Type.Optional(Type.Union([HarnessAuthBindingSchema, Type.Null()])),
     credentialSources: Type.Optional(AgentCredentialSourcesSchema),
     executionMode: Type.Optional(HarnessExecutionModeSchema),
+    gatewayManagedMode: Type.Optional(GatewayManagedModeSchema),
+    networkProxy: Type.Optional(Type.Union([AgentNetworkProxySchema, Type.Null()])),
     plugins: Type.Optional(Type.Ref("PluginDesiredState")),
     pluginApprovers: Type.Optional(Type.Union([Type.Ref("PluginApprovers"), Type.Null()])),
-    repositoryBindings: Type.Optional(RepositoryBindingRequestsSchema),
     repositoryAccess: Type.Optional(RepositoryAccessSchema),
   },
-  { additionalProperties: false },
+  {
+    additionalProperties: false,
+    anyOf: [
+      { required: ["configurationId"] },
+      { required: ["gatewayManagedMode"] },
+      { required: ["networkProxy"] },
+      { required: ["modelProviderId"] },
+    ],
+  },
 );
 
+const ChannelDirectoryContextKeyPattern = "^[a-zA-Z][a-zA-Z0-9_]{0,63}$";
+// Type.Record with a key pattern does not refuse other keys; name both rules explicitly.
+const ChannelDirectoryContext = Type.Unsafe<Record<string, string>>({
+  type: "object",
+  description: "Nonsecret lookup fields that the provider's Channel Driver declares.",
+  maxProperties: 8,
+  propertyNames: { pattern: ChannelDirectoryContextKeyPattern },
+  additionalProperties: false,
+  patternProperties: {
+    [ChannelDirectoryContextKeyPattern]: Type.String({
+      minLength: 1,
+      maxLength: 200,
+      pattern: "^[^\\u0000-\\u001f\\u007f]+$",
+    }),
+  },
+});
+
 const ChannelDirectoryLookupFields = {
-  secretId: SecretId,
+  sourceId: CredentialSourceId,
+  provider: Type.Optional(
+    Type.String({
+      minLength: 1,
+      maxLength: 64,
+      pattern: "^[a-z][a-z0-9_-]*$",
+      description:
+        "Channel provider whose installed Channel Driver serves the lookup. Omitted means `slack`.",
+    }),
+  ),
+  context: Type.Optional(ChannelDirectoryContext),
   kind: Type.Union([Type.Literal("users"), Type.Literal("channels")]),
   query: Type.Optional(Type.String({ maxLength: 200, pattern: "^[^\\u0000]*$" })),
   cursor: Type.Optional(Type.String({ minLength: 1, maxLength: 2048, pattern: "^[^\\u0000]*$" })),
 };
 
 const ChannelDirectoryHydrationFields = {
-  secretId: SecretId,
+  sourceId: CredentialSourceId,
+  provider: ChannelDirectoryLookupFields.provider,
+  context: ChannelDirectoryLookupFields.context,
   kind: Type.Union([Type.Literal("users"), Type.Literal("channels")]),
   ids: Type.Array(
     Type.String({ minLength: 1, maxLength: 200, pattern: "^[^\\u0000-\\u001f\\u007f]+$" }),
@@ -805,6 +1097,8 @@ export const ERROR_DETAIL_CODES = Object.freeze([
   "INVALID_VALUE",
   "TOO_LONG",
   "TOO_DEEP",
+  "INVALID_RANGE",
+  "OUTSIDE_CEILING",
 ] as const);
 
 export const ERROR_CODES = Object.freeze([
@@ -820,12 +1114,17 @@ export const ERROR_CODES = Object.freeze([
   "NAMESPACE_NOT_EMPTY",
   "PAYLOAD_TOO_LARGE",
   "UNSUPPORTED_MEDIA_TYPE",
+  "RATE_LIMITED",
   "UNKNOWN_OUTCOME",
   "NOT_IMPLEMENTED",
   "INTERNAL_ERROR",
   "DEPENDENCY_UNAVAILABLE",
   "CREDENTIAL_GATEWAY_NOT_CONFIGURED",
   "CREDENTIAL_WITHDRAWAL_IN_PROGRESS",
+  "CREDENTIAL_TOKEN_UNSETTLED",
+  "SANDBOX_POLICY_PROTECTED_EXECUTION",
+  "REPOSITORY_GIT_SENDER_UNQUALIFIED",
+  "REPOSITORY_GIT_PROFILE_UNSUPPORTED",
   "SERVICE_ACCOUNT_DRIVER_NOT_CONFIGURED",
   "REPOSITORY_OPTIONS_UNAVAILABLE",
   "MODEL_DISCOVERY_CREDENTIALS_REJECTED",
@@ -848,6 +1147,7 @@ export const ERROR_CODES = Object.freeze([
   "RUNTIME_LOGS_CURSOR_INVALID",
   "RUNTIME_LOGS_POD_INVALID",
   "RUNTIME_LOGS_SOURCE_UNAVAILABLE",
+  "NATIVE_ADMIN_RETURN_RATE_LIMITED",
   "RUNTIME_LOGS_RATE_LIMITED",
   "RUNTIME_LOGS_CLUSTER_RBAC",
   "RUNTIME_LOGS_SANDBOX_NOT_FOUND",
@@ -859,6 +1159,7 @@ export const ERROR_CODES = Object.freeze([
 
 export const ErrorDetail = Type.Object(
   {
+    message: Type.Optional(Type.String({ maxLength: 512 })),
     path: Type.String({
       maxLength: 512,
       pattern: "^(?:/(?:[^~/]|~0|~1)*)*$",
@@ -871,6 +1172,8 @@ export const ErrorDetail = Type.Object(
       Type.Literal("INVALID_VALUE"),
       Type.Literal("TOO_LONG"),
       Type.Literal("TOO_DEEP"),
+      Type.Literal("INVALID_RANGE"),
+      Type.Literal("OUTSIDE_CEILING"),
     ]),
   },
   { additionalProperties: false },
@@ -893,17 +1196,33 @@ export const ErrorResponse = Type.Object(
           Type.Literal("NAMESPACE_NOT_EMPTY"),
           Type.Literal("PAYLOAD_TOO_LARGE"),
           Type.Literal("UNSUPPORTED_MEDIA_TYPE"),
+          Type.Literal("RATE_LIMITED"),
           Type.Literal("UNKNOWN_OUTCOME"),
           Type.Literal("NOT_IMPLEMENTED"),
           Type.Literal("INTERNAL_ERROR"),
           Type.Literal("DEPENDENCY_UNAVAILABLE"),
           Type.Literal("CREDENTIAL_GATEWAY_NOT_CONFIGURED", {
-            description:
-              "The Installation selects no Credential Gateway, so credential sources cannot be registered.",
+            description: "The operation requires a configured Credential Gateway.",
           }),
           Type.Literal("CREDENTIAL_WITHDRAWAL_IN_PROGRESS", {
             description:
               "Only credential withdrawal work still queued or running for an Agent revision that held the source keeps it from being deleted.",
+          }),
+          Type.Literal("CREDENTIAL_TOKEN_UNSETTLED", {
+            description:
+              "A provider token issued for the source may still be valid after a lost issue or revocation outcome; retry the deletion after the time in the message.",
+          }),
+          Type.Literal("SANDBOX_POLICY_PROTECTED_EXECUTION", {
+            description:
+              "Protected execution keeps only its Credential Proxy egress policy: Agent network policy additions are refused at save and deploy while the running or next revision is protected, and live application to a protected revision is refused.",
+          }),
+          Type.Literal("REPOSITORY_GIT_SENDER_UNQUALIFIED", {
+            description:
+              "Deploy is refused because the selected Credential Proxy has no qualified enforcement for the Agent's git-write repository binding; the version could never start.",
+          }),
+          Type.Literal("REPOSITORY_GIT_PROFILE_UNSUPPORTED", {
+            description:
+              "Deploy is refused because the selected Credential Proxy delivers repository Git only for github-repository bindings, or one git-write or github-installation binding; git-read, git-full or several bindings that are not all github-repository could never start.",
           }),
           Type.Literal("SERVICE_ACCOUNT_DRIVER_NOT_CONFIGURED", {
             description:
@@ -933,6 +1252,7 @@ export const ErrorResponse = Type.Object(
           Type.Literal("RUNTIME_LOGS_CURSOR_INVALID"),
           Type.Literal("RUNTIME_LOGS_POD_INVALID"),
           Type.Literal("RUNTIME_LOGS_SOURCE_UNAVAILABLE"),
+          Type.Literal("NATIVE_ADMIN_RETURN_RATE_LIMITED"),
           Type.Literal("RUNTIME_LOGS_RATE_LIMITED"),
           Type.Literal("RUNTIME_LOGS_CLUSTER_RBAC"),
           Type.Literal("RUNTIME_LOGS_SANDBOX_NOT_FOUND"),
@@ -942,7 +1262,44 @@ export const ErrorResponse = Type.Object(
           Type.Literal("RUNTIME_CREDENTIALS_CLUSTER_RBAC"),
         ]),
         message: Type.String({ minLength: 1, maxLength: 256 }),
+        reason: Type.Optional(
+          Type.Union(
+            [
+              Type.Literal("credential_registration_pending", {
+                description:
+                  "On credential source DELETE with 503 DEPENDENCY_UNAVAILABLE, registration may still be completing. Retry after the whole seconds in the Retry-After header; the source remains until deletion completes.",
+              }),
+              Type.Literal("revision_unavailable", {
+                description: "The audit event's Agent revision cannot serve a message lookup.",
+              }),
+              Type.Literal("message_unavailable", {
+                description: "The linked message cannot be returned from chat history.",
+              }),
+            ],
+            {
+              description:
+                "`credential_registration_pending` (503 on credential source DELETE): registration may still be completing; retry after `Retry-After`. `revision_unavailable` or `message_unavailable` (404 on audit message lookup): the event's Agent revision cannot serve the lookup, or chat history cannot return the linked message.",
+            },
+          ),
+        ),
         details: Type.Optional(Type.Array(ErrorDetail, { maxItems: 32 })),
+        remainingResources: Type.Optional(
+          Type.Array(
+            Type.Object(
+              {
+                kind: Type.String({ minLength: 1, maxLength: 64 }),
+                count: Type.Integer({ minimum: 0 }),
+                ids: Type.Array(Type.String({ minLength: 1, maxLength: 200 }), { maxItems: 20 }),
+              },
+              { additionalProperties: false },
+            ),
+            {
+              maxItems: 7,
+              description:
+                "Present for NAMESPACE_NOT_EMPTY. Each remaining resource kind reports its total count and up to 20 IDs, only of resources the caller can read. Pending Agent provisioning has no resource IDs. Remove the listed resources and retry to discover any others.",
+            },
+          ),
+        ),
       },
       { additionalProperties: false },
     ),
@@ -961,6 +1318,9 @@ export type IAMAccessBindingId = Type.Static<typeof IAMAccessBindingId>;
 export type IAMServicePrincipalId = Type.Static<typeof IAMServicePrincipalId>;
 export type ConfigurationGeneration = Type.Static<typeof ConfigurationGeneration>;
 export type AgentId = Type.Static<typeof AgentId>;
+export type DiscoverSavedAgentPluginDetailsBody = Type.Static<
+  typeof DiscoverSavedAgentPluginDetailsBody
+>;
 export type RevisionId = Type.Static<typeof RevisionId>;
 export type AuditId = Type.Static<typeof AuditId>;
 export type RequestId = Type.Static<typeof RequestId>;
@@ -982,6 +1342,7 @@ export type RevisionParams = Type.Static<typeof RevisionParams>;
 export type DeploymentParams = Type.Static<typeof DeploymentParams>;
 export type ServiceAccountDeleteQuery = Type.Static<typeof ServiceAccountDeleteQuery>;
 export type AgentRuntimeLogsQuery = Type.Static<typeof AgentRuntimeLogsQuery>;
+export type AgentRevisionListQuery = Type.Static<typeof AgentRevisionListQuery>;
 export type WorkspaceFileName = Type.Static<typeof WorkspaceFileName>;
 export type AgentRuntimeCredentialsBody = Type.Static<typeof AgentRuntimeCredentialsBody>;
 export type WorkspaceFileParams = Type.Static<typeof WorkspaceFileParams>;
@@ -1005,7 +1366,6 @@ export type ProvisionAgentBody = Type.Static<typeof ProvisionAgentBody>;
 export type UpdateAgentBody = Type.Static<typeof UpdateAgentBody>;
 export type ChannelDirectoryLookupBody = Type.Static<typeof ChannelDirectoryLookupBody>;
 export type UpdateWorkspaceFileBody = Type.Static<typeof UpdateWorkspaceFileBody>;
-export type UpdateCredentialSourceBody = Type.Static<typeof UpdateCredentialSourceBody>;
 export type AgentCredentialSourceParams = Type.Static<typeof AgentCredentialSourceParams>;
 export type ErrorDetail = Type.Static<typeof ErrorDetail>;
 export type ErrorResponse = Type.Static<typeof ErrorResponse>;
@@ -1047,9 +1407,9 @@ export const PresetTemplateSchema = Type.Object(
               "executionMode",
               "backendId",
               "harnessAuth",
+              "credentialSources",
               "plugins",
               "pluginApprovers",
-              "repositoryBindings",
               "repositoryAccess",
             ].map((key) => [key, Type.Optional(Type.Ref("SafeJsonValue"))]),
           ),
@@ -1092,3 +1452,6 @@ export const UpdatePresetBody = Type.Object(
   { name: Type.Optional(Name), template: Type.Optional(PresetTemplateSchema) },
   { additionalProperties: false, minProperties: 1 },
 );
+
+export type FirstDeploymentIntent = Type.Static<typeof FirstDeploymentIntent>;
+export type AgentStopQuery = Type.Static<typeof AgentStopQuery>;

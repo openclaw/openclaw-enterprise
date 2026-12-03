@@ -1,20 +1,19 @@
 # Authentication
 
-OpenClaw Control Plane (OCC) authenticates human controller API clients with
-user sessions established through email/password sign-in or an administrator-enrolled
-GitHub, Google or OIDC identity. Programmatic non-Agent automation authenticates with service
-API keys. Better Auth owns
-password verification, revocable session cookies, and hashed API-key storage.
-The selected IAM Driver resolves the authenticated account or service identity
-to an explicitly provisioned Principal or ServicePrincipal and owns
-[authorization](authorization.md).
+OpenClaw Control Plane (OCC) supports email/password, Google and OpenID Connect (OIDC)
+sessions. Opt-in OIDC [team enrollment](authentication/team-enrollment.md)
+checks group claims at sign-in. When `createAccount.enabled` is true, OCC can create
+accounts for admitted identities meeting the profile requirements.
 
-For a sign-in procedure, see
-[human administrator sign-in](authentication/service-api-keys.md#sign-in-as-a-human-administrator).
-For non-Agent automation, see the [service-key procedure](authentication/service-api-keys.md).
-The [platform console](console.md) at `/console/` uses these session endpoints. Public signup, OIDC
-provisioning or claim mapping, and bearer credentials are unsupported; generic OIDC
-sign-in for enrolled accounts is in [OIDC sign-in](../guides/deploy/oidc-sign-in.md).
+Non-Agent automation uses service API keys. Better Auth verifies passwords,
+issues revocable session cookies and stores hashed API keys. The selected IAM
+Driver resolves each identity to an explicitly provisioned Principal or ServicePrincipal
+and owns [authorization](authorization.md).
+
+See [administrator sign-in](authentication/service-api-keys.md#sign-in-as-a-human-administrator),
+[service keys](authentication/service-api-keys.md) and [OIDC sign-in](../guides/deploy/oidc-sign-in.md).
+The [Console](console.md) at `/console/` uses the session endpoints under `/api/auth/`.
+OCC offers no unrestricted public signup or Controller API bearer authentication.
 
 ## Installation and account ownership
 
@@ -27,66 +26,64 @@ Fresh native-IAM bootstrap creates the first human administrator and one
 Installation-scoped, non-Agent ServicePrincipal. Both have separate bindings to
 the same [administrator Role](authorization.md#supported-policy-surface).
 The service identity has no email, password, session, Namespace, or Agent owner;
-its authority does not depend on the human account remaining present.
+its authority survives human account deletion.
 
 Fresh bootstrap also creates the initial [`default` Namespace](namespaces.md#initial-namespace)
 under the bootstrap Principal's ordinary Namespace creation permission.
 Installation/IAM state, the Namespace, its queued reconciliation, and bootstrap
 audit commit together. Worker provisioning is asynchronous.
 
-Bootstrap issues a 30-day service API key named `bootstrap-admin` and writes its
-one-time response to `OCC_BOOTSTRAP_SERVICE_KEY_FILE`. The JSON contains
-`data.id`, `data.servicePrincipalId`, `data.name`, `data.expiresAt`, `data.key`,
-and `meta.installationId`.
-Better Auth keeps only the hash; there is no server-side plaintext retrieval.
+Fresh development and production initialization require
+`OCC_BOOTSTRAP_ADMIN_PASSWORD_INPUT_FILE` and `OCC_BOOTSTRAP_SERVICE_KEY_INPUT_FILE`:
+absolute paths to readable regular UTF-8 files, each at most 4 KiB, without NUL
+or embedded line breaks. Bootstrap removes one final LF or CRLF, preserving
+password spaces. Passwords require 12–128 characters. Generate the key
+cryptographically: `occ_` plus canonical unpadded base64url encoding of 32 random
+bytes. Format validation cannot prove entropy. Never reuse the password as the key.
 
-Production also creates the configured `OCC_BOOTSTRAP_ADMIN_EMAIL` account with
-a random password written to `OCC_BOOTSTRAP_PASSWORD_FILE`. Both paths must be
-absolute, distinct siblings on protected operator-owned storage. Output is
-exclusive, owner-only (`0600`), and synced before committing Installation/IAM
-state; existing files, symlinks, or unsafe parent directories fail closed.
-Credentials never appear in logs, audit, or the bootstrap response. OCC creates no Kubernetes Secret or PVC for delivery.
+Bootstrap validates both inputs before creating credentials. It follows projected
+Secret symlinks. Host installers must restrict file access to required identities.
+Retired output settings `OCC_BOOTSTRAP_PASSWORD_FILE` and
+`OCC_BOOTSTRAP_SERVICE_KEY_FILE` fail with a non-secret diagnostic.
 
-In Helm, `bootstrap.password.claimName` selects the existing protected PVC.
-Only the initialization Job mounts it; `bootstrap.password.fileName` and
-`bootstrap.serviceKey.fileName` are written under `bootstrap.password.mountPath`.
-See [initial-key retrieval](authentication/service-api-keys.md#retrieve-the-bootstrap-service-key)
-and [bootstrap recovery](authentication/service-api-keys.md#recover-an-incomplete-bootstrap).
+Better Auth hashes the supplied `bootstrap-admin` key with its service identity,
+Installation metadata and 30-day expiry from registration. No plaintext reaches bootstrap output,
+audit or logs. Ordinary issuance generates keys.
 
-The shared `scripts/bootstrap-installation.mjs` initializer runs after migration
-and before either API or worker startup in Compose and Helm. Development
-provisions the configured `OPENCLAW_DEV_EMAIL` and
-`OPENCLAW_DEV_PASSWORD` on a fresh database, using the defaults in
-[settings](settings/development.md#required-development-controller-environment), and
-bootstraps the Installation before serving requests. It does not generate a
-password output file or rotate an existing account's password. Compose stores
-the service-key JSON on the bootstrap-only `occ_bootstrap_data` volume. The API
-and worker do not mount it. Direct development runs the same initializer with
-an explicit private key-file path before starting the API or worker.
-The [quickstart](../guides/quickstart.md) uses the service key for its API check.
+[The installer](cli.md#installation-handoff) prepares
+`bootstrap.credentials.secretName` before Helm; direct Helm requires operator-provisioned inputs.
+`passwordKey` and `serviceKeyKey` default to `admin-password` and `admin-service-key`. Only fresh-install bootstrap receives the read-only
+projection; migration, API and worker do not. Upgrades need no Secret. Bootstrap needs no PVC, preparation/reader Pod or Secret API permission.
+Operators retain sources.
 
-An already-bootstrapped Installation receives no new Namespace, identity, grants, key, or
-output, including installations created before initial-key delivery existed.
-Restarting does not replace missing files, expired/revoked keys, removed service
-identities, or removed grants. Use normal issuance/revocation for credential
-recovery and rotation.
+Compose supplies bootstrap-only secrets; direct runs provide both paths. Setup tools retain private files outside
+the checkout; [development defaults](settings/development.md) are setup-only.
+Helm install uses bootstrap's `--require-fresh` to refuse existing Installations.
+Ordinary direct runs and upgrades retain verification.
+
+Ordinary reruns verify the administrator without reading inputs or creating
+Namespaces, identities, grants or credentials. They do not restore missing files,
+identities or grants, or renew expired/revoked keys. Recovery and rotation use
+normal issuance/revocation.
 
 Bootstrap makes one attempt. Any error emits `installation.bootstrap-failed`
-with available non-secret IDs and paths, then exits unsuccessfully. Created
-accounts, keys, and files remain, including partial output from a failed write.
+with available non-secret attempt IDs, then exits unsuccessfully. Created
+accounts and keys remain for reconciliation.
 Bootstrap does not automatically revoke, delete, retry, repair, or reset them.
 The Helm initialization Job uses `backoffLimit: 0`. Better Auth persistence and the Installation/IAM commit are separate,
 so an error leaves the commit outcome unknown; resolve it before manual repair
 or reset an identified disposable Installation. See [incomplete bootstrap recovery](authentication/service-api-keys.md#recover-an-incomplete-bootstrap).
-File existence alone is not proof of successful initialization.
+A retained input or locally prepared CLI key file is not proof of successful
+initialization. Confirm access with `occ installation get`. Editing a source
+Secret does not rotate credentials, restore grants or renew an expired key.
 
 ## Browser request origin
 
-Cookie-authenticated controller API mutations must include an
-`Origin` matching the origin of `OCC_AUTH_BASE_URL`. This includes sign-out. A missing,
-malformed, or different origin is rejected with `403`, and the error message says
-that a trusted browser origin is required. If `Sec-Fetch-Site` is
-present, it must be `same-origin`. Safe reads do not require an Origin.
+Cookie-authenticated API mutations, including sign-out, require the `Origin` from
+`OCC_AUTH_BASE_URL`. A missing, malformed, or different origin returns `403` for an
+untrusted browser origin. When present, `Sec-Fetch-Site` must be `same-origin`. See
+[Session and recovery controls](authentication/external-sign-in.md#session-and-recovery-controls)
+for guarded account and recovery reads.
 
 Sign-in rejects an explicitly untrusted or malformed Origin and also rejects
 `Sec-Fetch-Site: cross-site` when Origin is missing. Command-line sign-in may
@@ -96,27 +93,45 @@ not require Origin, and an invalid key never falls back to a session cookie.
 
 ## Session lifecycle
 
-| Operation                      | Supported behavior                                                                                                                                                                             |
-| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /api/auth/sign-in/email` | Verifies an existing account's email and password and issues a session cookie. The JSON response confirms authentication, and with GitHub enabled returns `sessionKey`, never a session token. |
-| `GET /api/auth/session`        | Returns safe account identity and a noncredential `sessionKey`, or `data: null` without a valid session.                                                                                       |
-| `POST /api/auth/sign-out`      | Revokes the current session. Protected API requests using that session subsequently return `401`.                                                                                              |
+| Operation                      | Supported behavior                                                                                                                                                                                       |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /api/auth/sign-in/email` | Verifies an existing account's email and password and issues a session cookie. The JSON response confirms authentication, and with external sign-in enabled returns `sessionKey`, never a session token. |
+| `GET /api/auth/session`        | Returns safe account identity and a noncredential `sessionKey`, or `data: null` without a valid session.                                                                                                 |
+| `POST /api/auth/sign-out`      | Revokes the current session. Protected API requests using that session subsequently return `401`.                                                                                                        |
 
-The `sessionKey` names the current session, stays stable across reads, and changes
-on each sign-in. It cannot authenticate; the token stays in its HttpOnly cookie.
-Sending it back as `x-occ-session-key` narrows a request to that session: a
-foreign, malformed, or duplicated key returns `401`, and such a sign-out neither
-revokes nor clears the cookie. Without the header, requests are unchanged. Console
-pins each tab's key this way.
+Session cookies use `Secure`, `HttpOnly`, `SameSite=Lax` and `Path=/`.
+`OCC_AUTH_BASE_URL` sets the trusted origin. The default name is
+`__Secure-openclaw_occ_shared.session_token`. [Host-only exchange](#native-admin-shared-sessions)
+uses `__Host-openclaw_occ.session_token` and requires guarded OIDC without Google.
+The checked-in OpenAPI contract names `openclaw_occ.session_token`. With authentication
+configured, the controller builds its schema with the active cookie name.
+
+For a valid session, inspection exposes only `authenticated`, `sessionKey` and account
+`id`, `email` and `name`. OCC checks stored sessions without cookie caching.
+Protected session requests reject missing, expired, revoked or forged sessions
+and any `Authorization` header.
+
+Human-session Namespace IAM writes retain assigning authority through their transaction; see
+[Sharing commit guarantees](authorization.md#manage-namespace-policy).
+
+The `sessionKey` identifies the session, stays stable across reads,
+and changes at sign-in. It cannot authenticate; the token stays in its HttpOnly
+cookie. Console pins each
+tab's requests with `x-occ-session-key`. Foreign, malformed, or duplicated keys
+return `401`; rejected sign-out preserves sessions and cookies. Omitting the
+header leaves requests unchanged.
+
+Session inspection leaves cookies alone. With PostgreSQL, password-only
+sign-out commits session deletion and its logout record, then clears its
+cookie. On `503 DEPENDENCY_UNAVAILABLE`, the cookie remains available for retry.
 
 Password-only sessions expire seven days after sign-in; use does not extend
-them. With GitHub, Google or OIDC sign-in enabled, every session expires after
+them. With Google or OIDC sign-in enabled, every session expires after
 eight hours ([session controls](authentication/external-sign-in.md#session-and-recovery-controls)).
-Password-only has no online way to end another account's session: removing its
-IAM bindings and Group memberships refuses permissioned requests from the next
-one (native admin WebSockets within about 25 s), and `purge-sessions --user
-<userId> --writers-stopped` ([stopped maintenance](../guides/deploy/auth-maintenance.md#choose-the-operation))
-ends it.
+To end another password-only session, use `purge-sessions --user
+<userId> --writers-stopped` during [stopped maintenance](../guides/deploy/auth-maintenance.md#choose-the-operation).
+Removing IAM bindings and Group memberships refuses the next permissioned request
+and takes effect within about 25 s for native admin WebSockets.
 
 Sign-in takes `{"email": "...", "password": "..."}`. The session arrives only
 through `Set-Cookie`.
@@ -130,11 +145,13 @@ credential checks can create a session and cookie, but HTTP session inspection
 returns `500 INTERNAL_ERROR`, not usable-session proof.
 
 In both profiles, after 10 failed sign-ins per minute per email, or 20
-per client address with [`api.trustedProxy`](settings/production.md#github-sign-in-and-trusted-proxies),
-attempts wait 1–8 s and return `429` with `Retry-After`, whether or not the email
-exists; an Installation administrator's correct password still signs in, and so does
-the recovery account's with an external provider. Successful sign-ins spend nothing. Without
-one, browsers share the ingress address and startup logs
+per client address with [`api.trustedProxy`](settings/production.md#external-sign-in-and-trusted-proxies),
+the API delays responses by 1–8 s. A correct password still works on that
+attempt for the recovery account and eligible Installation administrators.
+Under `recovery-only`, only the recovery account qualifies. When the limit blocks
+sign-in, even for an unknown email, the API returns `429` and repeats
+`Retry-After` in the message. Successful sign-ins spend nothing.
+Without a trusted proxy, browsers share the ingress address and startup logs
 `authentication.sign-in-limit-warning`. A successful sign-in within the budget
 clears that email's failures, not the address's; an administrator's success in
 the slowed lane does not, so pacing lasts until the minute rolls over. The first
@@ -145,28 +162,30 @@ the auth secret; `untracked` events have no key and no hash. The email and
 address are never logged. The bundled Collector
 exports the event and lane, not the hash.
 
-Password checks attempt an `authentication.login` audit: success names the
-account's Principal and `userId`; wrong passwords and unknown emails produce
-`denied`/`INVALID_CREDENTIALS` without account identity. Audit writes fail closed.
-Failed success audits return `503` without a cookie; uncertain session creation
-or cleanup may leave a server-side session. Failed denial audits still count
-against tracked budgets, returning `503` or, in the slow lane, `429`. Untracked
-or exhausted lanes are paced without necessarily adding failure entries.
-Unconfirmed audit writes have unknown persistence outcomes. Admission `429`s
-before password checking are unaudited and reported by
-`authentication.sign-in-limited`. Slow-lane administrator checks remain audited;
-wrong passwords return `429`.
+An `authentication.login` success names the account's Principal and `userId`.
+Wrong passwords and unknown emails record `denied` with reason
+`INVALID_CREDENTIALS` and omit account identity. PostgreSQL commits the
+session and success record together. If OCC cannot confirm commit, it returns
+`503` without a cookie and the outcome remains unknown.
+
+Failed denial writes count against tracked budgets. They return `503`, or
+`429` in the slow lane. OCC paces untracked or exhausted lanes and may omit
+their denial records. When the limiter refuses a request before checking the
+password, it reports `authentication.sign-in-limited`. With Control Plane
+audit on, OCC records the HTTP result. Wrong passwords in slow-lane
+administrator checks still record denials and return `429`.
 
 ### Known devices
 
-Every successful sign-in, password or external, sets `__Host-occ_known_device`
-(`occ_known_device` over plain HTTP): HttpOnly, `SameSite=Strict`, `Path=/`, no
-`Domain`, 90 days. It holds up to three entries, one per recent account, each an
-HMAC under the auth secret over a hash of the account's email, the issue time and
-a random nonce, so every sign-in gets its own entry; it never carries the email.
-Each entry is also bound to the account's password: its user, password method and
-that method's authentication version, which the database bumps on every password
-change. An external sign-in marks the browser only when the account has a password.
+Successful sign-in updates `__Host-occ_known_device` only when the account’s
+password state is available. Otherwise this cookie stays unchanged. It uses
+`Secure`, `HttpOnly`, `SameSite=Strict`, `Path=/`, no `Domain` and a 90-day lifetime.
+It holds entries for up to three recent accounts. Each new entry replaces any for the same email.
+OCC uses the auth secret to compute an HMAC over the email hash, issue time
+and a random nonce.
+The cookie omits the email. Each entry binds the user, password method and
+authentication version, which increases on every password change.
+
 When fresh account proof is available, a later password attempt with a valid
 entry spends that browser's own budget, the size of the email's, and does not
 wait for the email's slowed slots. Spending the shared email budget alone cannot
@@ -187,28 +206,18 @@ check. With external sign-in, a disabled account's entries verify
 nothing until it is enabled again; reset the password as well to revoke them for
 good. The controller reads the account only for an entry issued for the attempted
 email, so forged or foreign cookies add no timing signal about which emails exist,
-and a completed read that rejects the binding gives no exemption. Proof reads are
-bounded per controller: 30 per signed entry per minute, two active per entry,
+and a completed read that rejects the binding gives no exemption. Each controller
+limits proof reads to 30 per signed entry per minute, two active per entry,
 600 per minute overall, and 16 active overall. There is no proof cache or waiting
 queue. If a read fails or is refused, its signed entry keys also constrain the
 ordinary email/address lane: losing proof cannot reopen a spent device allowance.
 These keys never grant an exemption. Reserved accounts retain the existing paced
-password check. Rotating the auth secret invalidates every entry; the next
-successful sign-in issues a new one. A new browser gets no exemption.
+password check. Rotating the auth secret invalidates every entry.
+Reissuance at sign-in still requires password state. A new browser gets no exemption.
 
-The controller configures the Better Auth cookie with the `openclaw_occ`
-prefix; the OpenAPI contract names it `openclaw_occ.session_token`. Cookies are
-HTTP-only, use `SameSite=Lax`, and cover `/`. Production enables secure cookies;
-the configured base URL is also the trusted origin. Session inspection exposes
-only `authenticated`, `sessionKey`, and the account's `id`, `email`, and `name`.
+## External sign-in for existing accounts
 
-Protected requests resolve the current stored session with cookie caching
-disabled. A missing, expired, revoked, or forged session is rejected, as is an
-`Authorization` header even alongside a session cookie.
-
-## GitHub sign-in for existing accounts
-
-An Installation can let enrolled existing accounts sign in with GitHub, Google or one
+An Installation can let enrolled existing accounts sign in with Google or one
 generic OIDC issuer.
 [External sign-in and account controls](authentication/external-sign-in.md)
 defines the single-controller profile, provider flow, session binding, the
@@ -220,24 +229,30 @@ See [session and recovery controls](authentication/external-sign-in.md#session-a
 
 ## Native admin shared sessions
 
-Agent native admin UI access starts from an ordinary controller browser session.
-With the trusted-operator pilot enabled, the session cookie is scoped to the
-explicit `nativeAdmin.sharedCookieDomain` parent so the console and derived Agent
-hosts share one human session. Service API keys cannot open native admin UI.
-When native admin is disabled, leftover shared-cookie-domain configuration is
-ignored and the host-only `openclaw_occ` cookie remains.
+By default, browser sessions use one shared cookie scope, including when native Agent
+access is disabled. Configure an HTTPS Console origin and an Agent DNS suffix.
+OCC derives their longest common DNS-label suffix and rejects IP literals,
+missing or unrelated hosts, public suffixes, and malformed DNS names. For
+`console.oce.example.com` and `agents.oce.example.com`, the scope is
+`oce.example.com`. There is no cookie-domain override. Guarded OIDC can instead select the
+[host-only exchange](agent-native-admin.md#host-only-session-exchange): the
+Console cookie stays on its host, and the Agent receives a revocable handle
+bound to the parent session. The exchange creates no account or grant.
 
-The explicit parent domain is validated against the console origin and Agent host
-suffix on DNS-label boundaries. Public suffixes, malformed domains, and outside
-hosts are rejected; OCC never infers a broader parent. Because a domain cookie
-cannot use `__Host-`, the shared session uses prefix `openclaw_occ_shared`
-(`__Secure-openclaw_occ_shared.session_token` on HTTPS). Successful sign-in and
-sign-out clear prior host-only `openclaw_occ` and `openclaw_occ_shared` cookie
-names so browsers never choose between duplicates.
+Every host that receives this domain cookie must be a trusted OCE ingress
+endpoint. Public preview hosts must remain outside it. The cookie uses
+`__Secure-openclaw_occ_shared.session_token`, `Secure`, `HttpOnly`, `Path=/`,
+and the existing SameSite and CSRF protections. Password, OIDC and Google
+sign-in share this format. Duplicate session-cookie values are rejected.
 
-Native-host requests authenticate the shared OCE session, resolve the exact
-Agent represented by the requested host, authorize exact Agent `administer`, and
-validate the current active revision and supported native configuration before
+Sign-out revokes the current session and expires its cookie. OCE does not
+clear obsolete cookie names or scopes. Remove stale OCE cookies in the browser
+if they cause duplicate-cookie refusals. External-provider attempt cookies
+remain host-only.
+
+Native-host requests authenticate the shared OCE session or host-only handle, resolve the exact
+Agent represented by the requested host, authorize exact Agent `operate` or `administer`, and
+validate the selected version and supported native configuration before
 proxying. OCC strips browser cookies, `Authorization`, API and session keys,
 forwarded identity, and native scope headers before forwarding upstream, so the native
 gateway never receives the OCE session cookie. Native chat or other Agent-host
@@ -245,33 +260,30 @@ activity does not renew the console session.
 
 ## Account provisioning
 
-`POST /api/auth/accounts` requires a human session and `administer` on the
-singleton Installation, and stays available with GitHub sign-in enabled. One
-transaction writes the account, Principal, grant, enrollment and an optional
-`"github":{"subject":"<numeric id>"}` identity (`409` if GitHub is off or taken).
+`POST /api/auth/accounts` requires a human session and the selected IAM Driver's
+`administer` grant on the server-owned singleton Installation. Emails are
+lowercase and unique. Passwords require 12–128 characters. OCE skips email
+verification. Attach external identities explicitly or use
+[OIDC enrollment](authentication/team-enrollment.md) for unknown identities.
 
-An optional `roleId` binds an existing Installation Role (`400` if unknown or
-Namespace-scoped); without one the account has no grants. It cannot create Roles
-or infer grants. Audit records `principalId` and `roleId` or `grant: "none"`.
-Creation issues no session.
+Before hashing, each controller allows 10 attempts per authorized administrator
+Principal across sessions and target emails, refilling one every six seconds.
+Exhaustion returns `429 RATE_LIMITED` with `Retry-After`.
 
-The only Installation Role is the built-in Installation administrator
-(`role_admin_<uuid>`). The API cannot create other Installation Roles, and the
-Namespace policy API does not list this one. Omit `roleId` for everyone except
-another Installation administrator, then grant Namespace access with the
-returned `principalId`; see [Add a person](../guides/topics/iam.md#add-a-person).
-A representative provisioning body is:
+Optional `roleId` binds an existing Installation Role. Omit it for no direct
+binding. Unknown, Namespace-scoped, and configured `role_config_` Roles return `400`. The sole non-configured Role,
+`role_admin_<uuid>`, grants only `installation:administer` and `installation:read`
+here. APIs cannot create more Installation Roles. The Namespace policy API omits it.
 
-```json
-{
-  "email": "operator@example.invalid",
-  "password": "<generated-random-password>"
-}
-```
+Creation holds the original session through commit and rechecks the selected IAM
+Driver before inserting the account. With Native IAM, the assigning authority
+must also remain current through commit; otherwise creation rolls back. Creation joins [configured default Groups](authorization/default-users.md#group-membership)
+and issues no session. The success audit records `principalId`, `roleId` or
+`grant: "none"`, and any `groupIds`. A lost `COMMIT` reply returns
+`503 DEPENDENCY_UNAVAILABLE`. Confirm the outcome before retrying or changing grants.
 
-Emails are normalized to lowercase. Passwords must contain 12–128 characters.
-Provisioning has no public email-verification or signup flow; duplicates are
-rejected.
+See the [request example](../guides/topics/iam.md#add-a-person) and
+[transaction flow](../flows/local-password-authentication.md#5-provision-additional-accounts).
 
 ## Authorization and failures
 
@@ -316,14 +328,4 @@ endpoint exposure and provisioning authorization.
 
 ## Changelog
 
-- 2026-09-30 22:10: Qualify known-browser availability when finite account proof is unavailable. (authoring-run/d22560bc-da4b-4470-ab17-83e8ce51825c - a4daf446aef9eb3571c4b43dac986a6f58d86cf0)
-
-- 2026-09-20 08:53: Replaced native-admin launch-code sessions with the shared OCE session cookie boundary and cookie-domain validation. (cody/01a0b7fd-13fa-7dc2-8653-5c5814b59305 - 5e5f12f37842ae7239d73432e00609547627ded8)
-
-- 2026-08-31 22:29: Define single-attempt bootstrap failure handling with retained artifacts, no automatic recovery, and manual operator repair. (01a05a3d-526f-7553-8cd8-070bd1847acb - 94a5440898bf331987148d7733f0075506af64a6)
-
-- 2026-08-31 17:43: Document fresh human/service administrator bootstrap, private key delivery, and operator recovery. (codex/01a05a69-3fbe-7441-9e6d-20394758cf94 - 0797098646028ac00cb26cd4afcbc9b2cf8bcb24)
-
-- [2026-08-28 20:17]: Allow IAM-authorized service administrators to issue and revoke keys; retain human-session account creation and bootstrap. (codex/01a04927-11d8-7083-a4b7-9f3124559d82 - d4b5b01d02cf68a89965f7c00a0fc7d0dcec18d8)
-
-- [2026-08-28 17:54]: Reorganize as a current feature reference; move procedural setup to the shared guides. (01a036f4-cf1d-7cc1-bbc1-000879038ac8 - 4270aa29b7015562049f46c6027962fd85b584a9)
+[Authentication documentation history](authentication/history.md) preserves the older dated entries.

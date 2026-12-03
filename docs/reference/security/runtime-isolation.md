@@ -13,8 +13,8 @@ profile retains its separate control storage target.
 
 Dedicated Agents retain separate canonical app-server transport and Gateway
 password Secrets in their tenant storage namespace. Compute delivers the
-app-server token, never the Gateway password, into a revision-owned Harness
-Secret in the data plane. Kubernetes gateway authentication uses trusted proxy,
+app-server token, never the Gateway password, into a Harness
+Secret for that Agent revision in the data plane. Kubernetes gateway authentication uses trusted proxy,
 with an optional separately configured loopback password. Dedicated Codex and
 its Gateway use the existing capability-token app-server protocol over
 `ws://`; the server verifies the token's SHA-256 digest.
@@ -26,7 +26,7 @@ combined transport Secret into the separate Secret and keeps the combined key fo
 older Gateway Pods.
 
 The initial credential API requires exact Agent read and operate access, a ready
-Namespace, and no historical revisions. It generates an app-server transport
+Namespace, and no historical versions. It generates an app-server transport
 token and a local gateway password internally in separately owned canonical Secrets.
 Channel credentials use the separately authorized OCC Secret API.
 Those values pass transiently through the authorized API; they are excluded from
@@ -41,24 +41,27 @@ There are two supported model-credential paths:
 - **Existing API key:** Agent `harnessAuth` references a same-Namespace OCC
   Secret. Admission requires the actor and Agent principal's exact Secret
   `operate`; dispatch rechecks both. The Secret Driver owns storage, and
-  Kubernetes supplies `OPENAI_API_KEY` only to dedicated Codex or the combined
-  embedded OpenClaw gateway/Harness through a revision-owned runtime projection.
+  Kubernetes supplies `OPENAI_API_KEY` only to the combined embedded OpenClaw
+  gateway/Harness or the selected dedicated Harness (Codex or experimental
+  [native OpenClaw](../harness-execution.md#native-worker-support)), through a
+  runtime projection for that Agent revision.
 
 - **Driver-issued access token:** After exact OCC and independent ChatGPT
   authorization, API-side Kubernetes Compute creates one account-owned Secret
   in the tenant storage namespace. Its `token` key is delivered into each
-  selected revision's data-plane Secret and exposed as `CODEX_ACCESS_TOKEN`.
+  selected version's data-plane Secret and exposed as `CODEX_ACCESS_TOKEN`.
   Kubernetes resolves that runtime Secret reference. As with a directly supplied
   `codex_pat`, Compute selects `CODEX_LOGIN_MODE=codex_pat`; Codex logs in with
   `--with-access-token`, derives account identity from the token, and stores
-  login state only in its bounded ephemeral workload volume. Embedded access
+  login state only in its temporary workload volume, which has a `1Gi` size limit. Embedded access
   tokens are rejected before deployment. Control-plane checks still enforce
   the managed account's Backend and workspace ownership; no workspace override
   reaches the runtime.
 
 A dedicated gateway never receives either model credential. Public OCC Agent
-and AgentRevision responses can include the configured provider ID, which is
-persisted on the mutable Agent row and immutable AgentRevision row. Credential
+and AgentRevision responses can include the configured provider ID, which OCC
+stores on the Agent and copies into each Agent revision at deployment. Later
+edits to the Agent leave that copy unchanged. Credential
 bytes stay out of OCC resources, AgentRevision snapshots, ConfigMaps, responses,
 and audit records. Upstream account, credential, and workspace identifiers remain
 private: the internal immutable auth snapshot retains verified Backend/workspace
@@ -73,7 +76,7 @@ Its operator-provisioned RoleBindings grant no cluster-wide Secret access or
 Secret `list` or `watch` permissions.
 
 The Helm worker role reads canonical Secrets and creates, updates and deletes
-revision-owned runtime Secrets in the data plane. Enabling
+runtime Secrets for each Agent revision in the data plane. Enabling
 [repository credentials](../repository-credentials.md) also permits Secret listing
 for session material cleanup. Grants are namespace-scoped; Compute checks exact
 owner and admitted source identities before normal operations.
@@ -86,11 +89,18 @@ project and expose any Secret in that namespace. Distinct identities and exact
 ownership checks do not eliminate this namespace-level trust; independently
 enforced workload admission is required for stronger isolation.
 
+For an [Agent Gateway channel proxy](../agents/network-proxy.md), the worker
+updates only preallocated, exact-name credential slots in the OCC release
+namespace. Envoy Gateway becomes a trusted reader of that credential; the
+Gateway and Harness do not receive it. The inspection listener excludes
+credential-derived SDS versions. A configured upstream proxy is trusted for
+final destination resolution and address enforcement.
+
 The upstream ChatGPT admin key is read only by the API-side `ChatGPTClient`
 owned by its configured [Backend](../backends.md); it
 never appears in startup YAML, persistence, public account data, workload Pods,
-or the worker. Restrict provider TLS egress to the API Pod and an explicitly
-approved provider/proxy CIDR. The worker receives no provider egress exception.
+or the worker. The chart permits unrestricted egress from both API and worker
+Pods; credential ownership still limits the administrator key to the API.
 Managed account bindings carry exact Backend, Driver, and workspace identity.
 Issuance/deletion, deployment, and worker reconciliation reject conflicting
 ownership; the worker validates binding metadata and confirms issuance. Its Compute Driver
@@ -119,9 +129,10 @@ prove the containment of a provider-owned workload.
 Dedicated native OpenClaw is admitted only when the selected SandboxDriver
 provisions the Harness and declares networking, filesystem, and process
 containment. The bundled OpenShell provider supports dedicated Codex and native
-OpenClaw, and delegates containment outside the inner Harness sandbox. Its paired
-Credential Gateway keeps the model
-API key outside the Harness. It still requires upstream support for the
+OpenClaw, and delegates containment outside the inner Harness sandbox.
+On managed [Credential Proxy paths](../credential-sources.md#implementation-status)
+and pre-cutover Gateway delivery on main, the Harness receives a placeholder for
+the model credential. OpenShell still requires upstream support for the
 app-server token Secret reference and projected identity. Stock gateway incompatibilities fail
 explicitly, and test-only bridges are not production support. Do not infer a
 complete pre-execution policy barrier or command-level sandbox admission from
@@ -133,26 +144,24 @@ Driver selection alone. See the [Sandbox overview](../../guides/topics/sandbox.m
 
 Production Agent dispatch supports embedded OpenClaw, dedicated Codex, and
 sandbox-provisioned dedicated native OpenClaw. Each
-Agent has its own gateway, one selected active revision, and an exact-owner
+Agent has its own gateway, one selected version, and an exact-owner
 Service. Guarded routing does not guarantee a physical process singleton during
 Kubernetes node partitions or manual replacement; the
 [Compute reference](../drivers/kubernetes-compute.md#execution-modes) records that
 limitation. Embedded OpenClaw receives only its operator-owned API
-key in its combined gateway/Harness. Dedicated Codex receives either its
-Secret-backed API key or its bound account's directly projected access
-token only in its separate workload, and uses authenticated WebSocket
-transport. A dedicated
-replacement app-server can start idle before the current workload is retired.
+key in its combined gateway/Harness. Direct delivery gives dedicated Codex
+its Secret-backed API key or projected access token in its separate workload.
+The managed Proxy path gives it a placeholder. Dedicated Codex uses authenticated
+WebSocket transport. A dedicated replacement app-server can start idle before the current workload is retired.
 Existing claim-fenced worker reconciliation allows temporary unavailability but
-fails closed across Agent and Namespace boundaries. Brokered credentials,
-workload-bound transport authentication, and restricted model egress remain
-future work.
+fails closed across Agent and Namespace boundaries. General model credential
+mediation and workload-bound transport authentication remain design requirements.
 
 OpenShell treats the AgentRevision as its containment boundary. It provisions
 one Sandbox for the dedicated Harness, disables nested Codex containment, and
 runs native OpenClaw session workers without an additional inner process
 sandbox. Dedicated Codex sessions share one app server; native OpenClaw admits
-a bounded, configurable set of session-owned workers with separate managed
+up to the configured limit of session-owned workers with separate managed
 workspaces in one node host. Those sessions share the Sandbox's user,
 filesystem, process, and network boundary and therefore must belong to the same
 Agent trust domain. This model does not provide mutual operating-system

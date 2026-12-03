@@ -8,9 +8,9 @@ A Backend is Installation-owned configuration that gives related Drivers an
 authenticated client. The bundled ChatGPT client manages upstream service
 accounts. Its nullable Agent `backendId` association neither grants permissions
 nor changes model or Harness selection. The GitHub Backend owns repository
-credential configuration for the selected `RepoDriver` and uses the separate
-Agent `repositoryBindings` selection. The OpenShell Backend owns the gateway
-connection shared by the OpenShell Sandbox and Credential Gateway Drivers.
+credential configuration for the built-in GitHub policy and uses the separate
+Agent `repositoryAccess` selection. The OpenShell Backend owns the gateway
+connection used for Sandbox and credential delivery.
 Backends have no OCC resource or write API. Installation administrators can
 discover nonsecret configured IDs and types through `GET /backends`.
 
@@ -97,20 +97,30 @@ backend:
       registryPath: /etc/openclaw/repository-registry/registry.json
     drivers:
       repo: repository-credentials
-drivers:
-  repo:
-    id: repository-credentials
-    configuration:
-      controlSocket: /run/openclaw/repository-control/private/control.sock
-      sessionDurationSeconds: 86400
-      publicCaPath: /etc/openclaw/repository-ca/ca.crt
+repository:
+  id: repository-credentials
+  configuration:
+    sessionDurationSeconds: 86400
+  nativeSender:
+    controlSocket: /run/openclaw/repository-control/private/control.sock
+    publicCaPath: /etc/openclaw/repository-ca/ca.crt
+  preparedGitHub:
+    custodyKeyPath: /etc/openclaw/prepared-repository/custody.key
+    privateKeyPath: /etc/openclaw/prepared-repository/private-key.pem
 ```
 
 Keep the ordinary required Driver settings alongside this fragment. One GitHub
 Backend is supported and may coexist with one ChatGPT Backend. Its member ID
-must match the selected `repo` Driver. The registry's Backend
-ID must match the definition, and the session duration must fit the registry's
-maximum. Unsupported Driver packages or configuration keys fail startup.
+must match `repository.id`. With this configuration, the API and worker use the
+built-in GitHub registry policy. They require no public Repo Driver registration.
+Omit both the GitHub Backend and `repository` to leave Git unconfigured.
+Existing configurations may keep or omit `repository.policyMode: built-in` with
+the same policy and protected sender identity. Startup rejects other values and
+the retired `drivers.repo` selection. Drain admitted work on its original owner
+before changing senders. The registry's Backend ID must match the definition,
+and the session duration must fit the registry's maximum.
+See [prepared native Git](repository-credentials/prepared-native-git.md#install-and-check)
+for delivery settings.
 
 The API, worker, and credential service consume the same immutable, versioned
 registry ConfigMap. Its exact Namespace, repository, and profile policies own
@@ -123,7 +133,11 @@ Driver; admitted Agents must use a supported
 
 ### OpenShell gateway
 
-The OpenShell Backend holds the connection to one OpenShell gateway deployment:
+The OpenShell Backend holds the connection to one OpenShell gateway deployment.
+These paths are the files Helm `backend.openshell.clientSecretName` projects
+(`ca.crt`, `tls.crt`, `tls.key` under `/etc/openclaw/openshell`). The chart
+mounts the mTLS files for the ordinary Gateway connection. If you use a bearer
+token file or separate `operatorTls` pair, mount those files separately.
 
 ```yaml
 backend:
@@ -132,18 +146,18 @@ backend:
     configuration:
       endpoint: https://openshell-gateway.openshell-system.svc:8080
       auth:
-        mode: bearerTokenFile
-        path: /etc/openclaw/openshell/token
+        mode: mtls
+        certificatePath: /etc/openclaw/openshell/tls.crt
+        privateKeyPath: /etc/openclaw/openshell/tls.key
       rootCertificatePath: /etc/openclaw/openshell/ca.crt
     drivers:
       sandbox: openshell-sandbox
-      credential_gateway: openshell-credentials
 ```
 
 Its closed `configuration` accepts:
 
 - `endpoint`: `host:port` (bracket IPv6 literals, such as `[2001:db8::1]:8080`),
-  or an `http` or `https` origin without credentials,
+  or an `http` or `https` origin (scheme letters are case-insensitive) without credentials,
   path, query, or fragment. HTTP origins use port 80 when omitted; an explicit
   `:80` also remains 80 in the gRPC target. HTTPS retains its default 443.
   Either form refuses an IPv6 zone ID (`[fe80::1%eth0]`), which URL parsing
@@ -156,8 +170,10 @@ Its closed `configuration` accepts:
   name is used as-is; a bare name resolves in each tenant namespace. `port`
   defaults to `8080`, and `scheme` defaults to `https` only when
   `rootCertificatePath` is set.
-- `auth`: `{ mode: unauthenticated }` or `{ mode: bearerTokenFile, path }` with
-  an absolute path.
+- `auth`: `{ mode: unauthenticated }`, `{ mode: bearerTokenFile, path }`, or
+  `{ mode: mtls, certificatePath, privateKeyPath }`. File paths must be absolute.
+  mTLS requires HTTPS and supplies the client certificate and key to gRPC only.
+  Service HTTP/WebSocket requests retain their separate scoped bearer identity.
 - `requestTimeoutMs`: the per-call deadline, from 1000 to 30000 ms. The bound
   limits how late a timed-out credential registration can land. Sandbox
   deletion has its own 120-second bound: OpenShell answers only after the
@@ -165,22 +181,45 @@ Its closed `configuration` accepts:
 - `rootCertificatePath`: an absolute path to the gateway CA. An `https`
   `endpoint` at an IP address sends no TLS server name, so the gateway
   certificate must carry that IP address.
+- `operatorTls`: optional `{ certificatePath, privateKeyPath }`, both absolute
+  paths. Use HTTPS and enable operator authentication on the Gateway. Authorized
+  OpenShell TokenService callers use this separate mTLS identity to read Provider
+  credentials. Namespace Client registration requires this identity and Workspace
+  Secrets. Confidential Template OAuth also needs
+  [Secret reveal](credential-sources/openshell.md#configure-the-installation)
+  for code exchange. Configured GitHub Apps can leave reveal disabled.
+  Other RPCs use the configured `auth` identity.
 - `insecureTransport: network-policy`: required when the connection lacks TLS or
-  bearer-token authentication, and rejected otherwise. It declares that
+  bearer/mTLS authentication, and rejected otherwise. It cannot enable plaintext
+  mTLS. It declares that
   NetworkPolicy restricts the gateway to the OCE API, worker, and OpenShell
   supervisors. Credential registration sends resolved values over this
   connection, and OCC cannot verify the NetworkPolicy itself.
 
-Either `endpoint` or `serviceName` is required. Both `drivers.sandbox` and
-`drivers.credential_gateway` are required and must match the selected bundled
-[OpenShell SandboxDriver](drivers/openshell-sandbox.md) and
-[OpenShell Credential Gateway](drivers/openshell-credential-gateway.md). The
-optional `drivers.credential_refresh` member must match the selected
-[Credential Refresh Driver](drivers/credential-refresh.md); OpenShell keeps
-refresh state on the gateway's provider records, so the two roles share this
-Backend. One OpenShell Backend is supported. Composition builds one gateway client object
-and injects it into both members, which cache one client per resolved endpoint.
-The API and the worker each construct it, so both need the token file and gateway access.
+Either `endpoint` or `serviceName` is required. `drivers.sandbox` must match the
+selected bundled [OpenShell SandboxDriver](drivers/openshell-sandbox.md).
+With OCC TokenService, the Sandbox registration supplies native Credential Proxy
+delivery. The [OpenShell TokenService preview](credential-sources/openshell.md)
+also requires a matching `token_service` Backend member. One OpenShell Backend
+is supported.
+
+The API and worker share the Backend connection within each process. Mount
+the configured credentials in those control-plane Pods. Restart them after
+rotating an operator certificate to replace cached TLS connections.
+
+The deprecated `drivers.credential_proxy` member identifies the paired legacy
+credential-egress adapter for qualified protected exchanges. It remains pending
+removal while those exchanges depend on it; it is not the native
+`credential_proxy_delivery` capability used with TokenService. Preserve the
+recorded authenticated Backend and enforcement boundary for existing protected
+work.
+
+For native OpenShell mTLS, a verified client certificate's CN becomes the User
+subject and OU values become roles. Without an OIDC administrator role configured,
+an authenticated User has platform administrator authority. Treat the dedicated
+client CA and every certificate it signs as administrator credentials. Keep the
+client key in the trusted control plane, never an Agent or Sandbox. With OIDC
+configured, its administrator-role check still applies; mTLS does not bypass it.
 
 ## Driver and client contract
 
@@ -195,12 +234,10 @@ ServiceAccount Driver. The worker receives nonsecret ChatGPT definitions for rec
 Existing Driver lifecycle, controller/state injection, Compute credential
 storage, installed factory signatures, and package trust rules remain unchanged.
 
-For GitHub, API and worker construct `GitHubRepoDriver` from
-`Backend<RepositoryCredentialControlClient>`, the validated registry, and the
-selected duration. Construction reads the public CA but never connects the
-private control socket. API resolution is local policy; the worker invokes
-session operations. The Backend client validates full private control responses;
-the Driver then returns the [four-field public status](repository-credentials.md#repo-driver-contract).
+For GitHub, the API and worker bind `GitHubRepositoryPolicy` to the configured
+Backend, validated registry and selected duration. API resolution uses local
+policy. For native delivery, the worker invokes session operations through the
+selected native sender and its private control socket.
 Only the separate service owns the App key, private TLS material, token
 acquisition, and forwarding engine.
 
@@ -218,9 +255,8 @@ acquisition, and forwarding engine.
 PATCH still requires `configurationId`. Malformed/empty IDs return
 `400 INVALID_REQUEST`; unknown nonempty IDs return `404 NOT_FOUND`.
 No Backend is inferred from model configuration or an account, and saving an
-Agent makes no upstream call. Deployment copies `backendId` into an immutable
-AgentRevision; later draft edits cannot change that snapshot. PostgreSQL stores
-the snapshot in the immutable revision row's `backend_id` column.
+Agent makes no upstream call. At deployment, OCC writes the chosen Backend ID to the Agent revision.
+PostgreSQL stores it in the `backend_id` column. Later draft edits leave that value unchanged.
 
 A GitHub Backend ID is invalid in this field; the general `/backends` inventory
 includes both types. Configure this association through the Agent API or a Preset.
@@ -276,28 +312,14 @@ backend:
     enabled: true
     secretName: occ-chatgpt-admin
     key: admin-key
-    providerCidr: "203.0.113.10/32" # Example only; replace with the approved destination.
 ```
 
 Enable it with the Installation Backend. The dedicated Secret mounts only in
 the API Pod at `/etc/openclaw/chatgpt/admin-key`; `apiKeyPath` must match.
-`providerCidr` is required when `enabled` is true: the chart refuses to render
-without exactly one IPv4 `/32`. It adds that destination on TCP/443 to the API
-Pod's NetworkPolicy. It configures no DNS, routing, or application proxy. The bundled
-client sends HTTPS directly to `api.chatgpt.com`; the upstream URL is fixed,
-and the chart configures no HTTP CONNECT or `HTTPS_PROXY` transport. Entering
-an ordinary forward proxy's IP will not cause the client to use it.
-
-Before enabling the Backend, have your network operator confirm that the
-address the NetworkPolicy sees for `api.chatgpt.com:443` is the configured
-destination. You can use a reviewed direct route where the hostname resolves
-to that address, or transparent egress already provided by your cluster that
-works with the client's direct HTTPS request and preserves the hostname and
-certificate validation. The chart provisions neither. It supports only one
-IPv4 address; if the direct hostname resolves to multiple or changing addresses,
-do not rely on a single DNS lookup. Arrange suitable egress before enabling the
-Backend. Disabled defaults keep `occ-chatgpt-admin`, `admin-key`, and an empty
-CIDR. See the [deployment guide](../guides/deploy.md) and
+The API uses unrestricted control-plane egress. The bundled client sends HTTPS
+directly to the fixed `api.chatgpt.com` origin. Verify DNS, routing, and TLS trust
+before enabling the Backend; the chart does not configure an HTTP CONNECT or
+`HTTPS_PROXY` transport. See the [deployment guide](../guides/deploy.md) and
 [security boundary](security.md).
 
 To verify the admin key and route, [issue a service-account credential](../guides/integrations/chatgpt.md#verify-backend-access).
@@ -307,8 +329,7 @@ request. Successful issuance does not prove that an Agent can reach its model.
 The [lifecycle flow](../flows/service-account-driver-credential-delivery.md) names code and proof
 boundaries. Local API, PostgreSQL, Driver, and packaging tests do not prove live
 provider calls or model execution. See
-[service-account testing](../testing/service-accounts.md) for real provider
-verification requirements.
+[service-account testing](../testing/slack.md#service-account-coverage) for the remaining coverage and its limits.
 
 ## Deferred behavior
 

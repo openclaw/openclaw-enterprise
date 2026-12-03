@@ -1,18 +1,23 @@
 # Agent plugins
 
-Plugins add selected tools or integrations to an Agent. Each Agent saves its
-own selections separately from its reusable [Configuration](configuration.md).
-Changes apply on the next successful deployment; they do not change another
-Agent or an active revision. New Agents start without user-selected plugins.
-
-Use [Configure Agent plugins](../guides/topics/plugins-configure.md) to select,
-deploy, and check a plugin. Deploying plugins requires the Installation to
-select a bundled [Plugin Driver](drivers/plugin.md); none is selected by
-default. OpenClaw Control Plane (OCC) validates the policy shape and the selected
-Driver's supported controls before saving nonempty selections; startup performs
-the [remaining checks](#failures-and-boundaries).
+An Agent starts without plugins. Its selections are independent of its reusable
+[Configuration](configuration.md) and apply on the next successful deployment.
+Selections require a [Plugin Driver](drivers/plugin.md) for the Harness. OCC
+checks policy before saving and [at startup](#failures-and-boundaries).
 
 ## Current support
+
+Dedicated OpenClaw on Kubernetes supports both bundled packages together (`plugins[id].enabled`).
+[Google Workspace](../../apps/controller/plugins/oce-google-workspace/plugin.json) installs a Gateway skill and worker CLI.
+[Slack](../guides/topics/plugins-configure.md#configure-a-hosted-mcp-plugin) discovers tools through `tools/list`.
+Agent selections govern worker, Gateway and OpenShell access. Workers advertise 128 MCP tools at most.
+Gateway approval names the selected MCP server and tool, without arguments. Direct scripts bypass approval.
+Live [Slack OAuth qualification](https://github.com/openclaw/openclaw-enterprise/pull/4673)
+covered a selected search through an Agent and an OpenShell denial for an
+unselected direct tool request. Static Slack MCP and Google OAuth live execution
+remain separate proof boundaries.
+
+Dedicated OpenClaw accepts [imported skills and hosted MCP servers](namespace-plugin-releases.md). Workspace skills can take precedence.
 
 Embedded OpenClaw supports the bundled Diffs plugin and its `diffs` tool, with
 plugin/tool enablement and `provider_default` or `none` approval. Both use the
@@ -35,7 +40,9 @@ The new policy paths still need
 [real Agent verification](../testing/plugins.md#current-proof-notes). There is
 no bundled Claude PluginDriver.
 
-**Experimental** OAuth discovery needs [login](../guides/deploy/credential-lifecycle.md#use-a-personal-codex-login).
+Codex app discovery resolves a TokenService Source after
+[device login](../guides/deploy/credential-lifecycle.md#use-a-personal-codex-login).
+Closing the session preserves Plugin-editing access.
 
 ## Lifecycle
 
@@ -51,7 +58,7 @@ configuration. Startup resolves and translates current curated metadata inside
 the Agent workload, so a retry or restart can resolve a later curated release
 for the same catalog ID. Kubernetes keeps the native OpenClaw installation
 registry in the Agent-owned state database; serialized gateway replacement
-prevents old and new revisions from installing concurrently. The Agent
+prevents old and new versions from installing concurrently. The Agent
 workspace keeps its existing lifecycle. Ordinary retirement removes old
 workload state but not the Agent-owned database.
 
@@ -67,9 +74,7 @@ readable if the catalog entry or Driver disappears.
 For Compute-owned Kubernetes embedded OpenClaw and dedicated Codex workloads,
 a selected native install rejection produces a `PLUGIN_INSTALL_FAILED` warning,
 and a successful Codex install whose apps still need authentication produces
-`PLUGIN_AUTH_REQUIRED`. Deployment can succeed with these warnings once the
-failed selections are explicitly disabled in the effective native and gateway
-configuration. Warnings contain only the admitted selection key and a closed
+`PLUGIN_AUTH_REQUIRED`. Deployment can still succeed. Warnings contain only the admitted selection key and a closed
 code, never native error text or credentials.
 
 The requested plugin map stays unchanged; startup derives an effective map that
@@ -82,15 +87,17 @@ provider-owned Harnesses and non-Kubernetes Compute paths; see
 [native preparation](../flows/agent-plugins.md#4-prepare-native-runtime-state-and-hand-off-readiness).
 
 SSH Compute supports embedded OpenClaw only without plugin policy. Before host
-effects, it rejects any revision with a nonempty requested plugin map or an Agent
+effects, it rejects any version with a nonempty requested plugin map or an Agent
 default plugin approver policy (even an empty list), even when a PluginDriver is
 selected.
 
 ## HTTP operations
 
-Plugin selections and default plugin approvers use the existing Agent
-create/update API. There is no separate plugin resource or install, delete,
-policy mutation, or plugin-tool invocation endpoint.
+See [Plugin Source selection and delivery limits](credential-sources.md#bind-a-source-to-an-agent).
+
+Plugin selections and default approvers use Agent create/update. There are no
+separate plugin resources or install, delete, policy-mutation or tool-invocation
+endpoints.
 
 | Method and path                                  | Body                                                            | Successful response                     |
 | ------------------------------------------------ | --------------------------------------------------------------- | --------------------------------------- |
@@ -161,9 +168,9 @@ Approval cannot re-enable a disabled tool.
 
 ### Discover policy controls
 
-Authorized `GET /installation` responses expose the selected Driver's controls
-at `data.capabilities.pluginPolicies`. The field is absent when no PluginDriver
-is selected. It contains:
+Read `data.capabilities.pluginCatalogs` from an authorized `GET /installation`.
+Each entry identifies the `harnessId` and gives its `pluginPolicies` and available
+`pluginDiscovery` settings. Each policy object includes:
 
 - `driver`: the selected `id` and `implementation`.
 - `toolDefaults` and `tools`: each has an `enabled` support Boolean, an `approval`
@@ -192,7 +199,9 @@ polling. Plugin failure responses use fixed platform messages and include only
 the admitted plugin ID in `error.data`, never native text, command output,
 credentials, claim tokens, or workload paths.
 
-### Agent and revision plugin fields
+<a id="agent-and-revision-plugin-fields" class="anchor-alias"></a>
+
+### Agent and `AgentRevision` plugin fields
 
 [Agent responses](agents.md) optionally include `plugins`, keyed by plugin ID
 with the desired selections above; an absent or empty map means none.
@@ -200,10 +209,10 @@ with the desired selections above; an absent or empty map means none.
 [AgentRevision responses](api.md) optionally include a `plugins` snapshot of
 admitted deployment state, not another mutation body.
 
-| Revision `plugins` field | Type                      | Meaning                                                |
-| ------------------------ | ------------------------- | ------------------------------------------------------ |
-| `driver`                 | Driver identity object    | Required `id` and `implementation` strings.            |
-| `plugins`                | Object keyed by plugin ID | Frozen requested selections, matching `Agent.plugins`. |
+| Agent revision `plugins` field | Type                      | Meaning                                                |
+| ------------------------------ | ------------------------- | ------------------------------------------------------ |
+| `driver`                       | Driver identity object    | Required `id` and `implementation` strings.            |
+| `plugins`                      | Object keyed by plugin ID | Frozen requested selections, matching `Agent.plugins`. |
 
 `AgentRevision.pluginApprovers` freezes the Agent default for that deployment.
 
@@ -215,16 +224,12 @@ See [native mappings](drivers/plugin-bundled.md#native-mappings-and-limits).
 ### Verification boundary
 
 Source, schema, and fixture tests establish API and translation behavior. Native
-runtime compatibility requires opt-in Kubernetes proof: a real Agent turn, then
-a later deployment that disables or removes the selection and leaves another
-Agent unchanged. [Agent plugin testing](../testing/plugins.md) covers
-contributor fixtures, service-account boundaries, and current proof notes.
+runtime compatibility needs the opt-in Kubernetes proof in
+[Agent plugin testing](../testing/plugins.md): a real Agent turn, then a later
+deployment that disables or removes the selection and leaves another Agent unchanged.
 
-This page owns the nested plugin wire contract. The
-[generated API reference](api.md) summarizes routes and top-level schemas;
-[request schemas](../../packages/contracts/src/api/common.ts) and
-[response schemas](../../packages/contracts/src/api/resources.ts) are the
-executable definitions.
+The executable schemas define [requests](../../packages/contracts/src/api/common.ts)
+and [responses](../../packages/contracts/src/api/resources.ts).
 
 ## Approval policy
 
@@ -241,7 +246,7 @@ Codex supports only `pluginApprovers`: its approval requests omit plugin and
 tool identity, so OpenClaw would deny every request once any plugin list exists.
 Agent create, update, and deploy reject Codex plugin or tool `approvers` with
 `400 INVALID_REQUEST`; remove them to update or redeploy an Agent saved earlier.
-Its deployed revision keeps running without working plugin approvals.
+Its deployed version keeps running without working plugin approvals.
 
 <!-- TODO(policySubject): allow Codex plugin and tool approvers once upstream
 Codex plugin approval requests carry policySubject. -->
@@ -255,9 +260,13 @@ Otherwise the gateway validates it before launch, and incompatibility prevents
 launch; see the
 [compatibility check](../flows/agent-plugin-approvals.md#3-check-the-selected-gateway-before-launch).
 
-The Console resolves display names with the selected same-Namespace bot Secret,
-which stays on the server, and stores IDs. Lookup requires Agent edit and Secret
-`operate` permission; operators can paste user IDs instead. The
+The Console resolves display names with the selected same-Namespace bot Credential Source,
+which stays on the server. Selecting a person shows their name and handle; the policy
+stores their workspace-qualified Slack user ID. A saved name the Console cannot resolve
+shows **Name unavailable** and stays selected. During Agent creation, choose a Source
+beside the approver field; this search-only selection does not bind it to the Agent.
+An existing Slack channel binding supplies the initial selection. Lookup requires
+Agent create or edit and Source `operate`; operators can paste user IDs instead. The
 [Slack Channel Driver](drivers/slack-channel.md) describes workspace display,
 scopes, and pagination.
 
@@ -289,8 +298,8 @@ mandatory review.
 
 Codex maps `toolDefaults.reviewer` to the native app-wide reviewer. Native Codex
 has no per-tool reviewer setting, so explicit `tools.<toolId>.reviewer` values
-are rejected rather than applied to the whole app. Unsupported choices fail even if the tool is disabled
-or the value matches an inherited reviewer. Reviewer does not belong in
+are rejected rather than applied to the whole app. Unsupported choices fail even when the value
+matches an inherited reviewer. Reviewer does not belong in
 `driverPolicy`. Agent create, update, provisioning, and deploy answer `400` for an enabled
 `auto` reviewer unless the Agent's Configuration sets
 `plugins.entries.codex.config.appServer.approvalPolicy` to `on-request` or
@@ -352,9 +361,7 @@ authentication, runtime compatibility, and raw native approver lists that
 conflict with inherited Agent policy are startup checks; their failures leave
 the candidate failed or unready without changing the earlier Agent write.
 
-Namespace plugin configuration, arbitrary catalogs, importing an owner's Codex
-configuration, plugin-specific settings/credential APIs, Code Mode, and new
-plugin permission restrictions are outside this feature. Existing sandbox,
+Importing an owner's Codex configuration and Code Mode are outside this feature. Existing sandbox,
 network, filesystem, managed policy, and authorization controls remain in force.
 An approval setting does not grant filesystem access or isolate plugin code.
 

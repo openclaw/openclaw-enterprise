@@ -1,0 +1,331 @@
+import { click } from "../create-agent-form-data.mts";
+import type { StoryAction } from "../../story-action.mts";
+
+const editGoogle = { selector: '[aria-label="Edit Google OAuth"]', click: true } as const;
+const editMcp = { selector: '[aria-label="Edit Support MCP"]', click: true } as const;
+const openTemplate = [click("Create connection template")];
+const discoverMcp = [
+  ...openTemplate,
+  { selector: "#connection-template-mode", value: "mcp_discovery" },
+  { selector: "#connection-template-server", value: "https://mcp.example.com/mcp" },
+  click("Discover OAuth settings"),
+];
+export const connectionTemplateScenarios = {
+  credentialsPluginTemplatePrefill: {
+    group: "Pages/Credentials",
+    name: "Create an OAuth Template from a Plugin slot",
+    path: "/console/credentials/connection-templates?namespace=ns_00000000-0000-4000-8000-000000000001&create=1&mcpServerUrl=https%3A%2F%2Fmcp.example.com%2Fmcp&issuer=https%3A%2F%2Fidentity.example.com",
+    oauthCatalog: "ready",
+    description:
+      "An Installation admin arrives from a Plugin slot in a separate tab. The editor preselects this Namespace and the slot's MCP server URL without saving or discovering anything automatically.",
+  },
+  credentialsPluginTemplateEdit: {
+    group: "Pages/Credentials",
+    name: "Configure an existing OAuth Template from a Plugin slot",
+    path: "/console/credentials/connection-templates?namespace=ns_00000000-0000-4000-8000-000000000001&edit=ctp_00000000-0000-4000-8000-000000000003",
+    oauthCatalog: "ready",
+    description:
+      "An Installation administrator follows the Plugin link to review and save the existing Google OAuth Template, then registers a Client from that Template.",
+  },
+  credentialsTemplateCatalog: {
+    group: "Pages/Credentials",
+    name: "Connection templates",
+    steps: [
+      "Compare the setup method, availability and version. Google OAuth still needs setup. Edit Support MCP to copy its callback URL.",
+      "Open Edit on Reporting API to inspect its HTTP method, host, port, and exact path or subtree. Static templates do not have OAuth clients.",
+      "Switch the Namespace in the header. Installation-wide templates remain available in every Namespace.",
+    ],
+    path: "/console/credentials/connection-templates",
+    oauthCatalog: "ready",
+    description:
+      "A mixed catalog shows Static Templates and OAuth templates through the same resource workflow.",
+  },
+  credentialsStaticTemplateCreate: {
+    group: "Pages/Credentials",
+    name: "Create Static Template",
+    path: "/console/credentials/connection-templates",
+    oauthCatalog: "ready",
+    actions: [
+      click("Create connection template"),
+      { selector: "#connection-template-authentication", value: "static" },
+    ],
+    description:
+      "Configure each HTTP method, host, port, and exact path or subtree without registering an OAuth client.",
+  },
+  credentialsStaticTemplateEdit: {
+    group: "Pages/Credentials",
+    name: "Edit Static Template",
+    path: "/console/credentials/connection-templates",
+    oauthCatalog: "ready",
+    actions: [{ selector: 'button[aria-label="Edit Reporting API"]', click: true }],
+    description:
+      "Review the current destination. Saving destination changes creates a new immutable version; renaming preserves the current version.",
+  },
+  credentialsOAuthClientCatalog: {
+    group: "Pages/Credentials",
+    name: "Credential client catalog",
+    path: "/console/credentials/credential-clients?namespace=ns_00000000-0000-4000-8000-000000000001",
+    oauthCatalog: "github-app-namespaces",
+    description: "The administrator sees Installation-wide and Engineering clients in one catalog.",
+    steps: [
+      "Compare the Availability cells for Repository automation and Engineering repository App.",
+      "Expand Allowed token URLs under Customer operations reporting. The two endpoints are read-only. Archived reports has no allowed token URLs and needs a new registration.",
+      "Choose Register client. Switch between OAuth 2.0 and GitHub App and inspect each kind's write-only fields and shared Availability picker.",
+    ],
+  },
+  credentialsDeleteTemplate: {
+    group: "Pages/Credentials",
+    name: "Delete connection template",
+    path: "/console/credentials/connection-templates",
+    oauthCatalog: "ready",
+    actions: [
+      { selector: 'button[aria-label="Delete Google OAuth (Installation-wide)"]', click: true },
+    ],
+    description:
+      "Review the name and availability before deleting the template. Its OAuth clients stay registered.",
+  },
+  credentialsReferencedClient: {
+    group: "Pages/Credentials",
+    name: "OAuth client in use",
+    path: "/console/credentials/credential-clients",
+    oauthCatalog: "ready",
+    actions: [
+      { selector: 'button[aria-label^="Delete Support service ("]', click: true },
+      click("Delete credential client"),
+    ],
+    description:
+      "The simulated Source still references this client, so deletion is refused. Close the message to return to the catalog.",
+  },
+  credentialsRegisterOAuthClient: {
+    group: "Pages/Credentials",
+    name: "Register OAuth client",
+    path: "/console/credentials/credential-clients",
+    oauthCatalog: "ready",
+    actions: [click("Register client")],
+    description:
+      "Register an OAuth client independently of a template. Enter one exact HTTPS token URL per line. You can review the list in the catalog after registration.",
+  },
+  credentialsRegisterGoogleClient: {
+    group: "Pages/Credentials",
+    name: "Register a Google OAuth client",
+    path: "/console/credentials/connection-templates",
+    oauthCatalog: "ready",
+    actions: [editGoogle, click("Save and register OAuth client")],
+    description:
+      "Saving the Google starter supplies the callback, issuer and token URL. The preview uses a sample callback and never contacts Google.",
+    steps: [
+      "Copy the callback URL. In a real setup, register it as an authorized redirect URI with Google.",
+      "Check that the issuer and Template token URL are read-only. Add another allowed HTTPS URL. Use only sample values for the client ID and secret in this preview.",
+    ],
+  },
+  credentialsRegisterFromMcp: {
+    group: "Pages/Credentials",
+    name: "Register an MCP OAuth client",
+    path: "/console/credentials/connection-templates",
+    oauthCatalog: "ready",
+    actions: [editMcp, click("Register a new OAuth client")],
+    description:
+      "This server advertises issuer support. The saved template uses the shared callback. Review the token URL and choose one of the advertised authentication methods.",
+  },
+  credentialsCallbackUnavailable: {
+    group: "Pages/Credentials",
+    name: "Missing public origin",
+    path: "/console/credentials/connection-templates",
+    oauthCatalog: "missing-origin",
+    actions: [editMcp],
+    description:
+      "The saved template has no callback URL. Configure the public origin before connecting accounts.",
+  },
+  credentialsRegisterGitHubApp: {
+    group: "Pages/Credentials",
+    name: "Register GitHub App",
+    path: "/console/credentials/credential-clients?namespace=ns_00000000-0000-4000-8000-000000000001",
+    oauthCatalog: "ready",
+    actions: [
+      click("Register client"),
+      { selector: "#credential-client-kind", value: "github-app" },
+    ],
+    description:
+      "The repository registry supplies the App ID and installation token URL. The key is write-only.",
+    steps: [
+      "Choose Namespace · Engineering in Availability. Enter a sample name. Review the configured App and installation token URL, select an inert .pem file, and register.",
+      "Confirm the catalog shows Namespace · Engineering for the new GitHub App Client.",
+    ],
+  },
+  credentialsGitHubAppVerificationFailed: {
+    group: "Pages/Credentials",
+    name: "GitHub App verification failed",
+    path: "/console/credentials/credential-clients",
+    oauthCatalog: "github-app-verification-failed",
+    actions: [
+      click("Register client"),
+      { selector: "#credential-client-kind", value: "github-app" },
+    ],
+    description:
+      "The simulated verifier refuses registration and leaves the form open for correction.",
+    steps: [
+      "Enter a sample client name and review the configured App and installation. Select an inert .pem file and choose Register client.",
+      "Read the verification message. The form stays open and clears the file before retry.",
+    ],
+  },
+  credentialsRotateGitHubApp: {
+    group: "Pages/Credentials",
+    name: "Rotate GitHub App key",
+    path: "/console/credentials/credential-clients",
+    oauthCatalog: "ready",
+    actions: [{ selector: 'button[aria-label="Rotate Repository automation"]', click: true }],
+    description:
+      "Key rotation preserves the App ID, approved installation URLs and existing installation tokens.",
+  },
+  credentialsMemberAccess: {
+    group: "Pages/Credentials",
+    name: "Namespace member",
+    path: "/console/secrets",
+    readOnlyPermissionSummary: true,
+    description:
+      "A Namespace member can open Secrets. Only Installation administrators see Connection templates and Credential clients.",
+  },
+  credentialsGoogleTemplate: {
+    group: "Pages/Credentials",
+    name: "Edit Google OAuth",
+    path: "/console/credentials/connection-templates",
+    oauthCatalog: "ready",
+    actions: [editGoogle],
+    description:
+      "Review the sample Gmail, Calendar and Drive routes. Save the starter before using it for sign-in.",
+  },
+  credentialsUnconfirmedTemplate: {
+    group: "Pages/Credentials",
+    name: "Unconfirmed template save",
+    path: "/console/credentials/connection-templates",
+    oauthCatalog: "unconfirmed-save",
+    actions: [editGoogle, click("Save new version")],
+    description:
+      "The catalog saved version 2 of Google OAuth, but the save response omitted the version.",
+    steps: [
+      "Check that the editor explains how to recover, Save new version is disabled and Close has focus.",
+      "Press Enter on Close. Check that the refreshed catalog lists Google OAuth once at version 2.",
+    ],
+  },
+  credentialsManualTemplate: {
+    group: "Pages/Credentials",
+    name: "Manual OAuth template",
+    path: "/console/credentials/connection-templates",
+    oauthCatalog: "ready",
+    actions: openTemplate,
+    description:
+      "Enter the authorization server, endpoints and destinations (with optional HTTP methods; leave unchecked for Plugin-only). Leave Use shared callback URL off unless the provider returns the exact issuer in every authorization response. The preview uses a sample callback.",
+  },
+  credentialsManualTemplateMethods: {
+    group: "Pages/Credentials",
+    name: "Manual OAuth template HTTP methods and GitHub hint",
+    path: "/console/credentials/connection-templates",
+    oauthCatalog: "ready",
+    actions: [
+      ...openTemplate,
+      {
+        selector: 'tr:has(.connection-destination-methods) input[aria-label="Host"]',
+        value: "api.github.com",
+      },
+      {
+        selector: 'tr:has(.connection-destination-methods) input[aria-label="Path"]',
+        value: "/repos/**",
+      },
+      { selector: '.connection-destination-methods input[value="GET"]', click: true },
+      { selector: '.connection-destination-methods input[value="POST"]', click: true },
+    ],
+    description:
+      "Manual OAuth destinations let administrators select allowed HTTP methods for direct API access or leave every method unchecked for Plugin-only templates. Targeting github.com or api.github.com shows a non-blocking hint recommending GitHub App Repository Access.",
+    steps: [
+      "Confirm the inline hint recommends GitHub App Repository Access while keeping Save enabled.",
+      "Toggle GET and POST off to confirm Plugin-only mode, then check GET and POST again and save to verify the method summary in the catalog.",
+      "Edit the template, add a second destination without methods and save: the catalog reads Not direct (1/2 destinations have methods), because direct access needs a method on every destination.",
+    ],
+  },
+  credentialsManualSharedCallback: {
+    group: "Pages/Credentials",
+    name: "Manual OAuth with a shared callback",
+    path: "/console/credentials/connection-templates",
+    oauthCatalog: "manual-shared",
+    actions: [{ selector: '[aria-label="Edit Support OAuth"]', click: true }],
+    description:
+      "This simulated provider returns the exact Issuer URL in iss on every authorization response, including errors.",
+    steps: [
+      "Clear Use shared callback URL. The old URL disappears until you save.",
+      "Save the new version and reopen Support OAuth. Copy the new callback URL and register it with the provider.",
+    ],
+  },
+  credentialsMcpWithoutIssuer: {
+    group: "Pages/Credentials",
+    name: "MCP without issuer responses",
+    path: "/console/credentials/connection-templates",
+    oauthCatalog: "mcp-without-iss",
+    actions: [editMcp],
+    description:
+      "This simulated MCP provider does not advertise iss support. Discovery selects a callback URL specific to its endpoints.",
+  },
+  credentialsTemplateWithoutNamespace: {
+    group: "Pages/Credentials",
+    name: "Choose template availability",
+    path: "/console/credentials/connection-templates",
+    oauthCatalog: "ready",
+    emptyNamespaces: true,
+    actions: openTemplate,
+    description:
+      "An administrator without a current Namespace must choose availability before saving a template or registering its OAuth client.",
+  },
+  credentialsAllowedScopeLimit: {
+    group: "Pages/Credentials",
+    name: "Limit to allowed scopes",
+    path: "/console/credentials/connection-templates",
+    oauthCatalog: "ready",
+    actions: [
+      ...openTemplate,
+      { selector: "#connection-template-scope-limit", value: "restricted" },
+    ],
+    description: "Select Limit to allowed scopes to enter the OAuth scopes callers may request.",
+  },
+  credentialsMcpDiscovery: {
+    group: "Pages/Credentials",
+    name: "Discovered MCP authorization",
+    path: "/console/credentials/connection-templates",
+    oauthCatalog: "ready",
+    actions: discoverMcp,
+    description:
+      "Review the observed server metadata and choose a scope limit. Save the template before copying its callback URL. Discovery and persistence are simulated.",
+  },
+  credentialsMcpDiscoveryError: {
+    group: "Pages/Credentials",
+    name: "MCP discovery unavailable",
+    path: "/console/credentials/connection-templates",
+    oauthCatalog: "error",
+    actions: discoverMcp,
+    description: "The simulated MCP server fails discovery. No template is created.",
+  },
+} satisfies Record<
+  string,
+  {
+    group: "Pages/Credentials";
+    name: string;
+    path:
+      | "/console/secrets"
+      | "/console/credentials/connection-templates"
+      | `/console/credentials/connection-templates?${string}`
+      | "/console/credentials/credential-clients"
+      | `/console/credentials/credential-clients?${string}`;
+    actions?: StoryAction[];
+    emptyNamespaces?: true;
+    oauthCatalog?:
+      | "ready"
+      | "missing-origin"
+      | "manual-shared"
+      | "mcp-without-iss"
+      | "error"
+      | "unconfirmed-save"
+      | "github-app-verification-failed"
+      | "github-app-namespaces";
+    readOnlyPermissionSummary?: true;
+    description: string;
+    steps?: readonly string[];
+  }
+>;

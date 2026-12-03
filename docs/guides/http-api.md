@@ -3,14 +3,16 @@
 Use this guide to make your first authenticated requests to OpenClaw Control
 Plane (OCC). It uses a service API key for automation. Human users can instead
 [sign in with a session](../reference/authentication/service-api-keys.md#sign-in-as-a-human-administrator).
-The [API reference](../reference/api.md) lists every exported operation, its
-permissions, and its request and response fields.
+Use the [interactive API reference](../reference/api-explorer.md) to inspect
+operations, permissions, and request and response fields. Continue with
+[creating and deploying an Agent](http-api-agent.md) after this quickstart.
 
 ## Before you start
 
 You need Bash, `curl`, `jq`, the origin of an existing OCC Installation, and an
 unexpired [service API key](../reference/authentication/service-api-keys.md). The key should be stored as
-the full issuance or bootstrap JSON response in an owner-readable file. Keep
+JSON containing `data.key` in an owner-readable file: the issuance response or a
+[locally prepared bootstrap file](../reference/authentication/service-api-keys.md#retrieve-the-bootstrap-service-key). Keep
 shell tracing disabled; do not print or paste the plaintext key.
 
 The two top-level requests below require an Installation-scoped key. Reading the
@@ -38,7 +40,7 @@ occ_get() {
   ' "$OCC_SERVICE_KEY_FILE")" || return
   response="$(
     printf 'x-api-key: %s\n' "$_occ_quickstart_service_key" |
-      curl --silent --show-error --header @- \
+      curl -q --silent --show-error --header @- \
         --write-out '\n%{http_code}' "$OCC_URL$1"
   )" || return
   status="${response##*$'\n'}"
@@ -72,6 +74,7 @@ occ_get() {
 The helper passes the key through stdin so it does not appear in `curl`'s
 command-line arguments. It accepts only a `2xx` response with the JSON fields
 used by these GET operations; redirects and malformed or empty responses fail.
+Keep `-q` first so curl ignores its default configuration file, which can enable redirects.
 When OCC returns a JSON error, the helper prints its error code, message, and
 request ID to stderr. If the Installation uses a private certificate authority, set
 `CURL_CA_BUNDLE` to its PEM bundle; do not disable TLS verification.
@@ -105,9 +108,8 @@ occ_get "/namespaces/$OCC_NAMESPACE"
 
 Expect HTTP `200` and a single Namespace in `data`, including its `id`, `name`,
 and `status`. The [API resources index](../reference/api.md#resources) lists
-other operations. If you are working on your own local Installation, follow
-[Deploy your first Agent locally](first-agent.md). For a shared or production
-Kubernetes Installation, follow [Deploy and verify production Agents](deploy/production-agents.md);
+other operations. To create an Agent on this Installation, follow
+[Deploy and verify Agents](deploy/production-agents.md);
 operators using trusted-proxy gateways can then [verify a model response](operate/model-verification.md).
 
 ## Troubleshoot

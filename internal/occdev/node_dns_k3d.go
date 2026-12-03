@@ -134,9 +134,12 @@ func hostUpstreamResolver(read func(string) ([]byte, error)) string {
 }
 
 // dockerDesktopProbeTimeout bounds the Docker Desktop check and the resolver
-// probe container, including a first pull of its image, so a wedged engine
-// cannot stall startup before cluster creation.
+// probe container, including a first pull of its image.
 var dockerDesktopProbeTimeout = 45 * time.Second
+
+// A Docker helper can keep the CLI's output pipes open after it exits or is
+// killed on cancellation. Limit how long each command waits for those pipes.
+const dockerDesktopPipeWaitDelay = 200 * time.Millisecond
 
 // dockerDesktopBridgeResolver returns the first non-loopback IPv4 nameserver
 // that Docker Desktop writes into a container on its default bridge network, or
@@ -160,7 +163,7 @@ func (r *runner) dockerDesktopBridgeResolver(ctx context.Context, nodeImage stri
 // run it. A k3d channel such as +v1.35 uses the pinned K3s image instead, which
 // may require an additional pull separate from the cluster's node image.
 func (r *runner) probeDockerDesktopBridgeResolver(ctx context.Context, nodeImage string) (string, error) {
-	system, err := r.output(ctx, r.engine, "info", "--format", "{{.OperatingSystem}}")
+	system, err := r.outputWithWaitDelay(ctx, dockerDesktopPipeWaitDelay, r.engine, "info", "--format", "{{.OperatingSystem}}")
 	if err != nil || string(system) != "Docker Desktop" {
 		return "", err
 	}
@@ -169,7 +172,7 @@ func (r *runner) probeDockerDesktopBridgeResolver(ctx context.Context, nodeImage
 		image = openShellK3sImage
 	}
 	fmt.Fprintf(r.opts.Out, "Reading Docker Desktop's default-bridge DNS resolver from a throwaway %s container...\n", image)
-	data, err := r.output(ctx, r.engine, "run", "--rm", "--network", "bridge", "--entrypoint", "cat", image, "/etc/resolv.conf")
+	data, err := r.outputWithWaitDelay(ctx, dockerDesktopPipeWaitDelay, r.engine, "run", "--rm", "--network", "bridge", "--entrypoint", "cat", image, "/etc/resolv.conf")
 	if err != nil {
 		return "", err
 	}

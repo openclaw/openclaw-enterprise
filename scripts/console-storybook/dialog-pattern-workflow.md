@@ -1,0 +1,105 @@
+# Check the dialog pattern
+
+Every modal dialog shares one chrome: `--radius-lg` corners, the `--color-border`
+edge, `--shadow-2` and one gray backdrop. It opens with a short
+`--duration-base` fade and slide. Plugins use the wide variant, channel editors
+the drawer, and at 760 px and below every dialog is a bottom sheet. Stories use
+simulated data.
+
+1. Open **Components / Dialogs / Stop confirmation**, **Delete confirmation**
+   and **Create Secret**. Each is a centred box with the same corners, edge,
+   shadow and backdrop. Cancel is on the left and the confirming action on the
+   right. Focus starts inside the dialog (Cancel for Stop and Delete, Name for
+   Create Secret). In Stop and Delete, check the Agent name and ID before
+   confirming.
+   In Delete, read what stays in the Namespace, then open **View separate cleanup
+   commands**. Each command includes the Namespace ID. Press Enter on **Copy
+   Configuration command**, then on **Copy Secret command** if it appears. Only
+   the latest row shows feedback. If copying fails, its full command is selected.
+   Copying keeps the confirmation open and runs nothing. Choose **Cancel**.
+   In **Backdrop at the desktop scrollbar**, choose **Open preview in its own tab**
+   to check the window’s scrollbar gutter, rather than the surrounding frame.
+   An empty gutter blends into the backdrop; a classic scrollbar remains visible.
+   Press Escape: the page keeps its position and original colours.
+2. Open **Plugins (wide)**. The same chrome holds the plugin workspace, 72 rem
+   wide. Wider than 1100 px the catalog and the selected plugin's detail sit
+   side by side.
+   Open **Plugins (tablet)** (a 1024 px frame). Up to 1100 px the workspace
+   stacks: the catalog shows alone, choosing Calendar replaces it with
+   Calendar's detail, and **Back to plugins** returns to the catalog.
+   In **Components / Plugins / Available catalog**, add Calendar. Set
+   **Destructive tools** to **Disabled**, read its hint, and check that
+   **Calendar tools enabled by default** still says **Inherit default policy**.
+   The preview exercises the form; it does not submit a policy to a Controller.
+   In **Components / Plugins / Install Google Workspace**, confirm Google
+   Workspace appears and its policy controls are visible. This component fixture
+   supplies catalog data directly. The saved-Agent browser test checks discovery
+   through the Controller for a dedicated Agent using the default Harness.
+   In **Pages / Create Agent / Short window plugin picker** (1440×480), expand
+   and collapse **Access and credential setup**. Scroll the catalog browser:
+   plugin names stay readable, Calendar opens its details, and pagination is
+   reachable. Repeat at 390×844.
+3. Open **Slack editor (drawer)**. The drawer floats 16 px from the right, top
+   and bottom edges with the same corners, and slides in from the right.
+4. Press Escape in each dialog. It closes and focus returns to the button that
+   opened it (Stop Agent, Delete Agent, Configure plugins, Edit Slack, or the
+   Secret field). Escape and backdrop clicks behave as before: Stop and Delete
+   ignore the backdrop, and a pending save keeps a dialog open.
+5. Open each **(phone)** story. The dialog is a full-width sheet on the bottom
+   edge with rounded top corners. Stop, Delete and Create Secret are only as tall
+   as their content. The drawer header keeps Close beside its title.
+   At short desktop and phone heights, open **Pages / Credentials / Secrets / Create** and
+   **Replace value** and use Tab and Shift+Tab to check that the focused control
+   and its outline are fully visible.
+6. Turn on reduced motion (browser developer tools, Rendering, "Emulate CSS media
+   feature prefers-reduced-motion: reduce") and reopen a dialog: it appears
+   without the fade or slide.
+7. On a phone, open the **Create Secret (phone)** fixture in its own tab, not
+   inside Storybook, because an iframe's visible area does not follow the
+   page's keyboard: `/storybook-fixtures/frame.html?story=secretsCreate`.
+   Tap Name. The sheet rises with the on-screen keyboard, so Cancel and Create
+   Secret stay above it. A desktop browser has no on-screen keyboard; pinch
+   zoom shrinks the visible area the same way, and the sheet follows it.
+
+## Return after deferred plugin prefetch
+
+Open **Pages / Agent detail / Return before plugin prefetch starts**. The initial
+actions leave Plugins before its catalog read starts. Wait on Configuration,
+return to Plugins, and open Configure plugins. The catalog must load instead of
+staying on Loading plugins. Calendar's saved selection and policy stay unchanged.
+Close and reopen the picker, then Reset story and repeat. This scenario simulates
+catalog responses; it does not establish plugin installation or runtime access.
+
+In **Pages / Agent detail / Plugins Search While Loading**, select **Plugins**.
+Open **Configure plugins** and type `Workspace` while the catalog check is pending.
+While **Checking plugin catalog availability…** is visible, **Load plugins** is
+disabled, and neither an unsupported-policy warning nor directions to edit
+**Plugin selections JSON** appear. Actual access failures remain visible.
+Choose **Done**, stay on the Plugins tab, and reopen the picker after the check
+finishes. The search should still say `Workspace` and show Google Workspace without
+Slack. Reset the story and repeat with the picker open. Both paths should show
+the same results.
+
+In **Pages / Agent detail / Plugins Configured While Loading**, select **Plugins**
+and open **Configure plugins** before the catalog check finishes. Type `goo` in
+**Filter configured plugins**. When Google Workspace appears, type `gle`. The
+field should contain `google`, retain focus, and stay on **Configured**. Reset the
+story and open `occ-plugin:google@1.0.0` without typing. Its details should stay
+open when the heading changes to **Google Workspace**. Repeat either action, close
+the picker, and reopen it before the check finishes. The configured filter or
+details should remain visible. Reset again to check that an untouched picker
+switches to **Available** and that choosing **Available** explicitly still works.
+Reset, choose **Configured**, and open `occ-plugin:google@1.0.0` before the check
+finishes. Tab to **Enable plugin**. When the heading changes to **Google Workspace**,
+the focus ring should stay on the checkbox. Press Space to check it.
+Do not save plugin selections.
+
+In **Pages / Agent detail / Plugins Available While Loading**, select **Plugins**
+and open **Configure plugins**. Calendar is saved and disabled. Choose **Available**
+before the 10-second check finishes. Leave the search empty. The first page should
+list Calendar without another click. Reset the story and repeat without choosing a
+tab. The same page should appear. The catalog is simulated. Do not save selections.
+
+## Recover an unconfirmed template save
+
+Open **Pages / Credentials / Unconfirmed template save**. The preview edits Google OAuth and saves version 2, then omits the version from the response. Check that the warning and focused **Close** action are visible together, including at phone width. **Save new version** should be disabled. Press Enter to close the editor and confirm that the catalog shows one Google OAuth row at version 2.

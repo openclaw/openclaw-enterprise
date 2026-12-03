@@ -1,0 +1,992 @@
+import { AGENT_AUDIT_PROJECTION_VERSION } from "../packages/contracts/src/api/agent-audit.ts";
+
+// Synthetic, source-backed examples for the HTTP contract. IDs are shared so
+// related request/response examples describe the same resources.
+const uuid = "123e4567-e89b-42d3-a456-426614174000";
+const id = (prefix: string) => `${prefix}_${uuid}`;
+const time = "2026-10-01T12:00:00.000Z";
+const namespaceId = id("ns");
+const agentId = id("agt");
+const configurationId = id("cfg");
+const revisionId = id("rev");
+const nativeBrowserOrigin = "https://agent-0123456789abcdef0123456789abcdef.agents.example.com";
+const secretRef = { kind: "secret", namespaceId, id: id("sec") };
+const harnessAuth = { method: "api_key", source: secretRef };
+
+export const configuration = {
+  gateway: {
+    mode: "local",
+    bind: "lan",
+    controlUi: { enabled: false },
+    auth: { password: { source: "env", provider: "default", id: "OPENCLAW_GATEWAY_PASSWORD" } },
+    http: { endpoints: { chatCompletions: { enabled: true } } },
+  },
+  agents: {
+    defaults: {
+      model: "codex/gpt-5.1-codex",
+      models: { "codex/gpt-5.1-codex": { agentRuntime: { id: "codex" } } },
+    },
+  },
+  models: {
+    providers: {
+      codex: {
+        baseUrl: "http://127.0.0.1:9",
+        api: "openai-responses",
+        models: [{ id: "gpt-5.1-codex", name: "gpt-5.1-codex" }],
+      },
+    },
+  },
+  plugins: {
+    allow: ["codex"],
+    entries: {
+      codex: {
+        enabled: true,
+        config: {
+          appServer: {
+            mode: "guardian",
+            approvalPolicy: "on-request",
+            sandbox: "read-only",
+            transport: "websocket",
+            url: "${APP_SERVER_URL}",
+            authToken: "${APP_SERVER_TOKEN}",
+          },
+        },
+      },
+    },
+  },
+};
+
+const namespace = { id: namespaceId, name: "engineering", status: "ready", createdAt: time };
+const agent = {
+  id: agentId,
+  namespaceId,
+  configurationId,
+  name: "Documentation assistant",
+  servicePrincipalId: "principal-docs-agent",
+  backendId: null,
+  harnessAuth,
+  executionMode: "dedicated",
+  gatewayManagedMode: true,
+  desiredRuntimeState: "stopped",
+  status: "active",
+  createdAt: time,
+};
+const config = {
+  id: configurationId,
+  namespaceId,
+  kind: "agent",
+  generation: 1,
+  values: configuration,
+  createdAt: time,
+};
+const revision = {
+  id: revisionId,
+  namespaceId,
+  agentId,
+  revision: 1,
+  configurationId,
+  configurationKind: "agent",
+  configurationGeneration: 1,
+  gatewayManagedMode: true,
+  configuration,
+  compute: { id: "kubernetes", implementation: "kubernetes" },
+  harness: {
+    id: "codex",
+    mode: "dedicated",
+    version: "1",
+    overrides: {},
+    configuration: {
+      modelProvider: {
+        protocol: "openai-responses",
+        baseUrl: "https://api.openai.com/v1",
+        supportsStandaloneWebSearch: false,
+      },
+    },
+  },
+  backendId: null,
+  harnessAuth,
+  createdAt: time,
+};
+const secret = { id: secretRef.id, namespaceId, name: "model-api-key", ref: secretRef };
+const source = {
+  id: id("cs"),
+  namespaceId,
+  name: "Model credentials",
+  type: "static",
+  config: { provider_preset: "openai" },
+  state: "ready",
+  createdAt: time,
+  ref: { kind: "credential_source", namespaceId, id: id("cs") },
+};
+const codexAccountSource = {
+  kind: "credential_source",
+  namespaceId,
+  id: "cs_123e4567-e89b-42d3-a456-426614174004",
+};
+const account = { id: id("sa"), namespaceId, name: "Model service account" };
+const role = {
+  id: "role-secret-operator",
+  namespaceId,
+  name: "Secret operator",
+  permissions: [{ action: "operate", resourceKind: "secret" }],
+};
+const binding = {
+  id: "binding-agent-secret",
+  namespaceId,
+  subjectId: agent.servicePrincipalId,
+  subjectKind: "identity",
+  roleId: role.id,
+  resourceKind: "secret",
+  resourceId: secret.id,
+};
+const principal = { id: agent.servicePrincipalId, namespaceId };
+const preset = {
+  id: id("pre"),
+  namespaceId,
+  name: "Documentation assistant",
+  createdAt: time,
+  template: { configuration: { values: configuration }, agent: { executionMode: "dedicated" } },
+};
+const provisioning = {
+  workId: "provision-docs-assistant",
+  requestId: id("req"),
+  status: "queued",
+  phase: "admitted",
+  attemptCount: 0,
+  updatedAt: time,
+  url: `/namespaces/${namespaceId}/agents/provision/provision-docs-assistant`,
+};
+const device = {
+  status: "pending",
+  session: { namespaceId, id: "sec_123e4567-e89b-42d3-a456-426614174001" },
+  userCode: "ABCD-EFGH",
+  verificationUrl: "https://auth.example.com/device",
+  expiresAt: "2026-10-01T12:15:00.000Z",
+  intervalSeconds: 5,
+};
+const plugin = {
+  id: "documentation",
+  name: "Documentation",
+  description: "Search the documentation service.",
+  tools: null,
+};
+const pluginPackageArchive =
+  "H4sIAAAAAAACA+3UzU7EIBQFYNZ9ioa4tPzEjpPwBsbZzROQGdKihRKgLjS+u0wxYzJ7GxPPt6G5t7QL7iFMy2A9e0mzJ79FFI99v67F7Srkbnd9XutSyIc9aQXZwJKyjuX35H/6oHfpNBqnqaJjziEpzvVgfO7COhmJzXHg9ZXEJRNM8NphtbiODr2nXjtTvhFNmGO2fiilNxOTLU1F1330k8Bfk17tNCVej40fn58OB+bOG+df9jf5l/tyJSD/G+i6rrlEV7V1BJqzSadoQy7BVe1xcU5H+25a/d1nzWXHTz2P5tpBmgAAAAAAAAAAAAAAAAAAAAC29wVtDqOTACgAAA==";
+const publishedPluginRelease = {
+  archiveSha256: "f84641cc425249d58538a46747a9a6a1cc5aff8bc0dacd946e55afdfa748de8d",
+  name: "reporting",
+  version: "1.0.0",
+  format: "agent-plugins",
+  digest: "62ca5087c5dde09b9ef0613b508ba0a46e6838da65d12d43ebe2e822095e4f3a",
+  skills: ["report"],
+  mcpServers: [],
+  unsupported: [],
+};
+const catalog = { plugins: [plugin], nextCursor: null };
+const repository = {
+  repositoryRef: "documentation",
+  displayName: "Documentation",
+  allowedProfiles: ["read"],
+};
+const policy = { id: id("sbp"), namespaceId, agentId, version: 1, additions: [] };
+const withdrawal = {
+  namespaceId,
+  agentId,
+  credentialSourceId: source.id,
+  revisionId,
+  state: "pending",
+  withdrawalInProgress: true,
+  requestedAt: time,
+  requestedBy: "principal-administrator",
+};
+const userId = "user-docs-admin";
+const authAccount = {
+  userId,
+  principalId: "principal-administrator",
+  version: 1,
+  disabled: false,
+  methods: [{ methodId: "method-password", providerId: "credential", subject: userId }],
+};
+const sessionKey = "example-session-binding-not-a-credential";
+
+const connectionTemplateId = id("ctp");
+const inferenceConnectionTemplateId = "ctp_223e4567-e89b-42d3-a456-426614174000";
+const modelProviderSettings = {
+  displayName: "Research inference",
+  baseUrl: "https://inference.example.com/v1",
+  protocol: "openai-responses",
+  models: [{ id: "research-model" }],
+  defaultModelId: "research-model",
+  connectionTemplateId: inferenceConnectionTemplateId,
+};
+const modelProvider = {
+  ...modelProviderSettings,
+  id: id("mpr"),
+  settingsFingerprint: "a".repeat(64),
+};
+const inferenceConfigurationId = "cfg_223e4567-e89b-42d3-a456-426614174000";
+const inferenceModelReference = "codex/research-model";
+const inferenceConfiguration = {
+  ...configuration,
+  agents: {
+    defaults: {
+      model: inferenceModelReference,
+      models: { [inferenceModelReference]: { agentRuntime: { id: "codex" } } },
+    },
+  },
+  models: {
+    providers: {
+      codex: {
+        ...configuration.models.providers.codex,
+        models: [{ id: "research-model", name: "research-model" }],
+      },
+    },
+  },
+};
+const inferenceAgent = {
+  ...agent,
+  id: "agt_223e4567-e89b-42d3-a456-426614174000",
+  name: "Research assistant",
+  configurationId: inferenceConfigurationId,
+  servicePrincipalId: "principal-research-agent",
+  modelProviderId: modelProvider.id,
+};
+const oauthClientId = id("ccr");
+const oauthClientInput = {
+  namespaceId,
+  displayName: "Example provider client",
+  clientId: "example-client",
+  issuer: "https://accounts.example.com",
+  allowedTokenUrls: ["https://accounts.example.com/token"],
+  tokenEndpointAuthMethod: "client_secret_basic",
+};
+const oauthClient = {
+  ...oauthClientInput,
+  kind: "oauth2",
+  id: oauthClientId,
+  createdAt: time,
+};
+const connectionTemplateInput = {
+  mode: "manual",
+  issuer: oauthClient.issuer,
+  authorizationUrl: "https://accounts.example.com/authorize",
+  tokenUrl: "https://accounts.example.com/token",
+  scopes: ["profile.read"],
+  destinations: [{ host: "api.example.com", port: 443, path: "/profile" }],
+};
+const createdConnectionTemplate = {
+  id: connectionTemplateId,
+  namespaceId,
+  displayName: "Example account",
+  createdAt: time,
+  current: {
+    ...connectionTemplateInput,
+    templateId: connectionTemplateId,
+    authorizationParameters: {},
+    configured: true,
+    useSharedCallback: false,
+    redirectUri: "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
+    version: 1,
+    createdAt: time,
+  },
+};
+const connectionTemplate = {
+  ...createdConnectionTemplate,
+  current: { ...createdConnectionTemplate.current, version: 2 },
+};
+const mcpServerUrl = "https://tools.example.com/mcp";
+const discovered = {
+  serverUrl: mcpServerUrl,
+  resource: mcpServerUrl,
+  issuers: [oauthClient.issuer],
+  issuer: oauthClient.issuer,
+  authorizationUrl: connectionTemplateInput.authorizationUrl,
+  tokenUrl: connectionTemplateInput.tokenUrl,
+  requestedScopes: ["profile.read"],
+  resourceScopes: ["profile.read"],
+  tokenEndpointAuthMethods: ["client_secret_basic"],
+};
+
+const oauthSourceId = "cs_123e4567-e89b-42d3-a456-426614174001";
+const oauthSource = {
+  id: oauthSourceId,
+  namespaceId,
+  name: "Example account",
+  type: "oauth2-refresh-token",
+  state: "ready",
+  connectionTemplateId,
+  createdAt: time,
+  ref: { kind: "credential_source", namespaceId, id: oauthSourceId },
+  consent: {
+    kind: "connection_template",
+    version: 2,
+    oauthClientId,
+    ownerPrincipalId: userId,
+    requestedScopes: connectionTemplateInput.scopes,
+    grantedScopes: connectionTemplateInput.scopes,
+    issuer: oauthClient.issuer,
+    tokenUrl: connectionTemplateInput.tokenUrl,
+    clientId: oauthClient.clientId,
+    destinations: connectionTemplateInput.destinations,
+  },
+};
+
+const linkedTurn = {
+  id: "aud_019e8451-865d-4daf-a30d-b2be921186ce",
+  occurredAt: "2026-10-01T11:31:00.000000Z",
+  event: "runtime_activity",
+  action: "openclaw.runtime.turn.completed",
+  outcome: "success",
+  details: {
+    agentRevisionId: revisionId,
+    runtimeSource: "openclaw",
+    sessionId: uuid,
+    turnId: "0f8a6dad-40e1-4121-8521-676796fdcf83",
+    messageLink: "linked",
+    messageId: "7501adc8-16ab-45d7-8ed8-a63bf342629f",
+    outcome: "succeeded",
+  },
+};
+
+export const parameterExamples = {
+  auditEventId: linkedTurn.id,
+  end: "2026-10-01T12:00:00.000Z",
+  callbackId: "pna_exsFLTf_QoGvUipvvQ",
+  automationId: "cron-example",
+  expectedConfigRevision: "revision-1",
+  modelProviderId: modelProvider.id,
+  "x-occ-session-key": "s".repeat(43),
+  origin: "https://console.example.com",
+  oauthClientId,
+  credentialClientId: oauthClientId,
+  connectionTemplateId,
+  key: "review-1",
+  expectedConfigurationId: configurationId,
+  expectedActiveRevisionId: revisionId,
+  expectedGeneration: "1",
+  harnessOverrides: "{}",
+  namespaceId,
+  agentId,
+  configurationId,
+  revisionId,
+  deploymentId: revisionId,
+  secretId: secret.id,
+  sessionId: device.session.id,
+  credentialSourceId: source.id,
+  serviceAccountId: account.id,
+  presetId: preset.id,
+  roleId: role.id,
+  bindingId: binding.id,
+  servicePrincipalId: principal.id,
+  userId,
+  methodId: "method-password",
+  keyId: "key-docs-automation",
+  workId: provisioning.workId,
+  approvalId: "approval-documentation",
+  agentKey: uuid.replaceAll("-", ""),
+  name: "AGENTS.md",
+  facet: "networking",
+  pod: "agent-docs-0",
+  container: "agent",
+  minLevel: "info",
+  force: "false",
+  source: "agent",
+  previous: "false",
+  download: "false",
+  tailLines: "100",
+  sinceSeconds: "300",
+  offset: "0",
+  limit: "20",
+  cursor: "opaque-cursor-from-the-previous-response",
+  code: "example-provider-code",
+  iss: connectionTemplateInput.issuer,
+  state: "example-browser-bound-state",
+  error: "access_denied",
+  error_description: "The user declined sign-in.",
+};
+
+export const requestExamples = {
+  createAgentAutomation: {
+    name: "Morning report",
+    enabled: true,
+    schedule: { kind: "cron", expr: "0 9 * * *", tz: "UTC" },
+    prompt: "Prepare a report.",
+  },
+  updateAgentAutomation: { expectedConfigRevision: "revision-1", enabled: false },
+  chatWithAgent: {
+    messages: [{ role: "user", content: "Reply with a short greeting." }],
+    stream: false,
+  },
+  launchAgentNativeAdmin: {},
+  confirmAgentNativeAdmin: { intentId: uuid, challenge: "c".repeat(43) },
+  startNamespaceConnection: { connectionTemplateId, oauthClientId },
+  createModelProvider: modelProviderSettings,
+  updateModelProvider: {
+    ...modelProviderSettings,
+    expectedSettingsFingerprint: modelProvider.settingsFingerprint,
+  },
+  createConnectionTemplate: {
+    ...connectionTemplateInput,
+    namespaceId,
+    displayName: connectionTemplate.displayName,
+  },
+  updateConnectionTemplate: { displayName: "Engineering account" },
+  discoverConnectionTemplate: { serverUrl: mcpServerUrl },
+  createCredentialClient: {
+    kind: "oauth2",
+    ...oauthClientInput,
+    clientSecret: "example-client-secret",
+  },
+  rotateCredentialClient: { kind: "oauth2", clientSecret: "replacement-example-client-secret" },
+  deployAgent: {},
+  deployAgentFirst: {
+    key: "review-1",
+    expectedConfigurationId: configurationId,
+    expectedGeneration: 1,
+  },
+  bootstrapInstallation: { name: "Engineering" },
+  createNamespace: { name: namespace.name },
+  createConfiguration: { kind: "agent", values: inferenceConfiguration },
+  updateConfiguration: { expectedGeneration: 1, values: configuration },
+  createAgent: {
+    name: inferenceAgent.name,
+    configurationId: inferenceConfigurationId,
+    modelProviderId: modelProvider.id,
+    executionMode: "dedicated",
+  },
+  updateAgent: { configurationId, executionMode: "dedicated", harnessAuth },
+  provisionAgent: {
+    name: agent.name,
+    requestId: provisioning.requestId,
+    configuration: { kind: "agent", values: configuration },
+    executionMode: "dedicated",
+    harnessAuth,
+  },
+  validateAgentCreate: {
+    name: agent.name,
+    configuration: { kind: "agent", values: configuration },
+    executionMode: "dedicated",
+    harnessAuth,
+  },
+  createSecret: { name: secret.name, value: "replace-with-your-authorized-model-key" },
+  updateSecret: { value: "replace-with-your-rotated-model-key" },
+  createCredentialSource: {
+    name: source.name,
+    type: source.type,
+    config: source.config,
+    secret: "replace-with-your-authorized-model-key",
+  },
+  updateCredentialSource: { secret: "replace-with-your-rotated-model-key" },
+  pushAgentCredentials: { sources: [source.id] },
+  createServiceAccount: { name: account.name },
+  createServiceAccountCredential: {},
+  updateServiceAccountCredential: {
+    kind: "api_key",
+    secretRef: { name: "model-api-key", key: "value" },
+  },
+  createIAMRole: { name: role.name, permissions: role.permissions },
+  createIAMAccessBinding: {
+    subjectKind: "identity",
+    subjectId: principal.id,
+    roleId: role.id,
+    resourceKind: "secret",
+    resourceId: secret.id,
+  },
+  createIAMServicePrincipal: {},
+  createPreset: { name: preset.name, template: preset.template },
+  updatePreset: { name: "Updated documentation assistant", template: preset.template },
+  putAgentWorkspaceFile: { content: "Explain your changes and verify the affected behavior.\n" },
+  discoverAgentModels: {
+    provider: "openai",
+    authMethod: "api_key",
+    apiKey: "replace-with-your-authorized-model-key",
+  },
+  previewPluginRelease: { archiveBase64: pluginPackageArchive },
+  publishPluginRelease: {
+    archiveBase64: pluginPackageArchive,
+    digest: publishedPluginRelease.digest,
+    archiveSha256: publishedPluginRelease.archiveSha256,
+  },
+  discoverAgentPlugins: { harnessId: "codex", credentialSource: codexAccountSource },
+  discoverAgentPluginDetails: {
+    harnessId: "codex",
+    credentialSource: codexAccountSource,
+    pluginId: plugin.id,
+  },
+  discoverSavedAgentPlugins: {},
+  discoverSavedAgentPluginDetails: { pluginId: plugin.id },
+  lookupChannelDirectory: {
+    provider: "slack",
+    kind: "channels",
+    sourceId: source.id,
+    query: "engineering",
+  },
+  startAgentDeviceAuthorization: { harnessId: "codex" },
+  startSavedAgentDeviceAuthorization: { harnessId: "codex" },
+  pollAgentDeviceAuthorization: {},
+  pollSavedAgentDeviceAuthorization: {},
+  provisionAgentRuntimeCredentials: {},
+  updateAgentSandboxPolicy: { expectedVersion: 1, additions: [] },
+  validateAgentSandboxPolicy: { expectedVersion: 1, additions: [] },
+  applyAgentSandboxPolicy: { expectedVersion: 1, revisionId },
+  TEMPORARY_API_WILL_BREAK_IN_FUTURE_setAgentSandboxPolicyEditing: { enabled: true },
+  removeAgentStandingApproval: { expectedGeneration: 1 },
+  createAuthAccount: {
+    email: "admin@example.com",
+    name: "Documentation administrator",
+    password: "replace-with-a-unique-password",
+  },
+  signInEmail: { email: "admin@example.com", password: "replace-with-a-unique-password" },
+  disableAuthAccount: { expectedVersion: 1 },
+  enableAuthAccount: { expectedVersion: 2 },
+  detachAuthMethod: { expectedVersion: 1 },
+  attachGoogleIdentity: { expectedVersion: 1, subject: "123456789012345678901" },
+  attachOidcIdentity: { expectedVersion: 1, subject: "provider-subject-docs-admin" },
+  revokeAuthAccountSessions: { expectedVersion: 1 },
+  replaceAuthRecovery: {
+    expectedCurrentUserId: userId,
+    expectedVersion: 1,
+    userId: "user-recovery-admin",
+  },
+  createServiceKey: {
+    name: "Documentation automation",
+    servicePrincipalId: principal.id,
+    namespaceId,
+    expiresIn: 86400,
+  },
+  confirmGoogleSignIn: { attemptId: "example".padEnd(43, "0") },
+  confirmOidcSignIn: { attemptId: "example".padEnd(43, "0") },
+};
+
+// Values below are data members. The generator adds the common meta envelope.
+export const responseExamples = {
+  createAgentAutomation: {
+    id: "cron-example",
+    configRevision: "revision-1",
+    name: "Morning report",
+    enabled: true,
+    schedule: { kind: "cron", expr: "0 9 * * *", tz: "UTC" },
+    payload: { kind: "agentTurn", message: "Prepare a report." },
+  },
+  getAgentAutomation: {
+    id: "cron-example",
+    configRevision: "revision-1",
+    name: "Morning report",
+    enabled: true,
+    schedule: { kind: "cron", expr: "0 9 * * *", tz: "UTC" },
+  },
+  updateAgentAutomation: {
+    id: "cron-example",
+    configRevision: "revision-2",
+    name: "Morning report",
+    enabled: false,
+  },
+  listAgentAutomations: { jobs: [], total: 0, nextOffset: null },
+  listAgentAutomationRuns: { entries: [], total: 0, nextOffset: null },
+  createModelProvider: modelProvider,
+  updateModelProvider: modelProvider,
+  getModelProvider: modelProvider,
+  listModelProviders: [modelProvider],
+  listUsableModelProviders: [modelProvider],
+  chatWithAgent: {
+    id: "chatcmpl-example",
+    object: "chat.completion",
+    created: 1792411200,
+    model: "openclaw:main",
+    choices: [
+      { index: 0, message: { role: "assistant", content: "Hello." }, finish_reason: "stop" },
+    ],
+  },
+  listUsableConnectionTemplates: [connectionTemplate],
+  listEligibleOAuthClients: [oauthClient],
+  startNamespaceConnection: {
+    authorizationUrl: "https://accounts.example.com/authorize?state=example-state",
+    expiresAt: time,
+  },
+  listConnectionTemplates: [connectionTemplate],
+  getConnectionTemplate: connectionTemplate,
+  createConnectionTemplate: createdConnectionTemplate,
+  updateConnectionTemplate: { ...connectionTemplate, displayName: "Engineering account" },
+  discoverConnectionTemplate: discovered,
+  listCredentialClients: [oauthClient],
+  createCredentialClient: oauthClient,
+  rotateCredentialClient: oauthClient,
+  getInstallation: { id: id("ins"), name: "Engineering", createdAt: time },
+  bootstrapInstallation: { id: id("ins"), name: "Engineering", createdAt: time },
+  getInstallationDeploymentInventory: {
+    installationId: id("ins"),
+    namespaces: [
+      {
+        id: namespaceId,
+        status: "ready",
+        agents: [
+          {
+            id: agentId,
+            status: "active",
+            executionMode: "dedicated",
+            desiredRuntimeState: "stopped",
+            deploymentInProgress: false,
+          },
+        ],
+      },
+    ],
+  },
+  discoverInstallationConfigurations: { configurations: [] },
+  discoverAgentConfigurations: { configurations: [] },
+  listNamespaces: [namespace],
+  getNamespace: namespace,
+  createNamespace: { ...namespace, status: "provisioning" },
+  deleteNamespace: { ...namespace, status: "deleting" },
+  listAgents: [agent],
+  getAgent: agent,
+  createAgent: inferenceAgent,
+  updateAgent: agent,
+  deleteAgent: { ...agent, status: "deleting" },
+  stopAgent: agent,
+  createConfiguration: { ...config, id: inferenceConfigurationId, values: inferenceConfiguration },
+  getConfiguration: config,
+  updateConfiguration: { ...config, generation: 2 },
+  deployAgentFirst: {
+    revisionId,
+    namespaceId,
+    agentId,
+    configurationId,
+    configurationGeneration: 1,
+    createdAt: time,
+  },
+  recoverAgentFirstDeployment: {
+    revisionId,
+    namespaceId,
+    agentId,
+    configurationId,
+    configurationGeneration: 1,
+    createdAt: time,
+  },
+  deployAgent: revision,
+  getAgentRevision: revision,
+  getAgentAuditEventMessage: {
+    event: linkedTurn,
+    message: { role: "user", text: "Summarize the release notes." },
+  },
+  listAgentAuditEvents: {
+    projectionVersion: AGENT_AUDIT_PROJECTION_VERSION,
+    window: { start: "2026-09-30T12:00:00.000Z", end: time },
+    events: [
+      {
+        id: "aud_123e4567-e89b-42d3-a456-426614174002",
+        occurredAt: "2026-10-01T11:31:01.000000Z",
+        event: "http_chat",
+        action: "openclaw.agents.chat.completed",
+        outcome: "success",
+        actorId: id("prn"),
+        requestId: id("req"),
+        agentRevisionId: revisionId,
+        messageCount: 3,
+        turnId: linkedTurn.details.turnId,
+      },
+      linkedTurn,
+      {
+        id: id("aud"),
+        occurredAt: "2026-10-01T11:30:00.000000Z",
+        event: "api_request",
+        outcome: "success",
+        actorId: id("prn"),
+        requestId: id("req"),
+        operationId: "getAgent",
+      },
+      {
+        id: "aud_123e4567-e89b-42d3-a456-426614174001",
+        occurredAt: "2026-10-01T11:00:00.000000Z",
+        event: "agent_lifecycle",
+        action: "openclaw.agents.deploy",
+        outcome: "success",
+        actorId: id("prn"),
+        agentRevisionId: revisionId,
+      },
+    ],
+    nextCursor: null,
+  },
+  listAgentRevisions: [
+    {
+      id: revisionId,
+      namespaceId,
+      agentId,
+      revision: 1,
+      configurationId,
+      configurationGeneration: 1,
+      backendId: null,
+      harness: revision.harness,
+      createdAt: time,
+      deploymentStatus: "succeeded",
+      deploymentErrorCode: null,
+    },
+  ],
+  provisionAgent: { provisioning },
+  retryAgentProvisioning: provisioning,
+  getAgentProvisioning: provisioning,
+  getAgentDeployment: {
+    namespaceId,
+    agentId,
+    deploymentId: revisionId,
+    status: "succeeded",
+    error: null,
+    progress: null,
+    cleanup: null,
+    warnings: [],
+  },
+  diagnoseAgentDeployment: {
+    revisionId,
+    observedAt: time,
+    checks: [{ component: "harness", check: "running", state: "succeeded", checkedAt: time }],
+  },
+  getAgentDeploymentRuntime: {
+    revisionId,
+    observedAt: time,
+    pods: [],
+    sources: [
+      {
+        id: "agent",
+        kind: "container",
+        available: false,
+        unavailableCode: "NO_POD",
+        pods: [],
+        retention: "Pod lifetime",
+      },
+    ],
+  },
+  getAgentDeploymentRuntimeLogs: {
+    revisionId,
+    source: "agent",
+    observedAt: time,
+    records: [],
+    cursor: null,
+    stream: null,
+    truncated: false,
+    withheld: 0,
+  },
+  getAgentHarnessStatus: { status: "unobserved" },
+  getAgentNativeAdmin: { status: "stopped" },
+  launchAgentNativeAdmin: {
+    intentId: uuid,
+    origin: nativeBrowserOrigin,
+    landingUrl: `${nativeBrowserOrigin}/__occ/native-admin/launch?intent=${uuid}`,
+  },
+  confirmAgentNativeAdmin: {
+    intentId: uuid,
+    exchange: "e".repeat(43),
+    redeemUrl: `${nativeBrowserOrigin}/__occ/native-admin/redeem`,
+  },
+  getAgentRuntimeImages: { status: "undeployed", images: [] },
+  getAgentRuntimeCredentials: { transportConfigured: true },
+  provisionAgentRuntimeCredentials: { transportConfigured: true },
+  getAgentCallerPermissions: {
+    administer: true,
+    agentSourcesOperate: true,
+    configurationRead: true,
+    configurationSecretsOperate: true,
+    configurationSecretsOperateDeniedBindings: [],
+    configurationUpdate: true,
+    delete: true,
+    deploy: true,
+    operate: true,
+    readLogs: true,
+    sandboxPolicyRead: true,
+    update: true,
+  },
+  getNamespaceAgentCapabilities: {
+    capabilities: {
+      credentialSources: {
+        types: [
+          {
+            type: "openai",
+            config: [{ name: "authorized_base_url", required: false }],
+            secrets: [{ name: "api_key", required: true }],
+            rotation: "external",
+            harnessAuth: { modelProvider: "openai", loginMode: "api_key" },
+          },
+        ],
+      },
+      openclaw: { executionModes: ["dedicated"] },
+    },
+  },
+  getNamespaceCallerPermissions: {
+    publishPlugins: true,
+    delete: true,
+    agents: { create: true },
+    installation: { administer: true },
+    secrets: { create: true },
+  },
+  getAgentSecretPermissions: { operateDenied: [], unreadableOperateDenied: 0 },
+  getNamespaceSecretPermissions: { operateDenied: [] },
+  startAgentDeviceAuthorization: device,
+  startSavedAgentDeviceAuthorization: device,
+  pollAgentDeviceAuthorization: device,
+  pollSavedAgentDeviceAuthorization: device,
+  discoverAgentModels: [{ id: "gpt-5.1-codex", name: "gpt-5.1-codex" }],
+  previewPluginRelease: publishedPluginRelease,
+  publishPluginRelease: publishedPluginRelease,
+  discoverAgentPlugins: catalog,
+  discoverSavedAgentPlugins: catalog,
+  discoverAgentPluginDetails: plugin,
+  discoverSavedAgentPluginDetails: plugin,
+  getSavedAgentPluginPolicyCapabilities: {
+    driver: { id: "codex", implementation: "codex" },
+    discoveryCredential: "required",
+    driverPolicySchema: {},
+    tools: { enabled: true, approval: ["all_actions"], reviewer: ["human"] },
+    toolDefaults: { enabled: true, approval: ["all_actions"], reviewer: ["human"] },
+  },
+  listRepositoryOptions: [repository],
+  listAgentRepositoryOptions: [repository],
+  listAgentStandingApprovalScopes: [],
+  listAgentStandingApprovals: [],
+  getAgentSandboxPolicy: {
+    policy,
+    editingEnabled: true,
+    protectedExecution: false,
+    ceiling: [],
+    repositoryNetworkPolicyCeiling: [],
+    repositoryNetworkPolicySaveSupported: false,
+    defaults: null,
+    capability: null,
+  },
+  updateAgentSandboxPolicy: { ...policy, version: 2 },
+  applyAgentSandboxPolicy: {
+    ...policy,
+    application: {
+      id: uuid,
+      revisionId,
+      policyVersion: 1,
+      state: "pending",
+      requestedBy: "principal-administrator",
+      requestedAt: time,
+    },
+  },
+  TEMPORARY_API_WILL_BREAK_IN_FUTURE_setAgentSandboxPolicyEditing: agent,
+  validateAgentSandboxPolicy: { success: true, data: [] },
+  getAgentSandboxRecommendations: { recommendations: [], truncated: false },
+  withdrawAgentCredentialSource: withdrawal,
+  pushAgentCredentials: { results: [{ sourceId: source.id, outcome: "succeeded" }] },
+  getAgentCredentialWithdrawal: withdrawal,
+  getAgentWorkspaceFile: {
+    name: "AGENTS.md",
+    content: "Explain your changes and verify the affected behavior.\n",
+  },
+  putAgentWorkspaceFile: { name: "AGENTS.md", size: 54 },
+  lookupChannelDirectory: {
+    candidates: [{ id: "C0123456789", name: "engineering" }],
+    complete: true,
+    workspaceId: "T0123456789",
+    workspaceName: "Engineering",
+  },
+  listSecrets: [secret],
+  createSecret: secret,
+  updateSecret: secret,
+  getSecret: {
+    ...secret,
+    consumers: {
+      agents: [agentId],
+      configurations: [],
+      credentialSources: [],
+      provisioningRequests: [],
+      unreadable: 0,
+      truncated: false,
+    },
+    callerPermissions: { update: true, delete: true },
+  },
+  listCredentialSources: [source, oauthSource],
+  createCredentialSource: source,
+  getCredentialSource: oauthSource,
+  updateCredentialSource: source,
+  rotateCredentialSource: oauthSource,
+  deleteServiceAccount: { id: account.id, namespaceId, revocation: "skipped" },
+  listServiceAccounts: [account],
+  createServiceAccount: account,
+  getServiceAccount: account,
+  createServiceAccountCredential: { ...account, credential: { kind: "access_token" } },
+  updateServiceAccountCredential: { ...account, credential: { kind: "api_key" } },
+  listIAMRoles: [role],
+  getIAMRole: role,
+  createIAMRole: role,
+  listIAMAccessBindings: [binding],
+  getIAMAccessBinding: binding,
+  createIAMAccessBinding: binding,
+  listIAMServicePrincipals: [principal],
+  getIAMServicePrincipal: principal,
+  createIAMServicePrincipal: principal,
+  listPresets: [{ id: preset.id, namespaceId, name: preset.name, createdAt: time }],
+  getPreset: preset,
+  createPreset: preset,
+  updatePreset: preset,
+  listBackends: [],
+  getObservability: { url: null },
+  createAuthAccount: {
+    id: userId,
+    email: "admin@example.com",
+    name: "Documentation administrator",
+    principalId: authAccount.principalId,
+  },
+  getAuthAccount: authAccount,
+  disableAuthAccount: { userId },
+  enableAuthAccount: { userId },
+  detachAuthMethod: { userId },
+  attachGoogleIdentity: { userId },
+  attachOidcIdentity: { userId },
+  revokeAuthAccountSessions: { userId },
+  enrolAuthAccount: { userId, principalId: authAccount.principalId, version: 1, created: true },
+  getAuthProviders: {
+    google: false,
+    oidc: false,
+    password: true,
+    sessionBinding: false,
+  },
+  getAuthSession: null,
+  signInEmail: { authenticated: true },
+  signOut: {},
+  getAuthRecovery: { userId, methodId: "method-password", principalId: authAccount.principalId },
+  replaceAuthRecovery: {
+    changed: true,
+    userId: "user-recovery-admin",
+    methodId: "method-recovery-password",
+    principalId: "principal-recovery-administrator",
+  },
+  createServiceKey: {
+    id: "key-docs-automation",
+    name: "Documentation automation",
+    key: "example-key-not-valid-for-authentication",
+    namespaceId,
+    servicePrincipalId: principal.id,
+    expiresAt: "2026-10-02T12:00:00.000Z",
+  },
+  revokeServiceKey: { id: "key-docs-automation", revoked: true },
+  startGoogleSignIn: {
+    attemptId: "example".padEnd(43, "0"),
+    url: "https://accounts.google.com/o/oauth2/v2/auth?client_id=example&state=example-browser-bound-state",
+  },
+  startOidcSignIn: {
+    attemptId: "example".padEnd(43, "0"),
+    url: "https://identity.example.com/authorize?client_id=example&state=example-browser-bound-state",
+  },
+  confirmGoogleSignIn: { sessionKey },
+  confirmOidcSignIn: { sessionKey },
+  resolveAgentNativeAdminReturn: { agentId, namespaceId },
+};
+
+export const errorExamples = {
+  400: ["INVALID_REQUEST", "The request does not match the operation contract."],
+  401: ["UNAUTHENTICATED", "The caller did not provide valid credentials."],
+  403: ["FORBIDDEN", "The caller is not allowed to perform this operation."],
+  404: ["NOT_FOUND", "The requested platform resource was not found."],
+  408: ["REQUEST_TIMEOUT", "The request body deadline expired."],
+  409: ["RESOURCE_CONFLICT", "The requested operation conflicts with the current resource state."],
+  413: ["PAYLOAD_TOO_LARGE", "The request body exceeds the permitted size."],
+  422: ["INVALID_REQUEST", "The uploaded plugin package cannot be inspected."],
+  415: ["UNSUPPORTED_MEDIA_TYPE", "The request content type is not supported."],
+  429: ["RATE_LIMITED", "Too many requests. Retry later."],
+  500: ["INTERNAL_ERROR", "The platform request could not be completed."],
+  501: ["NOT_IMPLEMENTED", "The selected Driver does not support this operation."],
+  502: ["BAD_GATEWAY", "The Agent request was interrupted."],
+  503: ["DEPENDENCY_UNAVAILABLE", "A required dependency is unavailable."],
+  504: ["GATEWAY_TIMEOUT", "The runtime request timed out."],
+} satisfies Record<number, readonly [string, string]>;
+export const meta = { requestId: id("req") };
