@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { isDeepStrictEqual } from "node:util";
 
 import {
   isName,
@@ -17,12 +16,14 @@ import {
   type OAuthAccountRef,
   type OAuthClientSecretInstance,
   type OAuthConnectionClient,
+  type OAuthConnectionRegistration,
   type OAuthCredentialSource,
   type ResolvedCredential,
   type SourceLifecycleConfig,
   type SourceRefreshOperation,
   type SourceRegistrationInput,
   type SourceUpdate,
+  type StoredCredentialSource,
   type TokenServiceDeviceAuthorizationContext,
   type TokenServiceDriver,
   type TokenServiceSourceInstance,
@@ -33,24 +34,26 @@ import {
   ScopeViolationError,
   TokenServiceSourceInputError,
   type PlatformStateStore,
+  type PlatformUnitOfWork,
 } from "@openclaw-enterprise/occ";
-import { isNonEmptyString } from "@openclaw-enterprise/utils";
+import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 
-import {
-  openShellSourceCredentialEnvironment,
-  type OpenShellGateway,
-} from "../../backends/openshell.ts";
+import type { OpenShellGateway } from "../../backends/openshell.ts";
+import { BUILTIN_CODEX_OAUTH_PRESET } from "../../backends/token-service/codex-oauth-preset.ts";
 import {
   enrollCodexDeviceAuthorization,
   startCodexDeviceAuthorization,
 } from "./codex-device-authorization.ts";
-import { OpenShellOAuth } from "./openshell-oauth.ts";
+import { oauthSource } from "./oauth-source.ts";
 import {
   OpenShellProviderStore,
   ownershipConflict,
   type OpenShellNativeProvider,
+  type ProviderEnrollment,
+  type ProviderIdentity,
+  type StoredProvider,
 } from "./openshell-provider.ts";
-import { nativeRefreshStatus } from "./openshell-refresh.ts";
+import { oauthRefresh, supportsOpenShellRenewal } from "./openshell-refresh.ts";
 import { OpenShellClientSecrets, isWorkspaceSecretValue } from "./openshell-workspace-secret.ts";
 
 export type { OpenShellNativeProvider } from "./openshell-provider.ts";
@@ -111,6 +114,14 @@ function staticCredential(value: string): string {
   return value;
 }
 
+async function lockReadyNamespace(tx: PlatformUnitOfWork, namespaceId: string) {
+  const namespace = await tx.namespaces.lockNamespace(namespaceId);
+  if (namespace?.status !== "ready") {
+    throw new ResourceStateConflictError("The credential source Namespace is not ready.");
+  }
+  return namespace;
+}
+
 export class OpenShellTokenServiceDriver implements TokenServiceDriver {
   static readonly implementation = "openshell/token-service";
 
@@ -129,7 +140,6 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
   readonly capability = "token_service";
   readonly implementation = OpenShellTokenServiceDriver.implementation;
   readonly clientScopes: TokenServiceDriver["clientScopes"];
-  private readonly oauth: OpenShellOAuth;
   private readonly clients: OpenShellClientSecrets;
   readonly id: string;
   private readonly options: OpenShellTokenServiceOptions;
@@ -148,7 +158,6 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
       workspaceFor: this.providers.workspaceFor.bind(this.providers),
       checkStore: this.providers.checkStore.bind(this.providers),
     });
-    this.oauth = new OpenShellOAuth(options, this.providers, this.clients);
     if (
       !isNonEmptyString(options.tokenServiceInstanceId) ||
       options.backend.drivers.token_service !== this.id
@@ -260,8 +269,13 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     if (!isNonEmptyString(input.namespaceId) || !isName(input.name)) {
       throw new ScopeViolationError("The credential source identity is invalid.");
     }
+    const ref: CredentialSourceReference = {
+      kind: "credential_source",
+      namespaceId: input.namespaceId,
+      id: "cs_" + randomUUID(),
+    };
     if (input.type === "oauth2-refresh-token") {
-      return this.oauth.enroll(input, signal);
+      return this.enrollOAuth(ref, input, signal);
     }
     if (input.type !== "static") {
       throw new TokenServiceSourceInputError(
@@ -270,67 +284,184 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     }
     validateLifecycle(input.lifecycleConfig);
     const credential = staticCredential(input.secret);
-    const ref: CredentialSourceReference = {
-      kind: "credential_source",
-      namespaceId: input.namespaceId,
-      id: "cs_" + randomUUID(),
+    const source = {
+      id: ref.id,
+      namespaceId: ref.namespaceId,
+      name: input.name,
+      type: "static",
+      ownerCapability: "token_service",
+      tokenServiceInstanceId: this.options.tokenServiceInstanceId,
+      state: "ready",
+      config: input.config,
+      ...(input.connectionTemplateId === undefined
+        ? {}
+        : { connectionTemplateId: input.connectionTemplateId }),
+    } as const;
+    return this.options.state.transact((tx) =>
+      this.registerSource(tx, { source, credential }, signal),
+    );
+  }
+
+  private async registerSource(
+    tx: PlatformUnitOfWork,
+    input: ProviderEnrollment,
+    signal: AbortSignal,
+  ) {
+    const { source } = input;
+    const namespace = await lockReadyNamespace(tx, source.namespaceId);
+    if (
+      (await tx.credentialSources.listCredentialSources(namespace.id)).some(
+        ({ name }) => name === source.name,
+      )
+    ) {
+      throw new ResourceStateConflictError("A Source already uses this name in the Namespace.");
+    }
+    const saveIdentity = async (backendRef: ProviderIdentity) => {
+      const record =
+        source.type === "static" ? { ...source, createdAt: new Date().toISOString() } : source;
+      const saved = await tx.credentialSources.createCredentialSource({ ...record, backendRef });
+      return this.storedProvider(namespace, source.id, saved, source.state).source;
     };
-    const profile = this.providers.profile(ref);
-    return this.options.state.transact(async ({ namespaces, credentialSources }) => {
-      const namespace = await namespaces.lockNamespace(ref.namespaceId);
-      if (namespace?.status !== "ready") {
-        throw new ResourceStateConflictError("The credential source Namespace is not ready.");
-      }
-      if (
-        (await credentialSources.listCredentialSources(namespace.id)).some(
-          ({ name }) => name === input.name,
-        )
-      ) {
-        throw new ResourceStateConflictError("A Source already uses this name in the Namespace.");
-      }
-      const { client, workspace, workspaceId } = await this.providers.workspaceFor(
-        namespace,
+    return this.providers.create(namespace, input, saveIdentity, signal);
+  }
+
+  private storedProvider(
+    namespace: Readonly<Namespace>,
+    sourceId: string,
+    source: Readonly<StoredCredentialSource> | undefined,
+    state: CredentialSource["state"],
+  ): StoredProvider {
+    if (
+      source?.ownerCapability !== "token_service" ||
+      source.namespaceId !== namespace.id ||
+      source.id !== sourceId ||
+      source.tokenServiceInstanceId !== this.options.tokenServiceInstanceId ||
+      source.type === "github-app-installation" ||
+      source.state !== state
+    ) {
+      ownershipConflict();
+    }
+    const ref = asRecord(source.backendRef);
+    if (!isNonEmptyString(ref?.workspaceId) || !isNonEmptyString(ref?.providerId)) {
+      ownershipConflict();
+    }
+    return { namespace, source, workspaceId: ref.workspaceId, providerId: ref.providerId };
+  }
+
+  private async lockSource(
+    tx: PlatformUnitOfWork,
+    ref: CredentialSourceReference,
+    state: "registering" | "ready",
+  ) {
+    const namespace = await lockReadyNamespace(tx, ref.namespaceId);
+    const found = await tx.credentialSources.lockCredentialSource(ref.namespaceId, ref.id);
+    return this.storedProvider(namespace, ref.id, found, state);
+  }
+
+  private async enrollOAuth(
+    ref: CredentialSourceReference,
+    input: Extract<SourceRegistrationInput, { type: "oauth2-refresh-token" }>,
+    signal: AbortSignal,
+  ) {
+    const source = oauthSource(input, ref, this.options.tokenServiceInstanceId, "registering");
+    const registration = await this.registration(source);
+    const { grant } = input;
+    const refreshFor = async (
+      tx: PlatformUnitOfWork,
+      current: OAuthCredentialSource,
+      workspace: string,
+    ) => {
+      const secretName = await this.clientSecretName(
+        current,
+        registration,
+        tx.credentialClients,
+        workspace,
         signal,
       );
-      await client.importProviderProfile(workspace, profile, signal);
-      this.providers.profileVersion(
-        await client.getProviderProfile(workspace, profile.id, signal),
-        ref,
+      return oauthRefresh(registration, grant.refreshToken, secretName);
+    };
+
+    // Commit the identity before the Gateway can renew independently. If enrollment
+    // stops here, OCC can retire this Provider. Only consent publication makes it ready.
+    const saved = await this.options.state.transact((tx) =>
+      this.registerSource(
+        tx,
+        {
+          source,
+          credential: grant.accessToken,
+          expiresAt: grant.expiresAt,
+          refreshFor: (workspace) => refreshFor(tx, source, workspace),
+        },
+        signal,
+      ),
+    );
+    await this.options.state.transact(async (tx) => {
+      const current = await this.lockSource(tx, ref, "registering");
+      await this.providers.configureRenewal(
+        current,
+        grant.expiresAt,
+        (account, workspace) => refreshFor(tx, account, workspace),
+        signal,
       );
-      await this.providers.workspaceFor(namespace, signal, workspaceId);
-      // TODO: Require the Workspace and profile identity on create when OpenShell #5931 ships.
-      const created = this.providers.provider(
-        await client.createProvider(
-          {
-            workspace,
-            name: profile.id,
-            type: profile.id,
-            labels: this.providers.labels(ref),
-            credentials: { [openShellSourceCredentialEnvironment(ref.id)]: credential },
-          },
-          signal,
-        ),
-        ref,
-        workspace,
-      );
-      await this.providers.workspaceFor(namespace, signal, workspaceId);
-      const saved = await credentialSources.createCredentialSource({
-        id: ref.id,
-        namespaceId: ref.namespaceId,
-        name: input.name,
-        type: "static",
-        ownerCapability: "token_service",
-        tokenServiceInstanceId: this.options.tokenServiceInstanceId,
-        state: "ready",
-        config: input.config,
-        ...(input.connectionTemplateId === undefined
-          ? {}
-          : { connectionTemplateId: input.connectionTemplateId }),
-        backendRef: { workspace, workspaceId, providerId: created.id },
-        createdAt: new Date().toISOString(),
-      });
-      return this.providers.locator(saved, "ready").source;
     });
+    return saved;
+  }
+
+  private async registration(source: OAuthCredentialSource): Promise<OAuthConnectionRegistration> {
+    if (source.consent.kind === "builtin_codex") {
+      return { ...BUILTIN_CODEX_OAUTH_PRESET, tokenEndpointAuthMethod: "none" };
+    }
+    const account = await this.options.resolveConnectionClient?.(
+      { kind: "oauth_refresh_token", namespaceId: source.namespaceId, sourceId: source.id },
+      source,
+    );
+    if (
+      !account ||
+      !supportsOpenShellRenewal({
+        tokenUrl: account.registration.tokenUrl,
+        method: account.registration.tokenEndpointAuthMethod,
+        requirePublicAddresses: account.registration.resource !== undefined,
+      })
+    ) {
+      throw new ResourceStateConflictError("The Gateway cannot renew this OAuth registration.");
+    }
+    return account.registration;
+  }
+
+  private async clientSecretName(
+    source: Readonly<OAuthCredentialSource>,
+    registration: OAuthConnectionRegistration,
+    credentialClients: PlatformUnitOfWork["credentialClients"],
+    workspace: string,
+    signal: AbortSignal,
+  ) {
+    if (source.consent.kind === "builtin_codex") {
+      return undefined;
+    }
+    const stored = await credentialClients.lock(source.consent.oauthClientId);
+    if (
+      !stored ||
+      stored.kind !== "oauth2" ||
+      stored.namespaceId !== source.namespaceId ||
+      stored.clientId !== registration.clientId ||
+      stored.issuer !== registration.issuer ||
+      stored.tokenEndpointAuthMethod !== registration.tokenEndpointAuthMethod ||
+      !stored.allowedTokenUrls.includes(registration.tokenUrl)
+    ) {
+      ownershipConflict();
+    }
+    if (
+      stored.tokenEndpointAuthMethod === "none" ||
+      stored.tokenServiceInstanceId !== this.options.tokenServiceInstanceId
+    ) {
+      ownershipConflict();
+    }
+    return this.clients.reference(
+      { ...stored, tokenServiceInstanceId: this.options.tokenServiceInstanceId },
+      workspace,
+      registration.tokenUrl,
+      signal,
+    );
   }
 
   async updateSource(
@@ -344,52 +475,10 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
       validateLifecycle(update.lifecycleConfig);
     }
     const credential = update.secret !== undefined ? staticCredential(update.secret) : undefined;
-    const updated = await this.options.state.transact(async ({ namespaces, credentialSources }) => {
-      const namespace = await namespaces.lockNamespace(ref.namespaceId);
-      if (namespace?.status !== "ready") {
-        throw new ResourceStateConflictError("The credential source Namespace is not ready.");
-      }
-      const found = await credentialSources.lockCredentialSource(ref.namespaceId, ref.id);
-      const { source: owned, workspaceId, providerId } = this.providers.locator(found, "ready");
-      if (owned.type !== "static") {
-        throw new ResourceStateConflictError("Only a ready static Source can be updated.");
-      }
-      const placed = await this.providers.workspaceFor(namespace, signal, workspaceId);
-      const current = await this.providers.readProvider(placed, ref, providerId, signal, owned);
-      if (credential === undefined) {
-        return { source: owned };
-      }
-      const { client, workspace } = placed;
-      if (!client.updateProviderCredentialsConditionally) {
-        ownershipConflict();
-      }
-      // TODO: Require the registered Provider ID on update when OpenShell #5931 ships.
-      const rotated = this.providers.provider(
-        await client.updateProviderCredentialsConditionally(
-          {
-            workspace,
-            name: current.name,
-            type: current.name,
-            labels: this.providers.labels(ref),
-            credentials: { [openShellSourceCredentialEnvironment(ref.id)]: credential },
-          },
-          current.resourceVersion,
-          signal,
-        ),
-        ref,
-        workspace,
-        current.id,
-      );
-      const after = await this.providers.workspaceFor(namespace, signal, workspaceId);
-      const observed = await this.providers.readProvider(after, ref, providerId, signal, owned);
-      if (
-        observed.resourceVersion !== rotated.resourceVersion ||
-        BigInt(rotated.resourceVersion) <= BigInt(current.resourceVersion) ||
-        observed.profileVersion !== current.profileVersion
-      ) {
-        ownershipConflict();
-      }
-      return { source: owned, version: rotated.resourceVersion };
+    const updated = await this.options.state.transact(async (tx) => {
+      const saved = await this.lockSource(tx, ref, "ready");
+      const version = await this.providers.updateStatic(saved, credential, signal);
+      return { source: saved.source, version };
     });
     const delivery = this.options.credentialProxy;
     if (updated.version !== undefined && delivery !== undefined) {
@@ -422,25 +511,13 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
         throw new ResourceStateConflictError("The credential source Namespace is not ready.");
       }
       const found = await credentialSources.findCredentialSource(ref.namespaceId, ref.id);
-      return {
+      return this.storedProvider(
         namespace,
-        ...this.providers.locator(
-          found,
-          purpose === "withdrawal" && found?.state === "deleting" ? "deleting" : "ready",
-        ),
-      };
+        ref.id,
+        found,
+        purpose === "withdrawal" && found?.state === "deleting" ? "deleting" : "ready",
+      );
     });
-  }
-
-  private deliveryWorkspace(
-    namespace: Readonly<Namespace>,
-    source: CredentialSource,
-    workspaceId: string,
-    signal: AbortSignal,
-  ) {
-    return source.type === "static"
-      ? this.providers.workspaceFor(namespace, signal, workspaceId)
-      : this.providers.renewableWorkspace(namespace, signal, workspaceId);
   }
 
   /** Look up the authoritative Provider for same-Backend attachment without reading its value. */
@@ -451,17 +528,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
   ): Promise<OpenShellNativeProvider> {
     signal.throwIfAborted();
     const ref = this.ownedRef(source);
-    const {
-      namespace,
-      workspaceId,
-      providerId,
-      source: saved,
-    } = await this.savedSource(ref, purpose);
-    const placed =
-      purpose === "withdrawal"
-        ? await this.providers.workspaceFor(namespace, signal, workspaceId, "withdrawal")
-        : await this.deliveryWorkspace(namespace, saved, workspaceId, signal);
-    return this.providers.readProvider(placed, ref, providerId, signal, saved, purpose);
+    return this.providers.readProvider(await this.savedSource(ref, purpose), signal, purpose);
   }
 
   async resolveCredential(
@@ -470,30 +537,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
   ): Promise<ResolvedCredential> {
     signal.throwIfAborted();
     const ref = this.ownedRef(source);
-    const { namespace, workspaceId, providerId, source: saved } = await this.savedSource(ref);
-    const placed = await this.deliveryWorkspace(namespace, saved, workspaceId, signal);
-    const current = await this.providers.readProvider(placed, ref, providerId, signal, saved);
-    const operator = this.options.backend.client.credentialClientForNamespace(current.workspace);
-    const resolved = await operator.getProviderCredential(
-      current.workspace,
-      current.name,
-      openShellSourceCredentialEnvironment(saved.id),
-      signal,
-    );
-    const after = await this.deliveryWorkspace(namespace, saved, workspaceId, signal);
-    if (
-      !isDeepStrictEqual(
-        current,
-        await this.providers.readProvider(after, ref, providerId, signal, saved),
-      )
-    ) {
-      ownershipConflict();
-    }
-    return {
-      credential: resolved.value,
-      version: current.resourceVersion,
-      ...(resolved.expirationTime === undefined ? {} : { expiresAt: resolved.expirationTime }),
-    };
+    return this.providers.resolveCredential(await this.savedSource(ref), signal);
   }
 
   async forceRefresh(
@@ -501,16 +545,10 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     signal: AbortSignal,
   ): Promise<SourceRefreshOperation> {
     signal.throwIfAborted();
-    return this.oauth.withProvider(this.ownedRef(source), "ready", signal, async (current) => {
-      const operationId = randomUUID();
-      const result = await current.client.rotateProviderCredential(
-        current.workspace,
-        current.name,
-        current.key,
-        operationId,
-        signal,
-      );
-      nativeRefreshStatus(result, current.source, current.providerId, current.name);
+    const ref = this.ownedRef(source);
+    return this.options.state.transact(async (tx) => {
+      const saved = await this.lockSource(tx, ref, "ready");
+      const operationId = await this.providers.forceRefresh(saved, signal);
       return { ...source, operationId };
     });
   }
@@ -520,14 +558,10 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     signal: AbortSignal,
   ): Promise<CredentialRefreshStatus> {
     signal.throwIfAborted();
-    return this.oauth.withProvider(this.ownedRef(operation), "ready", signal, async (current) => {
-      const result = await current.client.getProviderRefreshStatus(
-        current.workspace,
-        current.name,
-        current.key,
-        signal,
-      );
-      return nativeRefreshStatus(result, current.source, current.providerId, current.name);
+    const ref = this.ownedRef(operation);
+    return this.options.state.transact(async (tx) => {
+      const saved = await this.lockSource(tx, ref, "ready");
+      return this.providers.getRefreshStatus(saved, signal);
     });
   }
 
@@ -543,7 +577,8 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
         throw new ResourceStateConflictError("The credential source Namespace is unavailable.");
       }
       const found = await credentialSources.lockCredentialSource(ref.namespaceId, ref.id);
-      const { workspaceId, providerId, source: saved } = this.providers.locator(found, "deleting");
+      const stored = this.storedProvider(namespace, ref.id, found, "deleting");
+      const { source: saved } = stored;
       if (saved.type === "oauth2-refresh-token" && !saved.consent.revocationRequestedBy) {
         throw new ResourceStateConflictError("The OAuth Source is not retiring.");
       }
@@ -553,14 +588,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
       ) {
         throw new ResourceStateConflictError("The credential source is still referenced.");
       }
-      await this.providers.removeNativeSource(
-        namespace,
-        ref,
-        saved,
-        workspaceId,
-        providerId,
-        signal,
-      );
+      await this.providers.remove(stored, signal);
       signal.throwIfAborted();
       if (saved.type === "oauth2-refresh-token") {
         if (!saved.consent.revokedAt) {

@@ -2,13 +2,11 @@ import { isDeepStrictEqual } from "node:util";
 
 import type {
   CredentialRefreshStatus,
-  CredentialSource,
   OAuthConnectionRegistration,
 } from "@openclaw-enterprise/contracts";
 import { DependencyUnavailableError, ResourceStateConflictError } from "@openclaw-enterprise/occ";
 import { asRecord } from "@openclaw-enterprise/utils";
 
-import { openShellSourceCredentialEnvironment } from "../../backends/openshell.ts";
 import {
   OAUTH2_REFRESH_TOKEN_STRATEGY,
   type OpenShellGatewayClient,
@@ -92,14 +90,13 @@ export function refreshDeclaration(
 
 export function checkRenewableProfile(
   stored: OpenShellStoredProviderProfile,
-  source: CredentialSource,
+  key: string,
   expected?: OpenShellProviderRefreshConfig,
 ) {
   const definition = stored.definition;
   const credentials = Array.isArray(definition?.credentials) ? definition.credentials : [];
   const credential = asRecord(credentials[0]);
   const refresh = asRecord(credential?.refresh);
-  const key = openShellSourceCredentialEnvironment(source.id);
   if (
     !definition ||
     definition.inference_capable === true ||
@@ -125,15 +122,14 @@ export function checkRenewableProfile(
 
 export function nativeRefreshStatus(
   status: OpenShellRefreshStatus | undefined,
-  source: CredentialSource,
-  providerId: string,
-  name: string,
+  provider: { readonly id: string; readonly name: string },
+  credentialKey: string,
 ): CredentialRefreshStatus {
   if (
     !status ||
-    status.providerId !== providerId ||
-    status.provider !== name ||
-    status.credentialKey !== openShellSourceCredentialEnvironment(source.id) ||
+    status.providerId !== provider.id ||
+    status.provider !== provider.name ||
+    status.credentialKey !== credentialKey ||
     status.strategy !== OAUTH2_REFRESH_TOKEN_STRATEGY
   ) {
     throw new ResourceStateConflictError(

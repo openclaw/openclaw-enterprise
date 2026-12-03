@@ -72,10 +72,12 @@ offering a Client. The OpenShell preview uses
 retains the original Template version and Client.
 [Reconnect](../reference/connection-templates.md#reconnect-an-incompatible-grant) if that version lacks configuration.
 
-In `apps/controller/src/drivers/token-service/openshell-oauth.ts:enroll`, the
-Driver records the Provider identity on a registering Source before asking
-the Gateway to renew its grant. It checks the same Workspace, Provider and
-Client when it configures renewal. The Gateway can then refresh independently.
+In [`OpenShellTokenServiceDriver.enrollOAuth`](../../apps/controller/src/drivers/token-service/openshell.ts),
+the Driver commits the Provider identity on a registering Source. In a second
+transaction, the Driver and [Provider store](../../apps/controller/src/drivers/token-service/openshell-provider.ts)
+check the same Workspace, Provider and Client before enabling renewal. The
+Gateway can then refresh independently. The [Driver guide](../../apps/controller/src/drivers/token-service/README.md)
+explains how the files divide this work.
 
 A TokenService Driver can return an OAuth Source in `registering` while it waits
 for OCC to finish enrollment. In `packages/occ/src/oauth-consent.ts:publishOAuthSource`,

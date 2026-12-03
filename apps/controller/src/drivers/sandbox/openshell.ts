@@ -1563,6 +1563,8 @@ try {
 // The supervisor supplies the identity-bound placeholder only when it launches the
 // workload. Keep that identity in the JWT alias so rotation preserves the binding
 // and withdrawal still revokes it. Account claims come from the trusted attachment.
+// Codex reads CODEX_ACCESS_TOKEN for this account. Verify the key inside its placeholder
+// against the attached Provider, which can use a Source-specific key.
 // Use OpenShell's documented alias format; the supervisor replaces the entire JWT
 // with the credential. Its claims provide local metadata, not injection authority.
 // Withdrawal omits the credential on restart. Let the Harness hold that failure
