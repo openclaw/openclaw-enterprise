@@ -621,12 +621,19 @@ test("run withholds a saved diagnostic field when its input limit splits a regis
     startsAtBound: beforeValue(0) + registered + "\nEPIPE after limit",
     unrelated: "ENOENT separate failure\nEPIPE separate context",
   };
-  const tests = Object.entries(messages).map(
-    ([name, message]) => `test("${name}", () => { throw new Error(${JSON.stringify(message)}); });`,
-  );
+  await writeFile(join(root, "tests/integration/registered-bound.json"), JSON.stringify(messages));
   await writeFile(
     join(root, file),
-    ['import test from "node:test";', ...tests, 'test("healthy", () => {});', ""].join("\n"),
+    [
+      'import { readFileSync } from "node:fs";',
+      'import test from "node:test";',
+      'const messages = JSON.parse(readFileSync(new URL("./registered-bound.json", import.meta.url), "utf8"));',
+      "for (const [name, message] of Object.entries(messages)) {",
+      "  test(name, () => { throw new Error(message); });",
+      "}",
+      'test("healthy", () => {});',
+      "",
+    ].join("\n"),
   );
   await writeRunnerManifest(root, { lanes: { "registered-bound": { files: [{ path: file }] } } });
   const run = runRunnerSync(laneArgs(root, "registered-bound", statePath, resultsPath), {
