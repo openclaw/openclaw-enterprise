@@ -24,7 +24,11 @@ import {
   recordSkipperTestFailure,
 } from "./skipper-failure-receipt.ts";
 import { createInterface } from "node:readline";
-import { recordColdInstallIntent, settleSkipperInstall } from "./skipper-cold-install-custody.ts";
+import {
+  coldModelCustody,
+  recordColdInstallIntent,
+  settleSkipperInstall,
+} from "./skipper-cold-install-custody.ts";
 import {
   coldMinutes,
   skipperColdRecoveryProof,
@@ -191,7 +195,7 @@ let clusterCleanupVerified = false;
 let cleanupFailed = false;
 let installerFailure;
 let installInvoked = false;
-let coldBound = false;
+let coldModelResourceLabel;
 let stopForward = async () => {};
 const coldIntent = join(directory, "cold-install-intent.json");
 try {
@@ -208,7 +212,7 @@ try {
       await output("docker", ["inspect", "--format", "{{.Id}} {{.Name}}", registry]),
       registry + " /oce-first-agent-smoke-registry",
     );
-    await recordColdInstallIntent(coldIntent, {
+    coldModelResourceLabel = await recordColdInstallIntent(coldIntent, {
       checkout: process.cwd(),
       sourceSha: sourceCommit,
       cluster,
@@ -220,7 +224,6 @@ try {
       registryId: registry,
       modelDirectory: env.OCC_FIRST_AGENT_SMOKE_MODEL_DIRECTORY,
     });
-    coldBound = true;
     cleanup.push(releaseRegistry);
     progress("cold install intent " + coldIntent);
   }
@@ -305,34 +308,19 @@ try {
   };
   progress("installed controller, agent, gateway and repository image identities verified");
   const modelDirectory = env.OCC_FIRST_AGENT_SMOKE_MODEL_DIRECTORY;
-  await routeModelProvider(stack, modelDirectory, env.OCC_KUBERNETES_RUNTIME_IMAGE, {
-    journey: "PROBE_SKIPPER_PREPARED_COMPUTE",
-    cleanup,
-  });
-
-  if (coldRecovery) {
-    const containerId = await output("docker", ["inspect", "--format", "{{.Id}}", modelContainer]);
-    const networkId = await output("docker", [
-      "network",
-      "inspect",
-      "--format",
-      "{{.Id}}",
-      modelContainer,
-    ]);
-    assert.match(containerId, /^[0-9a-f]{64}$/u);
-    assert.match(networkId, /^[0-9a-f]{64}$/u);
-    await writeFile(
-      join(directory, "cold-model-owned.json"),
-      JSON.stringify({
-        containerId,
-        networkId,
+  const modelCustody = coldModelResourceLabel
+    ? coldModelCustody(join(directory, "cold-model-owned.json"), {
+        modelResourceLabel: coldModelResourceLabel,
         modelContainer,
         clusterUID,
         installedNodeImage,
-      }) + "\n",
-      { flag: "wx", mode: 0o600, flush: true },
-    );
-  }
+      })
+    : undefined;
+  await routeModelProvider(stack, modelDirectory, env.OCC_KUBERNETES_RUNTIME_IMAGE, {
+    journey: "PROBE_SKIPPER_PREPARED_COMPUTE",
+    cleanup,
+    modelCustody,
+  });
 
   phase = "bind application database, namespace and owned cluster UID";
   await recordSkipperCheckpoint("skipper_stage", "bind-database");
@@ -536,7 +524,7 @@ try {
       cleanup,
       coldRecovery
         ? {
-            bound: coldBound,
+            bound: coldModelResourceLabel !== undefined,
             installInvoked,
             completed: !failed && runnerReceipt !== undefined,
             stopForward,
@@ -547,7 +535,7 @@ try {
     if (returned === "held") {
       failed = true;
       progress(
-        coldBound
+        coldModelResourceLabel
           ? "venue return held; reconcile the original install using " + coldIntent
           : "install did not start; the operator retains its prepared image inputs",
       );

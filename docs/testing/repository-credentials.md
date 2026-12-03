@@ -292,9 +292,13 @@ settle and confirm the development-state directory lock has no holder.
 On the original host, match the recorded checkout and commit, Docker daemon and
 socket device/inode, database, and Kubernetes/k3d/none profile in `state.json`.
 Use the private kubeconfig and the original labels, IDs, and creation times to
-verify the context, cluster nodes, network, and image volume. Use
-`cold-model-owned.json` for model resource identities when present. Reconcile
-any earlier registry or model creation against the recorded build or start evidence.
+verify the context, cluster nodes, network, and image volume. For model
+resources, match the IDs in `cold-model-owned.json` and the exact
+`modelResourceLabel` from the intent on the recorded Docker daemon. A partial
+receipt can contain only the network ID. If a Docker reply or receipt write was
+interrupted, use the same label to find the resource and verify its identity
+against the original attempt before cleanup. Reconcile the registry separately
+against the recorded build evidence.
 
 **Run teardown only with verified Kubernetes state.** If the recorded directory
 or usable `state.json` is absent, inspect the exact resource identities read-only,

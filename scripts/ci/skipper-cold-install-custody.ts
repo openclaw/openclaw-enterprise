@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { lstat, realpath, stat, writeFile } from "node:fs/promises";
+import { lstat, realpath, rename, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { ModelResourceCustody } from "./first-agent-smoke/setup.ts";
 
 type ColdInstallSelection = {
   checkout: string;
@@ -36,11 +37,13 @@ export async function recordColdInstallIntent(path: string, input: ColdInstallSe
     }
   });
   assert.equal(state, undefined, "the exact state directory must be absent before install");
+  const modelResourceLabel = `dev.openclaw.cold-recovery-attempt=${input.cluster}`;
   await writeFile(
     path,
     JSON.stringify(
       {
         ...input,
+        modelResourceLabel,
         checkout: await realpath(input.checkout),
         stateFile: join(input.stateDirectory, "state.json"),
         socket,
@@ -53,6 +56,37 @@ export async function recordColdInstallIntent(path: string, input: ColdInstallSe
     ) + "\n",
     { flag: "wx", mode: 0o600, flush: true },
   );
+  return modelResourceLabel;
+}
+
+export function coldModelCustody(
+  path: string,
+  identity: {
+    modelResourceLabel: string;
+    modelContainer: string;
+    clusterUID: string;
+    installedNodeImage: string;
+  },
+): ModelResourceCustody {
+  const created: { networkId?: string; containerId?: string } = {};
+  return {
+    label: identity.modelResourceLabel,
+    async recordCreated(field, id) {
+      assert.match(id, /^[a-f0-9]{64}$/u, "Docker must return an exact resource ID");
+      assert.equal(created[field], undefined, "the resource ID must be recorded once");
+      assert.ok(field === "networkId" || created.networkId, "record the network first");
+      const staged = path + ".new";
+      // A failed second write leaves the network record readable. The label in
+      // the original intent covers creation when the Docker reply is lost.
+      await writeFile(
+        staged,
+        JSON.stringify({ ...identity, ...created, [field]: id }, null, 2) + "\n",
+        { flag: "wx", mode: 0o600, flush: true },
+      );
+      await rename(staged, path);
+      created[field] = id;
+    },
+  };
 }
 
 export async function settleSkipperInstall(

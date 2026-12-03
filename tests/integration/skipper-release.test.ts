@@ -25,6 +25,10 @@ import {
   recordSkipperTestFailure,
 } from "../../scripts/ci/skipper-failure-receipt.ts";
 import { record } from "../../scripts/ci/records.ts";
+import {
+  coldModelCustody,
+  recordColdInstallIntent,
+} from "../../scripts/ci/skipper-cold-install-custody.ts";
 import reporter from "../../scripts/ci/reporter.ts";
 import { createSkipperPreparedComputeEvents } from "../fixtures/skipper-prepared-compute-model.mjs";
 import { readFiniteDeadline } from "../helpers/skipper-cold-recovery.ts";
@@ -75,6 +79,139 @@ test("Skipper cold recovery accepts clipped duration and joins only bounded abso
       code: "ERR_ASSERTION",
     });
   }
+});
+
+test("cold model resources reach the ownership receipt before the next Docker operation", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "cold-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const socket = join(directory, "d");
+  const listener = createServer();
+  const listening = once(listener, "listening");
+  listener.listen(socket);
+  await listening;
+  const cluster = "occ-dev-skipper-0123456789ab";
+  const intentPath = join(directory, "cold-install-intent.json");
+  let label: string;
+  try {
+    label = await recordColdInstallIntent(intentPath, {
+      checkout: process.cwd(),
+      sourceSha: "1".repeat(40),
+      stateDirectory: join(directory, "absent-setup"),
+      cluster,
+      database: "test-database",
+      dockerHost: "unix://" + socket,
+      dockerContext: undefined,
+      dockerId: "test-daemon",
+      registryId: "2".repeat(64),
+      modelDirectory: directory,
+    });
+  } finally {
+    const closed = once(listener, "close");
+    listener.close();
+    await closed;
+  }
+  assert.equal(label, "dev.openclaw.cold-recovery-attempt=" + cluster);
+  assert.equal(JSON.parse(await readFile(intentPath, "utf8")).modelResourceLabel, label);
+
+  const networkId = "a".repeat(64);
+  const containerId = "b".repeat(64);
+  await writeFile(
+    join(directory, "docker"),
+    `#!/bin/sh
+set -eu
+cd "$CUSTODY_PROBE"
+case "$1:$2" in
+  network:create)
+    printf '%s\\n' "$@" > network-args
+    printf '%s\\n' '${networkId}'
+    ;;
+  network:connect)
+    if [ -f cold-model-owned.json ]; then cp cold-model-owned.json at-attach.json; fi
+    if [ "$CUSTODY_FAILURE" = "attachment" ]; then
+      echo "test node attachment failure" >&2
+      exit 31
+    fi
+    ;;
+  run:--detach)
+    printf '%s\\n' "$@" > container-args
+    printf '%s\\n' '${containerId}'
+    ;;
+  logs:*)
+    if [ -f cold-model-owned.json ]; then cp cold-model-owned.json at-readiness.json; fi
+    printf '%s\\n' "$@" > logs-args
+    echo "test model readiness failure" >&2
+    exit 43
+    ;;
+  *) echo "unexpected Docker command $*" >&2; exit 97 ;;
+esac
+`,
+    { mode: 0o700 },
+  );
+
+  const identity = {
+    modelResourceLabel: label,
+    modelContainer: "test-model",
+    clusterUID: "test-cluster-uid",
+    installedNodeImage: "test-node-image",
+  };
+  const program = `
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { routeModelProvider } from "./scripts/ci/first-agent-smoke/setup.ts";
+import { coldModelCustody, settleSkipperInstall } from "./scripts/ci/skipper-cold-install-custody.ts";
+const directory = process.env.CUSTODY_PROBE;
+const modelCustody = coldModelCustody(join(directory, "cold-model-owned.json"), ${JSON.stringify(identity)});
+const cleanup = [];
+await assert.rejects(
+  routeModelProvider({ state: { cluster: ${JSON.stringify(cluster)} } }, directory, "test-image", { cleanup, modelCustody }),
+  new RegExp("test .*" + process.env.CUSTODY_FAILURE + " failure"),
+);
+assert.equal(await settleSkipperInstall(cleanup, {
+  bound: true,
+  installInvoked: true,
+  completed: false,
+  stopForward: async () => {},
+}), "held");
+`;
+  for (const failure of ["attachment", "readiness"] as const) {
+    await t.test(failure, async () => {
+      const probe = join(directory, failure);
+      await mkdir(probe);
+      const result = spawnSync(process.execPath, ["--input-type=module", "--eval", program], {
+        encoding: "utf8",
+        timeout: 10_000,
+        env: {
+          PATH: directory + ":" + process.env.PATH,
+          CUSTODY_PROBE: probe,
+          CUSTODY_FAILURE: failure,
+        },
+      });
+      assert.equal(result.error, undefined);
+      assert.equal(result.status, 0, result.stderr);
+      const read = (file: string) => readFile(join(probe, file), "utf8");
+      assert.ok((await read("network-args")).split("\n").includes(label));
+      const partial = { ...identity, networkId };
+      assert.deepEqual(JSON.parse(await read("at-attach.json")), partial);
+      const receipt = JSON.parse(await read("cold-model-owned.json"));
+      if (failure === "attachment") {
+        assert.deepEqual(receipt, partial);
+        await assert.rejects(read("container-args"), { code: "ENOENT" });
+      } else {
+        assert.ok((await read("container-args")).split("\n").includes(label));
+        assert.deepEqual(JSON.parse(await read("at-readiness.json")), { ...partial, containerId });
+        assert.deepEqual(receipt, { ...partial, containerId });
+        assert.equal((await read("logs-args")).trim(), "logs\n" + containerId);
+      }
+    });
+  }
+  await t.test("failed update keeps the original network record", async () => {
+    const path = join(directory, "cold-model-owned.json");
+    const custody = coldModelCustody(path, identity);
+    await custody.recordCreated("networkId", networkId);
+    await writeFile(path + ".new", "interrupted draft", { flag: "wx" });
+    await assert.rejects(custody.recordCreated("containerId", containerId), { code: "EEXIST" });
+    assert.deepEqual(JSON.parse(await readFile(path, "utf8")), { ...identity, networkId });
+  });
 });
 
 const lane = "skipper-prepared-git-installed";
