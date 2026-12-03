@@ -275,12 +275,4 @@ For retry failures, check the audit and `credential.resolution_failed` or `crede
 
 - 2026-12-03 11:04: Recheck active recipients on matching-version retries. (authoring-run/e311de7b-430e-4a8f-9e10-0c0a271d380f - 0df7f022171eb01df60c77b5e5d4492b519cb353)
 
-- 2026-12-03 11:03: Document GitHub renewal alongside direct credential delivery. (authoring-run/dadfde48-c28d-42ac-bd22-79445950d6f7 - 0df7f022171eb01df60c77b5e5d4492b519cb353)
-
-- 2026-12-03 10:48: Explain Client registration before repository selection. (authoring-run/f53865e8-8afd-45ed-9d35-7c6504394e4d - 6cf4e275a255a92f477b3277d00f6d157855929e)
-
-- 2026-12-03 08:56: Trace the approved installation token URL from the repository registry to Client registration. (authoring-run/5e3164d1-7ff9-4777-8588-081cd3fa72bc - 1ad5d6d7c27efdd73a3bfee3a1d0a6c6d6b9fb29)
-
-- 2026-12-03 07:53: Trace deployment permissions, Gateway issuance and automatic Git Source retirement. (authoring-run/1df9af31-ad00-4980-99f9-a98a64c3a53c - a49aabc680728be16bcb703c534cad00a3a0b664)
-
 Earlier entries are preserved in [credential source lifecycle documentation history](credential-source-lifecycle/history.md).
