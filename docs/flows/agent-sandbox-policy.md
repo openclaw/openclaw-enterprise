@@ -68,12 +68,17 @@ Model admission uses saved grants or derives exact first-deployment preset
 requests when the Installation ceiling allows the stock executable. Revisions
 store separate network and injection policies. [Source status](../reference/credential-sources.md#implementation-status)
 
-`packages/occ/src/sandbox-policy.ts:updateAgentSandboxPolicy` requires Agent
-`manage_policy` and SandboxPolicy `update` under Namespace and Agent locks.
-Protected (`mode: "protected"`) and repository-bound standalone revisions refuse nonempty additions (`409 SANDBOX_POLICY_PROTECTED_EXECUTION`) and live apply. Other standalone revisions stay live-editable; OpenShell preserves staged routes, strips replaced exact-rule ports like deploy, rejects other overlaps, and keeps observing, withdrawing and retiring retained revisions. Protected dedicated Codex admits the Sandbox-approved
-[artifact subset](../reference/drivers/openshell-sandbox.md#protected-codex-artifact-rules).
-`checkedProtectedCodexArtifactPolicy` verifies purpose, keys, Driver,
-version and empty additions before provisioning. Unreadable scoped revisions report `protectedExecution: null`.
+`packages/occ/src/sandbox-policy.ts:updateAgentSandboxPolicy` checks `manage_policy`
+and `update` under Namespace and Agent locks. Protected (`mode: "protected"`) and
+repository-bound standalone revisions refuse nonempty additions
+(`409 SANDBOX_POLICY_PROTECTED_EXECUTION`) and live apply. Other standalone
+revisions stay live-editable: OpenShell preserves staged routes, strips replaced
+exact-rule ports like deploy, rejects other overlaps, and keeps observing,
+withdrawing and retiring retained revisions. Protected Codex admits the
+[artifact subset](../reference/drivers/openshell-sandbox.md#protected-codex-artifact-rules);
+`checkedProtectedCodexArtifactPolicy` verifies purpose, keys, Driver, version,
+and empty additions before provisioning. Unreadable scoped
+revisions report `protectedExecution: null`.
 
 Both protected Codex compilers validate revision artifacts. `apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts`
 excludes ambient defaults. Sandbox checks Agent-owned workspace enrollment and returns
