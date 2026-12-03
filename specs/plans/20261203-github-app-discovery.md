@@ -43,24 +43,37 @@ reply and retry. Verify one Client, safe cleanup and an attributable audit.
 
 ## 2. OCC refreshes the account on demand
 
-Use one [GitHub integration](../../apps/controller/src/drivers/token-service/github-app-issuer.ts).
-TokenService signs a short-lived App JWT with the numeric App ID. Serialize
-stored reads with rotation and retirement. Resolve the published Client and its
-original store on the server. Preserve the public restriction on reading keys.
+OCC looks up the published Client and its original store. Serialize reads with
+rotation and retirement. Never return a private key through the public API.
+TokenService signs a short-lived GitHub App JWT inside OCC with the numeric
+App ID. When OCC stores the key, sign inside the private store callback.
 
-- **OCC custody.** Sign inside the private store callback.
-- **OpenShell custody.** Require operator mutual TLS (`operatorTls`), a ready
-  Namespace and its exclusive Workspace. Check [placement, ownership and exact
-  Secret identity](../../apps/controller/src/drivers/token-service/openshell/workspace-secret.ts).
-  Reveal selects by name. Recheck identity, endpoint digest and resource version
-  afterwards. Discard a changed result. If a replacement exposed a key, revoke
-  it at GitHub. Never copy it to another Client or turn on reveal automatically.
+When OpenShell stores the key, an operator must set `--enable-secret-reveal true`
+on the OpenShell Gateway to allow discovery with the saved key. This lets
+authorized operators read all accessible Workspace Secrets on that Gateway.
+The setting cannot be limited to one key. OCC never enables it automatically.
+Existing Providers can renew tokens with it off.
 
-Use the JWT to inspect installations. For repositories, request only metadata
-read permission at the approved installation URL. Omitting permissions can
-give the token the App’s full access. Check scope and expiry. Create no Provider.
-Attempt revocation even after rejection or cancellation, with a separate cleanup
-deadline. Report possible exposure until expiry if cleanup is uncertain.
+TokenService calls `RevealSecret` over the operator mutual TLS connection
+(`operatorTls`) for the Client’s registered Workspace Secret. It keeps the
+long-lived key in OCC memory only and verifies ownership before signing.
+It never copies the key to another Client or sends it to an Agent.
+
+The Gateway looks up the Secret by name. A replacement can have the same name.
+TokenService requires a ready Namespace and its exclusive Workspace. Before and
+after the read, it checks the [Workspace, Secret ID, owner and digest of allowed
+token URLs](../../apps/controller/src/drivers/token-service/openshell/workspace-secret.ts)
+against the Client registration. It discards the key if any check fails or the
+resource version changes. If a replacement exposed a private key, the App owner
+must revoke that key at GitHub.
+
+For both stores, OCC uses the same [GitHub integration](../../apps/controller/src/drivers/token-service/github-app-issuer.ts).
+It uses the JWT to list and inspect installations. To list repositories, OCC
+requests a temporary token at the approved installation URL with only metadata
+read permission. Omitting permissions can give the token the App’s full access.
+Check scope and expiry. Create no Provider. OCC attempts to revoke this token
+even after rejection or cancellation, with a separate cleanup deadline. Report
+possible exposure until expiry if cleanup is uncertain.
 
 Follow both lists to completion on the trusted origin and path. Bound time,
 pages and bytes. Reject redirects and inconsistent identities. Entries can move

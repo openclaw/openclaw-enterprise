@@ -56,20 +56,29 @@ accounts, subject to the token URL restriction below.
 
 ## Where the key goes
 
+To let OCC discover installations and repositories with a key stored in
+OpenShell, an operator must set `--enable-secret-reveal true` on the Gateway.
+**This setting applies to the whole Gateway.** It lets authorized operators
+read the values of all accessible Workspace Secrets. Operators cannot limit
+it to the App key. The default is off. OCC never turns it on.
+
+OCC calls `RevealSecret` for the registered Workspace Secret over its operator
+mutual TLS connection. The long-lived private key enters OCC memory and gives
+OCC authority across the App. TokenService checks that the Secret still belongs
+to the Client, then signs a short-lived App JWT inside OCC. OCC uses the JWT to
+list installations and request a temporary token with metadata read access
+to list repositories. OCC saves no second copy of the key and never sends it
+to an Agent.
+
 | Task                                     | OCC stores the key                      | OpenShell stores the key                                      |
 | ---------------------------------------- | --------------------------------------- | ------------------------------------------------------------- |
 | Choose a Client scope                    | One Namespace or the whole Installation | One fixed Namespace                                           |
-| Refresh from GitHub                      | TokenService reads its private store    | TokenService uses operator `RevealSecret`                     |
+| Refresh from GitHub                      | TokenService reads its private store    | Requires the Gateway setting above                            |
 | Add an installation with a new token URL | Approve it on the Client                | Register another Client and supply the key                    |
 | Rotate the key                           | Supply a replacement and keep approvals | Same                                                          |
 | Renew a deployed token                   | OCC checks the approved scope           | The Gateway renews independently at the approved Provider URL |
 
-**OpenShell reveal requires explicit opt-in for the whole Gateway.** Authorized
-operators can read other accessible Workspace Secrets too. The long-lived key
-enters OCC memory and gives OCC authority across the App. OCC stores no second
-copy. Keep reveal off unless that trust is acceptable.
-
-With reveal off, administrators can register or rotate a supplied key and
+With the setting off, administrators can register or rotate a supplied key and
 remove grants. Discovery and deployment checks that need the stored key fail.
 Provider renewal and the existing file-based setup still work.
 
