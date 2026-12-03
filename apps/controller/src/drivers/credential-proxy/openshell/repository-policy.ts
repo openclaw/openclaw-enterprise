@@ -190,7 +190,10 @@ export function openShellRepositoryDeploymentPolicy(
   for (const route of admittedNonRepoRoutes) {
     const names = replacedByPort.get(route.port) ?? [];
     for (const grant of snapshot.additions) {
-      if (route.binary === grant.binary && route.host.toLowerCase() === grant.host.toLowerCase()) {
+      if (
+        (route.binary === grant.binary || route.binary === ANY_EXECUTABLE) &&
+        route.host.toLowerCase() === grant.host.toLowerCase()
+      ) {
         names.push(`${AGENT_POLICY_PREFIX}${grant.id}`);
       }
     }

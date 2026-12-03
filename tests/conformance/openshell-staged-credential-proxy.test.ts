@@ -62,6 +62,7 @@ import type {
   DeploymentCredentialBinding,
   DeploymentRequestMatch,
   CredentialDeploymentContext,
+  SandboxNetworkGrant,
   CredentialSourceReference,
   GitHubAppInstallationCredentialSource,
   SandboxDriver,
@@ -4598,13 +4599,13 @@ test("OpenShell direct credential_source policy enforces HEAD deny_rules, wildca
     projection: { environment: "STRIPE_API_KEY" },
   };
   const directGetSubtree: DeploymentRequestMatch = {
-    binary: "/usr/bin/curl",
+    binary: ANY_EXECUTABLE,
     host: "api.stripe.com",
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http", method: "GET", path: "/v1/charges/**" },
   };
   const directPostExact: DeploymentRequestMatch = {
-    binary: "/usr/bin/curl",
+    binary: ANY_EXECUTABLE,
     host: "api.stripe.com",
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http", method: "POST", path: "/v1/charges" },
@@ -4663,9 +4664,15 @@ test("OpenShell direct credential_source policy enforces HEAD deny_rules, wildca
     revision.sandboxPolicy,
   );
   const admittedNetworks = record(admitted.network_policies);
-  const stripeEndpoints = Object.values(admittedNetworks)
-    .flatMap((rule) => (record(rule).endpoints as Wire[] | undefined) ?? [])
-    .filter((endpoint) => endpoint.host === "api.stripe.com");
+  const stripeRules = Object.values(admittedNetworks)
+    .map(record)
+    .filter(({ endpoints }) => (endpoints as Wire[])[0]?.host === "api.stripe.com");
+  // Every process in the Sandbox may use the direct routes; the saved curl rule is not reused.
+  assert.deepEqual(
+    stripeRules.map(({ binaries }) => binaries),
+    [[{ path: "/**" }], [{ path: "/**" }]],
+  );
+  const stripeEndpoints = stripeRules.flatMap((rule) => rule.endpoints as Wire[]);
   assert.equal(stripeEndpoints.length, 2);
   const subtreeEndpoint = stripeEndpoints.find((endpoint) => endpoint.path === "/v1/charges/**")!;
   assert.deepEqual(subtreeEndpoint.deny_rules, [
@@ -4823,7 +4830,7 @@ test("OpenShell direct credential_source policy enforces HEAD deny_rules, wildca
     projection: { environment: "OTHER_API_KEY" },
   };
   const overlapRequest: DeploymentRequestMatch = {
-    binary: "/usr/bin/curl",
+    binary: ANY_EXECUTABLE,
     host: "api.stripe.com",
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http", method: "DELETE", path: "/v1/charges/ch_1" },
@@ -5098,7 +5105,17 @@ function observeConfiguredPolicy(f: Awaited<ReturnType<typeof fixture>>, baselin
   };
 }
 
-test("OpenShell supports direct credential_source coexistence with repository, live withdrawal in both orders, and OAuth renewal recipient checks", async (t) => {
+// A retained revision keeps the exact executable it was admitted with; it must still render,
+// read back and withdraw beside revisions that name every executable.
+for (const [label, directExecutable] of [
+  ["every process", ANY_EXECUTABLE],
+  ["a retained exact executable", "/usr/bin/curl"],
+] as const) {
+  test(`OpenShell supports direct credential_source coexistence with repository, live withdrawal in both orders, and OAuth renewal recipient checks (${label})`, (t) =>
+    checkDirectCoexistence(t, directExecutable));
+}
+
+async function checkDirectCoexistence(t: TestContext, directExecutable: string) {
   const f = await fixture(t);
   const grants = [{ repository: "fixture/write", access: "write" as const }];
   const publish: DeploymentRequestMatch = githubPullRequestCreationRequest("fixture/write");
@@ -5134,7 +5151,7 @@ test("OpenShell supports direct credential_source coexistence with repository, l
   };
   // Disjoint path on api.github.com:443 coexists with repository PR publication and metadata!
   const directRequest: DeploymentRequestMatch = {
-    binary: "/usr/bin/curl",
+    binary: directExecutable,
     host: "api.github.com",
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http", method: "GET", path: "/user" },
@@ -5227,30 +5244,36 @@ test("OpenShell supports direct credential_source coexistence with repository, l
       .some((endpoint) => endpoint.path === "/user"),
     false,
   );
-  // An unreplaced wildcard or rogue binary addition on api.github.com is still rejected.
-  assert.throws(
-    () =>
-      openShellRepositoryDeploymentPolicy(
-        {
-          ...context.revision,
-          sandboxPolicy: {
-            ...context.revision.sandboxPolicy!,
-            additions: [
-              ...context.revision.sandboxPolicy!.additions,
-              {
-                id: "rogue-wget",
-                binary: "/usr/bin/wget",
-                host: "api.github.com",
-                ports: [{ from: 443, to: 443 }],
-              },
-            ],
-          },
+  // An unreplaced wildcard addition on api.github.com is still rejected. An exact addition for
+  // another executable is replaced only by a direct route that every process may use.
+  const withAddition = (addition: SandboxNetworkGrant) => () =>
+    openShellRepositoryDeploymentPolicy(
+      {
+        ...context.revision,
+        sandboxPolicy: {
+          ...context.revision.sandboxPolicy!,
+          additions: [...context.revision.sandboxPolicy!.additions, addition],
         },
-        baseline,
-        allRoutes,
-      ),
+      },
+      baseline,
+      allRoutes,
+    );
+  const port443 = [{ from: 443, to: 443 }];
+  assert.throws(
+    withAddition({ id: "wildcard", binary: "/usr/bin/curl", host: "*.github.com", ports: port443 }),
     /overlaps the Repository credential route/i,
   );
+  const otherExecutable = withAddition({
+    id: "rogue-wget",
+    binary: "/usr/bin/wget",
+    host: "api.github.com",
+    ports: port443,
+  });
+  if (directExecutable === ANY_EXECUTABLE) {
+    assert.doesNotThrow(otherExecutable);
+  } else {
+    assert.throws(otherExecutable, /overlaps the Repository credential route/i);
+  }
 
   // Configure all three bindings on the Sandbox and verify live withdrawal preserves repository + model.
   f.sandbox.spec.policy = structuredClone(baseline);
@@ -5478,4 +5501,4 @@ test("OpenShell supports direct credential_source coexistence with repository, l
     { sandboxId: configuration.targetRef.sandboxId, bindingRef: directBinding.bindingRef },
   ]);
   assert.deepEqual(f3.sandbox.spec.providers, [modelProviderName]);
-});
+}

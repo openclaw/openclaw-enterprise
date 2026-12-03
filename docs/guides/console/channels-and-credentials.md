@@ -125,7 +125,7 @@ On an active deployed revision (and under **Active deployment direct API credent
 
 Limits:
 
-- Direct bindings need a Sandbox. OpenShell limits each binding to one exact executable; Strands Box gives it to the whole Agent.
+- Direct bindings need a Sandbox. On OpenShell and Strands Box every process in the Sandbox can use the binding on its Template's routes. You do not need a network rule for the host. On OpenShell, a saved wildcard network rule that covers a Template host blocks deployment; make it exact or remove it.
 - Withdrawal applies to the deployed revision only. The next deploy attaches the Source again unless you remove it from the draft first.
 - The status does not update by itself; select **Refresh status**. If the Agent no longer serves that revision, the row shows **Not deployed**.
 - A request already sent cannot be recalled. To stop a leaked credential, also revoke it at the provider. See [withdrawal](../../reference/credential-sources/withdrawal.md).

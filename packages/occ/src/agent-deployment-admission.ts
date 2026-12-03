@@ -15,6 +15,7 @@ import { driverOperation } from "./driver-operation.ts";
 import { deploymentSandboxPolicy, type createSandboxPolicyOperations } from "./sandbox-policy.ts";
 import { isDeepStrictEqual } from "node:util";
 import {
+  ANY_EXECUTABLE,
   assertExecutionAdmission,
   assertExecutionReleaseAllowed,
   injectionRequestMatch,
@@ -693,7 +694,9 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     const bindings: DeploymentCredentialBinding[] = [];
     const injections: CredentialInjectionPolicy[] = [];
     const agentCeiling: DeploymentRequestMatch[] = [];
+    // Hosts whose saved exact additions lose port 443 to the direct credential routes.
     const replacedL4Port443 = new Set<string>();
+    const directNetwork = new Set<DeploymentRequestMatch>();
     const environments = new Set<string>();
     function reserveEnvironment(name: string): void {
       const expanded = expandEnvironmentNames(name);
@@ -807,35 +810,37 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         // no path overlap between bindings, the model route or Repository Access routes).
         agentCeiling.push(...allowedNetworkRequests);
       } else {
-        const resolved: DeploymentRequestMatch[] = [];
-        for (const { host, port, method, path } of destinations) {
-          const covering = additions.filter((grant) =>
-            sandboxNetworkGrantsWithinCeiling(
-              [{ binary: grant.binary, host, ports: [{ from: port, to: port }] }],
-              [grant],
-            ),
-          );
-          if (covering.some((grant) => grant.host.startsWith("*."))) {
-            throw new ResourceStateConflictError(
-              "Direct credential sources require an exact host network grant and cannot overlap wildcard host additions.",
-            );
-          }
-          const exact = covering.filter((grant) => grant.host === host);
-          if (exact.length !== 1) {
-            throw new ResourceStateConflictError(
-              "Each direct credential source destination requires one exact, unambiguous network grant on port 443.",
-            );
-          }
-          const matched = exact[0]!;
-          replacedL4Port443.add(JSON.stringify([matched.binary, matched.host]));
-          resolved.push({
-            binary: matched.binary,
-            host,
-            ports: [{ from: port, to: port }],
-            requestPolicy: { type: "http", method, path },
-          });
+        // The Template is the only approval: every process in the Sandbox may use the route,
+        // so the Installation ceiling and the saved additions do not select an executable.
+        allowedNetworkRequests = dedupeMatches(
+          destinations.map(({ host, port, method, path }) => {
+            for (const grant of additions) {
+              if (
+                !sandboxNetworkGrantsWithinCeiling(
+                  [{ binary: grant.binary, host, ports: [{ from: port, to: port }] }],
+                  [grant],
+                )
+              ) {
+                continue;
+              }
+              if (grant.host.startsWith("*.")) {
+                throw new ResourceStateConflictError(
+                  "A saved wildcard network rule covers a direct credential host. Make the rule exact or remove it.",
+                );
+              }
+              replacedL4Port443.add(grant.host);
+            }
+            return {
+              binary: ANY_EXECUTABLE,
+              host,
+              ports: [{ from: port, to: port }],
+              requestPolicy: { type: "http", method, path },
+            };
+          }),
+        );
+        for (const request of allowedNetworkRequests) {
+          directNetwork.add(request);
         }
-        allowedNetworkRequests = dedupeMatches(resolved);
       }
       // Deduplicating the network policy would erase the public request's distinct role.
       for (const { owner, request } of publicRequests) {
@@ -862,7 +867,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       });
     }
     const baseNetwork: DeploymentRequestMatch[] = additions.flatMap(({ binary, host, ports }) => {
-      if (!replacedL4Port443.has(JSON.stringify([binary, host]))) {
+      if (!replacedL4Port443.has(host)) {
         return [{ binary, host, ports }];
       }
       const remaining = stripPortFromRanges(ports, 443);
@@ -874,7 +879,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         const match = injectionRequestMatch(request);
         if (
           match.binary !== undefined &&
-          replacedL4Port443.has(JSON.stringify([match.binary, match.host])) &&
+          replacedL4Port443.has(match.host) &&
           !sandboxNetworkGrantsWithinCeiling([match], network)
         ) {
           network.push(match);
@@ -904,7 +909,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     try {
       supported =
         sandboxNetworkGrantsWithinCeiling(
-          wholeAgent ? allowedNetwork : network,
+          wholeAgent ? allowedNetwork : network.filter((request) => !directNetwork.has(request)),
           wholeAgent ? agentCeiling : dependencies.sandboxNetworkPolicyCeiling,
         ) &&
         dependencies.supportsCredentialDeployment?.({
