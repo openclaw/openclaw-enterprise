@@ -892,6 +892,29 @@ export function credentialsScenarios({
       description:
         "The API refuses the direct API credential save with a conflict. The card shows the API's own sentence, not a generic conflict message, and keeps the rows for correction.",
     },
+    credentialsDirectGrantUnconfirmed: {
+      group: "Components/Credentials",
+      name: "Direct API credentials, saved with unconfirmed access",
+      path: `${draft}&tab=credentials`,
+      initialCredentialSources: directTemplateSources,
+      credentialSources: [
+        {
+          sourceId: "cs_00000000-0000-4000-8000-000000000021",
+          environment: "REPORTS_TOKEN",
+        },
+        {
+          sourceId: "cs_00000000-0000-4000-8000-000000000022",
+          environment: "BILLING_TOKEN",
+        },
+      ],
+      rules: [
+        { suffix: "/iam/access-bindings", method: "POST", status: 403, once: true },
+        { suffix: "/iam/access-bindings", method: "POST", status: 503 },
+      ],
+      actions: [click("Save direct API credentials")],
+      description:
+        "The Agent saves both direct API credentials. The first grant is refused (403) and the second returns 503. Check that the warning names the Source that needs an Installation administrator and the Source whose grant needs checking before retrying.",
+    },
     credentialsDirectStopRequired: {
       group: "Components/Credentials",
       name: "Direct API credentials, Stop required and revoked states",

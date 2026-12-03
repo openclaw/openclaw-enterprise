@@ -238,6 +238,7 @@ export const connectionTemplateScenarios = {
     steps: [
       "Confirm the inline hint recommends GitHub App Repository Access while keeping Save enabled.",
       "Toggle GET and POST off to confirm Plugin-only mode, then check GET and POST again and save to verify the method summary in the catalog.",
+      "Edit the template, add a second destination without methods and save: the catalog reads Not direct (1/2 destinations have methods), because direct access needs a method on every destination.",
     ],
   },
   credentialsManualSharedCallback: {

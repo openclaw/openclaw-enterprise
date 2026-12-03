@@ -3604,6 +3604,10 @@ function renderAgentForm(
         nextStatus = repositories.hasValidSelection()
           ? "Save the Agent and its GitHub access as a draft. OCE prepares the credential Source when you deploy."
           : "Select a GitHub App Client and approved repository access before saving the Agent draft.";
+      } else if (!modeUnavailable && directCredentialSources.hasRows()) {
+        // Direct rows take the draft path even where the Installation provisions on create.
+        nextStatus =
+          "This Agent will be saved as a draft with its direct API credentials. Deploy it from the Agent page after creation.";
       } else if (!modeUnavailable) {
         nextStatus = shouldProvision()
           ? notReady

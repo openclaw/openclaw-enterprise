@@ -414,6 +414,18 @@ export const createAgentFormScenarios = {
       'Confirm Agent name did not move and keeps its text and focus, the status line reads "Dedicated Agents are provisioned and deployed when created.", and Create Agent is enabled.',
     ],
   },
+  createFormDirectCredentialDraft: {
+    group: "Pages/Create Agent",
+    name: "Form, direct API credential saves a draft",
+    path: create,
+    actions: [click("Start without Preset"), click("Add API credential")],
+    description:
+      "A direct API credential row takes the draft path even where the Installation provisions Dedicated Agents on create. The status line names the row as the reason instead of the Installation.",
+    steps: [
+      'Confirm the status line reads "This Agent will be saved as a draft with its direct API credentials. Deploy it from the Agent page after creation."',
+      'Select Remove direct API credential. Confirm the status line returns to "Dedicated Agents are provisioned and deployed when created."',
+    ],
+  },
   createFormNamespaceFailed: {
     group: "Pages/Create Agent",
     name: "Form, Namespace turns failed",
