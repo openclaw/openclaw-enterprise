@@ -807,14 +807,9 @@ async function boxActivationWithdrawn(
   ).some(({ state, credentialSourceId }) => state === "pending" && staged.has(credentialSourceId));
 }
 
-/**
- * The permanent result of an active Box revision's maintenance that found a delivered credential
- * failed (an expired OAuth token, a changed static version). Box drops a staged binding only with
- * its Pod, so the Pod would keep the failed credential and every withdrawal would wait for Stop.
- * Like a failed preparation, the revision's own work registers the terminal-runtime cleanup:
- * it stops the Pod, closes the revision's withdrawals as retired and clears the active pointer.
- * With Repository access the failure already transfers that cleanup.
- */
+// A published Box revision can fail its credential check on first activation, recovery or
+// maintenance. Stop its Pod to retire the staged bindings. Repository failures already queue
+// retirement, so only a revision without repository access needs an explicit cleanup here.
 function failedCredentialResult(
   claim: ClaimedWork,
   error: CredentialDeploymentFailedError,
@@ -823,7 +818,8 @@ function failedCredentialResult(
   const retire =
     active?.credentialDeployment?.driver.implementation === "strands-box" &&
     active.repositoryCredentials === undefined &&
-    claim.idempotencyKey.startsWith(`agent_revision:${active.id}:maintenance:`);
+    (claim.idempotencyKey.startsWith(`agent_revision:${active.id}:maintenance:`) ||
+      matchesRevisionDeployment(claim, active));
   return {
     outcome: "permanent",
     code: error.code,
@@ -2892,6 +2888,11 @@ export class ControllerWorker {
         // Record a confirmed runtime stop even when session disposal is still pending.
         // A newer active revision and the Agent's desired run state are left intact.
         if (agent?.servicePrincipalId === stoppedRevision.servicePrincipalId) {
+          // Admission can record another withdrawal after the first retirement scan commits.
+          // Close it under the same Namespace and Agent locks that clear the active pointer.
+          if (agent.activeRevisionId === stoppedRevision.id) {
+            await this.settleRetiredBoxWithdrawals(unit, claim, stoppedRevision);
+          }
           await unit.agents.compareAndClearActiveRevision(
             claim.namespaceId,
             agent.id,
@@ -4022,6 +4023,61 @@ export class ControllerWorker {
     await this.retireRevisionCredentials(claim, revision);
   }
 
+  private async settleRetiredBoxWithdrawals(
+    unit: PlatformUnitOfWork,
+    claim: ClaimedWork,
+    revision: Readonly<AgentRevision>,
+  ): Promise<void> {
+    const deployment = revision.credentialDeployment;
+    if (deployment?.driver.implementation !== "strands-box") {
+      return;
+    }
+    if (
+      revision.executionAdmission.version !== 8 ||
+      deployment.bindings.length === 0 ||
+      deployment.bindings.some((binding) => binding.sourceRef.namespaceId !== revision.namespaceId)
+    ) {
+      throw new Error("Unexpected credential scope for a retired Box execution.");
+    }
+    const sourceIds = [...new Set(deployment.bindings.map((binding) => binding.sourceRef.id))];
+    const at = new Date().toISOString();
+    const code = "WITHDRAWAL_REVISION_RETIRED";
+    const revokedSourceIds: string[] = [];
+    for (const sourceId of sourceIds) {
+      const recorded = await unit.credentialSources.recordCredentialWithdrawalAttempt(
+        revision.namespaceId,
+        revision.id,
+        sourceId,
+        { reason: code, at },
+      );
+      if (recorded === undefined) {
+        continue;
+      }
+      await unit.credentialSources.markCredentialWithdrawalRevoked(
+        revision.namespaceId,
+        revision.id,
+        sourceId,
+        at,
+      );
+      revokedSourceIds.push(sourceId);
+    }
+    if (revokedSourceIds.length === 0) {
+      return;
+    }
+    // Attribute retirement to the actor whose lifecycle operation stopped
+    // this execution, even if someone else requested withdrawal.
+    await this.appendCredentialWithdrawalAudit(
+      unit,
+      { ...claim, revisionId: revision.id },
+      {
+        actorId: claim.actorId,
+        outcome: "success",
+        code,
+        credentialSourceIds: revokedSourceIds,
+      },
+    );
+  }
+
   private async retireRevisionCredentials(
     claim: ClaimedWork,
     revision: Readonly<AgentRevision>,
@@ -4030,55 +4086,10 @@ export class ControllerWorker {
     // until Compute confirms shutdown of the exact Pod and its projections.
     const deployment = revision.credentialDeployment;
     if (deployment?.driver.implementation === "strands-box") {
-      if (
-        revision.executionAdmission.version !== 8 ||
-        deployment.bindings.length === 0 ||
-        deployment.bindings.some(
-          (binding) => binding.sourceRef.namespaceId !== revision.namespaceId,
-        )
-      ) {
-        throw new Error("Unexpected credential scope for a retired Box execution.");
-      }
-      const sourceIds = [...new Set(deployment.bindings.map((binding) => binding.sourceRef.id))];
       await this.state.transactWithQueue(async (unit, queue) => {
         await this.lockClaimScope(unit, claim);
         requireClaimRenewal(await queue.heartbeat(claim));
-        const at = new Date().toISOString();
-        const code = "WITHDRAWAL_REVISION_RETIRED";
-        const revokedSourceIds: string[] = [];
-        for (const sourceId of sourceIds) {
-          const recorded = await unit.credentialSources.recordCredentialWithdrawalAttempt(
-            revision.namespaceId,
-            revision.id,
-            sourceId,
-            { reason: code, at },
-          );
-          if (recorded === undefined) {
-            continue;
-          }
-          await unit.credentialSources.markCredentialWithdrawalRevoked(
-            revision.namespaceId,
-            revision.id,
-            sourceId,
-            at,
-          );
-          revokedSourceIds.push(sourceId);
-        }
-        if (revokedSourceIds.length === 0) {
-          return;
-        }
-        // Attribute retirement to the actor whose lifecycle operation stopped
-        // this execution, even if someone else requested withdrawal.
-        await this.appendCredentialWithdrawalAudit(
-          unit,
-          { ...claim, revisionId: revision.id },
-          {
-            actorId: claim.actorId,
-            outcome: "success",
-            code,
-            credentialSourceIds: revokedSourceIds,
-          },
-        );
+        await this.settleRetiredBoxWithdrawals(unit, claim, revision);
       }, this.queueOptions);
     }
     const gatewaySources = gatewaySourceIds(revision);
@@ -5933,7 +5944,7 @@ export class ControllerWorker {
       if (error instanceof CredentialDeploymentFailedError) {
         await this.finalizeRevision(
           claim,
-          failedCredentialResult(claim, error, maintenance ? revision : undefined),
+          failedCredentialResult(claim, error, revision),
           revisionFailureLogFields(error),
         );
         return;
@@ -7633,10 +7644,17 @@ export class ControllerWorker {
           );
           return;
         }
+        if (error instanceof CredentialDeploymentFailedError) {
+          await this.finalizeRevision(
+            claim,
+            failedCredentialResult(claim, error, activated),
+            revisionFailureLogFields(error),
+          );
+          return;
+        }
         await this.finalizeRevision(
           claim,
           error instanceof ActivationFailedError ||
-            error instanceof CredentialDeploymentFailedError ||
             error instanceof KubernetesSecretWriteForbiddenError
             ? { outcome: "permanent", code: error.code }
             : activationPendingResult(error),
