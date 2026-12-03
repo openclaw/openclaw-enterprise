@@ -1,11 +1,9 @@
 import type {
   GitHubAppClient,
-  GitHubAppDiscovery,
   GitHubAppInstallation,
   GitHubDiscoveredRepository,
   GitHubNamespaceAccess,
   GitHubRepositoryChange,
-  GitHubRepositoryDiscovery,
   GitHubRepositoryLimit,
   Namespace,
 } from "@openclaw-enterprise/contracts";
@@ -15,9 +13,15 @@ import { button, element, field, setStatusTone } from "./dom.mjs";
 import type { ConsolePageContext } from "./page-context.mjs";
 
 type Context = Pick<ConsolePageContext, "request" | "isCurrent">;
-type Installations = GitHubAppDiscovery & { version: string; approved: GitHubAppInstallation[] };
-type Repositories = GitHubRepositoryDiscovery & {
+type Installations = {
   version: string;
+  approved: GitHubAppInstallation[];
+  installations?: GitHubAppInstallation[];
+};
+type Repositories = {
+  version: string;
+  installation: GitHubAppInstallation;
+  repositories?: GitHubDiscoveredRepository[];
   limits: GitHubRepositoryLimit[];
 };
 const hint = (text: string) => element("p", { className: "hint" }, text);
@@ -29,14 +33,14 @@ const permissions = (item: GitHubAppInstallation) =>
     .join(", ") || "None";
 
 export function installationChoices(
-  available: readonly GitHubAppInstallation[],
+  available: readonly GitHubAppInstallation[] | undefined,
   approved: readonly GitHubAppInstallation[] = [],
   fixedUrls?: readonly string[],
 ) {
   const list = element("div", { className: "github-list" });
   const saved = new Map(approved.map((item) => [item.installationId, item]));
   const selections = new Map(saved);
-  const current = new Map(available.map((item) => [item.installationId, item]));
+  const current = new Map(available?.map((item) => [item.installationId, item]));
   for (const [id, item] of new Map([...current, ...saved])) {
     const fresh = current.get(id);
     const shown = fresh ?? item;
@@ -44,6 +48,10 @@ export function installationChoices(
     const outside = fixedUrls && !fixedUrls.includes(shown.tokenUrl);
     const changed = prior && fresh && !sameValue(prior, fresh);
     const selectable = !!fresh && !shown.suspended && !outside;
+    let status = available ? "No longer listed" : "Saved only";
+    if (fresh) {
+      status = shown.suspended ? "Suspended" : "Active";
+    }
     const input = element("input", {
       type: "checkbox",
       checked: !!prior,
@@ -84,9 +92,7 @@ export function installationChoices(
           { className: "github-check" },
           input,
           element("strong", {}, shown.accountLogin),
-          " · " +
-            shown.accountType +
-            (shown.suspended ? " · Suspended" : !fresh ? " · Saved only" : " · Active"),
+          " · " + shown.accountType + " · " + status,
         ),
         hint("Account " + shown.accountId + " · GitHub installation " + id),
         hint("Permissions · " + permissions(shown)),
@@ -159,7 +165,7 @@ export function openGitHubAccess(
       button("Review installations", () => void load(), { tone: "secondary" }),
     );
   }
-  async function load(item?: GitHubAppInstallation, savedOnly = false, message = "") {
+  async function load(item?: GitHubAppInstallation, readSaved = false, message = "") {
     const request = ++generation;
     const url = item
       ? path + "/" + encodeURIComponent(item.installationId) + "/repositories"
@@ -167,33 +173,32 @@ export function openGitHubAccess(
     const back = button("All installations", () => home());
     show(
       item ? item.accountLogin + " repositories" : "Review installations",
-      savedOnly ? "Loading saved access…" : "Checking GitHub…",
+      readSaved ? "Loading saved access…" : "Checking GitHub…",
       back,
     );
     try {
-      const result = await context.request(url + (savedOnly ? "?savedOnly=true" : ""), {
+      const data = (await context.request(url + (readSaved ? "?savedOnly=true" : ""), {
         ...INSTALLATION_ADMINISTRATION,
         expectedStatus: 200,
-      });
+      })) as Installations | Repositories;
       if (!current() || request !== generation) {
         return;
       }
       status.textContent = message;
+      const savedOnly = "limits" in data ? !data.repositories : !data.installations;
       if (savedOnly) {
         content.append(
           hint(
-            "Only saved access is shown. You can reduce or remove it. Check GitHub again before granting access.",
+            "GitHub was not checked. You can reduce or remove saved access. Check GitHub again before granting access.",
           ),
         );
       }
-      if (item) {
-        const data = result as Repositories;
+      if ("limits" in data) {
         repositoryEditor(
           content,
           actions,
           back,
           data,
-          savedOnly,
           () => void load(item, !savedOnly),
           namespaces.filter((ns) => !client.namespaceId || client.namespaceId === ns.id),
           (change) =>
@@ -204,7 +209,6 @@ export function openGitHubAccess(
             ),
         );
       } else {
-        const data = result as Installations;
         const choices = installationChoices(
           data.installations,
           data.approved,
@@ -226,7 +230,13 @@ export function openGitHubAccess(
         }
         content.append(choices.list);
         if (!choices.list.childElementCount) {
-          content.append(hint("No GitHub installations found."));
+          content.append(
+            hint(
+              data.installations
+                ? "No GitHub installations found."
+                : "No installations are approved.",
+            ),
+          );
         }
         actions.append(
           button(
@@ -253,15 +263,15 @@ export function openGitHubAccess(
       status.textContent =
         failure.serverMessage ||
         "Could not load the complete list. Check your access and try again.";
-      if (openshell && !savedOnly) {
+      if (openshell && !readSaved) {
         content.append(
           hint(
             "Stored-key discovery requires Gateway-wide RevealSecret. Review operator access before enabling it.",
           ),
         );
       }
-      content.append(button("Retry", () => void load(item, savedOnly)));
-      if (!savedOnly && failure.status !== 403) {
+      content.append(button("Retry", () => void load(item, readSaved)));
+      if (!readSaved && failure.status !== 403) {
         content.append(button("Review saved access", () => void load(item, true)));
       }
     }
@@ -336,13 +346,13 @@ function repositoryEditor(
   actions: HTMLElement,
   back: HTMLButtonElement,
   data: Repositories,
-  savedOnly: boolean,
   switchView: () => void,
   namespaces: readonly Namespace[],
   save: (change: GitHubRepositoryChange) => void,
 ) {
   const saved = new Map(data.limits.map((item) => [item.repositoryId, item]));
-  const available = new Map(data.repositories.map((item) => [item.repositoryId, item]));
+  const savedOnly = data.repositories === undefined;
+  const available = new Map(data.repositories?.map((item) => [item.repositoryId, item]));
   const all = new Map<string, GitHubDiscoveredRepository>([...saved, ...available]);
   const search = element("input", {
     type: "search",
@@ -373,6 +383,7 @@ function repositoryEditor(
             limit.namespaces.length +
             " assigned"
           : "No access";
+        const missing = savedOnly ? " · Saved only" : " · No longer listed";
         const row = button(
           element(
             "span",
@@ -381,7 +392,7 @@ function repositoryEditor(
             element(
               "span",
               { className: "hint" },
-              label + (!available.has(item.repositoryId) ? " · Saved only" : ""),
+              label + (available.has(item.repositoryId) ? "" : missing),
             ),
           ),
           () => edit(item, row),
@@ -391,7 +402,10 @@ function repositoryEditor(
       }),
     );
     if (!matches.length) {
-      list.append(hint(all.size ? "No matching repositories." : "No repositories are available."));
+      const empty = savedOnly
+        ? "No repository limits are saved."
+        : "No repositories are available.";
+      list.append(hint(all.size ? "No matching repositories." : empty));
     }
     if (matches.length > count) {
       list.append(
@@ -411,7 +425,7 @@ function repositoryEditor(
   content.append(browser, editor);
   function edit(item: GitHubDiscoveredRepository, row: HTMLButtonElement) {
     const previous = saved.get(item.repositoryId);
-    const offline = savedOnly || !available.has(item.repositoryId);
+    const offline = !available.has(item.repositoryId);
     const permissions = data.installation.permissions;
     const canAssign =
       !offline && (permissions.contents === "read" || permissions.contents === "write");

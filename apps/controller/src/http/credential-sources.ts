@@ -111,7 +111,6 @@ export const credentialSourceHandlers = {
           clientId: body.clientId as string,
           repositoryRefs: body.repositoryRefs as readonly string[],
           ...(typeof body.installationId === "string" && { installationId: body.installationId }),
-          ...(typeof body.policyVersion === "string" && { policyVersion: body.policyVersion }),
           name: body.name as string,
         },
         (resource, phase) => phaseAudit(mutationEvent(resource), phase),

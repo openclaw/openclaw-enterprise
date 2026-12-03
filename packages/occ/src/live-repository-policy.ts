@@ -148,8 +148,11 @@ export type RepositoryDraftReview = Readonly<{
 
 export interface RepositoryPicker {
   readonly options: readonly (RepositoryOption & {
-    readonly review?: string;
-    readonly allowedAccess?: "read" | "write";
+    readonly githubSelection?: {
+      readonly repository: string;
+      readonly access: "read" | "write";
+      readonly review: string;
+    };
   })[];
   readonly notConfigured?: true;
   readonly githubInstallations?: readonly (GitHubAssignment & {
@@ -394,29 +397,16 @@ export function createLiveRepositoryOperations(
     };
     const current = await currentPolicy(principalId, namespaceId, pair, authorize);
     const catalog = await current.policy.listCatalog({ namespaceId });
-    const disclose =
-      admin &&
-      (await dependencies.authority.canRead(principalId, {
-        kind: "agent",
-        namespaceId,
-        id: namespaceId,
-      })) &&
-      (await dependencies.authority.canRead(principalId, {
-        kind: "sandbox_policy",
-        namespaceId,
-        id: namespaceId,
-      }));
+    // Editors need the exact selection they can save. The configured picker
+    // separately controls disclosure of the underlying network policy.
     const options = catalog.options.map(({ repositoryRef, displayName, allowedProfiles }) => {
-      const item = current.options.get(repositoryRef)!;
-      const { review, allowedAccess, publish } = item;
+      const { repository, review, allowedAccess, publish } = current.options.get(repositoryRef)!;
       return {
         repositoryRef,
         displayName,
         allowedProfiles,
-        review,
-        allowedAccess,
+        githubSelection: { repository, access: allowedAccess, review },
         ...(publish && { description: "Write also permits opening pull requests." }),
-        ...(disclose && { githubAccess: { repository: item.repository, access: allowedAccess } }),
       };
     });
     return { options, githubInstallations };

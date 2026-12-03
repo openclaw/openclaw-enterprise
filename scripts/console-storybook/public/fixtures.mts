@@ -727,10 +727,13 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
             ? [
                 {
                   repositoryRef: "7101",
-                  displayName: "acme/site",
+                  displayName: "Website",
                   allowedProfiles: ["github-repository"],
-                  allowedAccess: "read",
-                  review: "a".repeat(64),
+                  githubSelection: {
+                    repository: "acme/site",
+                    access: "read",
+                    review: "a".repeat(64),
+                  },
                 },
               ]
             : [];

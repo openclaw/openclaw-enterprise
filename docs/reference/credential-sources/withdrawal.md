@@ -53,12 +53,14 @@ remain valid at GitHub until expiry.
 For [Console-managed Git](../repository-credentials/access-levels.md#console-managed-access),
 a narrower approval blocks new use when OCC saves it. OCC learns of GitHub
 changes only when it checks access, for example during discovery, deployment
-or Worker preparation. An incomplete lookup blocks that request. OCC cannot
-infer removal from an outage. Independent OpenShell renewal does no OCC check.
+or Worker preparation. If a list omits an approved repository, OCC checks it
+directly because entries can move between pages. An inconclusive lookup blocks
+that request and preserves existing grants. OpenShell renews independently.
 
 On a saved reduction or confirmed loss, OCC records withdrawal for affected
-queued and running revisions. The Worker removes their access. Eligible peers
-can keep sharing the Source. You need not withdraw each Source manually.
+queued and running revisions. The Worker removes their access even if the
+editor who discovered the change lacks Agent `operate`. Other authorized
+Agents can keep sharing the Source. You need not withdraw each Source manually.
 Reapproval requires a new deployment for withdrawn revisions. Access can
 continue until removal succeeds. For urgent containment, revoke access at GitHub.
 

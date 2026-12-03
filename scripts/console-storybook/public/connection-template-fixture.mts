@@ -345,8 +345,7 @@ export function createConnectionTemplateFixture(
         if (!account) {
           return response({
             appId: client.appId,
-            appName: client.displayName,
-            installations: savedOnly ? [] : accounts,
+            ...(!savedOnly && { appName: client.displayName, installations: accounts }),
             approved: client.installations,
             version,
           });
@@ -354,12 +353,12 @@ export function createConnectionTemplateFixture(
         return response({
           version,
           installation: account,
-          repositories: savedOnly
-            ? []
-            : ["site", "payroll"].map((name, i) => ({
-                repositoryId: String(7101 + i),
-                repository: account.accountLogin + "/" + name,
-              })),
+          ...(!savedOnly && {
+            repositories: ["site", "payroll"].map((name, i) => ({
+              repositoryId: String(7101 + i),
+              repository: account.accountLogin + "/" + name,
+            })),
+          }),
           limits: [...policy]
             .filter(([key]) => key.startsWith(account.installationId + "/"))
             .map(([, value]) => value),

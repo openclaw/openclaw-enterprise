@@ -23,8 +23,9 @@ level for the revision. GitHub applies token permissions across the whole set.
 OCC checks the saved IDs, names and permissions on use. Review changed choices
 again, even if a replacement repository has the same name.
 
-For manual GitHub Source enrollment, include the installation ID and the
-reviewed policy version from the repository list. A Source grants no additional
+For manual GitHub Source enrollment, supply the Client, installation ID and
+repository IDs. OCC checks that policy stays current during enrollment.
+A Source grants no additional
 Agent access. See [assignment](../../guides/repository-credentials.md#assign-repositories)
 and [withdrawal](../credential-sources/withdrawal.md).
 

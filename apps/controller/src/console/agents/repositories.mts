@@ -2,7 +2,7 @@ import type {
   GitHubAppClient,
   RepositoryAccess,
   RepositoryBindingSelection,
-  RepositoryOption as CatalogOption,
+  RepositoryOptionListResponse,
   RepositoryNetworkGrant,
 } from "@openclaw-enterprise/contracts";
 import { loadCredentialClients } from "../credential-clients.mjs";
@@ -32,17 +32,10 @@ export function repositorySelections(access: RepositoryAccess | undefined) {
   );
 }
 
-type RepositoryOption = CatalogOption & {
-  githubAccess?: RepositoryNetworkGrant;
-  allowedAccess?: "read" | "write";
-  review?: string;
-};
-interface GitHubInstallation {
-  githubAppClientId: string;
-  clientName: string;
-  githubInstallationId: string;
-  accountLogin: string;
-}
+type RepositoryOption = RepositoryOptionListResponse["data"][number];
+type GitHubInstallation = NonNullable<
+  RepositoryOptionListResponse["meta"]["githubInstallations"]
+>[number];
 type ReviewedGrant = RepositoryNetworkGrant & { review?: string };
 
 type RepositoryContext = Pick<NamespacePageContext, "request" | "isCurrent" | "onExpired"> & {
@@ -147,8 +140,13 @@ function repositoryResults(
 ) {
   const small = options.length <= 5;
   const query = searchCase(queryText.trim());
+  const searchNames = (entry: RepositoryOption) => [
+    entry.displayName,
+    entry.repositoryRef,
+    ...(entry.githubSelection ? [entry.githubSelection.repository] : []),
+  ];
   const rank = (entry: RepositoryOption) => {
-    const names = [entry.displayName, entry.repositoryRef].flatMap((value) => {
+    const names = searchNames(entry).flatMap((value) => {
       const name = searchCase(value);
       return [name, name.slice(name.lastIndexOf("/") + 1)];
     });
@@ -168,11 +166,7 @@ function repositoryResults(
     return index === -1 ? RECENT_LIMIT : index;
   };
   const matches = options
-    .filter(
-      (entry) =>
-        !query ||
-        [entry.displayName, entry.repositoryRef].some((v) => searchCase(v).includes(query)),
-    )
+    .filter((entry) => !query || searchNames(entry).some((v) => searchCase(v).includes(query)))
     .sort(
       (a, b) =>
         priority(a) - priority(b) ||
@@ -590,15 +584,18 @@ export function createRepositoryFields(
   // Keep this intent through remove/undo; saved inheritance is never inferred from discovery.
   const newCollaborators = new Set<string>();
   function githubLimit(entry: RepositoryOption | undefined): ReviewedGrant | undefined {
+    if (!entry?.allowedProfiles.includes("github-repository")) {
+      return undefined;
+    }
     if (installations) {
-      return entry?.allowedProfiles.includes("github-repository") &&
-        entry.review &&
-        (entry.allowedAccess === "read" || entry.allowedAccess === "write")
-        ? { repository: entry.displayName, access: entry.allowedAccess, review: entry.review }
+      const selection = entry.githubSelection;
+      return selection?.repository &&
+        selection.review &&
+        (selection.access === "read" || selection.access === "write")
+        ? selection
         : undefined;
     }
-    return entry?.allowedProfiles.includes("github-repository") &&
-      typeof entry.githubAccess?.repository === "string" &&
+    return typeof entry.githubAccess?.repository === "string" &&
       Object.keys(entry.githubAccess).length === 2 &&
       ["read", "write"].includes(entry.githubAccess.access)
       ? entry.githubAccess
@@ -1021,13 +1018,14 @@ export function createRepositoryFields(
     for (const entry of visible) {
       const selected = state.selected.has(entry.repositoryRef);
       const scopedName = scoped() && githubLimit(entry)?.repository;
-      const name = scopedName || entry.displayName || entry.repositoryRef;
+      const name =
+        !installations && scopedName ? scopedName : entry.displayName || entry.repositoryRef;
       const displayName = searchCase(name);
       const reference = searchCase(entry.repositoryRef);
       const showReference =
         reference !== displayName && reference !== displayName.split("/").at(-1);
       const readOnly =
-        entry.allowedAccess === "read" ||
+        entry.githubSelection?.access === "read" ||
         entry.allowedProfiles.every((profile) => profile === "git-read");
       const checkbox = element("input", {
         type: "checkbox",
@@ -1054,6 +1052,9 @@ export function createRepositoryFields(
           "span",
           { className: "repository-identity" },
           element("strong", {}, name),
+          scopedName && scopedName !== name
+            ? element("span", { className: "hint" }, scopedName)
+            : null,
           scoped() && !scopedName
             ? element("span", { className: "hint" }, "Requires profile access")
             : null,

@@ -1,9 +1,8 @@
 import {
-  GitHubDiscoveryTokenCleanupError,
+  GitHubRepositoryDiscoveryError,
   GitHubInstallationChangedError,
   type GitHubAppInstallation,
   type GitHubDiscoveredRepository,
-  type GitHubRepositoryDiscovery,
   type TokenServiceDriver,
 } from "@openclaw-enterprise/contracts";
 import { DependencyUnavailableError, ScopeViolationError } from "@openclaw-enterprise/occ";
@@ -214,17 +213,58 @@ async function inspect(
 async function revokeDiscoveryToken(
   issuer: GitHubAppSourceIssuer,
   token: string,
-  observed: GitHubRepositoryDiscovery | undefined,
+  removed: readonly GitHubDiscoveredRepository[],
 ) {
   const revoked = await issuer.revoke(token, AbortSignal.timeout(3_000)).catch(() => false);
   if (!revoked) {
-    throw new GitHubDiscoveryTokenCleanupError(observed);
+    throw new GitHubRepositoryDiscoveryError("cleanup", removed);
   }
+}
+
+function readRepository(value: unknown, installation?: GitHubAppInstallation) {
+  const item = asRecord(value);
+  const owner = asRecord(item?.owner);
+  const ownerId = id(owner?.id);
+  const login = owner?.login;
+  const repository = item?.full_name;
+  if (
+    typeof login !== "string" ||
+    !repositoryPattern.test(`${login}/repository`) ||
+    (owner?.type !== "User" && owner?.type !== "Organization") ||
+    typeof repository !== "string" ||
+    !/^[^/]+\/[A-Za-z0-9._-]{1,100}$/.test(repository) ||
+    !repository.startsWith(`${login}/`) ||
+    (installation &&
+      (ownerId !== installation.accountId ||
+        login !== installation.accountLogin ||
+        owner.type !== installation.accountType))
+  ) {
+    incomplete();
+  }
+  return { repositoryId: id(item?.id), repository };
+}
+
+function stillApproved(approved: GitHubAppInstallation, current: GitHubAppInstallation) {
+  return (
+    !current.suspended &&
+    current.installationId === approved.installationId &&
+    current.accountId === approved.accountId &&
+    current.accountLogin === approved.accountLogin &&
+    current.accountType === approved.accountType &&
+    Object.entries(approved.permissions).every(
+      ([name, level]) =>
+        permissionLevels.includes(level) &&
+        permissionLevels.indexOf(current.permissions[name] ?? "") >=
+          permissionLevels.indexOf(level),
+    )
+  );
 }
 
 async function repositories(
   issuer: GitHubAppSourceIssuer,
+  appId: string,
   installation: GitHubAppInstallation,
+  assigned: readonly GitHubDiscoveredRepository[],
   jwt: string,
   signal: AbortSignal,
 ) {
@@ -239,7 +279,7 @@ async function repositories(
       AbortSignal.timeout(10_000),
     )
     .catch(() => {
-      throw new GitHubDiscoveryTokenCleanupError();
+      throw new GitHubRepositoryDiscoveryError("cleanup");
     });
   const token = reply.token;
   if (!isGitHubWireCredential(token)) {
@@ -250,9 +290,9 @@ async function repositories(
     ) {
       incomplete();
     }
-    throw new GitHubDiscoveryTokenCleanupError();
+    throw new GitHubRepositoryDiscoveryError("cleanup");
   }
-  let observed: GitHubRepositoryDiscovery | undefined;
+  const removed: GitHubDiscoveredRepository[] = [];
   try {
     const validation = validateInstallationTokenResponse(
       reply.status,
@@ -265,39 +305,93 @@ async function repositories(
     if (validation.kind !== "validated") {
       incomplete();
     }
-    const ids = new Set<string>();
-    const names = new Set<string>();
+    const ids = new Map<string, string>();
+    const names = new Map<string, string>();
     const result: GitHubDiscoveredRepository[] = [];
     for (const value of await pages(issuer, "/installation/repositories", token, signal)) {
-      const item = asRecord(value);
-      const owner = asRecord(item?.owner);
-      const repositoryId = id(item?.id);
-      const repository = item?.full_name;
-      if (
-        typeof repository !== "string" ||
-        !/^[^/]+\/[A-Za-z0-9._-]{1,100}$/.test(repository) ||
-        !repository.startsWith(`${installation.accountLogin}/`) ||
-        id(owner?.id) !== installation.accountId ||
-        owner?.login !== installation.accountLogin ||
-        owner.type !== installation.accountType ||
-        ids.has(repositoryId) ||
-        names.has(repository.toLowerCase())
-      ) {
+      const { repositoryId, repository } = readRepository(value, installation);
+      if (ids.has(repositoryId) || names.has(repository.toLowerCase())) {
         incomplete();
       }
-      ids.add(repositoryId);
-      names.add(repository.toLowerCase());
+      ids.set(repositoryId, repository.toLowerCase());
+      names.set(repository.toLowerCase(), repositoryId);
       // An installation can contain valid names outside the supported Git policy, such as .github.
       if (repositoryPattern.test(repository)) {
         result.push({ repositoryId, repository });
       }
     }
-    // Only a fully validated inventory can prove loss if revocation also fails.
-    observed = { installation, repositories: result };
-    return observed;
+    const confirmMissing = async ({ repositoryId, repository }: GitHubDiscoveredRepository) => {
+      // An omission can be a page shift even when the total matched.
+      const name = repository.toLowerCase();
+      if (
+        !repositoryPattern.test(repository) ||
+        !name.startsWith(installation.accountLogin.toLowerCase() + "/") ||
+        parseGitHubNumericId(repositoryId) === undefined
+      ) {
+        incomplete();
+      }
+      const path = `/repos/${repository}`;
+      const membership = await issuer.get(path + "/installation", jwt, signal);
+      const replacement = names.get(name);
+      if (!replacement) {
+        if (membership.status === 404) {
+          return;
+        }
+        if (membership.status !== 301) {
+          incomplete();
+        }
+        // A transfer can redirect the old path. Ignore Location and check only
+        // the saved ID on our trusted origin, including public repositories.
+        const moved = await issuer.get(`/repositories/${repositoryId}`, token, signal);
+        if (moved.status === 404) {
+          return;
+        }
+        const current = readRepository(moved.data);
+        if (current.repositoryId !== repositoryId || current.repository.toLowerCase() === name) {
+          incomplete();
+        }
+        return;
+      }
+      // A replacement keeps the same installation. Its exact metadata must
+      // independently confirm the new ID before OCC can withdraw the old one.
+      if (!stillApproved(installation, readInstallation(issuer, appId, membership.data))) {
+        incomplete();
+      }
+      const exact = readRepository((await issuer.get(path, token, signal)).data, installation);
+      if (exact.repository.toLowerCase() !== name || exact.repositoryId !== replacement) {
+        incomplete();
+      }
+    };
+
+    // Keep individually confirmed losses even if another lookup times out or
+    // disagrees with the list. Never expose a partial inventory for new grants.
+    let uncertain = false;
+    for (const reviewed of assigned) {
+      const current = ids.get(reviewed.repositoryId);
+      if (current) {
+        if (current !== reviewed.repository.toLowerCase()) {
+          removed.push(reviewed);
+        }
+        continue;
+      }
+      try {
+        signal.throwIfAborted();
+        await confirmMissing(reviewed);
+        removed.push(reviewed);
+      } catch {
+        uncertain = true;
+      }
+    }
+    if (uncertain) {
+      if (removed.length) {
+        throw new GitHubRepositoryDiscoveryError("incomplete", removed);
+      }
+      incomplete();
+    }
+    return { installation, repositories: result };
   } finally {
     // The caller may have disconnected after mint. Cleanup has its own deadline.
-    await revokeDiscoveryToken(issuer, token, observed);
+    await revokeDiscoveryToken(issuer, token, removed);
   }
 }
 
@@ -357,7 +451,7 @@ export function createGitHubDiscovery(
         return incomplete();
       }
     },
-    async listGitHubRepositories(client, approved, signal) {
+    async listGitHubRepositories(client, approved, signal, assigned = []) {
       const endpoint = issuer.installationTokenUrl(approved.installationId);
       if (
         client.kind !== "github-app" ||
@@ -372,28 +466,14 @@ export function createGitHubDiscovery(
       try {
         const jwt = await sign(client, deadline);
         const current = await inspect(issuer, client.appId, approved.installationId, jwt, deadline);
-        if (
-          !current ||
-          current.suspended ||
-          current.accountId !== approved.accountId ||
-          current.accountLogin !== approved.accountLogin ||
-          current.accountType !== approved.accountType ||
-          Object.entries(approved.permissions).some(
-            ([name, level]) =>
-              !permissionLevels.includes(level) ||
-              permissionLevels.indexOf(current.permissions[name] ?? "") <
-                permissionLevels.indexOf(level),
-          )
-        ) {
+        if (!current || !stillApproved(approved, current)) {
           throw new GitHubInstallationChangedError(current);
         }
-        // Revocation can outlive the caller. Pass the complete inventory to OCC
-        // so it can withdraw lost access before refusing a cancelled request.
-        return await repositories(issuer, current, jwt, deadline);
+        return await repositories(issuer, client.appId, current, assigned, jwt, deadline);
       } catch (error) {
         if (
           error instanceof GitHubInstallationChangedError ||
-          error instanceof GitHubDiscoveryTokenCleanupError
+          error instanceof GitHubRepositoryDiscoveryError
         ) {
           throw error;
         }

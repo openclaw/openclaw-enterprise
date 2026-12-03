@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import {
-  GitHubDiscoveryTokenCleanupError,
+  GitHubRepositoryDiscoveryError,
   GitHubInstallationChangedError,
   type GitHubAppInstallation,
   type GitHubAppClient,
@@ -275,8 +275,8 @@ async function stored(
 }
 
 function unavailable(error: unknown, fixed: boolean) {
-  if (error instanceof GitHubDiscoveryTokenCleanupError) {
-    return new GitHubDiscoveryUnavailableError("cleanup");
+  if (error instanceof GitHubRepositoryDiscoveryError) {
+    return new GitHubDiscoveryUnavailableError(error.reason);
   }
   return new GitHubDiscoveryUnavailableError(fixed ? "openshell" : "incomplete");
 }
@@ -330,6 +330,20 @@ export async function discoverGitHubInstallations(
     if (current.appId !== client.appId) {
       throw changed();
     }
+    // An account can move to an earlier page during enumeration. Inspect
+    // missing approvals by ID before treating their absence as a removal.
+    if (!ids) {
+      const seen = new Set(current.installations.map((i) => i.installationId));
+      const missing = client.installations
+        .map((i) => i.installationId)
+        .filter((id) => !seen.has(id));
+      if (missing.length) {
+        const checked = await driver.listGitHubInstallations(key, signal, missing);
+        if (checked.appId !== client.appId || checked.installations.length) {
+          throw changed();
+        }
+      }
+    }
   } catch (error) {
     await auditDiscovery(state, actorId, id, true);
     return unavailable(error, fixed);
@@ -358,7 +372,12 @@ export async function discoverGitHubRepositories(
     if (!driver.listGitHubRepositories) {
       throw changed();
     }
-    current = await driver.listGitHubRepositories(key, approval, signal);
+    const policy = await state.credentialClients.githubPolicy(id, installationId);
+    const assigned = policy.repositories.map(({ repositoryId, repository }) => ({
+      repositoryId,
+      repository,
+    }));
+    current = await driver.listGitHubRepositories(key, approval, signal, assigned);
     if (!sameAccount(approval, current.installation)) {
       throw changed();
     }
@@ -374,32 +393,41 @@ export async function discoverGitHubRepositories(
       );
       return changed();
     }
-    if (
-      error instanceof GitHubDiscoveryTokenCleanupError &&
-      error.withdrawalEvidence &&
-      sameAccount(approval, error.withdrawalEvidence.installation)
-    ) {
-      await withdrawMissingRepositories(state, id, error.withdrawalEvidence);
+    if (error instanceof GitHubRepositoryDiscoveryError && error.removed.length) {
+      // A later timeout or cleanup failure cannot undo an earlier exact check.
+      // Only the confirmed ID and path pairs are evidence of loss.
+      const removed = new Map(
+        error.removed.map((r) => [r.repositoryId, r.repository.toLowerCase()]),
+      );
+      await withdrawRepositories(
+        state,
+        id,
+        installationId,
+        (ref, path) => removed.get(ref) === path,
+      );
     }
     return unavailable(error, fixed);
   }
-  await withdrawMissingRepositories(state, id, current);
+  const paths = new Map(
+    current.repositories.map((r) => [r.repositoryId, r.repository.toLowerCase()]),
+  );
+  await withdrawRepositories(state, id, installationId, (ref, path) => paths.get(ref) !== path);
   const cancelled = signal.aborted;
   await auditDiscovery(state, actorId, id, cancelled, installationId);
   return cancelled ? new GitHubDiscoveryUnavailableError("incomplete") : current;
 }
 
-async function withdrawMissingRepositories(
+async function withdrawRepositories(
   state: PlatformUnitOfWork,
   id: string,
-  { installation: { installationId }, repositories }: GitHubRepositoryDiscovery,
+  installationId: string,
+  removed: (repositoryId: string, path: string) => boolean,
 ) {
-  const paths = new Map(repositories.map((r) => [r.repositoryId, r.repository.toLowerCase()]));
   // Compare with the current assignments after concurrent policy edits have committed.
   await state.credentialClients.lockGitHubPolicy();
   const policy = await state.credentialClients.githubPolicy(id, installationId);
-  const lost = policy.repositories.filter(
-    (r) => paths.get(r.repositoryId) !== r.repository.toLowerCase(),
+  const lost = policy.repositories.filter((r) =>
+    removed(r.repositoryId, r.repository.toLowerCase()),
   );
   if (lost.length) {
     for (const repo of lost) {

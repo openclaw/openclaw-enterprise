@@ -1556,7 +1556,14 @@ test(
     t.after(() => runtime.credentialDeliveryRegistration?.close());
     const admission = runtime.repositoryAdmission;
     assert.ok(admission?.live);
-    const { controller, inject, state, principal, pool } = await createPostgresAgentApp(t, {
+    const {
+      app: api,
+      controller,
+      inject,
+      state,
+      principal,
+      pool,
+    } = await createPostgresAgentApp(t, {
       ...options,
       requestAudit: true,
       repositoryAdmission: admission,
@@ -1570,9 +1577,13 @@ test(
     const clock = createControlledClock();
     const tls = await createTlsMaterial(t);
     let cancelOnRevoke: AbortController | undefined;
+    let changeDuringDiscovery: (() => Promise<void>) | undefined;
     const github = createGitHubProtocol({
       clock,
-      revokeResponseGate: () => cancelOnRevoke?.abort(),
+      revokeResponseGate: async () => {
+        cancelOnRevoke?.abort();
+        await changeDuringDiscovery?.();
+      },
       additionalPermissions: [{ metadata: "read", contents: "read" }],
     });
     const apiOrigin = await listen(t, createServer(tls, github.handleRequest));
@@ -1690,6 +1701,7 @@ test(
     assert.equal(narrowed.statusCode, 200, narrowed.body);
     const saved = await inject("GET", path + "?savedOnly=true");
     assert.equal(saved.statusCode, 200, saved.body);
+    assert.ok(!("repositories" in saved.json().data));
     assert.deepEqual(saved.json().data.limits, [
       { ...grant, access: "read", namespaces: [{ namespaceId, access: "read" }] },
     ]);
@@ -1699,21 +1711,57 @@ test(
       503,
     );
     github.setIssueStatus(201);
-    // Manual enrollment must pin the reviewed installation and policy too.
+    // A Namespace Source creator cannot read Installation policy. OCC must
+    // capture its version and refuse publication if it changes during discovery.
+    const credentials = { email: `creator-${randomUUID()}@example.test`, password: randomUUID() };
+    const auth = await createPostgresControllerAuth({
+      mode: "development",
+      installationId: controller.installation.id,
+      baseURL: options.appOptions.publicOrigin,
+      agentDomain: "agents.oce.localhost",
+      secret: options.authSecret,
+      pool,
+    });
+    const creator = await auth.createAccount({ ...credentials, name: "Namespace Source creator" });
+    const seed = auth.principalSeed(creator, { grant: "none" });
+    await state.appendNativeIAMPrincipal(seed);
+    const roleId = `role-${randomUUID()}`;
+    await pool.query("INSERT INTO occ.iam_roles (id,name,permissions) VALUES ($1,$2,$3::jsonb)", [
+      roleId,
+      "Create Sources",
+      JSON.stringify([{ action: "create", resourceKind: "credential_source" }]),
+    ]);
+    await pool.query(
+      "INSERT INTO occ.iam_access_bindings (id,namespace_id,identity_subject_id,role_id) VALUES ($1,$2,$3,$4)",
+      [`binding-${randomUUID()}`, namespaceId, seed.principal.id, roleId],
+    );
+    const headers = await signedInHeaders(api, options.appOptions.publicOrigin, credentials);
+    const denied = await api.inject({ method: "GET", url: path + "?savedOnly=true", headers });
+    assert.equal(denied.statusCode, 403, denied.body);
     const source = {
       type: "github-app-installation",
       clientId: client.id,
       installationId: fixtureInstallationId,
-      policyVersion: saved.json().data.version,
       name: "Reviewed source",
       repositoryRefs: [grant.repositoryId],
     };
     const sourcePath = `/namespaces/${namespaceId}/credential-sources`;
-    assert.equal(
-      (await inject("POST", sourcePath, { ...source, policyVersion: version })).statusCode,
-      409,
-    );
-    const issued = await inject("POST", sourcePath, source);
+    const enroll = () => api.inject({ method: "POST", url: sourcePath, headers, payload: source });
+    changeDuringDiscovery = async () => {
+      const update = await inject(
+        "PUT",
+        `${root}/${other.json().data.id}/github-app/installations`,
+        {
+          version: saved.json().data.version,
+          installations: inventory.installations,
+        },
+      );
+      assert.equal(update.statusCode, 200, update.body);
+    };
+    const stale = await enroll();
+    assert.equal(stale.statusCode, 409, stale.body);
+    changeDuringDiscovery = undefined;
+    const issued = await enroll();
     assert.equal(issued.statusCode, 201, issued.body);
     assert.equal(issued.json().data.scope.permissions.contents, "read");
     // A concurrent draft save holds the Namespace before locking the Client.
@@ -1767,6 +1815,8 @@ test(
     );
     const after = await inject("GET", accounts + "?savedOnly=true");
     assert.equal(after.statusCode, 200, after.body);
+    assert.ok(!("appName" in after.json().data));
+    assert.ok(!("installations" in after.json().data));
     assert.deepEqual(after.json().data.approved, [inventory.installations[1]]);
     // Pause an actual removal after it locks the Client. A waiting reader must
     // return the new approvals together with the new version.

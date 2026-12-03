@@ -33,6 +33,7 @@ import type {
   Namespace,
   SecretMetadata,
   Permission,
+  RepositoryOptionListResponse,
   ResourceKind,
   ComputeDriver,
   SandboxDriver,
@@ -1564,7 +1565,8 @@ test("Console approves a discovered GitHub account and saves only assigned repos
     account: { ...account.account, id: 2, login: "example" },
     target_id: 2,
   });
-  const apiOrigin = await listen(t, createServer(tls, github.handleRequest));
+  const githubServer = createServer(tls, github.handleRequest);
+  const apiOrigin = await listen(t, githubServer);
   const setup = await repositoryPolicyConsole(t, {
     live: true,
     issuer: { apiOrigin, ca: tls.cert, clock },
@@ -1650,8 +1652,22 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   ]);
   const { page: memberPage } = await newPage(t, fixture);
   const draft = String(detailUrl(fixture, namespaceId, agent.id, "draft", "repositories"));
+  // Vary only the presentation label on OCC's actual option. The saved path
+  // and review must still pass the server's identity checks at save and deploy.
+  await memberPage.route(
+    (url) =>
+      url.pathname === agents + "/" + agent.id + "/repository-options" &&
+      url.searchParams.has("githubInstallationId"),
+    async (route) => {
+      const response = await route.fetch();
+      const catalog: RepositoryOptionListResponse = await response.json();
+      catalog.data[0]!.displayName = "Website";
+      await route.fulfill({ response, json: catalog });
+    },
+    { times: 1 },
+  );
   await login(memberPage, fixture, draft, member.credentials);
-  await repositoryCheckbox(memberPage, "acme/site").check();
+  await memberPage.getByRole("checkbox", { name: /Website.*acme\/site/ }).check();
   assert.equal(await repositoryCheckbox(memberPage, "acme/payroll").count(), 0);
   assert.deepEqual(
     await memberPage.getByLabel("GitHub access for acme/site").locator("option").allTextContents(),
@@ -1694,6 +1710,24 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   const update = await removed;
   assert.equal(update.status(), 200, await update.text());
   assert.deepEqual((await update.json()).data.repositoryAccess, agent.repositoryAccess);
+
+  // Stop the GitHub endpoint. The administrator must still be able to
+  // remove the saved Installation limit and account approval independently.
+  githubServer.close();
+  githubServer.closeAllConnections();
+  await page.getByRole("button", { name: /Manage repositories for/ }).click();
+  await access.getByRole("button", { name: "Review saved access" }).click();
+  await access.getByText(/GitHub was not checked/).waitFor();
+  await access.getByRole("button", { name: /acme\/site/ }).click();
+  await access.getByLabel("Installation limit").selectOption("none");
+  await access.getByRole("button", { name: "Save repository access" }).click();
+  await access.getByText("No repository limits are saved.").waitFor();
+  await access.getByRole("button", { name: "All installations" }).click();
+  await access.getByRole("button", { name: "Review installations" }).click();
+  await access.getByRole("button", { name: "Review saved access" }).click();
+  await access.getByLabel("acme installation " + fixtureInstallationId).uncheck();
+  await access.getByRole("button", { name: "Save installations" }).click();
+  await access.getByText("This Client has no approved GitHub installations.").waitFor();
 });
 
 test("Create Agent saves a Source-backed draft when eligible GitHub repositories stay unchecked", async (t) => {

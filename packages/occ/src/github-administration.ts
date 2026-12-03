@@ -109,7 +109,8 @@ export function createGitHubAdministration(
       const updated = current ? await state.credentialClients.find(id) : client;
       requireLiveClient(updated);
       return {
-        ...(current ?? { appId: client.appId, appName: client.appId, installations: [] }),
+        appId: client.appId,
+        ...(current && { appName: current.appName, installations: current.installations }),
         version,
         approved: updated.installations,
       };
@@ -181,12 +182,11 @@ export function createGitHubAdministration(
       if (!installation) {
         throw changed();
       }
-      const repositories = current?.repositories ?? [];
-      const visible = new Set(repositories.map((r) => r.repositoryId));
+      const visible = new Set(current?.repositories.map((r) => r.repositoryId));
       const policy = await state.credentialClients.githubPolicy(id, installationId, true);
       return {
         installation,
-        repositories,
+        ...(current && { repositories: current.repositories }),
         version: policy.version,
         limits: policy.repositories.filter(
           (r) => savedOnly || visible.has(r.repositoryId) || r.namespaces.length,

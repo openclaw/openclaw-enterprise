@@ -101,6 +101,11 @@ async function rejectConfiguredEnrollment(
   );
 }
 
+const otherRepositories = Array.from({ length: 20 }, (_, i) => ({
+  repositoryId: String(100 + i),
+  repository: `fixture/other-${i}`,
+}));
+
 async function enrollDiscoveredRepository(
   t: TestContext,
   { github, client, verifier, workspace, namespaceId, inject }: Fixture,
@@ -117,20 +122,47 @@ async function enrollDiscoveredRepository(
   });
   assert.equal(issuer.tokenState()[0]?.revoked, true);
   assert.deepEqual(await client.listProviders(workspace, t.signal), []);
+  const grant = { access: "read", namespaces: [{ namespaceId, access: "read" }] };
   const allowed = await inject("PUT", repos, {
     version,
     changes: [
-      { ...repositories[0], access: "read", namespaces: [{ namespaceId, access: "read" }] },
+      { ...repositories[0], ...grant },
+      { ...repositories[1], ...grant },
     ],
   });
   assert.equal(allowed.statusCode, 200, allowed.body);
+
+  // Move the approved repository onto an already-read page and replace one
+  // other entry. Both pages succeed with a stable total and no duplicate IDs.
+  issuer.setRepositories([repositories[1], ...otherRepositories.slice(1), repositories[0]]);
+  issuer.setRepositoriesAfterPage([
+    repositories[0],
+    repositories[1],
+    ...otherRepositories.slice(2),
+    { repositoryId: "200", repository: "fixture/new" },
+  ]);
+  const before = issuer.trace.length;
+  const shifted = await inject("GET", repos);
+  assert.equal(shifted.statusCode, 503, shifted.body);
+  assert.ok(
+    issuer.trace
+      .slice(before)
+      .some(({ target }) => target === `/repos/${fixtureRepository}/installation`),
+    "confirm the missing repository directly before deciding whether to withdraw",
+  );
+  assert.equal(issuer.tokenState().at(-1)?.revoked, true);
+  const retry = await inject("GET", repos);
+  assert.equal(retry.statusCode, 200, retry.body);
+  assert.deepEqual(retry.json().data.repositories[0], repositories[0]);
+  assert.equal(retry.json().data.version, allowed.json().data.version);
+
+  // The original approval must still authorize enrollment without another Save.
   const base = `/namespaces/${namespaceId}/credential-sources`;
   const enrolled = await inject("POST", base, {
     name: "Discovered GitHub repository",
     type: "github-app-installation",
     clientId: id,
     installationId: fixtureInstallationId,
-    policyVersion: allowed.json().data.version,
     repositoryRefs: [fixtureRepositoryId],
   });
   assert.equal(enrolled.statusCode, 201, enrolled.body);
@@ -145,27 +177,46 @@ async function enrollDiscoveredRepository(
   assert.equal((await inject("DELETE", base + "/" + sourceId)).statusCode, 204);
 }
 
-async function checkRevocationFailure(
-  { github, inject, state }: Fixture,
+async function checkPartialLoss(
+  { github, inject, state, namespaceId }: Fixture,
   id: string,
   repos: string,
 ) {
   const issuer = github.github;
-  // A failed revoke is urgent in both cases. Only a complete inventory proves loss.
+  // A malformed inventory proves no loss even if token cleanup fails.
   issuer.setRevokeStatus(503);
-  const page = Array.from({ length: 20 }, (_, i) => ({
-    repositoryId: String(100 + i),
-    repository: `fixture/other-${i}`,
-  }));
-  issuer.setRepositories([...page, page[0]!]); // Duplicate ID on the last page.
+  issuer.setRepositories([...otherRepositories, otherRepositories[0]!]); // Duplicate ID on the last page.
   const incomplete = await inject("GET", repos);
   assert.equal(incomplete.statusCode, 503);
   assert.match(incomplete.body, /temporary GitHub token may remain valid/);
   const policy = () =>
     state.read((view) => view.credentialClients.githubPolicy(id, fixtureInstallationId));
-  assert.equal((await policy()).repositories[0]?.repositoryId, fixtureRepositoryId);
+  const assigned = async () => (await policy()).repositories.map((r) => r.repositoryId);
+  assert.deepEqual(await assigned(), [fixtureRepositoryId, "74"]);
 
+  // The first repository moved outside the installation. The second lookup
+  // disconnects. Refuse enrollment but commit the first removal for the retry.
+  issuer.setRevokeStatus(204);
   issuer.setRepositories([]);
+  issuer.redirectRepository(fixtureRepository, fixtureRepositoryId);
+  issuer.disconnectAfterMutation("GET", "/repos/fixture/other/installation");
+  const before = issuer.trace.length;
+  const refused = await inject("POST", `/namespaces/${namespaceId}/credential-sources`, {
+    name: "Uncertain repository",
+    type: "github-app-installation",
+    clientId: id,
+    installationId: fixtureInstallationId,
+    repositoryRefs: ["74"],
+  });
+  assert.equal(refused.statusCode, 503, refused.body);
+  const targets = issuer.trace.slice(before).map(({ target }) => target);
+  assert.ok(targets.includes(`/repositories/${fixtureRepositoryId}`));
+  assert.ok(!targets.includes(`/repositories/${fixtureRepositoryId}/installation`));
+  assert.equal(issuer.tokenState().at(-1)?.revoked, true);
+  assert.deepEqual(await assigned(), ["74"]);
+
+  // The retry confirms the remaining removal. A failed revoke still needs attention.
+  issuer.setRevokeStatus(503);
   const uncertain = await inject("GET", repos);
   assert.equal(uncertain.statusCode, 503);
   assert.match(uncertain.body, /temporary GitHub token may remain valid/);
@@ -180,7 +231,11 @@ async function checkRevocationFailure(
         event.details?.githubInstallationId === fixtureInstallationId,
     ),
   );
-  assert.equal(failures.length, 2);
+  assert.equal(
+    failures.length,
+    4,
+    "the page shift, partial loss and both cleanup failures are audited",
+  );
 }
 
 test(
@@ -304,7 +359,7 @@ test(
       assert.equal(issuer.trace.length, requests);
 
       await enrollDiscoveredRepository(t, fixture, id, repos);
-      await checkRevocationFailure(fixture, id, repos);
+      await checkPartialLoss(fixture, id, repos);
 
       // GitHub removes one account between reviewing new permissions and saving.
       // Keep the other approval even though only the missing account needs inspection.

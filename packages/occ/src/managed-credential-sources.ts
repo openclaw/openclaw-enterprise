@@ -72,7 +72,7 @@ export type CreateManagedCredentialSourceInput =
   | CreateStaticCredentialSourceInput
   | Omit<
       Extract<SourceRegistrationInput, { type: "github-app-installation" }>,
-      "namespaceId" | "deploymentPermissions"
+      "namespaceId" | "deploymentPermissions" | "policyVersion"
     >;
 
 export type UpdateManagedCredentialSourceInput =
@@ -190,8 +190,11 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
     namespaceId: string,
     input: CreateManagedCredentialSourceInput,
     audit: (resource: CredentialSourceReference, phase?: "registration_started") => AuditEvent,
-    acceptGitHubAppSource?: (source: Readonly<GitHubAppInstallationCredentialSource>) => boolean,
-    deploymentPermissions?: Readonly<Record<string, string>>,
+    deployment?: {
+      readonly matches: (source: Readonly<GitHubAppInstallationCredentialSource>) => boolean;
+      readonly permissions: Readonly<Record<string, string>>;
+      readonly policyVersion?: string;
+    },
   ): Promise<Readonly<CredentialSourceMetadata>> {
     dependencies.transactions.requireIndependentMutation("Credential source creation");
     namespaceIdentity(namespaceId);
@@ -248,40 +251,21 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
       await state.audit.append(audit(collection, "registration_started"));
       return owner;
     });
+    let policyVersion = deployment?.policyVersion;
     if (input.type === "github-app-installation") {
       const load = dependencies.liveRepositoryPolicy();
-      if (!load && (input.installationId || input.policyVersion)) {
+      if (!load && input.installationId) {
         staleRepositoryPolicy();
       }
       if (load) {
-        const { clientId, installationId, policyVersion, repositoryRefs } = input;
-        if (!installationId || !policyVersion) {
+        const { clientId, installationId, repositoryRefs } = input;
+        if (!installationId || (deployment && !policyVersion)) {
           staleRepositoryPolicy();
         }
-        if (!deploymentPermissions) {
-          // Refuse an unassigned Client before reading its key. The Driver checks
-          // the same policy version again when it publishes the Source.
-          const reviewed = await dependencies.transactions.read(async (state) => {
-            const policy = await load(state, namespaceId, clientId, installationId);
-            if (!policy || policy.version !== policyVersion) {
-              staleRepositoryPolicy();
-            }
-            const permissions = new Set<string>();
-            const selected = repositoryRefs.map((repositoryId) => {
-              const option = policy.options.get(repositoryId);
-              if (!option) {
-                staleRepositoryPolicy();
-              }
-              permissions.add(JSON.stringify([option.allowedAccess, option.publish]));
-              return { repositoryId, repository: option.repository };
-            });
-            if (permissions.size !== 1) {
-              throw new ResourceStateConflictError(
-                "Select repositories with the same permissions for one GitHub Source.",
-              );
-            }
-            return selected;
-          });
+        if (!deployment) {
+          // A Namespace Source creator need not read Installation policy. Capture
+          // its version before signing and require the same version at publication.
+          const reviewed = new Map<string, string>();
           const current = await verifyGitHubMembership(
             dependencies.transactions.transact,
             ownedTokenServiceDriver,
@@ -292,15 +276,27 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
             async (state) => {
               await dependencies.authority.authorize(principalId, "create", collection);
               const policy = await load(state, namespaceId, clientId, installationId);
-              if (
-                policy?.version !== policyVersion ||
-                (await exactNamespace(state, namespaceId)).status !== "ready"
-              ) {
+              if (!policy || (await exactNamespace(state, namespaceId)).status !== "ready") {
                 staleRepositoryPolicy();
+              }
+              policyVersion = policy.version;
+              const permissions = new Set<string>();
+              for (const repositoryId of repositoryRefs) {
+                const option = policy.options.get(repositoryId);
+                if (!option) {
+                  staleRepositoryPolicy();
+                }
+                permissions.add(JSON.stringify([option.allowedAccess, option.publish]));
+                reviewed.set(repositoryId, option.repository);
+              }
+              if (permissions.size !== 1) {
+                throw new ResourceStateConflictError(
+                  "Select repositories with the same permissions for one GitHub Source.",
+                );
               }
             },
           );
-          if (reviewed.some((r) => current.get(r.repositoryId) !== r.repository)) {
+          if (repositoryRefs.some((id) => current.get(id) !== reviewed.get(id))) {
             staleRepositoryPolicy();
           }
           await dependencies.authority.authorize(principalId, "create", collection);
@@ -329,9 +325,9 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
             clientId: input.clientId,
             repositoryRefs: input.repositoryRefs,
             ...(input.installationId && { installationId: input.installationId }),
-            ...(input.policyVersion && { policyVersion: input.policyVersion }),
+            ...(policyVersion && { policyVersion }),
             namespaceId,
-            ...(deploymentPermissions && { deploymentPermissions }),
+            ...(deployment && { deploymentPermissions: deployment.permissions }),
           };
     const created = await driverOperation(
       () =>
@@ -370,7 +366,7 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
       created.type === "github-app-installation" &&
       created.clientId === registration.clientId
     ) {
-      if (acceptGitHubAppSource !== undefined && !acceptGitHubAppSource(created)) {
+      if (deployment && !deployment.matches(created)) {
         const ref = credentialSourceRef(created);
         await dependencies.transactions
           .transact(async (state) => {
@@ -538,10 +534,7 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
         type: "github-app-installation",
         clientId: input.clientId,
         name: `GitHub repository access ${crypto.randomUUID()}`,
-        ...(input.live && {
-          installationId: input.installationId,
-          policyVersion: input.policyVersion!,
-        }),
+        ...(input.live && { installationId: input.installationId }),
         repositoryRefs: input.repositoryRefs,
       },
       (resource, phase) => ({
@@ -557,8 +550,7 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
         outcome: "success",
         ...(phase === undefined ? {} : { details: { phase } }),
       }),
-      input.matches,
-      input.permissions,
+      input,
     );
     return source.id;
   }

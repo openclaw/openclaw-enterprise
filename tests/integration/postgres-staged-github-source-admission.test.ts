@@ -99,6 +99,111 @@ test(
   openShellGitCase("live"),
 );
 
+const deploymentPermissions = [
+  { action: "deploy", resourceKind: "agent" },
+  { action: "manage_policy", resourceKind: "agent" },
+  { action: "read", resourceKind: "configuration" },
+  { action: "read", resourceKind: "namespace" },
+  { action: "read", resourceKind: "sandbox_policy" },
+  { action: "update", resourceKind: "sandbox_policy" },
+  { action: "operate", resourceKind: "credential_source" },
+];
+const liveDeploymentPermissions = [
+  ...deploymentPermissions,
+  { action: "read", resourceKind: "agent" },
+  { action: "create", resourceKind: "credential_source" },
+];
+
+type MemberFixture = Pick<
+  Awaited<ReturnType<typeof createPostgresAgentApp>>,
+  "app" | "pool" | "inject"
+> & {
+  namespaceId: string;
+};
+
+async function namespaceMember(
+  { app, pool, inject, namespaceId }: MemberFixture,
+  name: string,
+  permissions: readonly { action: string; resourceKind: string }[],
+) {
+  const roleId = `role-${randomUUID()}`;
+  await pool.query("INSERT INTO occ.iam_roles (id,name,permissions) VALUES ($1,$2,$3::jsonb)", [
+    roleId,
+    name,
+    JSON.stringify(permissions),
+  ]);
+  const credentials = { email: `member-${randomUUID()}@example.test`, password: randomUUID() };
+  const account = await inject("POST", "/api/auth/accounts", { ...credentials, name, roleId });
+  assert.equal(account.statusCode, 201, account.body);
+  const id: string = account.json().data.principalId;
+  await pool.query(
+    "INSERT INTO occ.iam_access_bindings (id,namespace_id,identity_subject_id,role_id) VALUES ($1,$2,$3,$4)",
+    [`binding-${randomUUID()}`, namespaceId, id, roleId],
+  );
+  const session = await signInToControllerApp(app, credentials);
+  return {
+    id,
+    headers: { host: new URL(session.origin).host, ...authenticatedHeaders(session) },
+  };
+}
+
+async function deployWithTemporaryOperate(members: MemberFixture, agentId: string) {
+  const { app, inject, namespaceId } = members;
+  const base = `/namespaces/${namespaceId}`;
+  const agentPath = `${base}/agents/${agentId}`;
+  const { id, headers } = await namespaceMember(
+    members,
+    "Live deployer",
+    liveDeploymentPermissions,
+  );
+  const operator = await inject(
+    "POST",
+    `${base}/iam/roles`,
+    {
+      name: "Temporary Agent operator",
+      permissions: [{ action: "operate", resourceKind: "agent" }],
+    },
+    app,
+  );
+  assert.equal(operator.statusCode, 201, operator.body);
+  const grant = await inject(
+    "POST",
+    `${base}/iam/access-bindings`,
+    {
+      subjectKind: "identity",
+      subjectId: id,
+      roleId: operator.json().data.id,
+      resourceKind: "agent",
+      resourceId: agentId,
+    },
+    app,
+  );
+  assert.equal(grant.statusCode, 201, grant.body);
+  const deployed = await app.inject({
+    method: "POST",
+    url: `${agentPath}/deploy`,
+    headers,
+    payload: {},
+  });
+  assert.equal(deployed.statusCode, 202, deployed.body);
+  return {
+    id,
+    deployed,
+    async revoke() {
+      const revoked = await inject(
+        "DELETE",
+        `${base}/iam/access-bindings/${grant.json().data.id}`,
+        undefined,
+        app,
+      );
+      assert.equal(revoked.statusCode, 204, revoked.body);
+      const denied = await app.inject({ method: "POST", url: `${agentPath}/stop`, headers });
+      assert.equal(denied.statusCode, 403, denied.body);
+      assert.match(denied.json().error.message, /Agent operate/);
+    },
+  };
+}
+
 function openShellGitCase(mode: "configured" | "live") {
   return async (t: TestContext) => {
     const { controller, createApp, inject, principal, state, pool } = await createPostgresAgentApp(
@@ -815,7 +920,7 @@ function openShellGitCase(mode: "configured" | "live") {
       assert.equal(registered.statusCode, 201, registered.body);
       const clientId: string = registered.json().data.id;
       const path = `/credential-clients/${clientId}/github-app/installations/${fixtureInstallationId}/repositories`;
-      const change = async (first: "read" | "write" | "remove", publish = true) => {
+      const change = async (first: "read" | "write", publish = true) => {
         const listed = await request("GET", path);
         assert.equal(listed.statusCode, 200, listed.body);
         const changed = await request("PUT", path, {
@@ -824,18 +929,15 @@ function openShellGitCase(mode: "configured" | "live") {
             repository,
             repositoryId,
             access: "write",
-            namespaces:
-              index === 0 && first === "remove"
-                ? []
-                : [
-                    {
-                      namespaceId,
-                      access: index === 0 && first === "read" ? "read" : "write",
-                      // Only one repository permits opening pull requests. The shared token
-                      // can grant Read on both, but cannot grant PR Write on just one.
-                      ...(publish && index === 1 && { apiLimits: { pull_requests: "write" } }),
-                    },
-                  ],
+            namespaces: [
+              {
+                namespaceId,
+                access: index === 0 ? first : "write",
+                // Only one repository permits opening pull requests. The shared token
+                // can grant Read on both, but cannot grant PR Write on just one.
+                ...(publish && index === 1 && { apiLimits: { pull_requests: "write" } }),
+              },
+            ],
           })),
         });
         assert.equal(changed.statusCode, 200, changed.body);
@@ -848,16 +950,18 @@ function openShellGitCase(mode: "configured" | "live") {
           `${base}/agents/repository-options?${new URLSearchParams(pair)}`,
         );
         assert.equal(response.statusCode, 200, response.body);
-        const options: readonly { repositoryRef: string; displayName: string; review: string }[] =
-          response.json().data;
+        const options: readonly {
+          repositoryRef: string;
+          githubSelection: { repository: string; review: string };
+        }[] = response.json().data;
         assert.equal(options.length, 2);
         return (access: readonly ("read" | "write")[]) => ({
           ...pair,
           defaultProfile: "github-repository",
-          repositories: options.map(({ repositoryRef, displayName, review }, index) => ({
+          repositories: options.map(({ repositoryRef, githubSelection }, index) => ({
             repositoryRef,
-            repository: displayName,
-            review,
+            repository: githubSelection.repository,
+            review: githubSelection.review,
             access: access[index],
           })),
         });
@@ -869,28 +973,30 @@ function openShellGitCase(mode: "configured" | "live") {
         values: createHarnessConfiguration("codex", "gpt-4.1"),
       });
       assert.equal(config.statusCode, 201, config.body);
-      const create = (access: readonly ("read" | "write")[]) =>
+      const create = (repositoryAccess: ReturnType<typeof selection>) =>
         request("POST", `${base}/agents`, {
           name: `Live reader ${randomUUID()}`,
           configurationId: config.json().data.id,
           executionMode: "dedicated",
           harnessAuth: { method: "credential_source", sourceId: model.id },
           credentialSources: [{ sourceId: model.id }],
-          repositoryAccess: selection(access),
+          repositoryAccess,
         });
       for (const access of [
         ["read", "write"],
         ["write", "write"],
       ] as const) {
-        const denied = await create(access);
+        const denied = await create(selection(access));
         assert.equal(denied.statusCode, 409, denied.body);
       }
-      const created = await create(["read", "read"]);
+      const read = selection(["read", "read"]);
+      const created = await create(read);
       assert.equal(created.statusCode, 201, created.body);
       const agentId: string = created.json().data.id;
-      const deployed = await request("POST", `${base}/agents/${agentId}/deploy`, {});
-      assert.equal(deployed.statusCode, 202, deployed.body);
-      const revisionId: string = deployed.json().data.id;
+      const agentPath = `${base}/agents/${agentId}`;
+      const members = { app, pool, inject, namespaceId };
+      const deployer = await deployWithTemporaryOperate(members, agentId);
+      const revisionId: string = deployer.deployed.json().data.id;
       const revision = await state.read((view) =>
         view.revisions.findRevision(namespaceId, agentId, revisionId),
       );
@@ -905,10 +1011,10 @@ function openShellGitCase(mode: "configured" | "live") {
       // The workload and Gateway transports are controlled. Use normal Worker
       // activation and the real Kubernetes Compute and OpenShell Proxy withdrawal.
       t.mock.method(compute, "preflight", async () => ({ warnings: [] }));
-      t.mock.method(compute, "prepareRevision", async () => ({
+      t.mock.method(compute, "prepareRevision", async (candidate: Readonly<AgentRevision>) => ({
         namespaceId,
-        agentId,
-        revisionId,
+        agentId: candidate.agentId,
+        revisionId: candidate.id,
         ready: true,
       }));
       t.mock.method(compute, "observeRevision", async () => ({ state: "running" as const }));
@@ -934,6 +1040,27 @@ function openShellGitCase(mode: "configured" | "live") {
         }
       };
       await run(`agent_revision:${revisionId}:reconcile`);
+      // Another serving Agent shares the installation but needs only the second repository.
+      const surviving = repositories[1]!;
+      const peer = await create({
+        ...read,
+        repositories: read.repositories.filter(
+          ({ repositoryRef }) => repositoryRef === surviving.repositoryId,
+        ),
+      });
+      assert.equal(peer.statusCode, 201, peer.body);
+      const peerId: string = peer.json().data.id;
+      const other = await request("POST", `${base}/agents/${peerId}/deploy`, {});
+      assert.equal(other.statusCode, 202, other.body);
+      const peerRevisionId: string = other.json().data.id;
+      await run(`agent_revision:${peerRevisionId}:reconcile`);
+      const peerRevision = await state.read((view) =>
+        view.revisions.findRevision(namespaceId, peerId, peerRevisionId),
+      );
+      const peerBinding = peerRevision?.credentialDeployment?.bindings.find(
+        ({ consumer }) => consumer.kind === "repository",
+      );
+      assert.ok(peerBinding);
       // A new Write draft cannot widen or retire the deployed Read token. The
       // reader still fits when one Namespace limit subsequently returns to Read.
       await change("write", false);
@@ -990,10 +1117,58 @@ function openShellGitCase(mode: "configured" | "live") {
         { name: workspace, plane: "control" },
         target.sandboxId,
       );
-      await change("remove");
-      await change("write");
+      // Neither actor may stop the Agent. Discovery must still record confirmed
+      // loss and the Worker must enforce it under the original deployment identity.
+      await deployer.revoke();
+      const editor = await namespaceMember(members, "Repository editor", [
+        { action: "read", resourceKind: "namespace" },
+        { action: "read", resourceKind: "agent" },
+        { action: "update", resourceKind: "agent" },
+      ]);
+      const denied = await app.inject({
+        method: "POST",
+        url: `${agentPath}/stop`,
+        headers: editor.headers,
+      });
+      assert.equal(denied.statusCode, 403, denied.body);
+      assert.match(denied.json().error.message, /Agent operate/);
       const key = repositoryRemovalWorkKey(revisionId);
-      assert.ok(await state.read((view) => view.operations.findWork(key)));
+      assert.equal(await state.read((view) => view.operations.findWork(key)), undefined);
+      github.setRepositories([surviving]);
+      const observed = await app.inject({
+        method: "GET",
+        url: `${agentPath}/repository-options?${new URLSearchParams(pair)}`,
+        headers: editor.headers,
+      });
+      assert.equal(observed.statusCode, 409, observed.body);
+      assert.equal(observed.json().error.code, "RESOURCE_CONFLICT");
+      const discovery = await pool.query(
+        `SELECT outcome FROM occ.audit_events WHERE actor_id=$1 AND details->>'credentialClientId'=$2
+          AND action='openclaw.credential_clients.github_app.discover'`,
+        [editor.id, clientId],
+      );
+      assert.deepEqual(discovery.rows, [{ outcome: "success" }]);
+      assert.equal(
+        (await state.read((view) => view.operations.findWork(key)))?.actorId,
+        deployer.id,
+      );
+      assert.equal(
+        await state.read((view) =>
+          view.operations.findWork(repositoryRemovalWorkKey(peerRevisionId)),
+        ),
+        undefined,
+      );
+      const preserved = await request(
+        "POST",
+        `${base}/credential-sources/${peerBinding.sourceRef.id}/rotate`,
+      );
+      assert.equal(preserved.statusCode, 200, preserved.body);
+      assert.deepEqual(github.issuesOfTokens.at(-1)?.repositoryIds, [
+        Number(surviving.repositoryId),
+      ]);
+      // Reapproval cannot revive the withdrawn revision while cleanup is queued.
+      github.setRepositories(repositories);
+      await change("write");
       const blocked = await rotate();
       assert.equal(blocked.statusCode, 503, blocked.body);
       assert.equal(deliveryAttempts, 0);
@@ -1006,6 +1181,10 @@ function openShellGitCase(mode: "configured" | "live") {
       assert.ok(!remaining.includes(provider.name));
       assert.deepEqual(gateway.sandboxes.get(sandboxName)?.spec?.providers, [modelDelivery.name]);
       assert.ok(!gateway.providers.has(provider.name));
+      assert.equal(
+        (await state.read((view) => view.agents.findAgent(namespaceId, peerId)))?.activeRevisionId,
+        peerRevisionId,
+      );
       return;
     }
     assert.ok(runtime.repositoryRegistry);
@@ -1249,37 +1428,11 @@ function openShellGitCase(mode: "configured" | "live") {
 
     // This delegate may deploy the saved Agent and use its model Source, but cannot enroll a
     // Namespace credential Source. A deployment must not turn Agent deployment into mint authority.
-    const roleId = `role-${randomUUID()}`;
-    await pool.query("INSERT INTO occ.iam_roles (id,name,permissions) VALUES ($1,$2,$3::jsonb)", [
-      roleId,
+    const { id: delegateId, headers: delegateHeaders } = await namespaceMember(
+      { app, pool, inject, namespaceId },
       "Repository deploy delegate",
-      JSON.stringify([
-        { action: "deploy", resourceKind: "agent" },
-        { action: "manage_policy", resourceKind: "agent" },
-        { action: "read", resourceKind: "configuration" },
-        { action: "read", resourceKind: "namespace" },
-        { action: "read", resourceKind: "sandbox_policy" },
-        { action: "update", resourceKind: "sandbox_policy" },
-        { action: "operate", resourceKind: "credential_source" },
-      ]),
-    ]);
-    const credentials = { email: `deploy-${randomUUID()}@example.test`, password: randomUUID() };
-    const account = await inject("POST", "/api/auth/accounts", {
-      ...credentials,
-      name: "Repository deploy delegate",
-      roleId,
-    });
-    assert.equal(account.statusCode, 201, account.body);
-    const delegateId = account.json().data.principalId;
-    await pool.query(
-      "INSERT INTO occ.iam_access_bindings (id,namespace_id,identity_subject_id,role_id) VALUES ($1,$2,$3,$4)",
-      [`binding-${randomUUID()}`, namespaceId, delegateId, roleId],
+      deploymentPermissions,
     );
-    const delegateSession = await signInToControllerApp(app, credentials);
-    const delegateHeaders = {
-      host: new URL(delegateSession.origin).host,
-      ...authenticatedHeaders(delegateSession),
-    };
     const deniedClientList = await app.inject({
       method: "GET",
       url: "/credential-clients",
@@ -1417,10 +1570,7 @@ function openShellGitCase(mode: "configured" | "live") {
         const denied = await app.inject({
           method: "POST",
           url: `${base}/agents/${agent.id}/deploy`,
-          headers: {
-            host: new URL(delegateSession.origin).host,
-            ...authenticatedHeaders(delegateSession),
-          },
+          headers: delegateHeaders,
           payload: {},
         });
         assert.equal(denied.statusCode, 403, denied.body);
@@ -4435,16 +4585,15 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       const [option] = offered.json().data;
       assert.equal(option.repositoryRef, fixtureRepositoryId);
       assert.equal(option.displayName, fixtureRepository);
-      assert.equal(option.allowedAccess, "write");
+      assert.equal(option.githubSelection.repository, fixtureRepository);
+      assert.equal(option.githubSelection.access, "write");
       assert.equal(option.githubAccess, undefined);
       const selected = {
         ...assigned,
         repositories: [
           {
             repositoryRef: option.repositoryRef,
-            repository: option.displayName,
-            review: option.review,
-            access: "write",
+            ...option.githubSelection,
           },
         ],
       };
@@ -4460,7 +4609,16 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       const restored = await edit("PATCH", agentPath, body(selected));
       assert.equal(restored.statusCode, 200, restored.body);
     }
-    const deployed = await active.request("POST", `${base}/agents/${agentId}/deploy`, {});
+    // The first deployment needs Agent operate to provision runtime credentials.
+    // Losing it later must not prevent withdrawal of claimed or newly published work.
+    const deployer =
+      scenario.kind === "discovery" &&
+      (scenario.when === "publication" || scenario.when === "dispatch")
+        ? await deployWithTemporaryOperate({ app: active.app, pool, inject, namespaceId }, agentId)
+        : undefined;
+    const deployed =
+      deployer?.deployed ?? (await active.request("POST", `${agentPath}/deploy`, {}));
+    await deployer?.revoke();
     if (scenario.kind === "missing-git") {
       assert.equal(deployed.statusCode, 409, deployed.body);
       assert.equal(deployed.json().error.code, "RESOURCE_CONFLICT");

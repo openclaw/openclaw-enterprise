@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import test from "node:test";
 import {
   ConfigurationValidationError,
-  GitHubDiscoveryTokenCleanupError,
+  GitHubRepositoryDiscoveryError,
   GitHubInstallationChangedError,
   type CredentialProxyDriver,
 } from "../../packages/contracts/src/index.ts";
@@ -442,6 +442,44 @@ test("GitHub discovery pages with the stored OCC key and distinguishes lost acce
   );
   assert.equal(gh.tokenState().at(-1)?.revoked, true);
   unsafeLink = false;
+
+  // The first repository moved to another public account. GitHub can list a
+  // replacement for the second while its exact path still resolves to the
+  // approved ID. Even a failed revoke can report only the confirmed transfer.
+  const moved = repositories[0]!;
+  const retained = repositories[1]!;
+  const assigned = [moved, retained];
+  gh.redirectRepository(moved.repository, moved.repositoryId, {
+    id: Number(moved.repositoryId),
+    full_name: "elsewhere/project",
+    owner: { id: 42, login: "elsewhere", type: "Organization" },
+  });
+  const replacement = [{ ...retained, repositoryId: "99" }];
+  const check = () => owner.listGitHubRepositories(saved, approved, t.signal, assigned);
+  gh.setRepositories(replacement);
+  gh.setRepositoriesAfterPage([retained]);
+  gh.setRevokeStatus(503);
+  await assert.rejects(check, (error) => {
+    assert.ok(error instanceof GitHubRepositoryDiscoveryError);
+    assert.equal(error.reason, "cleanup");
+    assert.deepEqual(error.removed, [moved]);
+    return true;
+  });
+  gh.setRevokeStatus(204);
+  gh.setRepositories(replacement);
+  assert.deepEqual((await check()).repositories, replacement);
+  assert.equal(gh.tokenState().at(-1)?.revoked, true);
+
+  // A redirect alone cannot prove a move if the numeric lookup still reports
+  // the reviewed path. Refuse this conflicting view without withdrawing either.
+  gh.setRepositories([retained]);
+  gh.redirectRepository(moved.repository, moved.repositoryId, {
+    id: Number(moved.repositoryId),
+    full_name: moved.repository,
+    owner: first.account,
+  });
+  await assert.rejects(check, DependencyUnavailableError);
+
   const before = gh.issuesOfTokens.length;
   first.permissions.contents = "read";
   await assert.rejects(
@@ -495,7 +533,7 @@ test("GitHub discovery revokes rejected and cancelled grants and reports uncerta
 
   mode = "normal";
   gh.setRevokeStatus(503);
-  await assert.rejects(read(t.signal), GitHubDiscoveryTokenCleanupError);
+  await assert.rejects(read(t.signal), { reason: "cleanup", removed: [] });
   assert.equal(gh.tokenState()[2]?.revoked, false);
   await owner.removeClientSecret(client, t.signal);
 });
