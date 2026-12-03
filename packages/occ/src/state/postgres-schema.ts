@@ -2,6 +2,7 @@ import type { CredentialPolicyReductionState } from "../ports/credential-policy-
 import type { PredecessorReplacement } from "../ports/agent-reads.ts";
 import type {
   InitialWorkspaceFiles,
+  InspectedPluginPackage,
   ProtectedEgressSource,
   EgressInstallation,
   AgentDesiredRuntimeState,
@@ -118,6 +119,7 @@ export const namespaces = occSchema.table(
     status: text("status").notNull().default("provisioning"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    participantsRan: boolean("participants_ran").notNull().default(false),
   },
   (table) => [
     uniqueIndex("namespaces_existing_namespace_unique")
@@ -143,6 +145,25 @@ export const namespaces = occSchema.table(
     check(
       "namespaces_tombstone_valid",
       sql`${table.deletedAt} IS NULL OR (${table.status} = 'deleting' AND ${table.deletedAt} >= ${table.createdAt})`,
+    ),
+  ],
+);
+
+export const pluginReleases = occSchema.table(
+  "plugin_releases",
+  {
+    namespaceId: text("namespace_id")
+      .notNull()
+      .references(() => namespaces.id),
+    digest: text("digest").notNull(),
+    actorId: text("actor_id").notNull(),
+    document: jsonb("document").$type<InspectedPluginPackage>().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.namespaceId, table.digest] }),
+    check(
+      "plugin_releases_digest_valid",
+      sql`${table.digest} ~ '^[a-f0-9]{64}$' AND ${table.document} @> jsonb_build_object('digest', ${table.digest})`,
     ),
   ],
 );
@@ -1399,7 +1420,7 @@ export const iamRestrictions = occSchema.table(
   (table) => [
     check(
       "iam_restrictions_action_valid",
-      sql`${table.action} IN ('create', 'read', 'update', 'delete', 'deploy', 'operate', 'administer', 'read_logs', 'manage_policy', 'read_audit')`,
+      sql`${table.action} IN ('create', 'read', 'update', 'delete', 'deploy', 'operate', 'administer', 'read_logs', 'manage_policy', 'read_audit', 'publish_plugins')`,
     ),
     check(
       "iam_restrictions_resource_kind_valid",
@@ -2590,10 +2611,14 @@ export const oauthClients = occSchema.table(
       onDelete: "restrict",
       onUpdate: "restrict",
     }),
+    allowedTokenUrls: text("allowed_token_urls").array().notNull().default([]),
     issuer: collatedText("issuer"),
     displayName: text("display_name").notNull(),
     clientId: collatedText("client_id"),
     cleanupAfter: timestamp("cleanup_after", { withTimezone: true }),
+    registrationState: text("registration_state").notNull().default("published"),
+    registrationRef: jsonb("registration_ref").$type<Readonly<Record<string, string>>>(),
+    backendRef: jsonb("backend_ref").$type<Readonly<Record<string, string>>>(),
     tokenEndpointAuthMethod: text("token_endpoint_auth_method").$type<
       import("@openclaw-enterprise/contracts").OAuthClientAuthMethod
     >(),
@@ -2605,6 +2630,12 @@ export const oauthClients = occSchema.table(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
   },
   (table) => [
+    check(
+      "oauth_clients_allowed_token_urls_shape",
+      sql`(${table.kind}='oauth2' OR cardinality(${table.allowedTokenUrls})=0)
+        AND (cardinality(${table.allowedTokenUrls})=0 OR
+          (array_ndims(${table.allowedTokenUrls})=1 AND array_position(${table.allowedTokenUrls},NULL) IS NULL))`,
+    ),
     check(
       "oauth_clients_kind_shape",
       sql`CASE WHEN ${table.kind}='oauth2' THEN
@@ -2637,6 +2668,22 @@ export const oauthClients = occSchema.table(
     check(
       "oauth_clients_cleanup_confidential",
       sql`${table.cleanupAfter} IS NULL OR ${table.tokenServiceInstanceId} IS NOT NULL`,
+    ),
+    check(
+      "oauth_clients_registration_state",
+      sql`${table.registrationState} IN ('reserved', 'failed', 'teardown', 'published')
+        AND (${table.registrationState} = 'published' OR ${table.cleanupAfter} IS NOT NULL)
+        AND (${table.registrationState} <> 'teardown' OR (${table.namespaceId} IS NOT NULL AND ${table.registrationRef} IS NOT NULL))
+        AND (${table.registrationRef} IS NULL OR ${table.tokenServiceInstanceId} IS NOT NULL)
+        AND (${table.backendRef} IS NULL OR (${table.registrationRef} IS NOT NULL AND ${table.registrationState} <> 'reserved'))
+        AND (${table.registrationState} <> 'published' OR ${table.registrationRef} IS NULL OR ${table.backendRef} IS NOT NULL)`,
+    ),
+    ...[table.registrationRef, table.backendRef].map((ref) =>
+      check(
+        `oauth_clients_${ref.name}`,
+        sql`${ref} IS NULL OR (jsonb_typeof(${ref}) = 'object' AND ${ref} <> '{}'::jsonb
+          AND NOT jsonb_path_exists(${ref}, '$.* ? (@.type() != "string" || @ == "")'))`,
+      ),
     ),
     check(
       "oauth_clients_client_id_valid",
@@ -2728,12 +2775,7 @@ export const oauthConnectionTemplateVersions = occSchema.table(
       jsonb("observed_metadata").$type<
         import("@openclaw-enterprise/contracts").McpAuthorizationMetadata
       >(),
-    issuerVerification:
-      jsonb("issuer_verification").$type<
-        NonNullable<
-          import("@openclaw-enterprise/contracts").OAuthConnectionTemplateVersion["issuerVerification"]
-        >
-      >(),
+    callbackPath: collatedText("callback_path"),
     authorizationUrl: collatedText("authorization_url").notNull(),
     tokenUrl: collatedText("token_url").notNull(),
     scopes: text("scopes").array().notNull(),
@@ -2772,13 +2814,20 @@ export const oauthConnectionTemplateVersions = occSchema.table(
       "oauth_connection_template_versions_destinations_valid",
       sql`occ.valid_connection_destinations(${table.destinations})`,
     ),
+    index("oauth_template_callback_idx").on(table.callbackPath),
     check(
-      "oauth_connection_template_versions_issuer_verification_valid",
-      sql`${table.issuerVerification} IS NULL OR ((jsonb_typeof(${table.issuerVerification})='object'
-        AND ${table.issuerVerification} ? 'tokenEndpointAuthMethods'
-        AND ${table.issuerVerification} - 'tokenEndpointAuthMethods'='{}'::jsonb
-        AND jsonb_typeof(${table.issuerVerification}->'tokenEndpointAuthMethods')='array'
-        AND ${table.issuerVerification}->'tokenEndpointAuthMethods' <@ '["none","client_secret_basic","client_secret_post"]'::jsonb) IS TRUE)`,
+      "oauth_template_callback_shape",
+      sql`${table.callbackPath} IS NULL OR (
+        (${table.callbackPath}='/oauth/callback' OR ${table.callbackPath} ~ '^/oauth/callback/[a-zA-Z0-9_-]{22}$')
+        AND (${table.mode}='manual' OR (
+          ${table.mode}='mcp_discovery'
+          AND jsonb_typeof(${table.observedMetadata}->'resource')='string'
+          AND jsonb_typeof(${table.observedMetadata}->'serverUrl')='string'
+          AND ${table.observedMetadata} @> jsonb_build_object('issuer',${table.issuer},'authorizationUrl',${table.authorizationUrl},'tokenUrl',${table.tokenUrl})
+          AND coalesce(${table.observedMetadata}->'authorizationResponseIssParameterSupported','false'::jsonb)
+            = to_jsonb(${table.callbackPath}='/oauth/callback')
+        ))
+      ) IS TRUE`,
     ),
     check(
       "oauth_connection_template_versions_discovery",
@@ -2870,10 +2919,10 @@ export const authenticationStates = occSchema.table(
       AND ${table.phase} IS NULL AND ${table.nextPollAt} IS NULL AND ${table.encryptedChallenge} IS NULL
       AND ${table.privateState} IS NULL AND ${table.version} IS NULL
       AND jsonb_typeof(${table.binding}) = 'object'
-      AND ${table.binding} ?& ARRAY['pkceVerifier','selectedScopes','issuerRequired','sessionId','redirectUri']
-      AND ${table.binding} - ARRAY['pkceVerifier','selectedScopes','issuerRequired','sessionId','redirectUri'] = '{}'::jsonb
+      AND ${table.binding} ?& ARRAY['pkceVerifier','selectedScopes','sessionId','redirectUri']
+      AND ${table.binding} - ARRAY['pkceVerifier','selectedScopes','sessionId','redirectUri'] = '{}'::jsonb
       AND jsonb_typeof(${table.binding}->'pkceVerifier') = 'string' AND jsonb_typeof(${table.binding}->'sessionId') = 'string'
-      AND jsonb_typeof(${table.binding}->'redirectUri') = 'string' AND jsonb_typeof(${table.binding}->'issuerRequired') = 'boolean'
+      AND jsonb_typeof(${table.binding}->'redirectUri') = 'string'
       AND jsonb_typeof(${table.binding}->'selectedScopes') = 'array'
       AND NOT jsonb_path_exists(${table.binding}, '$.selectedScopes[*] ? (@.type() != "string")')
     ) IS TRUE)`,

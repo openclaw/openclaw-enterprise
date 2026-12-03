@@ -21,7 +21,6 @@ import {
 } from "../helpers/runtime-logs-content.ts";
 import { registerContainerCheckpointRecoveryCases } from "./runtime-logs-container-checkpoint-recovery-cases.ts";
 import {
-  boundedPage,
   cutPage,
   gapCount,
   iso,
@@ -56,7 +55,7 @@ async function walkPages(route: LogRoute, options: WalkOptions) {
   const lines: ReturnType<typeof lineRecords> = [];
   const progress = { lines, cursor: options.cursor, pages: 0 };
   while (progress.pages < 10) {
-    const response = await boundedPage(
+    const response = await readPage(
       route,
       { tailLines: options.tailLines, cursor: progress.cursor },
       options.message,
@@ -144,6 +143,7 @@ test("runtime container wire pages include escaped messages, cursor and HTTP met
   assert.equal(download.status, 200);
   assert.match(download.headers.get("content-type") ?? "", /^text\/plain\b/);
   assert.ok(Buffer.byteLength(download.text, "utf8") <= 512 * 1024);
+  assert.ok(/row=\d+;/.test(download.text), "expected a fixture row in the download");
 });
 
 test("runtime container checkpoint suffixes survive append-only growth to a full tail", async () => {
@@ -169,7 +169,6 @@ test("runtime container checkpoint suffixes survive append-only growth to a full
     });
     route.state.lines = Array.from({ length: 20 }, (_, index) => row(index));
     const prime = await readPage(route, { tailLines: tail });
-    assert.equal(prime.status, 200);
     const baseline = rowIds(prime.data);
     assert.equal(baseline.length, 20, "the baseline exceeds the retained frontier hash history");
     route.state.lines.push(
@@ -209,13 +208,9 @@ test("runtime container checkpoint suffixes survive append-only growth to a full
               .update("occ-runtime-logs-cursor\0v2\0")
               .update(legacyPayload)
               .digest("base64url");
-            const legacy = await readPage(route, {
-              tailLines: 100,
-              cursor: `v2.${legacyPayload}.${mac}`,
-            });
-            assert.equal(
-              legacy.status,
-              200,
+            const legacy = await readPage(
+              route,
+              { tailLines: 100, cursor: `v2.${legacyPayload}.${mac}` },
               "legacy windows remain usable on their stable short source",
             );
             const seenCount = baseline.length + progress.lines.length;
@@ -235,7 +230,6 @@ test("runtime container checkpoint suffixes survive append-only growth to a full
       range(tail).map((index) => (identical ? 7 : index)),
     );
     const replay = await readPage(route, { tailLines: tail, cursor });
-    assert.equal(replay.status, 200);
     assert.deepEqual(rowIds(replay.data), []);
     if (tail === 300) {
       assert.ok(cuts >= 2, "positional proof survives multiple full-tail cuts");
@@ -280,8 +274,7 @@ test("container byte-cut checkpoints retain untimed progress or advance mixed wi
         gapCount(drained, "window_exceeded") > 0,
         "timed advancement explicitly resets the uncertain window",
       );
-      const next = await readPage(route, { tailLines: 1000, cursor });
-      assert.equal(next.status, 200);
+      await readPage(route, { tailLines: 1000, cursor });
       const resumedRead = route.calls.filter((call) => call.operation === "read").at(-1);
       assert.ok(resumedRead?.sinceSeconds !== undefined);
       assert.ok(
@@ -292,7 +285,6 @@ test("container byte-cut checkpoints retain untimed progress or advance mixed wi
     }
     for (let poll = 0; poll < 2; poll += 1) {
       const replay = await readPage(route, { tailLines: 1000, cursor });
-      assert.equal(replay.status, 200);
       assert.equal(
         messages(replay.data).length,
         0,
@@ -312,14 +304,14 @@ test("runtime container wire budgeting handles empty, single and grouped withhel
     [row(gatewayJson(`single 网络🙂 ${'--option="value" '.repeat(500)}`))],
   ]) {
     route.state.lines = lines;
-    const response = await boundedPage(route, { tailLines: 200 });
+    const response = await readPage(route, { tailLines: 200 });
     assert.equal(response.data.truncated, false);
     assert.equal(lineRecords(response.data).length, lines.length);
   }
   route.state.lines = Array.from({ length: 80 }, (_, index) =>
     row(JSON.stringify({ ordinary_metadata: "diagnostic ".repeat(900) }), index),
   );
-  const withheld = await boundedPage(route, { tailLines: 200 });
+  const withheld = await readPage(route, { tailLines: 200 });
   assert.equal(
     withheld.data.truncated,
     false,
@@ -532,7 +524,7 @@ test("container byte-window changes expose a fresh snapshot and fitting untimed 
       route.state.lines.splice(25);
     }
     const tailLines = changed === "tail" ? 25 : 60;
-    const next = await boundedPage(route, { tailLines, cursor: first.data.cursor });
+    const next = await readPage(route, { tailLines, cursor: first.data.cursor });
     assert.ok(gapCount(next.data, "window_exceeded") > 0, changed);
     assert.ok(lineRecords(next.data).length > 0, changed);
     if (changed !== "value") {
@@ -572,7 +564,6 @@ test("container byte-window progress does not cross UID or restart changes", asy
       route.state.restartCount += 1;
     }
     const next = await readPage(route, { tailLines: 60, cursor: first.data.cursor });
-    assert.equal(next.status, 200);
     assert.ok(gapCount(next.data, "stream_replaced") > 0);
     assert.ok(messages(next.data).some((message) => message.startsWith("row=0;")));
   }
@@ -586,7 +577,6 @@ test("container changed byte-windows keep PEM masking conservative", async () =>
   route.state.lines[30] = { time, raw: pemBegin };
   route.state.lines[31] = { time, raw: syntheticPemTail };
   const replacement = await readPage(route, { tailLines: 60, cursor: first.data.cursor });
-  assert.equal(replacement.status, 200);
   assert.ok(gapCount(replacement.data, "window_exceeded") > 0);
   assertTailMasked(replacement.data);
   route.state.lines = [{ time: iso(Date.parse(time) + 1), raw: syntheticPemTail }];
@@ -612,8 +602,7 @@ test("container byte-window baselines reset when the Driver observes an instance
     } else {
       state.readRestartCount = 1;
     }
-    const replaced = await readPage(route, { tailLines: 60, cursor: initial.data.cursor });
-    assert.equal(replaced.data.truncated, true);
+    const replaced = await cutPage(route, { tailLines: 60, cursor: initial.data.cursor });
     assert.ok(gapCount(replaced.data, "stream_replaced") > 0);
     if (changed === "uid") {
       assert.ok(state.readPodUid);
@@ -623,7 +612,6 @@ test("container byte-window baselines reset when the Driver observes an instance
       state.restartCount = state.readRestartCount;
     }
     const rest = await readPage(route, { tailLines: 60, cursor: replaced.data.cursor });
-    assert.equal(rest.status, 200);
     assert.deepEqual([...rowIds(replaced.data), ...rowIds(rest.data)], range(60));
   }
 });
@@ -640,8 +628,7 @@ test("container expanded byte-windows preserve valid conservative PEM cursors", 
     }));
     const current = wireContainerRows(time);
     route.state.lines = [...older, ...current];
-    const first = await readPage(route, { tailLines: 60, cursor: prime.data.cursor });
-    assert.equal(first.data.truncated, true);
+    const first = await cutPage(route, { tailLines: 60, cursor: prime.data.cursor });
     if (changed === "empty") {
       route.state.lines = [];
     }
@@ -660,7 +647,6 @@ test("container expanded byte-windows preserve valid conservative PEM cursors", 
       assert.equal(seen.length, 0);
     }
     const replay = await readPage(route, { tailLines: 160, cursor });
-    assert.equal(replay.status, 200);
     assert.equal(lineRecords(replay.data).length, 0);
   }
 });
@@ -671,10 +657,12 @@ test("container empty checkpoint recovery suppresses the next single untimed sna
   const first = await cutPage(route, { tailLines: 60 });
   route.state.lines = [];
   const empty = await readPage(route, { tailLines: 60, cursor: first.data.cursor });
-  assert.equal(empty.status, 200);
+  assert.equal(lineRecords(empty.data).length, 0);
   route.state.lines = [{ time: null, raw: gatewayJson("worker ready") }];
   const single = await readPage(route, { tailLines: 60, cursor: empty.data.cursor });
-  assert.equal(lineRecords(single.data).length, 1);
+  const delivered = lineRecords(single.data);
+  assert.equal(delivered.length, 1);
+  assert.ok(delivered[0]?.message === "worker ready", "expected the new untimed line");
   const replay = await readPage(route, { tailLines: 60, cursor: single.data.cursor });
   assert.equal(lineRecords(replay.data).length, 0);
 });
@@ -716,7 +704,6 @@ test("container checkpoints preserve the existing overlap through backend proces
   });
   const first = await cutPage(route, { tailLines: 200, sinceSeconds: 60 });
   const next = await readPage(route, { tailLines: 200, cursor: first.data.cursor });
-  assert.equal(next.status, 200);
   assert.deepEqual([...rowIds(first.data), ...rowIds(next.data)], range(60));
 });
 
@@ -750,12 +737,10 @@ test("container checkpoint windows remain stable when relative seconds round out
       { time: iso(now - skew - 10050), raw: gatewayJson("older than original window") },
       ...rows,
     ];
-    const first = await readPage(route, { tailLines: 61, sinceSeconds: 10 });
-    assert.equal(first.data.truncated, true);
+    const first = await cutPage(route, { tailLines: 61, sinceSeconds: 10 });
     // A fraction of a second passes, so the resumed relative window rounds outward.
     t.mock.timers.tick(400);
     const rest = await readPage(route, { tailLines: 61, cursor: first.data.cursor });
-    assert.equal(rest.status, 200);
     assert.equal(rest.data.truncated, false);
     assert.deepEqual([...rowIds(first.data), ...rowIds(rest.data)], range(60));
     assert.equal(gapCount(rest.data, "window_exceeded"), 0);
@@ -776,7 +761,6 @@ test("container wire-prefix builds retain fetched masking evidence without advan
   assert.ok(typeof payload === "object" && payload !== null);
   assert.equal("po" in payload, false, "an undelivered END must not advance persistent PEM state");
   const rest = await readPage(route, { tailLines: 1000, cursor: first.data.cursor });
-  assert.equal(rest.status, 200);
   assert.ok(!messages(rest.data).includes("QUJD"));
 });
 

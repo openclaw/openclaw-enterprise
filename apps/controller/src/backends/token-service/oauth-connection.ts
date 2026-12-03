@@ -4,7 +4,7 @@ import type {
   OAuthCredentialSource,
   OAuthConnectionAccessToken,
   OAuthConnectionGrant,
-  OAuthConnectionRegistration,
+  OAuthRefreshAttempt,
   OAuthConnectionClient,
   OAuthAccountRef,
   TokenResolveOptions,
@@ -16,22 +16,23 @@ import {
   BrowserAuthorizationError,
   CredentialDeliveryFailedError,
   ResourceStateConflictError,
+  oauthConsentUpgradeRequired,
   refreshPinnedOAuthGrant,
   type PlatformStateStore,
   type OAuthTokenCustody,
 } from "@openclaw-enterprise/occ";
 import { setTimeout as delay } from "node:timers/promises";
 import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
-import { BUILTIN_CODEX_OAUTH_PRESET } from "./codex-oauth-preset.ts";
+import { createRefreshAttempt } from "./oauth-refresh-attempt.ts";
 
 type OAuthConnectionCustody = Pick<OAuthTokenCustody, "sourceId" | "secret">;
 type OAuthCustodyRef = OAuthAccountRef & { readonly secret: PrivateSecretRef };
 
-type OAuthGrantRefresh = (
-  grant: Parameters<typeof refreshPinnedOAuthGrant>[0],
-  signal: AbortSignal,
-  clientSecret: string | undefined,
-) => Promise<
+type CodexGrantRefresh = (request: {
+  readonly grant: Pick<OAuthConnectionGrant, "refreshToken" | "grantedScopes">;
+  readonly signal: AbortSignal;
+  readonly attempt: OAuthRefreshAttempt;
+}) => Promise<
   | Awaited<ReturnType<typeof refreshPinnedOAuthGrant>>
   | {
       readonly refreshToken: string;
@@ -41,9 +42,11 @@ type OAuthGrantRefresh = (
     }
 >;
 
-interface OAuthIssuerClient extends OAuthConnectionClient {
-  readonly refreshGrant?: OAuthGrantRefresh;
-}
+type OAuthIssuerClient =
+  | OAuthConnectionClient
+  | {
+      readonly refreshGrant: CodexGrantRefresh;
+    };
 
 type ClientRetry = "client_refused" | "client_unavailable";
 
@@ -137,15 +140,8 @@ function ready(
 
 function status(current: StoredConnection): OAuthConnectionStatus {
   if (current.phase === "failed") {
-    const failureCode = current.failureCode;
-    const recoveryAction = [
-      "grant_refused",
-      "grant_scope_mismatch",
-      "refresh_outcome_unknown",
-    ].includes(failureCode)
-      ? "reauthorize"
-      : "fix_configuration";
-    return { state: "failed", failureCode, recoveryAction };
+    // Terminal records have no refresh token left. A configuration edit cannot recover one.
+    return { state: "failed", failureCode: current.failureCode, recoveryAction: "reauthorize" };
   }
   if (current.phase === "renewing" || current.phase === "renewing_unavailable") {
     // Only a persisted terminal CAS can retire downstream delivery and its renewal schedule.
@@ -185,20 +181,94 @@ function retryClient(current: OAuthMaterial, phase: ClientRetry): OAuthMaterial 
 }
 
 function failure(failureCode: string): FailedRefresh {
-  return {
-    phase: "failed",
-    failureCode,
+  return { phase: "failed", failureCode };
+}
+
+async function exchangeGrant(
+  current: OAuthMaterial,
+  client: OAuthIssuerClient,
+  signal: AbortSignal,
+  attempt: OAuthRefreshAttempt,
+) {
+  const grant = { refreshToken: current.refreshToken, grantedScopes: current.grantedScopes };
+  if ("refreshGrant" in client) {
+    return client.refreshGrant({ grant, signal, attempt });
+  }
+  let secret: string | undefined;
+  if (client.registration.tokenEndpointAuthMethod !== "none") {
+    secret = await client.readSecret?.(signal);
+    if (!isNonEmptyString(secret)) {
+      throw new BrowserAuthorizationError("client_unavailable", "fix_configuration");
+    }
+  }
+  return refreshPinnedOAuthGrant({ ...client.registration, ...grant }, signal, secret, (init) =>
+    client.fetchToken({ init, attempt }),
+  );
+}
+
+function renewedGrant(
+  current: OAuthMaterial,
+  issued: Awaited<ReturnType<typeof exchangeGrant>>,
+): OAuthMaterial {
+  const grant = {
+    accessToken: issued.accessToken ?? current.accessToken,
+    expiresAt: issued.expiresAt ?? current.expiresAt,
+    grantedScopes: issued.grantedScopes,
+    refreshToken: issued.refreshToken ?? current.refreshToken,
   };
+  const partial = issued.accessToken === undefined;
+  const now = Date.now();
+  if (partial && (current.phase !== "ready" || Date.parse(grant.expiresAt) <= now)) {
+    // Keep the rotated grant for retry without delivering unavailable or expired access.
+    return {
+      ...grant,
+      phase: "access_pending",
+      version: current.version,
+      renewAt: new Date(now + 60_000).toISOString(),
+    };
+  }
+  return ready(grant, now, partial ? current.version : undefined);
+}
+
+type ExchangeResult = { grant: OAuthMaterial } | { error: unknown };
+
+function renewalResult(
+  current: OAuthMaterial,
+  result: ExchangeResult,
+  sent: boolean,
+  deadline: number,
+): StoredConnection {
+  if (!sent) {
+    // Only a setup failure is safe to retry. A transport that returns a grant
+    // without marking its send has violated the contract and may have spent it.
+    return "error" in result
+      ? retryClient(current, "client_unavailable")
+      : failure("refresh_outcome_unknown");
+  }
+  if (Date.now() >= deadline) {
+    return failure("refresh_outcome_unknown");
+  }
+  if ("grant" in result) {
+    return result.grant;
+  }
+  const { error } = result;
+  if (error instanceof BrowserAuthorizationError) {
+    // An authentication refusal leaves the grant usable with a corrected Client secret.
+    return error.code === "client_refused"
+      ? retryClient(current, "client_refused")
+      : failure(error.code);
+  }
+  // A lost response can hide a successful rotation. Replaying the old token can revoke
+  // the entire family. A future manual retry would need private retention, an explicit
+  // choice by the owner and a warning about revocation. Never schedule that retry.
+  return failure("refresh_outcome_unknown");
 }
 
 /** The TokenService uses one private store. Its CAS fences refresh across API replicas. */
 export class OAuthGrantStore {
   private readonly secrets: PrivateSecretStore;
 
-  private readonly refreshGrant: typeof refreshPinnedOAuthGrant;
-
-  constructor(secrets: PrivateSecretStore, refreshGrant: typeof refreshPinnedOAuthGrant) {
-    this.refreshGrant = refreshGrant;
+  constructor(secrets: PrivateSecretStore) {
     this.secrets = secrets;
   }
 
@@ -271,97 +341,52 @@ export class OAuthGrantStore {
     if (current.version !== scheduledVersion && Date.parse(renewAfter) > Date.now()) {
       return observed;
     }
-    // Authenticate the pinned registration before claiming the grant. A store failure here
-    // is safe to retry because the issuer has received nothing.
-    let clientSecret: string | undefined;
-    let registration: OAuthConnectionRegistration;
-    let refreshGrant: OAuthGrantRefresh;
-    try {
-      const client = await resolveClient();
-      registration = client.registration;
-      refreshGrant =
-        client.refreshGrant ??
-        ((grant, tokenSignal, secret) =>
-          this.refreshGrant(grant, tokenSignal, secret, client.fetchToken));
-      const { readSecret } = client;
-      clientSecret =
-        registration.tokenEndpointAuthMethod === "none" ? undefined : await readSecret?.(signal);
-      if (registration.tokenEndpointAuthMethod !== "none" && !isNonEmptyString(clientSecret)) {
-        throw new BrowserAuthorizationError("client_unavailable", "fix_configuration");
-      }
-    } catch {
-      // No request reached the issuer. Preserve this grant and schedule a bounded retry,
-      // including when a downstream credential store or the registration itself is unavailable.
-      const next = retryClient(current, "client_unavailable");
-      return (await this.secrets.compareAndSwap(custody.secret, previous, JSON.stringify(next)))
-        ? status(next)
-        : (await this.observe(custody, signal)).status;
-    }
-    signal.throwIfAborted();
     const deadline = Date.now() + RENEWAL_BUDGET_MS;
     const intent = JSON.stringify({
       ...current,
       phase: current.phase === "ready" ? "renewing" : "renewing_unavailable",
       renewalDeadline: new Date(deadline).toISOString(),
+      // Two owners can start in the same millisecond. Only this owner may undo its claim.
+      claimId: randomUUID(),
     });
-    if (!(await this.secrets.compareAndSwap(custody.secret, previous, intent))) {
-      return { state: "pending" };
-    }
-    const remaining = deadline - Date.now();
-    if (signal.aborted || remaining <= 0) {
-      // The custody claim completed after cancellation. No issuer request was sent, so this
-      // owner can restore the original grant if its intent still owns the Secret.
-      await this.secrets.compareAndSwap(custody.secret, intent, previous);
-      signal.throwIfAborted();
-      return { state: "pending" };
-    }
-    let next: OAuthMaterial | FailedRefresh;
+    const tokenSignal = AbortSignal.any([signal, AbortSignal.timeout(RENEWAL_BUDGET_MS)]);
+    const swap = async (expected: string, replacement: string) =>
+      this.secrets.compareAndSwap(custody.secret, expected, replacement);
+    const attempt = createRefreshAttempt(tokenSignal, deadline, () => swap(previous, intent));
+    let result: ExchangeResult;
     try {
-      const issued = await refreshGrant(
-        {
-          ...registration!,
-          refreshToken: current.refreshToken,
-          grantedScopes: current.grantedScopes,
-        },
-        AbortSignal.any([signal, AbortSignal.timeout(remaining)]),
-        clientSecret,
-      );
-      const grant = {
-        accessToken: issued.accessToken ?? current.accessToken,
-        expiresAt: issued.expiresAt ?? current.expiresAt,
-        grantedScopes: issued.grantedScopes,
-        refreshToken: issued.refreshToken ?? current.refreshToken,
-      };
-      const partial = issued.accessToken === undefined;
-      const now = Date.now();
-      if (partial && (current.phase !== "ready" || Date.parse(grant.expiresAt) <= now)) {
-        // Keep the rotated grant for retry without delivering unavailable or expired access.
-        next = {
-          ...grant,
-          phase: "access_pending",
-          version: current.version,
-          renewAt: new Date(now + 60_000).toISOString(),
-        };
-      } else {
-        next = ready(grant, now, partial ? current.version : undefined);
-      }
+      const issued = await exchangeGrant(current, await resolveClient(), tokenSignal, attempt);
+      result = { grant: renewedGrant(current, issued) };
     } catch (error) {
-      // invalid_client rejects authentication before consuming the refresh grant. Keep it
-      // for another attempt with the registration's current credential.
-      next =
-        error instanceof BrowserAuthorizationError && error.code === "client_refused"
-          ? retryClient(current, "client_refused")
-          : failure(
-              error instanceof BrowserAuthorizationError ? error.code : "refresh_outcome_unknown",
-            );
+      result = { error };
     }
-    if (Date.now() >= deadline) {
-      next = failure("refresh_outcome_unknown");
-    }
-    // Publish the access token and any rotated refresh token together. Retirement or a new
-    // owner winning this CAS prevents a late issuer response from reinstating its grant.
-    if (!(await this.secrets.compareAndSwap(custody.secret, intent, JSON.stringify(next)))) {
+
+    const dispatch = await attempt.finish();
+    if (dispatch === "lost") {
       return { state: "pending" };
+    }
+
+    // A lost store reply means either value could be current. Replace the original
+    // first to fence a delayed claim, then try only this owner's unique intent.
+    const publish = async (value: string) => {
+      if (dispatch === "unconfirmed") {
+        return (await swap(previous, value)) || swap(intent, value);
+      }
+      return swap(dispatch === "unclaimed" ? previous : intent, value);
+    };
+
+    const sent = dispatch === "sent";
+    if (!sent && "error" in result && signal.aborted) {
+      if (dispatch !== "unclaimed") {
+        // Preserve the schedule while changing the bytes a late claim would compare.
+        await publish(JSON.stringify({ ...current, claimId: randomUUID() }));
+      }
+      signal.throwIfAborted();
+    }
+
+    const next = renewalResult(current, result, sent, deadline);
+    if (!(await publish(JSON.stringify(next)))) {
+      return sent ? { state: "pending" } : (await this.observe(custody, signal)).status;
     }
     return {
       ...status(next),
@@ -405,7 +430,7 @@ export class OAuthAccountTokens {
     ref: OAuthAccountRef,
     registrationSource?: Readonly<OAuthCredentialSource>,
   ) => Promise<OAuthConnectionClient>;
-  private readonly codexRefresh: OAuthGrantRefresh | undefined;
+  private readonly codexRefresh: CodexGrantRefresh | undefined;
   private readonly notifyRenewed:
     ((ref: OAuthAccountRef, version: string, signal: AbortSignal) => Promise<void>) | undefined;
   private readonly renewing = new Map<string, Promise<OAuthConnectionStatus>>();
@@ -418,12 +443,12 @@ export class OAuthAccountTokens {
       ref: OAuthAccountRef,
       registrationSource?: Readonly<OAuthCredentialSource>,
     ) => Promise<OAuthConnectionClient>,
-    codexRefresh?: OAuthGrantRefresh,
+    codexRefresh?: CodexGrantRefresh,
     notifyRenewed?: (ref: OAuthAccountRef, version: string, signal: AbortSignal) => Promise<void>,
     role: "api" | "worker" = "api",
   ) {
     this.state = state;
-    this.grants = new OAuthGrantStore(secrets, refreshPinnedOAuthGrant);
+    this.grants = new OAuthGrantStore(secrets);
     this.client = resolveClient;
     this.codexRefresh = codexRefresh;
     this.notifyRenewed = notifyRenewed;
@@ -471,12 +496,9 @@ export class OAuthAccountTokens {
         throw new BrowserAuthorizationError("client_unavailable", "fix_configuration");
       }
       return {
-        registration: { ...BUILTIN_CODEX_OAUTH_PRESET, tokenEndpointAuthMethod: "none" },
         refreshGrant: this.codexRefresh,
       };
     }
-    // Only a Source being registered can reuse the callback's pre-exchange validation.
-    // Saved Sources must revalidate their issuer before each renewal.
     return this.client(ref, registrationSource);
   }
 
@@ -533,7 +555,10 @@ export class OAuthAccountTokens {
   }
 
   async status(ref: OAuthCustodyRef, signal: AbortSignal): Promise<OAuthConnectionStatus> {
-    const custody = await this.custody(ref);
+    const custody = await this.activeCustody(ref);
+    if (custody === "reauthorize") {
+      return oauthConsentUpgradeRequired;
+    }
     return custody ? (await this.grants.observe(custody, signal)).status : { state: "pending" };
   }
 
@@ -558,6 +583,19 @@ export class OAuthAccountTokens {
         source.consent.revocationRequestedBy !== undefined
       ) {
         return undefined;
+      }
+      if (source.consent.kind === "connection_template") {
+        // An upgrade preserves the original grant for retirement. Saving a newer
+        // Template cannot authorize credentials issued under its unconfigured version.
+        const version = source.connectionTemplateId
+          ? await view.connectionTemplates.findOAuthConnectionTemplateVersion(
+              source.connectionTemplateId,
+              source.consent.version,
+            )
+          : undefined;
+        if (!version?.configured) {
+          return "reauthorize" as const;
+        }
       }
       return this.checkCustody(
         ref,
@@ -656,6 +694,15 @@ export class OAuthAccountTokens {
     }
     const custody = await this.activeCustody(ref);
     signal.throwIfAborted();
+    if (custody === "reauthorize") {
+      // The migration clears the schedule. Stop any stale wake left by an older writer.
+      if (mode === "due") {
+        await this.state.transact(({ oauthCredentials }) =>
+          oauthCredentials.recordTokenSchedule(ref.namespaceId, ref.sourceId, "stopped"),
+        );
+      }
+      return oauthConsentUpgradeRequired;
+    }
     if (!custody || (mode === "due" && !custody.due)) {
       return undefined;
     }
@@ -667,7 +714,7 @@ export class OAuthAccountTokens {
     let firstVersion: string | undefined;
     while (!signal.aborted && Date.now() < Date.parse(options.deadlineAt)) {
       const custody = await this.activeCustody(ref);
-      if (!custody || signal.aborted) {
+      if (!custody || custody === "reauthorize" || signal.aborted) {
         return undefined;
       }
       const current = await this.grants.observe(custody, signal, options.minimumValidityMs);
@@ -677,7 +724,12 @@ export class OAuthAccountTokens {
       if (current.token) {
         // Disconnect can commit while the Secret Driver reads an otherwise usable token.
         const active = await this.activeCustody(ref);
-        if (!active || signal.aborted || Date.now() >= Date.parse(options.deadlineAt)) {
+        if (
+          !active ||
+          active === "reauthorize" ||
+          signal.aborted ||
+          Date.now() >= Date.parse(options.deadlineAt)
+        ) {
           return undefined;
         }
         if (Date.parse(current.token.expiresAt) <= Date.now() + options.minimumValidityMs) {

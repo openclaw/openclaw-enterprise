@@ -35,16 +35,16 @@ import { createTestConfigurationDriver } from "../helpers/configuration-driver.t
 import {
   createDevelopmentComputeDriver,
   registerAndSelectDrivers,
-} from "../helpers/development.mjs";
+} from "../helpers/development.ts";
 import {
   bindRole,
   grantRole,
   principalIAMState,
   type ActionsByKind,
 } from "../helpers/iam-grants.ts";
-import { createTestSecretDriver } from "../helpers/secret-driver.mjs";
+import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { servedAs } from "../helpers/agent-identity.ts";
-import { withGatewaySecurityDefaults } from "../helpers/admitted-configuration.mjs";
+import { withGatewaySecurityDefaults } from "../helpers/admitted-configuration.ts";
 
 const administrator = "principal-secret-administrator";
 const deployer = "principal-secret-deployer";
@@ -694,6 +694,7 @@ function directoryLookup() {
   const controller = new OpenClawController(installation, { state: new InMemoryPlatformState() });
   return (input: Partial<Parameters<OpenClawController["lookupChannelDirectory"]>[2]>) =>
     controller.lookupChannelDirectory(administrator, "ns_directory", {
+      provider: "slack",
       sourceId: "source_directory",
       kind: "users",
       ...input,

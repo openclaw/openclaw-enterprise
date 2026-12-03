@@ -35,8 +35,8 @@ import {
 import { CodexPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
 import { OpenShellLegacyEgressProxyDriver } from "../../apps/controller/src/drivers/egress-proxy/openshell.ts";
-import { openShellExchangeCapabilities } from "../../apps/controller/src/drivers/egress-proxy/openshell-exchange-capabilities.ts";
-import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.mjs";
+import { openShellExchangeCapabilities } from "../../apps/controller/src/drivers/sandbox/openshell-middleware/openshell-exchange-capabilities.ts";
+import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import { openShellSandbox } from "../helpers/openshell-sandbox.mjs";
 
 import { KubernetesConfigurationDriver } from "../../apps/controller/src/drivers/configuration/kubernetes/index.ts";
@@ -46,7 +46,7 @@ import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { installDeviceTokenService } from "../helpers/device-token-service.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
 import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
 import {
@@ -57,13 +57,13 @@ import { installSelectedSandboxDrivers } from "../../apps/controller/src/composi
 import { installTokenServiceDriver } from "../../apps/controller/src/composition/token-service.ts";
 import { sandboxNamespaceLifecycleBinding } from "../../apps/controller/src/composition/namespace-lifecycle.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell-codex-artifacts.ts";
-import { FakeSecretCoreV1Api } from "../helpers/kubernetes-secret-core.mjs";
+import { FakeSecretCoreV1Api } from "../helpers/kubernetes-secret-core.ts";
 import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
 import {
   openShellNamespaceObjects,
   openShellWorkspaceProtocol,
 } from "../helpers/openshell-workspace-protocol.ts";
-import { credentialGatewayOverProviders } from "../integration/sandbox-driver-credential-fixture.ts";
+import { openShellProviderStoreClient } from "../integration/sandbox-driver-credential-fixture.ts";
 import { workspaceGatewayClient } from "../integration/sandbox-workspace-gateway-fixture.ts";
 import {
   buildSandboxInstallation,
@@ -236,8 +236,6 @@ async function modelSourceFixture(
   let runtime: Awaited<ReturnType<typeof loadSelectedOpenShellAgentInstallation>> | undefined;
   if (withDelivery) {
     const installation = buildSandboxInstallation();
-    Reflect.deleteProperty(installation.drivers, "credential_gateway");
-    Reflect.deleteProperty(installation.backend[0]?.drivers ?? {}, "credential_gateway");
     runtime = await loadSelectedOpenShellAgentInstallation(t, {
       installation,
       computeId: "console-source-compute",
@@ -628,8 +626,7 @@ test("Create Agent names a refused Slack token form once, under its Configuratio
     return new Response(JSON.stringify({ ok: true, bot_id: "B123", team_id: "T123" }));
   });
   const controller = controllerOf(fixture);
-  controller.registerDriver(channel);
-  controller.selectDriver("channel", channel.id);
+  controller.installChannelDrivers([{ provider: "slack", driver: channel }]);
   const { page } = await newPage(t, fixture, { browser });
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
@@ -1128,7 +1125,7 @@ test("Credential Sources lists and creates public metadata; an exact create deni
     body: {
       namespaceId: namespace.id,
       displayName: "Reporting API",
-      mode: "static_bearer",
+      mode: "static",
       destinations: [
         { method: "GET", host: "reports.example.test", port: 443, path: "/reports/**" },
       ],
@@ -1402,13 +1399,21 @@ test("Credentials creates an OAuth Template Source only after eligible-client co
   });
   assert.equal(template.status, 201);
   const templateId = resourceId(template.data);
-  const register = async (displayName: string, clientIssuer: string, namespaceId: string) => {
+  const redirectUri = object(object(template.data).current).redirectUri;
+  assert.ok(typeof redirectUri === "string");
+  const register = async (
+    displayName: string,
+    clientIssuer: string,
+    namespaceId: string,
+    tokenUrl = issuer.tokenUrl,
+  ) => {
     const response = await fixture.request("POST", "/credential-clients", {
       body: {
         kind: "oauth2",
         namespaceId,
         displayName,
         issuer: clientIssuer,
+        allowedTokenUrls: [tokenUrl],
         clientId: displayName.toLowerCase().replaceAll(" ", "-"),
         tokenEndpointAuthMethod: "none",
       },
@@ -1418,25 +1423,27 @@ test("Credentials creates an OAuth Template Source only after eligible-client co
   };
   const clientId = await register("Support client", issuer.issuer, namespace.id);
   await register("Other issuer", "https://unrelated.oauth.test", namespace.id);
+  await register("Other token URL", issuer.issuer, namespace.id, issuer.tokenUrl + "/other");
   await register("Other Namespace", issuer.issuer, sibling.id);
 
   const { page } = await newPage(t, fixture, { browser });
   const authorizationReached = Promise.withResolvers<string>();
   const returnToCallback = Promise.withResolvers<void>();
   t.after(() => returnToCallback.resolve());
-  // Only the external provider's browser interaction is controlled. The Console start,
-  // issuer verification, HTTPS token exchange, Fastify callback, Source custody, and IAM are real.
+  // Simulate a provider that omits iss. The actual callback must match the saved Template URL.
   await page.context().route(`${issuer.authorizationUrl}?*`, async (route) => {
     const url = new URL(route.request().url());
     const state = url.searchParams.get("state");
     assert.ok(state);
     authorizationReached.resolve(state);
     await returnToCallback.promise;
-    const callback = new URL("/oauth/callback", fixture.origin);
+    const target = url.searchParams.get("redirect_uri");
+    assert.ok(target);
+    assert.equal(target, redirectUri);
+    const callback = new URL(target);
     callback.search = new URLSearchParams({
       state,
       code: "synthetic-provider-code",
-      iss: issuer.issuer,
     }).toString();
     await route.fulfill({ status: 302, headers: { location: callback.href } });
   });
@@ -1477,6 +1484,26 @@ test("Credentials creates an OAuth Template Source only after eligible-client co
   assert.equal(issuer.requests.length, 0);
   restoreCreate();
 
+  // Even a provider error must identify the expected issuer when it includes iss.
+  await page.context().route(
+    `${issuer.authorizationUrl}?*`,
+    async (route) => {
+      const state = new URL(route.request().url()).searchParams.get("state");
+      assert.ok(state);
+      const callback = new URL(redirectUri);
+      callback.search = new URLSearchParams({
+        state,
+        error: "access_denied",
+        iss: "https://unexpected.example.test",
+      }).toString();
+      await route.fulfill({ status: 302, headers: { location: callback.href } });
+    },
+    { times: 1 },
+  );
+  await dialog.getByRole("button", { name: "Continue to sign in", exact: true }).click();
+  await dialog.getByText(/Ask an administrator to check the Issuer URL/).waitFor();
+  assert.equal(issuer.requests.length, 0);
+
   const started = page.waitForResponse(
     (response) =>
       response.url() === fixture.origin + connectionsPath && response.request().method() === "POST",
@@ -1491,7 +1518,7 @@ test("Credentials creates an OAuth Template Source only after eligible-client co
   );
   assert.equal(pathRequests(requests, "POST", sourcePath).length, 0);
   const callback = page.context().waitForEvent("response", {
-    predicate: (response) => new URL(response.url()).pathname === "/oauth/callback",
+    predicate: (response) => response.url().split("?")[0] === redirectUri,
   });
   returnToCallback.resolve();
   const completed = await callback;
@@ -1671,7 +1698,7 @@ test("Create Agent reuses API key and Codex PAT Sources without enrollment; repl
     body: {
       namespaceId: namespace.id,
       displayName: "Reports",
-      mode: "static_bearer",
+      mode: "static",
       destinations: [
         { method: "GET", host: "reports.example.test", port: 443, path: "/reports/**" },
       ],
@@ -1978,15 +2005,13 @@ test("Replacing an OpenAI Source with a fixed Codex Source drops the prior model
     ),
     runtime: { nativeWorkerSupport: "custom-image" as const },
   };
-  Reflect.deleteProperty(installation.drivers, "credential_gateway");
-  Reflect.deleteProperty(installation.backend[0]?.drivers ?? {}, "credential_gateway");
   const core = new FakeSecretCoreV1Api();
   const runtime = await loadSelectedOpenShellAgentInstallation(t, {
     installation,
     computeId: "console-pat-replacement-compute",
     tokenServiceId: "occ",
     core,
-    gatewayClient: completeOpenShellGatewayClient(credentialGatewayOverProviders().client),
+    gatewayClient: completeOpenShellGatewayClient(openShellProviderStoreClient()),
   });
   assert.ok(Reflect.set(runtime.secretDriver, "client", Promise.resolve(core)));
   let state: PlatformStateStore | undefined;

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { defaultAgentModel } from "../../../apps/controller/src/console/agents/starter-model.mts";
-import { createHarnessConfiguration } from "../../../tests/helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../../../tests/helpers/harness-configuration.ts";
 import {
   channelProxyDeploymentStep,
   isChannelProxyDeployment,
@@ -23,6 +23,7 @@ import {
 } from "./process.ts";
 import {
   kubectl,
+  MalformedSuccessfulApiReplyError,
   modelEvents,
   podList,
   wireField,
@@ -67,35 +68,134 @@ async function cliJson(stack: SmokeStack, args: string[]): Promise<unknown> {
   return result;
 }
 
+// Record the first paired poll that sees each signal. A previous attempt's
+// code does not describe how the Worker spent the elapsed time.
+function deploymentWaitObserver(
+  context: ChannelProxyDeployment | undefined,
+  now = () => performance.now(),
+) {
+  if (!isChannelProxyDeployment(context)) {
+    return;
+  }
+  const started = now();
+  const seen = new Set<string>();
+  const first = (signal: string, elapsed: number) => {
+    if (seen.has(signal)) {
+      return;
+    }
+    seen.add(signal);
+    log(`${context} wait observed ${signal} elapsedMs=${elapsed}`);
+  };
+  return (deployment: unknown, active: boolean, succeeded: boolean) => {
+    try {
+      const elapsed = Math.round(now() - started);
+      if (active) {
+        first("active-revision", elapsed);
+      }
+      if (succeeded) {
+        first("deployment-succeeded", elapsed);
+      }
+      const progress = wireField(deployment, "progress");
+      const attempt = progress == null ? undefined : wireField(progress, "lastAttempt");
+      const code = attempt == null ? undefined : wireField(attempt, "code");
+      switch (code) {
+        case "PREDECESSOR_STOP_YIELDED":
+        case "REVISION_INCOMPLETE":
+        case "WORKSPACE_NODE_PENDING":
+        case "WORKSPACE_NODE_BINDING_PENDING":
+          first(code, elapsed);
+      }
+      if (code === "PREDECESSOR_STOP_YIELDED" && wireField(deployment, "status") === "running") {
+        // The field describes the work row at this poll.
+        const nextAttemptAt = wireField(progress, "nextAttemptAt");
+        if (typeof nextAttemptAt === "string") {
+          first("predecessor-stop-retry-queued", elapsed);
+        } else if (nextAttemptAt === null) {
+          first("predecessor-stop-retry-claimed", elapsed);
+        }
+      }
+    } catch {
+      // A diagnostic failure must not change the outcome of the poll.
+    }
+  };
+}
+
 // A deployment must settle at succeeded with its revision active; a failed
 // status fails the smoke at once. Serving is proven separately by a model turn.
-async function waitForDeployment(
-  stack: SmokeStack,
+export async function waitForDeployment(
+  stack: Pick<SmokeStack, "namespaceId" | "api">,
   agentId: string,
   revisionId: string | undefined,
   label: string,
+  options: Parameters<typeof waitFor>[3] & { context?: ChannelProxyDeployment } = {},
 ) {
+  const observe = deploymentWaitObserver(options.context, options.now);
   const base = `/namespaces/${stack.namespaceId}/agents/${agentId}`;
+  // A controller rollout can close either polling socket before fetch receives headers.
+  // Share one retry across both GETs and all polls. Never replay the sibling read or a write.
+  let retryAvailable = true;
+  const read = (path: string, hasTime: () => boolean) =>
+    stack.api("GET", path).catch((error: unknown) => {
+      const eligible = retryAvailable;
+      retryAvailable = false;
+      const fetchError = error instanceof Error ? error.cause : undefined;
+      const socket = fetchError instanceof TypeError ? fetchError.cause : undefined;
+      if (
+        !eligible ||
+        !(socket instanceof Error) ||
+        !("code" in socket) ||
+        socket.code !== "UND_ERR_SOCKET" ||
+        !hasTime()
+      ) {
+        throw error;
+      }
+      const retry = stack.api("GET", path);
+      try {
+        log(
+          `deployment wait retrying ${path === base ? "Agent" : "deployment"} GET after UND_ERR_SOCKET`,
+        );
+      } catch {
+        // Reporting must not change the result of the read already in flight.
+      }
+      return retry;
+    });
   await waitFor(
     `${label} revision ${revisionId}`,
-    async () => {
-      const [deployment, agent] = await Promise.all([
-        stack.api("GET", `${base}/deployments/${revisionId}`),
-        stack.api("GET", base),
-      ]);
-      const status = wireField(deployment, "status");
-      if (status === "failed") {
-        throw new Error(
-          `${label}: deployment failed ${JSON.stringify(wireField(deployment, "error"))}`,
-        );
+    async (hasTime) => {
+      const deploymentRead = read(`${base}/deployments/${revisionId}`, hasTime);
+      const terminalCheck = deploymentRead.then((deployment) => {
+        if (deployment != null && wireField(deployment, "status") === "failed") {
+          retryAvailable = false;
+          throw new Error(
+            `${label}: deployment failed ${JSON.stringify(wireField(deployment, "error"))}`,
+          );
+        }
+      });
+      let agentRead: Promise<unknown>;
+      try {
+        agentRead = read(base, hasTime);
+      } catch (error) {
+        retryAvailable = false;
+        // Join both reads while preserving the settlement order of returned promises.
+        agentRead = Promise.reject(error);
       }
+      // Keep both reads at the same depth so the first rejection wins.
+      const [deployment, agent] = await Promise.all([deploymentRead, agentRead, terminalCheck]);
+      const status = wireField(deployment, "status");
+      const active = wireField(agent, "activeRevisionId");
+      const succeeded = status === "succeeded";
+      observe?.(deployment, revisionId !== undefined && active === revisionId, succeeded);
       return {
-        done: status === "succeeded" && wireField(agent, "activeRevisionId") === revisionId,
-        state: { deployment: status, active: wireField(agent, "activeRevisionId") },
+        done: succeeded && active === revisionId,
+        state: { deployment: status, active },
       };
     },
     10 * minute,
-  );
+    options,
+  ).finally(() => {
+    // A losing read may settle after the wait has already failed.
+    retryAvailable = false;
+  });
 }
 
 // Pending or Running Agent Pods. A terminating Pod (deletionTimestamp set)
@@ -134,8 +234,24 @@ export interface GatewayPod {
   pod: string;
 }
 
-function podTimestamp(value: unknown): number | undefined {
-  // Kubernetes core/v1 Pod times use UTC with whole-second resolution.
+interface SubmittedAgentRevision {
+  readonly id: string;
+  readonly createdAt: unknown;
+}
+
+type GatewayTimingContext = ChannelProxyDeployment | "reader-successor" | "codex-after-stop";
+
+function revisionTimestamp(value: unknown): number | undefined {
+  // Local Setup serializes PostgreSQL revision times as UTC ISO strings with milliseconds.
+  if (typeof value !== "string" || value.length !== 24) {
+    return undefined;
+  }
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) && new Date(parsed).toISOString() === value ? parsed : undefined;
+}
+
+function kubernetesTimestamp(value: unknown): number | undefined {
+  // Kubernetes resource timestamps here use UTC with whole-second resolution.
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/u.test(value)) {
     return undefined;
   }
@@ -150,7 +266,9 @@ function podTimestamp(value: unknown): number | undefined {
 function podConditionTimestamp(pod: Pod, type: "PodScheduled" | "Ready") {
   const matches = pod.status?.conditions?.filter((condition) => condition?.type === type);
   const condition = matches?.length === 1 ? matches[0] : undefined;
-  return condition?.status === "True" ? podTimestamp(condition.lastTransitionTime) : undefined;
+  return condition?.status === "True"
+    ? kubernetesTimestamp(condition.lastTransitionTime)
+    : undefined;
 }
 
 function podInterval(start: number | undefined, end: number | undefined): number | undefined {
@@ -161,8 +279,21 @@ function podInterval(start: number | undefined, end: number | undefined): number
   return elapsed >= 0 && elapsed <= 60 * minute ? elapsed : undefined;
 }
 
-function logGatewayPodIntervals(pod: Pod, context: ChannelProxyDeployment) {
-  const created = podTimestamp(pod.metadata.creationTimestamp);
+function logPodTiming(
+  context: GatewayTimingContext,
+  message: string,
+  intervals: readonly [name: string, elapsed: number | undefined][],
+) {
+  const fields = intervals.flatMap(([name, elapsed]) =>
+    elapsed === undefined ? [] : [`${name}=${elapsed}`],
+  );
+  if (fields.length > 0) {
+    log(`${context}: ${message} ${fields.join(" ")}`);
+  }
+}
+
+function logGatewayPodIntervals(pod: Pod, context: GatewayTimingContext) {
+  const created = kubernetesTimestamp(pod.metadata.creationTimestamp);
   const scheduled = podConditionTimestamp(pod, "PodScheduled");
   const containerStatuses = pod.status?.containerStatuses;
   const gateways = Array.isArray(containerStatuses)
@@ -174,31 +305,541 @@ function logGatewayPodIntervals(pod: Pod, context: ChannelProxyDeployment) {
     gateway.lastState?.terminated == null &&
     gateway.state?.waiting == null &&
     gateway.state?.terminated == null
-      ? podTimestamp(gateway.state?.running?.startedAt)
+      ? kubernetesTimestamp(gateway.state?.running?.startedAt)
       : undefined;
   const ready = gateway?.ready === true ? podConditionTimestamp(pod, "Ready") : undefined;
 
   // Ready is the latest recorded transition in this sample. These intervals do
   // not measure the deployment's wall time or the old Pod's retirement.
-  const intervals = [
+  logPodTiming(context, "sampled gateway Pod intervals", [
     ["createdToScheduledMs", podInterval(created, scheduled)],
     ["scheduledToGatewayStartMs", podInterval(scheduled, started)],
     ["gatewayStartToLatestPodReadyMs", podInterval(started, ready)],
-  ] as const;
-  const fields = intervals.flatMap(([name, elapsed]) =>
-    elapsed === undefined ? [] : [`${name}=${elapsed}`],
+  ]);
+}
+
+function logHarnessPodOffsets(
+  pods: Pod[],
+  agentId: string,
+  revisionId: string,
+  revisionCreated: number | undefined,
+  context: GatewayTimingContext,
+) {
+  const harnesses = pods.filter(
+    ({ metadata: { labels } }) =>
+      labels?.["openclaw.dev/workload-role"] === "agent" &&
+      labels["openclaw.dev/agent"] === agentId &&
+      labels["openclaw.dev/revision"] === revisionId,
   );
-  if (fields.length > 0) {
-    log(`${context}: sampled gateway Pod intervals ${fields.join(" ")}`);
+  const harness = harnesses.length === 1 ? harnesses[0] : undefined;
+  if (harness === undefined) {
+    return;
+  }
+  const created = kubernetesTimestamp(harness.metadata.creationTimestamp);
+  const ready = Array.isArray(harness.status?.conditions)
+    ? podConditionTimestamp(harness, "Ready")
+    : undefined;
+  logPodTiming(context, "sampled harness Pod offsets", [
+    ["revisionToHarnessPodCreationMs", podInterval(revisionCreated, created)],
+    [
+      "revisionToHarnessPodLatestReadyMs",
+      created !== undefined && ready !== undefined && ready >= created
+        ? podInterval(revisionCreated, ready)
+        : undefined,
+    ],
+  ]);
+  return harness;
+}
+
+const dnsLabel = /^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?$/u;
+
+// Never interpret Pod-supplied identifiers as flags or paths.
+function validTimingTarget(namespace: string, name: string) {
+  return (
+    typeof namespace === "string" &&
+    namespace.length <= 63 &&
+    dnsLabel.test(namespace) &&
+    typeof name === "string" &&
+    name.length <= 253 &&
+    name.split(".").every((part) => dnsLabel.test(part))
+  );
+}
+
+const controllerFields =
+  'jsonpath={.apiVersion}{"\\t"}{.kind}{"\\t"}{.metadata.name}{"\\t"}{.metadata.namespace}{"\\t"}{.metadata.uid}{"\\t"}{.metadata.creationTimestamp}{"\\t"}{.metadata.deletionTimestamp}';
+const replicaSetOwnerFields = controllerFields + '{"\\t"}{.metadata.ownerReferences}';
+
+const gatewayTimingBudgetMs = 2_000;
+
+interface GatewayTimingSample {
+  stack: LocalSetup;
+  namespace: string;
+  deadline: number;
+}
+
+async function gatewayTimingFields(
+  sample: GatewayTimingSample,
+  resource: "configmap" | "replicasets.v1.apps" | "deployments.v1.apps" | "pod",
+  name: string,
+  projection: string,
+): Promise<string[] | undefined> {
+  const { namespace, deadline } = sample;
+  if (!validTimingTarget(namespace, name) || performance.now() >= deadline) {
+    return undefined;
+  }
+  const stdout = await gatewayTimingOutput(
+    sample,
+    ["get", resource, name, "-n", namespace, "-o", projection],
+    resource === "configmap" ? 256 : 512,
+  );
+  return stdout?.split("\t");
+}
+
+async function gatewayTimingOutput(
+  sample: GatewayTimingSample,
+  args: string[],
+  maxBytes: number,
+): Promise<string | undefined> {
+  const { deadline } = sample;
+  if (performance.now() >= deadline) {
+    return undefined;
+  }
+  return new Promise<string | undefined>((resolve) => {
+    const child = spawn(
+      "kubectl",
+      ["--kubeconfig", sample.stack.kubeconfig, "--context", sample.stack.context, ...args],
+      { cwd: root, stdio: ["ignore", "pipe", "ignore"] },
+    );
+    // Bound stdout and discard stderr at spawn.
+    const output = Buffer.alloc(maxBytes);
+    let length = 0;
+    let stopped = false;
+    const stop = () => {
+      if (!stopped) {
+        stopped = true;
+        child.kill("SIGKILL");
+        child.stdout.destroy();
+      }
+    };
+    const remaining = Math.min(gatewayTimingBudgetMs, deadline - performance.now());
+    const timer = remaining > 0 ? setTimeout(stop, remaining) : undefined;
+    child.stdout.on("data", (chunk: Buffer) => {
+      if (stopped) {
+        return;
+      }
+      if (length + chunk.length > output.length) {
+        stop();
+        return;
+      }
+      chunk.copy(output, length);
+      length += chunk.length;
+    });
+    child.stdout.once("error", stop);
+    child.once("error", () => {
+      stopped = true;
+    });
+    child.once("close", (code) => {
+      clearTimeout(timer);
+      resolve(
+        code === 0 && !stopped && performance.now() < deadline
+          ? output.toString("utf8", 0, length)
+          : undefined,
+      );
+    });
+    if (timer === undefined) {
+      stop();
+    }
+  }).catch(() => undefined);
+}
+
+async function gatewayConfigMapCreatedAt(
+  sample: GatewayTimingSample,
+  configMap: string,
+  agentId: string,
+): Promise<number | undefined> {
+  const fields = await gatewayTimingFields(
+    sample,
+    "configmap",
+    configMap,
+    'jsonpath={.metadata.name}{"\\t"}{.metadata.namespace}{"\\t"}{.metadata.labels.openclaw\\.dev/agent}{"\\t"}{.immutable}{"\\t"}{.metadata.creationTimestamp}{"\\t"}{.metadata.deletionTimestamp}',
+  );
+  if (fields === undefined) {
+    return undefined;
+  }
+  const [name, observedNamespace, owner, immutable, createdAt, deletionTimestamp, extra] = fields;
+  if (
+    name === configMap &&
+    observedNamespace === sample.namespace &&
+    owner === agentId &&
+    immutable === "true" &&
+    deletionTimestamp === "" &&
+    extra === undefined
+  ) {
+    return kubernetesTimestamp(createdAt);
+  }
+  return undefined;
+}
+
+interface GatewayController {
+  kind: "ReplicaSet" | "Deployment";
+  name: string;
+  uid: string;
+}
+
+function controllingOwner(ownerReferences: unknown, kind: GatewayController["kind"]) {
+  if (!Array.isArray(ownerReferences) || ownerReferences.length > 64) {
+    return undefined;
+  }
+  let owner: GatewayController | undefined;
+  for (const ref of ownerReferences as unknown[]) {
+    if (ref == null || typeof ref !== "object" || Array.isArray(ref)) {
+      return undefined;
+    }
+    const controller = wireField(ref, "controller");
+    if (controller != null && typeof controller !== "boolean") {
+      return undefined;
+    }
+    if (controller === true) {
+      const name = wireField(ref, "name");
+      const uid = wireField(ref, "uid");
+      if (
+        owner !== undefined ||
+        wireField(ref, "apiVersion") !== "apps/v1" ||
+        wireField(ref, "kind") !== kind ||
+        typeof name !== "string" ||
+        typeof uid !== "string" ||
+        !/^[a-zA-Z0-9._-]{1,128}$/u.test(uid)
+      ) {
+        return undefined;
+      }
+      owner = { kind, name, uid };
+    }
+  }
+  return owner;
+}
+
+async function gatewayControllerTiming(
+  sample: GatewayTimingSample,
+  owner: GatewayController | undefined,
+  projection = controllerFields,
+) {
+  if (owner === undefined) {
+    return undefined;
+  }
+  const fields = await gatewayTimingFields(
+    sample,
+    owner.kind === "ReplicaSet" ? "replicasets.v1.apps" : "deployments.v1.apps",
+    owner.name,
+    projection,
+  );
+  if (fields?.length !== (projection === replicaSetOwnerFields ? 8 : 7)) {
+    return undefined;
+  }
+  const [apiVersion, observedKind, name, observedNamespace, uid, createdAt, deleted, owners] =
+    fields;
+  if (
+    apiVersion !== "apps/v1" ||
+    observedKind !== owner.kind ||
+    name !== owner.name ||
+    observedNamespace !== sample.namespace ||
+    uid !== owner.uid ||
+    deleted !== ""
+  ) {
+    return undefined;
+  }
+  return { created: kubernetesTimestamp(createdAt), owners };
+}
+
+function validWorkerDuration(value: unknown): value is number {
+  return (
+    typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= 60 * minute
+  );
+}
+
+function workerPassTimings(record: object) {
+  const duration = (field: string) => {
+    const value = wireField(record, field);
+    return validWorkerDuration(value) ? value : undefined;
+  };
+  const prepare = duration("channelPrepareMs");
+  const wait = wireField(record, "channelWaitInstalledMs");
+  const preparation =
+    prepare !== undefined && (wait === undefined || (validWorkerDuration(wait) && wait <= prepare))
+      ? { prepare, wait }
+      : undefined;
+  return {
+    removal: duration("predecessorGatewayRemovalMs"),
+    stop: duration("predecessorHarnessStopMs"),
+    retirement: duration("predecessorChannelRetireMs"),
+    preparation,
+    yielded: wireField(record, "code") === "PREDECESSOR_STOP_YIELDED",
+  };
+}
+
+// The longest Harness stop and channel preparation can come from different passes.
+// Keep the nested wait with its preparation. Never print log text.
+async function logWorkerTimings(
+  sample: GatewayTimingSample,
+  context: GatewayTimingContext,
+  agentId: string,
+  revisionId: string,
+) {
+  const ns = sample.stack.state.platformNamespace;
+  if (typeof ns !== "string" || ns.length > 63 || !dnsLabel.test(ns)) {
+    return;
+  }
+  // Ask for one extra byte so a truncated, oversized tail exceeds the local cap.
+  const maxBytes = 64 * 1024;
+  const output = await gatewayTimingOutput(
+    sample,
+    [
+      "logs",
+      "deployment/openclaw-enterprise-worker",
+      "-n",
+      ns,
+      "-c",
+      "worker",
+      "--tail=64",
+      `--limit-bytes=${maxBytes + 1}`,
+    ],
+    maxBytes,
+  );
+  if (!output) {
+    return;
+  }
+  let slowest: { prepare: number; wait: number | undefined } | undefined;
+  let longestStop: number | undefined;
+  let longestRemoval: ReturnType<typeof workerPassTimings> | undefined;
+  let longestRetirement: ReturnType<typeof workerPassTimings> | undefined;
+  for (const line of output.split("\n").slice(0, -1)) {
+    let record: unknown;
+    try {
+      record = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (
+      !record ||
+      typeof record !== "object" ||
+      wireField(record, "service") !== "occ-worker" ||
+      wireField(record, "event") !== "worker.completed" ||
+      wireField(record, "operation") !== "agent_revision.reconcile" ||
+      wireField(record, "agentId") !== agentId ||
+      wireField(record, "revisionId") !== revisionId ||
+      wireField(record, "workId") !== `agent_revision:${revisionId}:reconcile`
+    ) {
+      continue;
+    }
+    const pass = workerPassTimings(record);
+    if (pass.stop !== undefined) {
+      longestStop = Math.max(longestStop ?? 0, pass.stop);
+    }
+    if (pass.preparation && (!slowest || pass.preparation.prepare > slowest.prepare)) {
+      slowest = pass.preparation;
+    }
+    if (pass.removal !== undefined && pass.removal > (longestRemoval?.removal ?? -1)) {
+      longestRemoval = pass;
+    }
+    if (pass.retirement !== undefined && pass.retirement > (longestRetirement?.retirement ?? -1)) {
+      longestRetirement = pass;
+    }
+  }
+  if (slowest && performance.now() < sample.deadline) {
+    logPodTiming(context, "longest sampled Worker channel preparation", [
+      ["channelPrepareMs", slowest.prepare],
+      ["channelWaitInstalledMs", slowest.wait],
+    ]);
+  }
+  if (longestStop !== undefined && performance.now() < sample.deadline) {
+    logPodTiming(context, "longest sampled Worker predecessor Harness stop", [
+      ["predecessorHarnessStopMs", longestStop],
+    ]);
+  }
+  // A yielded stop and its retry are separate passes. Report each selected pass only once.
+  for (const pass of new Set([longestRemoval, longestRetirement])) {
+    if (!pass || performance.now() >= sample.deadline) {
+      continue;
+    }
+    const reasons = [];
+    if (pass === longestRemoval) {
+      reasons.push("Gateway removal");
+    }
+    if (pass === longestRetirement) {
+      reasons.push("channel retirement");
+    }
+    const label = `Worker pass with longest sampled predecessor ${reasons.join(" and ")}`;
+    logPodTiming(context, pass.yielded ? `${label} (stop yielded)` : label, [
+      ["predecessorGatewayRemovalMs", pass.removal],
+      ["predecessorHarnessStopMs", pass.stop],
+      ["predecessorChannelRetireMs", pass.retirement],
+      ["channelPrepareMs", pass.preparation?.prepare],
+      ["channelWaitInstalledMs", pass.preparation?.wait],
+    ]);
+  }
+}
+
+async function logNodeConnection(sample: GatewayTimingSample, pod: Pod, revisionCreated: number) {
+  const { name, namespace, labels, deletionTimestamp } = pod.metadata;
+  const uid = wireField(pod.metadata, "uid");
+  const agents = pod.status?.containerStatuses?.filter((c) => c.name === "agent");
+  const agent = agents?.length === 1 ? agents[0] : undefined;
+  const container = agent && wireField(agent, "containerID");
+  const startedAt = agent?.state?.running?.startedAt;
+  const started = kubernetesTimestamp(startedAt);
+  if (
+    !validTimingTarget(namespace, name) ||
+    deletionTimestamp != null ||
+    !labels ||
+    typeof uid !== "string" ||
+    !uid ||
+    typeof container !== "string" ||
+    !container ||
+    pod.status?.phase !== "Running" ||
+    agent?.restartCount !== 0 ||
+    agent.lastState?.terminated != null ||
+    agent.state?.waiting != null ||
+    agent.state?.terminated != null ||
+    started === undefined ||
+    // The kubelet drops milliseconds. Compare whole seconds here and check
+    // the precise log timestamp against the revision below.
+    started < Math.floor(revisionCreated / 1000) * 1000
+  ) {
+    return;
+  }
+  const maxBytes = 64 * 1024;
+  const output = await gatewayTimingOutput(
+    sample,
+    [
+      "logs",
+      `pod/${name}`,
+      "-n",
+      namespace,
+      "-c",
+      "agent",
+      "--timestamps",
+      "--tail=64",
+      `--limit-bytes=${maxBytes + 1}`,
+    ],
+    maxBytes,
+  );
+  if (!output) {
+    return;
+  }
+  // A name can be reused, and the container can restart while kubectl reads its log.
+  const current = await gatewayTimingFields(
+    { ...sample, namespace },
+    "pod",
+    name,
+    'jsonpath={.metadata.name}{"\\t"}{.metadata.namespace}{"\\t"}{.metadata.uid}{"\\t"}{.metadata.deletionTimestamp}{"\\t"}{.metadata.labels.openclaw\\.dev/agent}{"\\t"}{.metadata.labels.openclaw\\.dev/revision}{"\\t"}{.metadata.labels.openclaw\\.dev/workload-role}{"\\t"}{.status.phase}{range .status.containerStatuses[?(@.name=="agent")]}{"\\t"}{.containerID}{"\\t"}{.restartCount}{"\\t"}{.state.running.startedAt}{end}',
+  );
+  const expected = [
+    name,
+    namespace,
+    uid,
+    "",
+    labels["openclaw.dev/agent"],
+    labels["openclaw.dev/revision"],
+    "agent",
+    "Running",
+    container,
+    "0",
+    startedAt,
+  ];
+  if (
+    !current ||
+    current.length !== expected.length ||
+    !current.every((value, i) => value === expected[i])
+  ) {
+    return;
+  }
+  const timing = nodeConnectionIntervals(output, started, revisionCreated);
+  if (!timing || performance.now() >= sample.deadline) {
+    return;
+  }
+  logPodTiming("channel-proxy-move-deploy-a", "sampled file node connection", [
+    ["revisionToEarliestSampledHelloMs", timing.helloMs],
+    ["lastSampled503ToHelloMs", timing.since503Ms],
+  ]);
+}
+
+function nodeConnectionIntervals(output: string, started: number, revisionCreated: number) {
+  // Nanosecond offsets within the one-hour sample fit exactly in a JS number.
+  let hello: number | undefined;
+  const refusals: number[] = [];
+  for (const line of output.split("\n").slice(0, -1)) {
+    const match =
+      /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?Z node host gateway (connected: |connect failed: gateway rejected websocket upgrade \(HTTP 503\)(?::|$))/u.exec(
+        line,
+      );
+    if (!match) {
+      continue;
+    }
+    const second = kubernetesTimestamp(`${match[1]}Z`);
+    if (second === undefined || second < started) {
+      continue;
+    }
+    const ns = (second - revisionCreated) * 1_000_000 + Number((match[2] ?? "").padEnd(9, "0"));
+    if (podInterval(0, ns / 1_000_000) === undefined) {
+      continue;
+    }
+    if (match[3] === "connected: ") {
+      hello = Math.min(hello ?? ns, ns);
+    } else {
+      refusals.push(ns);
+    }
+  }
+  if (hello === undefined) {
+    return;
+  }
+  let last503: number | undefined;
+  for (const ns of refusals) {
+    if (ns < hello) {
+      last503 = Math.max(last503 ?? ns, ns);
+    }
+  }
+  return {
+    helloMs: Math.floor(hello / 1_000_000),
+    since503Ms: last503 === undefined ? undefined : Math.floor((hello - last503) / 1_000_000),
+  };
+}
+
+async function logGatewayDeploymentOffsets(
+  sample: GatewayTimingSample,
+  context: GatewayTimingContext,
+  snapshotCreated: number | undefined,
+  replicaSet: GatewayController | undefined,
+  replicaSetCreated: number | undefined,
+  agentId: string,
+  revisionId: string,
+) {
+  // Check the same ReplicaSet again before following its owner. Its original
+  // timing has already been logged and does not depend on this optional read.
+  const current = await gatewayControllerTiming(sample, replicaSet, replicaSetOwnerFields);
+  if (!current?.owners || current.created !== replicaSetCreated) {
+    return;
+  }
+  const owner = controllingOwner(JSON.parse(current.owners), "Deployment");
+  const deployment = await gatewayControllerTiming(sample, owner);
+  const before = podInterval(snapshotCreated, deployment?.created);
+  const after = podInterval(deployment?.created, replicaSetCreated);
+  if (before !== undefined && after !== undefined) {
+    logPodTiming(context, "sampled gateway Deployment offsets", [
+      ["gatewayConfigMapToDeploymentCreationMs", before],
+      ["gatewayDeploymentToReplicaSetCreationMs", after],
+    ]);
+    if (context === "channel-proxy-move-deploy-a") {
+      await logWorkerTimings(sample, context, agentId, revisionId);
+    }
   }
 }
 
 export async function readyGateway(
   stack: LocalSetup,
   agentId: string,
-  revisionId: string,
-  context?: ChannelProxyDeployment,
+  revision: string | SubmittedAgentRevision,
+  context?: GatewayTimingContext,
 ): Promise<GatewayPod> {
+  const revisionId = typeof revision === "string" ? revision : revision.id;
   const pods = await agentPods(stack, agentId);
   // Same revision match as scripts/first-agent-model.ts: the gateway Pod
   // mounts its revision's configuration ConfigMap.
@@ -217,13 +858,79 @@ export async function readyGateway(
   const gateway = gateways[0]!;
   const { namespace, name } = gateway.metadata;
   if (
-    isChannelProxyDeployment(context) &&
+    (context === "reader-successor" ||
+      context === "codex-after-stop" ||
+      isChannelProxyDeployment(context)) &&
     gateway.metadata.labels?.["openclaw.dev/agent"] === agentId
   ) {
     try {
       logGatewayPodIntervals(gateway, context);
     } catch {
       // Optional timing data must never change gateway selection or its outcome.
+    }
+    if (typeof revision !== "string") {
+      try {
+        // PostgreSQL and the Kubernetes API server can disagree about wall time.
+        // Pod creation is recorded to whole seconds and may be for a replacement.
+        const revisionCreated = revisionTimestamp(revision.createdAt);
+        const podCreated = kubernetesTimestamp(gateway.metadata.creationTimestamp);
+        const elapsed = podInterval(revisionCreated, podCreated);
+        if (elapsed !== undefined) {
+          log(`${context}: revisionToPodCreationMs=${elapsed}`);
+        }
+        const harness = logHarnessPodOffsets(pods, agentId, revisionId, revisionCreated, context);
+        // The snapshot has an Agent label and a revision-derived name. The
+        // revision label on the selected Pod also binds its mount to this deployment.
+        const matchesRevision =
+          namespace && gateway.metadata.labels["openclaw.dev/revision"] === revisionId;
+        // All optional reads, including follow-ups, share one monotonic deadline.
+        const sample = { stack, namespace, deadline: performance.now() + gatewayTimingBudgetMs };
+        if (elapsed !== undefined && matchesRevision) {
+          const replicaSetOwner =
+            gateway.metadata.deletionTimestamp == null
+              ? controllingOwner(gateway.metadata.ownerReferences, "ReplicaSet")
+              : undefined;
+          const [snapshotCreated, replicaSet] = await Promise.all([
+            gatewayConfigMapCreatedAt(sample, configMap, agentId),
+            gatewayControllerTiming(sample, replicaSetOwner),
+          ]);
+          const beforeSnapshot = podInterval(revisionCreated, snapshotCreated);
+          const afterSnapshot = podInterval(snapshotCreated, podCreated);
+          if (beforeSnapshot !== undefined && afterSnapshot !== undefined) {
+            logPodTiming(context, "sampled gateway configuration snapshot offsets", [
+              ["revisionToGatewayConfigMapCreationMs", beforeSnapshot],
+              ["gatewayConfigMapToPodCreationMs", afterSnapshot],
+            ]);
+            const beforeReplicaSet = podInterval(snapshotCreated, replicaSet?.created);
+            const afterReplicaSet = podInterval(replicaSet?.created, podCreated);
+            if (beforeReplicaSet !== undefined && afterReplicaSet !== undefined) {
+              logPodTiming(context, "sampled gateway ReplicaSet offsets", [
+                ["gatewayConfigMapToReplicaSetCreationMs", beforeReplicaSet],
+                ["gatewayReplicaSetToPodCreationMs", afterReplicaSet],
+              ]);
+              await logGatewayDeploymentOffsets(
+                sample,
+                context,
+                snapshotCreated,
+                replicaSetOwner,
+                replicaSet?.created,
+                agentId,
+                revisionId,
+              );
+            }
+          }
+        }
+        if (
+          context === "channel-proxy-move-deploy-a" &&
+          matchesRevision &&
+          harness &&
+          revisionCreated !== undefined
+        ) {
+          await logNodeConnection(sample, harness, revisionCreated);
+        }
+      } catch {
+        // An unavailable sample must not change the readiness result.
+      }
     }
   }
   return { namespace, pod: name };
@@ -300,14 +1007,66 @@ export async function gatewayChat(
   return result;
 }
 
-export async function chatTurn(stack: SmokeStack, agent: SmokeAgent, revisionId: string) {
-  const gateway = await readyGateway(stack, agent.id, revisionId);
+export async function chatTurn(
+  stack: SmokeStack,
+  agent: SmokeAgent,
+  revision: string | SubmittedAgentRevision,
+  context?: "codex-after-stop",
+) {
+  const gateway = await readyGateway(stack, agent.id, revision, context);
   const nonce = `OCE_SMOKE_${randomUUID()}`;
   const prompt = `Reply with exactly this nonce and no other text: ${nonce}`;
   const result = await gatewayChat(stack, gateway, prompt);
   assertChatReply(result, nonce, agent.label);
   const transport = await assertModelAnswered(nonce, agent.label);
+  const revisionId = typeof revision === "string" ? revision : revision.id;
   log(`${agent.label}: chat turn on ${revisionId} answered over ${transport}`);
+}
+
+const codexWorkspaceFile = "USER.md";
+
+function codexWorkspaceFilePath(namespaceId: string, agentId: string) {
+  return `/namespaces/${namespaceId}/agents/${agentId}/workspace/files/${codexWorkspaceFile}`;
+}
+
+export async function readCodexWorkspaceFile(
+  stack: Pick<SmokeStack, "api" | "namespaceId">,
+  agent: Pick<SmokeAgent, "id">,
+  content: string,
+): Promise<"confirmed" | "unconfirmed" | "mismatch" | "malformed"> {
+  let file: unknown;
+  try {
+    file = await stack.api("GET", codexWorkspaceFilePath(stack.namespaceId, agent.id));
+  } catch (error) {
+    return error instanceof MalformedSuccessfulApiReplyError ? "malformed" : "unconfirmed";
+  }
+  const matches =
+    file != null &&
+    wireField(file, "name") === codexWorkspaceFile &&
+    wireField(file, "content") === content;
+  return matches ? "confirmed" : "mismatch";
+}
+
+export async function checkCodexWorkspaceFile(
+  stack: Pick<SmokeStack, "api" | "namespaceId">,
+  agent: Pick<SmokeAgent, "id">,
+  content: string,
+  { write = false } = {},
+) {
+  // The API client can include the request path and server error in exceptions.
+  // Report only the operation, including when the outcome of a write is unknown.
+  if (write) {
+    try {
+      await stack.api("PUT", codexWorkspaceFilePath(stack.namespaceId, agent.id), { content });
+    } catch {
+      throw new Error("Codex workspace file write could not be confirmed");
+    }
+  }
+  const outcome = await readCodexWorkspaceFile(stack, agent, content);
+  if (outcome === "unconfirmed" || outcome === "malformed") {
+    throw new Error("Codex workspace file read failed");
+  }
+  assert.ok(outcome === "confirmed", "Codex workspace file did not match the expected edit");
 }
 
 export async function readLogs(stack: SmokeStack, agent: SmokeAgent, source: "gateway" | "agent") {
@@ -439,14 +1198,25 @@ export async function deployAgent(
   agent: SmokeAgent,
   timing?: ChannelProxyDeploymentTiming,
 ): Promise<string> {
+  return (await deployAgentRevision(stack, agent, timing)).id;
+}
+
+export async function deployAgentRevision(
+  stack: SmokeStack,
+  agent: SmokeAgent,
+  timing?: ChannelProxyDeploymentTiming,
+): Promise<SubmittedAgentRevision> {
   const measure = channelProxyDeploymentStep(timing);
-  const revisionId = await measure("submit", async () => {
+  const revision = await measure("submit", async () => {
     const revision = await cliJson(stack, ["agent", "deploy", agent.id]);
     const id = wireField(revision, "id") as string | null | undefined;
     assert.match(id ?? "", /^rev_/, `${agent.label}: deploy returned no revision`);
-    return id!;
+    return { id: id!, createdAt: wireField(revision, "createdAt") };
   });
-  await measure("wait", () => waitForDeployment(stack, agent.id, revisionId, agent.label));
+  const options = timing && { context: timing.context };
+  await measure("wait", () =>
+    waitForDeployment(stack, agent.id, revision.id, agent.label, options),
+  );
   await measure("verify", async () => {
     const current = await stack.api("GET", `/namespaces/${stack.namespaceId}/agents/${agent.id}`);
     assert.equal(
@@ -455,7 +1225,7 @@ export async function deployAgent(
       `${agent.label}: not running after deploy`,
     );
   });
-  return revisionId;
+  return revision;
 }
 
 export async function runFirstAgent(stack: SmokeStack, modelCredential: string) {
@@ -524,10 +1294,6 @@ export async function createCodexAgent(
   modelCredential: string,
 ): Promise<CodexAdmission> {
   const base = `/namespaces/${stack.namespaceId}`;
-  const secret = await stack.api("POST", `${base}/secrets`, {
-    name: `smoke-codex-${randomUUID()}`,
-    value: modelCredential,
-  });
   const configurationValues: unknown = createHarnessConfiguration("codex", defaultAgentModel);
   const values = configurationValues as CodexValues;
   if (reader) {
@@ -538,10 +1304,20 @@ export async function createCodexAgent(
       domains: { [reader.peer.address]: "allow" },
     };
   }
-  const configuration = await stack.api("POST", `${base}/configurations`, {
-    kind: "agent",
-    values,
-  });
+  const [secret, configuration, role] = await Promise.all([
+    stack.api("POST", `${base}/secrets`, {
+      name: `smoke-codex-${randomUUID()}`,
+      value: modelCredential,
+    }),
+    stack.api("POST", `${base}/configurations`, {
+      kind: "agent",
+      values,
+    }),
+    stack.api("POST", `${base}/iam/roles`, {
+      name: `Smoke ${label} Secret operate`,
+      permissions: [{ action: "operate", resourceKind: "secret" }],
+    }),
+  ]);
   const configurationId = wireField(configuration, "id") as string;
   const created = await stack.api("POST", `${base}/agents`, {
     name: `smoke-${label}`,
@@ -549,22 +1325,21 @@ export async function createCodexAgent(
     executionMode: "dedicated",
     harnessAuth: { method: "api_key", source: wireField(secret, "ref") },
   });
-  const role = await stack.api("POST", `${base}/iam/roles`, {
-    name: `Smoke ${label} Secret operate`,
-    permissions: [{ action: "operate", resourceKind: "secret" }],
-  });
-  await stack.api("POST", `${base}/iam/access-bindings`, {
-    subjectKind: "identity",
-    subjectId: wireField(created, "servicePrincipalId"),
-    roleId: wireField(role, "id"),
-    resourceKind: "secret",
-    resourceId: wireField(secret, "id"),
-  });
   const agentId = wireField(created, "id") as string;
-  const credentials = await stack.api("GET", `${base}/agents/${agentId}/runtime-credentials`);
-  if (!wireField(credentials, "transportConfigured")) {
-    await stack.api("POST", `${base}/agents/${agentId}/runtime-credentials`, {});
-  }
+  await Promise.all([
+    stack.api("POST", `${base}/iam/access-bindings`, {
+      subjectKind: "identity",
+      subjectId: wireField(created, "servicePrincipalId"),
+      roleId: wireField(role, "id"),
+      resourceKind: "secret",
+      resourceId: wireField(secret, "id"),
+    }),
+    stack.api("GET", `${base}/agents/${agentId}/runtime-credentials`).then(async (credentials) => {
+      if (!wireField(credentials, "transportConfigured")) {
+        await stack.api("POST", `${base}/agents/${agentId}/runtime-credentials`, {});
+      }
+    }),
+  ]);
   const agent = { label, id: agentId };
   stack.agents.push(agent);
   const revisionId = await deployAgent(stack, agent);
