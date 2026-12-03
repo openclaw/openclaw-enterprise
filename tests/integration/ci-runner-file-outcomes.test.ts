@@ -1,15 +1,13 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 import { isOpenShellInstallerFile } from "../../scripts/ci/openshell-full-integration.ts";
-import { projectFailureDiagnostic } from "../../scripts/ci/reporter-diagnostics.ts";
-import { nativeFirstAgentProofDiagnostic } from "../../scripts/ci/reporter.ts";
 import {
   readFileEvidence,
   splitCaseFailure,
@@ -37,7 +35,7 @@ import {
 
 const runnerPath = fileURLToPath(new URL("../../scripts/ci/run-tests.ts", import.meta.url));
 const firstAgentFile = "tests/integration/local-first-agent-openshell-real.test.mjs";
-const progressUrl = new URL("../../scripts/ci/openshell-progress.mjs", import.meta.url);
+const progressUrl = new URL("../../scripts/ci/openshell-progress.ts", import.meta.url);
 
 async function readSummary(path: string) {
   const artifact = await readFile(path, "utf8");
@@ -208,7 +206,7 @@ test(
     const failingCase = `import test from "node:test";
 test("private-case-canary", () => {
   throw Object.assign(new Error("::warning::private-message-canary"), {
-    openclawCiDiagnostic: { kind: "openshell-credential-replacement", stage: "replacement" },
+    openclawCiDiagnostic: { kind: "native-first-agent-proof", failureStage: "exec-proof" },
   });
 });`;
     const passingCase = 'import test from "node:test";\ntest("passing case", () => {});\n';
@@ -286,7 +284,7 @@ test("private-case-canary", () => {
     assert.equal(green.status, 0, green.stderr);
     assert.deepEqual(commands(green.stderr), []);
 
-    // The first policy file follows all five installers in the original manifest.
+    // Put the policy file after the installers so its split position differs from its original position.
     const suiteUrl = new URL("../../scripts/ci/test-suites/openshell.json", import.meta.url);
     const suite = parseRunnerRecord(await readFile(suiteUrl, "utf8"), "OpenShell suite");
     const canonicalFiles = runnerRecords(suite.files, "OpenShell suite files").map((file) => ({
@@ -302,26 +300,16 @@ test("private-case-canary", () => {
     const installerTitles = expectedTitles(installerFailure.expectedTests);
     const [parentCase, nativeCase] = installerTitles;
     assert.ok(parentCase && nativeCase);
-    const credentialsFailure = suiteFile("tests/integration/openshell-credentials-real.test.ts");
-    const [credentialsCase] = expectedTitles(credentialsFailure.expectedTests);
-    assert.ok(credentialsCase);
-    const credentialsPath = credentialsFailure.path;
-    const policyDeclaration = join(root, "tests/helpers/openshell-sandbox-workflows.mjs");
-    const stageModule = new URL("../helpers/openshell-stage.ts", import.meta.url).href;
-    await mkdir(join(root, "tests/helpers"));
+    const policyFile = suiteFile("tests/integration/openshell-withdrawal-real.test.ts");
+    const [policyCase] = expectedTitles(policyFile.expectedTests);
+    assert.ok(policyCase);
+    const policyPath = join(root, policyFile.path);
     await writeFile(
-      join(root, credentialsPath),
-      'await import("../helpers/openshell-sandbox-workflows.mjs");\n',
+      policyPath,
+      `import test from "node:test";
+test(${JSON.stringify(policyCase)}, () => { throw new Error("private-policy-canary"); });
+`,
     );
-    const policyImports = `import test from "node:test";
-import { runOpenShellStage } from ${JSON.stringify(stageModule)};
-`;
-    const policyFailure = `test(${JSON.stringify(credentialsCase)}, async (context) => {
-  await runOpenShellStage(context, "exposure-auth", () => {
-    throw new Error("::warning::private-credentials-case");
-  });
-});\n`;
-    await writeFile(policyDeclaration, policyImports + policyFailure);
     const installers = canonicalFiles
       .filter(({ path }) => isOpenShellInstallerFile(path))
       .map((file) =>
@@ -332,7 +320,7 @@ import { runOpenShellStage } from ${JSON.stringify(stageModule)};
     await writeRunnerManifest(root, {
       lanes: {
         openshell: {
-          files: [...installers, { path: credentialsPath, expectedTests: [credentialsCase] }],
+          files: [...installers, { path: policyFile.path, expectedTests: [policyCase] }],
         },
       },
       groups: { full: ["openshell"] },
@@ -351,51 +339,15 @@ import { runOpenShellStage } from ${JSON.stringify(stageModule)};
     const split = await readSummary(join(root, "results/split.json"));
     assert.equal(runnerRecord(split.summary.counts, "split counts").failed, 1);
     const failedPolicy = onlyFile(split.files);
-    assert.equal(failedPolicy.path, credentialsPath);
+    assert.equal(failedPolicy.path, policyFile.path);
     assert.equal(runnerRecord(failedPolicy.cleanup, "policy cleanup").status, "passed");
-    assert.deepEqual(splitCommands, [
-      ...unknownOrdinalCommands,
-      `${splitHint} 1.`,
-      "::notice title=OpenShell credential replacement failure::The registered credential replacement case reported a failure at stage exposure-auth.",
-    ]);
+    assert.deepEqual(splitCommands, [...unknownOrdinalCommands, `${splitHint} 1.`]);
 
     // Even selecting the only policy file explicitly is a focused run.
     assert.deepEqual(
-      await policyRun("split-focused", 1, "--file", credentialsPath),
+      await policyRun("split-focused", 1, "--file", policyFile.path),
       unknownOrdinalCommands,
     );
-
-    // Only the named case may supply the failed stage, and it must occur once.
-    const sibling = `test("withdrawal fixture", () => {
-  throw Object.assign(new Error("::warning::private-sibling"), {
-    openclawCiDiagnostic: { kind: "openshell-credential-replacement", stage: "replacement" },
-  });
-});`;
-    const unclassified = `test(${JSON.stringify(credentialsCase)}, () => { throw new Error("unclassified"); });`;
-    for (const [label, cases] of [
-      ["sibling", unclassified + sibling],
-      ["duplicate", policyFailure + policyFailure],
-    ] as const) {
-      await writeFile(policyDeclaration, policyImports + cases);
-      const expected = [...unknownOrdinalCommands, `${splitHint} 1.`];
-      assert.deepEqual(await policyRun(label, 1), expected, label);
-    }
-    // Malformed or unapproved values must not even reach the runner's case record.
-    const kind = "openshell-credential-replacement";
-    const project = (stage: unknown) =>
-      projectFailureDiagnostic(
-        { openclawCiDiagnostic: { kind, stage } },
-        nativeFirstAgentProofDiagnostic,
-      );
-    assert.deepEqual(project("replacement"), { kind, stage: "replacement" });
-    for (const stage of [
-      undefined,
-      "non-model-source",
-      "credential-absence",
-      "replacement\n::warning::private-stage",
-    ]) {
-      assert.equal(project(stage), undefined);
-    }
 
     for (const { path } of installers) {
       await writeFile(join(root, path), passingCase);
@@ -558,8 +510,8 @@ test(${JSON.stringify(parentCase)}, async (t) => {
     }
 
     await writeFile(
-      policyDeclaration,
-      `import test from "node:test";\ntest(${JSON.stringify(credentialsCase)}, () => {});\n`,
+      policyPath,
+      `import test from "node:test";\ntest(${JSON.stringify(policyCase)}, () => {});\n`,
     );
     assert.deepEqual(await policyRun("split-green", 0), []);
   },

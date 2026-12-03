@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { Type, type Static, type TSchema } from "typebox";
 import { Check } from "typebox/value";
 import { AuthAccountRoleNotFoundError } from "../../apps/controller/src/auth/index.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { resolveApprovedHarness as resolveApprovedDevelopmentHarness } from "../../apps/controller/src/composition/production-harness.ts";
 import {
   createControllerApp,
@@ -44,8 +44,8 @@ import {
 } from "../helpers/auth-session.ts";
 import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
 import { createReadyComputeDriver } from "../helpers/development.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
-import { createTestSecretDriver } from "../helpers/secret-driver.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
+import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 
 type ControllerOptions = NonNullable<ConstructorParameters<typeof OpenClawController>[1]>;
 type FixturePlatformState = NonNullable<ControllerOptions["state"]>;

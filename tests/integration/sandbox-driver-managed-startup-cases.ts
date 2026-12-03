@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { openShellWorkspaceName } from "../../apps/controller/src/backends/openshell.ts";
+import { openShellWorkspaceName } from "../../apps/controller/src/backends/openshell/backend.ts";
 import {
   KubernetesComputeDriver,
   kubernetesNamespaceName,
@@ -13,7 +13,7 @@ import {
   type ComputeAgentBinding,
 } from "../../packages/contracts/src/index.ts";
 import { providerEndpointFixture } from "../fixtures/kubernetes-provider-endpoint.mjs";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import {
   admitRevisionHarness,

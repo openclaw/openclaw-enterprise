@@ -5,12 +5,14 @@ import {
   createModelCredentialSecret,
   enterManualModel,
   openAdvancedSettings,
+  openCreateTab,
   assertAgentNameTaken,
   optionValues,
   runProvisioningPolls,
   waitForProvisioningFailure,
   createAgentThroughForm,
   submitCreateAgent,
+  useDefaultPreset,
 } from "./console-agents-ui-test-support.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -38,7 +40,7 @@ import { apiErrorResponse } from "../helpers/api-error-response.ts";
 import { createConsoleAppFixture as createBaseConsoleAppFixture } from "../helpers/console-app.mjs";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 import { within } from "../helpers/wait-for.ts";
-import { createTestSecretDriver } from "../helpers/secret-driver.mjs";
+import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import {
   persistedDeploymentError,
   apiRequests,
@@ -191,7 +193,7 @@ test("Create keeps provisioning reads and retries on the admitted job", async (t
 
   await trackSettledFetches(page);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Agent name").fill("Provision response identity");
   await enterManualModel(page, "test-model-key");
   await page.getByRole("button", { name: "Create Agent" }).click();
@@ -284,7 +286,7 @@ for (const malformed of ["revision ID", "error message"] as const) {
     });
     await trackSettledFetches(page);
     await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-    await page.getByRole("button", { name: "Start without Preset" }).click();
+    await page.locator("#create-agent-form").waitFor();
     await page.getByLabel("Agent name").fill(agent.name);
     await enterManualModel(page, "test-malformed-reply-key");
     // Start the write trace after credential setup: submission must only admit this one job.
@@ -573,7 +575,7 @@ test("Dedicated Agent creation offers Retry only for a transient provisioning fa
   await trackSettledFetches(page);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.getByRole("heading", { name: "Create Agent" }).waitFor();
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Agent name").fill("Taken name");
   await page.getByLabel("Authentication method").selectOption("codex_pat");
   await createModelCredentialSecret(page, "model-secret-value");
@@ -767,7 +769,7 @@ test("Dedicated Agent creation shows the API's named reason when a provisioning 
   await trackSettledFetches(page);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.getByRole("heading", { name: "Create Agent" }).waitFor();
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Agent name").fill("Refused retry");
   await page.getByLabel("Authentication method").selectOption("codex_pat");
   await createModelCredentialSecret(page, "model-secret-value");
@@ -967,7 +969,7 @@ test("Dedicated Agent creation distinguishes stopped, superseded and failed firs
   await trackSettledFetches(page);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.getByRole("heading", { name: "Create Agent" }).waitFor();
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Agent name").fill("Stopped first deployment");
   await page.getByLabel("Authentication method").selectOption("codex_pat");
   await createModelCredentialSecret(page, "model-secret-value");
@@ -1077,7 +1079,7 @@ test("Dedicated Agent creation keeps the first revision observed after admission
     });
     await trackSettledFetches(page);
     await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-    await page.getByRole("button", { name: "Start without Preset" }).click();
+    await page.locator("#create-agent-form").waitFor();
     await page.getByLabel("Agent name").fill("Observe handoff");
     await enterManualModel(page, "test-model-key");
     const requests = apiRequests(page, fixture.origin);
@@ -1178,7 +1180,7 @@ test("Dedicated Agent creation opens the Agent's deployment at handoff", async (
   });
   await trackSettledFetches(page);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Agent name").fill("Handed off Agent");
   await enterManualModel(page, "test-model-key");
   await runProvisioningPolls(
@@ -1291,7 +1293,7 @@ for (const mode of ["unavailable", "refused"] as const) {
     );
     await trackSettledFetches(page);
     await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-    await page.getByRole("button", { name: "Start without Preset" }).click();
+    await page.locator("#create-agent-form").waitFor();
     await page.getByLabel("Agent name").fill("Quota Agent");
     await enterManualModel(page, "test-model-key");
     await page.evaluate(recordProvisioningWrites, ["Provisioning", "The Namespace"]);
@@ -1355,7 +1357,7 @@ test("Dedicated Agent creation keeps following the job when the first deployment
   });
   await trackSettledFetches(page);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Agent name").fill("Restricted Agent");
   await enterManualModel(page, "test-model-key");
   await runProvisioningPolls(
@@ -1414,7 +1416,7 @@ for (const leave of [false, true]) {
       return observation;
     });
     await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-    await page.getByRole("button", { name: "Start without Preset" }).click();
+    await page.locator("#create-agent-form").waitFor();
     await page.getByLabel("Agent name").fill("Stalled Agent");
     await enterManualModel(page, "test-model-key");
     await page.clock.install();
@@ -1547,7 +1549,7 @@ test("Create preserves the admitted version when the operator resends the same p
       );
       await trackSettledFetches(page);
       await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-      await page.getByRole("button", { name: "Start without Preset" }).click();
+      await page.locator("#create-agent-form").waitFor();
       const name = page.getByLabel("Agent name");
       await name.fill("Recover first deployment");
       await enterManualModel(page, "test-model-key");
@@ -1661,7 +1663,7 @@ test("Dedicated Agent creation keeps one provisioning label while the job retrie
   await trackSettledFetches(page);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.getByRole("heading", { name: "Create Agent" }).waitFor();
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Agent name").fill("Provision label");
   await page.getByLabel("Authentication method").selectOption("codex_pat");
   await createModelCredentialSecret(page, "model-secret-value");
@@ -1691,7 +1693,7 @@ test("Agent creation rejects non-object native Configuration JSON before Configu
 
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.getByRole("heading", { name: "Create Agent" }).waitFor();
-  await page.getByRole("button", { name: "Start with default Preset" }).click();
+  await useDefaultPreset(page);
   requests.length = 0;
 
   await enterManualModel(page, "unused-invalid-config-key", "gpt-4.1");
@@ -1700,7 +1702,7 @@ test("Agent creation rejects non-object native Configuration JSON before Configu
   const json = page.getByLabel("Configuration JSON");
   const jsonError = page.locator("#configuration-json-error");
   await json.fill("[]");
-  await page.getByText("Advanced settings", { exact: true }).click();
+  await openCreateTab(page, "basics");
   await page.getByRole("button", { name: "Create Agent" }).click();
 
   // One persistent message under the field, linked to it; no browser bubble (finding 1903).
@@ -1756,7 +1758,7 @@ test("Agent creation offers mainline Anthropic models before credentials and sav
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start with default Preset" }).click();
+  await useDefaultPreset(page);
   await page.getByLabel("Authentication method", { exact: true }).selectOption("codex_pat");
   await selectSecret(page, "Service account token Secret", discardedPat);
   await page.getByLabel("Provider", { exact: true }).selectOption("anthropic");
@@ -1869,7 +1871,7 @@ test("Static model selection survives credential edits and resets for provider o
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start with default Preset" }).click();
+  await useDefaultPreset(page);
   const key = page.getByLabel("API key Secret", { exact: true });
   const choice = page.getByLabel("Model", { exact: true });
   const configuration = page.getByLabel("Configuration JSON");
@@ -1979,7 +1981,7 @@ for (const width of [1440, 390]) {
     page.on("pageerror", (error) => errors.push(error.message));
     await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
     const requests = apiRequests(page, fixture.origin);
-    await page.getByRole("button", { name: "Start without Preset", exact: true }).click();
+    await page.locator("#create-agent-form").waitFor();
     const name = page.getByLabel("Agent name", { exact: true });
     const draftName = "Model JSON correction Agent";
     await name.pressSequentially(draftName);
@@ -2056,7 +2058,10 @@ for (const width of [1440, 390]) {
       const values = record(JSON.parse(base ?? (await configuration.inputValue())));
       values.plugins = { ...record(values.plugins ?? {}), allow };
       const raw = JSON.stringify(values, null, 2) + "\n";
+      await openCreateTab(page, "configuration");
       await configuration.fill(raw);
+      // The model controls the next step uses are on Basics.
+      await openCreateTab(page, "basics");
       return raw;
     };
     const assertBlocked = async (raw: string) => {
@@ -2076,6 +2081,8 @@ for (const width of [1440, 390]) {
       );
       assert.deepEqual(errors, []);
       assert.deepEqual(nonAuthWriteRequests(requests), []);
+      // The refusal selected the Configuration tab; the next step continues on Basics.
+      await openCreateTab(page, "basics");
     };
 
     // With no primary in JSON, the list remains visible. Native change must be rolled back.
@@ -2252,9 +2259,11 @@ for (const width of [1440, 390]) {
     const native = { enabled: false };
     const openClaw = { ...(await readValues()), plugins: { entries: { codex: native } } };
     const nativeDraft = JSON.stringify(openClaw, null, 2);
+    await openCreateTab(page, "configuration");
     await configuration.press("ControlOrMeta+a");
     await page.keyboard.insertText(nativeDraft);
     assert.equal(primary(await readValues()), "openai/gpt-6-sol");
+    await openCreateTab(page, "basics");
     await harness.selectOption("codex");
     const projected = await readValues();
     assert.equal(primary(projected), "codex/gpt-6-sol");
@@ -2264,6 +2273,7 @@ for (const width of [1440, 390]) {
 
     // Return in one trusted edit so the input handler restores the native entry on that edit.
     const replacement = JSON.stringify({ ...openClaw, plugins: projected.plugins }, null, 2);
+    await openCreateTab(page, "configuration");
     await configuration.press("ControlOrMeta+a");
     await page.keyboard.insertText(replacement);
     assert.equal(await harness.inputValue(), "openclaw");
@@ -2277,6 +2287,7 @@ for (const width of [1440, 390]) {
     await page.keyboard.press("Tab");
     assert.equal(await configuration.inputValue(), edited);
     const configureSlack = page.getByRole("button", { name: "Configure Slack", exact: true });
+    await openCreateTab(page, "channels");
     await waitForEnabled(configureSlack);
     await configureSlack.press("Enter");
     const dialog = page.getByRole("dialog");
@@ -2306,15 +2317,19 @@ for (const width of [1440, 390]) {
     await dialog.getByRole("button", { name: "Cancel", exact: true }).press("Space");
     await dialog.waitFor({ state: "hidden" });
     assert.equal(await focused(edit), true, "Cancel returns focus to Edit Slack");
+    await openCreateTab(page, "configuration");
     await configuration.focus();
     await assertReplacedDraft(applied);
 
     // In Embedded mode, Disable makes Edit unavailable. The updated status takes focus instead.
+    await openCreateTab(page, "basics");
     await provider.selectOption("anthropic");
     assert.equal(await mode.inputValue(), "embedded");
     const embedded = await readValues();
     const channels = { ...record(embedded.channels), slack: { ...slack, enabled: true } };
+    await openCreateTab(page, "configuration");
     await configuration.fill(JSON.stringify({ ...embedded, channels }, null, 2));
+    await openCreateTab(page, "channels");
     await page.getByRole("button", { name: "Disable Slack", exact: true }).press("Space");
     assert.equal(await focused(status), true, "Disable focuses the updated Slack status");
     assert.equal(await edit.getAttribute("aria-disabled"), "true");
@@ -2332,7 +2347,7 @@ test("Agent creation can return from manual model entry to the list and save the
   // Save through the regular draft workflow; this case does not exercise provisioning.
   await routeInstallationWithoutProvisioning(page, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start with default Preset" }).click();
+  await useDefaultPreset(page);
   const name = page.getByLabel("Agent name");
   await name.pressSequentially("Model selection round trip");
   const credential = page.getByLabel("API key Secret", { exact: true });
@@ -2383,7 +2398,10 @@ test("Agent creation can return from manual model entry to the list and save the
           },
         };
         const raw = JSON.stringify(values, null, 2) + "\n";
+        await openCreateTab(page, "configuration");
         await configuration.fill(raw);
+        // The model controls the next step uses are on Basics.
+        await openCreateTab(page, "basics");
         return raw;
       };
       const assertBlocked = async (raw: string) => {
@@ -2399,11 +2417,12 @@ test("Agent creation can return from manual model entry to the list and save the
         );
         assert.deepEqual(errors, []);
         assert.deepEqual(nonAuthWriteRequests(requests), []);
+        // The refusal selected the Configuration tab; the next step continues on Basics.
+        await openCreateTab(page, "basics");
       };
 
       // A native list change must roll back before it changes the hidden manual control.
       const raw = await editCatalog({});
-      await page.getByText("Advanced settings", { exact: true }).click();
       await choice.selectOption("gpt-6-sol");
       await assertBlocked(raw);
       assert.equal(await choice.inputValue(), "");
@@ -2430,7 +2449,9 @@ test("Agent creation can return from manual model entry to the list and save the
       assert.equal(primary(cleared), undefined);
       assert.deepEqual(record(record(record(cleared.models).providers).codex).models, {});
       assert.equal(await configuration.getAttribute("aria-invalid"), "true");
+      await openCreateTab(page, "configuration");
       assert.equal(await page.locator("#configuration-json-error").isVisible(), true);
+      await openCreateTab(page, "basics");
       await model.fill("gpt-6-sol");
       await model.press("Tab");
       await assertBlocked(JSON.stringify(cleared, null, 2));
@@ -2445,11 +2466,13 @@ test("Agent creation can return from manual model entry to the list and save the
       const replaced = await readValues();
       assert.deepEqual(record(replaced.models).providers, {});
       assert.equal(await configuration.getAttribute("aria-invalid"), null);
+      await openCreateTab(page, "configuration");
       assert.equal(await page.locator("#configuration-json-error").isVisible(), false);
       assert.doesNotMatch(
         (await configuration.getAttribute("aria-describedby")) ?? "",
         /\bconfiguration-json-error\b/,
       );
+      await openCreateTab(page, "basics");
       await choice.selectOption("claude-opus-5-5");
       const anthropic = await readValues();
       assert.equal(primary(anthropic), "anthropic/claude-opus-5-5");
@@ -2476,7 +2499,9 @@ test("Agent creation can return from manual model entry to the list and save the
         { id: "gpt-6-sol", name: "gpt-6-sol", cost: { input: 1 } },
         retained,
       ]);
+      await openCreateTab(page, "configuration");
       assert.equal(await page.locator("#configuration-json-error").isVisible(), false);
+      await openCreateTab(page, "basics");
       await chooseList.click();
       await choice.selectOption("gpt-6-luna");
       assert.equal(primary(await readValues()), "codex/gpt-6-luna");
@@ -2495,7 +2520,9 @@ test("Agent creation can return from manual model entry to the list and save the
       assert.deepEqual(nonAuthWriteRequests(requests), []);
 
       // Return this shared browser to the original round-trip scenario.
+      await openCreateTab(page, "configuration");
       await configuration.fill(original);
+      await openCreateTab(page, "basics");
       if (await model.isVisible()) {
         await chooseList.click();
       }
@@ -2509,6 +2536,7 @@ test("Agent creation can return from manual model entry to the list and save the
   await openAdvancedSettings(page);
   await configuration.fill(JSON.stringify(values));
   await configuration.press("Tab");
+  await openCreateTab(page, "basics");
   await page.getByRole("button", { name: "Choose a model from the list", exact: true }).click();
   assert.equal(
     (await optionValues(choice)).some(({ value }) => value === "claude-opus-5-5"),
@@ -2640,7 +2668,7 @@ test("Agent creation accepts a manual model outside the static list and saves th
   await routeInstallationWithoutProvisioning(page, fixture);
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start with default Preset" }).click();
+  await useDefaultPreset(page);
   const name = page.getByLabel("Agent name");
   await name.pressSequentially("Manual model Agent");
   assert.equal(
@@ -2676,26 +2704,30 @@ test("Agent creation accepts a manual model outside the static list and saves th
   await page.keyboard.press("ControlOrMeta+z");
   assert.equal(await editor.inputValue(), original);
   assert.equal(await model.inputValue(), "gpt-5.6-luna");
+  await openCreateTab(page, "basics");
   await model.click();
   await page.keyboard.press("ControlOrMeta+z");
   assert.equal(await name.inputValue(), "Manual model Agent");
   assert.equal(await model.evaluate((input) => input.ownerDocument.activeElement === input), true);
-  await page.keyboard.press("ControlOrMeta+Shift+z");
-  await page.keyboard.press("Tab");
+  // The editor is on another tab, so its own Redo restores the replaced text.
+  await openCreateTab(page, "configuration");
   await editor.press("ControlOrMeta+Shift+z");
   assert.equal(await editor.inputValue(), replacement);
   assert.equal(await model.inputValue(), "gpt-6.1-sol");
+  await openCreateTab(page, "basics");
   await page.getByRole("button", { name: "Choose a model from the list", exact: true }).click();
 
   // Undo must not replay the earlier JSON edit over a later choice from the list.
   await page.getByLabel("Model", { exact: true }).selectOption("gpt-6-astra");
   const fromList = await editor.inputValue();
+  await openCreateTab(page, "configuration");
   await editor.press("ControlOrMeta+z");
   assert.equal(await editor.inputValue(), fromList);
   await page.keyboard.press("ControlOrMeta+Shift+z");
   assert.equal(await editor.inputValue(), fromList);
 
   // Both editors have now been replaced. Returning to Model ID must not undo the name.
+  await openCreateTab(page, "basics");
   await page.getByRole("button", { name: "Enter model ID manually", exact: true }).click();
   await page.keyboard.press("ControlOrMeta+z");
   assert.equal(await name.inputValue(), "Manual model Agent");
@@ -2740,6 +2772,7 @@ test("Agent creation accepts a manual model outside the static list and saves th
     configuration.data.values.plugins.entries.codex.config.appServer.approvalPolicy,
     "on-request",
   );
+  // The chooser reads default-codex once, when the reader chooses it.
   assert.equal(
     pathRequests(requests, "GET", `/namespaces/${namespace.id}/presets/${starter.id}`).length,
     1,
@@ -2755,7 +2788,7 @@ test("Agent creation recognizes its saved Configuration when JSON serializes neg
   await routeInstallationWithoutProvisioning(page, fixture);
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start with default Preset" }).click();
+  await useDefaultPreset(page);
   await page.getByLabel("Agent name").fill("Model temperature");
   await enterManualModel(page, "test-model-temperature-key", "gpt-4.1");
   await openAdvancedSettings(page);
@@ -2801,7 +2834,7 @@ test("Agent creation names the Configuration field that holds an inline model cr
   await routeInstallationWithoutProvisioning(page, fixture);
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Agent name").fill("Inline credential Agent");
   await enterManualModel(page, "inline-credential-model-key", "gpt-inline-credential");
   await openAdvancedSettings(page);
@@ -2844,7 +2877,7 @@ test("Agent creation reports unavailable Secret storage before creating Configur
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start with default Preset" }).click();
+  await useDefaultPreset(page);
   await page.getByLabel("Agent name").fill("Unavailable Agent");
   await page.getByLabel("Model", { exact: true }).selectOption("gpt-6-sol");
   const failed = page.waitForResponse(
@@ -2876,7 +2909,7 @@ test("Agent creation shows the API's duplicate-name conflict, a not-ready Namesp
   await routeInstallationWithoutProvisioning(page, fixture);
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Agent name").fill("Taken Agent");
   await enterManualModel(page, "duplicate-name-model-key", "gpt-duplicate-name");
   const agentsUrl = `${fixture.origin}/namespaces/${namespace.id}/agents`;
@@ -3054,7 +3087,7 @@ test("Agent creation reuses its saved Secret and Configuration after an Agent cr
 
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.getByRole("heading", { name: "Create Agent" }).waitFor();
-  await page.getByRole("button", { name: "Start with default Preset" }).click();
+  await useDefaultPreset(page);
   requests.length = 0;
   await page.getByLabel("Agent name").fill("Retry Agent");
   const selectedSecret = await createModelCredentialSecret(page, "retry-model-api-key");
@@ -3067,7 +3100,7 @@ test("Agent creation reuses its saved Secret and Configuration after an Agent cr
   await page.getByLabel("Model ID", { exact: true }).fill("gpt-5.1");
   await page.getByLabel("Model ID", { exact: true }).press("Tab");
   assert.deepEqual(pathRequests(requests, "POST", `/namespaces/${namespace.id}/agents/models`), []);
-  await page.getByText("Advanced settings", { exact: true }).click();
+  await openCreateTab(page, "workspace");
   await page.getByLabel("SOUL.md", { exact: true }).fill("# Keep this draft\n");
   await openAdvancedSettings(page);
   await page.getByLabel("Configuration JSON").fill(JSON.stringify(values, null, 2));
@@ -3107,16 +3140,19 @@ test("Agent creation reuses its saved Secret and Configuration after an Agent cr
       .isVisible(),
     false,
   );
+  await openCreateTab(page, "configuration");
   assert.equal(await page.getByLabel("Configuration JSON").isDisabled(), true);
   assert.equal(
     await page.getByLabel("API key Secret", { exact: true }).inputValue(),
     secretOptionLabel(selectedSecret),
   );
+  await openCreateTab(page, "basics");
   assert.equal(await page.getByLabel("API key Secret", { exact: true }).isDisabled(), true);
   assert.equal(await page.getByLabel("Execution mode").isDisabled(), true);
   assert.equal(await page.getByLabel("Harness", { exact: true }).inputValue(), "codex");
   assert.equal(await page.getByLabel("Harness", { exact: true }).isDisabled(), true);
   assert.equal(await page.getByLabel("Authentication method", { exact: true }).isDisabled(), true);
+  await openCreateTab(page, "configuration");
   assert.equal(await page.getByRole("button", { name: "Reset template" }).isDisabled(), true);
   assert.deepEqual(
     configurationPostRequests(requests, namespace.id).map((request) => request.body),
@@ -3128,8 +3164,11 @@ test("Agent creation reuses its saved Secret and Configuration after an Agent cr
     await page.getByLabel("SOUL.md", { exact: true }).inputValue(),
     "# Keep this draft\n",
   );
+  await openCreateTab(page, "workspace");
   assert.equal(await page.getByLabel("SOUL.md", { exact: true }).isEnabled(), true);
+  await openCreateTab(page, "workspace");
   await page.getByLabel("SOUL.md", { exact: true }).fill("# Corrected draft\n");
+  await openCreateTab(page, "basics");
   await page.getByLabel("Agent name").fill("Retry Agent Corrected");
   const retryResponse = await submitCreateAgent(page, fixture, namespace.id);
   const retried = await retryResponse.json();
@@ -3173,7 +3212,7 @@ test("Agent creation retries a denied credential grant without duplicating its s
   await routeInstallationWithoutProvisioning(page, fixture);
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start with default Preset" }).click();
+  await useDefaultPreset(page);
   // Native IAM denies the administrator's grant authority after the session found it allowed. A
   // session that already knows it is refused sends no grant at all (finding 2109).
   const deniedGrant = restrict(fixture.policy, "administer", "installation", {
@@ -3258,7 +3297,7 @@ for (const swapped of ["Agent", "service principal"]) {
       await route.fulfill({ status: 201, json: { data: swappedData, meta } });
     });
     await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-    await page.getByRole("button", { name: "Start with default Preset" }).click();
+    await useDefaultPreset(page);
     await page.getByLabel("Agent name").fill("New Agent");
     const secret = await enterManualModel(page, "test-create-response-key");
     assert.ok(secret, "Expected the created model credential Secret");
@@ -3335,7 +3374,7 @@ for (const collection of ["secrets", "configurations", "agents"]) {
       await route.abort("failed");
     });
     await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-    await page.getByRole("button", { name: "Start with default Preset" }).click();
+    await useDefaultPreset(page);
     await page.getByLabel("Agent name").fill(`Uncertain ${collection} Agent`);
     if (collection === "secrets") {
       await page.getByLabel("Model", { exact: true }).selectOption("gpt-6-sol");

@@ -120,9 +120,13 @@ import {
 } from "../../apps/controller/src/composition/openshell-credential-admission.ts";
 import { GitHubRepositoryPolicy } from "../../apps/controller/src/drivers/repo/github/policy.ts";
 import {
+  createGitHubRepositoryDeliveryResolver,
   validateGitHubRepositoryRegistry,
   resolveSelectedRepositoryGrant,
 } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
+import { admitRepositoryNetworkPolicy } from "../../packages/contracts/src/repository-network-policy.ts";
+import type { AgentRevision, RepositoryNetworkGrant } from "../../packages/contracts/src/index.ts";
+import { completeSandboxRevision } from "./sandbox-driver-revision-fixture.ts";
 import {
   isGitHubAppRepositoriesWithinCeiling,
   isGitHubAppSourceScopeCurrent,
@@ -453,5 +457,213 @@ test("staged repository Source reuse and admission reject shared Sources whose f
       grants: [{ repository: "org-a/app", access: "read" }],
       ceiling: tightenedCeiling,
     }),
+  );
+});
+
+test("native Git token issuance narrows permissions to effective Agent grants", () => {
+  const broadPermissions = {
+    metadata: "read",
+    contents: "write",
+    issues: "write",
+    pull_requests: "write",
+    actions: "write",
+    workflows: "write",
+  };
+  const registry = validateGitHubRepositoryRegistry(
+    {
+      version: 1,
+      backendId: "github",
+      providerInstanceId: "github",
+      appId: "10",
+      githubInstallationId: "20",
+      maximumDurationSeconds: 3600,
+      repositories: ["a", "b"].map((name, index) => ({
+        repositoryRef: name,
+        repositoryId: String(101 + index),
+        repository: `team/${name}`,
+        namespaces: [
+          {
+            namespaceId: "team",
+            profiles: ["github-repository"],
+            nativeGit: "v1",
+            permissions: broadPermissions,
+          },
+        ],
+      })),
+    },
+    "github",
+  );
+  const policy = new GitHubRepositoryPolicy({ driverId: "github", backendId: "github" }, registry, {
+    sessionDurationSeconds: 600,
+  });
+  const singleBinding = policy.resolve({
+    namespaceId: "team",
+    bindings: [{ repositoryRef: "a" }],
+  }).bindings;
+  const bothBindings = policy.resolve({
+    namespaceId: "team",
+    bindings: [{ repositoryRef: "a" }, { repositoryRef: "b" }],
+  }).bindings;
+
+  const mintedPermissions = (
+    bindings: typeof singleBinding,
+    grants: readonly RepositoryNetworkGrant[],
+  ) => {
+    const resolvedGrant = resolveSelectedRepositoryGrant(
+      registry,
+      "team",
+      "revision-native",
+      bindings,
+      grants,
+    );
+    const scope = prepareProviderScope("https://api.github.com", resolvedGrant);
+    const requestBody = JSON.parse(
+      providerRequestOptions(scope, "issue", "fixture-jwt", undefined).body,
+    ) as { repository_ids: number[]; permissions: Record<string, string> };
+    assert.deepEqual(requestBody.permissions, resolvedGrant.permissions);
+    // Delivery resolution must expose the same narrowed permission map as token minting.
+    const base = completeSandboxRevision({
+      id: "rev_00000000-0000-4000-8000-000000000001",
+      namespaceId: "team",
+      agentId: "agt_00000000-0000-4000-8000-000000000001",
+      sandboxDriverId: "openshell",
+      harness: { id: "codex", version: "1.0.0", mode: "dedicated" },
+    });
+    const ceiling = grants.map(({ repository, access }) => ({ repository, access }));
+    const revision: AgentRevision = {
+      ...base,
+      namespaceId: "team",
+      repositoryCredentials: {
+        driver: { id: "github", implementation: "github" },
+        deadlineWallMs: Date.now() + 600_000,
+        bindings,
+      },
+      sandboxPolicy: {
+        driverId: "openshell",
+        implementation: "openshell",
+        version: 1,
+        defaults: {},
+        additions: [],
+        repositoryNetworkPolicy: admitRepositoryNetworkPolicy(grants, ceiling)!,
+      },
+      egressPlan: {
+        id: "plan-native",
+        generation: 1,
+        driver: { id: "openshell", implementation: "openshell", configurationId: "a".repeat(64) },
+        sandboxDriverId: "openshell",
+        egressDriverId: "openshell",
+        execution: {
+          installationId: "installation",
+          namespaceId: "team",
+          agentId: base.agentId,
+          servicePrincipalId: base.servicePrincipalId,
+          revisionId: base.id,
+          executionId: "a".repeat(32),
+        },
+        repositoryGit: {
+          driver: { id: "github", implementation: "github" },
+          deadlineWallMs: Date.now() + 600_000,
+          bindings,
+        },
+        repositoryGitAuthorization: "network-policy",
+        routes: [],
+      },
+    };
+    const { delivery } = createGitHubRepositoryDeliveryResolver(registry)(revision);
+    assert.ok("scope" in delivery && delivery.scope === "github-repository");
+    assert.deepEqual(delivery.permissions, requestBody.permissions);
+    return requestBody.permissions;
+  };
+
+  // Read-only grant downgrades contents/issues/pull_requests to read and omits workflows/actions.
+  assert.deepEqual(mintedPermissions(singleBinding, [{ repository: "team/a", access: "read" }]), {
+    contents: "read",
+    issues: "read",
+    metadata: "read",
+    pull_requests: "read",
+  });
+
+  // Write grant preserves approved workflows: write alongside contents/issues/pull_requests: write, dropping unreachable actions.
+  assert.deepEqual(mintedPermissions(singleBinding, [{ repository: "team/a", access: "write" }]), {
+    contents: "write",
+    issues: "write",
+    metadata: "read",
+    pull_requests: "write",
+    workflows: "write",
+  });
+
+  // Coarse-grained v1 bundles issues and pull_requests behind the same REST read gate while capping write per operation.
+  assert.deepEqual(
+    mintedPermissions(singleBinding, [
+      {
+        repository: "team/a",
+        access: "write",
+        apiLimits: { issues: "read", pull_requests: "none" },
+      },
+    ]),
+    {
+      contents: "write",
+      issues: "read",
+      metadata: "read",
+      pull_requests: "read",
+      workflows: "write",
+    },
+  );
+  assert.deepEqual(
+    mintedPermissions(singleBinding, [
+      {
+        repository: "team/a",
+        access: "write",
+        apiLimits: { issues: "none", pull_requests: "write" },
+      },
+    ]),
+    {
+      contents: "write",
+      issues: "read",
+      metadata: "read",
+      pull_requests: "write",
+      workflows: "write",
+    },
+  );
+
+  // Git-only grants omit both issues and pull_requests, keep workflows: write only on Git write, and cap contents by Git access.
+  for (const apiLimits of [
+    { default: "none" as const },
+    { issues: "none" as const, pull_requests: "none" as const },
+  ]) {
+    assert.deepEqual(
+      mintedPermissions(singleBinding, [{ repository: "team/a", access: "read", apiLimits }]),
+      {
+        contents: "read",
+        metadata: "read",
+      },
+    );
+    assert.deepEqual(
+      mintedPermissions(singleBinding, [{ repository: "team/a", access: "write", apiLimits }]),
+      {
+        contents: "write",
+        metadata: "read",
+        workflows: "write",
+      },
+    );
+  }
+
+  // When a bound sibling has no grant, PR creation is withheld and token pull_requests narrows to read.
+  assert.deepEqual(mintedPermissions(bothBindings, [{ repository: "team/a", access: "write" }]), {
+    contents: "write",
+    issues: "write",
+    metadata: "read",
+    pull_requests: "read",
+    workflows: "write",
+  });
+
+  // Omitting grants preserves the online-request contract; empty grants fail closed on native Git.
+  assert.deepEqual(
+    resolveSelectedRepositoryGrant(registry, "team", "revision-online", singleBinding).permissions,
+    broadPermissions,
+  );
+  assert.throws(
+    () => resolveSelectedRepositoryGrant(registry, "team", "revision-empty", singleBinding, []),
+    /Native Git requires finite repository access with a nonempty network policy/,
   );
 });

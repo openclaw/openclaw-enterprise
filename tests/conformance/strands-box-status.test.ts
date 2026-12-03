@@ -4,10 +4,14 @@ import { harnessTlsFixture } from "../helpers/harness-tls.ts";
 import assert from "node:assert/strict";
 import type { RequestListener } from "node:http";
 import { createServer } from "node:https";
+import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box.ts";
+import type { KubernetesAuthentication } from "../../apps/controller/src/drivers/kubernetes/authentication.ts";
+import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
 import { listen } from "../helpers/listen.ts";
+import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { providerEndpointFixture } from "../fixtures/kubernetes-provider-endpoint.mjs";
+import { recordingApiServer, writeKubeconfig } from "./kubernetes-client-fixture.ts";
 import {
   KubernetesObjectApi,
   type KubernetesObject,
@@ -121,7 +125,7 @@ test("a replacement at the same readiness endpoint receives no bearer or request
   assert.equal(requests, 0);
 });
 
-function strandsDriver() {
+function strandsDriver(authentication: KubernetesAuthentication = { mode: "inCluster" }) {
   return new StrandsBoxSandboxDriver(
     {
       kubernetes: {
@@ -133,7 +137,7 @@ function strandsDriver() {
     },
     {
       id: "strands",
-      authentication: { mode: "inCluster" },
+      authentication,
       dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
       routing: gatewayRouting,
     },
@@ -627,4 +631,61 @@ test("Compute observes only the Strands execution identity pinned by endpoint di
     await assert.rejects(endpoint(), /receipt ownership changed/);
     assert.equal(receipts.length, 1);
   });
+});
+
+test("Box observer recovers after a transient Kubernetes client initialization failure", async (t) => {
+  const directory = await temporaryDirectory(t, "strands-observer-recovery-");
+  const kubeconfigPath = join(directory, "kubeconfig");
+  const sandbox = strandsDriver({ mode: "kubeconfig", kubeconfigPath, context: "target" });
+  const {
+    driver: compute,
+    revision,
+    namespace: namespaceName,
+    core,
+  } = providerEndpointFixture({
+    sandboxDriver: sandbox,
+  });
+  const deployments = `/apis/apps/v1/namespaces/${namespaceName}/deployments`;
+  const api = await recordingApiServer(t, directory, (request, response) => {
+    const pathname = new URL(request.url ?? "/", "https://127.0.0.1").pathname;
+    response.setHeader("content-type", "application/json");
+    if (pathname === "/apis/apps/v1") {
+      response.end(
+        JSON.stringify({
+          kind: "APIResourceList",
+          groupVersion: "apps/v1",
+          resources: [
+            { name: "deployments", namespaced: true, kind: "Deployment", verbs: ["get", "list"] },
+          ],
+        }),
+      );
+      return;
+    }
+    if (request.method === "GET" && pathname === deployments) {
+      response.end(
+        JSON.stringify({ apiVersion: "apps/v1", kind: "DeploymentList", metadata: {}, items: [] }),
+      );
+      return;
+    }
+    response.statusCode = 404;
+    response.end(JSON.stringify({ kind: "Status", status: "Failure", code: 404 }));
+  });
+  Object.defineProperty(compute, "apiClients", { value: Promise.resolve({ core }) });
+
+  const signal = new AbortController().signal;
+  // First observation fails client setup while the kubeconfig is absent.
+  assert.deepEqual(await compute.observeRevision(revision, signal), { state: "unknown" });
+  assert.equal(api.requests.length, 0);
+
+  // A successful authenticated list with no Deployment is a definite loss.
+  await writeKubeconfig(directory, api, "fixture-token");
+  assert.deepEqual(await compute.observeRevision(revision, signal), {
+    state: "lost",
+    code: "SANDBOX_MISSING",
+  });
+  const listed = api.requests.filter(({ path }) => path.split("?")[0] === deployments);
+  assert.deepEqual(
+    listed.map(({ authorization }) => authorization),
+    ["Bearer fixture-token"],
+  );
 });

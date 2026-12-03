@@ -8,85 +8,101 @@ author: freeqaz-openai
 
 - **ID:** RFC-20261130-shared-github-app-issues
 - **Created:** 2026-11-30
-- **Last updated:** 2026-11-30
-- **Related:** [Historical issue decision](20261123-repository-issue-creation.md) · [Proposed GitHub Connection Template](https://github.com/openclaw/openclaw-enterprise/pull/7482)
+- **Last updated:** 2026-12-03
+- **RFC PR:** [#7642](https://github.com/openclaw/openclaw-enterprise/pull/7642)
+- **Related:** [Repository access across sandboxes](https://github.com/openclaw/openclaw-enterprise/pull/7745) · [GitHub Connection Template](https://github.com/openclaw/openclaw-enterprise/pull/7482) · [Earlier issue creation decision](20261123-repository-issue-creation.md)
+
+<a id="problem-and-decision"></a>
 
 ## Summary
 
-Let a Dedicated Agent list, read and create issues through the GitHub App Source already selected for native Git. Existing grants inherit eligible operations when the next deployment admits a new revision, whether a person or automation starts it. Restarting that revision cannot add access. The Agent sees a placeholder.
+Contributor includes GitHub’s full `POST /repos/{owner}/{repo}/issues` operation. Enable it when the Agent can create issues in every repository covered by the verified installation token. A single Contributor repository is the simplest case. Any process in the authorized Agent execution can use the route. The workload never receives the real token.
 
 ## Motivation
 
-The historical path permits issue creation, but the shared Source can cover repositories the Agent cannot access. For example, creating an issue in B can add a child to a parent in ungranted C.
+An Agent working on B should be able to file a bug with `gh api`. Today the [shared Source](../../apps/controller/src/drivers/repo/github/access/registry.ts) drops Issues permission. [Admission](../../apps/controller/src/composition/openshell-credential-admission.ts) checks that the selected repositories match the Source, but their permissions can differ.
+
+GitHub’s [create endpoint](https://docs.github.com/en/rest/issues/issues#create-an-issue) accepts a `parent_issue_id`. A POST to B can attach the new issue to a parent in A if the token has triage access to both. An exact URL alone cannot preserve A’s read-only grant in that case.
+
+<a id="scope"></a>
+
+## Goals
+
+- **G1** — Let a Contributor file an issue with the existing repository grant. Show when creation is unavailable and why.
+- **G2** — Keep each repository’s limits intact across deployment, renewal, withdrawal and replacement.
+- **G3** — Support reading a known issue and listing issues as each route qualifies independently.
+
+## Non-goals
+
+Per-field controls, a new proxy, automatic token splitting, PAT scope discovery, GraphQL and editing existing issues.
+
+<a id="design"></a>
 
 ## Proposal
 
-**Save and preview.** Add optional `apiLimits` to each entry in the Agent's [GitHub App selection](https://github.com/openclaw/openclaw-enterprise/blob/1752f19fead9a962fb79e2f4dcc35cae9517de40/packages/contracts/src/api/common.ts#L746-L760), `repositoryAccess.repositories[]`. Write it with `createAgent` or `updateAgent`, and return it on Agent reads. This changes only the saved grant. The Namespace registry, peer Agents and running revisions stay unchanged. Do not save a second policy on the Sandbox.
+Resolve the effective access for each repository from the saved Agent grant, Namespace ceiling, both `apiLimits` and verified App authority. Contributor is `access: "write"`. An omitted limit inherits eligible permissions. An explicit Issues limit wins over the default at its scope. The stricter of the two scopes wins.
 
-Extend `listRepositoryOptions` and `listAgentRepositoryOptions` to show eligible Issues permissions alongside Git. For an existing Agent, show its saved limit and the resulting read and create permissions. The Agent editor and deployment review must show these permissions beside Git, including inherited access, explicit limits and whether issue reads expose PR issue records. Admission still recomputes the grants.
+| Repositories on the token                                          | Issue creation through that token |
+| ------------------------------------------------------------------ | --------------------------------- |
+| B allows Contributor and Issues write                              | B                                 |
+| A and B both allow Contributor and Issues write                    | A and B                           |
+| A is read-only, or either scope limits Issues on A to read or none | Neither A nor B                   |
+| Actual token scope cannot be verified                              | Unavailable                       |
 
-**Admission.** On a new deployment, the Controller verifies the selected GitHub App Source and resolves each saved grant by repository ID and canonical name. Take the least privilege allowed by the Agent grant, the registered Namespace permission, the Source's verified Issues permission and both scopes' `apiLimits`. Within each scope, use `issues` when present, otherwise `default`. Omission adds no restriction. Explicit `none` denies both actions and is the only valid default. Reject invalid or unknown limits.
+Apply the test to the **issued token**. If B already has a separately bound B-only token, that token can qualify independently. Withhold only the affected create route. Git, PR publication, comments, reads and other tokens keep their own eligibility checks.
 
-| Effective grant               | Direct requests under `/repos/{owner}/{repo}`    |
-| ----------------------------- | ------------------------------------------------ |
-| Missing authority or `none`   | None                                             |
-| Read                          | GET and HEAD on `/issues` and `/issues/{number}` |
-| Contributor with Issues write | Read plus POST on `/issues`                      |
+### Request lifecycle
 
-Creation includes read. For example, `apiLimits: { issues: "read" }` removes the POST. The Agent keeps its Git and pull request (PR) grants, including any eligible PR creation.
+1. At deployment, OCC resolves repository IDs, canonical names, grants and the pinned GitHub Template. Admit candidate operations under the saved ceilings. TokenService requests only the required permissions for the exact selected IDs. Verify the issued token’s repository set and permissions before enabling delivery, and again at renewal. A broader or unverifiable token cannot qualify.
+2. The Sandbox enforces network access and the Credential Proxy injects the token only for the matching request from that Agent execution. Require HTTPS on both hops, verified upstream identity, and the exact admitted repository, host, method, path and query. Keep the route bound to its repository ID through rename or name reuse. Never follow a redirected write under the original grant.
+3. The Agent sends ordinary GitHub JSON. GitHub decides which labels, assignees, milestones, parent links and other fields it accepts. Notifications, cross-references and repository automation can run normally. OCE does not inspect individual fields. On an uncertain write, check GitHub before retrying.
 
-**Deployment.** Extend the [built-in GitHub Template](https://github.com/openclaw/openclaw-enterprise/pull/7482) in a new immutable version. At admission, the Repository compiler applies the saved limits and emits a typed match for each allowed operation. Save the Template ID and version, Source identity and grants with their saved limits on the revision's Repository binding. Persist each `github-issues-v1` match identically in the network and injection policies. It binds the verified repository ID and canonical name, origin, socket opener and operation (`list`, `detail` or `create`). The version fixes the methods, path, query, body and redirect rules below. Never substitute a subtree or drop a restriction.
+| Operation | Match under `/repos/{owner}/{repo}`        | Additional requirement                                                   |
+| --------- | ------------------------------------------ | ------------------------------------------------------------------------ |
+| Create    | `POST /issues`, no query                   | Token-wide check above and Issues write                                  |
+| Read one  | `GET` or `HEAD /issues/{number}`, no query | Issues read, one positive decimal segment (1–19 digits, no leading zero) |
+| List      | `GET` or `HEAD /issues`                    | Issues read, bounded pagination only                                     |
 
-**Enforcement.** Both policies for issue traffic must restrict the origin to `https://api.github.com:443` and the socket opener to `/usr/local/bin/gh`. Verify upstream TLS. Omit unsupported issue routes on new deployments. Never install POST unless both reads are enforceable. Block activation or renewal if a saved match loses authority, a Source is replaced or the runtime cannot enforce the rule. At each new revision admission, recompute the Read and Contributor defaults against saved limits, installed capabilities and current upstream authority. No additional opt-in is required. Reusing the same revision, including after restart, retry, replacement or token renewal, must respect its frozen ceiling. Stop or withdraw the binding to end running access.
-
-**Reads.** Numbered detail uses the Template's single positive decimal segment (1 to 19 digits, no leading zero) and accepts no query. List requests may include one decimal `page` (1–1,000,000) and one decimal `per_page` (1–100), in either order. Reject other parameters, duplicates, encoded separators, extra segments and ambiguous targets. Forward the same canonical target that passed the match. Recheck redirected reads. Stay within the original origin, repository ID and issue operation. Both [lists](https://docs.github.com/en/rest/issues/issues#list-repository-issues) and [numbered reads](https://docs.github.com/en/rest/issues/issues#get-an-issue) may return a PR's issue record even when direct PR access is disabled. Neither permits following a link to `/pulls`.
-
-**Creation.** The trusted sender must validate all bytes before sending any HTTP request upstream. Accept only `application/json`, no query string and an uncompressed UTF-8 object of at most 16 KiB. Require a nonempty string `title` of at most 256 UTF-8 bytes. Allow one optional string `body` of at most 15 KiB. Reject duplicate decoded keys, other fields including [`parent_issue_id`](https://docs.github.com/en/rest/issues/issues#create-an-issue), ambiguous framing and redirected writes. These are proposed limits. A CLI check alone cannot enforce them. Leave POST disabled until the sender can. If the outcome is unknown, report it and do not retry. Reconcile the original request. Another attempt requires confirmation that it created no issue and that the caller still has permission. An inconclusive search leaves the outcome unknown.
+Issues write includes read authority. Shipping the exact POST does not depend on implementing numbered paths or pagination. List accepts at most one `page` (1–1,000,000) and one `per_page` (1–100). Reject ambiguous targets, encoded separators, extra segments and unsupported queries. Recheck any redirected read. Issue reads may include a PR’s issue record. Preserve explicit restrictions on shared issue/PR routes.
 
 ## Interface changes
 
 ### APIs
 
-Extend the existing save and preview payloads as above. Exclude PATs and GraphQL.
+Extend `createAgent` and `updateAgent` to save optional `apiLimits` under `repositoryAccess.repositories[]`. Return the limits on Agent reads. Extend `listRepositoryOptions` and `listAgentRepositoryOptions` to preview effective operations and explain denials, including which repository limits a shared token. Recompute at deployment. Keep **Read-only** and **Contributor** as the primary choices. Show limits in Advanced.
 
 ### IAM
 
-Keep the existing checks. Creating and previewing choices for a new Agent require Agent create in the Namespace. Editing and listing choices for an existing Agent require update on that Agent. Selecting or changing the GitHub App Client also requires Installation administer. At deployment, recheck the deployer and Agent against the exact Source.
+Use Namespace Agent-create permission for new Agents and Agent-update permission for edits and their respective previews. Keep Client selection subject to existing admin authority or an explicit Namespace delegation. Recheck the deployer and Agent’s access to the exact Source. No new permission to manage credentials.
 
 ### Database entities
 
-Allow `apiLimits` on the saved GitHub App grants. Validate the revision against the pinned Template, saved ceilings and granted repository identity. Reject unknown versions or operations, mismatched network and injection rules, and creation without both reads. No new entity.
+Persist the limits on the Agent’s repository grants. The Repository compiler saves the Template ID and version, verified Source and repository IDs, and typed operation matches on the revision. Persist matching network and injection rules with `subject: "agent"`, origin, method, exact or numbered path, and query constraints. Reject unsupported versions, conflicting overlaps and mismatched rules. Keep existing binary-scoped ceilings and saved revisions unchanged.
 
 ### Driver contracts
 
-Sandbox enforces the network match and Credential Proxy enforces the same match before injection. Both must support the saved version, HTTPS, socket opener, exact methods, numbered path, bounded query and redirect checks. Reject overlapping rules that bypass a check. Require continuous repository identity checks and trusted validation of the complete create body before forwarding. Before activation or reconfiguration, the Worker revalidates the saved matches against the pinned Template, current authority and both Drivers. Refuse unsupported saved matches. Token issuance is unchanged.
+Both [Drivers](../../docs/reference/drivers/credential-proxy.md) must enforce the saved Agent subject and the complete match for each admitted operation. Qualify OpenShell and Box separately. Omit unsupported operations on fresh deployments. Refuse activation or renewal of an affected binding if it loses a required protection. Restart, replacement and token refresh cannot add authority. Finish Stop and verify retirement before deploying a narrower grant where the runtime requires it.
 
 ## Simplifications
 
-Reuse grants, `apiLimits`, the shared Source and Template. Add no toggle, issuer, HTTP proxy, token change or global switch.
-
-## Delivery order
-
-1. **Read one known issue.** Save the per-repository limit, show the effective grant, and persist the numbered detail match. Verify a real Agent can read a known issue in A and B. Deny C before forwarding. With Issues set to `none`, deny that same read. Repeat after replacement. Keep list and POST absent.
-2. **List issues.** Add the collection read only after both Drivers enforce the pagination rules. Check the list and numbered detail expose only the approved repository, including the agreed treatment of PR issue records.
-3. **Create an issue.** Add POST only where both reads work and the sender can validate the full body. Independently verify the new issue on B and zero forbidden writes on A and C.
-
-A missing later operation does not block an earlier one. Show only the operations the deployment can actually enforce.
+One grant controls the endpoint. No extra opt-in, JSON schema or per-request OCC call. A mixed token can lose issue creation even on a writable repo. Show that limitation without blocking unrelated work.
 
 ## Acceptance Criteria
 
-- **AC-1.** On an actual Agent using disposable repositories A (Read), B (Contributor), and C (Source-bound but ungranted), list and read issues in A and B. Create once on B and independently read it back. Capture zero forbidden origin requests for A writes and C.
-- **AC-2.** Bypass the CLI instructions. Reject parent IDs, malformed bodies, unsafe pagination, plaintext, another socket opener, a stale Source and name reuse before renewal. Verify zero forbidden requests, placeholder-only credentials, unsupported-runtime refusal and no retry after an uncertain write.
-- **AC-3.** Save `apiLimits: { issues: "read" }` on B for one Agent. Verify the editor and deployment review show the saved limit and read without create, while the unrestricted peer shows inherited creation. Complete Stop and verify withdrawal of the old routes before deploying the narrower revision. Verify list and detail still work, POST never reaches GitHub, and eligible Git and PR operations are unchanged. A peer Contributor in the same Namespace without the limit can still create.
-- **AC-4.** Start from a revision without Issues. Upgrade, restart, retry, replace the Worker and renew the token for that same revision. Verify the revision ID is unchanged and no new route appears. Complete Stop where required. Have automation deploy a new revision with unchanged grants. Verify a new revision ID and the newly eligible numbered read, with no manual opt-in. Compare a manual deployment from the same starting state.
-- **AC-4a.** With a Source verified for Issues read, save `apiLimits: { issues: "none" }` on one Contributor grant. Complete Stop and verify withdrawal. Select a newly verified Source with Issues write for that repository and an unrestricted Contributor repository. Check the saved opt-out in preview. Deploy a new revision automatically. Verify no issue route for the opted-out repository and only supported operations for the other, including creation once available. A changed permission map on the old Source is stale.
-- **AC-5.** Disable direct PR reads. Read a PR's issue record through the list and numbered detail. Allow the first request to return a redirect. Verify zero forbidden follow-ups to C or to a PR endpoint.
-- **AC-6.** Restart or replace the Worker and reload a revision with issue matches. Verify that numbered detail and bounded pagination still work. Confirm extra segments and duplicate or out-of-range parameters never reach GitHub. Refuse activation if either Driver cannot enforce the saved version.
+- **AC-1 (G1)** — On live GitHub, use a saved Agent with a B-only App token to create an issue. Independently read back its ID, URL and repository. Try a parent in C in the same installation but outside the issued token. Check both sides for an unauthorized link, regardless of HTTP status.
+- **AC-2 (G1, G2)** — With A and B both eligible, create on each. Verify an independent HTTPS client in the same execution has the same access as `gh`. Deny an ungranted Agent, a revision without that grant and an unidentified caller. Verify no real credential is readable by the workload. Deny plaintext, wrong targets and overlapping broader rules. Do not blindly replay an uncertain POST.
+- **AC-3 (G2)** — Keep both Git grants at Contributor and set `apiLimits.issues` to `read` on A. Save, reopen and preview. Complete Stop, verify withdrawal, then redeploy. Neither POST may reach GitHub through the A+B token. Verify other eligible operations and an unaffected peer still work, including after renewal.
+- **AC-4 (G2)** — Deploy a revision without issue access. Restart and renew it without widening access. Admit a new revision through manual and automated deployment and verify the same eligible defaults.
+- **AC-4a (G2)** — Save an explicit Issues opt-out. With a newly verified write-capable Source, verify the opt-out survives redeployment. Repeat with a Namespace limit and verify the stricter scope wins.
+- **AC-5 (G3)** — Exercise issue detail and list independently, including PR issue records, redirects, pagination, invalid IDs and explicit limits. Verify the actual requests at the origin.
+- **AC-6 (G2, G3)** — Repeat allowed and denied operations after Worker restart, token renewal, repository rename, name reuse, transfer and replacement. Verify the destination still has the admitted repository ID. Loss of enforcement must fail closed.
 
-## Scope and rollout checks
+## Delivery and verification
 
-Issue reads can return a PR's issue record. This is part of the read grant. It never overrides a restriction on direct PR routes. A shared read setting is acceptable only if it preserves that restriction. Issue creation and PR writes stay independent.
+Start with the exact create route on one eligible repository. Test mixed grants and renewal before widening rollout. Deliver numbered reads and listing as independent changes. Record provider-only results separately from installed Agent results. Installed acceptance remains open on each backend until demonstrated.
 
-A name can be reassigned while a token still covers the new owner of that name. Demonstrate that every request still targets the verified ID, even if the name changes between renewals. Otherwise leave the affected routes disabled.
+<a id="alternatives-and-open-decisions"></a>
 
-Text can mention users or link other repositories. Have an independent operator check both sides of a cross-repository reference. Block rollout if a read-only repository changes or an ungranted repository is exposed or changed.
+## Rationale and alternatives
+
+A title/body-only contract requires trusted body validation. A CLI wrapper cannot enforce it against another client in the same Agent. Per-repository tokens could preserve creation for more mixed grants at the cost of additional issuance, routing and renewal. Revisit that tradeoff if mixed grants regularly block users.

@@ -58,6 +58,9 @@ jobs:
           INPUT_LANE: ${{ inputs.lane }}
         run: |
           node scripts/ci/full-integration-preflight.ts
+      - name: Scheduled preflight diagnostic (${{ steps.select.outputs.failure_stage || 'unknown' }})
+        if: ${{ failure() && !cancelled() && github.event_name == 'schedule' && steps.select.outcome == 'failure' }}
+        run: ":"
       - name: Verify the selected test source
         id: source
         env:
@@ -176,7 +179,7 @@ jobs:
     name: Same-SHA ${{ matrix.title }}
     # Match ordinary CI's physical capacities. Keep Blacksmith for the
     # k3d kernel and PostgreSQL Authentication's Chromium sandbox.
-    runs-on: ${{ (startsWith(matrix.lane, 'checks-browser') || (startsWith(matrix.lane, 'k3d-fixture-') && matrix.lane != 'k3d-fixture-network' && matrix.lane != 'k3d-fixture-plugins' && matrix.lane != 'k3d-fixture-configuration') || startsWith(matrix.lane, 'images-') || matrix.lane == 'postgres-application' || startsWith(matrix.lane, 'checks-baseline-')) && 'blacksmith-8vcpu-ubuntu-2404' || (matrix.lane == 'postgres-auth' || matrix.lane == 'k3d-fixture-network' || matrix.lane == 'k3d-fixture-plugins' || matrix.lane == 'k3d-fixture-configuration' || matrix.lane == 'k3d-observability' || matrix.lane == 'k3d-observability-demo') && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
+    runs-on: ${{ (startsWith(matrix.lane, 'checks-browser') || (startsWith(matrix.lane, 'k3d-fixture-') && matrix.lane != 'k3d-fixture-network' && matrix.lane != 'k3d-fixture-plugins' && matrix.lane != 'k3d-fixture-configuration') || startsWith(matrix.lane, 'images-') || matrix.lane == 'postgres-application' || matrix.lane == 'postgres-platform' || startsWith(matrix.lane, 'checks-baseline-')) && 'blacksmith-8vcpu-ubuntu-2404' || (matrix.lane == 'postgres-auth' || matrix.lane == 'k3d-fixture-network' || matrix.lane == 'k3d-fixture-plugins' || matrix.lane == 'k3d-fixture-configuration' || matrix.lane == 'k3d-observability' || matrix.lane == 'k3d-observability-demo') && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
     needs: [preflight, ci-reuse]
     if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.ref == 'refs/heads/main' && github.ref_type == 'branch' && github.run_attempt == '1' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.preflight.result == 'success' && (needs.preflight.outputs.run_all == 'true') }}
     timeout-minutes: ${{ matrix.timeout }}
@@ -1045,7 +1048,16 @@ jobs:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           CODEX_ACCESS_TOKEN: ${{ secrets.CODEX_ACCESS_TOKEN }}
         run: node scripts/ci/qa-matrix-credentials.mjs
+      - name: Check for an existing QA report directory
+        id: initial
+        if: inputs.source_sha == ''
+        continue-on-error: true
+        run: |
+          if [[ ! -e "$RUNNER_TEMP/qa-matrix-evidence" && ! -L "$RUNNER_TEMP/qa-matrix-evidence" ]]; then
+            echo 'fresh=true' >> "$GITHUB_OUTPUT"
+          fi
       - uses: ./.github/actions/run-ci-lane
+        id: lane
         with:
           lane: qa-matrix
           profile: full
@@ -1063,3 +1075,15 @@ jobs:
       - name: Remove workflow credential inputs
         if: always()
         run: rm -rf -- "$RUNNER_TEMP/qa-matrix-credentials"
+      # A failed lane may have only a partial snapshot. Leave older release
+      # checkouts alone and keep this hint independent of cleanup and the gate.
+      - name: Read recorded QA stages
+        id: snapshot
+        if: ${{ failure() && !cancelled() && inputs.source_sha == '' && steps.lane.outcome == 'failure' && steps.initial.outputs.fresh == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        run: node scripts/ci/qa-matrix-summary.ts --recorded-stages 2>/dev/null
+      - name: Recorded QA stages (${{ steps.snapshot.outputs.stages || 'unavailable' }})
+        if: ${{ failure() && !cancelled() && steps.snapshot.outcome == 'success' }}
+        continue-on-error: true
+        run: ":"

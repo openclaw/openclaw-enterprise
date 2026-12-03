@@ -5,7 +5,7 @@ import type { Static } from "typebox";
 import { Check } from "typebox/value";
 import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
 import { FilesystemConfigurationDriver } from "../../apps/controller/src/drivers/configuration/filesystem/index.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import {
   AgentResponse,
   AgentRevisionListResponse,
@@ -36,7 +36,7 @@ import {
 } from "../../packages/contracts/src/index.ts";
 import { InMemoryPlatformState, OpenClawController } from "../../packages/occ/src/index.ts";
 import { createReadyComputeDriver } from "../helpers/development.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
@@ -276,7 +276,6 @@ export function registerConfigurationChannelCredentialCases(
     message: string,
     options?: { label?: string; sentinel?: string },
   ) => {
-    assert.equal(response.status, 400, `${options?.label ?? ""}: ${JSON.stringify(response.body)}`);
     assert.ok(Check(ErrorResponse, response.body));
     fixtures.assertRefused({ status: response.status, body: response.body }, message, options);
   };

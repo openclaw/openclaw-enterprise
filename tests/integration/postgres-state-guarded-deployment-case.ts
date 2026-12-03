@@ -30,13 +30,13 @@ export async function persistGuardedDeployment(context: TestContext, databaseUrl
     import("../../packages/occ/src/index.ts"),
     import("../../packages/iam/src/index.ts"),
     import("../helpers/configuration-driver.ts"),
-    import("../helpers/secret-driver.mjs"),
+    import("../helpers/secret-driver.ts"),
     import("../helpers/development.ts"),
     import("../../apps/controller/src/drivers/channel/slack.ts"),
-    import("../../apps/controller/src/drivers/token-service/occ.ts"),
+    import("../../apps/controller/src/drivers/token-service/occ/driver.ts"),
     import("../../apps/controller/src/composition/production-harness.ts"),
     import("../helpers/postgres-harness-auth.ts"),
-    import("../helpers/harness-configuration.mjs"),
+    import("../helpers/harness-configuration.ts"),
   ]);
   const pool = new Pool({ connectionString: databaseUrl });
   context.after(() => pool.end());

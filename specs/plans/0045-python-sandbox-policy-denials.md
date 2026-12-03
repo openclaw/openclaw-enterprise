@@ -22,7 +22,7 @@ Exclude automatic grants, persistent denials, and filesystem/process editing.
 
 - The architecture's Namespace-owned `SandboxPolicy`, Agent references, and
   revision snapshots were unimplemented in shared contracts at the source baseline.
-- [OpenShell provisioning](../../apps/controller/src/drivers/sandbox/openshell.ts)
+- [OpenShell provisioning](../../apps/controller/src/drivers/sandbox/openshell/driver.ts)
   applied Installation defaults plus generated transport rules. Existing-Sandbox
   verification expected that spec without live network updates.
   [Local Setup](../../internal/occdev/kubernetes.go) generates the Installation;
@@ -31,7 +31,7 @@ Exclude automatic grants, persistent denials, and filesystem/process editing.
   provide bounded, authorized, audited, revision-scoped follow and gap notices.
   [OCC sanitization](../../packages/occ/src/runtime-logs/sanitize.ts)
   extracted OpenShell fields. The Driver's
-  [protobuf subset](../../apps/controller/src/drivers/sandbox/proto/openshell-gateway.proto)
+  [protobuf subset](../../apps/controller/src/backends/openshell/proto/gateway.proto)
   omitted the recommendation APIs.
 - The pinned [OpenShell protocol](https://github.com/NVIDIA/OpenShell/blob/021400be8af471f8669369e679de3e18cf0bd672/proto/openshell.proto)
   exposes `GetDraftPolicy`, `GetDraftHistory`, and draft notifications through

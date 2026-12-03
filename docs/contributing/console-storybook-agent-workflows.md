@@ -14,13 +14,19 @@ Compare **New version queued**, **Deployment waiting for runtime**, and
 a separate credential action. Its initial state is not a Stop request; OCC
 generation is simulated.
 
-Choose a Preset, fill its variables, review seeded workspace files, and create
+Choose a Preset on **Basics**, fill its variables, select **Use Preset**,
+review seeded workspace files, and create
 a Codex-harness Agent: the Console submits inline Configuration and Secret
 references, then follows simulated provisioning. Another flow uses the default
 Preset with OpenAI Codex, a new or existing model Secret, and a model, editing
 IDENTITY.md and clearing USER.md first.
 OpenClaw and unsupported-runtime stories keep the draft workflow: provision
 credentials and deploy from Agent detail.
+
+These simulated **Pages → Create Agent** stories show the tabs and Preset states.
+**New form** opens with **No Preset**, the default shortcut and the six tabs. **Preset variables** shows
+a chosen, unused Preset. In **Initial workspace file the API would refuse**,
+**Create Agent** on **Basics** selects **Workspace files**.
 
 **Plugins Curated** exercises token-free discovery against simulated Driver
 responses, leaving access unverified. Hosted discovery requires an eligible Codex
@@ -131,9 +137,9 @@ In **Flows → Keep an Agent draft**, fill a default starter form, leave, and
 re-enter, also after a refused Create: it returns; Cancel clears it.
 
 In **Pages/Create Agent → Preset with an invalid field**, Use Preset names
-`agent.executionMode` and keeps the chooser. **Agent creation needs an
-administrator** shows the denied capability check without retry; **Capability
-check failure** keeps the retry.
+`agent.executionMode`, keeps the variables, and leaves the form unchanged.
+**Agent creation needs an administrator** shows the denied capability check
+without retry; **Capability check failure** keeps the retry.
 
 Use **Pages/Create Agent → Keep Preset variables** before applying a Preset and
 **Keep an unsaved Preset draft** afterward. Ordinary fields survive; token inputs
@@ -240,6 +246,14 @@ In **Plugin discovery during Agent deletion**, wait for Calendar’s tools and
 choose **Load plugins**. Check that both tabs show the deletion message and
 request ID, and that discovery is disabled. Choose **Done** and check that
 **Plugin selections JSON** still contains the unsaved Project tracker selection.
+
+## Publish and select an imported plugin
+
+Open **Pages / Namespaces / Publish a Namespace plugin**. Choose Engineering's **Import plugin** action, select a package archive, and choose **Preview package**. Review the skills, hosted MCP server URL and excluded components. Publish the release and check the confirmation. This action requires Namespace publication access and does not require an Agent.
+
+Open **Pages / Agent detail / Select an imported release** to publish through the Agent shortcut and select **weekly-reports** in **Configure plugins**. Check the release identity and the reports server account choices. Publication does not create a credential or start an Agent.
+
+**Unsupported plugin archive** simulates an inspection error. **Plugin publication permission denied** omits the import control. These stories simulate Console requests and state transitions. They do not verify package inspection, persistence, deployment, or a working MCP call.
 
 ## Update
 

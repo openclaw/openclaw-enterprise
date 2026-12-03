@@ -5,8 +5,11 @@ export const PluginsApiKeySource = story("pluginsApiKeySource");
 
 export default { title: "Pages/Agent detail" };
 
+export const SelectImportedRelease = story("pluginImportAgent");
+
 export const Draft = story("draft");
 export const Layout = story("agentDetailLayout");
+export const NativeHeaderRefresh = story("nativeHeaderRefresh");
 export const ChannelsAccessUnconfirmedOnRefocus = story("channelsAccessUnconfirmedOnRefocus", {
   openInNewTab: true,
 });
@@ -49,7 +52,7 @@ export const FailedFirstVersion = story("failedFirstVersion");
 export const EditCurrentConfiguration = story("editCurrentConfiguration");
 export const CurrentConfigurationReader = story("currentConfigurationReader");
 export const HeaderActions = story("agentHeaderActions");
-export const EarlierFailedVersion = story("earlierFailedVersion");
+export const EarlierFailedVersion = story("earlierFailedVersion", { openInNewTab: true });
 export const EarlierSupersededVersion = story("earlierSupersededVersion");
 export const LongVersionHistory = story("longVersionHistory");
 export const RetainedHarnessHistory = story("retainedHarnessHistory");
@@ -108,6 +111,8 @@ export const PluginAccountConsentStartDelayed = story("pluginAccountConsentStart
 export const PluginAccountTemplateNeedsClient = story("pluginAccountTemplateNeedsClient");
 export const PluginsPrefetchReturn = story("pluginsPrefetchReturn");
 export const PluginsSearchWhileLoading = story("pluginsSearchWhileLoading");
+export const PluginsConfiguredWhileLoading = story("pluginsConfiguredWhileLoading");
+export const PluginsAvailableWhileLoading = story("pluginsAvailableWhileLoading");
 export const PluginsUpdateDenied = story("pluginsUpdateDenied");
 export const DraftReader = story("draftReader");
 export const DraftSourcesOperateDenied = story("draftSourcesOperateDenied");

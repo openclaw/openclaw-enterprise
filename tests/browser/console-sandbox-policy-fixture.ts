@@ -4,9 +4,9 @@ import assert from "node:assert/strict";
 import type { TestContext } from "node:test";
 import type { SandboxNetworkGrant } from "../../packages/contracts/src/sandbox-policy.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
-import { OpenShellGateway } from "../../apps/controller/src/backends/openshell.ts";
-import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/backend.ts";
+import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 
 export async function createPolicyConsole(
   t: TestContext,

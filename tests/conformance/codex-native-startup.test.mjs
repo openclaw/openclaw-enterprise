@@ -1,16 +1,25 @@
 import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT,
   codexLaunchEntrypoint,
   RUNTIME_WRAPPER_COMMAND,
 } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import { nodeProgramArguments } from "../../apps/controller/src/drivers/compute/node-program.ts";
-import { sandboxCommand } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
-import { stagedHarnessSupervisor } from "../../apps/controller/src/drivers/sandbox/openshell-staged-harness.ts";
+import { sandboxCommand } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
+import {
+  STAGED_HARNESS_ACTIVATE,
+  STAGED_HARNESS_PREPARE,
+  stagedHarnessSupervisor,
+} from "../../apps/controller/src/drivers/sandbox/openshell/staged-harness.ts";
+import { temporaryDirectory } from "../helpers/temporary-directory.ts";
+import { waitUntil } from "../helpers/wait-for.ts";
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
 import { inspectOpenShellCodexCommand } from "../fixtures/openshell-codex-command.ts";
 import { providerEndpointFixture } from "../fixtures/kubernetes-provider-endpoint.mjs";
@@ -106,6 +115,31 @@ test("verifier-only Codex refuses enabled plugins with API-key login before app-
   assert.equal(runtime.appServerStarts, 0);
   assert.equal(runtime.marker(), undefined);
   runtime.assertNativeScriptConsumed();
+});
+
+test("the OpenShell PAT launcher serves a disabled-only Agent without a plugin preparation session", (t) => {
+  const runtime = createCodexStartup(t, {
+    providerPat: true,
+    transportToken: "verifier",
+    environment: pluginRuntimeEnvironment({
+      kind: "codex",
+      selections: { "codex-plugin:linear@openai-curated-remote": { enabled: false } },
+    }),
+    native: [
+      login(),
+      probe([
+        { type: "turn.started" },
+        { type: "item.completed", item: { type: "agent_message", text: "READY" } },
+        { type: "turn.completed" },
+      ]),
+    ],
+  });
+  runtime.start();
+  runtime.assertNativeScriptConsumed();
+  // A preparation session would start a second, stdio app-server before the serving process.
+  assert.equal(runtime.appServerSpawns.length, 1);
+  assert.ok(runtime.appServerSpawns[0].args.includes("ws://0.0.0.0:4500"));
+  assert.ok(runtime.marker());
 });
 
 // Component conformance: scripted native output, real generated entrypoint and status handler.
@@ -1403,4 +1437,576 @@ test("the Codex model check classifier reads only error event messages, most spe
 
 test("the Codex model check classifier reads a bounded share of stdout events in linear time", () => {
   checkBoundedProbeEvents();
+});
+
+test("stagedHarnessSupervisor forwards direct template placeholders in toolData for Dedicated OpenClaw and merges with repository toolData", async (t) => {
+  const modelPlaceholder = `openshell:resolve:env:s${"a".repeat(64)}_OPENAI_API_KEY`;
+  const crmPlaceholder = `openshell:resolve:env:s${"b".repeat(64)}_OCE_SRC_CRM`;
+  const billingPlaceholder = "openshell:resolve:env:v1_BILLING_API_TOKEN";
+  const gitPlaceholder = `openshell:resolve:env:s${"c".repeat(64)}_GITHUB_TOKEN`;
+
+  const crmProjection = {
+    bindingRef: "credential_source:cs_crm",
+    environment: "CRM_API_TOKEN",
+    runtimeEnvironment: "OCE_SRC_CRM",
+    placeholder: { kind: "runtime" },
+    direct: true,
+  };
+
+  async function runScenario(
+    subtest,
+    { workerRepositories, forwardDirectPlaceholders, projections, activateEnv },
+  ) {
+    const home = await temporaryDirectory(subtest, "staged-direct-placeholder-");
+    const marker = join(home, "launch.json");
+    const launcher = stagedHarnessSupervisor(
+      [
+        process.execPath,
+        "-e",
+        `const fs = require("node:fs");
+        const marker = ${JSON.stringify(marker)};
+        fs.writeFileSync(marker + ".tmp", JSON.stringify({
+          model: process.env.OPENAI_API_KEY,
+          crm: process.env.CRM_API_TOKEN,
+          billing: process.env.BILLING_API_TOKEN,
+          workerExecution: process.env.OPENCLAW_NODE_WORKER_EXECUTION ?? null
+        }));
+        fs.renameSync(marker + ".tmp", marker);`,
+      ],
+      workerRepositories,
+      forwardDirectPlaceholders,
+    );
+    const supervisor = spawn(process.execPath, ["-e", launcher], {
+      env: {
+        HOME: home,
+        OPENCLAW_NODE_WORKER_EXECUTION: JSON.stringify({
+          toolData: { directCredentialPlaceholders: '{"INHERITED":"bad"}' },
+        }),
+      },
+      stdio: "ignore",
+    });
+    subtest.after(() => supervisor.kill());
+    await waitUntil(
+      "staged supervisor socket",
+      () => existsSync(join(home, ".oce-staged-harness.sock")),
+      5000,
+    );
+    const prepared = spawnSync(process.execPath, ["-e", STAGED_HARNESS_PREPARE], {
+      env: { HOME: home },
+      input: JSON.stringify(projections),
+    });
+    assert.equal(prepared.status, 0);
+    const activated = spawnSync(process.execPath, ["-e", STAGED_HARNESS_ACTIVATE], {
+      env: { HOME: home, ...activateEnv },
+    });
+    if (activated.status !== 0) {
+      assert.equal(activated.status, 1);
+      assert.equal(activated.stderr.toString(), "");
+      assert.equal(existsSync(marker), false);
+      return undefined;
+    }
+    await waitUntil("staged launch marker", () => existsSync(marker), 5000);
+    return JSON.parse(readFileSync(marker, "utf8"));
+  }
+
+  await t.test(
+    "Dedicated OpenClaw forwards deterministic directCredentialPlaceholders without repository",
+    async (sub) => {
+      const outcome = await runScenario(sub, {
+        workerRepositories: undefined,
+        forwardDirectPlaceholders: true,
+        projections: [
+          { bindingRef: "model", environment: "OPENAI_API_KEY", placeholder: { kind: "runtime" } },
+          crmProjection,
+          {
+            bindingRef: "credential_source:cs_billing",
+            environment: "BILLING_API_TOKEN",
+            placeholder: { kind: "runtime" },
+            direct: true,
+          },
+        ],
+        activateEnv: {
+          OPENAI_API_KEY: modelPlaceholder,
+          OCE_SRC_CRM: crmPlaceholder,
+          BILLING_API_TOKEN: billingPlaceholder,
+        },
+      });
+      assert.ok(outcome);
+      assert.equal(outcome.model, modelPlaceholder);
+      assert.equal(outcome.crm, crmPlaceholder);
+      assert.equal(outcome.billing, billingPlaceholder);
+      assert.deepEqual(JSON.parse(outcome.workerExecution), {
+        toolData: {
+          directCredentialPlaceholders: JSON.stringify({
+            BILLING_API_TOKEN: billingPlaceholder,
+            CRM_API_TOKEN: crmPlaceholder,
+          }),
+        },
+      });
+    },
+  );
+
+  await t.test(
+    "Dedicated OpenClaw merges repository and directCredentialPlaceholders cleanly",
+    async (sub) => {
+      const outcome = await runScenario(sub, {
+        workerRepositories: ["acme/demo"],
+        forwardDirectPlaceholders: true,
+        projections: [
+          {
+            bindingRef: "repository",
+            environment: "GITHUB_TOKEN",
+            placeholder: { kind: "runtime" },
+          },
+          crmProjection,
+        ],
+        activateEnv: {
+          GITHUB_TOKEN: gitPlaceholder,
+          OCE_SRC_CRM: crmPlaceholder,
+        },
+      });
+      assert.ok(outcome);
+      assert.equal(Object.hasOwn(outcome, "model"), false);
+      assert.equal(Object.hasOwn(outcome, "billing"), false);
+      assert.deepEqual(JSON.parse(outcome.workerExecution), {
+        gitConfigFile: "/usr/local/lib/oce/openshell-worker.gitconfig",
+        toolData: {
+          gitRepositories: "acme/demo",
+          gitPlaceholder,
+          directCredentialPlaceholders: JSON.stringify({
+            CRM_API_TOKEN: crmPlaceholder,
+          }),
+        },
+      });
+    },
+  );
+
+  await t.test(
+    "Dedicated Codex omits OPENCLAW_NODE_WORKER_EXECUTION for direct placeholders",
+    async (sub) => {
+      const outcome = await runScenario(sub, {
+        workerRepositories: undefined,
+        forwardDirectPlaceholders: false,
+        projections: [crmProjection],
+        activateEnv: { OCE_SRC_CRM: crmPlaceholder },
+      });
+      assert.ok(outcome);
+      assert.equal(outcome.crm, crmPlaceholder);
+      assert.equal(Object.hasOwn(outcome, "model"), false);
+      assert.equal(Object.hasOwn(outcome, "billing"), false);
+      assert.equal(outcome.workerExecution, null);
+    },
+  );
+
+  for (const { name, projections, activateEnv } of [
+    {
+      name: "reserved model environment",
+      projections: [
+        {
+          ...crmProjection,
+          environment: "OPENAI_API_KEY",
+          runtimeEnvironment: undefined,
+        },
+      ],
+      activateEnv: { OPENAI_API_KEY: modelPlaceholder },
+    },
+    {
+      name: "reserved runtime prefix",
+      projections: [{ ...crmProjection, environment: "OPENCLAW_SECRET_TOKEN" }],
+      activateEnv: { OCE_SRC_CRM: crmPlaceholder },
+    },
+    {
+      name: "duplicate environment",
+      projections: [crmProjection, { ...crmProjection, bindingRef: "credential_source:cs_crm_2" }],
+      activateEnv: { OCE_SRC_CRM: crmPlaceholder },
+    },
+    {
+      name: "non-runtime placeholder",
+      projections: [
+        {
+          ...crmProjection,
+          runtimeEnvironment: undefined,
+          placeholder: { kind: "proxy", value: "raw-secret" },
+        },
+      ],
+      activateEnv: {},
+    },
+    {
+      name: "swapped placeholder suffix for aliased projection",
+      projections: [crmProjection],
+      activateEnv: { OCE_SRC_CRM: billingPlaceholder },
+    },
+    {
+      name: "swapped placeholder suffix for unaliased projection",
+      projections: [
+        {
+          bindingRef: "credential_source:cs_billing",
+          environment: "BILLING_API_TOKEN",
+          placeholder: { kind: "runtime" },
+          direct: true,
+        },
+      ],
+      activateEnv: { BILLING_API_TOKEN: crmPlaceholder },
+    },
+    ...[
+      "CREDSD_TOKEN",
+      "PATH",
+      "LD_PRELOAD",
+      "NODE_OPTIONS",
+      "HTTP_PROXY",
+      "HTTPS_PROXY",
+      "APP_TOKEN_SHA",
+    ].map((blocked) => ({
+      name: `denylisted direct environment ${blocked}`,
+      projections: [
+        {
+          bindingRef: `credential_source:cs_${blocked.toLowerCase()}`,
+          environment: blocked,
+          runtimeEnvironment: "OCE_SRC_BLOCKED",
+          placeholder: { kind: "runtime" },
+          direct: true,
+        },
+      ],
+      activateEnv: { OCE_SRC_BLOCKED: "openshell:resolve:env:v1_OCE_SRC_BLOCKED" },
+    })),
+  ]) {
+    await t.test(`Dedicated OpenClaw refuses a direct projection with ${name}`, async (sub) => {
+      const outcome = await runScenario(sub, {
+        forwardDirectPlaceholders: true,
+        projections,
+        activateEnv,
+      });
+      assert.ok(outcome === undefined);
+    });
+  }
+});
+
+test("OpenShell Dedicated Codex forwards direct credential placeholders through shell_environment_policy.set without exposing secrets or reserved vars", async (t) => {
+  const modelPlaceholder = `openshell:resolve:env:s${"a".repeat(64)}_OPENAI_API_KEY`;
+  const partnerPlaceholder = `openshell:resolve:env:s${"b".repeat(64)}_OCE_SRC_PARTNER`;
+  const billingPlaceholder = "openshell:resolve:env:v1_BILLING_SECRET_KEY";
+  const codexAccountPlaceholder = `openshell:resolve:env:s${"c".repeat(64)}_CODEX_ACCESS_TOKEN`;
+
+  await t.test(
+    "stagedHarnessSupervisor in codex mode exports validated direct placeholders in OPENCLAW_SHELL_DIRECT_PLACEHOLDERS and omits OPENCLAW_NODE_WORKER_EXECUTION",
+    async (sub) => {
+      const home = await temporaryDirectory(sub, "staged-codex-direct-");
+      const marker = join(home, "launch.json");
+      const launcher = stagedHarnessSupervisor(
+        [
+          process.execPath,
+          "-e",
+          `const fs = require("node:fs");
+          const marker = ${JSON.stringify(marker)};
+          fs.writeFileSync(marker + ".tmp", JSON.stringify({
+            model: process.env.OPENAI_API_KEY,
+            partner: process.env.PARTNER_API_TOKEN,
+            billing: process.env.BILLING_SECRET_KEY,
+            directShellEnv: process.env[${JSON.stringify(CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT)}] ?? null,
+            workerExecution: process.env.OPENCLAW_NODE_WORKER_EXECUTION ?? null
+          }));
+          fs.renameSync(marker + ".tmp", marker);`,
+        ],
+        undefined,
+        "codex",
+      );
+      const supervisor = spawn(process.execPath, ["-e", launcher], {
+        env: {
+          HOME: home,
+          OPENCLAW_NODE_WORKER_EXECUTION: JSON.stringify({ inherited: true }),
+          [CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT]: JSON.stringify({ INHERITED: "bad" }),
+        },
+        stdio: "ignore",
+      });
+      sub.after(() => supervisor.kill());
+      await waitUntil(
+        "staged codex supervisor socket",
+        () => existsSync(join(home, ".oce-staged-harness.sock")),
+        5000,
+      );
+      const prepared = spawnSync(process.execPath, ["-e", STAGED_HARNESS_PREPARE], {
+        env: { HOME: home },
+        input: JSON.stringify([
+          { bindingRef: "model", environment: "OPENAI_API_KEY", placeholder: { kind: "runtime" } },
+          {
+            bindingRef: "credential_source:cs_partner",
+            environment: "PARTNER_API_TOKEN",
+            runtimeEnvironment: "OCE_SRC_PARTNER",
+            placeholder: { kind: "runtime" },
+            direct: true,
+          },
+          {
+            bindingRef: "credential_source:cs_billing",
+            environment: "BILLING_SECRET_KEY",
+            placeholder: { kind: "runtime" },
+            direct: true,
+          },
+        ]),
+      });
+      assert.equal(prepared.status, 0);
+      const activated = spawnSync(process.execPath, ["-e", STAGED_HARNESS_ACTIVATE], {
+        env: {
+          HOME: home,
+          OPENAI_API_KEY: modelPlaceholder,
+          OCE_SRC_PARTNER: partnerPlaceholder,
+          BILLING_SECRET_KEY: billingPlaceholder,
+        },
+      });
+      assert.equal(activated.status, 0);
+      await waitUntil("staged codex launch marker", () => existsSync(marker), 5000);
+      const outcome = JSON.parse(readFileSync(marker, "utf8"));
+      assert.equal(outcome.model, modelPlaceholder);
+      assert.equal(outcome.partner, partnerPlaceholder);
+      assert.equal(outcome.billing, billingPlaceholder);
+      assert.equal(outcome.workerExecution, null);
+      assert.deepEqual(JSON.parse(outcome.directShellEnv), {
+        BILLING_SECRET_KEY: billingPlaceholder,
+        PARTNER_API_TOKEN: partnerPlaceholder,
+      });
+
+      // Verify codex mode refuses reserved/denylisted direct projections too.
+      const deniedHome = await temporaryDirectory(sub, "staged-codex-direct-denied-");
+      const deniedMarker = join(deniedHome, "denied.json");
+      const deniedLauncher = stagedHarnessSupervisor(
+        [
+          process.execPath,
+          "-e",
+          `require("node:fs").writeFileSync(${JSON.stringify(deniedMarker)}, "bad")`,
+        ],
+        undefined,
+        "codex",
+      );
+      const deniedSup = spawn(process.execPath, ["-e", deniedLauncher], {
+        env: { HOME: deniedHome },
+        stdio: "ignore",
+      });
+      sub.after(() => deniedSup.kill());
+      await waitUntil(
+        "denied codex supervisor socket",
+        () => existsSync(join(deniedHome, ".oce-staged-harness.sock")),
+        5000,
+      );
+      assert.equal(
+        spawnSync(process.execPath, ["-e", STAGED_HARNESS_PREPARE], {
+          env: { HOME: deniedHome },
+          input: JSON.stringify([
+            {
+              bindingRef: "credential_source:cs_bad",
+              environment: "OPENAI_API_KEY",
+              placeholder: { kind: "runtime" },
+              direct: true,
+            },
+          ]),
+        }).status,
+        0,
+      );
+      assert.equal(
+        spawnSync(process.execPath, ["-e", STAGED_HARNESS_ACTIVATE], {
+          env: { HOME: deniedHome, OPENAI_API_KEY: modelPlaceholder },
+        }).status,
+        1,
+      );
+      assert.equal(existsSync(deniedMarker), false);
+    },
+  );
+
+  await t.test(
+    "codex app-server receives shell_environment_policy.set only for admitted direct placeholders and never for model, account, or proxy vars",
+    (sub) => {
+      const readyTurn = probe([
+        { type: "turn.started" },
+        { type: "item.completed", item: { type: "agent_message", text: "READY" } },
+        { type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } },
+      ]);
+      const entrypoint = codexLaunchEntrypoint({
+        providerOwned: true,
+        protected: false,
+        openShellProgram: "ordinary",
+        directCredentialShellEnv: true,
+      });
+      const runtime = createCodexStartup(sub, {
+        native: [login(), readyTurn],
+        environment: {
+          HTTPS_PROXY: "http://127.0.0.1:3128",
+          GITHUB_TOKEN: `openshell:resolve:env:s${"d".repeat(64)}_GITHUB_TOKEN`,
+          PARTNER_API_TOKEN: partnerPlaceholder,
+          BILLING_SECRET_KEY: billingPlaceholder,
+          [CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT]: JSON.stringify({
+            PARTNER_API_TOKEN: partnerPlaceholder,
+            BILLING_SECRET_KEY: billingPlaceholder,
+          }),
+        },
+      });
+      runtime.start(entrypoint);
+      runtime.assertNativeScriptConsumed();
+      assert.equal(runtime.probeSpawns.length, 1);
+      assert.equal(Object.hasOwn(runtime.probeSpawns[0].env, "PARTNER_API_TOKEN"), false);
+      assert.equal(Object.hasOwn(runtime.probeSpawns[0].env, "BILLING_SECRET_KEY"), false);
+      assert.equal(
+        Object.hasOwn(runtime.probeSpawns[0].env, CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT),
+        false,
+      );
+      assert.equal(runtime.appServerSpawns.length, 1);
+      const [{ args, env }] = runtime.appServerSpawns;
+      const setArgs = args.flatMap((argument, index) =>
+        argument.startsWith("shell_environment_policy.set.") ? [args[index - 1], argument] : [],
+      );
+      assert.ok(
+        setArgs.includes(
+          "shell_environment_policy.set.BILLING_SECRET_KEY=" + JSON.stringify(billingPlaceholder),
+        ),
+      );
+      assert.ok(
+        setArgs.includes(
+          "shell_environment_policy.set.PARTNER_API_TOKEN=" + JSON.stringify(partnerPlaceholder),
+        ),
+      );
+      // Verify deterministic sorted order (BILLING_SECRET_KEY before PARTNER_API_TOKEN)
+      assert.ok(
+        args.indexOf(
+          "shell_environment_policy.set.BILLING_SECRET_KEY=" + JSON.stringify(billingPlaceholder),
+        ) <
+          args.indexOf(
+            "shell_environment_policy.set.PARTNER_API_TOKEN=" + JSON.stringify(partnerPlaceholder),
+          ),
+      );
+      // Critical invariants: model, account, proxy, and internal transport vars stay out.
+      for (const forbidden of [
+        "OPENAI_API_KEY",
+        "CODEX_ACCESS_TOKEN",
+        "GITHUB_TOKEN",
+        "HTTPS_PROXY",
+        CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT,
+      ]) {
+        assert.equal(
+          args.some((arg) => arg.includes(`shell_environment_policy.set.${forbidden}=`)),
+          false,
+          `${forbidden} must never enter shell_environment_policy.set`,
+        );
+      }
+      assert.equal(
+        args.some((arg) => arg.includes("ignore_default_excludes")),
+        false,
+        "the launch leaves ignore_default_excludes at the Codex default (true in 0.164.0)",
+      );
+      assert.equal(
+        Object.hasOwn(env, CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT),
+        false,
+        "internal transport env var must be removed before spawning codex app-server",
+      );
+    },
+  );
+
+  await t.test(
+    "codex app-server refuses tampered or non-placeholder direct shell environment entries before spawning",
+    (sub) => {
+      const readyTurn = probe([
+        { type: "turn.started" },
+        { type: "item.completed", item: { type: "agent_message", text: "READY" } },
+        { type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } },
+      ]);
+      const entrypoint = codexLaunchEntrypoint({
+        providerOwned: true,
+        protected: false,
+        openShellProgram: "ordinary",
+        directCredentialShellEnv: true,
+      });
+      for (const [label, extraEnv] of [
+        [
+          "reserved OPENAI_API_KEY",
+          {
+            [CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT]: JSON.stringify({
+              OPENAI_API_KEY: modelPlaceholder,
+            }),
+          },
+        ],
+        [
+          "reserved CODEX_ACCESS_TOKEN",
+          {
+            [CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT]: JSON.stringify({
+              CODEX_ACCESS_TOKEN: codexAccountPlaceholder,
+            }),
+          },
+        ],
+        [
+          "raw non-placeholder secret value",
+          {
+            PARTNER_API_TOKEN: "sk-real-secret-value-123456",
+            [CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT]: JSON.stringify({
+              PARTNER_API_TOKEN: "sk-real-secret-value-123456",
+            }),
+          },
+        ],
+        [
+          "TOML injection key name",
+          {
+            "FOO.BAR": partnerPlaceholder,
+            [CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT]: JSON.stringify({
+              "FOO.BAR": partnerPlaceholder,
+            }),
+          },
+        ],
+        [
+          "mismatched process.env value",
+          {
+            PARTNER_API_TOKEN: billingPlaceholder,
+            [CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT]: JSON.stringify({
+              PARTNER_API_TOKEN: partnerPlaceholder,
+            }),
+          },
+        ],
+      ]) {
+        const runtime = createCodexStartup(sub, {
+          native: [login(), readyTurn],
+          environment: extraEnv,
+        });
+        assert.throws(
+          () => runtime.start(entrypoint),
+          /Invalid direct credential shell environment/,
+          label,
+        );
+        assert.equal(runtime.appServerSpawns.length, 0, label);
+      }
+    },
+  );
+
+  await t.test(
+    "staged Codex account launch with directCredentialShellEnv fits the native command limit and without direct bindings omits the helper",
+    () => {
+      const withoutDirect = codexLaunchEntrypoint({
+        providerOwned: true,
+        protected: false,
+        openShellProgram: "account",
+        withNode: true,
+        workspaceSetup: false,
+      });
+      assert.equal(withoutDirect.includes(CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT), false);
+      const withDirect = codexLaunchEntrypoint({
+        providerOwned: true,
+        protected: false,
+        openShellProgram: "account",
+        withNode: true,
+        workspaceSetup: false,
+        directCredentialShellEnv: true,
+      });
+      const launch = sandboxCommand(
+        [...RUNTIME_WRAPPER_COMMAND, ...nodeProgramArguments(withDirect)],
+        [],
+        true,
+        "chatgptAuthTokens",
+        undefined,
+      );
+      const staged = sandboxCommand(
+        [
+          ...RUNTIME_WRAPPER_COMMAND,
+          ...nodeProgramArguments(stagedHarnessSupervisor(launch, undefined, "codex")),
+        ],
+        [],
+        true,
+        "api_key",
+        undefined,
+      );
+      assert.ok(Buffer.byteLength(JSON.stringify(staged)) <= 65_536);
+    },
+  );
 });

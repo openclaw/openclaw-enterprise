@@ -75,6 +75,13 @@ full Gateway Routing lane. To focus it, use the commands above with
 `tests/integration/native-profile-upgrade-k3d-real.test.ts` as `file` and a new state path.
 A selected run must pass without skips. Missing baseline inputs fail preparation.
 
+If this case fails in Full Integration, open `gateway-routing.json` in
+`attempt-<attempt>-full-results-gateway-routing`. For the failed case,
+`files[].tests[].error.diagnostic.stage`, when present, names the last stage
+the test entered. A failure before the first checkpoint, a teardown failure,
+or a test-runner timeout has no stage. The job log and the separate diagnostics
+artifact omit this field.
+
 Preparation builds the previous controller and runtime from the detached source
 `28593a5b76bbb2afaf86ae2972853fd5d734b0ff`, the native-profile feature's first
 parent on main, using the checkout's object store and upstream Node binaries.
@@ -150,7 +157,7 @@ and browser-key headers. HTTP and WebSocket administrative operations must
 still fail. Reconnect and replacement of the test Agent's Gateway Pod with
 retained storage must preserve both profiles and their attribution.
 
-Related `native-admin-k3d-real.test.mjs` cases cover administrator access, Agent
+Related `native-admin-k3d-real.test.ts` cases cover administrator access, Agent
 boundaries, workspace persistence, and dedicated redeployment. They require
 withdrawal to close the affected real stream within 30 seconds while another
 person completes a model turn. Regrant as an operator must retain the profile
