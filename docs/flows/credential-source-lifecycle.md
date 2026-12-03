@@ -243,20 +243,4 @@ For retry failures, check the audit and `credential.resolution_failed` or `crede
 
 - 2026-12-02 01:03: Distinguish model Template approval from the OpenShell HEAD check for Plugin reads. (authoring-run/7a73c64c-33e4-4a1c-9a7f-66e264012154 - 838ec3f027c91a84615b33f7f358c2add3d2fec9)
 
-- 2026-12-01 19:46: Recheck public routes, recipients and versions during delivery. (authoring-run/215bced1-c355-48c1-993c-b9bf0b0257fc - fd5603e33e4e56df29ca4ebd944c0a7bbe650034)
-
-- 2026-12-01 13:55: Document OpenShell and Strands Box direct Template delivery, `HEAD` deny rules, static env isolation, OAuth hot-reload, and renewal checks.
-
-- 2026-12-01 19:44: Check that the selected Template versions were current together. (authoring-run/2fb279e1-b5be-40fa-b186-7d6427699eea - d5c79f182af7c0433248562f00370c478e5df823)
-
-- 2026-12-01 19:31: Check model Template versions. (authoring-run/c448e5dd-0e62-4da9-a453-19e3e8bf47b9 - b0c2443501edaa95cab35a2506ba73bd905c6b49)
-
-- 2026-12-01 19:12: Distinguish Template admission from whole-Agent grants. (authoring-run/3bc4e7cf-4800-4f1d-8562-da2aa8c04d2b - 31fc7480fd7f7a6d378938f41959ef417135a58e)
-
-- 2026-12-01 18:43: Clarify Plugin HEAD coverage and direct Source admission. (authoring-run/1260974e-b0f3-400d-90f0-83052b0db30f - 5ec377898f4d85f6e69f18cf2671a56e6f6e1371)
-
-- 2026-12-01 18:34: Check HEAD on manual OAuth Plugin reads. (authoring-run/45787d12-90c0-4770-80a2-b6254774e5cd - c75fc2d18ec32c5bc1ffddf214fc1b615a56e1d4)
-
-- 2026-12-01 13:30: Document direct Template-associated Source admission, normalized Configuration environment collision checks, Dedicated OpenClaw `OPENCLAW_WORKER_TOOL_DATA` placeholder forwarding, and the current Driver refusal boundary.
-
 Earlier entries are preserved in [credential source lifecycle documentation history](credential-source-lifecycle/history.md).

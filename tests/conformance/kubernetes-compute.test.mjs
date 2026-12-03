@@ -2002,7 +2002,7 @@ test("staged standalone driver reconfiguration refuses launch of older revisions
     bindingRef: "model-reconfig",
     sourceRef: { kind: "credential_source", namespaceId: tenant.id, id: auth.sourceId },
     consumer: { kind: "model", providerId: "openai" },
-    projection: { environment: "OPENAI_API_KEY", presentation: "bearer" },
+    projection: { environment: "OPENAI_API_KEY" },
   };
   const projection = {
     bindingRef: binding.bindingRef,
@@ -2116,7 +2116,12 @@ test("staged standalone driver reconfiguration refuses launch of older revisions
         allowed: [{ binary: grant.binary, host: grant.host, ports: grant.ports }],
       },
       bindings: [binding],
-      injectionPolicies: [{ bindingRef: binding.bindingRef, allowedRequests: [request] }],
+      injectionPolicies: [
+        {
+          bindingRef: binding.bindingRef,
+          allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
+        },
+      ],
     },
   };
   const { driver, gatewayName, key, markReady, objects, clients, prepare, read, revision } =

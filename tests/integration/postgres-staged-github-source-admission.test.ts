@@ -3428,7 +3428,7 @@ test(
     assert.deepEqual(
       admitted.injectionPolicies.find(({ bindingRef }) => bindingRef === direct?.bindingRef)
         ?.allowedRequests,
-      [curlGet("/user")],
+      [{ ...curlGet("/user"), presentation: { header: "authorization" } }],
     );
     assert.equal(
       secondRevisions[0]!.credentialDeployment?.bindings.find(
