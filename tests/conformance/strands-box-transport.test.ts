@@ -11,7 +11,7 @@ import test, { type TestContext } from "node:test";
 import { createServer as createTcpServer, connect, type Server, Socket } from "node:net";
 import { PassThrough } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
-import { randomUUID, createHash } from "node:crypto";
+import { randomUUID, createHash, createHmac } from "node:crypto";
 import {
   framed,
   openGatewayChannel,
@@ -27,6 +27,7 @@ import {
 import { connect as tlsConnect } from "node:tls";
 import { bindReservedPortInProcess, reservePort } from "../helpers/available-port.ts";
 import { writeCommand } from "../helpers/fake-commands.ts";
+import { socketDirectory } from "../helpers/socket-directory.ts";
 import { requireStockVersion } from "../../deploy/runtime/strands-box/stock-guard.mjs";
 import { harnessTlsFixture } from "../helpers/harness-tls.ts";
 import {
@@ -34,6 +35,10 @@ import {
   connectStockControl,
   pipeStockBox,
 } from "../../deploy/runtime/strands-box/stock-launch-transport.mjs";
+import {
+  holdStockCredentials,
+  holdStockKey,
+} from "../../deploy/runtime/strands-box/stock-stage.mjs";
 import { nativeStatus } from "../../deploy/runtime/strands-box/status.mjs";
 import {
   readWorkspaceOutcome,
@@ -73,12 +78,45 @@ function tcpPort(server: Pick<Server, "address">): number {
   return address.port;
 }
 
-async function supervisor(t: TestContext, heldStatus?: (probePath: string) => Promise<unknown>) {
-  const tls = await harnessTlsFixture(t);
-  const probePath = join(tls.directory, "probe.sock");
+async function testSocketPath(t: TestContext, name: string) {
+  return join(await socketDirectory(t, "box-", { longest: name }), name);
+}
+
+async function controlPair(
+  t: TestContext,
+  tls: Awaited<ReturnType<typeof harnessTlsFixture>>,
+  name: string,
+) {
+  const path = await testSocketPath(t, name);
+  const [listener, launcher] = await Promise.all([
+    acceptStockControl(tls.cert, path, tls.certPath),
+    connectStockControl(path),
+  ]);
+  t.after(() => {
+    listener.destroy();
+    launcher.destroy();
+  });
+  return { listener, launcher };
+}
+
+async function supervisor(
+  t: TestContext,
+  options?: {
+    staged?: {
+      tls: Awaited<ReturnType<typeof harnessTlsFixture>>;
+      control: Socket;
+      target: { configurationId: string; sourceId: string };
+    };
+    heldStatus?: (probePath: string) => Promise<unknown>;
+  },
+) {
+  const staged = options?.staged;
+  const heldStatus = options?.heldStatus;
+  const tls = staged?.tls ?? (await harnessTlsFixture(t));
+  const probePath = await testSocketPath(t, "probe.sock");
   const reader = new PassThrough();
   const writer = new PassThrough();
-  const token = randomUUID();
+  const token: string = randomUUID();
   const frames: Frame[] = [];
   writer.on("data", (data: unknown) => {
     assert.ok(Buffer.isBuffer(data));
@@ -110,11 +148,13 @@ async function supervisor(t: TestContext, heldStatus?: (probePath: string) => Pr
       statusPort: 0,
       revisionId: "test-revision",
       transportHash: createHash("sha256").update(token).digest("hex"),
-      gateway: { host: "127.0.0.1", port: tcpPort(gateway) },
+      ...(staged
+        ? { stockTransport: true, stockStaged: staged.target }
+        : { gateway: { host: "127.0.0.1", port: tcpPort(gateway) } }),
     },
     {
-      reader: heldStatus ? undefined : reader,
-      writer: heldStatus ? undefined : writer,
+      reader: heldStatus ? undefined : (staged?.control ?? reader),
+      writer: heldStatus ? undefined : (staged?.control ?? writer),
       tls,
       probePath,
       status: heldStatus ? () => heldStatus(probePath) : async () => ({ state: "starting" }),
@@ -146,24 +186,30 @@ async function supervisor(t: TestContext, heldStatus?: (probePath: string) => Pr
     await accepted;
     return socket;
   }
-  async function diagnostic(path = "/revisions/test-revision/readiness") {
+  async function diagnostic(
+    path = "/revisions/test-revision/readiness",
+    { listener = serving.diagnostics, bearer = token, allowHalfOpen = false } = {},
+  ) {
     const tlsOptions = {
       host: "127.0.0.1",
-      port: tcpPort(serving.diagnostics),
+      port: tcpPort(listener),
       servername: "localhost",
       ca: tls.caBundle,
-      allowHalfOpen: true,
+      allowHalfOpen,
     };
     const socket = tlsConnect(tlsOptions);
     t.after(() => socket.destroy());
     const ended = once(socket, "end");
-    let response = "";
-    socket.on("data", (data: Buffer) => (response += data.toString()));
+    const chunks: Buffer[] = [];
+    socket.on("data", (chunk: unknown) => {
+      assert.ok(Buffer.isBuffer(chunk));
+      chunks.push(chunk);
+    });
     socket.write(
-      `GET ${path} HTTP/1.1\r\nAuthorization: Bearer ${token}\r\nConnection: upgrade\r\nUpgrade: websocket\r\n\r\n`,
+      `GET ${path} HTTP/1.1\r\nAuthorization: Bearer ${bearer}\r\nConnection: upgrade\r\nUpgrade: websocket\r\n\r\n`,
     );
     await ended;
-    return response;
+    return Buffer.concat(chunks).toString();
   }
   async function pendingHandshake(listener: Server) {
     const accepted = once(listener, "connection");
@@ -229,7 +275,7 @@ test(
     const { diagnostic, frames } = await supervisor(t);
     // Leave each client's write half open past the listener's capacity.
     for (let i = 0; i <= PROBE_CHANNELS; i++) {
-      assert.match(await diagnostic(), /200 OK[\s\S]*starting/u);
+      assert.match(await diagnostic(undefined, { allowHalfOpen: true }), /200 OK[\s\S]*starting/u);
     }
     assert.match(await diagnostic("/"), /404 Not Found/u);
     assert.equal(frames.length, 0);
@@ -982,9 +1028,9 @@ test(
   "stock control connection honors AbortSignal without waiting for timeout",
   { timeout: 5000 },
   async (t) => {
-    const directory = await mkdtemp(join(tmpdir(), "stock-abort-"));
-    t.after(() => rm(directory, { recursive: true, force: true }));
-    const path = join(directory, "missing-control.sock");
+    const missing = "missing-control.sock";
+    const directory = await socketDirectory(t, "stock-abort-", { longest: missing });
+    const path = join(directory, missing);
 
     const preAborted = new AbortController();
     const initialCause = new Error("already stopped");
@@ -1435,7 +1481,7 @@ test(
   async (t) => {
     const directory = await mkdtemp(join(tmpdir(), "stock-"));
     t.after(() => rm(directory, { recursive: true, force: true }));
-    const path = join(directory, "control.sock");
+    const path = await testSocketPath(t, "control.sock");
     const receipt = join(directory, "certificate");
     const { cert } = await harnessTlsFixture(t);
     const waiting = acceptStockControl(cert, path, receipt, 3000);
@@ -1463,7 +1509,7 @@ test(
 test("a missing pin or a replacement Pod cannot activate stock control", async (t) => {
   const first = await harnessTlsFixture(t);
   const replacement = await harnessTlsFixture(t);
-  const path = join(first.directory, "control.sock");
+  const path = await testSocketPath(t, "control.sock");
   const receipt = join(first.directory, "receipt");
   await assert.rejects(acceptStockControl(first.cert, path, receipt, 10), /receipt timed out/u);
   await writeFile(receipt, first.cert);
@@ -1499,14 +1545,95 @@ test("stock bootstrap refuses missing or overridden placeholders without logging
     assert.equal(child.stdout, "");
   }
 });
+test(
+  "only Worker diagnostics expose held versions and a fresh challenge on the pinned control channel",
+  { timeout: 10000 },
+  async (t) => {
+    const tls = await harnessTlsFixture(t);
+    const { directory } = tls;
+    const { listener, launcher } = await controlPair(t, tls, "control.sock");
+    const target = { sourceId: `cs_${randomUUID()}`, configurationId: `cfg_${randomUUID()}` };
+    const owner = {
+      configurationId: target.configurationId,
+      podUid: randomUUID(),
+      sandboxId: randomUUID(),
+    };
+    const delivery = { sourceId: target.sourceId, version: randomUUID(), value: randomUUID() };
+    const { diagnostic, server } = await supervisor(t, {
+      staged: { tls, control: listener, target },
+    });
+    const route = "/revisions/test-revision/readiness";
+    const status = async () => {
+      const response = await diagnostic(route);
+      assert.match(response, /200 OK/u);
+      assert.equal(response.includes(delivery.value), false);
+      return JSON.parse(response.split("\r\n\r\n")[1]!) as {
+        state: string;
+        staged?: {
+          released: boolean;
+          challenge: string;
+          materialProof: string;
+          configHash: string;
+          policyHash: string;
+          versions: Record<string, string>;
+        };
+      };
+    };
+    assert.deepEqual(await status(), { state: "starting" });
+    const materialPath = join(directory, "material.json");
+    const releasePath = join(directory, "release");
+    const hold = (control: Socket) =>
+      holdStockKey(control, target, owner.podUid, "config", "policy", materialPath, releasePath);
+    const proofKey = createHash("sha256").update(randomUUID()).digest("hex");
+    await writeFile(materialPath, JSON.stringify({ ...owner, proofKey, deliveries: [delivery] }));
+    const stagedRecord = once(listener, "data");
+    const pending = hold(launcher);
+    await stagedRecord;
+    assert.match(await diagnostic(route, { listener: server }), /404 Not Found/u);
+    assert.match(await diagnostic(route, { bearer: "wrong" }), /401 Unauthorized/u);
+    assert.match(await diagnostic("/", { listener: server }), /503 Service Unavailable/u);
+    const { staged } = await status();
+    assert.ok(staged);
+    const { released, materialProof, ...receipt } = staged;
+    assert.match(materialProof, /^[a-f0-9]{64}$/u);
+    assert.equal(released, false);
+    assert.match(receipt.challenge, /^[a-f0-9]{64}$/u);
+    assert.equal(receipt.configHash, createHash("sha256").update("config").digest("hex"));
+    assert.equal(receipt.policyHash, createHash("sha256").update("policy").digest("hex"));
+    assert.deepEqual(receipt.versions, { [target.sourceId]: delivery.version });
+    const releasedRecord = once(listener, "data");
+    await writeFile(releasePath, JSON.stringify({ ...owner, ...receipt }));
+    assert.equal(await pending, delivery.value);
+    await releasedRecord;
+    // Release alone cannot assert native readiness. Workload frames cannot change the receipt.
+    assert.deepEqual(await status(), {
+      state: "starting",
+      staged: { ...receipt, materialProof, released: true },
+    });
+    const closed = once(server, "close");
+    launcher.write(JSON.stringify(receipt) + "\n");
+    await closed;
+
+    // Even a fresh control connection with the same files cannot replay the first release.
+    const { launcher: nextLauncher } = await controlPair(t, tls, "next.sock");
+    await assert.rejects(hold(nextLauncher), /Invalid stock Strands Box release/u);
+    for (const invalid of [
+      { ...owner, deliveries: [delivery] },
+      { ...owner, proofKey, podUid: randomUUID(), deliveries: [delivery] },
+      { ...owner, proofKey, deliveries: [{ ...delivery, sourceId: randomUUID() }] },
+      { ...owner, proofKey, deliveries: [{ ...delivery, expiresAt: Date.now() + 3600000 }] },
+    ]) {
+      await writeFile(materialPath, JSON.stringify(invalid));
+      await assert.rejects(hold(nextLauncher), /Invalid stock Strands Box delivery/u);
+    }
+  },
+);
 
 test(
   "Strands workspace outcome accepts held baseline, migration, and state-lock checks and rejects invalid payloads",
   { timeout: 5000 },
   async (t) => {
-    const directory = await mkdtemp(join(tmpdir(), "strands-outcome-"));
-    t.after(() => rm(directory, { recursive: true, force: true }));
-    const socketPath = join(directory, "outcome.sock");
+    const socketPath = await testSocketPath(t, "outcome.sock");
     let payload = "";
     const server = createTcpServer((socket) => {
       socket.end(payload);
@@ -1531,7 +1658,9 @@ test(
     }
     payload = JSON.stringify(held);
     const startupFailure: unknown = await readWorkspaceOutcome(socketPath);
-    const harness = await supervisor(t, (path) => nativeStatus(path, startupFailure));
+    const harness = await supervisor(t, {
+      heldStatus: (path) => nativeStatus(path, startupFailure),
+    });
     const [headers, body] = (await harness.diagnostic()).split("\r\n\r\n");
     assert.ok(headers && body);
     assert.match(headers, /^HTTP\/1\.1 200 OK/u);
@@ -1564,5 +1693,226 @@ test(
 
     payload = "x".repeat(1025);
     await assert.rejects(readWorkspaceOutcome(socketPath), /Invalid workspace outcome size/u);
+  },
+);
+
+test(
+  "stock staging routes direct static and rotating Sources to credsd, binds multi-static materialProof, and inner.mjs enforces phantoms",
+  { timeout: 10000 },
+  async (t) => {
+    const tls = await harnessTlsFixture(t);
+    const { directory } = tls;
+    const modelSourceId = `cs_${randomUUID()}`;
+    const staticDirectId = `cs_${randomUUID()}`;
+    const oauthDirectId = `cs_${randomUUID()}`;
+    const configurationId = `cfg_${randomUUID()}`;
+    const target = {
+      sourceId: modelSourceId,
+      configurationId,
+      sources: [
+        {
+          sourceId: modelSourceId,
+          bindingRef: "model",
+          environment: "OPENAI_API_KEY",
+          presentation: "bearer",
+          rotating: false,
+        },
+        {
+          sourceId: staticDirectId,
+          bindingRef: `credential_source:${staticDirectId}`,
+          environment: "STRIPE_API_KEY",
+          presentation: "bearer",
+          rotating: false,
+          credsd: ["api_0"],
+        },
+        {
+          sourceId: oauthDirectId,
+          bindingRef: `credential_source:${oauthDirectId}`,
+          environment: "LINEAR_TOKEN",
+          presentation: "bearer",
+          rotating: true,
+          credsd: ["api_1"],
+        },
+      ],
+    };
+    const owner = { configurationId, podUid: randomUUID(), sandboxId: randomUUID() };
+    const modelDelivery = {
+      sourceId: modelSourceId,
+      version: "model-v1",
+      value: "sk-model-synthetic-value-1234",
+    };
+    const staticDelivery = {
+      sourceId: staticDirectId,
+      version: "stripe-v1",
+      value: "sk-stripe-synthetic-value-5678",
+    };
+    const oauthDelivery = {
+      sourceId: oauthDirectId,
+      version: "linear-v1",
+      value: "lin-oauth-synthetic-value-9012",
+      expiresAt: "2026-12-01T02:00:00.000Z",
+    };
+    const { listener, launcher } = await controlPair(t, tls, "direct-control.sock");
+    const { diagnostic } = await supervisor(t, {
+      staged: { tls, control: listener, target },
+    });
+    const materialPath = join(directory, "direct-material.json");
+    const releasePath = join(directory, "direct-release");
+    const proofKey = createHash("sha256").update(randomUUID()).digest("hex");
+    await writeFile(
+      materialPath,
+      JSON.stringify({
+        ...owner,
+        proofKey,
+        deliveries: [modelDelivery, staticDelivery, oauthDelivery],
+      }),
+    );
+    const stagedRecord = once(listener, "data");
+    const pending = holdStockCredentials(
+      launcher,
+      target,
+      owner.podUid,
+      "box-config",
+      "box-policy",
+      materialPath,
+      releasePath,
+    );
+    await stagedRecord;
+    const response = await diagnostic("/revisions/test-revision/readiness");
+    const body = JSON.parse(response.split("\r\n\r\n")[1]!) as {
+      staged: {
+        challenge: string;
+        materialProof: string;
+        configHash: string;
+        policyHash: string;
+        versions: Record<string, string>;
+      };
+    };
+    const expectedProof = createHmac("sha256", Buffer.from(proofKey, "hex"))
+      .update(body.staged.challenge)
+      .update("\0")
+      .update(modelDelivery.sourceId)
+      .update("\0")
+      .update(modelDelivery.value)
+      .update("\0")
+      .update(staticDelivery.sourceId)
+      .update("\0")
+      .update(staticDelivery.value)
+      .digest("hex");
+    assert.equal(body.staged.materialProof, expectedProof);
+    assert.deepEqual(body.staged.versions, {
+      [modelSourceId]: "model-v1",
+      [staticDirectId]: "stripe-v1",
+      [oauthDirectId]: "linear-v1",
+    });
+    const { challenge, configHash, policyHash, versions } = body.staged;
+    await writeFile(
+      releasePath,
+      JSON.stringify({ ...owner, challenge, configHash, policyHash, versions }),
+    );
+    const held = await pending;
+    // Outer launcher env holds ONLY OPENAI_API_KEY; direct static and OAuth keys go exclusively to stock-credsd.
+    assert.deepEqual(held.env, {
+      OPENAI_API_KEY: modelDelivery.value,
+    });
+    assert.equal(Object.hasOwn(held.env, "STRIPE_API_KEY"), false);
+    assert.deepEqual(held.credsd, [
+      {
+        credential: "api_0",
+        sourceId: staticDirectId,
+        rotating: false,
+        format: "bearer",
+        initial: {
+          version: staticDelivery.version,
+          value: staticDelivery.value,
+        },
+      },
+      {
+        credential: "api_1",
+        sourceId: oauthDirectId,
+        rotating: true,
+        format: "bearer",
+        initial: {
+          version: oauthDelivery.version,
+          value: oauthDelivery.value,
+          expiresAt: oauthDelivery.expiresAt,
+        },
+      },
+    ]);
+
+    // Reject non-model descriptors lacking credsd or duplicating credsd credential names.
+    for (const [label, badSources] of [
+      [
+        "missing-credsd",
+        [
+          target.sources[0]!,
+          {
+            sourceId: staticDirectId,
+            bindingRef: `credential_source:${staticDirectId}`,
+            environment: "STRIPE_API_KEY",
+            presentation: "bearer",
+            rotating: false,
+          },
+        ],
+      ],
+      ["empty-credsd", [target.sources[0]!, { ...target.sources[1]!, credsd: [] }]],
+      [
+        "dup-credsd",
+        [target.sources[0]!, target.sources[1]!, { ...target.sources[2]!, credsd: ["api_0"] }],
+      ],
+    ] as const) {
+      const { launcher: badControl } = await controlPair(t, tls, `bad-${label}.sock`);
+      await assert.rejects(
+        holdStockCredentials(
+          badControl,
+          { ...target, sources: badSources },
+          owner.podUid,
+          "box-config",
+          "box-policy",
+          materialPath,
+          releasePath,
+        ),
+        /Invalid stock Strands Box source descriptor/u,
+      );
+    }
+
+    // inner.mjs enforces phantom format on direct envs and rejects CREDSD_SOCKET or manifest overrides.
+    const manifestPath = join(directory, "direct-workload.json");
+    const validPhantoms = {
+      OPENAI_API_KEY: `strands_box_${"a".repeat(64)}`,
+      STRIPE_API_KEY: `strands_box_${"b".repeat(64)}`,
+      LINEAR_TOKEN: `strands_box_${"c".repeat(64)}`,
+    };
+    const secretValue = "sk-never-logged-direct-secret";
+    for (const { env, environment } of [
+      // Missing direct phantom
+      { env: { OPENAI_API_KEY: validPhantoms.OPENAI_API_KEY }, environment: {} },
+      // Raw secret instead of phantom on direct env
+      { env: { ...validPhantoms, STRIPE_API_KEY: secretValue }, environment: {} },
+      // CREDSD_SOCKET leaked into child process.env
+      { env: { ...validPhantoms, CREDSD_SOCKET: "/run/strands-box/credsd.sock" }, environment: {} },
+      // CREDSD_SOCKET present in manifest.environment
+      { env: validPhantoms, environment: { CREDSD_SOCKET: "/run/strands-box/credsd.sock" } },
+      // Direct env overridden in manifest.environment
+      { env: validPhantoms, environment: { STRIPE_API_KEY: secretValue } },
+    ]) {
+      await writeFile(
+        manifestPath,
+        JSON.stringify({
+          stockTransport: true,
+          stockStaged: target,
+          environment,
+          secretEnvironment: {},
+        }),
+      );
+      const child = spawnSync(
+        process.execPath,
+        ["deploy/runtime/strands-box/inner.mjs", manifestPath],
+        { env, encoding: "utf8", timeout: 3000 },
+      );
+      assert.equal(child.status, 1);
+      assert.match(child.stderr, /Invalid Strands Box credential environment/u);
+      assert.equal(child.stderr.includes(secretValue), false);
+    }
   },
 );

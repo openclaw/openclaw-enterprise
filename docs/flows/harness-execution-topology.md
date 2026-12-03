@@ -72,6 +72,8 @@ Custom images declare native-worker support. An associated `access_token` requir
 dedicated Codex and an opaque Secret snapshot. Compute resolves overrides before
 admission; OCC saves Harness settings, checks consent, and fingerprints the provider.
 
+For Dedicated Codex, [Strands Box](../reference/drivers/strands-box.md) sets the revision’s WebSocket address, token and peer certificate references together. The Gateway uses the listener for that revision even when a custom Configuration omits the URL or names another server.
+
 ### 2. Claim work and realize the approved topology
 
 `apps/controller/src/worker.ts:ControllerWorker`
@@ -167,7 +169,7 @@ before asking Credential Proxy to configure delivery. See the
 `apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts:NATIVE_WORKER_ENTRYPOINT`
 writes capacity/isolation settings and Driver-provided `OPENCLAW_WORKSPACE_DIR`;
 Compute and Sandbox supply private temporary directories.
-`apps/controller/src/drivers/sandbox/openshell.ts:configureAgent` pins default/main workspace to its data mount; file transfer uses that root absent an endpoint override. Node-local snapshots provide models/credentials and authorized workspaces, without an inference file, grant catalog or retired `nativeInferenceConfig`.
+`apps/controller/src/drivers/sandbox/openshell/driver.ts:configureAgent` pins default/main workspace to its data mount; file transfer uses that root absent an endpoint override. Node-local snapshots provide models/credentials and authorized workspaces, without an inference file, grant catalog or retired `nativeInferenceConfig`.
 
 Embedded OpenClaw combines identity and model credentials. Scoped worker permissions deliver Secrets and enrollment; Gateways receive no controller or Harness Kubernetes credentials.
 
@@ -179,7 +181,7 @@ Compute templates, allow policies and peers require the
 Compute checks its Harness Deployment’s network profile, observed generation and ready replicas. For a Sandbox-provisioned Harness with Compute storage, Compute counts all nonterminating Service matches in the complete, valid Pod list. The sole match needs every required label and `Ready=True`. Invalid lists trigger preparation cleanup or block activation before routing. Provider storage requires `observeHarness` to report `running`. [Sandbox provisioning](../reference/drivers/kubernetes-compute.md#sandbox-provisioning).
 
 After authenticated HTTP 101 and accept-key validation,
-`apps/controller/src/drivers/sandbox/openshell-service-transport.ts:serviceWebSocketHandshake`
+`apps/controller/src/backends/openshell/service-transport.ts:serviceWebSocketHandshake`
 sends a masked normal-close frame without a Harness request. Cleanup is bounded.
 
 ### 3. Publish safely and complete activation once

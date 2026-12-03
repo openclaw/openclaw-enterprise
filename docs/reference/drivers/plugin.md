@@ -21,6 +21,10 @@ are not selectable. See [Driver selection](selection.md) and the
 
 ## Interface
 
+### Package import
+
+The optional `inspectPackage(archive, marketplaceEntry?)` reads package metadata and skill files without executing the package. It returns the effective components, omitted declarations and a content digest. OCC authorizes and stores the release in the destination Namespace. For hosted servers, the Driver derives connection settings from that published release and checks each selected source against its template. See [Agent plugins](../agent-plugins.md#current-support).
+
 ### Selection and catalogs
 
 The [shared interface](../../../packages/contracts/src/drivers/plugin/index.ts) exposes:
@@ -49,8 +53,12 @@ The [shared interface](../../../packages/contracts/src/drivers/plugin/index.ts) 
   Harness, the material to install and the selected tools. Any plugin can declare
   network requirements for installation or invocation, with HTTP or MCP request
   restrictions where needed. Each configured credential names its source,
-  environment, presentation, tool IDs and only the invocation requirement IDs
-  eligible for injection under `credentials[requirement][connection]`. Network
+  environment and tool IDs under `credentials[requirement][connection]`.
+  Its `requests` list pairs each eligible invocation's `networkRequirementId`
+  with `presentation.header`. For example, a client that sends a Bearer token
+  declares `authorization`. For hosted requests that share a model account,
+  OCC uses the header approved by the model preset. See the
+  [Credential Proxy contract](credential-proxy.md#properties). Network
   requirements not referenced by a credential connection need no credential,
   including requests to a different path on the same host. Discovery can be
   public or authenticated. For example, Google public discovery uses separate

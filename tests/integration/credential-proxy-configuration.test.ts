@@ -13,10 +13,10 @@ import {
   type SandboxDriver,
 } from "../../packages/contracts/src/index.ts";
 import { DriverConfigurationRegistry, InstalledDriver } from "../../packages/occ/src/index.ts";
-import { OpenShellGateway } from "../../apps/controller/src/backends/openshell.ts";
+import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/backend.ts";
 import { GitHubRepositoryPolicy } from "../../apps/controller/src/drivers/repo/github/policy.ts";
-import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
-import { openShellExchangeCapabilities } from "../../apps/controller/src/drivers/egress-proxy/openshell-exchange-capabilities.ts";
+import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
+import { openShellExchangeCapabilities } from "../../apps/controller/src/backends/openshell/supervisor-middleware/exchange-capabilities.ts";
 import {
   OpenShellLegacyEgressProxyDriver,
   openShellEgressConfiguration,

@@ -21,7 +21,7 @@ import {
   ModelProviderListResponse,
 } from "./model-providers.ts";
 import { Type } from "typebox";
-import { AgentAuditQuery, AgentAuditResponse } from "./agent-audit.ts";
+import { AgentAuditMessageResponse, AgentAuditQuery, AgentAuditResponse } from "./agent-audit.ts";
 import {
   AgentAutomationParams,
   CreateAgentAutomationBody,
@@ -43,18 +43,21 @@ import {
   ConnectionTemplateParams,
   ConnectionTemplateResponse,
   CreateConnectionTemplateBody,
-  RotateCredentialClientBody,
-  CredentialClientParams,
-  CreateCredentialClientBody,
-  CredentialClientListResponse,
-  CredentialClientResponse,
   DiscoverTemplateBody,
   DiscoverTemplateResponse,
   UpdateConnectionTemplateBody,
 } from "./connection-templates.ts";
+import {
+  CreateCredentialClientBody,
+  CredentialClientListResponse,
+  CredentialClientParams,
+  CredentialClientResponse,
+  RotateCredentialClientBody,
+} from "./credential-clients.ts";
 
 import {
   AgentParams,
+  AuditId,
   FirstDeploymentIntent,
   AgentDeploymentBody,
   AgentStopQuery,
@@ -115,6 +118,9 @@ import {
   AgentDeviceAuthorizationResponse,
   AgentModelListResponse,
   AgentPluginCatalogResponse,
+  InspectPluginPackageBody,
+  PublishPluginPackageBody,
+  PluginPackagePreviewResponse,
   AgentPluginDetailsResponse,
   AgentPluginPolicyCapabilitiesResponse,
   ChannelDirectoryLookupResponse,
@@ -1578,6 +1584,54 @@ export const occApiRoutes = [
     },
   },
   {
+    operationId: "previewPluginRelease",
+    method: "POST",
+    path: "/namespaces/:namespaceId/plugin-releases/preview",
+    action: "openclaw.plugin_releases.preview",
+    iamAction: "publish_plugins",
+    resourceKind: "namespace",
+    authorizationTarget: "namespace",
+    summary: "Inspect the components of a plugin package or marketplace entry",
+    tags: ["Namespaces"],
+    schema: {
+      querystring: EmptyQuery,
+      params: NamespaceParams,
+      body: InspectPluginPackageBody,
+      response: {
+        200: PluginPackagePreviewResponse,
+        413: ErrorResponseRef,
+        415: ErrorResponseRef,
+        422: ErrorResponseRef,
+        429: ErrorResponseRef,
+        501: ErrorResponseRef,
+        ...readErrors,
+      },
+    },
+  },
+  {
+    operationId: "publishPluginRelease",
+    method: "POST",
+    path: "/namespaces/:namespaceId/plugin-releases",
+    action: "openclaw.plugin_releases.publish",
+    iamAction: "publish_plugins",
+    resourceKind: "namespace",
+    authorizationTarget: "namespace",
+    summary: "Publish a reviewed plugin release in this Namespace",
+    tags: ["Namespaces"],
+    schema: {
+      querystring: EmptyQuery,
+      params: NamespaceParams,
+      body: PublishPluginPackageBody,
+      response: {
+        200: PluginPackagePreviewResponse,
+        422: ErrorResponseRef,
+        429: ErrorResponseRef,
+        501: ErrorResponseRef,
+        ...createErrors,
+      },
+    },
+  },
+  {
     operationId: "discoverAgentPlugins",
     method: "POST",
     path: "/namespaces/:namespaceId/agents/plugins",
@@ -2179,6 +2233,25 @@ export const occApiRoutes = [
       params: AgentParams,
       querystring: AgentAuditQuery,
       response: { 200: AgentAuditResponse, ...readErrors, 501: ErrorResponseRef },
+    },
+  },
+  {
+    operationId: "getAgentAuditEventMessage",
+    method: "GET",
+    path: "/namespaces/:namespaceId/agents/:agentId/audit-events/:auditEventId/message",
+    action: "openclaw.audit.agent.message.read",
+    iamAction: "read_audit_content",
+    resourceKind: "agent",
+    authorizationTarget: "agent",
+    summary: "Read the message or tool details linked to an Agent audit event",
+    tags: ["Agents"],
+    schema: {
+      params: Type.Object(
+        { ...AgentParams.properties, auditEventId: AuditId },
+        { additionalProperties: false },
+      ),
+      querystring: EmptyQuery,
+      response: { 200: AgentAuditMessageResponse, ...readErrors, 501: ErrorResponseRef },
     },
   },
   {

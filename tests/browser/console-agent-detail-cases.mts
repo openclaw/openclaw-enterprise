@@ -13,11 +13,9 @@ import type {
   Permission,
   ResourceKind,
   Role,
-  ChannelDirectoryLookupInput,
-  ChannelDirectoryResult,
 } from "../../packages/contracts/src/index.ts";
 import type { ControllerWorkspaceFilesAccess } from "../../apps/controller/src/gateway/contracts.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
 import { apiErrorResponse, proxyErrorResponse } from "../helpers/api-error-response.ts";
@@ -34,6 +32,7 @@ import {
   expectNoText,
   expectReachableReason,
   expireSessionsWhenSettled,
+  holdRequests,
   login,
   setSlackSelection,
   slackSelectionValue as readSlackSelection,
@@ -53,13 +52,17 @@ import {
   versionChooser,
 } from "./console-agents-browser-helpers.ts";
 import {
+  settledFetches,
   trackSettledFetches,
   waitForIdleFetches,
   waitForSettledFetches,
 } from "./console-fetch-accounting.ts";
-
+import { refocusHeld } from "./console-refocus-helpers.ts";
+import { createNativeConsoleFixture, nativeBrowserSupported } from "./console-native-ingress.ts";
 import { createRuntimeAuthFixture } from "./console-agents-runtime-auth-fixture.ts";
 import {
+  nativeAdminComputeDriver,
+  nativeAdminValues,
   expectNativeAdminHidden,
   withholdPermissionSummary,
   agentDeleteRequests,
@@ -85,6 +88,13 @@ import {
 import { SANDBOX_POLICY_READ_DENIED, NAMESPACE_UNAVAILABLE } from "../helpers/refusal-access.ts";
 import { liftRestriction, restrict } from "../helpers/iam-grants.ts";
 import { importConsoleModule } from "../helpers/console-browser-module.ts";
+import { responseTo } from "./console-action-helpers.ts";
+import {
+  type DirectoryData,
+  type LookupBody,
+  directoryResponse,
+  lookupBody,
+} from "../helpers/console-channel-directory.ts";
 
 function deferred<T>() {
   let resolve: (value: T | PromiseLike<T>) => void = () =>
@@ -2555,30 +2565,6 @@ export function registerSharingCredentialsAndChannelsCases(
     });
   }
 
-  type DirectoryBody = Omit<ChannelDirectoryLookupInput, "token"> & {
-    sourceId: string;
-    configurationId?: string;
-    agentId?: string;
-  };
-
-  function assertDirectoryBody(value: unknown): asserts value is DirectoryBody {
-    const entry = record(value);
-    assert.equal(typeof entry.sourceId, "string");
-    assert.ok(entry.kind === "users" || entry.kind === "channels");
-    for (const field of ["query", "cursor", "configurationId", "agentId"]) {
-      assert.ok(entry[field] === undefined || typeof entry[field] === "string");
-    }
-    if (entry.ids !== undefined) {
-      assert.ok(Array.isArray(entry.ids));
-      assert.ok(entry.ids.every((id: unknown) => typeof id === "string"));
-    }
-  }
-
-  function directoryBody(value: unknown): DirectoryBody {
-    assertDirectoryBody(value);
-    return value;
-  }
-
   test("Agent sharing reconciles a truncated committed response without replaying writes", async (t) => {
     let loseAgentBindingResponse = true;
     const fixture = await createConsoleAppFixture(t, {
@@ -2658,6 +2644,390 @@ export function registerSharingCredentialsAndChannelsCases(
     await page.getByText("Your session has expired").waitFor();
     await page.getByRole("button", { name: "Sign in", exact: true }).waitFor();
     assert.equal(await panel.count(), 0);
+  });
+
+  // An unavailable summary permits the first probe. Keep it unavailable on later visits so a
+  // negative permission answer cannot mask an accidentally forgotten 403.
+  async function openDeniedAgent(
+    page: Page,
+    fixture: Awaited<ReturnType<typeof createConsoleAppFixture>>,
+    name: string,
+    signIn: boolean,
+  ) {
+    const namespace = await fixture.createNamespace(name, { ready: true });
+    const agent = await fixture.createAgent(namespace.id, name, nativeValues(name));
+    const scope = { namespaceId: namespace.id, resourceId: agent.id };
+    restrict(fixture.policy, "administer", "agent", scope);
+    const operate = restrict(fixture.policy, "operate", "agent", scope);
+    const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
+    const status = `${path}/native-admin`;
+    const permissions = `${path}/permissions`;
+    await withholdPermissionSummary(page, fixture, namespace.id, agent.id);
+    const refusal = responseTo(page, "GET", fixture.origin + status);
+    const url = detailUrl(fixture, namespace.id, agent.id);
+    if (signIn) {
+      await login(page, fixture, url);
+    } else {
+      await page.goto(url.href);
+    }
+    const denied = await refusal;
+    assert.equal(denied.status(), 403);
+    await waitForSettledFetches(page, status, 1);
+    await waitForIdleFetches(page);
+    assert.equal(
+      authorizationDenials(fixture.auditSink, "openclaw.agents.native_admin.read").filter(
+        (event) => event.requestId === denied.headers()["x-request-id"],
+      ).length,
+      1,
+    );
+    await expectNativeAdminHidden(page);
+    return { namespace, agent, operate, status, permissions, url };
+  }
+
+  test("Header Refresh restores chat on the same Agent after an audited denial", async (t) => {
+    if (!nativeBrowserSupported(t)) {
+      return;
+    }
+    const { fixture, browserOptions } = await createNativeConsoleFixture(t, {
+      nativeAdminGatewayApiKey: async () => "native-admin-gateway-api-key",
+      agentGatewayManagedMode: false,
+      // Back can only revalidate a view whose deployment records were readable.
+      recordOperations: true,
+      computeDriver: nativeAdminComputeDriver(
+        "wss://private-gateway.example.invalid/namespaces/native-admin/agents/agent",
+      ),
+    });
+    await fixture.bootstrap();
+    const namespace = await fixture.createNamespace("Chat recovery", { ready: true });
+    const agent = await fixture.createAgent(namespace.id, "Workshop Agent", nativeValues("chat"));
+    const scope = { namespaceId: namespace.id, resourceId: agent.id };
+    const agentPath = `/namespaces/${namespace.id}/agents/${agent.id}`;
+    const statusPath = `${agentPath}/native-admin`;
+    const permissionsPath = `${agentPath}/permissions`;
+    const previous = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+    const initial = await fixture.request("GET", statusPath);
+    assert.equal(initial.status, 200);
+    const origin = text(record(initial.data).origin);
+    await fixture.updateConfiguration(
+      namespace.id,
+      agent.configurationId,
+      nativeAdminValues("chat", origin),
+    );
+    const active = await fixture.seedActiveAgentRevision(
+      namespace.id,
+      agent.id,
+      previous.revision.id,
+    );
+    const { page } = await newPage(t, fixture, browserOptions);
+    await trackSettledFetches(page);
+    const requests = apiRequests(page, fixture.origin);
+    let popups = 0;
+    page.on("popup", () => {
+      popups += 1;
+    });
+    const denials = () =>
+      authorizationDenials(fixture.auditSink, "openclaw.agents.native_admin.read");
+    const detail = detailUrl(fixture, namespace.id, agent.id, active.revision.id, "configuration");
+    const other = await openDeniedAgent(page, fixture, "Other workshop", true);
+    await page.goto(detail.href);
+    await page.getByRole("link", { name: "Open Agent UI", exact: true }).waitFor();
+    await waitForIdleFetches(page);
+    const sameRoute = page.url();
+
+    // The loaded permissions still allow the card to ask. The Controller now refuses the exact Agent.
+    restrict(fixture.policy, "administer", "agent", scope);
+    const operate = restrict(fixture.policy, "operate", "agent", scope);
+    const denied = responseTo(page, "GET", fixture.origin + statusPath);
+    await page.getByRole("button", { name: "Refresh access", exact: true }).click();
+    const refusal = await denied;
+    assert.equal(refusal.status(), 403);
+    await waitForIdleFetches(page);
+    assert.equal(denials().length, 2);
+    assert.equal(denials().at(-1)?.requestId, refusal.headers()["x-request-id"]);
+    await expectNativeAdminHidden(page);
+
+    // An ordinary reload sees the grant but still respects this tab's denial.
+    const permissionURL = fixture.origin + permissionsPath;
+    const revisitAfterGrant = async () => {
+      const reads = pathRequests(requests, "GET", statusPath).length;
+      const revisit = responseTo(page, "GET", permissionURL);
+      await page.reload();
+      const granted = await revisit;
+      assert.equal(granted.status(), 200);
+      assert.equal(responseData(await granted.json()).operate, true);
+      await waitForSettledFetches(page, permissionsPath, 1);
+      await waitForIdleFetches(page);
+      assert.equal(pathRequests(requests, "GET", statusPath).length, reads);
+      await expectNativeAdminHidden(page);
+      assert.equal(await page.locator(".agent-ui-launch[href]").count(), 0);
+    };
+    liftRestriction(fixture.policy, operate);
+    await revisitAfterGrant();
+
+    // Pause the GET before it reaches the Controller. The permission read and its continuations
+    // settle even when a cached 403 suppresses the GET, so a missing retry fails the count directly.
+    const startRetry = async () => {
+      requests.length = 0;
+      const held = await holdRequests(t, page, fixture.origin + statusPath, {
+        once: true,
+        method: "GET",
+      });
+      const before = await settledFetches(page, permissionsPath);
+      const answer = responseTo(page, "GET", permissionURL);
+      await page.getByRole("button", { name: "Refresh", exact: true }).click();
+      const checked = await answer;
+      assert.equal(checked.status(), 200);
+      const permissions = responseData(await checked.json());
+      assert.equal(permissions.operate, true);
+      assert.equal(permissions.administer, false);
+      await waitForSettledFetches(page, permissionsPath, before + 1);
+      await waitForIdleFetches(page, { except: statusPath });
+      await settlePageRequests(page);
+      assert.equal(pathRequests(requests, "GET", statusPath).length, 1);
+      await held.requested;
+      assert.equal(await page.locator(".agent-ui-launch[href]").count(), 0);
+      return async () => {
+        const response = responseTo(page, "GET", fixture.origin + statusPath);
+        held.release();
+        const result = await response;
+        await waitForIdleFetches(page);
+        assert.equal(pathRequests(requests, "GET", statusPath).length, 1, "one read per Refresh");
+        assert.deepEqual(nonAuthWriteRequests(requests), []);
+        assert.equal(
+          requests.some(({ path }) => path.startsWith("/native-admin/return/")),
+          false,
+        );
+        return result;
+      };
+    };
+
+    // The fresh summary permits a check, but only the status request can authorize the launch.
+    const finishDenied = await startRetry();
+    const withdrawn = restrict(fixture.policy, "operate", "agent", scope);
+    const refusedAgain = await finishDenied();
+    assert.equal(refusedAgain.status(), 403);
+    assert.equal(denials().length, 3);
+    assert.equal(denials().at(-1)?.requestId, refusedAgain.headers()["x-request-id"]);
+    await expectNativeAdminHidden(page);
+
+    liftRestriction(fixture.policy, withdrawn);
+    await revisitAfterGrant();
+
+    // Pause the Console's read after Chromium parses the real chat response. Fetch accounting
+    // binds this reader before handing the response to the app, so the read stays pending.
+    const statusURL = fixture.origin + statusPath;
+    const beforeStatus = await settledFetches(page, statusPath);
+    const beforeReads = pathRequests(requests, "GET", statusPath).length;
+    const held = await page.evaluateHandle((target) => {
+      const read: (this: Response) => Promise<unknown> = Response.prototype.json;
+      const { promise, resolve } = Promise.withResolvers<void>();
+      const gate = { parsed: undefined as unknown, release: resolve };
+      Response.prototype.json = function (this: Response) {
+        if (this.url !== target) {
+          return read.call(this);
+        }
+        Response.prototype.json = read;
+        return read.call(this).then(async (value) => {
+          gate.parsed = value;
+          await promise;
+          return value;
+        });
+      };
+      return gate;
+    }, statusURL);
+    const refresh = page.getByRole("button", { name: "Refresh", exact: true });
+    const delivered = responseTo(page, "GET", statusURL);
+    await refresh.click();
+    const response = await delivered;
+    assert.equal(response.status(), 200);
+    assert.equal(response.url(), statusURL);
+    await page.waitForFunction((gate) => gate.parsed !== undefined, held);
+    const parsed = record(await held.evaluate((gate) => gate.parsed));
+    assert.deepEqual(parsed, await response.json());
+    assert.equal(text(record(parsed.meta).requestId), response.headers()["x-request-id"]);
+    const granted = responseData(parsed);
+    assert.equal(granted.status, "available");
+    assert.equal(granted.mode, "chat");
+    assert.ok(text(granted.url));
+    await waitForEnabled(refresh);
+    const launch = page.locator(".agent-ui-launch");
+    const mounted = await launch.elementHandle();
+    const revoked = restrict(fixture.policy, "operate", "agent", scope);
+    const rechecked = responseTo(page, "GET", permissionURL);
+    await refocusHeld(t, page);
+    const checked = await rechecked;
+    assert.equal(checked.status(), 200);
+    const permissions = responseData(await checked.json());
+    assert.equal(permissions.operate, false);
+    assert.equal(permissions.administer, false);
+    assert.equal(await launch.getAttribute("inert"), "");
+    assert.equal(await launch.getAttribute("href"), null);
+    assert.equal(await settledFetches(page, statusPath), beforeStatus);
+    await held.evaluate((gate) => gate.release());
+    await waitForSettledFetches(page, statusPath, beforeStatus + 1);
+    await waitForIdleFetches(page);
+    await settlePageRequests(page);
+    assert.equal(pathRequests(requests, "GET", statusPath).length, beforeReads + 1);
+    assert.equal(await mounted.evaluate((node) => node.isConnected), true);
+    assert.equal(await launch.getAttribute("href"), null);
+    assert.equal(await launch.isVisible(), false);
+    await expectNativeAdminHidden(page);
+
+    // Back revalidates the retained view's reads, including the reply the card just discarded.
+    const returnToAgent = async () => {
+      await page.getByRole("link", { name: "Namespaces", exact: true }).click();
+      await page.getByRole("heading", { name: "Namespaces", exact: true }).waitFor();
+      await waitForIdleFetches(page);
+      // A new render waits for the versions list before it can read this snapshot.
+      // Seeing the snapshot request while the list is held proves Back is revalidating.
+      const revisions = `${agentPath}/revisions`;
+      const snapshot = `${revisions}/${active.revision.id}`;
+      const snapshots = pathRequests(requests, "GET", snapshot).length;
+      const list = await holdRequests(t, page, fixture.origin + revisions, {
+        once: true,
+        method: "GET",
+      });
+      let validating;
+      try {
+        assert.equal(await page.goBack(), null);
+        await list.requested;
+        await settlePageRequests(page);
+        assert.ok(pathRequests(requests, "GET", snapshot).length > snapshots);
+        validating = pathRequests(requests, "GET", statusPath).length;
+      } finally {
+        list.release();
+      }
+      await page.getByRole("tab", { name: "Configuration", selected: true }).click({ trial: true });
+      await waitForIdleFetches(page);
+      await settlePageRequests(page);
+      assert.equal(page.url(), sameRoute);
+      return validating;
+    };
+    const counts = () => ({
+      reads: pathRequests(requests, "GET", statusPath).length,
+      denials: denials().length,
+    });
+    const beforeBack = counts();
+    await returnToAgent();
+    assert.deepEqual(counts(), beforeBack);
+    assert.equal(await page.locator(".agent-ui-launch[href]").count(), 0);
+    await expectNativeAdminHidden(page);
+
+    liftRestriction(fixture.policy, revoked);
+    await revisitAfterGrant();
+
+    const finishGranted = await startRetry();
+    const retry = await finishGranted();
+    assert.equal(retry.status(), 200);
+    const current = responseData(await retry.json());
+    assert.equal(current.status, "available");
+    assert.equal(current.mode, "chat");
+    assert.equal(current.activeRevisionId, active.revision.id);
+    assert.equal(current.origin, origin);
+    const link = page.getByRole("link", { name: "Open chat", exact: true });
+    await link.waitFor();
+    assert.equal(await link.getAttribute("href"), text(current.url));
+    assert.equal(denials().length, 3);
+    assert.equal(page.url(), sameRoute);
+    assert.equal(popups, 0);
+
+    // Without a remembered denial, Back must still check the accepted chat link.
+    const accepted = counts();
+    const validating = await returnToAgent();
+    assert.equal(validating, accepted.reads + 1);
+    assert.equal(counts().denials, accepted.denials);
+    assert.equal(await link.getAttribute("href"), text(current.url));
+
+    // A successful retry clears this Agent's denial, so the next ordinary load asks again.
+    await page.reload();
+    await link.waitFor();
+    assert.equal(await link.getAttribute("href"), text(current.url));
+    // The other Agent's denial stays cached even without a permission answer.
+    const otherAnswer = responseTo(page, "GET", fixture.origin + other.permissions);
+    await page.goto(other.url.href);
+    assert.equal((await otherAnswer).status(), 503);
+    await waitForSettledFetches(page, other.permissions, 1);
+    await waitForIdleFetches(page);
+    assert.equal(pathRequests(requests, "GET", other.status).length, 0);
+    assert.equal(denials().length, 3);
+    await expectNativeAdminHidden(page);
+  });
+
+  test("Header Refresh preserves native denials on negative, unavailable and abandoned permission reads", async (t) => {
+    const fixture = await createConsoleAppFixture(t);
+    await fixture.bootstrap();
+    const { page } = await newPage(t, fixture);
+    await trackSettledFetches(page);
+    const requests = apiRequests(page, fixture.origin);
+    const other = await openDeniedAgent(page, fixture, "Other workshop", true);
+    const current = await openDeniedAgent(page, fixture, "Current workshop", false);
+    const refresh = page.getByRole("button", { name: "Refresh", exact: true });
+    const permissionsURL = fixture.origin + current.permissions;
+    const assertQuiet = async () => {
+      await waitForIdleFetches(page);
+      await expectNativeAdminHidden(page);
+      assert.equal(await page.locator(".agent-ui-launch[href]").count(), 0);
+      for (const target of [current, other]) {
+        assert.equal(pathRequests(requests, "GET", target.status).length, 1);
+      }
+      assert.equal(
+        authorizationDenials(fixture.auditSink, "openclaw.agents.native_admin.read").length,
+        2,
+      );
+    };
+    const refreshPermissions = async () => {
+      const before = await settledFetches(page, current.permissions);
+      const answer = responseTo(page, "GET", permissionsURL);
+      await refresh.click();
+      const checked = await answer;
+      await waitForSettledFetches(page, current.permissions, before + 1);
+      return checked;
+    };
+
+    await page.unroute(permissionsURL);
+    const negative = await refreshPermissions();
+    assert.equal(negative.status(), 200);
+    const denied = responseData(await negative.json());
+    assert.equal(denied.operate, false);
+    assert.equal(denied.administer, false);
+    await assertQuiet();
+    await withholdPermissionSummary(page, fixture, current.namespace.id, current.agent.id);
+    assert.equal((await refreshPermissions()).status(), 503);
+    await assertQuiet();
+
+    // Switch Namespaces with a real positive answer still on the wire. Neither this abandoned
+    // Refresh nor the next ordinary visit may spend another status read on either Agent.
+    await page.unroute(permissionsURL);
+    liftRestriction(fixture.policy, current.operate);
+    const held = await holdRequests(t, page, permissionsURL, {
+      method: "GET",
+      once: true,
+      afterServer: true,
+    });
+    const before = await settledFetches(page, current.permissions);
+    await refresh.click();
+    const upstream = await held.requested;
+    assert.ok(upstream);
+    assert.equal(upstream.status(), 200);
+    assert.equal(responseData(await upstream.json()).operate, true);
+    await page
+      .getByRole("combobox", { name: "Namespace", exact: true })
+      .selectOption(other.namespace.id);
+    const reread = responseTo(page, "GET", fixture.origin + other.permissions);
+    await page.getByRole("link", { name: other.agent.name, exact: true }).click();
+    assert.equal((await reread).status(), 503);
+    await page.getByRole("heading", { name: other.agent.name, exact: true }).waitFor();
+    held.release();
+    await waitForSettledFetches(page, current.permissions, before + 1);
+    await assertQuiet();
+    assert.equal(new URL(page.url()).searchParams.get("namespace"), other.namespace.id);
+    assert.equal(new URL(page.url()).pathname, other.url.pathname);
+    await withholdPermissionSummary(page, fixture, current.namespace.id, current.agent.id);
+    const revisit = responseTo(page, "GET", permissionsURL);
+    await page.goto(current.url.href);
+    assert.equal((await revisit).status(), 503);
+    await waitForSettledFetches(page, current.permissions, 1);
+    await assertQuiet();
   });
 
   test("a read-only viewer is denied saved settings and native admin once per tab, not per view", async (t) => {
@@ -3571,7 +3941,9 @@ export function registerSharingCredentialsAndChannelsCases(
     );
     const { page } = await newPage(t, fixture);
     const requests = apiRequests(page, fixture.origin);
-    const directoryBodies: DirectoryBody[] = [];
+    const directoryPath = `/namespaces/${namespace.id}/channel-directory/lookup`;
+    const directoryUrl = fixture.origin + directoryPath;
+    const directoryBodies: LookupBody[] = [];
     const releaseDirectory = deferred<void>();
     const releaseChangedQuery = deferred<void>();
     t.after(() => {
@@ -3579,61 +3951,53 @@ export function registerSharingCredentialsAndChannelsCases(
       releaseChangedQuery.resolve();
     });
     // The browser test owns Console selection and saved API state; only provider directory data is simulated.
-    await page.route(
-      `${fixture.origin}/namespaces/${namespace.id}/channel-directory/lookup`,
-      async (route) => {
-        const body = directoryBody(route.request().postDataJSON());
-        const ids = body.ids;
-        directoryBodies.push(body);
-        if (body.query === "pending") {
-          await releaseDirectory.promise;
-        }
-        if (body.query === "pending-query") {
-          await releaseChangedQuery.promise;
-        }
-        let nextCursor;
-        let candidates: ChannelDirectoryResult["candidates"];
-        if (body.kind === "users") {
-          candidates = [{ id: "UTEST123", name: "alex", displayName: "Alex" }];
-        } else if (body.query === "GENERALX") {
-          if (!body.cursor) {
-            candidates = Array.from({ length: 7 }, (_, index) => ({
-              id: `CUPPER11${index + 1}`,
-              name: `GENERALX-first-${index + 1}`,
-            }));
-            nextCursor = "upper-next";
-          } else if (body.cursor === "upper-next") {
-            candidates = [];
-            nextCursor = "upper-final";
-          } else {
-            candidates = [{ id: "CUPPER123", name: "GENERALX" }];
-          }
+    await page.route(directoryUrl, async (route) => {
+      const body = lookupBody(route.request().postDataJSON());
+      const ids = body.ids;
+      directoryBodies.push(body);
+      if (body.query === "pending") {
+        await releaseDirectory.promise;
+      }
+      if (body.query === "pending-query") {
+        await releaseChangedQuery.promise;
+      }
+      let nextCursor: DirectoryData["nextCursor"];
+      let candidates: DirectoryData["candidates"];
+      if (body.kind === "users") {
+        candidates = [{ id: "UTEST123", name: "alex", displayName: "Alex" }];
+      } else if (body.query === "GENERALX") {
+        if (!body.cursor) {
+          candidates = Array.from({ length: 7 }, (_, index) => ({
+            id: `CUPPER11${index + 1}`,
+            name: `GENERALX-first-${index + 1}`,
+          }));
+          nextCursor = "upper-next";
+        } else if (body.cursor === "upper-next") {
+          candidates = [];
+          nextCursor = "upper-final";
         } else {
-          candidates = [
-            { id: "CEXIST123", name: "existing-room" },
-            { id: "CTEST456", name: "release-room" },
-            { id: "CGENERAL", name: "general" },
-            { id: "CUPPER123", name: "GENERALX" },
-          ];
+          candidates = [{ id: "CUPPER123", name: "GENERALX" }];
         }
-        await route.fulfill({
-          status: 200,
-          contentType: "application/json",
-          body: JSON.stringify({
-            data: {
-              workspaceId: "TTEST123",
-              workspaceName: "Test workspace",
-              candidates: ids
-                ? candidates.filter((candidate) => ids.includes(candidate.id))
-                : candidates,
-              complete: !nextCursor,
-              ...(nextCursor ? { nextCursor } : {}),
-            },
-            meta: { requestId: "req_test_slack_directory" },
-          }),
-        });
-      },
-    );
+      } else {
+        candidates = [
+          { id: "CEXIST123", name: "existing-room" },
+          { id: "CTEST456", name: "release-room" },
+          { id: "CGENERAL", name: "general" },
+          { id: "CUPPER123", name: "GENERALX" },
+        ];
+      }
+      await route.fulfill(
+        directoryResponse({
+          workspaceId: "TTEST123",
+          workspaceName: "Test workspace",
+          candidates: ids
+            ? candidates.filter((candidate) => ids.includes(candidate.id))
+            : candidates,
+          complete: !nextCursor,
+          ...(nextCursor ? { nextCursor } : {}),
+        }),
+      );
+    });
 
     const channelsUrl = detailUrl(fixture, namespace.id, agent.id, "draft", "channels");
     await login(page, fixture, channelsUrl);
@@ -3681,9 +4045,9 @@ export function registerSharingCredentialsAndChannelsCases(
     await channelSearch.press("Escape");
     const pendingDirectory = page.waitForRequest(
       (request) =>
-        request.url() === `${fixture.origin}/namespaces/${namespace.id}/channel-directory/lookup` &&
+        request.url() === directoryUrl &&
         request.method() === "POST" &&
-        directoryBody(request.postDataJSON()).query === "pending",
+        lookupBody(request.postDataJSON()).query === "pending",
       { timeout: 10_000 },
     );
     await channelSearch.press("ArrowDown");
@@ -3706,9 +4070,9 @@ export function registerSharingCredentialsAndChannelsCases(
     // Changing the query also aborts the exact held request, independently of dismissal.
     const changingQuery = page.waitForRequest(
       (request) =>
-        request.url() === `${fixture.origin}/namespaces/${namespace.id}/channel-directory/lookup` &&
+        request.url() === directoryUrl &&
         request.method() === "POST" &&
-        directoryBody(request.postDataJSON()).query === "pending-query",
+        lookupBody(request.postDataJSON()).query === "pending-query",
       { timeout: 10_000 },
     );
     await channelSearch.fill("pending-query");
@@ -3741,15 +4105,8 @@ export function registerSharingCredentialsAndChannelsCases(
     assert.equal(await channelSearch.evaluate((input) => input === document.activeElement), true);
     assert.equal(await channelSearch.inputValue(), "general");
     assert.equal(await channelSearch.getAttribute("aria-activedescendant"), null);
-    const directoryPath = `/namespaces/${namespace.id}/channel-directory/lookup`;
-    const directoryResponse = () =>
-      page.waitForResponse(
-        (response) =>
-          response.url() === `${fixture.origin}${directoryPath}` &&
-          response.request().method() === "POST",
-      );
     const beforeReopen = pathRequests(requests, "POST", directoryPath).length;
-    const reopened = directoryResponse();
+    const reopened = responseTo(page, "POST", directoryUrl);
     await channelSearch.press("ArrowDown");
     assert.equal((await reopened).status(), 200);
     await channelPicker.locator('[role="option"].active').waitFor();
@@ -3767,7 +4124,7 @@ export function registerSharingCredentialsAndChannelsCases(
     );
     assert.equal(pathRequests(requests, "POST", directoryPath).length, beforeReopen + 1);
     await channelSearch.press("Escape");
-    const clicked = directoryResponse();
+    const clicked = responseTo(page, "POST", directoryUrl);
     await channelSearch.click();
     assert.equal((await clicked).status(), 200);
     await channelPicker.getByRole("option", { name: /general.*CGENERAL/ }).waitFor();
@@ -3810,10 +4167,20 @@ export function registerSharingCredentialsAndChannelsCases(
     await channelPicker.getByRole("button", { name: "Next page" }).click();
     await channelPicker.getByRole("option", { name: /GENERALX.*CUPPER123/ }).click();
     assert.equal(await slackSelectionValue(channelSearch), "CEXIST123, CUPPER123");
-    assert.ok(directoryBodies.some((body) => body.ids?.[0] === "GENERALX"));
-    assert.ok(directoryBodies.some((body) => body.query === "GENERALX" && !body.ids));
-    assert.ok(
-      directoryBodies.some((body) => body.query === "GENERALX" && body.cursor === "upper-next"),
+    const channelLookup = {
+      provider: "slack",
+      sourceId: botSecret.id,
+      kind: "channels",
+      configurationId: agent.configurationId,
+    };
+    assert.deepEqual(
+      directoryBodies.filter((body) => body.ids?.includes("GENERALX") || body.query === "GENERALX"),
+      [
+        { ...channelLookup, ids: ["GENERALX"] },
+        { ...channelLookup, query: "GENERALX" },
+        { ...channelLookup, query: "GENERALX", cursor: "upper-next" },
+        { ...channelLookup, query: "GENERALX", cursor: "upper-final" },
+      ],
     );
     await channelPicker.getByRole("button", { name: "Remove CUPPER123", exact: true }).click();
     await channelSearch.fill("CTEST456");
@@ -3840,44 +4207,24 @@ export function registerSharingCredentialsAndChannelsCases(
     await channelDialog
       .getByText("Choose specific people or select Everyone in these channels.")
       .waitFor();
-    assert.equal(
-      pathRequests(
-        requests,
-        "PATCH",
-        `/namespaces/${namespace.id}/configurations/${agent.configurationId}`,
-      ).length,
-      0,
-    );
+    const configurationPath = `/namespaces/${namespace.id}/configurations/${agent.configurationId}`;
+    assert.equal(pathRequests(requests, "PATCH", configurationPath).length, 0);
     await channelDialog
       .getByLabel("Who can use the agent in these channels?")
       .selectOption("everyone");
     // Unselected search text is never part of the Configuration save.
     await channelSearch.fill("unselected search text");
-    const savedChannels = page.waitForResponse(
-      (response) =>
-        response
-          .url()
-          .endsWith(`/namespaces/${namespace.id}/configurations/${agent.configurationId}`) &&
-        response.request().method() === "PATCH",
-    );
+    const savedChannels = responseTo(page, "PATCH", fixture.origin + configurationPath);
     await channelDialog.getByRole("button", { name: "Save configuration" }).click();
     assert.equal((await savedChannels).status(), 200);
-    const configuration = await fixture.request(
-      "GET",
-      `/namespaces/${namespace.id}/configurations/${agent.configurationId}`,
-    );
+    const configuration = await fixture.request("GET", configurationPath);
     assert.deepEqual(Object.keys(record(slackSettings(configuration).channels)), [
       "CEXIST123",
       "CTEST456",
     ]);
-    assert.ok(
-      directoryBodies.some(
-        (body) =>
-          body.sourceId === botSecret.id &&
-          body.kind === "channels" &&
-          body.configurationId === agent.configurationId &&
-          body.ids?.[0] === "CTEST456",
-      ),
+    assert.deepEqual(
+      directoryBodies.find((body) => body.ids?.[0] === "CTEST456"),
+      { ...channelLookup, ids: ["CTEST456"] },
     );
     await page.getByRole("button", { name: "Edit Slack" }).click();
     await page
@@ -3934,56 +4281,40 @@ export function registerSharingCredentialsAndChannelsCases(
     await page.route(
       `${fixture.origin}/namespaces/${namespace.id}/channel-directory/lookup`,
       async (route) => {
-        const body = directoryBody(route.request().postDataJSON());
+        const body = lookupBody(route.request().postDataJSON());
         const ids = body.ids;
         const candidates =
           body.kind === "channels"
             ? [{ id: "CEXIST123", name: "existing-room" }]
             : [{ id: "UTEST123", name: "alex", displayName: "Alex" }];
-        await route.fulfill({
-          status: 200,
-          contentType: "application/json",
-          body: JSON.stringify({
-            data: {
-              workspaceId: "TTEST123",
-              candidates: ids
-                ? candidates.filter((candidate) => ids.includes(candidate.id))
-                : candidates,
-              complete: true,
-            },
-            meta: { requestId: "req_qualified_slack" },
+        await route.fulfill(
+          directoryResponse({
+            workspaceId: "TTEST123",
+            candidates: ids
+              ? candidates.filter((candidate) => ids.includes(candidate.id))
+              : candidates,
+            complete: true,
           }),
-        });
+        );
       },
     );
     const url = detailUrl(fixture, namespace.id, agent.id, "draft", "channels");
     await login(page, fixture, url);
     await page.getByRole("button", { name: "Edit Slack" }).click();
     const dialog = page.getByRole("dialog", { name: "Edit Slack" });
-    assert.deepEqual(
-      (
-        await slackSelectionValue(dialog.getByRole("combobox", { name: "Channels", exact: true }))
-      ).split(", "),
-      channelIds,
-    );
-    assert.deepEqual(
-      new Set(
-        (
-          await slackSelectionValue(
-            dialog.getByRole("combobox", { name: "Allowed people in these channels", exact: true }),
-          )
-        ).split(", "),
-      ),
-      new Set(channelUsers),
-    );
-    assert.deepEqual(
-      (
-        await slackSelectionValue(
-          dialog.getByRole("combobox", { name: "Allowed people in direct messages", exact: true }),
-        )
-      ).split(", "),
-      dmUsers,
-    );
+    async function expectSavedTargets() {
+      const selected = async (name: string) => {
+        const input = dialog.getByRole("combobox", { name, exact: true });
+        return (await slackSelectionValue(input)).split(", ");
+      };
+      assert.deepEqual(await selected("Channels"), channelIds);
+      assert.deepEqual(
+        new Set(await selected("Allowed people in these channels")),
+        new Set(channelUsers),
+      );
+      assert.deepEqual(await selected("Allowed people in direct messages"), dmUsers);
+    }
+    await expectSavedTargets();
     for (const [label, candidate] of [
       ["Channels", /existing-room.*CEXIST123/],
       ["Allowed people in these channels", /Alex.*UTEST123/],
@@ -3994,44 +4325,13 @@ export function registerSharingCredentialsAndChannelsCases(
       await search.locator("..").locator("..").getByRole("option", { name: candidate }).click();
     }
     assert.equal(await dialog.locator('.slack-directory-chip[data-value="CEXIST123"]').count(), 0);
-    assert.deepEqual(
-      (
-        await slackSelectionValue(dialog.getByRole("combobox", { name: "Channels", exact: true }))
-      ).split(", "),
-      channelIds,
-    );
-    assert.deepEqual(
-      new Set(
-        (
-          await slackSelectionValue(
-            dialog.getByRole("combobox", { name: "Allowed people in these channels", exact: true }),
-          )
-        ).split(", "),
-      ),
-      new Set(channelUsers),
-    );
-    assert.deepEqual(
-      (
-        await slackSelectionValue(
-          dialog.getByRole("combobox", { name: "Allowed people in direct messages", exact: true }),
-        )
-      ).split(", "),
-      dmUsers,
-    );
+    await expectSavedTargets();
     await dialog.getByLabel("Require a mention").uncheck();
-    const saved = page.waitForResponse(
-      (response) =>
-        response
-          .url()
-          .endsWith(`/namespaces/${namespace.id}/configurations/${agent.configurationId}`) &&
-        response.request().method() === "PATCH",
-    );
+    const configurationPath = `/namespaces/${namespace.id}/configurations/${agent.configurationId}`;
+    const saved = responseTo(page, "PATCH", fixture.origin + configurationPath);
     await dialog.getByRole("button", { name: "Save configuration" }).click();
     assert.equal((await saved).status(), 200);
-    const configuration = await fixture.request(
-      "GET",
-      `/namespaces/${namespace.id}/configurations/${agent.configurationId}`,
-    );
+    const configuration = await fixture.request("GET", configurationPath);
     const persisted = slackSettings(configuration);
     const persistedChannels = record(persisted.channels);
     assert.deepEqual(Object.keys(persistedChannels), channelIds);

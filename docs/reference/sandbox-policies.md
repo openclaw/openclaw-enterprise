@@ -85,7 +85,12 @@ unsupported constraints. Policy documents allow at most 32 grants and 16 ranges
 per grant. OpenShell additionally limits each grant to 1024 distinct ports.
 
 Default rules, generated workspace access, model credential delivery, and Compute
-isolation remain controlled by their existing owners. Users cannot submit
+isolation remain controlled by their existing owners. Direct template-associated Credential
+Sources on OpenShell intersect each Template destination (`host:443`) with exactly one exact
+`(binary, host, 443)` addition (rejecting wildcard hosts, IPv4 literals, multi-binary matches,
+and cross-binding path overlaps), replace that L4 grant with explicit HTTP rules (emitting
+explicit `HEAD` `deny_rules` whenever `GET` is allowed without `HEAD`), and preserve coexistence
+with `repository` routes on disjoint paths. Users cannot submit
 arbitrary provider policy YAML, alter defaults, share policies, or change their
 Agent/Namespace association. Policy identities use `sbp_` and the owner's UUID.
 Policies are created and removed with the Agent; there is no standalone
@@ -183,11 +188,7 @@ returns `409 RESOURCE_CONFLICT` if the Agent also has a separately saved
 policy update retains the saved list. Use an Agent draft without that list.
 [Native Git access levels](repository-credentials/access-levels.md#native-git-delivery)
 
-Native Git requires a supported TokenService model Source and the paired OpenShell
-Sandbox and Credential Proxy. Dedicated Codex requires inspected Gateway and Agent
-images. Dedicated OpenClaw requires service mode and an inspected Gateway image
-qualified in the worker role. An unset image pin disables that placement.
-[Controller build arguments](../guides/deploy/production-installation-preparation.md#build-a-controller-for-native-git)
+Native Git requires a supported TokenService model Source, a dedicated Harness, and the paired OpenShell Sandbox and Credential Proxy. Dedicated OpenClaw requires service mode. Runtime images do not need build-time approval. [Native Git delivery](repository-credentials/access-levels.md#native-git-delivery)
 A dedicated Agent with only standalone TokenService model revisions can add
 native Git after Stop. An Agent with earlier unscoped Git needs a new Agent ID.
 Clear the Agent's repository selections to request withdrawal on its running

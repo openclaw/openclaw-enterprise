@@ -115,6 +115,21 @@ See [harness authentication](../../reference/harness-execution.md#harness-authen
 
 <a id="channel-secrets" class="anchor-alias"></a>
 
+### Direct API credentials
+
+Use **Direct API credentials** on Create Agent or the Agent **Credentials** tab to attach ready Template-associated Credential Sources in the same Namespace and assign each an uppercase placeholder environment variable name (for example `REPORTS_TOKEN`). The Agent sees a placeholder in that variable; the credential is added outside the Sandbox, on approved requests only. Client-side checks reject invalid syntax, duplicate Sources or variables, and reserved variable names before saving; the API also refuses names used by Configuration `secretBindings` or `env`, and Sources whose Template cannot be used directly (see [direct bindings](../../reference/credential-sources.md#bind-a-source-to-an-agent)).
+
+**Save direct API credentials** updates only direct `{ sourceId, environment }` entries, preserving existing model and repository bindings on `agent.credentialSources`. Unsaved edits stay intact when you save **Harness authentication**; choose **Reload direct API credentials** to discard them. Deploy the saved draft before expecting the runtime to use changes.
+
+On an active deployed revision (and under **Active deployment direct API credentials** on the **Credentials** tab), the Console reads immutable bindings from the deployed revision rather than the mutable draft. Select **Withdraw** to revoke access for that active revision. If the runtime cannot withdraw staged credentials in place, the status shows **Pending · Stop required** until you stop the Agent. Historical revision snapshots list recorded bindings as **Snapshot** without live withdrawal controls.
+
+Limits:
+
+- Direct bindings need a Sandbox. OpenShell limits each binding to one exact executable; Strands Box gives it to the whole Agent.
+- Withdrawal applies to the deployed revision only. The next deploy attaches the Source again unless you remove it from the draft first.
+- The status does not update by itself; select **Refresh status**. If the Agent no longer serves that revision, the row shows **Not deployed**.
+- A request already sent cannot be recalled. To stop a leaked credential, also revoke it at the provider. See [withdrawal](../../reference/credential-sources/withdrawal.md).
+
 ### Channel credentials
 
 When Slack is enabled, the Agent **Credentials** tab lists every credential name the saved Slack settings reference. The status reports whether a ready static Credential Source is bound; it does not prove Slack accepts the value.

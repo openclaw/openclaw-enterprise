@@ -101,7 +101,7 @@ writer termination precede Sandbox creation. See
 
 `apps/controller/src/drivers/compute/kubernetes/index.ts:harnessLaunch`
 hands Sandbox the [setup identity and exact Secret reference](../reference/drivers/sandbox.md#provisioning-inputs).
-After Sandbox readiness, `apps/controller/src/drivers/sandbox/openshell.ts:initializeWorkspace`
+After Sandbox readiness, `apps/controller/src/drivers/sandbox/openshell/driver.ts:initializeWorkspace`
 verifies the Secret's Namespace, Agent and setup identity, then calls authenticated
 `ExecSandbox` with a fixed initializer and JSON stdin. Contents stay out of provider
 configuration, arguments and environment; remote output is discarded. The launcher

@@ -1,6 +1,14 @@
 import { AGENT_CHAT_BODY_LIMIT, relayAgentChat } from "./http/agent-chat.ts";
 import { sandboxPolicyHandlers } from "./http/sandbox-policy.ts";
-import { createAgentAuditReader } from "./http/agent-audit.ts";
+import { createAgentAuditReader, getAgentAuditEventMessage } from "./http/agent-audit.ts";
+import {
+  registerOpenShellRuntimeAudit,
+  type OpenShellRuntimeAuditOptions,
+} from "./http/openshell-runtime-audit.ts";
+import {
+  registerGatewayRuntimeAudit,
+  type GatewayRuntimeAuditWriter,
+} from "./http/runtime-audit.ts";
 import { isAgentAutomationOperation, relayAgentAutomation } from "./http/agent-automations.ts";
 import swagger from "@fastify/swagger";
 import type { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
@@ -98,6 +106,7 @@ import {
   isDevelopmentBrowserOrigin,
 } from "./auth/configuration.ts";
 import {
+  isAuthCommitOutcomeUnknown,
   OCC_SERVICE_KEY_HEADER,
   SERVICE_KEY_NAME_MAX_LENGTH,
   ServiceKeyNameRefused,
@@ -151,10 +160,10 @@ import { routePermissionMetadata, type RequiredPermission } from "./http/permiss
 import { presetHandlers } from "./http/presets.ts";
 import { connectionTemplateHandlers } from "./http/connection-templates.ts";
 import {
-  CONNECTION_CALLBACK_PATH,
   connectionCallbackOperation,
-  connectionCallbackSchema,
+  connectionCallbackRoutes,
   createConnectionCallback,
+  documentConnectionCallback,
   namespaceConnectionHandlers,
 } from "./http/connections.ts";
 import {
@@ -178,6 +187,12 @@ import { secretHandlers } from "./http/secrets.ts";
 import { serviceAccountHandlers } from "./http/service-accounts.ts";
 import type { RequestContext, RequestOperation, ResourceHandlers } from "./http/types.ts";
 import { createWorkspaceFileHandlers, WORKSPACE_FILE_BODY_LIMIT } from "./http/workspace-files.ts";
+
+declare module "fastify" {
+  interface FastifyContextConfig {
+    auditManagementRequest?: true;
+  }
+}
 
 export { cachedRequestValidators, cachedResponseSerializers } from "./http/route-compilers.ts";
 
@@ -213,6 +228,8 @@ export interface ControllerAppOptions {
   readonly sandboxDriver?: SandboxDriver;
   readonly resolveHarness: HarnessResolver;
   readonly auditSink: AuditSink;
+  readonly gatewayRuntimeAuditWriter?: GatewayRuntimeAuditWriter;
+  readonly openShellRuntimeAudit?: OpenShellRuntimeAuditOptions;
   /** Durable sink for required HTTP admission and result records. */
   readonly durableRequestAuditSink?: AuditSink;
   readonly agentAuditCursorSecret?: string;
@@ -289,6 +306,7 @@ const RESOURCE_ID_PREFIX = {
   sessionId: "sec_",
   credentialSourceId: "cs_",
   agentId: "agt_",
+  auditEventId: "aud_",
   revisionId: "rev_",
   deploymentId: "rev_",
 } as const;
@@ -406,7 +424,19 @@ function validAuthorizationEvidence(value: unknown): value is AuthorizationEvide
   ].every((entries) => Array.isArray(entries) && entries.every(isNonEmptyString));
 }
 
-function validateConfiguration(value: unknown, depth = 0, path = ""): void {
+// Agent preflight wraps a Configuration write one level below the body root.
+const PREFLIGHT_CONFIGURATION_VALUES = ["configuration", "values"] as const;
+
+function extraJsonDepthBelow(operationId: string | undefined) {
+  return operationId === "validateAgentCreate" ? PREFLIGHT_CONFIGURATION_VALUES : undefined;
+}
+
+function validateConfiguration(
+  value: unknown,
+  extraLevelPath?: string,
+  depth = 0,
+  path = "",
+): void {
   // The JSON body parser already refuses deeper bodies; this keeps the rule for any other input.
   if (depth > MAX_JSON_BODY_DEPTH) {
     throw tooDeepFailure(path);
@@ -416,17 +446,19 @@ function validateConfiguration(value: unknown, depth = 0, path = ""): void {
   }
   if (Array.isArray(value)) {
     for (const [index, entry] of value.entries()) {
-      validateConfiguration(entry, depth + 1, `${path}/${index}`);
+      validateConfiguration(entry, undefined, depth + 1, `${path}/${index}`);
     }
     return;
   }
   for (const [key, entry] of Object.entries(value)) {
+    const entryPath = `${path}/${jsonPointer(key)}`;
     if (key === "__proto__" || key === "constructor" || key === "prototype") {
       throw failure(400, "INVALID_REQUEST", "The supplied configuration is invalid.", [
-        { path: cappedPath(`${path}/${jsonPointer(key)}`), code: "INVALID_VALUE" },
+        { path: cappedPath(entryPath), code: "INVALID_VALUE" },
       ]);
     }
-    validateConfiguration(entry, depth + 1, `${path}/${jsonPointer(key)}`);
+    const entryDepth = entryPath === extraLevelPath ? depth : depth + 1;
+    validateConfiguration(entry, extraLevelPath, entryDepth, entryPath);
   }
 }
 
@@ -437,6 +469,13 @@ function authorizesBeforeBody(operation: OccApiRoute): boolean {
     operation.operationId === "updatePreset" ||
     operation.operationId === "createConfiguration" ||
     operation.operationId === "updateConfiguration"
+  );
+}
+
+function isPluginReleaseUpload(operation: OccApiRoute): boolean {
+  return (
+    operation.operationId === "previewPluginRelease" ||
+    operation.operationId === "publishPluginRelease"
   );
 }
 
@@ -577,20 +616,22 @@ function requestAuditDrain(routes: FastifyInstance) {
       // A failed diagnostic must neither skip the wait nor prevent State cleanup.
     }
   }
-  routes.addHook("onClose", (_instance, done) => {
-    const first = pending.entries().next();
-    if (first.done) {
-      closing = { done, finished: true, started: performance.now() };
-      done();
-      return;
-    }
-    closing = { done, finished: false, started: performance.now() };
-    const [requestId, operationId] = first.value;
-    report("info", {
-      event: "http.audit_drain_started",
-      pending: pending.size,
-      requestId,
-      operationId,
+  void routes.register(async (scope) => {
+    scope.addHook("onClose", (_instance, done) => {
+      const first = pending.entries().next();
+      if (first.done) {
+        closing = { done, finished: true, started: performance.now() };
+        done();
+        return;
+      }
+      closing = { done, finished: false, started: performance.now() };
+      const [requestId, operationId] = first.value;
+      report("info", {
+        event: "http.audit_drain_started",
+        pending: pending.size,
+        requestId,
+        operationId,
+      });
     });
   });
 
@@ -637,6 +678,60 @@ function requestAuditDrain(routes: FastifyInstance) {
         }
         closing.done();
       }
+    },
+  };
+}
+
+// Fastify does not wait for hijacked chat relays on close. Abort active relays and hold State
+// open briefly so each relay's terminal audit can finish before root onClose ends the pool.
+function agentChatDrain(routes: FastifyInstance) {
+  const active = new Set<{ readonly abort: AbortController; readonly done: Promise<void> }>();
+  let closing = false;
+  void routes.register(async (scope) => {
+    scope.addHook("onClose", async () => {
+      closing = true;
+      if (active.size === 0) {
+        return;
+      }
+      const pending: Promise<void>[] = [];
+      for (const entry of active) {
+        if (!entry.abort.signal.aborted) {
+          entry.abort.abort(
+            failure(503, "DEPENDENCY_UNAVAILABLE", "The controller is shutting down."),
+          );
+        }
+        pending.push(entry.done);
+      }
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          Promise.allSettled(pending),
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, 5_000);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    });
+  });
+
+  return {
+    track(work: (abort: AbortController) => Promise<void>): Promise<void> {
+      if (closing) {
+        throw dependencyUnavailable();
+      }
+      const abort = new AbortController();
+      let resolveDone!: () => void;
+      const done = new Promise<void>((resolve) => {
+        resolveDone = resolve;
+      });
+      const entry = { abort, done };
+      active.add(entry);
+      return work(abort).finally(() => {
+        active.delete(entry);
+        resolveDone();
+      });
     },
   };
 }
@@ -795,7 +890,13 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     app.initialConfig.onConstructorPoisoning ?? "error",
   );
   app.addContentTypeParser("application/json", { parseAs: "string" }, (request, body, done) => {
-    const tooDeep = tooDeepJsonPath(body as string);
+    const operationId = (request.routeOptions.schema as DocumentedFastifySchema | undefined)
+      ?.operationId;
+    const tooDeep = tooDeepJsonPath(
+      body as string,
+      MAX_JSON_BODY_DEPTH,
+      extraJsonDepthBelow(operationId),
+    );
     if (tooDeep !== undefined) {
       done(tooDeepFailure(tooDeep), undefined);
       return;
@@ -889,10 +990,18 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       denialObserved: boolean;
       resultSelected: boolean;
       readTarget?: ResourceRef;
-      commitOutcomeUnknown?: true;
+      reasonCode?: "COMMIT_OUTCOME_UNKNOWN" | "PERMISSION_CHECK_UNAVAILABLE";
     }
   >();
   const requestAuditSink = options.durableRequestAuditSink;
+  const drain = requestAuditSink === undefined ? undefined : requestAuditDrain(app);
+  const chatDrain = agentChatDrain(app);
+  if (options.gatewayRuntimeAuditWriter !== undefined) {
+    registerGatewayRuntimeAudit(app, options.gatewayRuntimeAuditWriter);
+  }
+  if (options.openShellRuntimeAudit !== undefined) {
+    registerOpenShellRuntimeAudit(app, options.openShellRuntimeAudit);
+  }
   const factory = options.auditEventFactory ?? new AuditEventFactory();
   const readAgentAudit =
     options.agentAuditCursorSecret === undefined
@@ -1234,7 +1343,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
 
   function logRequestAuditFailure(
     request: FastifyRequest,
-    operation: RequestOperation,
+    operation: { readonly operationId: string },
     action: string,
     error: unknown,
   ): void {
@@ -1256,7 +1365,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
   async function appendRequestAudit(
     sink: AuditSink,
     request: FastifyRequest,
-    operation: RequestOperation,
+    operation: { readonly operationId: string; readonly method: string },
     observation: ApiRequestAuditObservation,
   ): Promise<boolean> {
     const context = contexts.get(request);
@@ -1297,6 +1406,88 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     }
   }
 
+  function markChatCheckUnavailable(request: FastifyRequest): void {
+    const audit = requestAuditState.get(request);
+    if (audit !== undefined) {
+      audit.reasonCode = "PERMISSION_CHECK_UNAVAILABLE";
+    }
+  }
+
+  async function requireRequestAuditAdmission(
+    request: FastifyRequest,
+    operation: { readonly operationId: string; readonly method: string },
+  ): Promise<void> {
+    const audit = requestAuditState.get(request);
+    if (
+      requestAuditSink !== undefined &&
+      controller !== undefined &&
+      audit !== undefined &&
+      !audit.resultSelected
+    ) {
+      drain?.start(request.id, operation.operationId);
+      if (
+        !(await appendRequestAudit(requestAuditSink, request, operation, {
+          action: API_REQUEST_AUDIT_ACTIONS.admitted,
+          outcome: "success",
+        }))
+      ) {
+        throw dependencyUnavailable();
+      }
+    }
+  }
+
+  async function resolveAuditedIdentity(request: FastifyRequest, operation: RequestOperation) {
+    await resolveIdentity(request, operation);
+    await requireRequestAuditAdmission(request, operation);
+  }
+
+  function requestAuditHooks(operation: { readonly operationId: string; readonly method: string }) {
+    if (requestAuditSink === undefined) {
+      return {};
+    }
+    return {
+      config: { auditManagementRequest: true as const },
+      onSend: async (request: FastifyRequest, reply: FastifyReply, payload: unknown) => {
+        const audit = requestAuditState.get(request);
+        if (audit === undefined || audit.resultSelected || controller === undefined) {
+          return payload;
+        }
+        // Record the first selected response once, even if a transport error re-enters onSend.
+        audit.resultSelected = true;
+        if (isAuthCommitOutcomeUnknown(request)) {
+          audit.reasonCode = "COMMIT_OUTCOME_UNKNOWN";
+        }
+        const statusCode = reply.statusCode;
+        let outcome: "success" | "denied" | "failure" = "success";
+        if (
+          statusCode < 500 &&
+          (audit.denialObserved || statusCode === 401 || statusCode === 403)
+        ) {
+          outcome = "denied";
+        } else if (statusCode >= 400) {
+          outcome = "failure";
+        }
+        const readTarget =
+          outcome === "success" && statusCode === 200 ? audit.readTarget : undefined;
+        // Admission can stop work. A result write must preserve the response already selected.
+        let saved = false;
+        drain?.beginResult(request.id, operation.operationId);
+        try {
+          saved = await appendRequestAudit(requestAuditSink, request, operation, {
+            action: API_REQUEST_AUDIT_ACTIONS.result,
+            outcome,
+            statusCode,
+            ...(readTarget === undefined ? {} : { readTarget }),
+            ...(audit.reasonCode === undefined ? {} : { reasonCode: audit.reasonCode }),
+          });
+        } finally {
+          drain?.finish(request.id, saved, audit.reasonCode === "COMMIT_OUTCOME_UNKNOWN");
+        }
+        return payload;
+      },
+    };
+  }
+
   const nativeAdmin = createNativeAdminAccess({
     app,
     installationId,
@@ -1314,10 +1505,8 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
   });
 
   const connectionOrigin = publicOrigin ?? browserOrigin?.origin;
-  const connectionRedirectUri =
-    connectionOrigin && `${connectionOrigin}${CONNECTION_CALLBACK_PATH}`;
   const handlers: ResourceHandlers = {
-    ...namespaceConnectionHandlers(connectionRedirectUri),
+    ...namespaceConnectionHandlers(connectionOrigin),
     ...resourceHandlers,
     ...sandboxPolicyHandlers,
     ...createAgentHandlers({
@@ -1349,6 +1538,18 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     }),
   };
 
+  app.addHook("onRoute", (route) => {
+    if (route.config?.auditManagementRequest !== true) {
+      return;
+    }
+    const handle = route.handler;
+    route.handler = async function (request, reply) {
+      // Wait for the asynchronous onSend audit when a handler called reply.send().
+      const payload: unknown = await handle.call(this, request, reply);
+      return payload === undefined ? reply : payload;
+    };
+  });
+
   const chatBodyDeadlines = new WeakMap<FastifyRequest, ReturnType<typeof setTimeout>>();
   app.addHook("onRequest", async (request, reply) => {
     if (request.routeOptions.url === "/agents/:agentId/chat") {
@@ -1371,7 +1572,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     if (await nativeAdmin.interceptHttp(request, reply)) {
       return;
     }
-    if ("auditManagementRequest" in request.routeOptions.config) {
+    if (request.routeOptions.config.auditManagementRequest === true) {
       requestAuditState.set(request, { denialObserved: false, resultSelected: false });
     }
     const contentLength = request.headers["content-length"];
@@ -1432,6 +1633,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       (operation === createAuthAccountOperation ||
         operation.operationId === "bootstrapInstallation" ||
         operation.operationId === "listAgentAuditEvents" ||
+        operation.operationId === "getAgentAuditEventMessage" ||
         isAgentAutomationOperation(operation.operationId))
     ) {
       throw failure(401, "UNAUTHENTICATED", "A human controller session is required.");
@@ -1451,7 +1653,8 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       operation.operationId !== "listAgentAutomationRuns" &&
       operation.operationId !== "deleteAgentAutomation" &&
       operation.operationId !== "recoverAgentFirstDeployment" &&
-      operation !== connectionCallbackOperation
+      operation.operationId !== "completeNamespaceConnection" &&
+      operation.operationId !== "completeNamespaceConnectionAtCallback"
     ) {
       throw failure(
         400,
@@ -1551,7 +1754,11 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         headers: request.headers,
       });
     } catch (error) {
-      throw requestFailure(error);
+      const mapped = requestFailure(error);
+      if (operation.operationId === "chatWithAgent" && mapped.status >= 500) {
+        markChatCheckUnavailable(request);
+      }
+      throw mapped;
     }
 
     if (
@@ -1598,6 +1805,9 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
             },
       );
     } catch {
+      if (operation.operationId === "chatWithAgent") {
+        markChatCheckUnavailable(request);
+      }
       throw dependencyUnavailable();
     }
 
@@ -1713,31 +1923,42 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       if (controller === undefined || admission === undefined) {
         throw dependencyUnavailable();
       }
-      return relayAgentChat({
-        installationId,
-        controller,
-        request,
-        reply,
-        context,
-        admission,
-        factory,
-        auditSink: options.auditSink,
-        gatewayApiKey: options.nativeAdminGatewayApiKey,
-        auditFailure: (error) =>
-          logRequestAuditFailure(request, operation, operation.action, error),
-        reauthenticate: async () => {
-          await admit(request, operation);
-          await resolveIdentity(request, operation);
-          if (contexts.get(request)?.actorId !== context.actorId) {
-            throw dependencyUnavailable();
-          }
-        },
-      });
+      const activeController = controller;
+      return chatDrain.track((abort) =>
+        relayAgentChat({
+          installationId,
+          controller: activeController,
+          request,
+          reply,
+          context,
+          admission,
+          factory,
+          auditSink: options.auditSink,
+          gatewayApiKey: options.nativeAdminGatewayApiKey,
+          abort,
+          permissionCheckUnavailable: () => markChatCheckUnavailable(request),
+          auditFailure: (error) =>
+            logRequestAuditFailure(request, operation, operation.action, error),
+          reauthenticate: async () => {
+            await admit(request, operation);
+            await resolveIdentity(request, operation);
+            if (contexts.get(request)?.actorId !== context.actorId) {
+              throw dependencyUnavailable();
+            }
+          },
+        }),
+      );
     }
     const params = request.params as Record<string, string>;
     const body = request.body as Record<string, unknown> | undefined;
     if (body !== undefined) {
-      validateConfiguration(body);
+      const extraLevelBelow = extraJsonDepthBelow(operation.operationId);
+      validateConfiguration(
+        body,
+        extraLevelBelow === undefined
+          ? undefined
+          : `/${extraLevelBelow.map(jsonPointer).join("/")}`,
+      );
     }
 
     // TODO(RFC-0034): Remove this guard when the ModelProvider implementation is available.
@@ -1850,10 +2071,8 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
             holdSession: (unit: PlatformUnitOfWork) =>
               options.auth.holdSession(unit, session, request),
           }),
-          meta: {
-            requestId: request.id,
-            ...(connectionRedirectUri ? { redirectUri: connectionRedirectUri } : {}),
-          },
+          publicOrigin: connectionOrigin,
+          meta: { requestId: request.id },
           discover: options.discoverMcpAuthorization ?? discoverMcpAuthorization,
           controller: controller!,
           actorId: context.actorId,
@@ -2031,6 +2250,38 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       });
       reply.header("cache-control", "no-store");
       reply.send({ data: models, meta: { requestId: request.id } });
+      return;
+    }
+
+    if (isPluginReleaseUpload(operation)) {
+      const result = await controller.importPluginRelease(
+        context.actorId,
+        namespaceId,
+        {
+          archiveBase64: body?.archiveBase64 as string,
+          ...(body?.marketplaceEntry === undefined
+            ? {}
+            : { marketplaceEntry: body.marketplaceEntry as string }),
+        },
+        operation.operationId === "publishPluginRelease"
+          ? {
+              digest: body?.digest as string,
+              archiveSha256: body?.archiveSha256 as string,
+              audit: (digest: string) =>
+                event(
+                  operation,
+                  request,
+                  { kind: "namespace", id: namespaceId, namespaceId },
+                  "mutation",
+                  context,
+                  undefined,
+                  { outcome: "success", details: { digest } },
+                ),
+            }
+          : undefined,
+      );
+      reply.header("cache-control", "no-store");
+      reply.send({ data: result, meta: { requestId: request.id } });
       return;
     }
 
@@ -2229,7 +2480,10 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       return;
     }
 
-    if (operation.operationId === "listAgentAuditEvents") {
+    if (
+      operation.operationId === "listAgentAuditEvents" ||
+      operation.operationId === "getAgentAuditEventMessage"
+    ) {
       const admitted = admissions.get(request);
       if (admitted?.method !== "session") {
         throw failure(401, "UNAUTHENTICATED", "A human controller session is required.");
@@ -2237,7 +2491,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       if (readAgentAudit === undefined) {
         throw failure(501, "NOT_IMPLEMENTED", "Agent audit is disabled.");
       }
-      await readAgentAudit({
+      const auditRead = {
         controller,
         auth: options.auth,
         session: admitted.session,
@@ -2248,8 +2502,18 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         agentId,
         request,
         reply,
-      });
-      return;
+      };
+      if (operation.operationId === "getAgentAuditEventMessage") {
+        if (!options.gatewayRuntimeAuditWriter) {
+          throw failure(501, "NOT_IMPLEMENTED", "Gateway runtime audit is disabled.");
+        }
+        return getAgentAuditEventMessage(
+          auditRead,
+          params.auditEventId!,
+          options.nativeAdminGatewayApiKey,
+        );
+      }
+      return readAgentAudit(auditRead);
     }
 
     if (
@@ -2388,10 +2652,11 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       routes.route({
         method: operation.method,
         url: operation.path,
+        ...requestAuditHooks(operation),
         schema: authSchemas.serviceKey(operation, RESOURCE_ID.namespaceId.source),
         onRequest: async (request) => admit(request, operation),
         preValidation: async (request) => refuseUnstorableText(request),
-        preHandler: async (request) => resolveIdentity(request, operation),
+        preHandler: async (request) => resolveAuditedIdentity(request, operation),
         handler: async (request, reply) => {
           const context = contexts.get(request);
           if (!context) {
@@ -2508,15 +2773,20 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
             await requireCoverage(principal.id);
             let key;
             try {
-              key = await options.auth.createServiceKey({
+              const input = {
                 principal,
                 name: body.name,
                 ...(body.expiresIn === undefined ? {} : { expiresIn: body.expiresIn }),
-              });
-              await options.auditSink.append(audit(key));
+              };
+              if (options.auth.serviceKeyMutations === undefined) {
+                key = await options.auth.createServiceKey(input);
+                await options.auditSink.append(audit(key));
+              } else {
+                key = await options.auth.serviceKeyMutations.issue(input, audit);
+              }
             } catch (error) {
-              // Never return an unaudited credential; remove it if audit persistence fails.
-              if (key) {
+              // The standalone development auth adapter compensates a failed separate audit.
+              if (options.auth.serviceKeyMutations === undefined && key) {
                 await options.auth.revokeServiceKey(key).catch(() => {});
               }
               // The schema admitted this name, so a refusal is a contract mismatch, not an
@@ -2528,6 +2798,12 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
                   `The request does not match the operation contract: body /name is too long (expected at most ${SERVICE_KEY_NAME_MAX_LENGTH} characters).`,
                   [{ path: "/name", code: "TOO_LONG" }],
                 );
+              }
+              if (
+                error instanceof PostgresCommitOutcomeUnknownError ||
+                error instanceof AuditAppendUnavailableError
+              ) {
+                throw error;
               }
               throw dependencyUnavailable();
             }
@@ -2545,11 +2821,25 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
             }
             // Revocation requires the same authority as issuance.
             await requireCoverage(key.servicePrincipalId);
+            let removed = true;
             try {
-              await options.auth.revokeServiceKey(key);
-              await options.auditSink.append(audit(key));
-            } catch {
+              if (options.auth.serviceKeyMutations === undefined) {
+                await options.auth.revokeServiceKey(key);
+                await options.auditSink.append(audit(key));
+              } else {
+                removed = await options.auth.serviceKeyMutations.revoke(key, audit(key));
+              }
+            } catch (error) {
+              if (
+                error instanceof PostgresCommitOutcomeUnknownError ||
+                error instanceof AuditAppendUnavailableError
+              ) {
+                throw error;
+              }
               throw dependencyUnavailable();
+            }
+            if (!removed) {
+              throw failure(404, "NOT_FOUND", "The service API key was not found.");
             }
             reply.send({ data: { id: key.id, revoked: true }, meta: { requestId: request.id } });
           }
@@ -2560,6 +2850,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     routes.get(
       "/api/auth/providers",
       {
+        ...requestAuditHooks({ operationId: "getAuthProviders", method: "GET" }),
         schema: {
           operationId: "getAuthProviders",
           summary: "List configured browser sign-in methods",
@@ -2618,11 +2909,14 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       { name: "oidc", label: "OIDC", article: "an", operation: "Oidc" },
     ] as const;
     for (const provider of externalSignInProviders) {
+      const startOperationId = `start${provider.operation}SignIn`;
+      const resultOperationId = `confirm${provider.operation}SignIn`;
       routes.post(
         `/api/auth/providers/${provider.name}/start`,
         {
+          ...requestAuditHooks({ operationId: startOperationId, method: "POST" }),
           schema: {
-            operationId: `start${provider.operation}SignIn`,
+            operationId: startOperationId,
             summary: `Start ${provider.label} sign-in for an enrolled account`,
             description:
               "Requires the exact configured browser Origin and, when Sec-Fetch-Site is present, same-origin. Creates a one-use browser-bound login attempt and returns its public attemptId for the result exchange; does not create an account or grant access.",
@@ -2644,6 +2938,8 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         },
         async (request, reply) => options.auth[`${provider.name}Start`](request, reply),
       );
+      // The login producer records callbacks bound to a real attempt. Unmatched callbacks do
+      // not identify an actor or an attempt and use only the existing operational counter.
       routes.get(
         `/api/auth/providers/${provider.name}/callback`,
         {
@@ -2662,8 +2958,9 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       routes.post(
         `/api/auth/providers/${provider.name}/result`,
         {
+          ...requestAuditHooks({ operationId: resultOperationId, method: "POST" }),
           schema: {
-            operationId: `confirm${provider.operation}SignIn`,
+            operationId: resultOperationId,
             summary: `Confirm which session ${provider.article} ${provider.label} sign-in created`,
             description:
               "Requires the configured browser Origin, the one-use login receipt cookie set by the callback, the matching attemptId and the session cookie that callback issued. Returns that session's sessionKey; never issues or extends a session.",
@@ -2700,6 +2997,8 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           refuseUnstorableText(request);
           await resolveIdentity(request, operation);
         },
+        preHandler: async (request: FastifyRequest) =>
+          requireRequestAuditAdmission(request, operation),
       };
     }
 
@@ -2877,6 +3176,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     routes.get(
       accountReadOperation.path,
       {
+        ...requestAuditHooks(accountReadOperation),
         schema: authSchemas.readAccount(accountReadOperation),
         ...accountAdmission(accountReadOperation),
       },
@@ -2946,6 +3246,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       routes.post(
         operation.path,
         {
+          ...requestAuditHooks(operation),
           schema: authSchemas.changeAccount(operation, operationName),
           ...accountAdmission(operation),
         },
@@ -2996,9 +3297,11 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     routes.get(
       recoveryReadOperation.path,
       {
+        ...requestAuditHooks(recoveryReadOperation),
         schema: authSchemas.readRecovery(recoveryReadOperation),
         onRequest: async (request) => admit(request, recoveryReadOperation),
         preValidation: async (request) => resolveIdentity(request, recoveryReadOperation),
+        preHandler: async (request) => requireRequestAuditAdmission(request, recoveryReadOperation),
       },
       async (request, reply) => {
         const context = contexts.get(request);
@@ -3026,6 +3329,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     routes.post(
       recoveryReplaceOperation.path,
       {
+        ...requestAuditHooks(recoveryReplaceOperation),
         schema: authSchemas.replaceRecovery(recoveryReplaceOperation),
         ...accountAdmission(recoveryReplaceOperation),
       },
@@ -3104,6 +3408,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     routes.post(
       enrolOperation.path,
       {
+        ...requestAuditHooks(enrolOperation),
         schema: authSchemas.enrolAccount(enrolOperation),
         ...accountAdmission(enrolOperation),
       },
@@ -3125,6 +3430,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     routes.post(
       "/api/auth/sign-in/email",
       {
+        ...requestAuditHooks({ operationId: "signInEmail", method: "POST" }),
         schema: {
           operationId: "signInEmail",
           summary: "Sign in with email and password",
@@ -3157,6 +3463,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     routes.post(
       "/api/auth/sign-out",
       {
+        ...requestAuditHooks({ operationId: "signOut", method: "POST" }),
         schema: {
           operationId: "signOut",
           summary: "Sign out of the current session",
@@ -3175,6 +3482,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     routes.get(
       "/api/auth/session",
       {
+        ...requestAuditHooks({ operationId: "getAuthSession", method: "GET" }),
         schema: {
           operationId: "getAuthSession",
           summary: "Inspect authentication without revealing session tokens",
@@ -3216,10 +3524,12 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       },
       async (request, reply) => options.auth.session(request, reply),
     );
+    const accountCreateAudit = requestAuditHooks(createAuthAccountOperation);
     routes.post<RouteGenericInterface, { rateLimit: RequestRateLimiter }>(
       createAuthAccountOperation.path,
       {
-        config: { rateLimit: new RequestRateLimiter(10, 1 / 6) },
+        ...accountCreateAudit,
+        config: { ...accountCreateAudit.config, rateLimit: new RequestRateLimiter(10, 1 / 6) },
         schema: authSchemas.createAccount(createAuthAccountOperation),
         onRequest: async (request) => admit(request, createAuthAccountOperation),
         preValidation: async (request) => {
@@ -3234,6 +3544,8 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           );
           await resolveIdentity(request, createAuthAccountOperation);
         },
+        preHandler: async (request) =>
+          requireRequestAuditAdmission(request, createAuthAccountOperation),
       },
       async (request, reply) => {
         const context = contexts.get(request);
@@ -3387,82 +3699,101 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
   });
 
   void app.register(async (routes) => {
+    const nativeReturnAudit = requestAuditHooks(nativeAdminReturnOperation);
     routes.get<RouteGenericInterface, { rateLimit: RequestRateLimiter }>(
       nativeAdminReturnOperation.path,
       {
+        ...nativeReturnAudit,
         schema: nativeAdminReturnSchema,
         // Bound session admission per direct peer. Proxies share this more generous budget;
         // the resolver separately limits expensive lookups by authenticated principal.
-        config: { rateLimit: new RequestRateLimiter(60, 5) },
+        config: { ...nativeReturnAudit.config, rateLimit: new RequestRateLimiter(60, 5) },
         onRequest: async (request, reply) => {
           limitNativeAdminReturn(request.routeOptions.config.rateLimit, request.ip, reply);
           await admit(request, nativeAdminReturnOperation);
         },
-        preHandler: async (request) => resolveIdentity(request, nativeAdminReturnOperation),
+        preHandler: async (request) => resolveAuditedIdentity(request, nativeAdminReturnOperation),
       },
       nativeAdmin.resolveReturn,
     );
-    routes.get<RouteGenericInterface, { rateLimit: RequestRateLimiter }>(
-      CONNECTION_CALLBACK_PATH,
-      {
-        schema: connectionCallbackSchema,
-        config: { rateLimit: new RequestRateLimiter(60, 5) },
-        onRequest: async (request, reply) => {
-          reply.header("referrer-policy", "no-referrer").header("cache-control", "no-store");
-          const retryAfter = request.routeOptions.config.rateLimit.consume(request.ip);
-          if (retryAfter !== undefined) {
-            reply.header("retry-after", String(retryAfter));
-            throw failure(
-              429,
-              "RATE_LIMITED",
-              "Too many OAuth callback requests. Wait before retrying.",
-            );
-          }
-          await admit(request, connectionCallbackOperation);
-        },
-        preHandler: async (request) => resolveIdentity(request, connectionCallbackOperation),
+    const callback = createConnectionCallback({
+      publicOrigin: connectionOrigin,
+      withCurrentSession: (request, work) => {
+        const admitted = admissions.get(request);
+        if (admitted?.method !== "session") {
+          throw failure(403, "FORBIDDEN", "A current browser session is required.");
+        }
+        return options.auth.withSessionAuthority(admitted.session, () =>
+          work((unit) => options.auth.holdSession(unit, admitted.session, request)),
+        );
       },
-      createConnectionCallback({
-        withCurrentSession: (request, work) => {
-          const admitted = admissions.get(request);
-          if (admitted?.method !== "session") {
-            throw failure(403, "FORBIDDEN", "A current browser session is required.");
-          }
-          return options.auth.withSessionAuthority(admitted.session, () =>
-            work((unit) => options.auth.holdSession(unit, admitted.session, request)),
-          );
-        },
-        getController: () => controller,
-        getContext: (request) => contexts.get(request),
-        auditEvent: (request, context, target) =>
-          event(
-            connectionCallbackOperation,
-            request,
-            target,
-            "mutation",
-            context,
-            undefined,
-            undefined,
-            {
-              action: "create",
-              // OCC supplies the saved connection after consuming and authorizing its attempt.
-              resource: {
-                kind: "credential_source",
-                id: target.namespaceId!,
-                namespaceId: target.namespaceId!,
-              },
+      getController: () => controller,
+      getContext: (request) => contexts.get(request),
+      auditEvent: (request, context, target) =>
+        event(
+          connectionCallbackOperation,
+          request,
+          target,
+          "mutation",
+          context,
+          undefined,
+          undefined,
+          {
+            action: "create",
+            // OCC supplies the saved connection after consuming and authorizing its attempt.
+            resource: {
+              kind: "credential_source",
+              id: target.namespaceId!,
+              namespaceId: target.namespaceId!,
             },
-          ),
-        auditFailure: (request, context, reasonCode) =>
-          rejectedMutation(connectionCallbackOperation, request, context, reasonCode),
-      }),
-    );
+          },
+        ),
+      auditFailure: (request, context, reasonCode) =>
+        rejectedMutation(connectionCallbackOperation, request, context, reasonCode),
+    });
+    const callbackLimit = new RequestRateLimiter(60, 5);
+    for (const [path, schema] of connectionCallbackRoutes) {
+      const callbackOperation = {
+        ...connectionCallbackOperation,
+        operationId: schema.operationId,
+        path,
+      };
+      const connectionCallbackAudit = requestAuditHooks(callbackOperation);
+      routes.get<RouteGenericInterface, { rateLimit: RequestRateLimiter }>(
+        path,
+        {
+          ...connectionCallbackAudit,
+          schema,
+          config: {
+            ...connectionCallbackAudit.config,
+            rateLimit: callbackLimit,
+            swaggerTransform: documentConnectionCallback,
+          },
+          onRequest: async (request, reply) => {
+            reply.header("referrer-policy", "no-referrer").header("cache-control", "no-store");
+            const retryAfter = request.routeOptions.config.rateLimit.consume(request.ip);
+            if (retryAfter !== undefined) {
+              reply.header("retry-after", String(retryAfter));
+              throw failure(
+                429,
+                "RATE_LIMITED",
+                "Too many OAuth callback requests. Wait before retrying.",
+              );
+            }
+            await admit(request, callbackOperation);
+          },
+          preHandler: async (request) => resolveAuditedIdentity(request, callbackOperation),
+        },
+        callback,
+      );
+    }
     routes.route({
       method: "GET",
       url: nativeAdminStatusOperation.path,
+      ...requestAuditHooks(nativeAdminStatusOperation),
       schema: nativeAdminStatusSchema,
       onRequest: async (request) => admit(request, nativeAdminStatusOperation),
-      preHandler: async (request) => resolveIdentity(request, nativeAdminStatusOperation),
+      preHandler: async (request) => resolveAuditedIdentity(request, nativeAdminStatusOperation),
       handler: nativeAdmin.status,
     });
     for (const [operation, handler, confirm] of [
@@ -3472,26 +3803,24 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       routes.route({
         method: "POST",
         url: operation.path,
+        ...requestAuditHooks(operation),
         schema: nativeAdminLaunchSchema(confirm),
         onRequest: async (request, reply) => {
           reply.header("cache-control", "no-store");
           reply.header("referrer-policy", "no-referrer");
           await admit(request, operation);
         },
-        preHandler: async (request) => resolveIdentity(request, operation),
+        preHandler: async (request) => resolveAuditedIdentity(request, operation),
         handler,
       });
     }
-    const drain = requestAuditDrain(routes);
+    const pluginUploadRateLimit = new RequestRateLimiter(20, 1 / 3);
 
     for (const operation of occApiRoutes) {
-      // Bootstrap has its own transactional evidence. Runtime log reads have their own
-      // disclosure gate and can also return a download.
-      const routeAuditSink =
-        operation.operationId === "bootstrapInstallation" ||
-        operation.operationId === "getAgentDeploymentRuntimeLogs"
-          ? undefined
-          : requestAuditSink;
+      // Bootstrap has its own admission boundary. A runtime log view has a separate disclosure
+      // gate and can also return a download.
+      const auditRequest = operation.operationId !== "getAgentDeploymentRuntimeLogs";
+      const requireAdmission = auditRequest && operation.operationId !== "bootstrapInstallation";
       const { description, permissions } = routePermissionMetadata(operation);
       const schema: DocumentedFastifySchema = {
         ...operation.schema,
@@ -3502,27 +3831,32 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         "x-openclaw-permissions": permissions,
         ...(operation.operationId === "bootstrapInstallation" ||
         operation.operationId === "listAgentAuditEvents" ||
+        operation.operationId === "getAgentAuditEventMessage" ||
         isAgentAutomationOperation(operation.operationId)
           ? { security: [{ sessionCookie: [] }] }
           : {}),
       } as DocumentedFastifySchema;
-      routes.route<RouteGenericInterface, { auditManagementRequest?: true }>({
+      const route: Parameters<
+        typeof routes.route<RouteGenericInterface, { auditManagementRequest?: true }>
+      >[0] = {
         method: operation.method as HTTPMethods,
         url: operation.path,
-        ...(routeAuditSink === undefined ? {} : { config: { auditManagementRequest: true } }),
+        ...(auditRequest ? requestAuditHooks(operation) : {}),
         ...(operation.operationId === "chatWithAgent" ? { bodyLimit: AGENT_CHAT_BODY_LIMIT } : {}),
         ...(operation.operationId === "putAgentWorkspaceFile"
           ? { bodyLimit: WORKSPACE_FILE_BODY_LIMIT }
-          : operation.operationId === "createAgent" ||
-              operation.operationId === "validateAgentCreate" ||
-              operation.operationId === "provisionAgent"
-            ? { bodyLimit: options.maxBodyBytes ?? AGENT_CREATE_BODY_LIMIT }
-            : operation.operationId === "createPreset" || operation.operationId === "updatePreset"
-              ? { bodyLimit: options.maxBodyBytes ?? PRESET_BODY_LIMIT }
-              : operation.operationId === "createConfiguration" ||
-                  operation.operationId === "updateConfiguration"
-                ? { bodyLimit: options.maxBodyBytes ?? CONFIGURATION_BODY_LIMIT }
-                : {}),
+          : isPluginReleaseUpload(operation)
+            ? { bodyLimit: options.maxBodyBytes ?? 4 * Math.ceil((16 * 1024 * 1024) / 3) + 1024 }
+            : operation.operationId === "createAgent" ||
+                operation.operationId === "validateAgentCreate" ||
+                operation.operationId === "provisionAgent"
+              ? { bodyLimit: options.maxBodyBytes ?? AGENT_CREATE_BODY_LIMIT }
+              : operation.operationId === "createPreset" || operation.operationId === "updatePreset"
+                ? { bodyLimit: options.maxBodyBytes ?? PRESET_BODY_LIMIT }
+                : operation.operationId === "createConfiguration" ||
+                    operation.operationId === "updateConfiguration"
+                  ? { bodyLimit: options.maxBodyBytes ?? CONFIGURATION_BODY_LIMIT }
+                  : {}),
         schema,
         onRequest: async (request) => {
           await admit(request, operation);
@@ -3555,27 +3889,16 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
             throw unstorable;
           }
         },
-        ...(authorizesBeforeBody(operation)
+        ...(authorizesBeforeBody(operation) || isPluginReleaseUpload(operation)
           ? {}
           : { preHandler: async (request: FastifyRequest) => resolveIdentity(request, operation) }),
         handler: async (request, reply) => {
-          if (routeAuditSink === undefined) {
+          if (!requireAdmission || requestAuditSink === undefined) {
             return performFenced(request, reply, operation);
           }
           // Admission here means the request can enter the handler. The handler still
           // checks the caller's permission for the exact operation and target.
-          const audit = requestAuditState.get(request);
-          if (controller !== undefined && audit !== undefined && !audit.resultSelected) {
-            drain.start(request.id, operation.operationId);
-            if (
-              !(await appendRequestAudit(routeAuditSink, request, operation, {
-                action: API_REQUEST_AUDIT_ACTIONS.admitted,
-                outcome: "success",
-              }))
-            ) {
-              throw dependencyUnavailable();
-            }
-          }
+          await requireRequestAuditAdmission(request, operation);
           if (controller === undefined) {
             await performFenced(request, reply, operation);
           } else {
@@ -3586,50 +3909,42 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           // Wait for an asynchronous onSend hook when perform called reply.send().
           return reply;
         },
-        ...(routeAuditSink === undefined
-          ? {}
-          : {
-              onSend: async (request: FastifyRequest, reply: FastifyReply, payload: unknown) => {
-                const audit = requestAuditState.get(request);
-                if (audit === undefined || audit.resultSelected || controller === undefined) {
-                  return payload;
-                }
-                // A later transport or reply error can re-enter onSend. Record the first selected
-                // response once, including when its append fails.
-                audit.resultSelected = true;
-                const statusCode = reply.statusCode;
-                let outcome: "success" | "denied" | "failure" = "success";
-                if (
-                  statusCode < 500 &&
-                  (audit.denialObserved || statusCode === 401 || statusCode === 403)
-                ) {
-                  outcome = "denied";
-                } else if (statusCode >= 400) {
-                  outcome = "failure";
-                }
-                const readTarget =
-                  outcome === "success" && statusCode === 200 ? audit.readTarget : undefined;
-                // Preserve the selected response if the append fails. The handler may have
-                // committed its change or already denied the request.
-                let saved = false;
-                drain.beginResult(request.id, operation.operationId);
-                try {
-                  saved = await appendRequestAudit(routeAuditSink, request, operation, {
-                    action: API_REQUEST_AUDIT_ACTIONS.result,
-                    outcome,
-                    statusCode,
-                    ...(readTarget === undefined ? {} : { readTarget }),
-                    ...(audit.commitOutcomeUnknown === true
-                      ? { reasonCode: "COMMIT_OUTCOME_UNKNOWN" }
-                      : {}),
-                  });
-                } finally {
-                  drain.finish(request.id, saved, audit.commitOutcomeUnknown === true);
-                }
-                return payload;
-              },
-            }),
-      });
+      };
+      if (isPluginReleaseUpload(operation)) {
+        const { method: _method, url: _url, handler, onRequest: _onRequest, ...shared } = route;
+        routes.post<
+          RouteGenericInterface,
+          { auditManagementRequest?: true; rateLimit: RequestRateLimiter }
+        >(
+          operation.path,
+          {
+            ...shared,
+            config: { ...shared.config, rateLimit: pluginUploadRateLimit },
+            onRequest: async (request, reply) => {
+              await admit(request, operation);
+              await resolveIdentity(request, operation);
+              const context = contexts.get(request)!;
+              const retryAfter = request.routeOptions.config.rateLimit.consume(context.actorId);
+              if (retryAfter !== undefined) {
+                reply.header("retry-after", String(retryAfter));
+                throw failure(
+                  429,
+                  "RATE_LIMITED",
+                  "Too many plugin upload requests. Wait before retrying.",
+                );
+              }
+              if (controller === undefined) {
+                throw failure(404, "NOT_FOUND", "The requested platform resource was not found.");
+              }
+              const params = request.params as Record<string, string>;
+              await controller.authorizePluginPublication(context.actorId, params.namespaceId!);
+            },
+          },
+          handler,
+        );
+      } else {
+        routes.route(route);
+      }
     }
   });
 
@@ -3990,7 +4305,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       if (error instanceof AuditAppendUnavailableError) {
         logRequestAuditFailure(request, operation, auditAction(operation, request), error);
       } else if (error instanceof PostgresCommitOutcomeUnknownError) {
-        audit.commitOutcomeUnknown = true;
+        audit.reasonCode = "COMMIT_OUTCOME_UNKNOWN";
         app.log.error({
           event: "http.commit_outcome_unknown",
           requestId: request.id,

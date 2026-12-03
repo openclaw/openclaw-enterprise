@@ -21,10 +21,10 @@ export function restrictRepositoryPullRequestCreation(
   credentialRepositories: readonly Readonly<{ repository: string }>[],
   grants: readonly RepositoryNetworkGrant[],
 ): RepositoryGitRestAuthority {
-  const granted = new Set(grants.map(({ repository }) => repository));
+  const granted = new Set(grants.map(({ repository }) => repository.toLowerCase()));
   if (
     credentialRepositories.length > 0 &&
-    credentialRepositories.every(({ repository }) => granted.has(repository))
+    credentialRepositories.every(({ repository }) => granted.has(repository.toLowerCase()))
   ) {
     return authority;
   }
