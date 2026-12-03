@@ -5,12 +5,12 @@ import { setTimeout as delay } from "node:timers/promises";
 import {
   openShellProviderName,
   SOURCE_ID_LABEL,
-} from "../../apps/controller/src/backends/openshell.ts";
+} from "../../apps/controller/src/backends/openshell/backend.ts";
 import { providerClockSkewMs } from "../../apps/controller/src/drivers/repo/github/access/driver/lifetime.ts";
 import type {
   OpenShellGatewayClient,
   OpenShellSandboxResponse,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { waitForAppliedProvider } from "./openshell-applied-provider.ts";
 
 /** An anonymous or still-valid original token would make a successful Git read ambiguous. */

@@ -149,13 +149,15 @@ Configuration and channel edits require Configuration `update` and bound Secret 
 Channels can replace bindings if all denied Secrets have Slack token names.
 Read-only drafts say so and omit the checklist without `deploy`.
 
-`agents/plugin-fields.mts:createPluginFields` renders **Plugins**.
-For a saved Agent, show **Checking plugin catalog availability…** while the check
-runs. Wait for the result before showing an unsupported-policy warning or directions
-to edit JSON. Show access failures when they occur.
-An **Available** search typed while capabilities are pending waits for the catalog.
-Closing retains the text and defers the search until the user returns to **Available**.
-Discovery can still prefetch an empty query.
+**Plugins** (`agents/plugin-fields.mts:createPluginFields`) reports access failures
+immediately. Unsupported-policy warnings and JSON guidance wait until
+**Checking plugin catalog availability…** ends.
+
+**Available** searches wait for the catalog. Closing keeps the query until you
+return to **Available**, though discovery can prefetch an empty query. On
+**Configured**, a filter or open plugin stays in place as names load, including
+after reopening. An untouched picker can switch to **Available**.
+
 `agents/plugins.mts:savePlugins` rereads the Agent before PATCH without locking it.
 If Agent, Namespace, Configuration, selections, or approvers differ from the editor
 baseline, it sends no write. The editor clears the draft only when the response

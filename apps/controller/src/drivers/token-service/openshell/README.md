@@ -22,7 +22,7 @@ Templates. OCC currently checks that an MCP-discovered token endpoint resolves
 only to public addresses on each token request. The Gateway resolves the host
 independently during renewal, so it cannot apply that check.
 
-The [Provider profile](../../../backends/openshell.ts) leaves endpoints and binaries
+The [Provider profile](../../../backends/openshell/backend.ts) leaves endpoints and binaries
 empty. Each Agent deployment specifies which executables may use the credential
 and where they may send it. The Credential Proxy attaches the Provider to the
 Sandbox. The workload receives a placeholder in its environment. The Proxy
@@ -79,7 +79,7 @@ or retire the Source. Each operation still checks ownership.
 
 The profile describes a credential. Its refresh strategy tells the Gateway
 how to obtain the next value. For a confidential OAuth Client, the
-[Gateway request](../../sandbox/openshell-gateway-client.ts) has three groups of
+[Gateway request](../../../backends/openshell/gateway-client.ts) has three groups of
 inputs and one output key.
 
 | Field                         | Example                                                                                           |
@@ -90,9 +90,9 @@ inputs and one output key.
 | `credentialKey`               | The field in this Provider where the Gateway writes the new access token, such as `OCE_SOURCE_…`. |
 
 For device login, Codex reads `CODEX_ACCESS_TOKEN`. At startup the
-[Sandbox launcher](../../sandbox/openshell-staged-harness.ts) puts the placeholder
+[Sandbox launcher](../../sandbox/openshell/staged-harness.ts) puts the placeholder
 there and passes the expected Provider key to the
-[Codex bootstrap](../../sandbox/openshell.ts). The bootstrap checks that the
+[Codex bootstrap](../../sandbox/openshell/driver.ts). The bootstrap checks that the
 placeholder names that key before starting Codex.
 
 ## Why the Driver has two IDs

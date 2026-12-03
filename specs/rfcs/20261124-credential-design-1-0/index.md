@@ -2,174 +2,365 @@
 status: Proposed
 implementation_status: Partially implemented
 author: stevenlee-oai
+tags: [human_verified]
+last_verified: "2026-12-03"
+verified_by: stevenlee-oai
 ---
 
 # Credential Design 1.0
 
-**RFC-20261124-credential-design-1-0** · [Original proposal #7223](https://github.com/openclaw/openclaw-enterprise/pull/7223) · Created 2026-11-24
+**RFC-20261124-credential-design-1-0** ·
+[Original proposal #7223](https://github.com/openclaw/openclaw-enterprise/pull/7223) · Created
+2026-11-24 · Reviewed by [@stevenlee-oai](https://github.com/stevenlee-oai)
 
-An operator selects credentials and approved access for an Agent. The OpenClaw Control Plane (OCC) admits those choices into the Agent revision. TokenService keeps credentials. The Credential Proxy injects them into permitted Harness requests with placeholders.
+Agents call external services to run models and use tools. We want to control which requests an
+Agent can send and which credentials it can use on each request.
 
-This target consolidates amendments to [RFC-0023](../0023-egress-proxy-credential-lifecycle/index.md) and [RFC-0027](../0027-agent-oauth-connections/index.md). See [implementation status](../../../docs/reference/credential-sources.md#implementation-status) for available paths.
+Suppose a tool needs to read reports. The account’s API key allows both reading and deleting
+reports. We can allow `GET /reports` on one host, block `DELETE`, and add the key only to the
+approved request. The tool can read reports without getting a copy of the key.
 
-## Credential resources and ownership
+For each managed credential, we need to answer three questions.
 
-| Resource            | Purpose and owner                                                                                                                                                 |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Connection Template | Defines verified OAuth endpoints and approved consent and lifecycle settings, static HTTP destinations, or an MCP server endpoint.                                |
-| OAuth2Client        | OCC records the application's issuer, ID, and authentication method. TokenService holds any confidential client secret.                                           |
-| GitHubAppClient     | OCC records the App ID. TokenService uses its signing key to mint installation tokens.                                                                            |
-| CredentialSource    | Identifies an enrolled credential in a Namespace. TokenService owns its lifecycle and any Template or client references. OCC exposes metadata and authorizes use. |
+1. **Who holds and renews it?** TokenService keeps the credential and renews tokens when possible.
+2. **Which Agents can use it, and for what?** The OpenClaw Control Plane (OCC) checks the operator’s
+   choices and records the permitted uses for each Agent.
+3. **Where does the credential go?** For model and tool calls, Credential Proxy adds it to approved
+   requests. When the operator selects app and bot tokens for a Slack Channel, the OpenClaw Gateway
+   receives a copy of each at startup.
 
-Both client kinds support Installation or Namespace scope if TokenService supports that scope for their purpose. A Namespace Source may use an eligible Installation or same-Namespace client, never another Namespace’s client. An Installation-wide OAuth Template can use a compatible Namespace client. See the [cutover custody contract](tokenservice-cutover-contract.md#secret-driver-placement).
+<a id="credential-resources-and-ownership"></a>
 
-OCE scope governs ownership. The Installation selects one TokenService instance. OCC TokenService uses the selected SecretDriver’s private store, outside tenant workload namespaces with Kubernetes. OpenShell can own a native Provider. OCC binds registrations to that instance so another store cannot resolve Sources under a reused Driver name.
+## How do we describe a connection?
 
-## From enrollment to an Agent revision
+For the reporting tool, we need to know which requests may carry a key and which key to use. With
+OAuth, we also register an application and ask each user to grant it access. OCC keeps these choices
+separate so people can reuse the same setup with their own accounts.
 
-Authorized callers enroll static or account credentials. For browser OAuth, they select a compatible Template and OAuth2Client. OCC completes consent and the authorization-code exchange, then gives TokenService the grant. Codex uses a fixed issuer and public client; TokenService creates the Source after authorization.
+A **[Connection Template](../../../docs/reference/connection-templates.md)** describes how to
+connect to a service and where we may send its credential. Administrators can set up a Template in
+three ways.
 
-The operator selects Sources for the model or named Plugin connections. PluginDriver declares tools, network needs, and connections. OCC checks deployer and Agent authority to operate each Source, applies the Installation ceiling, and derives one admitted binding list for the revision. A shared Git Source binding also requires separate Repository grants.
+- **Static key.** List the requests that may carry the key, such as `GET /reports` on
+  `reports.example.com` over HTTPS.
+- **Manual OAuth.** Specify the issuer, sign-in and token URLs, permissions to request, and API
+  destinations that may receive the access token.
+- **OAuth with MCP discovery.** Enter the MCP server URL. OCC discovers the sign-in settings. The
+  administrator can limit the permissions users request. Only requests to that server endpoint may
+  carry the access token.
 
-<a id="template-policy-changes"></a>
+In 1.0, we keep these settings together so an administrator can review them in one Template. OCC
+checks the current destinations when it deploys an Agent. For OAuth, TokenService uses the settings
+saved at consent to renew tokens. We could split the Template if several teams need to share sign-in
+and renewal settings while each manages its own allowed destinations.
 
-Each new Agent revision freezes the current compatible Template version for a Template-backed Plugin Source. A running Agent keeps its saved policy until redeployment. To end access sooner, withdraw the binding or stop the Agent. This supersedes [RFC-0027’s live Template reconciliation](../0027-agent-oauth-connections/index.md#versions-and-consent). The Source retains the Template ID and, for OAuth, its consent version, client, and granted scopes.
+Some integrations define the connection settings in code. For example, the
+[OpenAI preset](../../../docs/reference/credential-sources/managed-static.md) defines which requests
+may carry the API key, so the operator can skip creating a Template.
+
+A **[Credential Client](../../../docs/reference/connection-templates.md#register-a-client)**
+describes how a registered application identifies itself to the issuer and requests tokens.
+TokenService holds any secret the application needs, such as an OAuth client secret or a GitHub App
+private key. Static API keys need no Client.
+
+When someone connects an account, they choose an OAuth Template and a
+[compatible OAuth Client](oauth-client-associations.md) for the same issuer. For example, two teams
+can use different Google Clients with the same Calendar Template. Each team can reuse its Client
+with a Drive Template.
+
+A **[Credential Source](../../../docs/reference/credential-sources.md)** gives a credential a stable
+ID. Some Sources identify secrets that TokenService uses to obtain tokens. Others identify
+credentials that Agents can use to call a service.
+
+- For the reporting tool, the Source identifies the API key the operator supplied.
+- For OAuth, if the application uses a client secret, one Source identifies that secret. Each
+  connected account has a separate Source for its access token and any refresh token.
+- For GitHub, one Source identifies the App’s private key. TokenService uses that key to obtain an
+  installation token. A separate Source identifies the installation token.
+
+An operator can grant an Agent access to the account or installation Source in its Namespace. The
+grant stays in place when TokenService renews the token. It gives the Agent no access to the
+application’s secret.
+
+_Giving the application’s secret its own Source is proposed. Today, the
+[OCC TokenService](https://github.com/openclaw/openclaw-enterprise/blob/52037c96e6e4a4bd08637ea2fd7cc67480c62526/apps/controller/src/drivers/token-service/occ.ts#L267-L310)
+tracks client secrets and signing keys through the Client registration._
+
+## Who owns the credential?
+
+OCC controls access to each Source. The Installation selects one **TokenService Driver** to manage
+the credentials behind those Sources. The selected implementation decides how to store them and how
+to obtain and renew tokens with each issuer.
+
+For example, the built-in OCC TokenService uses the
+**[Secret Driver](../../../docs/reference/drivers/secret.md)** for private storage. When several
+Agents share an OAuth Source, TokenService keeps the refresh token and renews the access token for
+all of them.
+
+<a id="from-enrollment-to-an-agent-revision"></a>
+
+<a id="examples"></a>
+
+## How does an Agent get access?
+
+Each Agent needs permission to use a Source. At deployment, OCC saves a list of **bindings** in the
+**Agent revision**. Each Proxy binding pairs a Source with the requests that may carry its
+credential.
+
+Consider the reporting tool.
+
+1. An operator selects the administrator’s Template and supplies the API key. TokenService creates a
+   Source in the team’s Namespace.
+2. The operator enables the tool and selects that Source for the Agent. The
+   [Plugin Driver](../../../docs/reference/drivers/plugin.md) describes two requests, `GET /reports`
+   and a public health check, `GET /status`.
+3. OCC checks both requests against the Installation’s limits. It uses the
+   [IAM Driver](../../../docs/reference/drivers/iam.md) to check that the operator and Agent may use
+   the Source. Only the report read needs the key. OCC checks that request against the Template and
+   saves it in the binding.
+
+Model and Git bindings go on the same list. A model uses the selected Source within the limits of a
+preset or Template. For Git, the operator chooses a GitHub App Client and read-only or read/write
+access per repository. OCC finds or creates the matching installation token Source.
+
+<a id="make-a-credentialed-request"></a>
+
+## How does the runtime enforce those rules?
+
+The [Sandbox Driver](../../../docs/reference/drivers/sandbox.md) enforces the **network policy**. It
+determines which requests can leave. The
+[Credential Proxy Driver](../../../docs/reference/drivers/credential-proxy.md) configures each
+binding’s **injection policy**. It determines which requests may carry the credential and in which
+header.
 
 ```mermaid
 ---
 config:
   theme: base
   htmlLabels: true
+  themeVariables:
+    fontSize: 15px
+    lineColor: "#657483"
+    edgeLabelBackground: "#FFFFFF"
   flowchart:
     curve: linear
-    nodeSpacing: 20
-    rankSpacing: 24
+    nodeSpacing: 26
+    rankSpacing: 26
     padding: 10
-    subGraphTitleMargin:
-      top: 8
-      bottom: 12
 ---
 flowchart TB
-  T["<b>Template and client</b><br/>Connection settings<br/>and registration"] -->|apply when required| S["<b>CredentialSource</b><br/>Namespace resource"]
-  A["<b>Agent and Plugin</b><br/>Credential selections"] -->|OCC admits| B["<b>Agent revision</b><br/>One binding list"]
-  S -->|registered with| TS["<b>TokenService</b><br/>Custody and issuance"]
-  S -->|Source reference| B
-  B -->|injection policy| CP["<b>Credential Proxy</b><br/>Delivery and injection"]
-  B -->|network policy| SB["<b>Sandbox</b><br/>Network and containment"]
-  CP -->|resolve for delivery| TS
-  B -->|prepare revision| W["<b>Worker and Compute</b><br/>Check readiness<br/>and authorize startup"]
-  SB -->|start with placeholder| H["<b>Harness</b><br/>Credentialed requests"]
-  W -->|activate| H
+  A["<b>Agent settings</b><br/>Report tool and Source"]
+  C["<b>Access limits</b><br/>Permissions, Template<br/>and Installation rules"]
+  R["<b>OCC</b><br/>Saves the approved binding<br/>in the Agent revision"]
+  T["<b>TokenService</b><br/>Keeps the API key"]
+  S["<b>Sandbox</b><br/>Limits outgoing requests"]
+  P["<b>Credential Proxy</b><br/>Adds the key to<br/>matching requests"]
+  A --> R
+  C --> R
+  R -->|Network policy| S
+  R -->|Injection policy| P
+  T -->|Supplies the key| P
   classDef record fill:#EDF3F8,stroke:#8EA5BA,color:#23394D,stroke-width:1px
-  classDef capability fill:#EAF4F1,stroke:#83A8A0,color:#21413B,stroke-width:1px
-  class T,S,A,B record
-  class TS,CP,SB,W,H capability
+  classDef operation fill:#EAF4F1,stroke:#83A8A0,color:#21413B,stroke-width:1px
+  class A,C record
+  class R,T,S,P operation
   linkStyle default stroke:#64748B,stroke-width:1px
 ```
 
-## Prepare and start the Agent
+<a id="prepare-and-start-the-agent"></a>
 
-Compute prepares an idle Sandbox, tools, and credential delivery. SandboxDriver applies network policy and containment. CredentialProxyDriver configures injection rules and returns a projection descriptor. Proxy resolves the exact Source for OCC custody or attaches the native OpenShell Provider.
+The [Compute Driver](../../../docs/reference/drivers/compute.md) prepares an idle Sandbox. The OCC
+Worker configures the Proxy for that Sandbox. Once Compute confirms that the policies and
+credentials are ready, the Worker rechecks permissions and authorizes startup. If the Drivers cannot
+enforce a required rule, the Agent cannot start.
 
-Compute checks policy and delivery readiness. The Worker rechecks Agent and Source authorization before activation. The runtime installs a fresh placeholder at Harness startup. Compute exposes user routes after authenticated readiness. Unsupported required rules prevent startup.
-
-## Make a credentialed request
-
-The revision's `NetworkAccessPolicy` defines which requests executables may send. Each credential binding has a `CredentialInjectionPolicy` that defines which requests may receive its credential. A Plugin can have network access without a credential binding. OpenShell's supervisor enforces both policies in its native implementation.
+The **Harness** runs tools and calls the model. For `GET /reports`, the tool puts a placeholder in
+the authorization header. In OpenShell, the supervisor checks both policies and substitutes the key
+locally, without calling OCC.
 
 ```mermaid
+---
+config:
+  theme: base
+  sequence:
+    mirrorActors: false
+    actorMargin: 44
+    messageMargin: 23
+  themeVariables:
+    actorBkg: "#EDF3F8"
+    actorBorder: "#8EA5BA"
+    actorTextColor: "#23394D"
+    signalColor: "#344054"
+    signalTextColor: "#344054"
+---
 sequenceDiagram
-    participant H as Harness
-    participant S as Sandbox
-    participant P as Credential Proxy
-    participant U as Upstream service
-    H->>S: Request with binding placeholder
-    alt Network policy permits the request
-        S->>P: Send through required route
-        alt Injection policy matches the binding and operation
-            P->>U: Send with usable credential
-            U-->>H: Return result through the protected route
-        else No matching injection rule
-            Note over S,P: No credential is injected
-        end
-    else Network policy denies the request
-        S-->>H: Refuse the request
-    end
+    participant H as Agent tool
+    participant S as OpenShell supervisor
+    participant U as Reporting service
+    H->>S: GET /status
+    S->>U: Send without a key
+    H->>S: GET /reports
+    S->>U: Add the key and send
+    H->>S: DELETE /reports
+    S->>H: Refuse locally
 ```
 
-OCC derives injection rules from the Source and requested operations. Rules can restrict the executable, destination, port, HTTP method, and exact path or subtree. For MCP, OCC checks the Template endpoint and derives RPC method and tool restrictions from the admitted Plugin operation. OAuth issuers can grant broader scopes than requested. TokenService records both; refresh can keep or narrow the grant. The upstream service enforces the grant independently. An allowed endpoint can expose capabilities of a broad grant.
+Rules can restrict the calling program, host, port, HTTP method, and path. If one endpoint accepts
+several actions in the request body, a path rule cannot distinguish them. The service enforces the
+credential’s permissions. For supported MCP connections, the Proxy can also restrict methods and
+tools.
 
-## Refresh, retry, and withdraw
+## When does a component need the credential itself?
 
-TokenService commits updates before notifying Credential Proxy. For OCC custody, Proxy resolves the credential only for existing delivery copies, updates them, and waits for each serving copy to load the version. With OpenShell custody, TokenService updates the authoritative Provider; Proxy checks its version. A manual push verifies metadata, not Harness consumption.
+The **OpenClaw Gateway** needs Slack’s app token to connect and its bot token to reply. Selecting
+those Sources for the Slack Channel authorizes Compute to deliver both tokens at startup.
 
-If delivery fails after commit, the replacement remains authoritative. OCC reports delivery separately; authorized operators can retry the push. The OCC API schedules Git renewal through TokenService and retries recorded pending delivery with the committed version before renewal is due. This narrows the earlier [automatic-retry deferral](token-service-instance-and-updates.md#notify-the-proxy-when-a-credential-changes). Detecting missed notifications without a pending record and broad reconciliation remain deferred.
+We must trust the Gateway with its copies because Proxy rules cannot restrict their use. To let the
+Harness call Slack tools, the operator configures a Plugin connection separately.
 
-Withdrawal removes the Agent's request authority and detaches its binding. Other Agents retain access. Stop removes the deployment but preserves Source registration. Proxy retires only its delivery copies after the last detach. OpenShell custody keeps the authoritative Provider until Source deletion. OCC refuses deletion while blocking references remain; TokenService then removes the Source and custody.
+<a id="shared-git-policy"></a>
 
-## Examples
+## What can Agents share?
 
-| Use          | How the design applies                                                                                                                                                                                                             |
-| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Model preset | Select an API-key Source. The model provider's reviewed profile supplies the inference destination and credential header.                                                                                                          |
-| Codex OAuth  | Complete device login, then select the resulting Source. Dedicated Codex receives a placeholder and the account context needed for its login state.                                                                                |
-| Codex PAT    | Enroll a new static Codex PAT Source, or issue a fresh ChatGPT ServiceAccount PAT into TokenService. OCC returns a Source reference. The ServiceAccount Driver retains issuer-side revocation.                                     |
-| GitHub App   | Select a GitHub App Client and approved repositories. At deployment, OCC authorizes creation or reuse of a matching Namespace Source, which TokenService resolves. Agents share its cached token under separate read/write grants. |
-| Plugin OAuth | Connect an account with a Template and OAuth2Client, then select the Source for a named Plugin connection. The request rule and granted OAuth scopes constrain the operation.                                                      |
-| Static HTTP  | Select a static Source for a Plugin. Intersect the Plugin's requested HTTP operations with the Template's allowed destinations.                                                                                                    |
-| MCP          | Bind the selected Source to the admitted MCP endpoint and restrict RPC methods or tools. Discovery can use a separate network-only rule.                                                                                           |
+**The same setup, with separate accounts.** People can sign in through the same OAuth Template and
+Client. Each connection gets a Source. It records the permissions the issuer granted, which can
+exceed those requested. TokenService renews using the original consent settings.
 
-Multiple accounts need distinct projections and a Plugin that selects the account per invocation.
+<a id="github-installation-renewal-and-retirement-amendment"></a>
 
-## GitHub installation renewal and retirement amendment
+**The same GitHub installation token.** Two Agents that only read `acme/site` can share a Source.
+An Agent that also pushes to that repository needs a separate token.
 
-This amendment supersedes the GitHub scheduling and scope rules in the cutover
-contract. The selected TokenService owns issuance. With OpenShell custody the
-Gateway signs and renews from a Workspace Secret. OCC configures the Provider
-once with explicit repository IDs and permissions. A Client authorizes exact
-installation token URLs at registration. Rotating its key preserves those URLs.
+At deployment, OCC selects the minimum token permissions for the approved operations. GitHub
+applies those permissions to every repository on the token. For example, an Agent can read one
+repository and write to another. Its Sandbox must still block pushes to the first repository.
 
-At deployment OCC selects the smallest GitHub permission map that supports
-the approved operations. GitHub applies one map across the selected repositories.
-The Sandbox still enforces each repository's own rules. Reuse requires the same
-Namespace, TokenService instance, Client, App, installation, repositories and
-token permissions, plus authorization to use the Source. A change selects a
-matching Source or creates one. Never change a shared Provider's scope in place.
+OCC can reuse a ready Source in the same Namespace and TokenService instance. The person or service
+deploying the Agent needs `operate` permission on that Source. The Client, App, installation,
+repositories and token permissions must all match. When the scope changes, OCC finds or creates a
+matching Source. Other Agents keep the original scope.
 
-OCC owns reference checks and retirement for both Drivers. Record which Sources
-deployment created. After outstanding deployment work and the last blocking
-reference clear, OCC can retire those Sources through the owning Driver. Preserve
-manually enrolled Sources and shared Clients. A failed cleanup remains retryable.
-Withdrawal removes the Agent binding independently of token renewal.
+<a id="refresh-retry-and-withdraw"></a>
 
-## Shared Git policy
+## When do we need a new deployment?
 
-An Agent revision using a shared TokenService Source records the approved Repository grant, which remains valid until the OpenClaw Control Plane withdraws it or its explicit deadline passes. Each native Git request still requires a valid credential from the selected Source and must match the saved Repository policy. TokenService renews the separate GitHub installation token, which typically expires after one hour. See [original #7217 submission](https://github.com/openclaw/openclaw-enterprise/blob/1284f025f8f951a4c03a97ba3dd1785ffff96fd5/specs/rfcs/20261124-credential-cutover-pat-and-native-git/index.md#lifetime-of-source-backed-repository-policy).
+A GitHub installation token typically lasts an hour. Each Agent’s repository grant lasts until
+withdrawal or its own deadline. On runtimes that support live updates, we can renew a token or
+replace a key while the Agent runs.
 
-Repository grants permit Read or Read/write Git. GitHub enforces repository and branch rules; OCE does not enforce an Agent branch allowlist. The shared Source currently supplies credentials for Git transport. Repository policy can separately allow credential-free public metadata reads for selected repositories. [Native GitHub pull request publication](../20261126-native-github-pr-publication.md) proposes adding a Repo-authorized REST rule for stock `gh` with the same shared Source and Credential Proxy binding. For publication, the Agent needs Read or Write access to every repository covered by the token; Git transport can use a narrower Agent grant. The cutover design calls for retiring legacy protected repository exchanges, exact-ref modes, and PR/quota features. Legacy Driver removal remains pending. This design superseded the [earlier requirement to retain stronger modes](github-app-template-policy.md). Per-Agent token downscoping remains future work.
+With **OCC TokenService**, OCC saves the replacement and notifies the Proxy. If delivery fails, an
+old copy may remain in use. Operators can
+[retry delivery](../../../docs/reference/credential-sources.md#retry-credential-delivery) with the
+saved value. OCC automatically retries recorded Git delivery failures.
 
-## 1.0 scope and tradeoffs
+With **[OpenShell TokenService](../../../docs/reference/credential-sources/openshell.md#github-app-custody)**,
+OCC configures a Provider with the repository IDs and permissions. The Gateway uses the App key in
+a Workspace Secret to obtain and renew the token. It can renew while the OCC API is down. The Client
+limits the key to the installation token URLs set at registration. Rotating the key preserves that
+list.
 
-- OCC TokenService can use OpenShell's embedded Proxy or a compatible standalone Proxy such as iron-proxy, with routing enforced by the Sandbox. OpenShell TokenService uses native OpenShell delivery. Each composition requires qualification.
-- Sandbox delivery uses push or native providers. Request-time credential pulls and embedded Harness adoption are deferred. Trusted Console consumers require separate Source authorization.
-- The proposed [Gateway startup credentials RFC](../20261125-gateway-startup-credentials.md) would let an operator explicitly bind a static Source to the dedicated OpenClaw Gateway. That binding authorizes a usable copy outside Credential Proxy request restrictions. This path is not implemented; Slack Channel startup still uses Namespace Secrets.
-- Credential-free metadata uses separately admitted Sandbox network access. For example, an Agent can send `GET https://api.github.com/repos/acme/widgets` and receive the upstream response. No Source, credential injection, OCC callback, or response filtering is required. This retires the [earlier protected metadata offer](tokenservice-cutover-contract.md#proposed-change-to-protected-github-metadata).
-- Remove `LegacyEgressProxyDriver` after retiring its protected exchanges. Its implementation remains in current code pending removal. Credential Gateway and Credential Refresh Driver selection is already unsupported; the separate OpenClaw Gateway continues to serve the Agent.
+<a id="template-policy-changes"></a>
 
-## Detailed decisions
+The following changes require a new revision.
 
-Companions preserve earlier decisions, including the Codex held-launcher release fence.
+- **Switch Sources or change the rules.** Editing a Template leaves running Agents unchanged. For
+  example, adding `POST /reports` lets an operator deploy a tool that creates reports. Removing a
+  destination also takes effect on redeployment.
+- **Replace a Gateway token.** Compute reads the new value for the new revision. Restarting a
+  Kubernetes Pod reuses the running revision’s copy.
 
-- [TokenService cutover contract](tokenservice-cutover-contract.md) and the [original client registration, custody, and rotation proposal](client-registration-and-custody.md)
-- Proposed [Client secret identity and recovery](client-custody-receipts.md)
-- Proposed [hosted plugin request authority](hosted-plugin-requests.md) for dedicated Codex Agents using a PAT.
-- [OAuth client selection and consent](oauth-client-associations.md)
-- [OAuth endpoint authority](../20261125-oauth-endpoint-authority.md) supersedes the earlier client endpoint binding.
-- [Initial OAuth grant scopes and renewal](../0027-agent-oauth-connections/contracts.md#client-authentication-and-account-custody)
-- [Installation ownership and delivery](installation-credential-ownership.md) and [TokenService identity and updates](token-service-instance-and-updates.md)
-- [Source registration and lifecycle](credential-source-ownership.md)
-- Proposed [credential headers for approved requests](generic-credential-presentations.md)
-- [Worker preparation and activation](worker-credential-configuration.md), including [optional Plugin Source withdrawal](worker-credential-configuration.md#amendment-continue-without-a-withdrawn-optional-plugin-source)
-- [Codex device login and account projection](codex-device-login.md)
-- [Shared GitHub App tokens and Agent repository access](github-app-template-policy.md)
-- Proposed [Dedicated OpenClaw Git RFC](../20261124-credential-cutover-pat-and-native-git/index.md). [#7224](https://github.com/openclaw/openclaw-enterprise/pull/7224) implemented [PAT enrollment](../../../docs/reference/credential-sources.md#use-a-codex-pat-source), [ServiceAccount issuance and revocation](../../../docs/reference/service-accounts.md#account-and-credential-lifecycle), and [Dedicated Codex Git](../../../docs/reference/repository-credentials/access-levels.md#native-git-delivery). Dedicated OpenClaw Git remains unsupported.
+When replacing an active managed deployment, wait for **Stop** to finish before deploying the new
+revision.
+
+## How do we end access?
+
+To end one Agent’s access before redeployment,
+[withdraw its binding](../../../docs/reference/credential-sources/withdrawal.md). Remove the
+selection from future deployments too. **Wait for confirmation.** An installed copy can still work
+while withdrawal is pending. Some runtimes require Stop. Compute must stop a running Gateway before
+removing its copy.
+
+Stopping an Agent leaves other Agents’ grants in place. Delete manually enrolled Sources explicitly
+after removing references that block deletion.
+
+For either TokenService, OCC tracks the GitHub Sources it creates at deployment. Once the deployment
+window ends, OCC waits for outstanding work and the last blocking reference to clear. It then asks
+the owning Driver to retire the Source. OCC retries failed cleanup and keeps the shared Client.
+
+**If a credential leaks, revoke it at the issuer.** Withdrawal cannot invalidate a copy someone
+already has.
+
+See [current Driver support](../../../docs/reference/credential-sources.md#implementation-status)
+for available configurations. The decision records below explain the design in detail.
+
+<a id="10-scope-and-tradeoffs"></a>
+
+<a id="detailed-decisions"></a>
+
+## Implementation limits and decision records
+
+**Client scope and consent.** Administrators can register an OAuth or GitHub App Client for the
+Installation or for one Namespace if TokenService supports that scope. A Namespace can use an
+Installation Client or its own. A Source stays with its original TokenService instance. OAuth
+renewal can preserve or narrow the original grant. Changing issuers requires new consent.
+
+**Models and Plugins.** Codex supports device login and a
+[personal access token](../../../docs/reference/credential-sources.md#use-a-codex-pat-source),
+including one issued through a
+[ChatGPT ServiceAccount](../../../docs/reference/service-accounts.md#account-and-credential-lifecycle).
+A Plugin can use a static key or an OAuth grant. To use several accounts, the Plugin must choose the
+right one for each call.
+
+**Git.**
+[Native OpenShell Git](../../../docs/reference/repository-credentials/access-levels.md#native-git-delivery)
+supports Dedicated Codex and Dedicated OpenClaw on Kubernetes Compute. Dedicated OpenClaw requires
+service mode.
+[Pull request creation](../../../docs/reference/repository-credentials/access-levels.md#pull-request-creation)
+requires Write on the target, at least Read on every repository covered by the token, and permission
+from the App, Namespace policy, and token. Independent network access to public metadata can survive
+withdrawal of a Git binding.
+
+**Enforcement.** The revision has one `NetworkAccessPolicy` and a `CredentialInjectionPolicy` per
+Proxy binding.
+
+**Delivery.** With OCC TokenService, the Proxy retires its copies after the last binding detaches.
+In the OpenShell storage preview, the Proxy attaches the
+[existing Provider](../../../docs/reference/credential-sources/managed-static.md#preview-openshell-custody),
+which stays until Source deletion. Shared Git delivery can pause until a withdrawal finishes. A
+[dedicated Kubernetes Gateway](../../../docs/reference/drivers/kubernetes-compute/gateway-credentials.md)
+can receive ready static Sources from OCC TokenService. Independent Proxy selection and fetching
+credentials on each request remain future work.
+
+**History.** This RFC consolidates changes to
+[RFC-0023](../0023-egress-proxy-credential-lifecycle/index.md) and
+[RFC-0027](../0027-agent-oauth-connections/index.md). The former Credential Gateway and Credential
+Refresh Drivers are retired. The
+[legacy credential egress proxy](../../../docs/reference/drivers/credential-proxy.md#legacy-protected-egress)
+awaits removal. Its protected exchanges and the separate
+[prepared Git broker](../../../docs/reference/repository-credentials/prepared-native-git.md) are
+outside 1.0. The records below preserve earlier decisions and proposals. The GitHub sharing,
+renewal and retirement rules above supersede the earlier cutover rules. Earlier proposals applied
+Template edits to running Agents. This design keeps each revision’s approved rules.
+
+- **Ownership.** [TokenService cutover contract](tokenservice-cutover-contract.md),
+  [Installation ownership and delivery](installation-credential-ownership.md),
+  [Source registration and lifecycle](credential-source-ownership.md),
+  [TokenService identity and updates](token-service-instance-and-updates.md).
+- **Clients.** [Registration and storage](client-registration-and-custody.md),
+  [Client secret identity and recovery](client-custody-receipts.md),
+  [consent](oauth-client-associations.md),
+  [scopes and renewal](../0027-agent-oauth-connections/contracts.md#client-authentication-and-account-custody),
+  [endpoint authority](../20261125-oauth-endpoint-authority.md),
+  [allowed token URLs](../20261201-oauth-client-token-urls.md).
+- **Deployment.** [Worker preparation and activation](worker-credential-configuration.md),
+  [optional Plugin Source withdrawal](worker-credential-configuration.md#amendment-continue-without-a-withdrawn-optional-plugin-source),
+  [Gateway startup credentials](../20261125-gateway-startup-credentials.md),
+  [credential headers for approved requests](generic-credential-presentations.md).
+- **Codex and Plugins.** [Codex device login and account projection](codex-device-login.md),
+  [hosted plugin request authority](hosted-plugin-requests.md),
+  [PAT and ServiceAccount implementation](https://github.com/openclaw/openclaw-enterprise/pull/7224).
+- **Git.** [Shared GitHub App tokens and Agent repository access](github-app-template-policy.md),
+  [grant lifetime](https://github.com/openclaw/openclaw-enterprise/blob/1284f025f8f951a4c03a97ba3dd1785ffff96fd5/specs/rfcs/20261124-credential-cutover-pat-and-native-git/index.md#lifetime-of-source-backed-repository-policy),
+  [Dedicated OpenClaw Git](../20261124-credential-cutover-pat-and-native-git/index.md),
+  [pull request creation](../20261126-native-github-pr-publication.md),
+  [earlier protected metadata proposal](tokenservice-cutover-contract.md#proposed-change-to-protected-github-metadata).

@@ -19,13 +19,13 @@ import {
   MANAGED_BY_LABEL,
   ownedOpenShellWorkspace,
   type OpenShellGateway,
-} from "../../../backends/openshell.ts";
+} from "../../../backends/openshell/backend.ts";
 import {
   OpenShellSecretCreateRefusedError,
   type OpenShellGatewayClient,
   type OpenShellSecretClient,
   type OpenShellWorkspaceSecret,
-} from "../../sandbox/openshell-gateway-client.ts";
+} from "../../../backends/openshell/gateway-client.ts";
 
 interface Workspace {
   readonly client: OpenShellGatewayClient;

@@ -4,7 +4,7 @@ import { deleteOpenShellPreparedGitProviders } from "../../apps/controller/src/d
 import type {
   OpenShellProviderResponse,
   OpenShellStoredProviderProfile,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import {
   installedStatus,
   signal,

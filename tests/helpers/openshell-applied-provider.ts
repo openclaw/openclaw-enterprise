@@ -3,7 +3,7 @@ import type {
   OpenShellGatewayClient,
   OpenShellProviderResponse,
   OpenShellSandboxResponse,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { waitUntil } from "./wait-for.ts";
 
 /** Follow one receipt so a later update cannot satisfy an earlier version's check. */

@@ -5,8 +5,8 @@ import test, { type TestContext } from "node:test";
 import {
   openShellProviderName,
   openShellSourceCredentialEnvironment,
-} from "../../apps/controller/src/backends/openshell.ts";
-import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+} from "../../apps/controller/src/backends/openshell/backend.ts";
+import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { supportsOpenShellRenewal } from "../../apps/controller/src/drivers/token-service/openshell/refresh.ts";
 import {
   ActivationPendingError,

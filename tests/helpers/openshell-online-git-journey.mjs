@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
-import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { execFileSync } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -79,10 +79,7 @@ export async function gitExpiryGateway(
   const require = createRequire(new URL("../../apps/controller/package.json", import.meta.url));
   const grpc = require("@grpc/grpc-js");
   const path = fileURLToPath(
-    new URL(
-      "../../apps/controller/src/drivers/sandbox/proto/openshell-gateway.proto",
-      import.meta.url,
-    ),
+    new URL("../../apps/controller/src/backends/openshell/proto/gateway.proto", import.meta.url),
   );
   const definition = require("@grpc/proto-loader").loadSync(path, {
     keepCase: true,

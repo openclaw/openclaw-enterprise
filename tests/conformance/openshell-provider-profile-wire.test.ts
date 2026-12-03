@@ -3,11 +3,11 @@ import test from "node:test";
 import { waitForStockSupervisor } from "../helpers/openshell-stock-supervisor-image.ts";
 import { directGitLaunchVerifier, traceDirectGitBootstrap } from "../helpers/finite-git-agent.ts";
 import { gitExpiryGateway } from "../helpers/openshell-online-git-journey.mjs";
-import { ensureOpenShellProviderProfile } from "../../apps/controller/src/backends/openshell.ts";
+import { ensureOpenShellProviderProfile } from "../../apps/controller/src/backends/openshell/backend.ts";
 import {
   GrpcOpenShellGatewayClient,
   type OpenShellProviderProfile,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import {
   checkOpenShellGitProviders,
   OpenShellGitRouteError,
@@ -17,7 +17,7 @@ import {
   OpenShellPreparedGitProviderError,
   type OpenShellPreparedGitScope,
 } from "../../apps/controller/src/drivers/egress-proxy/openshell-prepared-git-provider.ts";
-import { compileOpenShellBoundGitRule } from "../../apps/controller/src/drivers/sandbox/openshell-git-network-policy.ts";
+import { compileOpenShellBoundGitRule } from "../../apps/controller/src/drivers/sandbox/openshell/git-network-policy.ts";
 
 test("direct Git bootstrap reports missing readiness and a mismatched loaded selector", async (t) => {
   const workspace = "acl-diag-private";

@@ -1,4 +1,4 @@
-import { managedCredentialAliasesEnvironment } from "./openshell-plugin-runtime.ts";
+import { managedCredentialAliasesEnvironment } from "./plugin-runtime.ts";
 
 /** The canonical Sandbox process stays idle until Compute activates its prepared launch. */
 export function stagedHarnessSupervisor(

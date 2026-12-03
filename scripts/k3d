@@ -451,36 +451,71 @@ if [ -z "${OCC_K3D_STATE_DIR:-}" ] && [ "$harness_explicit" = "false" ] && [ "$a
   exit 0
 fi
 
-if [ -z "${OCC_K3D_STATE_DIR:-}" ] && [ "$harness_explicit" = "false" ] && [ "$action" = "copy" ]; then
-  active_demo_harness=""
-  copy_demo_key="consolePassword"
-  [ "$value_field" != openclaw-password ] || copy_demo_key="gatewayPassword"
-  for candidate_harness in codex openclaw; do
-    candidate_demo="$state_base/openclaw-enterprise/k3d-$engine-$candidate_harness/demo.json"
-    if [ -s "$candidate_demo" ] && node -e '
-      const { readFileSync } = require("node:fs");
-      const state = JSON.parse(readFileSync(process.argv[1], "utf8"));
-      const field = process.argv[2];
-      if (typeof state[field] !== "string" || state[field].length === 0) process.exit(1);
-      const processId = Number(state.processId);
-      if (!Number.isSafeInteger(processId) || processId <= 0) process.exit(1);
-      try { process.kill(processId, 0); } catch { process.exit(1); }
-    ' "$candidate_demo" "$copy_demo_key"; then
-      [ -z "$active_demo_harness" ] ||
-        fail "multiple active k3d demos have passwords; pass --harness codex or --harness openclaw"
-      active_demo_harness="$candidate_harness"
-    fi
-  done
-  if [ -n "$active_demo_harness" ]; then
-    harness="$active_demo_harness"
-  fi
-fi
-
 state_dir="${OCC_K3D_STATE_DIR:-$state_base/openclaw-enterprise/k3d-$engine-$harness}"
 case "$state_dir" in
   /*) ;;
   *) fail "OCC_K3D_STATE_DIR must be absolute" ;;
 esac
+
+if [ "$action" = "copy" ]; then
+  case "$value_field" in
+    openclaw-password) demo_key="gatewayPassword" ;;
+    occ-password) demo_key="consolePassword" ;;
+    *) fail "unknown field '$value_field'; run './scripts/k3d help' for available fields" ;;
+  esac
+  if command -v pbcopy >/dev/null 2>&1; then
+    clipboard_command=(pbcopy)
+  elif command -v wl-copy >/dev/null 2>&1; then
+    clipboard_command=(wl-copy)
+  elif command -v xclip >/dev/null 2>&1; then
+    clipboard_command=(xclip -selection clipboard)
+  else
+    fail "pbcopy, wl-copy, or xclip is required to copy values"
+  fi
+  demo_files=("$state_dir/demo.json")
+  if [ -z "${OCC_K3D_STATE_DIR:-}" ] && [ "$harness_explicit" = "false" ]; then
+    demo_files=("$state_base/openclaw-enterprise/k3d-$engine-"{codex,openclaw}/demo.json)
+  fi
+  node -e '
+    const { readFileSync, statSync } = require("node:fs");
+    const [key, ...files] = process.argv.slice(1);
+    let password;
+    for (const file of files) {
+      let value;
+      try {
+        if (!statSync(file).isFile()) continue;
+        const state = JSON.parse(readFileSync(file, "utf8"));
+        value = state[key];
+        if (typeof value !== "string" || !value) continue;
+        if (files.length > 1) {
+          const pid = state.processId;
+          if (typeof pid !== "string" || !/^[1-9][0-9]*$/.test(pid)) continue;
+          process.kill(Number(pid), 0);
+        }
+      } catch {
+        continue;
+      }
+      if (password !== undefined) {
+        console.error("k3d: multiple active k3d demos have passwords; pass --harness codex or --harness openclaw");
+        process.exit(1);
+      }
+      password = value;
+    }
+    if (password === undefined) {
+      console.error("k3d: demo password is unavailable; start ./scripts/k3d and wait for it to report readiness");
+      process.exit(1);
+    }
+    process.stdout.write("ready\n");
+    process.stdout.write(password);
+  ' "$demo_key" "${demo_files[@]}" | {
+    # Consume only the readiness line. The remaining bytes go straight to the clipboard.
+    IFS= read -r marker && [ "$marker" = ready ] && "${clipboard_command[@]}"
+  } ||
+    fail "demo field '$value_field' could not be copied"
+  echo "Copied $value_field to the clipboard."
+  exit 0
+fi
+
 mkdir -p "$state_dir"
 chmod 700 "$state_dir"
 
@@ -678,7 +713,13 @@ read_demo_field() {
   # shellcheck disable=SC2016
   node -e '
     const { readFileSync } = require("node:fs");
-    const value = JSON.parse(readFileSync(process.argv[1], "utf8"))[process.argv[2]];
+    let value;
+    try {
+      value = JSON.parse(readFileSync(process.argv[1], "utf8"))[process.argv[2]];
+    } catch {
+      // Parser diagnostics can include unrelated passwords from the demo file.
+      process.exit(1);
+    }
     if (typeof value !== "string" || value.length === 0) process.exit(1);
     process.stdout.write(`${value}\n`);
   ' "$demo_file" "$1"
@@ -840,33 +881,6 @@ if [ "$action" = "get" ]; then
     [ -s "$demo_file" ] || fail "demo details are unavailable; wait for './scripts/k3d' to report readiness"
     read_demo_field "$demo_key" || fail "demo field '$value_field' is unavailable"
   fi
-  exit 0
-fi
-
-if [ "$action" = "copy" ]; then
-  case "$value_field" in
-    openclaw-password) demo_key="gatewayPassword" ;;
-    occ-password) demo_key="consolePassword" ;;
-    *) fail "unknown field '$value_field'; run './scripts/k3d help' for available fields" ;;
-  esac
-  if command -v pbcopy >/dev/null 2>&1; then
-    clipboard_command=(pbcopy)
-  elif command -v wl-copy >/dev/null 2>&1; then
-    clipboard_command=(wl-copy)
-  elif command -v xclip >/dev/null 2>&1; then
-    clipboard_command=(xclip -selection clipboard)
-  else
-    fail "pbcopy, wl-copy, or xclip is required to copy values"
-  fi
-  [ -s "$demo_file" ] || fail "demo details are unavailable; wait for './scripts/k3d' to report readiness"
-  node -e '
-    const { readFileSync } = require("node:fs");
-    const value = JSON.parse(readFileSync(process.argv[1], "utf8"))[process.argv[2]];
-    if (typeof value !== "string" || value.length === 0) process.exit(1);
-    process.stdout.write(value);
-  ' "$demo_file" "$demo_key" | "${clipboard_command[@]}" ||
-    fail "demo field '$value_field' could not be copied"
-  echo "Copied $value_field to the clipboard."
   exit 0
 fi
 

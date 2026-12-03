@@ -5,7 +5,7 @@ import {
   type OpenShellProviderCreateRequest,
   type OpenShellProviderProfile,
   type OpenShellProviderResponse,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 
 type StoredProfile = OpenShellProviderProfile & { resourceVersion: string };
 type ProfileMethods = Pick<

@@ -10,7 +10,7 @@ import {
   type PlatformReadView,
   type PlatformUnitOfWork,
 } from "@openclaw-enterprise/occ";
-import { GITHUB_APP_INSTALLATION_STRATEGY } from "../../sandbox/openshell-gateway-client.ts";
+import { GITHUB_APP_INSTALLATION_STRATEGY } from "../../../backends/openshell/gateway-client.ts";
 import { createGitHubAppSourceIssuer, type GitHubAppSourceIssuer } from "../github-app-issuer.ts";
 import {
   admitGitHubAppSourceScope,

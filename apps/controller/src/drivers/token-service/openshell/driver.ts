@@ -39,7 +39,7 @@ import {
 } from "@openclaw-enterprise/occ";
 import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 
-import type { OpenShellGateway } from "../../../backends/openshell.ts";
+import type { OpenShellGateway } from "../../../backends/openshell/backend.ts";
 import { BUILTIN_CODEX_OAUTH_PRESET } from "../../../backends/token-service/codex-oauth-preset.ts";
 import {
   enrollCodexDeviceAuthorization,

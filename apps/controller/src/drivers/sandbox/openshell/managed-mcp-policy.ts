@@ -1,15 +1,15 @@
 import type { AgentRevision, HarnessWorkloadRequirements } from "@openclaw-enterprise/contracts";
 import { SandboxRevisionUnsupportedError } from "@openclaw-enterprise/occ";
 import { asRecord } from "@openclaw-enterprise/utils";
-import { openShellProviderName } from "../../backends/openshell.ts";
+import { openShellProviderName } from "../../../backends/openshell/backend.ts";
 import {
   type ManagedMcpInstall,
   managedMcpCredentialBinding,
   managedMcpInstalls,
   managedMcpRequests,
-} from "../plugin/managed-catalog.ts";
-import { openShellProfileEndpoint } from "./openshell-gateway-client.ts";
-import { openShellNetworkRouteMayOverlap, sameOpenShellPolicy } from "./openshell-policy.ts";
+} from "../../plugin/managed-catalog.ts";
+import { openShellProfileEndpoint } from "../../../backends/openshell/gateway-client.ts";
+import { openShellNetworkRouteMayOverlap, sameOpenShellPolicy } from "./policy.ts";
 
 function managedMcpNetworkName(install: ManagedMcpInstall): string {
   return `oce-${install.runtimeName}-mcp`;

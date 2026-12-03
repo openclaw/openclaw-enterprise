@@ -3,7 +3,7 @@
   "nodes": {
     "apps/controller/src/composition/egress-authority.ts#installEgressAuthority": "Install exchange authority",
     "apps/controller/src/composition/production.ts#composeProduction": "Controller startup",
-    "apps/controller/src/drivers/sandbox/openshell-middleware/openshell-authority.ts#createOpenShellEgressAuthority": "Reference listener",
+    "apps/controller/src/backends/openshell/supervisor-middleware/authority.ts#createOpenShellEgressAuthority": "Reference listener",
     "packages/contracts/src/credential-proxy-exchange.ts#CredentialProxyExchange": "Transport contract",
     "packages/contracts/src/drivers/credential-proxy/index.ts#LegacyEgressProxyDriver.bindExchange": "Selected Driver",
     "packages/occ/src/credential-proxy.ts#CredentialProxy": "OCC exchange authority",
@@ -15,7 +15,7 @@
       337, 143, 249, 65
     ],
     "apps/controller/src/composition/production.ts#composeProduction": [40, 143, 205, 65],
-    "apps/controller/src/drivers/sandbox/openshell-middleware/openshell-authority.ts#createOpenShellEgressAuthority": [
+    "apps/controller/src/backends/openshell/supervisor-middleware/authority.ts#createOpenShellEgressAuthority": [
       20, 454, 290, 65
     ],
     "packages/contracts/src/credential-proxy-exchange.ts#CredentialProxyExchange": [

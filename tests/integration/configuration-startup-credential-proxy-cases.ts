@@ -9,7 +9,7 @@ import {
   type EgressAuthorityConfiguration,
   type InstallationFieldDetail,
 } from "../../apps/controller/src/composition/installation-fields.ts";
-import { OpenShellCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/openshell.ts";
+import { OpenShellCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/openshell/driver.ts";
 import { openShellRepositoryConfiguration } from "../../apps/controller/src/drivers/egress-proxy/openshell-configuration.ts";
 import { formatStartupConfigurationFailure } from "../../apps/controller/src/startup-failure.ts";
 import type { validateSelectedBackendDrivers as validateBackendSelection } from "../../packages/occ/src/index.ts";
