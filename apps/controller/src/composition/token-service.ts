@@ -33,6 +33,7 @@ import {
   kubernetesNamespaceName,
   sameStagedDriverAcrossConfiguration,
 } from "../drivers/compute/kubernetes/index.ts";
+import { OpenShellSandboxDriver } from "../drivers/sandbox/openshell/driver.ts";
 import { StrandsBoxSandboxDriver } from "../drivers/sandbox/strands-box/driver.ts";
 import { StrandsBoxCredentialProxyDriver } from "../drivers/credential-proxy/strands-box/driver.ts";
 import { OCCTokenServiceDriver } from "../drivers/token-service/occ/driver.ts";
@@ -48,7 +49,10 @@ import {
   admitOpenShellRepositoryCredentials,
   stagedRepositoryRequestsApproved,
 } from "./openshell-credential-admission.ts";
-import { admitStrandsBoxRepositoryCredentials } from "./strands-box-credential-admission.ts";
+import {
+  admitStrandsBoxRepositoryCredentials,
+  supportsStrandsBoxIssueCreation,
+} from "./strands-box-credential-admission.ts";
 import { emitOccLogEvent, type OccLogger } from "../logging.ts";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -119,6 +123,17 @@ export async function installTokenServiceDriver(
   }
   const delivery = drivers.credentialDeliveryRegistration?.require("credential_proxy_delivery");
   const githubApp = drivers.repositoryRegistry && {
+    supportsIssueCreation:
+      selection.implementation === OCCTokenServiceDriver.implementation &&
+      drivers.computeDriver instanceof KubernetesComputeDriver &&
+      ((delivery instanceof OpenShellCredentialProxyDriver &&
+        !delivery.nativeSourceOwner &&
+        drivers.sandboxDriver instanceof OpenShellSandboxDriver &&
+        drivers.sandboxDriver.repositoryAccess === undefined &&
+        drivers.sandboxDriver.id === delivery.id) ||
+        (delivery instanceof StrandsBoxCredentialProxyDriver &&
+          supportsStrandsBoxIssueCreation(drivers.sandboxDriver) &&
+          drivers.sandboxDriver?.id === delivery.id)),
     registry: drivers.repositoryRegistry,
     repositoryNetworkPolicyCeiling: drivers.installation.repositoryNetworkPolicyCeiling ?? [],
   };

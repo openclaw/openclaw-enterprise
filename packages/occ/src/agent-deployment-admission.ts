@@ -665,6 +665,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       readonly source: Readonly<GitHubAppInstallationCredentialSource>;
       readonly credentialRequests: readonly CredentialInjectionRule[];
       readonly publicNetworkRequests: readonly DeploymentRequestMatch[];
+      readonly uncredentialedNetworkRequests?: readonly DeploymentRequestMatch[];
     },
     directBindings: readonly DirectTemplateCredentialBinding[] = [],
     reservedEnvironments: ReadonlySet<string> = new Set(),
@@ -897,7 +898,11 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         }
       }
     }
-    const allowedNetwork = dedupeMatches(repository ? [...network, ...repositoryNetwork] : network);
+    const allowedNetwork = dedupeMatches(
+      repository
+        ? [...network, ...repositoryNetwork, ...(repository.uncredentialedNetworkRequests ?? [])]
+        : network,
+    );
     const policy: DeploymentPolicy = {
       networkAccessPolicy: { allowed: allowedNetwork },
       bindings,

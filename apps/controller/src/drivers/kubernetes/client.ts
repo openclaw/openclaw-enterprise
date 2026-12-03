@@ -1,3 +1,4 @@
+import { dispatchRepositoryTransport } from "../../admission/repository-release.ts";
 import { createHash } from "node:crypto";
 import type { AgentOptions } from "node:https";
 import type {
@@ -125,22 +126,27 @@ export async function createKubernetesClientConfiguration(
 export function nonRedirectingHttpLibrary(sdk: KubernetesSdk): HttpLibrary {
   return sdk.wrapHttpLibrary({
     async send(request) {
-      const deadline = currentComputeOperationLifetime()?.deadline;
-      if (deadline !== undefined && Date.now() >= deadline) {
-        throw new DOMException(
-          "The Kubernetes request deadline elapsed before dispatch.",
-          "TimeoutError",
-        );
-      }
-      const dispatcher = request.getDispatcher();
-      const response = await fetch(request.getUrl(), {
-        method: request.getHttpMethod().toString(),
-        body: request.getBody() ?? null,
-        headers: request.getHeaders(),
-        signal: request.getSignal() ?? null,
-        redirect: "manual",
-        ...(dispatcher === undefined ? {} : { dispatcher }),
-      });
+      const send = () => {
+        const deadline = currentComputeOperationLifetime()?.deadline;
+        if (deadline !== undefined && Date.now() >= deadline) {
+          throw new DOMException(
+            "The Kubernetes request deadline elapsed before dispatch.",
+            "TimeoutError",
+          );
+        }
+        const dispatcher = request.getDispatcher();
+        return fetch(request.getUrl(), {
+          method: request.getHttpMethod().toString(),
+          body: request.getBody() ?? null,
+          headers: request.getHeaders(),
+          signal: request.getSignal() ?? null,
+          redirect: "manual",
+          ...(dispatcher === undefined ? {} : { dispatcher }),
+        });
+      };
+      const response = await (request.getHttpMethod().toString() === "POST"
+        ? dispatchRepositoryTransport(send)
+        : send());
       const headers: Record<string, string> = {};
       response.headers.forEach((value, name) => {
         headers[name] = value;

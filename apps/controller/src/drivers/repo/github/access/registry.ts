@@ -7,7 +7,7 @@ import {
 import {
   limitRepositoryApi,
   repositoryGitRestOperations,
-  restrictRepositoryPullRequestCreation,
+  restrictRepositoryCreation,
   type RepositoryGitDeliveryResolver,
   type RepositoryGitRestAuthority,
 } from "../../access/delivery.ts";
@@ -550,6 +550,86 @@ export function githubCredentialRule(request: DeploymentRequestMatch): Credentia
   return { ...request, presentation: { header: "authorization" } };
 }
 
+/** Issue creation binds the verified numeric ID, never the mutable owner/name alias. */
+export function githubIssueCreationRequest(repositoryId: string) {
+  if (parseGitHubNumericId(repositoryId) === undefined) {
+    throw new Error("A verified GitHub repository ID is required.");
+  }
+  return {
+    subject: "agent",
+    host: "api.github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http", method: "POST", path: `/repositories/${repositoryId}/issues` },
+  } satisfies DeploymentRequestMatch;
+}
+
+export function isGitHubIssueCreationRequest(request: DeploymentRequestMatch): boolean {
+  const id = request.requestPolicy?.path.match(
+    /^\/repositories\/([1-9][0-9]{0,15})\/issues$/u,
+  )?.[1];
+  return (
+    id !== undefined &&
+    parseGitHubNumericId(id) !== undefined &&
+    isDeepStrictEqual(request, githubIssueCreationRequest(id))
+  );
+}
+
+function githubActionsGet(host: string, path: string): DeploymentRequestMatch {
+  return {
+    subject: "agent",
+    host,
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http", method: "GET", path },
+  };
+}
+
+/** The caller pairs the verified Source repository ID with its approved Actions grant. */
+export function githubActionsLogRequests(repositoryId: string) {
+  if (parseGitHubNumericId(repositoryId) === undefined) {
+    throw new Error("GitHub Actions log access requires a verified repository ID.");
+  }
+  const base = `/repositories/${repositoryId}/actions`;
+  return ["/runs", "/runs/{number}/jobs", "/jobs/{number}/logs"].map((suffix) =>
+    githubActionsGet("api.github.com", base + suffix),
+  );
+}
+
+const storageShards = [
+  [0, 19],
+  [30, 49],
+  [100, 199],
+] as const;
+
+export const GITHUB_ACTIONS_DOWNLOAD_HOSTS = Object.freeze([
+  "results-receiver.actions.githubusercontent.com",
+  ...storageShards.flatMap(([first, last]) =>
+    Array.from(
+      { length: last - first + 1 },
+      (_, index) => `productionresultssa${first + index}.blob.core.windows.net`,
+    ),
+  ),
+]);
+
+/** Signed redirect targets are network-only. Never add these requests to a credential binding. */
+export function githubActionsDownloadRequests() {
+  return GITHUB_ACTIONS_DOWNLOAD_HOSTS.map((host) => githubActionsGet(host, "/**"));
+}
+
+export function githubActionsReadRepositoryId(r: DeploymentRequestMatch): string | undefined {
+  const id = r.requestPolicy?.path.match(/^\/repositories\/([1-9][0-9]{0,15})\/actions\//)?.[1];
+  return id &&
+    parseGitHubNumericId(id) !== undefined &&
+    githubActionsLogRequests(id).some((x) => isDeepStrictEqual(x, r))
+    ? id
+    : undefined;
+}
+export function isGitHubActionsStorageRequest(r: DeploymentRequestMatch): boolean {
+  return (
+    GITHUB_ACTIONS_DOWNLOAD_HOSTS.includes(r.host) &&
+    isDeepStrictEqual(r, githubActionsGet(r.host, "/**"))
+  );
+}
+
 /** The exact request used by stock gh for publication in an authorized repository. */
 export function githubPullRequestCreationRequest(repository: string) {
   return {
@@ -791,11 +871,7 @@ export function createGitHubRepositoryDeliveryResolver(
       }
       const scopedRest =
         nativeGit && scope.scopedRest.length > 0
-          ? restrictRepositoryPullRequestCreation(
-              scope.scopedRest,
-              repositories,
-              savedPolicy.grants,
-            )
+          ? restrictRepositoryCreation(scope.scopedRest, repositories, savedPolicy.grants)
           : undefined;
       const permissions = nativeGit
         ? narrowNativeGitPermissions(scope.permissions, savedPolicy.grants, scopedRest)
@@ -899,13 +975,21 @@ function narrowNativeGitPermissions(
   });
 }
 
-/** Narrow TokenService Source permissions to capabilities reachable through staged OpenShell policy. */
+/** Bound shared Source permissions by the selected Namespace registrations. */
 function narrowGitHubRepositorySourcePermissions(
   selected: readonly NonNullable<ReturnType<typeof resolveRepositoryNamespacePolicy>>[],
   permissions: Readonly<Record<string, string>>,
 ): Readonly<Record<string, string>> {
   const contents = permissions.contents;
   const workflows = contents === "write" && permissions.workflows === "write" ? "write" : undefined;
+  // A parent may be in any repository covered by the shared token.
+  const createIssues =
+    contents === "write" &&
+    selected.every(
+      ({ repository, policy }) =>
+        repository.repositoryId !== undefined &&
+        scopedRestPermissions(policy)?.createIssues === true,
+    );
   const createPullRequests =
     contents === "write" &&
     selected.some(({ policy }) => scopedRestPermissions(policy)?.createPullRequests === true);
@@ -913,6 +997,7 @@ function narrowGitHubRepositorySourcePermissions(
     metadata: "read",
     ...(contents !== undefined && { contents }),
     ...(workflows !== undefined && { workflows }),
+    ...(createIssues && { issues: "write" }),
     ...(createPullRequests && { pull_requests: "write" }),
   });
 }
@@ -939,11 +1024,7 @@ export function resolveSelectedRepositoryGrant(
   }
   const scopedRest =
     nativeGit && scope.scopedRest.length > 0
-      ? restrictRepositoryPullRequestCreation(
-          scope.scopedRest,
-          repositories,
-          repositoryNetworkGrants,
-        )
+      ? restrictRepositoryCreation(scope.scopedRest, repositories, repositoryNetworkGrants)
       : undefined;
   const permissions = nativeGit
     ? narrowNativeGitPermissions(scope.permissions, repositoryNetworkGrants, scopedRest)
@@ -1043,6 +1124,16 @@ export function resolveGitHubRepositorySourceScope(
   return {
     repositories,
     permissions: narrowGitHubRepositorySourcePermissions(selected, permissions),
+    // The persisted Actions policy currently binds one exact repository.
+    allowsActionsRead:
+      selected.length === 1 &&
+      selected.every(
+        ({ repository, policy }) =>
+          repository.repositoryId !== undefined &&
+          policy.nativeGit === "v1" &&
+          policy.apiLimits?.default !== "none" &&
+          (policy.permissions?.actions === "read" || policy.permissions?.actions === "write"),
+      ),
   };
 }
 

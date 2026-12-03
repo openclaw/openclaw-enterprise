@@ -4,11 +4,18 @@ import type { ConnectionEndpoint, StaticKeyDestination } from "./connection-temp
 import type { ErrorDetail } from "./api/common.ts";
 import type {
   CredentialInjectionRule,
+  CredentialInjectionPolicy,
+  DeploymentCredentialBinding,
   DeploymentRequestMatch,
   DeploymentRequestPolicy,
 } from "./credential-deployment.ts";
 import { networkMatchDetails, SandboxNetworkGrantSchema, validDnsHost } from "./sandbox-policy.ts";
-import { validRequestPath } from "./request-path.ts";
+import {
+  validRequestPath,
+  numberedRequestPath,
+  compiledPathCovered,
+  compiledPathsOverlap,
+} from "./request-path.ts";
 
 /**
  * The executable path of a credentialed HTTP route that every process in the Sandbox may use.
@@ -131,7 +138,7 @@ export function requestPolicyCovered(
     return true;
   }
   if (allowed.type === "http" && policy?.type === "http") {
-    return policy.method === allowed.method && pathCovered(policy.path, allowed.path);
+    return policy.method === allowed.method && compiledPathCovered(policy.path, allowed.path);
   }
   return sameRequest(policy, allowed);
 }
@@ -213,7 +220,7 @@ export function disjointRequests(
   if (!a || !b) {
     return false;
   }
-  if (!pathCovered(a.path, b.path) && !pathCovered(b.path, a.path)) {
+  if (!compiledPathsOverlap(a.path, b.path)) {
     return true;
   }
   // The contract distinguishes HTTP from MCP operations. Different selectors on the
@@ -255,7 +262,25 @@ export function validateMatches(
     }
     details.push(...networkMatchDetails(rule, path));
     const policy = rule.requestPolicy;
-    if (policy && !validRequestPath(policy.path, policy.type === "http")) {
+    const numberId = Number(policy?.path.split("/")[2]);
+    if (
+      policy &&
+      !validRequestPath(policy.path, policy.type === "http") &&
+      !(
+        rule.subject === "agent" &&
+        policy.type === "http" &&
+        policy.method === "GET" &&
+        rule.host === "api.github.com" &&
+        rule.ports.length === 1 &&
+        rule.ports[0]?.from === 443 &&
+        rule.ports[0]?.to === 443 &&
+        /^\/repositories\/[1-9][0-9]{0,15}\/actions\/(?:runs\/\{number\}\/jobs|jobs\/\{number\}\/logs)$/u.test(
+          policy.path,
+        ) &&
+        Number.isSafeInteger(numberId) &&
+        numberedRequestPath(policy.path)
+      )
+    ) {
       details.push({
         path,
         code: "INVALID_VALUE",
@@ -276,14 +301,50 @@ export function validateMatches(
   if (details.length) {
     return details;
   }
-  // An Agent includes every executable. Refuse even disjoint routes with mixed
-  // subjects until the selected pair can qualify that combination.
-  if (matches.some((rule) => rule.subject !== matches[0]?.subject)) {
+  // An Agent rule also covers every executable. A literal request can coexist
+  // only on a separate destination or path, even when methods differ. The
+  // selected Drivers must still qualify the complete policy before use.
+  const binaries = matches.filter((rule) => rule.subject !== "agent");
+  if (
+    binaries.length &&
+    matches.some((rule) => {
+      if (rule.subject !== "agent") {
+        return false;
+      }
+      const request = rule.requestPolicy;
+      const numeric = request?.path.match(/^\/repositories\/([1-9][0-9]{0,15})\/(.+)$/u);
+      const operation = numeric?.[2];
+      const api =
+        rule.host === "api.github.com" &&
+        numeric !== undefined &&
+        numeric !== null &&
+        Number.isSafeInteger(Number(numeric[1])) &&
+        ((request?.method === "POST" && operation === "issues") ||
+          (request?.method === "GET" &&
+            (operation === "actions/runs" ||
+              operation === "actions/runs/{number}/jobs" ||
+              operation === "actions/jobs/{number}/logs")));
+      if (
+        request?.type !== "http" ||
+        rule.ports.length !== 1 ||
+        rule.ports[0]?.from !== 443 ||
+        rule.ports[0]?.to !== 443 ||
+        (!api && !actionStorageShape(rule))
+      ) {
+        return true;
+      }
+      return binaries.some(
+        (other) =>
+          destinationsOverlap(rule, other) &&
+          (!other.requestPolicy || compiledPathsOverlap(request.path, other.requestPolicy.path)),
+      );
+    })
+  ) {
     return [
       {
         path: pointer,
         code: "INVALID_VALUE",
-        message: "Agent and executable grants cannot be combined.",
+        message: "Agent and executable grants require separate, non-overlapping routes.",
       },
     ];
   }
@@ -297,6 +358,68 @@ export function validateMatches(
     }
   });
   return details;
+}
+
+// Only the repository binding can introduce Agent-wide rules alongside
+// executable grants. The selected Driver must qualify the exact route too.
+function actionStorageShape(r: DeploymentRequestMatch): boolean {
+  return (
+    r.subject === "agent" &&
+    r.requestPolicy?.type === "http" &&
+    r.requestPolicy.method === "GET" &&
+    r.requestPolicy.path === "/**" &&
+    (r.host === "results-receiver.actions.githubusercontent.com" ||
+      /^productionresultssa(?:[0-9]|1[0-9]|[34][0-9]|1[0-9][0-9])\.blob\.core\.windows\.net$/.test(
+        r.host,
+      )) &&
+    r.ports.length === 1 &&
+    r.ports[0]?.from === 443 &&
+    r.ports[0]?.to === 443
+  );
+}
+export function mixedSubjectsBoundToRepository(policy: {
+  readonly networkAccessPolicy: { readonly allowed: readonly DeploymentRequestMatch[] };
+  readonly bindings: readonly DeploymentCredentialBinding[];
+  readonly injectionPolicies: readonly CredentialInjectionPolicy[];
+}): boolean {
+  const rules = policy.networkAccessPolicy.allowed;
+  if (
+    !rules.some((rule) => rule.binary !== undefined) ||
+    !rules.some((rule) => rule.subject === "agent")
+  ) {
+    return true;
+  }
+  const repository = policy.bindings.filter((binding) => binding.consumer.kind === "repository");
+  if (repository.length !== 1) {
+    return false;
+  }
+  const covered = new Set<DeploymentRequestMatch>();
+  for (const injection of policy.injectionPolicies) {
+    for (const rule of injection.allowedRequests) {
+      if (rule.subject !== "agent") {
+        continue;
+      }
+      if (
+        injection.bindingRef !== repository[0]!.bindingRef ||
+        credentialHeader(rule.presentation) !== "authorization"
+      ) {
+        return false;
+      }
+      const request = injectionRequestMatch(rule);
+      for (const network of rules) {
+        if (requestCovered(request, [network]) && requestCovered(network, [request])) {
+          covered.add(network);
+        }
+      }
+    }
+  }
+  const hasLogs = [...covered].some((r) =>
+    r.requestPolicy?.path.endsWith("/actions/jobs/{number}/logs"),
+  );
+  return rules.every(
+    (rule) =>
+      rule.subject !== "agent" || covered.has(rule) || (hasLogs && actionStorageShape(rule)),
+  );
 }
 
 const presentationSchema = Type.Object(

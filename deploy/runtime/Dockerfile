@@ -561,10 +561,12 @@ RUN --mount=type=bind,source=scripts/lib/runtime-download-clients.ts,target=/tmp
   && rm /tmp/build-runtime-assets.ts /tmp/lib/openclaw-source.ts
 
 RUN --mount=type=bind,source=deploy/runtime/repository-credentials/github-repository-rest/SKILL.md,target=/tmp/github-repository-rest.md \
+    --mount=type=bind,source=deploy/runtime/repository-credentials/github-repository-rest/read-failed-job.ts,target=/tmp/read-failed-job.ts \
     /usr/bin/git config --system --add include.path /run/oce/repository-credentials/gitconfig \
     && skill=/usr/local/lib/oce/skills/github-repository-rest \
     && install -D -m 0444 /tmp/github-repository-rest.md "$skill/SKILL.md" \
-    && touch -d @0 "$skill/SKILL.md" "$skill"
+    && install -m 0444 /tmp/read-failed-job.ts "$skill/read-failed-job.ts" \
+    && touch -d @0 "$skill/SKILL.md" "$skill/read-failed-job.ts" "$skill"
 
 ARG OPENCLAW_COMMIT
 ARG OCC_BUILD_REVISION=""
@@ -575,6 +577,7 @@ RUN node -e 'const fs = require("node:fs"); const revision = process.argv[1]; if
 
 USER node
 RUN cd /usr/local/lib/oce && test ! -w . \
+    && test -r skills/github-repository-rest/read-failed-job.ts && test ! -w skills/github-repository-rest/read-failed-job.ts \
     && test -r openshell-worker.gitconfig && test ! -w openshell-worker.gitconfig \
     && test -x openshell-git-credential.cjs && test ! -w openshell-git-credential.cjs \
     && cd platform-plugins/oce-managed-mcp-policy && test ! -w . \

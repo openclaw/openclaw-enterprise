@@ -1,3 +1,10 @@
+import { execFileSync } from "node:child_process";
+import { constants } from "node:fs";
+import { waitFor } from "../helpers/wait-for.ts";
+import { open, unlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { temporaryDirectory } from "../helpers/temporary-directory.ts";
+import { withRepositoryTransportFence } from "../../apps/controller/src/admission/repository-release.ts";
 import assert from "node:assert/strict";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import test from "node:test";
@@ -41,6 +48,121 @@ export function registerAdmissionCases(): void {
 `,
     { keepCase: true },
   ).root;
+
+  for (const operation of ["activation", "policy"] as const) {
+    test(
+      `OpenShell staged release checks authority after bearer authentication for ${operation}`,
+      { timeout: 15000 },
+      async (t) => {
+        const directory = await temporaryDirectory(t, "openshell-release-");
+        const path = join(directory, "bearer");
+        execFileSync("mkfifo", ["-m", "600", path]);
+        let received = 0;
+        const server = new grpc.Server();
+        addWireService(server, {
+          ExecSandbox(call) {
+            received++;
+            call.write({ exit: { exit_code: 0 } });
+            call.end();
+          },
+          UpdateConfig(_call, callback) {
+            received++;
+            callback(null, {});
+          },
+        });
+        const port = await bindWireServer(server);
+        const client = new GrpcOpenShellGatewayClient({
+          endpoint: `127.0.0.1:${port}`,
+          auth: { mode: "bearerTokenFile", path },
+        });
+        t.after(() => {
+          client.close();
+          server.forceShutdown();
+        });
+        let allowed = true;
+        const fence = async <T>(send: () => Promise<T>) => {
+          if (!allowed) {
+            throw new Error("staged authority changed");
+          }
+          return send();
+        };
+        const send = (
+          signal: AbortSignal = AbortSignal.timeout(5000),
+          inner: typeof fence = fence,
+        ) =>
+          fence(() =>
+            withRepositoryTransportFence(inner, async () => {
+              if (operation === "activation") {
+                return client.execSandbox(
+                  {
+                    workspace: "workspace",
+                    sandbox: "sandbox",
+                    command: ["true"],
+                    environment: {},
+                    stdin: "",
+                    timeoutSeconds: 1,
+                  },
+                  signal,
+                );
+              }
+              return client.updatePolicy(
+                {
+                  workspace: "workspace",
+                  sandbox: "sandbox",
+                  policy: {},
+                  expectedResourceVersion: "1",
+                  requestId: "11b70ef2-683f-474a-8130-453571cc833b",
+                },
+                signal,
+              );
+            }),
+          );
+        const pending = send();
+        // Opening the writer proves the real client reached its async bearer-file read.
+        const writer = await waitFor("gateway bearer-file read", async () => {
+          try {
+            return await open(path, constants.O_WRONLY | constants.O_NONBLOCK);
+          } catch (error) {
+            if (error instanceof Error && "code" in error && error.code === "ENXIO") {
+              return undefined;
+            }
+            throw error;
+          }
+        });
+        allowed = false;
+        try {
+          await writer.writeFile("fixture-bearer");
+        } finally {
+          await writer.close();
+        }
+        const [refused] = await Promise.allSettled([pending]);
+        assert.equal(received, 0);
+        assert.ok(
+          refused.status === "rejected" &&
+            refused.reason instanceof Error &&
+            /staged authority changed/.test(refused.reason.message),
+        );
+        await unlink(path);
+        await writeFile(path, "fixture-bearer", { mode: 0o600 });
+        allowed = true;
+        const cancel = new AbortController();
+        await assert.rejects(
+          send(cancel.signal, async (dispatch) => {
+            cancel.abort();
+            return dispatch();
+          }),
+          (error: unknown) =>
+            error === cancel.signal.reason ||
+            (error instanceof DependencyUnavailableError &&
+              "grpcStatus" in error &&
+              error.grpcStatus === grpc.status.CANCELLED),
+        );
+        assert.equal(received, 0, "aborting while the final fence waits cannot send");
+        await send();
+        assert.equal(received, 1);
+      },
+    );
+  }
 
   test("OpenShell client classifies CreateSandbox refusals and UpdateConfig conflicts from ErrorInfo", async () => {
     const detail = (type: "RetryInfo" | "ErrorInfo", message: object) => ({

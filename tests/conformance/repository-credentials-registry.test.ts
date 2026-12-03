@@ -698,7 +698,7 @@ test("selected repository standing approval binds permissions and rechecks deliv
   );
 });
 
-test("TokenService GitHub App Source scope drops unreachable permissions and tracks PR creation eligibility", () => {
+test("TokenService GitHub App Source scope bounds PR and issue creation across the selected repositories", () => {
   const buildRegistry = (
     repos: readonly {
       repositoryRef: string;
@@ -759,13 +759,14 @@ test("TokenService GitHub App Source scope drops unreachable permissions and tra
     },
   ]);
 
-  // Reachable staged policy keeps contents, approved workflows: write (with Git write), and pull_requests: write; issues/actions are dropped.
+  // Every repository permits issue creation. Unsupported Actions permissions stay out.
   const writableScope = admitGitHubAppSourceScope(
     { namespaceId: "namespace-a", repositoryRefs: ["writable"] },
     registry,
   );
   assert.deepEqual(writableScope.permissions, {
     contents: "write",
+    issues: "write",
     metadata: "read",
     pull_requests: "write",
     workflows: "write",
@@ -778,17 +779,19 @@ test("TokenService GitHub App Source scope drops unreachable permissions and tra
   );
   assert.deepEqual(limitedOnlyScope.permissions, {
     contents: "write",
+    issues: "write",
     metadata: "read",
     workflows: "write",
   });
 
-  // A shared Source spanning one PR-capable repo and one PR-limited repo retains pull_requests: write and workflows: write without issues.
+  // A PR-limited repository still permits issue creation.
   const sharedScope = admitGitHubAppSourceScope(
     { namespaceId: "namespace-a", repositoryRefs: ["writable", "pr-limited"] },
     registry,
   );
   assert.deepEqual(sharedScope.permissions, {
     contents: "write",
+    issues: "write",
     metadata: "read",
     pull_requests: "write",
     workflows: "write",

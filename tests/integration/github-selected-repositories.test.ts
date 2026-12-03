@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { generateKeyPairSync } from "node:crypto";
+import { createServer } from "node:https";
+import { createGitHubAppSourceIssuer } from "../../apps/controller/src/drivers/token-service/github-app-issuer.ts";
+import { createTlsMaterial, listen } from "../fixtures/repository-credentials/process.ts";
 import {
   prepareProviderScope,
   providerRequestOptions,
@@ -117,6 +121,7 @@ import {
   admitOpenShellRepositoryCredentials,
   openShellRepositorySourceCeiling,
   prepareOpenShellRepositorySource,
+  resolveStagedRepositoryEligibility,
 } from "../../apps/controller/src/composition/openshell-credential-admission.ts";
 import { GitHubRepositoryPolicy } from "../../apps/controller/src/drivers/repo/github/policy.ts";
 import {
@@ -128,6 +133,7 @@ import { admitRepositoryNetworkPolicy } from "../../packages/contracts/src/repos
 import type { AgentRevision, RepositoryNetworkGrant } from "../../packages/contracts/src/index.ts";
 import { completeSandboxRevision } from "./sandbox-driver-revision-fixture.ts";
 import {
+  admitGitHubAppSourceScope,
   isGitHubAppRepositoriesWithinCeiling,
   isGitHubAppSourceScopeCurrent,
   qualifyGitHubAppSourceScopeWithCeiling,
@@ -460,6 +466,291 @@ test("staged repository Source reuse and admission reject shared Sources whose f
   );
 });
 
+test("staged GitHub issue creation requires every verified token repository to permit it", async (t) => {
+  const namespaceId = "team";
+  const refs = ["a", "b"];
+  const write = (repository: string) => ({ repository, access: "write" as const });
+  const ceiling = refs.map((name) => write(`team/${name}`));
+  const permissions = { metadata: "read", contents: "write", issues: "write" };
+  function selection(
+    selected: string[],
+    restrictA = false,
+    pinIds = false,
+    actions = false,
+    requestActions = actions,
+  ) {
+    const registry = validateGitHubRepositoryRegistry(
+      {
+        version: 1,
+        backendId: "github",
+        providerInstanceId: "github",
+        appId: "10",
+        githubInstallationId: "20",
+        maximumDurationSeconds: 3600,
+        repositories: refs.map((name) => ({
+          repositoryRef: name,
+          repository: pinIds ? `team/${name}` : name,
+          ...(pinIds && { repositoryId: name === "a" ? "101" : "102" }),
+          namespaces: [
+            {
+              namespaceId,
+              profiles: ["github-repository"],
+              nativeGit: "v1",
+              permissions: { ...permissions, ...(actions && { actions: "read" }) },
+              ...(name === "a" && restrictA && { apiLimits: { issues: "read" } }),
+            },
+          ],
+        })),
+      },
+      "github",
+      { allowNameOnlyNativeRepositories: true },
+    );
+    const owner = new GitHubRepositoryPolicy(
+      { driverId: "github", backendId: "github" },
+      registry,
+      {
+        sessionDurationSeconds: 600,
+        allowNameOnlyNativeRepositories: true,
+      },
+    );
+    const bindings = owner.resolve({
+      namespaceId,
+      bindings: selected.map((repositoryRef) => ({ repositoryRef })),
+    }).bindings;
+    const candidate = admitGitHubAppSourceScope(
+      { namespaceId, repositoryRefs: selected },
+      registry,
+    );
+    const selectedScope = requestActions
+      ? admitGitHubAppSourceScope(
+          {
+            namespaceId,
+            repositoryRefs: selected,
+            deploymentPermissions: { ...candidate.permissions, actions: "read" },
+          },
+          registry,
+        )
+      : candidate;
+    const scope = qualifyGitHubAppSourceScopeWithCeiling(selectedScope, ceiling, true);
+    const source = {
+      id: "cs_shared",
+      namespaceId,
+      name: "Shared",
+      type: "github-app-installation" as const,
+      clientId: "ccr_1",
+      ownerCapability: "token_service" as const,
+      tokenServiceInstanceId: "tsi_1",
+      state: "ready" as const,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      scope: {
+        ...scope,
+        repositories: selected.map((name) => ({
+          repository: `Team/${name}`,
+          repositoryId: name === "a" ? "101" : "102",
+        })),
+      },
+    };
+    const eligible = (grants: readonly RepositoryNetworkGrant[], issued = source) =>
+      resolveStagedRepositoryEligibility(registry, {
+        namespaceId,
+        bindings,
+        source: issued,
+        ceiling,
+        grants,
+      });
+    return { registry, candidate, source, eligible, bindings };
+  }
+  const unpinned = selection(["b"]);
+  assert.equal(unpinned.source.scope.permissions.issues, undefined);
+  assert.deepEqual(unpinned.eligible([write("team/b")])?.issueRepositories, []);
+  const b = selection(["b"], false, true);
+  assert.deepEqual(b.source.scope.permissions, permissions);
+  // GitHub verifies B by ID and owner on enrollment and renewal. A broader response
+  // must be revoked before the caller can use it to construct a Source.
+  const tls = await createTlsMaterial(t);
+  const requests: string[] = [];
+  let returned: { id: number; full_name: string }[] = [{ id: 102, full_name: "Team/b" }];
+  const server = createServer(tls, async (req, res) => {
+    requests.push(`${req.method} ${req.url}`);
+    if (req.method === "GET") {
+      res.writeHead(200).end(JSON.stringify({ id: 20, app_id: 10, account: { login: "Team" } }));
+      return;
+    }
+    if (req.method === "DELETE") {
+      assert.equal(req.headers.authorization, "Bearer fixture-overscoped");
+      res.writeHead(204).end();
+      return;
+    }
+    let body = "";
+    for await (const chunk of req) {
+      body += chunk;
+    }
+    assert.deepEqual(JSON.parse(body), {
+      repository_ids: [102],
+      permissions,
+    });
+    res.writeHead(201).end(
+      JSON.stringify({
+        token: requests.length > 2 ? "fixture-overscoped" : "fixture-approved",
+        expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+        repository_selection: "selected",
+        repositories: returned,
+        permissions,
+      }),
+    );
+  });
+  const issuer = createGitHubAppSourceIssuer({ apiOrigin: await listen(t, server), ca: tls.ca });
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const key = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+  const enrollment = qualifyGitHubAppSourceScopeWithCeiling(b.candidate, ceiling, true);
+  const issued = await issuer.mintInstallationToken(enrollment, key, t.signal);
+  assert.equal(issued.disposition, "mint");
+  assert.deepEqual(issued.repositories, [{ repository: "team/b", repositoryId: "102" }]);
+  const verified = { ...b.source, scope: { ...enrollment, repositories: issued.repositories } };
+  const renewed = await issuer.mintInstallationToken(verified.scope, key, t.signal);
+  assert.equal(renewed.disposition, "mint");
+  assert.deepEqual(renewed.repositories, issued.repositories);
+  // Reject an extra repository, reuse of B's name by another numeric identity, and
+  // a transfer that preserves B's ID but changes the approved owner.
+  for (returned of [
+    [
+      { id: 102, full_name: "Team/b" },
+      { id: 101, full_name: "Team/a" },
+    ],
+    [{ id: 999, full_name: "Team/b" }],
+    [{ id: 102, full_name: "NewOwner/b" }],
+  ]) {
+    await assert.rejects(
+      issuer.mintInstallationToken(verified.scope, key, t.signal),
+      /GitHub did not issue a usable installation token/,
+    );
+  }
+  assert.deepEqual(requests, [
+    "POST /app/installations/20/access_tokens",
+    "POST /app/installations/20/access_tokens",
+    "POST /app/installations/20/access_tokens",
+    "DELETE /installation/token",
+    "POST /app/installations/20/access_tokens",
+    "DELETE /installation/token",
+    "POST /app/installations/20/access_tokens",
+    "DELETE /installation/token",
+  ]);
+  assert.deepEqual(b.eligible([write("team/b")], verified), {
+    issueRepositories: [{ repository: "team/b", repositoryId: "102" }],
+    pullRequestRepositories: [],
+    actionsRepositories: [],
+  });
+  const forActions = selection(["b"], false, true, true);
+  assert.deepEqual(forActions.eligible([write("team/b")])?.actionsRepositories, [
+    { repository: "team/b", repositoryId: "102" },
+  ]);
+  assert.deepEqual(
+    forActions.eligible([{ ...write("team/b"), apiLimits: { default: "none" } }])
+      ?.actionsRepositories,
+    [],
+    "Agent default none must exclude Actions",
+  );
+  const pinned = selection(["b"], false, true);
+  assert.deepEqual(pinned.eligible([write("team/b")], verified)?.issueRepositories, [
+    { repository: "team/b", repositoryId: "102" },
+  ]);
+  const wrongId = {
+    ...b.source,
+    scope: {
+      ...b.source.scope,
+      repositories: [{ repository: "Team/b", repositoryId: "999" }],
+    },
+  };
+  assert.equal(pinned.eligible([write("team/b")], wrongId), undefined);
+  const missingId = {
+    ...b.source,
+    scope: {
+      ...b.source.scope,
+      repositories: [{ repository: "Team/b", repositoryId: "" }],
+    },
+  };
+  assert.equal(b.eligible([write("team/b")], missingId), undefined);
+  const gitOnly = { contents: "write", metadata: "read" };
+  // Unsupported delivery, a read-only Installation ceiling, and a previously narrowed Source
+  // cannot acquire Issues write when the registry permits it.
+  assert.deepEqual(
+    qualifyGitHubAppSourceScopeWithCeiling(b.candidate, ceiling).permissions,
+    gitOnly,
+  );
+  assert.deepEqual(
+    qualifyGitHubAppSourceScopeWithCeiling(
+      b.candidate,
+      [{ repository: "team/b", access: "read" }],
+      true,
+    ).permissions,
+    gitOnly,
+  );
+  const prior = { ...b.source, scope: { ...b.source.scope, permissions: gitOnly } };
+  assert.equal(isGitHubAppSourceScopeCurrent(prior, b.registry, ceiling), true);
+  assert.deepEqual(b.eligible([write("team/b")], prior)?.issueRepositories, []);
+  const both = selection(refs, false, true);
+  // The first Actions path supports one verified repository. A wider selection
+  // must omit just Actions before choosing a Source or asking GitHub to mint.
+  const prepare = (selected: typeof both, names: string[]) =>
+    prepareOpenShellRepositorySource(
+      forActions.registry,
+      {
+        namespaceId,
+        access: {
+          githubAppClientId: "ccr_1",
+          defaultProfile: "github-repository",
+          repositories: names.map((repositoryRef) => ({ repositoryRef, access: "write" })),
+        },
+        bindings: selected.bindings,
+        ceiling,
+      },
+      true,
+      true,
+    );
+  assert.deepEqual(prepare(forActions, ["b"])?.permissions, { ...permissions, actions: "read" });
+  const multiple = prepare(selection(refs, false, true, true, false), refs);
+  assert.deepEqual(multiple?.permissions, permissions);
+  const wider = {
+    ...both.source,
+    scope: { ...both.source.scope, permissions: { ...permissions, actions: "read" } },
+  };
+  assert.equal(multiple?.resolveGrants(wider), undefined);
+  assert.equal(isGitHubAppSourceScopeCurrent(wider, forActions.registry, ceiling), false);
+  assert.throws(
+    () =>
+      admitGitHubAppSourceScope(
+        { namespaceId, repositoryRefs: refs, deploymentPermissions: wider.scope.permissions },
+        forActions.registry,
+      ),
+    { message: "The GitHub App repository selection is unavailable in this Namespace." },
+  );
+  const identities = [
+    { repository: "team/a", repositoryId: "101" },
+    { repository: "team/b", repositoryId: "102" },
+  ];
+  // Changing grant order cannot swap the verified identities.
+  assert.deepEqual(both.eligible([...ceiling].reverse())?.issueRepositories, identities);
+  const duplicate = {
+    ...both.source,
+    scope: {
+      ...both.source.scope,
+      repositories: identities.map(({ repository }) => ({ repository, repositoryId: "102" })),
+    },
+  };
+  assert.equal(both.eligible(ceiling, duplicate), undefined);
+  for (const grants of [
+    [write("team/b")],
+    [{ repository: "team/a", access: "read" }, write("team/b")],
+    [{ ...write("team/a"), apiLimits: { issues: "read" } }, write("team/b")],
+  ] as const) {
+    assert.deepEqual(both.eligible(grants)?.issueRepositories, []);
+  }
+  const limited = selection(refs, true, true);
+  assert.deepEqual(limited.source.scope.permissions, gitOnly);
+  assert.deepEqual(limited.eligible(ceiling)?.issueRepositories, []);
+  assert.equal(isGitHubAppSourceScopeCurrent(both.source, limited.registry, ceiling), false);
+});
+
 test("native Git token issuance narrows permissions to effective Agent grants", () => {
   const broadPermissions = {
     metadata: "read",
@@ -648,14 +939,26 @@ test("native Git token issuance narrows permissions to effective Agent grants", 
     );
   }
 
-  // When a bound sibling has no grant, PR creation is withheld and token pull_requests narrows to read.
-  assert.deepEqual(mintedPermissions(bothBindings, [{ repository: "team/a", access: "write" }]), {
-    contents: "write",
-    issues: "write",
-    metadata: "read",
+  // An ungranted sibling withholds both writes. Read on B permits a PR head but not an issue parent.
+  const writeA = { repository: "team/a", access: "write" } as const;
+  const writeB = { repository: "team/b", access: "write" } as const;
+  const allWrite = mintedPermissions(bothBindings, [writeA, writeB]);
+  assert.equal(allWrite.issues, "write");
+  assert.equal(allWrite.pull_requests, "write");
+  assert.deepEqual(mintedPermissions(bothBindings, [writeA]), {
+    ...allWrite,
+    issues: "read",
     pull_requests: "read",
-    workflows: "write",
   });
+  for (const sibling of [
+    { repository: "team/b", access: "read" },
+    { ...writeB, apiLimits: { issues: "read" } },
+  ] as const) {
+    assert.deepEqual(mintedPermissions(bothBindings, [writeA, sibling]), {
+      ...allWrite,
+      issues: "read",
+    });
+  }
 
   // Omitting grants preserves the online-request contract; empty grants fail closed on native Git.
   assert.deepEqual(

@@ -1,7 +1,7 @@
 ---
 created: "2026-09-18"
 updated: "2026-12-03"
-last_updated_session: "authoring-run/5e09a76a-77b7-434a-8ac2-8c4afe72e102"
+last_updated_session: "authoring-run/5702b7eb-b546-4d7c-b557-06af2a7a1c9f"
 ---
 
 # Agent repository credential flow
@@ -31,7 +31,7 @@ flowchart TB
   Deploy --> Source["<b>TokenService Source</b><br/>Reuse or mint"]
   Source --> Revision["<b>Agent revision</b><br/>Source and exact request rules"]
   Revision --> Proxy["<b>Credential Proxy</b><br/>Worker configures delivery"]
-  Proxy --> Git["<b>OpenShell</b><br/>Injects on admitted Git or publication routes"]
+  Proxy --> Git["<b>OpenShell</b><br/>Injects on admitted Git and API routes"]
 
   classDef state fill:#EDF2F7,stroke:#879AB0,color:#25364A,stroke-width:1px
   classDef operation fill:#EBF3F0,stroke:#7F9D93,color:#2B4038,stroke-width:1px
@@ -144,14 +144,13 @@ identity and grants. Legacy sessions include the configured deadline.
 `validateRepositoryBrokerNetworkProxy` rejects Codex settings that block the broker.
 
 `apps/controller/src/composition/openshell-credential-admission.ts:prepareOpenShellRepositorySource`
-reuses a ready GitHub App Source only for an exact repository set; issuance drops
-unreachable permissions. `admitOpenShellRepositoryCredentials` adds `gh` PR access for
-[eligible Write targets](../reference/repository-credentials/access-levels.md#pull-request-creation)
-when the Agent reads every Source repo. OCC freezes Source and rules; Worker and Proxy
-enforce them. Renewal rechecks attached recipients' saved access (`resolveGitHubAdmittedRepository`)
-and withdrawals fail-closed: on downgrade or Client switch, renewal pauses
-(`git-source.delivery-recipient-warning`), queues `withdrawFinite` if missing, and
-resumes after detachment (independent per-peer refresh is tracked as a follow-up).
+matches the exact repository set and permissions.
+[Issue creation](../reference/repository-credentials/access-levels.md#issue-creation)
+requires Write and Issues write throughout the token.
+[Actions read](../reference/repository-credentials/access-levels.md#actions-read)
+requires one verified repository. Renewal rechecks authority without expanding
+the revision. Downgrades and Client changes pause renewal until detachment.
+The Proxy rechecks the recipient before delivery.
 
 Ownership changes after approval lookup return 503. Unbound deploys recheck
 their Driver. Denial or changed bindings or scope block admission.
@@ -250,9 +249,8 @@ Codex checks the named profile at thread start, resume, fork and turns.
 ### 5. Authenticate native Git and route GitHub CLI commands
 
 `projectGatewayRevision` disables bundled `github` for Dedicated TokenService Git.
-With PR authority, Compute loads `github-repository-rest` from
-`/usr/local/lib/oce/skills` and remaps `github` selections. Both Harnesses use the
-catalog. Codex calls `skills_read`. The binding supplies the placeholder.
+Admitted PR creation, issue creation or Actions read loads `github-repository-rest` from
+`/usr/local/lib/oce/skills` and remaps `github`. The binding supplies the placeholder.
 Dedicated Codex with a legacy, non-prepared Repository grant uses this skill with
 existing limits.
 A retained revision with the skill keeps its ConfigMap.
@@ -393,6 +391,7 @@ See [repository credential tests](../testing/repository-credentials.md).
 
 ## Changelog
 
+- 2026-12-03 18:22: Trace staged GitHub App issue creation and its delivery limits. (authoring-run/5702b7eb-b546-4d7c-b557-06af2a7a1c9f - c8225c358ccd956576857549d4240d11236ce59a)
 - 2026-12-03 00:06: Trace Box Git rotation, conflict retries and observed-version limits. (authoring-run/5e09a76a-77b7-434a-8ac2-8c4afe72e102 - df96cd9cae0f7573f404cbcadf24945373156e33)
 
 - 2026-12-01 02:27: Withdraw staged GitHub App access on downgrade or Client change, reuse only exact-set Sources, and recheck saved access at renewal. (authoring-run/2a01d657-6779-4c8c-a207-2b9d411282b3 - cbb614f1f3426efb9f59836c25d2d91fece877f5)

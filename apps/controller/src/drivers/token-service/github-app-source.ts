@@ -21,6 +21,7 @@ export const minimumGitHubAppRenewalLeadMs = 45_000;
 export const maximumGitHubAppRenewalLeadMs = 120_000;
 
 export interface GitHubAppEnrollment {
+  readonly supportsIssueCreation?: boolean;
   readonly registry: GitHubRepositoryRegistry;
   readonly repositoryNetworkPolicyCeiling: RepositoryNetworkPolicyCeiling;
 }
@@ -79,12 +80,13 @@ export function admitGitHubAppSourceScope(
   registry: GitHubRepositoryRegistry,
 ): GitHubAppRepositorySelection {
   try {
-    const { repositories, permissions } = resolveGitHubRepositorySourceScope(
+    const { repositories, permissions, allowsActionsRead } = resolveGitHubRepositorySourceScope(
       registry,
       namespaceId,
       repositoryRefs,
     );
-    if (deploymentPermissions && !withinPermissions(deploymentPermissions, permissions)) {
+    const maximum = allowsActionsRead ? { ...permissions, actions: "read" } : permissions;
+    if (deploymentPermissions && !withinPermissions(deploymentPermissions, maximum)) {
       throw new Error("Repository permissions exceed the registry.");
     }
     return {
@@ -103,7 +105,9 @@ export function admitGitHubAppSourceScope(
 export function qualifyGitHubAppSourceScopeWithCeiling(
   scope: GitHubAppRepositorySelection,
   ceiling: RepositoryNetworkPolicyCeiling,
+  supportsIssueCreation = false,
 ): GitHubAppRepositorySelection {
+  let issueCreation = supportsIssueCreation;
   const repositories = scope.repositories.map((entry) => {
     const limit = repositoryNetworkLimitForSelection(ceiling, entry.repository, true);
     if (limit === undefined) {
@@ -111,6 +115,7 @@ export function qualifyGitHubAppSourceScopeWithCeiling(
         "The GitHub App repository selection exceeds the Installation ceiling.",
       );
     }
+    issueCreation &&= limit.access === "write";
     return entry.repository.includes("/") || !limit.repository.includes("/")
       ? entry
       : { ...entry, repository: limit.repository };
@@ -124,6 +129,10 @@ export function qualifyGitHubAppSourceScopeWithCeiling(
     throw new ResourceStateConflictError(
       "The GitHub App repository selection exceeds the Installation ceiling.",
     );
+  }
+  if (!issueCreation && scope.permissions.issues !== undefined) {
+    const { issues, ...permissions } = scope.permissions;
+    return { ...scope, repositories, permissions };
   }
   return { ...scope, repositories };
 }
@@ -165,7 +174,15 @@ export function isGitHubAppSourceScopeCurrent(
     return false;
   }
   try {
-    const current = admitGitHubAppSourceScope({ namespaceId, repositoryRefs }, registry);
+    // A previously issued Source without Issues must renew with exactly its old scope.
+    const current = qualifyGitHubAppSourceScopeWithCeiling(
+      admitGitHubAppSourceScope(
+        { namespaceId, repositoryRefs, deploymentPermissions: scope.permissions },
+        registry,
+      ),
+      ceiling,
+      scope.permissions.issues === "write",
+    );
     return (
       current.appId === scope.appId &&
       current.installationId === scope.installationId &&

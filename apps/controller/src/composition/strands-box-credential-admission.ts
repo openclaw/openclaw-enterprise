@@ -12,6 +12,7 @@ import { kubernetesNamespaceName } from "../drivers/compute/kubernetes/index.ts"
 import { StrandsBoxCredentialProxyDriver } from "../drivers/credential-proxy/strands-box/driver.ts";
 import {
   githubCredentialRule,
+  githubIssueCreationRequest,
   type GitHubRepositoryRegistry,
 } from "../drivers/repo/github/access/registry.ts";
 import { StrandsBoxSandboxDriver } from "../drivers/sandbox/strands-box/driver.ts";
@@ -42,8 +43,7 @@ export function strandsBoxRepositoryCredentialRequests(
     grants.length === 0 ||
     grants.some(
       ({ apiLimits }) =>
-        (apiLimits?.issues !== undefined && apiLimits.issues !== "none") ||
-        (apiLimits?.pull_requests !== undefined && apiLimits.pull_requests !== "none"),
+        apiLimits?.pull_requests !== undefined && apiLimits.pull_requests !== "none",
     )
   ) {
     throw new Error("Expected finite canonical Git-only repository grants.");
@@ -65,6 +65,18 @@ export function strandsBoxPullRequestCreationRequest(repository: string): Deploy
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http", method: "POST", path: `/repos/${repository}/pulls` },
   };
+}
+
+// The stock launcher pins Box 0.3.3. Its direct API route verifies upstream TLS,
+// checks the Agent's exact method and path before sending, and has no backend rewrite.
+export function supportsStrandsBoxIssueCreation(sandbox: unknown): boolean {
+  return (
+    sandbox instanceof StrandsBoxSandboxDriver &&
+    sandbox.agentResponsesGrant?.allowRepositoryAccess === true &&
+    sandbox.configuredNetworkEndpoints.some(
+      ({ host, ports }) => host === "api.github.com" && ports.includes(443),
+    )
+  );
 }
 
 export function strandsBoxRepositoryMetadataRequest(repository: string): DeploymentRequestMatch {
@@ -100,11 +112,20 @@ export function admitStrandsBoxRepositoryCredentials(
     const publication = apiEndpointConfigured
       ? eligibility.pullRequestRepositories.map(strandsBoxPullRequestCreationRequest)
       : [];
+    // Eligibility pairs each granted name with the ID verified on the finite App token.
+    const pinnedIds = new Set(input.bindings.map(({ grant }) => grant.repositoryId));
+    const issues =
+      supportsStrandsBoxIssueCreation(sandbox) &&
+      eligibility.issueRepositories.every(({ repositoryId }) => pinnedIds.has(repositoryId))
+        ? eligibility.issueRepositories.map(({ repositoryId }) =>
+            githubIssueCreationRequest(repositoryId),
+          )
+        : [];
     const publicNetworkRequests = apiEndpointConfigured
       ? input.grants.map(({ repository }) => strandsBoxRepositoryMetadataRequest(repository))
       : [];
     return {
-      credentialRequests: [...gitRequests, ...publication].map(githubCredentialRule),
+      credentialRequests: [...gitRequests, ...publication, ...issues].map(githubCredentialRule),
       publicNetworkRequests,
     };
   } catch {

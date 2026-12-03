@@ -84,41 +84,43 @@ immutable `SandboxResourceRef.proxyWiring`. Proxy checks the map, auxiliary rule
 policy. Binding, deploy and provisioning reject general network grants targeting
 `github.com`, its subdomains or IP addresses when protected Git owns the route.
 
-`packages/occ/src/agent-deployment-admission.ts:prepareGitHubRepository` refuses
-a separate repository network policy before Source enrollment. OCC derives
-Repository grants from Agent selections, the registry, the repository ceiling,
-and verified Source identities. `admitCredentialPolicy` saves public requests
-separately from credential injection when the Sandbox ceiling permits
-`/usr/bin/curl` to reach `api.github.com:443`. `apps/controller/src/drivers/sandbox/openshell/staged-credential-policy.ts:stagedCredentialPolicies`
-enforces `GET /repos/{owner}/{repository}` for each covered grant. The Worker
-retains this public rule during Git Source withdrawal.
-[Public repository metadata](../reference/repository-credentials/access-levels.md#public-repository-metadata)
+`packages/occ/src/agent-deployment-admission.ts:prepareGitHubRepository` rejects
+a separate repository policy before Source enrollment. OCC derives grants from
+Agent selections, registry, ceiling and verified Source identities. Where the
+ceiling permits `/usr/bin/curl` on `api.github.com:443`, `admitCredentialPolicy`
+records [public metadata](../reference/repository-credentials/access-levels.md#public-repository-metadata)
+separately from injection. `stagedCredentialPolicies` enforces per-repo
+`GET /repos/{owner}/{repository}`. Withdrawal keeps this rule.
 
-`apps/controller/src/http/sandbox-policy.ts` audits the approved additions
-and version in the save transaction. The only facet is `networking`.
+`apps/controller/src/http/sandbox-policy.ts` audits additions and version in the save transaction.
+`networking` is the only facet. Editing starts disabled. Enabling it via
 `TEMPORARY_API_WILL_BREAK_IN_FUTURE_setAgentSandboxPolicyEditing` requires
-Installation and Agent administration. New Agents start with editing disabled.
+Installation and Agent administration.
 
-`packages/occ/src/state/postgres-state.ts` versions saves. A trigger creates
-one policy per Agent. Constraints check revision and Agent ownership, document
-shape, immutable application identity and version transitions. Both adapters prevent removal
-of pending applications. The Worker records the expected provider version
-and settles the application as `applied` or `failed`. Deleting the Agent
-removes its policy and exact IAM access.
+PostgreSQL creates one versioned policy per Agent and checks ownership, document
+shape, application identity and transitions. Both adapters preserve pending
+applications. The Worker records the expected provider version and settles work
+as `applied` or `failed`. Agent deletion removes policy and exact IAM access.
 
-For the separate Sandbox policy list, omission preserves saved grants and an
-explicit `[]` denies all. OCC checks SandboxPolicy `read` before looking up the
-list for an empty PUT. PUT uses Read Committed to observe revocations during
-IAM lock waits. Live application refuses explicit repository lists.
+GitHub can link issues across repositories on one token. Prepared native Git and
+shared GitHub App Sources permit issue creation only when every repository on the
+issued token has effective Write and Issues write after Namespace and Agent limits.
+`apps/controller/src/composition/openshell-credential-admission.ts:resolveStagedRepositoryEligibility`
+admits the numeric POST per verified repository ID for eligible OCC custody.
+OCC bounds token scope before minting. Delivery separately checks the recipient
+and frozen requests. Mixed grants withhold issue creation. Git, reads and PRs
+retain their checks. Stop before redeploying narrower grants.
 
-On the Source-backed path, an authorized operator edits Git access in the Agent
-draft. Removing the selections requests withdrawal from the active revision
-and leaves independently admitted model access in place. OCC and the Worker
-reject earlier unscoped Git history through `supportsScopedRepositoryHistory`.
-A supported standalone model-only history can add Git after Stop.
-Deployment rechecks the scope and enforcing Driver identities before saving
-the revision. Git uses a repository-scoped HTTPS credential helper with
-OpenShell's placeholder.
+Omitting the Sandbox repository list preserves grants. A PUT with
+`repositoryNetworkPolicy: []` denies all and checks SandboxPolicy `read` before
+lookup. Read Committed observes revocations after IAM lock waits. Explicit lists
+prevent live apply.
+
+Removing Source-backed Git from the Agent draft requests withdrawal but preserves
+independent model access. `supportsScopedRepositoryHistory` rejects unscoped Git
+history in OCC and Worker. Eligible model-only Agents can add Git after Stop.
+Deploy rechecks scope and Driver identities. Git uses a repository-scoped HTTPS
+helper with OpenShell's placeholder.
 
 ### 2. Freeze deployment or enqueue live application
 
@@ -126,18 +128,14 @@ OpenShell's placeholder.
 defaults and additions in `AgentRevision.sandboxPolicy`. The OpenShell Driver
 provisions from that snapshot.
 
-For a saved repository policy and a bound Channel Secret,
-`packages/occ/src/deployment-channels.ts:startDeploymentValidation` checks
-deployment admission before handing the Secret to the Channel provider.
-The Channel handoff and final deployment admission start PostgreSQL transactions
-at Read Committed. The policy preview reuses the Channel handoff transaction.
-The IAM reads after the lock wait see permission changes committed by the
-previous lock holder, even when the connection defaults to Repeatable Read.
-A platform dependency failure returns a retryable `503 DEPENDENCY_UNAVAILABLE`
-with bounded request diagnostics. An incompatible Compute topology or an
-unscoped revision history returns `409 RESOURCE_CONFLICT` with recovery
-instructions. Credential check failures use the Channel credential response.
-Authorization denials still return `403 FORBIDDEN`.
+With a saved repository policy, `startDeploymentValidation` in
+`packages/occ/src/deployment-channels.ts` checks admission before releasing a
+bound Channel Secret. Preview shares the handoff transaction. Handoff and final
+admission use Read Committed so IAM sees revocations after lock waits even on
+Repeatable Read connections. Dependency failures return retryable
+`503 DEPENDENCY_UNAVAILABLE` with bounded diagnostics. Incompatible Compute or
+unscoped history returns `409 RESOURCE_CONFLICT` with recovery guidance. Channel
+credential errors keep their own response. Denials return `403 FORBIDDEN`.
 
 `applyAgentSandboxPolicy` checks Agent `manage_policy` and SandboxPolicy
 `update` and `read` before disclosing saved additions. It requires the exact
@@ -266,6 +264,7 @@ counters, controls and empty rows.
 ## Changelog
 
 - 2026-12-03 19:38: Check retained OpenShell policies on return. (authoring-run/90ae7158-257c-416f-9617-c3d64a444480 - 81652bb359db300f0fbe213d94cbfcad501e5e39)
+- 2026-12-03 18:22: Trace staged GitHub App issue creation and its delivery limits. (authoring-run/5702b7eb-b546-4d7c-b557-06af2a7a1c9f - c8225c358ccd956576857549d4240d11236ce59a)
 
 - 2026-11-26 04:30: Trace public metadata routes derived from Repository grants. (authoring-run/7d89351c-291e-4e5a-828d-3c7c81cdb253 - 28b1973112c415befd20b168336bbfaa6cbc09fb)
 

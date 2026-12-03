@@ -1,11 +1,12 @@
+import { compiledPathCovered } from "./request-path.ts";
 import {
   requestCovered,
   requestPolicyCovered,
   disjointRequests,
   hostCovered,
   intersectPorts,
-  pathCovered,
   portsCovered,
+  mixedSubjectsBoundToRepository,
   validateMatches,
   validateInjectionRules,
 } from "./deployment-request-match.ts";
@@ -220,7 +221,7 @@ function sourceCoversRequest(
           ? endpoint.methods === undefined ||
             (policy?.type === "http" && endpoint.methods.some((method) => method === policy.method))
           : policy?.type === "http" && endpoint.method === policy.method) &&
-        pathCovered(path, endpoint.path),
+        compiledPathCovered(path, endpoint.path),
     )
     .map(({ port }) => ({ from: port, to: port }));
   return portsCovered(rule.ports, approvedPorts);
@@ -422,6 +423,9 @@ export function validateDeploymentPolicy(
   }
   if (unmatchedBindings.size) {
     return [invalid("/injectionPolicies", "An admitted binding is missing its injection policy.")];
+  }
+  if (!mixedSubjectsBoundToRepository(policy)) {
+    return [invalid("/injectionPolicies", "Mixed Agent grants must match the repository binding.")];
   }
   return [];
 }

@@ -2,7 +2,10 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 
-import { revisionCredentialSourceSnapshot } from "@openclaw-enterprise/contracts";
+import {
+  numberedRequestPath,
+  revisionCredentialSourceSnapshot,
+} from "@openclaw-enterprise/contracts";
 import type {
   Backend,
   AgentRevision,
@@ -32,9 +35,11 @@ import { asRecord } from "@openclaw-enterprise/utils";
 import { failureAfterCleanup } from "../../compute/cleanup-failure.ts";
 import type { OpenShellSandboxDriver } from "../../sandbox/openshell/driver.ts";
 import { OpenShellSandboxConfigurationFailure } from "../../sandbox/openshell/errors.ts";
+import { GITHUB_ACTIONS_DOWNLOAD_HOSTS } from "../../repo/github/access/registry.ts";
 import {
   compileOpenShellCredentialPolicy,
   openShellBindingProviderName,
+  openShellCredentialPathsOverlap,
   openShellNetworksOverlappingCredentialPath,
   openShellProjectedCredentialProviderName,
   type OpenShellCredentialRoute,
@@ -45,6 +50,7 @@ import {
 } from "../../sandbox/openshell/policy.ts";
 import {
   narrowOpenShellRepositoryRoutes,
+  openShellRepositoryRule,
   openShellRepositoryDeploymentPolicy,
 } from "./repository-policy.ts";
 import {
@@ -657,6 +663,10 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     )
       ? await this.repositoryPolicyBeforeDelivery(context, input, initialTarget, selectedRoutes)
       : undefined;
+    // An unguarded caller can reconcile an already-complete delivery by readback only.
+    const reuseOnly =
+      input.bindings.some(({ binding }) => binding.consumer.kind === "repository") &&
+      typeof context.withRepositoryRelease !== "function";
     const prepared: DeploymentCredentialBinding[] = [];
     try {
       for (const supplied of input.bindings) {
@@ -665,6 +675,9 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
           ? await this.readDeploymentProvider(context, initialTarget, binding)
           : await prepareOccTokenServiceProviderCopy({
               client: initialTarget.client,
+              reuseOnly,
+              withRepositoryRelease:
+                binding.consumer.kind === "repository" ? context.withRepositoryRelease : undefined,
               workspace: initialTarget.workspace,
               namespaceId: context.namespace.id,
               binding,
@@ -693,7 +706,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
               },
               signal: context.signal,
             });
-        if (!this.nativeSourceOwner) {
+        if (!this.nativeSourceOwner && !reuseOnly) {
           prepared.push(binding);
         }
         const target = await this.readSandboxTarget(context, input);
@@ -702,18 +715,26 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
           throw new DependencyUnavailableError("The native Sandbox has no Provider membership.");
         }
         if (!providers?.includes(deliveryProvider.name)) {
+          if (reuseOnly) {
+            throw new OpenShellCredentialDeliveryRefusedError();
+          }
           if (typeof target.client.attachSandboxProviderWithReceipt !== "function") {
             throw new DependencyUnavailableError("Native credential attachment is unavailable.");
           }
           // TODO(CP2): accepted race: a same-name replacement can reuse this version. Remove when
           // Gateway atomically enforces the expected Sandbox ID: https://github.com/NVIDIA/OpenShell/issues/5794
-          const attached = await target.client.attachSandboxProviderWithReceipt(
-            target.workspace,
-            target.name,
-            deliveryProvider.name,
-            context.signal,
-            { expectedResourceVersion: target.sandbox.resourceVersion, requestId: randomUUID() },
-          );
+          const attach = () =>
+            target.client.attachSandboxProviderWithReceipt!(
+              target.workspace,
+              target.name,
+              deliveryProvider.name,
+              context.signal,
+              { expectedResourceVersion: target.sandbox.resourceVersion, requestId: randomUUID() },
+            );
+          const attached = await (binding.consumer.kind === "repository" &&
+          context.withRepositoryRelease
+            ? context.withRepositoryRelease(attach)
+            : attach());
           if (
             !attached ||
             attached.providerId !== deliveryProvider.id ||
@@ -764,21 +785,28 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
         );
         requireLoadedRepositoryPolicy(status, repositoryPolicy);
         if (!sameOpenShellPolicy(status.policy, repositoryPolicy.combined)) {
+          if (reuseOnly) {
+            throw new OpenShellCredentialDeliveryRefusedError();
+          }
           if (!target.sandbox.resourceVersion || !target.client.updatePolicy) {
             throw new DependencyUnavailableError(
               "The combined credential policy cannot be applied.",
             );
           }
-          await target.client.updatePolicy(
-            {
-              workspace: target.workspace,
-              sandbox: target.name,
-              policy: repositoryPolicy.combined,
-              expectedResourceVersion: target.sandbox.resourceVersion,
-              requestId: randomUUID(),
-            },
-            context.signal,
-          );
+          const publish = () =>
+            target.client.updatePolicy!(
+              {
+                workspace: target.workspace,
+                sandbox: target.name,
+                policy: repositoryPolicy.combined,
+                expectedResourceVersion: target.sandbox.resourceVersion,
+                requestId: randomUUID(),
+              },
+              context.signal,
+            );
+          await (context.withRepositoryRelease
+            ? context.withRepositoryRelease(publish)
+            : publish());
         }
       }
       return {
@@ -916,13 +944,10 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       const effectiveNetworks = asRecord(asRecord(config.policy)?.network_policies);
       if (
         !effectiveNetworks ||
-        admittedRoutes.some(
-          (route) =>
-            !active.has(route.binding.bindingRef) &&
-            openShellNetworkRouteMayOverlap(
-              openShellNetworksOverlappingCredentialPath(effectiveNetworks, route.path),
-              route,
-            ),
+        withdrawnPathsOverlap(
+          effectiveNetworks,
+          admittedRoutes.filter((route) => !active.has(route.binding.bindingRef)),
+          routes,
         )
       ) {
         throw new OpenShellCredentialDeliveryRefusedError();
@@ -1078,6 +1103,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
               expected,
               { ...scope, sandbox },
               new Set(bindings.map((binding) => this.providerName(binding))),
+              routes,
             ),
           );
         }
@@ -1302,6 +1328,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     expected: CredentialDeploymentConfiguration,
     target: Awaited<ReturnType<OpenShellCredentialProxyDriver["readSandboxTarget"]>>,
     providers: ReadonlySet<string>,
+    routes: readonly OpenShellCredentialRoute[],
   ): Promise<void> {
     const { client, workspace, name, sandbox } = target;
     const stopped = (value: OpenShellSandboxResponse) =>
@@ -1313,7 +1340,49 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     const { policy } = await client.getPolicyStatus(request, context.signal);
     const networks = asRecord(policy.network_policies) ?? {};
     const remaining = { ...networks };
-    for (const [name, value] of Object.entries(networks)) {
+    // Signed downloads have no Provider. Retire their exact admitted group with the Repository.
+    if (
+      context.revision.credentialDeployment?.networkAccessPolicy.allowed.some(({ host }) =>
+        GITHUB_ACTIONS_DOWNLOAD_HOSTS.includes(host.toLowerCase()),
+      ) &&
+      routes.some(
+        (route) => route.binding.consumer.kind === "repository" && providers.has(route.provider),
+      )
+    ) {
+      const { combined, repositoryPublicRuleNames } = this.repositoryPolicies(
+        context,
+        sandbox,
+        routes,
+      );
+      const admitted = asRecord(combined.network_policies);
+      for (const name of repositoryPublicRuleNames) {
+        if (
+          !admitted ||
+          (Object.hasOwn(networks, name) && !sameOpenShellPolicy(networks[name], admitted[name]))
+        ) {
+          throw new SandboxNetworkPolicyConflictError(
+            "The stored Repository download rule differs from the revision.",
+          );
+        }
+        delete remaining[name];
+        const endpoints = asRecord(admitted[name])?.endpoints;
+        if (
+          !Array.isArray(endpoints) ||
+          endpoints.some((entry) => {
+            const host = asRecord(entry)?.host;
+            return (
+              typeof host !== "string" ||
+              openShellNetworkRouteMayOverlap(remaining, { host, port: 443 })
+            );
+          })
+        ) {
+          throw new SandboxNetworkPolicyConflictError(
+            "Another stored rule overlaps the withdrawn Repository download route.",
+          );
+        }
+      }
+    }
+    for (const [name, value] of Object.entries(remaining)) {
       const rule = asRecord(value);
       if (!rule || !Array.isArray(rule.endpoints)) {
         continue;
@@ -1360,7 +1429,11 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     if (!client.getPolicyStatus || !client.updatePolicy || !client.getSandboxConfig) {
       throw new DependencyUnavailableError("The combined credential policy cannot be reduced.");
     }
-    const admitted = this.repositoryPolicies(context, target.sandbox, routes).combined;
+    const { combined: admitted, repositoryPublicRuleNames } = this.repositoryPolicies(
+      context,
+      target.sandbox,
+      routes,
+    );
     const admittedNetworks = asRecord(admitted.network_policies);
     const request = { workspace: target.workspace, sandbox: target.name };
     const current = await client.getPolicyStatus(request, context.signal);
@@ -1393,11 +1466,23 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
         owned.set(name, route);
       }
     }
+    const withdrawingRepository = routes.some(
+      ({ binding }) => binding.bindingRef === bindingRef && binding.consumer.kind === "repository",
+    );
+    const retainingRepository =
+      !withdrawingRepository &&
+      [...owned].some(
+        ([name, route]) =>
+          route.binding.consumer.kind === "repository" && Object.hasOwn(currentNetworks, name),
+      );
     if (
       owned.size !== routes.length ||
       !routes.some(({ binding }) => binding.bindingRef === bindingRef) ||
       Object.keys(admittedNetworks).some(
-        (name) => !Object.hasOwn(currentNetworks, name) && !owned.has(name),
+        (name) =>
+          !Object.hasOwn(currentNetworks, name) &&
+          !owned.has(name) &&
+          (retainingRepository || !repositoryPublicRuleNames.has(name)),
       ) ||
       !sameOpenShellPolicy(current.policy, {
         ...admitted,
@@ -1414,7 +1499,9 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       ...admitted,
       network_policies: Object.fromEntries(
         Object.entries(currentNetworks).filter(
-          ([name]) => owned.get(name)?.binding.bindingRef !== bindingRef,
+          ([name]) =>
+            owned.get(name)?.binding.bindingRef !== bindingRef &&
+            !(withdrawingRepository && repositoryPublicRuleNames.has(name)),
         ),
       ),
     };
@@ -1423,12 +1510,9 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       .map(([, route]) => route);
     const selected = routes.filter(({ binding }) => binding.bindingRef === bindingRef);
     const overlaps = (networks: Record<string, unknown>) =>
-      selected.some((route) =>
-        openShellNetworkRouteMayOverlap(
-          openShellNetworksOverlappingCredentialPath(networks, route.path),
-          route,
-        ),
-      );
+      withdrawnPathsOverlap(networks, selected, retained) ||
+      (withdrawingRepository &&
+        [...repositoryPublicRuleNames].some((name) => Object.hasOwn(networks, name)));
     if (overlaps(reduced.network_policies)) {
       throw new SandboxNetworkPolicyConflictError(
         "The reduced policy still permits the withdrawn credential path.",
@@ -1552,4 +1636,40 @@ function validObservationTimes(
   const observedAt = Date.parse(observed ?? "");
   const evaluatedAt = Date.parse(evaluated ?? "");
   return Number.isFinite(observedAt) && Number.isFinite(evaluatedAt) && observedAt <= evaluatedAt;
+}
+
+// The renderer alone can identify the numbered path behind a native glob.
+// Ignore a disjoint glob only after matching the entire retained rule.
+function withdrawnPathsOverlap(
+  networks: Record<string, unknown>,
+  selected: readonly OpenShellCredentialRoute[],
+  retained: readonly OpenShellCredentialRoute[],
+) {
+  const numbered = retained.flatMap((route) => {
+    if (route.binding.consumer.kind !== "repository" || !numberedRequestPath(route.path)) {
+      return [];
+    }
+    const rule = openShellRepositoryRule(route);
+    const actual = networks[rule.name];
+    if (
+      !Object.hasOwn(networks, rule.name) ||
+      !openShellEffectivePolicyMatches(
+        { network_policies: { [rule.name]: rule } },
+        { network_policies: { [rule.name]: actual } },
+        [],
+      )
+    ) {
+      return [];
+    }
+    return [{ name: rule.name, path: route.path }];
+  });
+  return selected.some((route) =>
+    openShellNetworkRouteMayOverlap(
+      openShellNetworksOverlappingCredentialPath(networks, route.path),
+      route,
+      numbered
+        .filter((known) => !openShellCredentialPathsOverlap(known.path, route.path))
+        .map(({ name }) => name),
+    ),
+  );
 }

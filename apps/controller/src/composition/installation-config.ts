@@ -24,6 +24,7 @@ import {
   admitStrandsBoxRepositoryCredentials,
   strandsBoxAgentModelGrant,
   supportsStrandsBoxCredentialDeployment,
+  supportsStrandsBoxIssueCreation,
 } from "./strands-box-credential-admission.ts";
 import { StrandsBoxCredentialProxyDriver } from "../drivers/credential-proxy/strands-box/driver.ts";
 import { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/openshell/driver.ts";
@@ -285,7 +286,17 @@ export function installationControllerOptions(
       stagedRepositoryCeiling: (input) =>
         openShellRepositorySourceCeiling(repositoryRegistry, input),
       prepareStagedRepositorySource: (input) =>
-        prepareOpenShellRepositorySource(repositoryRegistry, input),
+        prepareOpenShellRepositorySource(
+          repositoryRegistry,
+          input,
+          tokenService === OCCTokenServiceDriver.implementation &&
+            ((input.sandbox instanceof OpenShellSandboxDriver &&
+              input.sandbox.repositoryAccess === undefined) ||
+              supportsStrandsBoxIssueCreation(input.sandbox)),
+          tokenService === OCCTokenServiceDriver.implementation &&
+            input.sandbox instanceof OpenShellSandboxDriver &&
+            input.sandbox.repositoryAccess === undefined,
+        ),
       resolveStagedRepositoryBinding: (input) =>
         resolveOpenShellRepositoryBinding(repositoryRegistry, input),
     }),

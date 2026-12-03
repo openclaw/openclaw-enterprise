@@ -2101,7 +2101,12 @@ export type {
   NetworkPolicyCapabilities,
 } from "./deployment-policy.ts";
 export { pathCovered } from "./deployment-request-match.ts";
-export { validRequestPath } from "./request-path.ts";
+export {
+  validRequestPath,
+  numberedRequestPath,
+  compiledPathCovered,
+  compiledPathsOverlap,
+} from "./request-path.ts";
 
 export { bindingUsesHeader, isNativeStagedRepositoryRevision } from "./credential-deployment.ts";
 export type {

@@ -1119,6 +1119,7 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
   });
   const context = {
     ...multiStaged,
+    withRepositoryRelease: <T>(send: () => Promise<T>) => send(),
     kubernetes,
     signal: new AbortController().signal,
     transportToken,
@@ -1197,7 +1198,8 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
 
   const modelKey = "sk-synthetic-model-key-1234";
   const repoToken = "ghs_initial_github_token_1234";
-  const { credentialProjections } = await proxy.configureDeployment(context, {
+  const unguarded = { ...context, withRepositoryRelease: undefined };
+  const deliveryInput = {
     ...expected,
     injectionPolicies: multiDeployment.injectionPolicies,
     bindings: [
@@ -1217,7 +1219,17 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
         }),
       },
     ],
-  });
+  };
+  await assert.rejects(
+    proxy.configureDeployment(unguarded, deliveryInput),
+    /credential delivery does not match/,
+  );
+  assert.equal(resources.has("Secret/" + name + "-material"), false);
+  const { credentialProjections } = await proxy.configureDeployment(context, deliveryInput);
+  assert.deepEqual(
+    (await proxy.configureDeployment(unguarded, deliveryInput)).credentialProjections,
+    credentialProjections,
+  );
 
   const data = (resources.get("ConfigMap/" + name) as V1ConfigMap).data!;
   const materialSecret = resources.get("Secret/" + name + "-material") as V1Secret;
@@ -1297,6 +1309,11 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
   assert.equal(resources.has(releaseKey), false);
   materialSecret.data!["material.json"] = materialBytes;
 
+  await assert.rejects(
+    driver.activateStagedHarness(unguarded),
+    /requires the Worker's authorization guard/,
+  );
+  assert.equal(resources.has(releaseKey), false);
   // The valid release was committed just before expiry, but its reply was lost.
   // The same held launcher can recover that exact release after expiry.
   const lost = t.mock.method(kubernetes, "create", (ref: KubernetesObject) => {
@@ -1308,7 +1325,7 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
   const release = resources.get(releaseKey);
   assert.ok(release);
   now = deadline;
-  await driver.activateStagedHarness(context);
+  await driver.activateStagedHarness(unguarded);
   assert.equal(resources.get(releaseKey), release);
   assert.equal(frames.length, 1);
   writeFileSync(releasePath, (release as V1ConfigMap).data!.release!, { mode: 0o600 });

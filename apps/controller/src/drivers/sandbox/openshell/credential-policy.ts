@@ -1,11 +1,19 @@
 import {
+  githubActionsReadRepositoryId,
+  isGitHubActionsStorageRequest,
+  isGitHubIssueCreationRequest,
+} from "../../repo/github/access/registry.ts";
+import {
   ANY_EXECUTABLE,
   importedPluginDigest,
+  injectionRequestMatch,
   bindingUsesHeader,
   DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
   isStandardHttpMethod,
   validateInjectionRules,
-  pathCovered,
+  compiledPathCovered,
+  compiledPathsOverlap,
+  numberedRequestPath,
   validRequestPath,
   type DeploymentCredentialBinding,
   type DeploymentPolicy,
@@ -54,6 +62,15 @@ export type OpenShellCredentialRoute = RestCredentialRoute | McpCredentialRoute;
 
 /** OpenShell treats HEAD as GET. Deny it on hosted reads and direct credential source routes without changing retained model policies. */
 export function openShellHostedPluginMethodLimits(route: OpenShellCredentialRoute) {
+  if (
+    route.binding.consumer.kind === "repository" &&
+    route.binary === "/**" &&
+    route.host === "api.github.com" &&
+    route.protocol === "rest" &&
+    route.rules[0]?.allow.method === "GET"
+  ) {
+    return { deny_rules: [{ method: "HEAD", path: route.endpointPath ?? route.path }] };
+  }
   const denyHeadWhenGetOnly =
     (route.binding.consumer.kind === "model" &&
       route.host === CODEX_HOSTED_PLUGIN_API.host &&
@@ -108,10 +125,9 @@ export function credentialPolicyFailure(): never {
 /** Only exact and terminal subtree selectors can establish that Source routes are disjoint. */
 export function openShellCredentialPathsOverlap(left: string, right: string): boolean {
   return (
-    !validRequestPath(left, true) ||
-    !validRequestPath(right, true) ||
-    pathCovered(right, left) ||
-    pathCovered(left, right)
+    (!validRequestPath(left, true) && !numberedRequestPath(left)) ||
+    (!validRequestPath(right, true) && !numberedRequestPath(right)) ||
+    compiledPathsOverlap(left, right)
   );
 }
 
@@ -161,7 +177,7 @@ function inheritSubtreeRules(
         route.host.toLowerCase() === ancestor.host.toLowerCase() &&
         route.port === ancestor.port &&
         route.provider === ancestor.provider &&
-        pathCovered(route.path, ancestor.path)
+        compiledPathCovered(route.path, ancestor.path)
       ) {
         for (const rule of ancestor.rules) {
           if (
@@ -250,14 +266,6 @@ function checkedRequest(request: ExecutableRequest): CheckedRequest {
   };
 }
 
-function checkedHttpRequest(request: ExecutableRequest) {
-  const checked = checkedRequest(request);
-  if (checked.protocol !== "rest") {
-    credentialPolicyFailure();
-  }
-  return checked;
-}
-
 function networkCoversRequest(
   network: DeploymentRequestMatch,
   request: DeploymentRequestMatch,
@@ -277,7 +285,9 @@ function networkCoversRequest(
   }
   const requested = request.requestPolicy;
   if (selector.type === "http" && requested?.type === "http") {
-    return selector.method === requested.method && pathCovered(requested.path, selector.path);
+    return (
+      selector.method === requested.method && compiledPathCovered(requested.path, selector.path)
+    );
   }
   return (
     selector.type === "mcp" &&
@@ -286,6 +296,17 @@ function networkCoversRequest(
     selector.path === requested.path &&
     selector.toolName === requested.toolName
   );
+}
+
+function checkedScopedRequest(request: DeploymentRequestMatch): CheckedRequest {
+  if (githubActionsReadRepositoryId(request) || isGitHubActionsStorageRequest(request)) {
+    return { protocol: "rest", method: "GET", path: request.requestPolicy!.path, port: 443 };
+  }
+  if (request.subject === "agent" && isGitHubIssueCreationRequest(request)) {
+    return { protocol: "rest", method: "POST", path: request.requestPolicy!.path, port: 443 };
+  }
+  requireExecutable(request);
+  return checkedRequest(request);
 }
 
 /** Compile admitted credential selectors; the Provider resolver also uses endpoint paths. */
@@ -323,9 +344,10 @@ export function compileOpenShellCredentialPolicy(
   const environments = new Set<string>();
   const routes = new Map<string, MutableCredentialRoute>();
   for (const network of policy.networkAccessPolicy.allowed) {
-    requireExecutable(network);
-    if (network.requestPolicy !== undefined) {
-      checkedRequest(network);
+    if (network.subject === "agent" || network.requestPolicy !== undefined) {
+      checkedScopedRequest(network);
+    } else {
+      requireExecutable(network);
     }
   }
   for (const binding of policy.bindings) {
@@ -362,12 +384,23 @@ export function compileOpenShellCredentialPolicy(
     const digest = plugin && importedPluginDigest(plugin.pluginId);
     let importedInstall: ReturnType<typeof importedMcpInstall> | undefined;
     for (const request of requests) {
-      requireExecutable(request);
+      if (
+        request.subject === "agent" &&
+        (nativeSourceOwner ||
+          binding.consumer.kind !== "repository" ||
+          binding.bindingRef !== "repository")
+      ) {
+        credentialPolicyFailure();
+      }
+      if (isGitHubActionsStorageRequest(injectionRequestMatch(request))) {
+        credentialPolicyFailure();
+      }
       // Plugin and managed MCP routes stay on the executable of their install.
       if (plugin && request.binary === ANY_EXECUTABLE) {
         credentialPolicyFailure();
       }
-      const checked = checkedRequest(request);
+      const checked = checkedScopedRequest(injectionRequestMatch(request));
+      const renderedBinary = request.subject === "agent" ? ANY_EXECUTABLE : request.binary;
       const { method, path, port, protocol } = checked;
       if (binding.consumer.kind === "credential_source") {
         if (
@@ -430,7 +463,7 @@ export function compileOpenShellCredentialPolicy(
           route.host.toLowerCase() === request.host.toLowerCase() &&
           route.port === port &&
           (route.binding.bindingRef !== binding.bindingRef ||
-            route.binary !== request.binary ||
+            route.binary !== renderedBinary ||
             route.protocol !== protocol) &&
           !(
             binding.consumer.kind === "repository" &&
@@ -446,7 +479,7 @@ export function compileOpenShellCredentialPolicy(
       }
       const key = JSON.stringify([
         binding.bindingRef,
-        request.binary,
+        renderedBinary,
         request.host.toLowerCase(),
         port,
         path,
@@ -457,7 +490,7 @@ export function compileOpenShellCredentialPolicy(
         const common = {
           binding,
           provider,
-          binary: request.binary,
+          binary: renderedBinary,
           host: request.host,
           port,
           path,
@@ -474,7 +507,7 @@ export function compileOpenShellCredentialPolicy(
         routes.set(key, route);
       }
       if (route.protocol === "rest") {
-        for (const allowedPath of requestPaths(path)) {
+        for (const allowedPath of request.subject === "agent" ? [path] : requestPaths(path)) {
           if (
             !route.rules.some(({ allow }) => allow.method === method && allow.path === allowedPath)
           ) {
@@ -570,7 +603,7 @@ export function compileOpenShellCredentialPolicy(
   };
 }
 
-interface OpenShellPublicRoute {
+export interface OpenShellPublicRoute {
   readonly binary: string;
   readonly host: string;
   readonly port: number;
@@ -604,8 +637,15 @@ function openShellPublicRoutes(
     }
   >();
   for (const request of networkOnly) {
-    requireExecutable(request);
-    const { method, path, port } = checkedHttpRequest(request);
+    if (request.subject === "agent" && !isGitHubActionsStorageRequest(request)) {
+      credentialPolicyFailure();
+    }
+    const checked = checkedScopedRequest(request);
+    if (checked.protocol !== "rest") {
+      credentialPolicyFailure();
+    }
+    const { method, path, port } = checked;
+    const binary = request.subject === "agent" ? "/**" : request.binary;
     if (
       routes.some(
         (route) =>
@@ -616,13 +656,13 @@ function openShellPublicRoutes(
     ) {
       credentialPolicyFailure();
     }
-    const key = JSON.stringify([request.binary, request.host.toLowerCase(), port, path]);
+    const key = JSON.stringify([binary, request.host.toLowerCase(), port, path]);
     let route = publicRoutes.get(key);
     if (!route) {
-      route = { binary: request.binary, host: request.host, port, path, rules: [] };
+      route = { binary, host: request.host, port, path, rules: [] };
       publicRoutes.set(key, route);
     }
-    for (const allowedPath of requestPaths(path)) {
+    for (const allowedPath of request.subject === "agent" ? [path] : requestPaths(path)) {
       if (!route.rules.some(({ allow }) => allow.method === method && allow.path === allowedPath)) {
         route.rules.push({ allow: { method, path: allowedPath } });
       }

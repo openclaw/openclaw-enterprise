@@ -1,3 +1,4 @@
+import { withRepositoryTransportCheck } from "../../../admission/repository-release.ts";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -378,14 +379,21 @@ async function createMaterial(
   secret: ReturnType<typeof material>,
   requireOwner: () => undefined,
 ) {
-  let reply: V1Secret;
-  // Keep local refusals outside the lost-reply path. Nothing has been sent yet.
-  requireOwner();
-  context.signal.throwIfAborted();
-  try {
-    reply = await target.client.create(secret);
-  } catch {
-    return "lost" as const;
+  const release = async () => {
+    // Keep local refusals outside the lost-reply path. Nothing has been sent yet.
+    requireOwner();
+    context.signal.throwIfAborted();
+    try {
+      return await withRepositoryTransportCheck(requireOwner, () => target.client.create(secret));
+    } catch {
+      return "lost" as const;
+    }
+  };
+  const reply = await (context.withRepositoryRelease
+    ? context.withRepositoryRelease(release)
+    : release());
+  if (reply === "lost") {
+    return reply;
   }
   const acknowledged = reply && inspectMaterial(context, expected, target, reply, secret.data);
   return acknowledged ? { uid: acknowledged.uid } : ("invalid" as const);
@@ -755,7 +763,11 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
       refuse();
     }
     if (!installed) {
-      if (target.status) {
+      if (
+        target.status ||
+        (policy.bindings.some(({ consumer }) => consumer.kind === "repository") &&
+          typeof context.withRepositoryRelease !== "function")
+      ) {
         refuse();
       }
       const seenSources = new Set<string>();

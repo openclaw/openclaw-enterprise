@@ -1,6 +1,10 @@
 import type { RepositoryNetworkPolicy } from "../../repository-network-policy.ts";
 import type { CredentialSourceAttachment } from "../credential-gateway/index.ts";
-import type { EgressInstallation, ProxyWiring } from "../credential-proxy/index.ts";
+import type {
+  CredentialDeploymentContext,
+  EgressInstallation,
+  ProxyWiring,
+} from "../credential-proxy/index.ts";
 import type {
   CredentialDeploymentTarget,
   CredentialProjection,
@@ -335,7 +339,8 @@ export interface SandboxDriver extends Driver {
   ): Promise<void>;
   /** Start the prepared Harness during authorized revision activation. */
   activateStagedHarness?(
-    context: SandboxNamespaceContext & { readonly revision: Readonly<AgentRevision> },
+    context: SandboxNamespaceContext &
+      Pick<CredentialDeploymentContext, "revision" | "withRepositoryRelease">,
   ): Promise<void>;
   provisionHarness?(context: SandboxHarnessContext): Promise<SandboxResourceRef>;
   /** The launcher stays held while the Driver observes its request challenge.

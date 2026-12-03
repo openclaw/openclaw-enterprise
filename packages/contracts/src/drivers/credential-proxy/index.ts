@@ -3,6 +3,7 @@ import { Check } from "typebox/value";
 import {
   requestCovered,
   validateInjectionRules,
+  mixedSubjectsBoundToRepository,
   validateMatches,
 } from "../../deployment-request-match.ts";
 import type {
@@ -534,6 +535,8 @@ export interface LegacyEgressProxyDriver extends Driver {
 
 /** Trusted, material-free context for a staged credential deployment. */
 export interface CredentialDeploymentContext {
+  /** Serialize the final recipient-specific write with edits to the Agent's saved repository access. */
+  readonly withRepositoryRelease?: (<T>(release: () => Promise<T>) => Promise<T>) | undefined;
   readonly namespace: Readonly<Namespace>;
   readonly revision: Readonly<AgentRevision>;
   readonly signal: AbortSignal;
@@ -704,7 +707,7 @@ function validCredentialDeployment(
       return false;
     }
   }
-  return bindings.size === 0;
+  return bindings.size === 0 && mixedSubjectsBoundToRepository(deployment);
 }
 
 /** Durable admission semantics. v8 is standalone custody and v9 is native Git. */

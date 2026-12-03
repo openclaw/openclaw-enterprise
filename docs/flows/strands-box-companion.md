@@ -1,7 +1,7 @@
 ---
 created: "2026-11-18"
 updated: "2026-12-03"
-last_updated_session: "authoring-run/4611a532-4905-48ed-9509-769ac8105948"
+last_updated_session: "authoring-run/5702b7eb-b546-4d7c-b557-06af2a7a1c9f"
 ---
 
 # Run the Strands Box companion
@@ -213,10 +213,9 @@ On existing Deployments, it checks metadata, refreshes network policy and verifi
 
 ## Inspect standalone Git routes
 
-Installed stock Agents require `allowRepositoryAccess: true` in `agentGrants`. Dedicated-key mode
-refuses Git grants. Admission adds eligible pull request creation only when the
-Agent endpoint `api.github.com:443` is configured. See [GitHub repository
-access](../reference/drivers/strands-box.md#repository-access-and-direct-api-sources).
+`agentGrants` requires `allowRepositoryAccess: true`. Dedicated-key mode refuses Git.
+`api.github.com:443` enables eligible PR and numeric issue creation.
+[GitHub repository access](../reference/drivers/strands-box.md#repository-access-and-direct-api-sources).
 To inspect standalone Box files, run
 [`render-strands-box-git.ts`](../../scripts/render-strands-box-git.ts) from the repository root.
 
@@ -259,6 +258,7 @@ Run `node --test tests/conformance/strands-box-transport.test.ts` for channel li
 
 ## Changelog
 
+- 2026-12-03 18:22: Trace staged GitHub App issue creation and its delivery limits. (authoring-run/5702b7eb-b546-4d7c-b557-06af2a7a1c9f - c8225c358ccd956576857549d4240d11236ce59a)
 - 2026-12-03 07:05: Describe optional GitHub API admission for Git deployments (authoring-run/4611a532-4905-48ed-9509-769ac8105948 - 17858f33e3071486ef9fc085c7736e7902e80925)
 - 2026-12-02 20:17: Check delivered Git expiry (authoring-run/9614d062-2950-409f-8b71-d6dc3fb707e8 - f1f0096ab7498bf3a6ae6cab55125dfdd2287a0c)
 - 2026-12-02 17:03: Describe pending released Git renewal (authoring-run/d95052f1-1270-486b-b938-34029670ec4a - b5c26f8d26c2dec47212f9f8407ebac1de3d285a)

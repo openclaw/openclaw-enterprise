@@ -103,4 +103,32 @@ export async function verifyCodexPackaging(
   if (!historicalCodex) {
     await verifyRuntimeDownloadClients(image);
   }
+  if (!historicalCodex && process.env.OCC_TEST_STAGING_CODEX_VERSION === undefined) {
+    const probe = await readFile(
+      new URL("../helpers/runtime-image-actions-logs.ts", import.meta.url),
+      "utf8",
+    );
+    const { stdout: report } = await runDocker(
+      [
+        "run",
+        "--rm",
+        "-i",
+        "--pull=never",
+        "--network",
+        "none",
+        "--cap-drop",
+        "ALL",
+        "--security-opt",
+        "no-new-privileges",
+        "--entrypoint",
+        "node",
+        image,
+        "--input-type=module-typescript",
+        "-",
+      ],
+      { timeout: cpuScaledImageTimeoutMs(60_000) },
+      probe,
+    );
+    assert.match(report, /packaged-actions-log-ready/);
+  }
 }

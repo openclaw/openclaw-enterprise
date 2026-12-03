@@ -10,6 +10,7 @@ import type {
   CredentialProjection,
 } from "../../credential-deployment.ts";
 import type {
+  CredentialDeploymentContext,
   CredentialPolicyWithdrawalOptions,
   EgressInstallation,
 } from "../credential-proxy/index.ts";
@@ -65,6 +66,8 @@ export type AgentChatCompletionsResolution =
   | { readonly status: "unsupported" };
 
 export interface ComputeRevisionContext {
+  /** Carry the Worker’s saved-access fence to the staged Harness release. */
+  readonly withRepositoryRelease?: CredentialDeploymentContext["withRepositoryRelease"];
   readonly loadImportedPluginReleases?: () => Promise<
     Readonly<Record<string, InspectedPluginPackage>> | undefined
   >;

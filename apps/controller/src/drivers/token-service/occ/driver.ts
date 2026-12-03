@@ -462,6 +462,8 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
       source.tokenServiceInstanceId !== this.tokenServiceInstanceId ||
       source.state !== "ready" ||
       this.githubApp === undefined ||
+      (source.scope.permissions.issues === "write" &&
+        this.githubApp.supportsIssueCreation !== true) ||
       !isGitHubAppSourceScopeCurrent(
         source,
         this.githubApp.registry,
@@ -496,6 +498,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     const scope = qualifyGitHubAppSourceScopeWithCeiling(
       admitGitHubAppSourceScope(input, githubApp.registry),
       githubApp.repositoryNetworkPolicyCeiling,
+      githubApp.supportsIssueCreation === true && input.deploymentPermissions?.issues === "write",
     );
     const client = await this.state.read(async ({ namespaces, credentialClients }) => {
       const namespace = await namespaces.findNamespace(ref.namespaceId);

@@ -105,6 +105,7 @@ export type StagedRepositoryCeiling = (input: {
 
 export type PrepareStagedRepositorySource = (input: {
   readonly namespaceId: string;
+  readonly sandbox?: SandboxDriver | undefined;
   readonly access: RepositoryAccess;
   readonly bindings: readonly AdmittedRepositoryBinding[];
   readonly ceiling: RepositoryNetworkPolicyCeiling;
@@ -130,6 +131,7 @@ export type StagedRepositoryCredentialAdmission = (input: {
   | {
       readonly credentialRequests: readonly CredentialInjectionRule[];
       readonly publicNetworkRequests: readonly DeploymentRequestMatch[];
+      readonly uncredentialedNetworkRequests?: readonly DeploymentRequestMatch[];
     }
   | undefined;
 
@@ -809,6 +811,7 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
       resolved?.resolution.nativeGit === "v1" &&
       dependencies.prepareStagedRepositorySource?.({
         namespaceId: agent.namespaceId,
+        sandbox: dependencies.sandboxDriver(),
         access,
         bindings: resolved.resolution.bindings,
         ceiling: dependencies.repositoryNetworkPolicyCeiling,

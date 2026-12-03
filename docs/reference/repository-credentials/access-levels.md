@@ -3,9 +3,10 @@
 For Credential Design 1.0, choose repository **Read** or **Read/write**.
 TokenService supplies credentials for admitted Git operations. Either access
 level can permit [public repository metadata](#public-repository-metadata).
-Read/write can also authorize [pull request creation](#pull-request-creation)
-when the additional conditions are met. The prepared broker and deprecated
-protected profiles documented below are outside 1.0.
+Read/write (Contributor) can also authorize [pull request creation](#pull-request-creation)
+and [issue creation](#issue-creation). Either level can permit
+[Actions read](#actions-read) when the GitHub App and Namespace allow it.
+The prepared broker and deprecated protected profiles documented below are outside 1.0.
 
 ## Registry profiles
 
@@ -116,9 +117,11 @@ the current registry and Installation ceiling, and the selected repository ident
 list, conflicts with the selection and blocks deployment. Use an Agent draft
 without that list. [Repository network policy](../sandbox-policies.md#repository-network-policy)
 
-TokenService holds the installation token. Credential Proxy injects it only
-on the Agent's admitted Git and pull request creation requests. Read-only permits
-Git discovery, clone, and fetch. Read/write also permits push.
+TokenService holds the installation token. Credential Proxy injects it on
+admitted Git requests, PR and issue creation requests, and Actions API reads.
+Log storage receives no managed credential. Read-only permits Git discovery,
+clone and fetch. Read/write also permits push. Publication requires the
+corresponding GitHub App and Namespace permissions.
 
 Stop a running Agent before deploying changed grants. Removing repositories,
 downgrading Read/write to Read-only, or changing the GitHub App Client
@@ -149,7 +152,6 @@ grant to remove the rule.
 
 <a id="api-limits"></a>
 <a id="preview-namespace-limits"></a>
-<a id="issue-creation"></a>
 <a id="cut-over-existing-registrations"></a>
 <a id="known-limits"></a>
 
@@ -171,6 +173,61 @@ to create a pull request from an issue in the target repository.
 Stock OpenShell can inject the token on matching plaintext HTTP port 443 and
 match descendants of `gh`. These temporary exceptions apply to the exact
 publication route. Stock `gh` uses verified TLS. [RFC](https://github.com/openclaw/openclaw-enterprise/pull/7447)
+
+### Issue creation
+
+Use OCC TokenService with a supported OpenShell or Strands Box Sandbox and
+Credential Proxy pair. Select the repository on the Agent. Registering a Source
+alone does not request Issues write. If OpenShell itself manages the token
+instead of OCC, the Agent keeps Git and eligible PR creation without issue creation.
+
+A shared GitHub App token can create issues only when its entire verified
+repository set has effective Write and Issues write for this Agent revision,
+after Namespace and Agent limits. One eligible repository qualifies; several
+qualify only if all are eligible. A Read-only, opted-out or unknown member
+withholds issue creation for that token. Git, PRs and reads retain their own
+rules.
+
+The admitted operation is Agent-wide `POST /repositories/{id}/issues` on
+`api.github.com:443`, with the verified numeric repository ID. Any process in
+that Agent revision can use it. Use a normal HTTPS client and GitHub's full
+create-issue request; OpenClaw Enterprise does not filter the JSON body. GitHub
+may accept fields that affect another repository covered by the token. The named
+route, issue reads and list pagination are not granted by this POST.
+
+A previous revision does not gain a new credential permission through renewal.
+Stop the Agent to recall running authority, then deploy the intended grants.
+The workload receives a credential placeholder. TokenService and Credential Proxy
+keep the GitHub App credential outside the workload.
+
+### Actions read
+
+With native OpenShell and OCC TokenService, select one repository for the Agent.
+Its Namespace registration needs the verified numeric repository ID. Give the Agent
+Read or Read/write (Contributor). The GitHub App and Namespace must both permit
+Actions read or write. The token requests only Actions read. A Namespace default
+of `none` for API access withholds Actions. Renewal cannot add Actions rights.
+
+Any process in that Agent revision can use the following repository routes.
+
+- `GET /repositories/{id}/actions/runs`
+- `GET /repositories/{id}/actions/runs/{run_id}/jobs`
+- `GET /repositories/{id}/actions/jobs/{job_id}/logs`
+
+The failed-job helper
+uses stock `gh` to find a failed run and job for a supplied head SHA and returns
+up to six lines of sanitized evidence. The SHA filters the lookup. It does not
+restrict the Agent's Actions authority or prove which commit a job checked out.
+Log downloads can follow redirects to 141 fixed storage destinations. Credential
+Proxy does not send the managed GitHub credential to those destinations.
+
+Use a controller that understands the new saved policy. The previous SQL validator
+rejects revisions with Actions rules. Do not return to it with those revisions active.
+
+Use normal verified HTTPS for issue creation and Actions reads. Stock OpenShell
+can also match plaintext HTTP on port 443. HTTPS enforcement for inspected routes
+is tracked in [OpenShell #6138](https://github.com/ai-openshell/openshell/pull/6138).
+Do not treat the port rule as TLS enforcement.
 
 Earlier OpenShell REST routes, Agent-level API limits, and issue and pull request behavior
 are documented in the [historical REST reference](https://github.com/openclaw/openclaw-enterprise/blob/a0d583bb7bdb4c2dd5ae43897926c037acfbf0be/docs/reference/repository-credentials/access-levels.md#native-git-delivery).

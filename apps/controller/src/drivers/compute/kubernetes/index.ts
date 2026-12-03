@@ -410,7 +410,14 @@ import {
   repositoryNativeConfiguration,
   repositoryRestSkillConfiguration,
 } from "./repository-native-configuration.ts";
-import { githubPullRequestCreationRequest } from "../../repo/github/access/registry.ts";
+import {
+  githubActionsLogRequests,
+  githubActionsDownloadRequests,
+  githubCredentialRule,
+  githubIssueCreationRequest,
+  githubPullRequestCreationRequest,
+} from "../../repo/github/access/registry.ts";
+import { parseGitHubNumericId } from "../../repo/github/access/repository-grant.ts";
 import { harnessWorkspacePreparationScript } from "./harness/workspace-preparation.ts";
 import {
   PLUGIN_RUNTIME_STATUS_PATH,
@@ -8824,6 +8831,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
   private async activateCredentialDeployment(
     revision: AgentRevision,
     namespace: KubernetesNamespaceAddress,
+    withRepositoryRelease: ComputeRevisionContext["withRepositoryRelease"],
   ): Promise<void> {
     const target = await this.credentialDeploymentTarget(
       revision,
@@ -8856,6 +8864,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     }
     await sandbox.activateStagedHarness!({
       ...sandboxContext,
+      withRepositoryRelease,
       revision,
     });
   }
@@ -8935,7 +8944,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     const sandboxDriver = this.sandboxDriverForRevision(revision);
     const providerOwnsHarnessEndpoint = sandboxDriver?.harnessEndpoint !== undefined;
     if (revision.credentialDeployment !== undefined) {
-      await this.activateCredentialDeployment(revision, namespace);
+      await this.activateCredentialDeployment(revision, namespace, context?.withRepositoryRelease);
       // Enrollment and the Gateway's node binding depend on the launched Harness. Reconcile
       // them after activation while keeping public Agent routes unpublished.
       const observation = await this.prepareRevisionWorkloads(revision, context, true);
@@ -15153,9 +15162,11 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         ? revision.configuration
         : repositoryNativeConfiguration(revision.configuration);
     if (isNativeStagedRepositoryRevision(revision)) {
-      const injection = revision.credentialDeployment?.injectionPolicies.find(
+      const deployment = revision.credentialDeployment;
+      const injection = deployment?.injectionPolicies.find(
         ({ bindingRef }) => bindingRef === "repository",
       );
+      const requests = injection?.allowedRequests.map(injectionRequestMatch) ?? [];
       const grants = revision.sandboxPolicy?.repositoryNetworkPolicy?.grants ?? [];
       const publicationAllowed = grants.some(({ repository }) => {
         const publication = githubPullRequestCreationRequest(repository);
@@ -15165,16 +15176,42 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
           ports: publication.ports,
           requestPolicy: publication.requestPolicy,
         };
-        return injection?.allowedRequests.some((rule) => {
-          const request = injectionRequestMatch(rule);
-          return (
-            isDeepStrictEqual(request, publication) || isDeepStrictEqual(request, agentPublication)
-          );
-        });
+        return requests.some(
+          (request) =>
+            isDeepStrictEqual(request, publication) || isDeepStrictEqual(request, agentPublication),
+        );
       });
+      const issueCreationAllowed = revision.repositoryCredentials?.bindings.some(({ grant }) => {
+        if (parseGitHubNumericId(grant.repositoryId) === undefined) {
+          return false;
+        }
+        const issue = githubIssueCreationRequest(grant.repositoryId);
+        return (
+          requests.some((request) => isDeepStrictEqual(request, issue)) &&
+          deployment?.networkAccessPolicy.allowed.some((request) =>
+            isDeepStrictEqual(request, issue),
+          )
+        );
+      });
+      const bindings = revision.repositoryCredentials?.bindings;
+      const repositoryId = bindings?.length === 1 ? bindings[0]!.grant.repositoryId : undefined;
+      const allowed = deployment?.networkAccessPolicy.allowed ?? [];
+      const readsActions =
+        repositoryId !== undefined &&
+        parseGitHubNumericId(repositoryId) !== undefined &&
+        githubActionsLogRequests(repositoryId).every(
+          (route) =>
+            allowed.some((entry) => isDeepStrictEqual(entry, route)) &&
+            injection?.allowedRequests.some((entry) =>
+              isDeepStrictEqual(entry, githubCredentialRule(route)),
+            ),
+        ) &&
+        githubActionsDownloadRequests().every((route) =>
+          allowed.some((entry) => isDeepStrictEqual(entry, route)),
+        );
       nativeConfiguration = repositoryRestSkillConfiguration(
         nativeConfiguration,
-        publicationAllowed,
+        publicationAllowed || issueCreationAllowed === true || readsActions,
       );
     } else if (
       revision.harness.id === "codex" &&

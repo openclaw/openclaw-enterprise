@@ -1,3 +1,4 @@
+import { withRepositoryTransportCheck } from "../../../admission/repository-release.ts";
 import { gatewayRoutingHostname } from "../../compute/kubernetes/gateway-routing-hostname.ts";
 import { managedNamespaceName } from "../../compute/kubernetes/namespace-name.ts";
 import type {
@@ -252,7 +253,8 @@ function isPodUid(value: unknown): value is string {
   return typeof value === "string" && /^[0-9a-f-]{36}$/u.test(value);
 }
 
-type ExecutionContext = SandboxNamespaceContext & { readonly revision: Readonly<AgentRevision> };
+type ExecutionContext = SandboxNamespaceContext &
+  Pick<CredentialDeploymentContext, "revision" | "withRepositoryRelease">;
 function podReady(pod: unknown): boolean {
   const status = asRecord(asRecord(pod)?.status);
   const conditions = Array.isArray(status?.conditions) ? status.conditions : [];
@@ -1143,9 +1145,22 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
   async activateStagedHarness(context: ExecutionContext): Promise<void> {
     const { resource, existing, requireOwner } = await this.preparedRelease(context);
     if (!existing) {
+      if (
+        context.revision.credentialDeployment?.bindings.some(
+          ({ consumer }) => consumer.kind === "repository",
+        ) &&
+        typeof context.withRepositoryRelease !== "function"
+      ) {
+        throw new DependencyUnavailableError(
+          "A repository release requires the Worker's authorization guard.",
+        );
+      }
       // Create only. A lost reply is reconciled by the next activation pass.
-      requireOwner();
-      await api(context).create(resource);
+      const release = () => {
+        requireOwner();
+        return withRepositoryTransportCheck(requireOwner, () => api(context).create(resource));
+      };
+      await (context.withRepositoryRelease ? context.withRepositoryRelease(release) : release());
     }
   }
 
