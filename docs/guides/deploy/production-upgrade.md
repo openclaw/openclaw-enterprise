@@ -87,7 +87,7 @@ Use an Installation-scoped OCC service key with Installation `read` and
 Agents with a selected revision and no pending deployment also require Agent
 `deploy` and selected AgentRevision `read`.
 
-Before stopping writers, controller-only upgrades require each retained running Agent's saved Harness settings (`occ agent revision`) and an accepted [repository restart assessment](../../reference/repository-credentials/worker-replacement.md). Missing assessments block retention. The running API produces the assessments, so a candidate's new classification applies from the next upgrade. Prepare again after inventory changes. Check [Git continuity](upgrade-checklist.md#record-the-starting-state) and [release order](upgrade-checklist.md#apply-the-release-in-dependency-order).
+Before stopping writers, controller-only upgrades require each retained running Agent's saved Harness settings (`occ agent revision`) and an accepted [repository restart assessment](../../reference/repository-credentials/worker-replacement.md). Missing assessments block retention. The running API assesses; candidate changes apply next upgrade. Prepare again after inventory changes. Check [Git continuity](upgrade-checklist.md#record-the-starting-state) and [release order](upgrade-checklist.md#apply-the-release-in-dependency-order).
 
 For runtime upgrades, review drafts. The OCC key needs Configuration and
 replacement AgentRevision `read`. Doctor needs Kubernetes reads of replacement
