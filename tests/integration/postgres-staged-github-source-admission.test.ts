@@ -3892,10 +3892,11 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           if (!api) {
             assert.equal(github.issuesOfTokens.at(-1)?.permissions.pull_requests, "write");
             assert.ok(config["policy.dw"]?.includes(`${gitPath}/git-receive-pack`));
-            assert.doesNotMatch(config["policy.dw"]!, /api\.github\.com/u);
+            assert.equal(config["policy.dw"]?.includes("api.github.com"), false);
             assert.match(config["box.toml"]!, /\[egress\.github_git\]/u);
             assert.ok(config["box.toml"]!.includes('secret.ref = "credsd://github_git"'));
-            assert.doesNotMatch(config["box.toml"]!, /api\.github\.com|github_api/u);
+            assert.equal(config["box.toml"]?.includes("api.github.com"), false);
+            assert.equal(config["box.toml"]?.includes("github_api"), false);
             const manifest = asRecord(JSON.parse(config["workload.json"]!));
             const sources = asRecord(manifest?.stockStaged)?.sources;
             assert.ok(Array.isArray(sources));
