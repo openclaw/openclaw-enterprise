@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test, { type TestContext } from "node:test";
-import type { Locator, Page, Route } from "playwright";
+import type { JSHandle, Locator, Page, Route } from "playwright";
 
 import {
   DEPLOYMENT_FAILURE_STEPS,
@@ -2086,6 +2086,111 @@ test("A failed version raises no recovery while the current version is on no loa
   assert.equal(await page.locator(".deployment-recovery").isHidden(), true);
   assert.equal(await page.getByText("v2 deployment failed").count(), 0);
 });
+
+for (const key of ["Escape", "Enter"]) {
+  test(`Load older versions leaves a highlighted choice pending until ${key}`, async (t) => {
+    const { fixture, namespace, agent, page } = await agentPage(
+      t,
+      `Pending ${key}`,
+      "Paged picker",
+    );
+    const first = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+    const second = await fixture.seedActiveAgentRevision(namespace.id, agent.id, first.revision.id);
+    const third = await fixture.seedActiveAgentRevision(namespace.id, agent.id, second.revision.id);
+    // Starting on v1 also exercises a viewed version outside the first page. Inserting
+    // v2 above it while the menu is open would silently change which version Down reaches.
+    const viewing = key === "Escape" ? first.revision.id : "draft";
+    const gate = Promise.withResolvers<void>();
+    if (key === "Escape") {
+      await page.clock.install();
+    }
+    await routeOneVersionPerPage(page, fixture, namespace, agent, () => gate.promise);
+    await trackSettledFetches(page);
+    const start = detailUrl(fixture, namespace.id, agent.id, viewing, "configuration");
+    await login(page, fixture, start);
+    const chooser = versionChooser(page);
+    await chooser.waitFor();
+    await waitForIdleFetches(page);
+    const url = `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}/revisions?cursor=older-page`;
+    let order: () => Promise<string[]>;
+    let events: JSHandle<string[]>;
+    const requested = page.waitForRequest(url);
+    const loaded = responseTo(page, "GET", url);
+    const settled = Promise.allSettled([requested, loaded]);
+    try {
+      await page.getByRole("button", { name: "Load older versions", exact: true }).press("Enter");
+      await requested;
+      await page.keyboard.press("Shift+Tab");
+      // Loading also redraws the toolbar. Observe the picker that actually receives the keys.
+      const original = required(await chooser.elementHandle());
+      order = () =>
+        original.evaluate((node) =>
+          Array.from(node.querySelectorAll("option"), (option) => option.value),
+        );
+      events = await original.evaluateHandle((node) => {
+        const seen: string[] = [];
+        for (const type of ["input", "change"]) {
+          node.addEventListener(type, (event) => seen.push(event.type), { capture: true });
+        }
+        return seen;
+      });
+      // In an open native menu the arrow only highlights v3. Replacing the picker here
+      // can make the browser commit v3 before the user gets to accept or cancel it.
+      await page.keyboard.press("Alt+ArrowDown");
+      await page.keyboard.press(key === "Escape" ? "ArrowUp" : "ArrowDown");
+      assert.ok(await chooser.evaluate((node) => node.matches(":focus:open")));
+      assert.equal(await chooser.inputValue(), viewing);
+    } finally {
+      gate.resolve();
+      await settled;
+    }
+    assert.equal((await loaded).status(), 200);
+    await waitForIdleFetches(page);
+    await nextFrames(page);
+    assert.deepEqual(await events.jsonValue(), [], "loading history must not commit a choice");
+    assert.equal(page.url(), start.href);
+    assert.equal(await chooser.inputValue(), viewing);
+    assert.ok(await chooser.evaluate((node) => node.matches(":focus:open")));
+    assert.equal(await chooser.locator(`option[value="${second.revision.id}"]`).count(), 1);
+
+    // Chromium can commit the highlighted option even on Escape. Move back to v1
+    // before dismissing the native menu to keep viewing it.
+    if (key === "Escape") {
+      assert.deepEqual(await order(), [
+        "draft",
+        third.revision.id,
+        first.revision.id,
+        second.revision.id,
+      ]);
+      await page.keyboard.press("ArrowDown");
+      // Exercise the next closed key before any animation frame can restore the order.
+      await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 1000));
+      try {
+        await page.keyboard.press("Escape");
+        assert.deepEqual(await events.jsonValue(), []);
+        assert.equal(page.url(), start.href);
+        assert.equal(await chooser.inputValue(), viewing);
+        assert.ok(await chooser.evaluate((node) => node.matches(":focus:not(:open)")));
+        await page.keyboard.press("ArrowUp");
+        assert.deepEqual(await order(), [
+          "draft",
+          third.revision.id,
+          second.revision.id,
+          first.revision.id,
+        ]);
+      } finally {
+        await page.clock.resume();
+      }
+    } else {
+      await page.keyboard.press("Enter");
+    }
+    const expected = key === "Escape" ? second.revision : third.revision;
+    await waitForChosenVersion(page, expected.revision);
+    assert.equal(await chooser.inputValue(), expected.id);
+    assert.equal(new URL(page.url()).searchParams.get("revision"), expected.id);
+    assert.deepEqual(await events.jsonValue(), ["input", "change"]);
+  });
+}
 
 // A viewed version on no loaded page shows on its own below the list. When Load older versions
 // loads the page that holds it, focus goes to the first newly listed version, not the viewed
