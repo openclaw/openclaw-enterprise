@@ -93,6 +93,14 @@ func stateDirectory(raw, repository string, existing bool) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if !existing {
+		if strings.ContainsRune(path, os.PathListSeparator) {
+			return "", fmt.Errorf("state directory must not contain %q (breaks KUBECONFIG path splitting): %s", os.PathListSeparator, path)
+		}
+		if strings.ContainsRune(path, '@') {
+			return "", fmt.Errorf("state directory must not contain %q (breaks k3d volume node filters): %s", '@', path)
+		}
+	}
 	home, _ := os.UserHomeDir()
 	if path == "/" || path == "/tmp" || path == filepath.Clean(os.TempDir()) || path == repository || path == home {
 		return "", fmt.Errorf("refusing unsafe state directory: %s", path)
