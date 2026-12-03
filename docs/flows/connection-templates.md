@@ -63,7 +63,11 @@ The repository stores the template identity and version 1. Changing settings add
 
 For manual OAuth, OCC uses the HTTPS endpoints the administrator enters.
 **Use shared callback URL** defaults off. Enable it only for a provider that
-always returns its exact issuer in `iss`, including on errors.
+always returns its exact issuer in `iss`, including on errors. In the Console
+editor, each manual OAuth destination row exposes optional `methods` checkboxes
+(`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`; omitted when unchecked for
+Plugin-only templates), and targeting `github.com` or `api.github.com` displays
+a non-blocking hint recommending GitHub App Repository Access.
 
 For MCP, OCC reads protected resource metadata over HTTPS, pins each request to
 public addresses and contacts the selected advertised authorization server.

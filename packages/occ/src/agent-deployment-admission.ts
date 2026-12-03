@@ -679,6 +679,17 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       return unique;
     };
     const extraNetwork: DeploymentRequestMatch[] = [];
+    const publicRequests: { owner: "Plugin" | "repository"; request: DeploymentRequestMatch }[] =
+      [];
+    function addPublicRequests(
+      owner: "Plugin" | "repository",
+      requests: readonly DeploymentRequestMatch[],
+    ): void {
+      for (const request of requests) {
+        publicRequests.push({ owner, request });
+        extraNetwork.push(request);
+      }
+    }
     const bindings: DeploymentCredentialBinding[] = [];
     const injections: CredentialInjectionPolicy[] = [];
     const agentCeiling: DeploymentRequestMatch[] = [];
@@ -739,14 +750,15 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           injections.push({ bindingRef, allowedRequests });
         }
       }
-      extraNetwork.push(
-        ...description.networkRequirements
+      addPublicRequests(
+        "Plugin",
+        description.networkRequirements
           .filter(
             ({ id, toolId }) => !credentialRequirements.has(id) && roles.get(toolId) === "harness",
           )
           .map(({ match }) => match),
-        ...credentialNetwork,
       );
+      extraNetwork.push(...credentialNetwork);
     }
     const repositoryNetwork = repository?.credentialRequests.map(injectionRequestMatch) ?? [];
     if (repository) {
@@ -758,15 +770,14 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         projection: { environment: "GITHUB_TOKEN" },
       });
       injections.push({ bindingRef: "repository", allowedRequests: repository.credentialRequests });
-      if (wholeAgent) {
-        extraNetwork.push(...repository.publicNetworkRequests);
-        agentCeiling.push(...repositoryNetwork, ...repository.publicNetworkRequests);
-      } else {
-        extraNetwork.push(
-          ...repository.publicNetworkRequests.filter((request) =>
+      const publicRepositoryRequests = wholeAgent
+        ? repository.publicNetworkRequests
+        : repository.publicNetworkRequests.filter((request) =>
             sandboxNetworkGrantsWithinCeiling([request], dependencies.sandboxNetworkPolicyCeiling),
-          ),
-        );
+          );
+      addPublicRequests("repository", publicRepositoryRequests);
+      if (wholeAgent) {
+        agentCeiling.push(...repositoryNetwork, ...publicRepositoryRequests);
       }
     }
     for (const { environment, source, destinations } of directBindings) {
@@ -825,6 +836,14 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           });
         }
         allowedNetworkRequests = dedupeMatches(resolved);
+      }
+      // Deduplicating the network policy would erase the public request's distinct role.
+      for (const { owner, request } of publicRequests) {
+        if (allowedNetworkRequests.some((direct) => isDeepStrictEqual(direct, request))) {
+          throw new ResourceStateConflictError(
+            `A public ${owner} request cannot receive a direct credential.`,
+          );
+        }
       }
       extraNetwork.push(...allowedNetworkRequests);
       const bindingRef = `credential_source:${source.id}`;

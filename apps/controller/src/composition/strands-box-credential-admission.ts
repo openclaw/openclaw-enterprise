@@ -163,8 +163,12 @@ export function strandsBoxAgentModelGrant({
             validRepositorySelection &&
             Object.keys(agent.plugins ?? {}).length === 0 &&
             agent.networkProxy === undefined &&
-            (grant.allowRepositoryAccess ||
-              !agent.credentialSources?.some(({ sourceId }) => sourceId !== grant.sourceId))
+            !agent.credentialSources?.some(
+              ({ sourceId, environment }) =>
+                sourceId !== grant.sourceId &&
+                environment === undefined &&
+                !grant.allowRepositoryAccess,
+            )
           );
         })();
   if (

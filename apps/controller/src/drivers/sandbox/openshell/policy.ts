@@ -8,7 +8,7 @@ export const OPEN_SHELL_PROXY_CREDENTIAL_RULE_PREFIX = "oce-proxy-credential-";
 export const OPEN_SHELL_STAGED_HTTP_RULE_PREFIX = "oce-staged-http-";
 
 /** Unknown native selectors or numeric destinations cannot be proved disjoint. */
-function openShellHostMayOverlap(candidate: string, host: string): boolean {
+export function openShellHostMayOverlap(candidate: string, host: string): boolean {
   const selector = candidate.toLowerCase().replace(/\.$/, "");
   const target = host.toLowerCase().replace(/\.$/, "");
   const wildcard = /^\*{1,2}\.[a-z0-9.-]+$/.test(selector);

@@ -1238,6 +1238,50 @@ function hasVisibleFocus(node: Element) {
   );
 }
 
+for (const moveToBack of [false, true]) {
+  test(`Loading a saved plugin's name keeps keyboard focus on ${moveToBack ? "Back" : "Enable"}`, async (t) => {
+    const { page, dialog, row, filter, catalogUrl, releaseCapabilities } =
+      await openPendingConfiguredCatalog(t);
+    if (moveToBack) {
+      await page.setViewportSize({ width: 390, height: 844 });
+    }
+    const catalog = await holdRequests(t, page, catalogUrl, {
+      method: "POST",
+      once: true,
+      afterServer: true,
+    });
+    const id = "occ-plugin:google@1.0.0";
+    const enable = (name: string) =>
+      dialog.getByRole("checkbox", { name: `Enable ${name}`, exact: true });
+    await row.click();
+    await page.keyboard.press("Tab");
+    assert.ok(await enable(id).evaluate(hasVisibleFocus), "Tab reaches the saved plugin checkbox");
+
+    await releaseCapabilities();
+    assert.equal((await catalog.requested)?.status(), 200);
+    assert.ok(
+      await enable(id).evaluate(hasVisibleFocus),
+      "still on Enable with the catalog in flight",
+    );
+    const back = dialog.getByRole("button", { name: "Back to plugins", exact: true });
+    if (moveToBack) {
+      await page.keyboard.press("Shift+Tab");
+      assert.ok(await back.evaluate(hasVisibleFocus), "moved away before the name arrives");
+    }
+    await discoveryResponse(page, catalogUrl, async () => catalog.release());
+    const renamed = enable("Google Workspace");
+    assert.equal(await renamed.isChecked(), false);
+    assert.ok(await (moveToBack ? back : renamed).evaluate(hasVisibleFocus));
+
+    // Send Space to actual keyboard focus without moving it to the expected control.
+    await page.keyboard.press("Space");
+    assert.ok(moveToBack ? await filter.evaluate(hasVisibleFocus) : await renamed.isChecked());
+    assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), {
+      [id]: { enabled: !moveToBack },
+    });
+  });
+}
+
 test("Saved tool checkbox keeps keyboard focus when its name loads", async (t) => {
   const { page, dialog, row, summary, pluginId, tool, other, detailsUrl, held } =
     await heldSavedPluginTools(t, "insert");
