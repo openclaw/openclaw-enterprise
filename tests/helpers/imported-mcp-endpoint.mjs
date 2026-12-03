@@ -15,6 +15,21 @@ function serve(recordCall) {
   const https = require("node:https");
   const net = require("node:net");
   const receipts = [];
+  const issues = new Map([
+    [
+      "QA-1",
+      {
+        id: "10001",
+        key: "QA-1",
+        fields: {
+          summary: process.env.JIRA_MARKER,
+          status: { name: "Open" },
+          issuetype: { name: "Task" },
+          project: { key: "QA" },
+        },
+      },
+    ],
+  ]);
   http.createServer((_, res) => res.end(JSON.stringify(receipts))).listen(8081, "127.0.0.1");
   const provider = https.createServer(
     {
@@ -22,6 +37,126 @@ function serve(recordCall) {
       cert: fs.readFileSync("/tls/tls.crt"),
     },
     async (request, response) => {
+      if (
+        process.env.JIRA_HOST &&
+        [process.env.JIRA_HOST, process.env.JIRA_WRONG_HOST].includes(request.headers.host)
+      ) {
+        let body;
+        if (request.method === "POST" || request.method === "PUT") {
+          const chunks = [];
+          for await (const chunk of request) {
+            chunks.push(chunk);
+          }
+          body = JSON.parse(Buffer.concat(chunks).toString());
+        }
+        const commentBody =
+          request.method === "POST" && request.url === "/rest/api/2/issue/QA-1/comment"
+            ? body?.body
+            : undefined;
+        const issueSummary =
+          request.url === "/rest/api/2/issue"
+            ? body?.fields?.summary
+            : request.url === "/rest/api/2/issue/QA-2"
+              ? body?.update?.summary?.[0]?.set
+              : undefined;
+        const authenticated =
+          createHash("sha256")
+            .update(request.headers.authorization ?? "")
+            .digest("hex") === process.env.JIRA_BASIC_DIGEST;
+        receipts.push({
+          provider: "jira",
+          host: request.headers.host,
+          method: request.method,
+          path: request.url,
+          authenticated,
+          ...(commentBody !== undefined ? { commentBody } : {}),
+          ...(issueSummary !== undefined ? { issueSummary } : {}),
+        });
+        if (!authenticated || request.headers.host !== process.env.JIRA_HOST) {
+          response.writeHead(401).end();
+          return;
+        }
+        const issueKey = request.url?.match(/^\/rest\/api\/3\/issue\/(QA-[12])(?:\?|$)/)?.[1];
+        if (request.method === "GET" && issueKey) {
+          const issue = issues.get(issueKey);
+          if (!issue) {
+            response.writeHead(404).end();
+            return;
+          }
+          response.writeHead(200, { "content-type": "application/json" });
+          response.end(JSON.stringify(issue));
+          return;
+        }
+        if (request.method === "GET" && request.url?.startsWith("/rest/api/3/search/jql?")) {
+          response.writeHead(200, { "content-type": "application/json" });
+          response.end(
+            JSON.stringify({
+              issues: [...issues.values()],
+              total: issues.size,
+              startAt: 0,
+              maxResults: 100,
+            }),
+          );
+          return;
+        }
+        if (request.method === "GET" && request.url?.startsWith("/rest/api/2/project")) {
+          response.writeHead(200, { "content-type": "application/json" });
+          response.end(JSON.stringify([{ id: "10001", key: "QA", name: "QA fixture" }]));
+          return;
+        }
+        if (request.method === "POST" && request.url === "/rest/api/2/issue/QA-1/comment") {
+          response.writeHead(201, { "content-type": "application/json" });
+          response.end(JSON.stringify({ id: "20001" }));
+          return;
+        }
+        if (request.method === "POST" && request.url === "/rest/api/2/issue") {
+          if (
+            body?.fields?.project?.key !== "QA" ||
+            body?.fields?.issuetype?.name !== "Task" ||
+            typeof body?.fields?.summary !== "string" ||
+            !body.fields.summary ||
+            issues.has("QA-2")
+          ) {
+            response.writeHead(400).end();
+            return;
+          }
+          issues.set("QA-2", {
+            id: "10002",
+            key: "QA-2",
+            fields: {
+              summary: body.fields.summary,
+              status: { name: "Open" },
+              issuetype: { name: "Task" },
+              project: { key: "QA" },
+            },
+          });
+          response.writeHead(201, { "content-type": "application/json" });
+          response.end(JSON.stringify({ id: "10002", key: "QA-2" }));
+          return;
+        }
+        if (request.method === "PUT" && request.url === "/rest/api/2/issue/QA-2") {
+          const issue = issues.get("QA-2");
+          // jira-cli sends summary edits through Jira's update operations.
+          const summary = body?.update?.summary?.[0]?.set;
+          if (!issue || typeof summary !== "string" || !summary) {
+            response.writeHead(400).end();
+            return;
+          }
+          issue.fields.summary = summary;
+          response.writeHead(204).end();
+          return;
+        }
+        if (request.method === "DELETE" && request.url === "/rest/api/2/issue/QA-2") {
+          if (!issues.delete("QA-2")) {
+            response.writeHead(404).end();
+            return;
+          }
+          response.writeHead(204).end();
+          return;
+        }
+        response.writeHead(405).end();
+        return;
+      }
       if (request.method !== "POST" || request.url !== "/mcp") {
         response.writeHead(405).end();
         return;
@@ -72,7 +207,11 @@ function serve(recordCall) {
   provider.listen(8443, "127.0.0.1");
   const proxy = http.createServer((_, res) => res.writeHead(405).end());
   proxy.on("connect", (request, downstream, head) => {
-    if (request.url !== process.env.PROVIDER_HOST + ":443") {
+    if (
+      request.url !== process.env.PROVIDER_HOST + ":443" &&
+      (!process.env.JIRA_HOST || request.url !== process.env.JIRA_HOST + ":443") &&
+      (!process.env.JIRA_WRONG_HOST || request.url !== process.env.JIRA_WRONG_HOST + ":443")
+    ) {
       downstream.end("HTTP/1.1 403 Forbidden\r\n\r\n");
       return;
     }
@@ -88,16 +227,23 @@ function serve(recordCall) {
   proxy.listen(8080, "0.0.0.0");
 }
 
-export async function startImportedMcpEndpoint(context, kubectl, image) {
+export async function startImportedMcpEndpoint(context, kubectl, image, { jira = false } = {}) {
   const suffix = randomUUID().slice(0, 8);
   const namespace = "oce-import-mcp-" + suffix;
   // OpenShell checks public DNS before its corporate CONNECT. The IANA example host
   // resolves publicly, while this release's proxy connects only to the in-Pod receiver.
   const host = "example.com";
   const token = ["fixture-user", "fixture-grant", randomUUID()].join(":");
+  const jiraHost = jira ? "example.atlassian.net" : undefined;
+  const jiraWrongHost = jira ? "other.atlassian.net" : undefined;
+  const jiraLogin = jira ? "reader@example.test" : undefined;
+  const jiraToken = jira ? randomUUID() : undefined;
+  const jiraMarker = jira ? "JIRA_ISSUE_" + randomUUID() : undefined;
   const directory = await mkdtemp(join(tmpdir(), "oce-import-mcp-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
-  const { caPem } = await issueServingCertificate(directory, host);
+  const { caPem } = await issueServingCertificate(directory, host, {
+    alternateHosts: jiraHost && jiraWrongHost ? [jiraHost, jiraWrongHost] : [],
+  });
   await kubectl("create", "namespace", namespace);
   context.after(() =>
     kubectl("delete", "namespace", namespace, "--ignore-not-found=true", "--wait=false"),
@@ -127,6 +273,21 @@ export async function startImportedMcpEndpoint(context, kubectl, image) {
           command: ["node", "-e", `(${serve.toString()})(${recordImportedMcpCall.toString()});`],
           env: [
             { name: "PROVIDER_HOST", value: host },
+            ...(jiraHost ? [{ name: "JIRA_HOST", value: jiraHost }] : []),
+            ...(jiraWrongHost ? [{ name: "JIRA_WRONG_HOST", value: jiraWrongHost }] : []),
+            ...(jiraMarker ? [{ name: "JIRA_MARKER", value: jiraMarker }] : []),
+            ...(jiraLogin && jiraToken
+              ? [
+                  {
+                    name: "JIRA_BASIC_DIGEST",
+                    value: createHash("sha256")
+                      .update(
+                        "Basic " + Buffer.from(jiraLogin + ":" + jiraToken).toString("base64"),
+                      )
+                      .digest("hex"),
+                  },
+                ]
+              : []),
             {
               name: "BEARER_DIGEST",
               value: createHash("sha256")
@@ -149,6 +310,17 @@ export async function startImportedMcpEndpoint(context, kubectl, image) {
   return {
     url: `https://${host}/mcp`,
     token,
+    ...(jiraHost && jiraWrongHost && jiraLogin && jiraToken && jiraMarker
+      ? {
+          jira: {
+            host: jiraHost,
+            wrongHost: jiraWrongHost,
+            login: jiraLogin,
+            token: jiraToken,
+            marker: jiraMarker,
+          },
+        }
+      : {}),
     upstreamProxy: {
       url: `http://mcp.${namespace}.svc.cluster.local:8080`,
       caPem,

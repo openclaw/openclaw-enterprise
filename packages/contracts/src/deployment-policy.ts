@@ -288,7 +288,11 @@ export function validateDeploymentPolicy(
     const consumer = binding.consumer;
     if (
       !["plugin", "credential_source", "model", "repository"].includes(consumer?.kind) ||
-      Object.keys(projection).some((key) => key !== "environment") ||
+      Object.keys(projection).some((key) => !["environment", "authorizationStyle"].includes(key)) ||
+      (projection.authorizationStyle !== undefined &&
+        projection.authorizationStyle !== "bearer" &&
+        projection.authorizationStyle !== "basic") ||
+      (projection.authorizationStyle === "basic" && consumer.kind !== "plugin") ||
       (consumer.kind === "credential_source" &&
         (typeof consumer.sourceId !== "string" ||
           !consumer.sourceId.length ||

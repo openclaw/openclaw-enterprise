@@ -3,6 +3,7 @@
   "owner": { "name": "OpenClaw Enterprise" },
   "plugins": [
     { "name": "oce-google-workspace", "source": "./oce-google-workspace" },
+    { "name": "oce-jira", "source": "./oce-jira" },
     { "name": "oce-slack", "source": "./oce-slack" }
   ]
 }

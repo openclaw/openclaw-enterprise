@@ -6254,6 +6254,14 @@ for (const install of installs) {
     const pluginBin = join(release.runtimeDirectory, "bin");
     const architecture = { x64: "linux-amd64", arm64: "linux-arm64" }[process.arch];
     verifiedPluginFile(join(pluginBin, release.executable), release.artifacts[architecture]?.binarySha256);
+    if (release.configFile !== undefined || release.configSha256 !== undefined) {
+      if (typeof release.configFile !== "string" || !/^[a-z][a-z0-9.-]*\.ya?ml$/.test(release.configFile) ||
+          typeof release.configSha256 !== "string" || !/^[a-f0-9]{64}$/.test(release.configSha256)) {
+        throw new Error("The managed CLI configuration identity is invalid.");
+      }
+      verifiedPluginFile(join(install.root, release.configFile), release.configSha256);
+      verifiedPluginFile(join(release.runtimeDirectory, release.configFile), release.configSha256);
+    }
     pluginBins.push(pluginBin);
   }
   // A withdrawn account leaves only its own MCP definition staged with discovery disabled.

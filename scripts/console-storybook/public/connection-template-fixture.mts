@@ -98,6 +98,26 @@ export function createConnectionTemplateFixture(
             createdAt,
           },
         },
+        {
+          id: "ctp_00000000-0000-4000-8000-000000000012",
+          displayName: "Jira issue reads",
+          namespaceId,
+          createdAt,
+          current: {
+            templateId: "ctp_00000000-0000-4000-8000-000000000012",
+            version: 1,
+            mode: "static",
+            destinations: [
+              {
+                host: "example.atlassian.net",
+                port: 443,
+                path: "/rest/api/3/issue/**",
+                method: "GET",
+              },
+            ],
+            createdAt,
+          },
+        },
       ]
     : [];
   const googleTemplateId = "ctp_00000000-0000-4000-8000-000000000003";

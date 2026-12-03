@@ -74,6 +74,33 @@ function credentialPolicyFixture<Policy extends DeploymentRequestPolicy>(
   return { policy, context, request, binding, authority };
 }
 
+test("Basic Authorization substitution is limited to Plugin credential bindings", () => {
+  const { policy, context, binding, authority } = credentialPolicyFixture({
+    type: "http",
+    method: "GET",
+    path: "/rest/api/3/issue/OSAC-1",
+  });
+  const basicProjection = {
+    environment: "WORK_TOKEN",
+    authorizationStyle: "basic" as const,
+  };
+  const pluginBinding = { ...binding, projection: basicProjection };
+  const pluginContext = {
+    ...context,
+    authorityForBinding: () => ({ ...authority, projection: basicProjection }),
+  } satisfies DeploymentPolicyValidationContext;
+  assert.deepEqual(policyRefusals({ ...policy, bindings: [pluginBinding] }, pluginContext), []);
+
+  const modelBinding = {
+    ...binding,
+    consumer: { kind: "model" as const, providerId: "responses" },
+    projection: basicProjection,
+  };
+  assert.deepEqual(policyRefusals({ ...policy, bindings: [modelBinding] }, pluginContext), [
+    ["/bindings/0", "INVALID_VALUE"],
+  ]);
+});
+
 function policyRefusals(policy: DeploymentPolicy, context: DeploymentPolicyValidationContext) {
   return validateDeploymentPolicy(policy, context).map(({ path, code }) => [path, code]);
 }

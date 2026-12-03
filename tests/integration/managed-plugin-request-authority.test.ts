@@ -13,6 +13,8 @@ import {
   managedPluginMiddlewareImplementation,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
+import { managedJiraInstall } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
+import { managedPluginGuardVersion } from "../../apps/controller/src/drivers/plugin/managed-request-policies.ts";
 import { bindReservedPortInProcess, reservePort } from "../helpers/available-port.ts";
 import { harnessTlsFixture } from "../helpers/harness-tls.ts";
 import {
@@ -145,7 +147,7 @@ test("the signed OpenShell request guard intersects the source envelope with the
   );
   // GetGatewayInfo exposes these negotiated fields before a Sandbox receives its provider.
   assert.equal(manifest.extension.implementation_name, managedPluginMiddlewareImplementation);
-  assert.equal(manifest.extension.implementation_version, managedGoogleInstall.releaseSha256);
+  assert.equal(manifest.extension.implementation_version, managedPluginGuardVersion);
   assert.deepEqual(manifest.extension.required_capabilities, [contract]);
   assert.deepEqual(manifest.extension.supported_capabilities, [contract]);
   assert.deepEqual(
@@ -159,6 +161,45 @@ test("the signed OpenShell request guard intersects the source envelope with the
     ],
   );
   assert.equal((await invoke(client, "ValidateConfig", request, gateway)).valid, true);
+  const jiraScope = JSON.stringify({
+    host: "example.atlassian.net",
+    port: 443,
+    routes: [{ method: "GET", path: "/rest/api/3/**" }],
+  });
+  const jiraRequest = {
+    ...request,
+    config: {
+      fields: {
+        binding_id: { stringValue: managedJiraInstall.releaseSha256 },
+        request_scope: { stringValue: jiraScope },
+      },
+    },
+    target: {
+      ...target,
+      host: "example.atlassian.net",
+      path: "/rest/api/3/issue/QA-1",
+      query: "",
+    },
+  };
+  assert.equal((await invoke(client, "ValidateConfig", jiraRequest, gateway)).valid, true);
+  assert.equal(
+    await evaluate(jiraRequest),
+    1,
+    "an admitted Jira HTTPS request reaches substitution",
+  );
+  assert.equal(
+    await evaluate({ ...jiraRequest, target: { ...jiraRequest.target, scheme: "http" } }),
+    2,
+    "plaintext HTTP is denied before Jira credential substitution",
+  );
+  assert.equal(
+    await evaluate({
+      ...jiraRequest,
+      target: { ...jiraRequest.target, path: "/rest/api/1/issue/QA-1" },
+    }),
+    2,
+    "a path outside the selected Jira API request is denied",
+  );
   const stale = {
     ...request,
     config: { fields: { ...config.fields, binding_id: { stringValue: "0".repeat(64) } } },

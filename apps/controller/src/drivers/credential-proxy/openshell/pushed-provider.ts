@@ -14,9 +14,9 @@ import {
   MANAGED_BY,
   MANAGED_BY_LABEL,
   SOURCE_ID_LABEL,
-  openShellBearerProfile,
+  openShellCredentialProfile,
   openShellProviderName,
-  openShellStaticBearerProfileVersion,
+  openShellStaticCredentialProfileVersion,
 } from "../../../backends/openshell/backend.ts";
 import {
   OpenShellProviderAlreadyExistsError,
@@ -77,6 +77,7 @@ function deliveryOwnership(source: CredentialSourceReference): Record<string, st
 }
 
 function profileFor(binding: DeploymentCredentialBinding): OpenShellProviderProfile {
+  const authorizationStyle = binding.projection.authorizationStyle ?? "bearer";
   if (
     (binding.consumer.kind !== "model" &&
       binding.consumer.kind !== "plugin" &&
@@ -84,7 +85,10 @@ function profileFor(binding: DeploymentCredentialBinding): OpenShellProviderProf
       binding.consumer.kind !== "credential_source") ||
     (binding.consumer.kind === "credential_source" &&
       binding.consumer.sourceId !== binding.sourceRef.id) ||
-    !/^[A-Za-z_][A-Za-z0-9_]*$/.test(binding.projection.environment)
+    !/^[A-Za-z_][A-Za-z0-9_]*$/.test(binding.projection.environment) ||
+    (authorizationStyle !== "bearer" && authorizationStyle !== "basic") ||
+    (authorizationStyle === "basic" && binding.consumer.kind !== "plugin") ||
+    (binding.consumer.kind !== "plugin" && authorizationStyle !== "bearer")
   ) {
     refuse();
   }
@@ -92,6 +96,7 @@ function profileFor(binding: DeploymentCredentialBinding): OpenShellProviderProf
     binding.sourceRef,
     binding.projection.environment,
     openShellCredentialProviderName(binding),
+    authorizationStyle,
   );
 }
 
@@ -99,11 +104,13 @@ function profileForSource(
   sourceRef: CredentialSourceReference,
   environment: string,
   name: string,
+  authorizationStyle: "bearer" | "basic" = "bearer",
 ): OpenShellProviderProfile {
-  return openShellBearerProfile({
+  return openShellCredentialProfile({
     id: name,
     displayName: "OCC credential delivery",
     environment,
+    authorizationStyle,
     annotations: deliveryOwnership(sourceRef),
   });
 }
@@ -112,7 +119,7 @@ function checkProfile(
   stored: OpenShellStoredProviderProfile | undefined,
   expected: OpenShellProviderProfile,
 ): string {
-  return openShellStaticBearerProfileVersion(stored, expected) ?? refuse();
+  return openShellStaticCredentialProfileVersion(stored, expected) ?? refuse();
 }
 
 function ownsDeliveryProvider(
@@ -430,15 +437,20 @@ export async function updateOccTokenServiceProviderCopy(
   const credentials = stored?.definition?.credentials;
   const credential = Array.isArray(credentials) ? asRecord(credentials[0]) : undefined;
   const environment = credential?.name;
+  const authorizationStyle = credential?.auth_style;
   if (
     typeof environment !== "string" ||
     !/^[A-Za-z_][A-Za-z0-9_]*$/.test(environment) ||
+    (authorizationStyle !== "bearer" && authorizationStyle !== "basic") ||
     (name !== openShellProviderName(sourceRef.id) &&
       name !== openShellProjectedCredentialProviderName(sourceRef.id, environment))
   ) {
     refuse();
   }
-  const profileVersion = checkProfile(stored, profileForSource(sourceRef, environment, name));
+  const profileVersion = checkProfile(
+    stored,
+    profileForSource(sourceRef, environment, name, authorizationStyle),
+  );
   const current = checkProvider(existing, sourceRef, name, workspace, owner.id, profileVersion);
   const resolved = await input.resolveCredential();
   signal.throwIfAborted();

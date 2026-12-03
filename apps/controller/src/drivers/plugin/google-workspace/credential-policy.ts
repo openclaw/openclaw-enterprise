@@ -3,6 +3,8 @@ import {
   type ConnectionTemplateVersion,
   type StoredCredentialSource as CredentialSource,
   type PluginDeploymentNetworkRequirement,
+  type PluginDesiredSelection,
+  type OpenClawConfigurationDocument,
 } from "@openclaw-enterprise/contracts";
 import type { ManagedCliInstall, ManagedCredentialSlot } from "../managed-catalog.ts";
 import {
@@ -72,8 +74,15 @@ function googleNetworks(
 
 /** Google scopes and routes are connector semantics, independent of catalog presentation. */
 export const googleWorkspaceCredentialPolicy = {
+  workerEnvironmentNames: [] as readonly string[],
   packageName: "oce-google-workspace",
-  deploymentNetworks(install: ManagedCliInstall) {
+  selectionKeys: [] as readonly string[],
+  validateSelection(_selection: PluginDesiredSelection) {},
+  validateConfiguration(
+    _selection: PluginDesiredSelection,
+    _configuration: Readonly<OpenClawConfigurationDocument>,
+  ) {},
+  deploymentNetworks(install: ManagedCliInstall, _selection: PluginDesiredSelection) {
     return {
       networkOnly: googleNetworks(install, "discovery"),
       credential: googleNetworks(install, "action"),
@@ -83,7 +92,11 @@ export const googleWorkspaceCredentialPolicy = {
     slot: ManagedCredentialSlot,
     source: CredentialSource,
     template?: ConnectionTemplateVersion,
+    _selection?: PluginDesiredSelection,
   ): boolean {
+    if (slot.delivery.presentation !== "bearer" || !("issuer" in slot)) {
+      return false;
+    }
     return (
       source.ownerCapability === "token_service" &&
       source.state === "ready" &&

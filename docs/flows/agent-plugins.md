@@ -1,7 +1,7 @@
 ---
 created: 2026-09-08
-updated: 2026-11-30
-last_updated_session: authoring-run/01a22e6c-47da-7c23-bf64-ba3c02cbc61c
+updated: 2026-12-03
+last_updated_session: authoring-run/b5622627-9519-4008-afab-0bfd3fb5878c
 ---
 
 # Agent Plugin Deployment Flow
@@ -121,7 +121,10 @@ On save, OCC checks `operate`, Template and slot eligibility for [Driver-reporte
 
 Worker checks Driver–Harness compatibility. Gateway and Worker verify Compute descriptors.
 
-- **CLI packages.** Gateway loads skills; Harness runs the pinned executable. OpenShell restricts staged Google injection by endpoint/method/path; Google enforces permissions. The [Sandbox](../../apps/controller/src/drivers/sandbox/openshell/plugin-policy.ts) verifies the [Plugin guard](../../apps/controller/src/plugin-request-guard.ts) version; the guard enforces Source scope and requests through [OpenShell middleware](../../apps/controller/src/backends/openshell/supervisor-middleware/online-authority.ts). Unsigned WebSockets and timely frames naming another Sandbox return `PERMISSION_DENIED`; matching or live late frames return `http_only`. Signed silence waits up to 400 ms, unless the caller deadline expires first. Preflights, independent of HTTP, cap at 256 per Sandbox and 1,024 per guard.
+`describeManagedDeployment` records Jira's Basic Source; admission intersects
+its Template with the selected site and reviewed requests.
+
+- **CLI packages.** Gateway loads skills; Harness runs the pinned executable. OpenShell substitutes placeholders only on approved requests. Jira requires its pinned OCE guard over HTTPS; the guard checks site, port, method, and path before Basic substitution. The [Sandbox](../../apps/controller/src/drivers/sandbox/openshell/plugin-policy.ts) verifies the [guard](../../apps/controller/src/plugin-request-guard.ts), which enforces Source scope in [OpenShell middleware](../../apps/controller/src/backends/openshell/supervisor-middleware/online-authority.ts). Google applies endpoint, method, and path rules with account permissions. Unsigned or cross-Sandbox frames fail; late matches return `http_only`. Signed silence waits 400 ms. Limits: 256 preflights per Sandbox and 1,024 per guard.
 - **Imported skills.** Worker selects by Namespace and digest. Compute mounts skills read-only. [Workspace skills can take precedence](../reference/namespace-plugin-releases.md#skill-selection).
 - **Hosted MCP packages.** Release digest and name identify imported servers. Worker advertises selected tools. Gateway applies tool policy and grants same-node execution. Hooks and cross-node calls return Code Mode results or denials. The credential Driver attaches the Source. Sandbox supplies its placeholder. OpenShell enforces tool names and rejects overlapping routes.
 - **Native runtime plugins.** [Codex](../../apps/controller/src/drivers/plugin/index.ts) resolves [selected hosted requests](../reference/drivers/codex-plugin.md#hosted-requests-with-a-managed-pat). Admission binds them to the model executable within the Installation ceiling. OpenShell denies `HEAD` on hosted reads and preserves fixed model policies for withdrawal. Codex enforces app and tool policy. Startup installs enabled packages and verifies policy.
@@ -302,6 +305,7 @@ OpenClaw model probes cap CPU-based deadlines at 600 s. CPU wait is max(PSI, thr
 - [Harness execution topology](harness-execution-topology.md).
 - [Deployment guide](../guides/deploy.md).
 - [Agent plugin testing](../testing/plugins.md).
+- [Jira CLI integration](../guides/integrations/jira-cli.md) and [Jira Cloud credential RFC](../../specs/rfcs/20261201-jira-cloud-cli-credentials.md).
 
 ## Manual Notes
 
@@ -309,6 +313,7 @@ OpenClaw model probes cap CPU-based deadlines at 600 s. CPU wait is max(PSI, thr
 
 ## Changelog
 
+- 2026-12-03 14:47: Qualify Jira Basic requests with the HTTPS guard before substitution. (authoring-run/b5622627-9519-4008-afab-0bfd3fb5878c - a1c064e1813382ea0ac3cfb5a4795f604a2b9bb5)
 - 2026-11-30 20:12: Combine Namespace imports and hosted Codex request admission. (authoring-run/01a22e6c-47da-7c23-bf64-ba3c02cbc61c - ab0cbea24df6531904aa373dfa04ac2ffd837b67)
 - 2026-11-30 16:10: Trace hosted plugin request admission and disabled-only startup. (authoring-run/9d8cdfc0-94ba-4b4e-b545-ae275cba9008 - 2e29431fedf2bc72e2c15fb69591c80e6ec9e9d7)
 - 2026-11-30 13:48: Trace Namespace release publication and dedicated skill and MCP delivery. (authoring-run/01a22e6c-47da-7c23-bf64-ba3c02cbc61c - 4ae1eb1db6f89cc9fab76188f903ad7a5d0072ef)

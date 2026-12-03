@@ -1,0 +1,42 @@
+{
+  "release": "jira-install-v1",
+  "placement": {
+    "harnessId": "openclaw",
+    "mode": "dedicated",
+    "computeImplementations": ["occ/kubernetes", "kubernetes-local"]
+  },
+  "capabilities": {
+    "gateway": ["skill"],
+    "harness": ["cli"]
+  },
+  "credentials": {
+    "account": {
+      "label": "Jira Cloud API token",
+      "delivery": {
+        "role": "harness",
+        "env": "JIRA_API_TOKEN",
+        "presentation": "basic"
+      }
+    }
+  },
+  "skill": "oce-jira",
+  "skillSha256": "2c6da6f6f441ab4d9ff26e56c894501ffea33e540c193745ff9eb18df62e4107",
+  "executable": "jira",
+  "version": "1.7.0",
+  "sourceCommit": "79067e2422df10e59f310bd6fd4979f43a1df0e7",
+  "configFile": "config.yml",
+  "configSha256": "0908400713ba6d98c0ae436fdd18b928d911dca0c5128647d1ab8bcc550d87ee",
+  "artifacts": {
+    "linux-amd64": {
+      "url": "https://github.com/ankitpokhrel/jira-cli/releases/download/v1.7.0/jira_1.7.0_linux_x86_64.tar.gz",
+      "archiveSha256": "b5e0ba4804f3f11f92c483d9a6ea9ebccec1c735cd2e12b0440cab9d7afd626a",
+      "binarySha256": "bcbfef936edb88af257a8635408441b744352b0e113e083ea9d82bc2b7f5bda0"
+    },
+    "linux-arm64": {
+      "url": "https://github.com/ankitpokhrel/jira-cli/releases/download/v1.7.0/jira_1.7.0_linux_arm64.tar.gz",
+      "archiveSha256": "80aa3cc02790892b29e1580a8e49eb49a6550815b362c5ef8c05aea1dee73a95",
+      "binarySha256": "fa2f011f4afa46eceda847fb8f90ff743343d9b8ef0e12ebf2ffe044996daa68"
+    }
+  },
+  "runtimeDirectory": "/usr/local/lib/oce/plugins/jira"
+}

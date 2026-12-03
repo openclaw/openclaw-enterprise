@@ -356,6 +356,10 @@
                         "label": "OpenClaw Plugins"
                       },
                       {
+                        "page": "guides/integrations/jira-cli",
+                        "label": "Jira Cloud"
+                      },
+                      {
                         "page": "guides/topics/plugins-configure",
                         "label": "Configure"
                       }

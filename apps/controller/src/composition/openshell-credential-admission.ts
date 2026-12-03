@@ -75,6 +75,40 @@ export const supportsOpenShellCredentialDeployment: NonNullable<
   ) {
     return false;
   }
+  const basicBindings = policy.bindings.filter(
+    ({ projection }) => projection.authorizationStyle === "basic",
+  );
+  if (basicBindings.length > 0) {
+    if (!sandbox.supportsPreCredentialHttpsRequestGuard()) {
+      return false;
+    }
+    const injections = new Map(
+      policy.injectionPolicies.map(({ bindingRef, allowedRequests }) => [
+        bindingRef,
+        allowedRequests,
+      ]),
+    );
+    if (
+      basicBindings.some((binding) => {
+        const requests = injections.get(binding.bindingRef);
+        return (
+          binding.consumer.kind !== "plugin" ||
+          !requests?.length ||
+          requests.some(
+            (request) =>
+              !("binary" in request) ||
+              !request.binary.startsWith("/") ||
+              request.ports.length !== 1 ||
+              request.ports[0]?.from !== 443 ||
+              request.ports[0]?.to !== 443 ||
+              request.requestPolicy?.type !== "http",
+          )
+        );
+      })
+    ) {
+      return false;
+    }
+  }
   try {
     const { credentialRoutes } = compileOpenShellCredentialPolicy(
       policy,

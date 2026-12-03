@@ -644,6 +644,9 @@ const credentialDeploymentShape = Type.Object(
           projection: Type.Object(
             {
               environment: Type.String({ pattern: "^[A-Za-z_][A-Za-z0-9_]*$" }),
+              authorizationStyle: Type.Optional(
+                Type.Union([Type.Literal("bearer"), Type.Literal("basic")]),
+              ),
             },
             strictDeploymentShape,
           ),
@@ -685,6 +688,9 @@ function validCredentialDeployment(
         (binding.consumer.sourceId !== binding.sourceRef.id ||
           credentialSourceConsumers.has(binding.consumer.sourceId)))
     ) {
+      return false;
+    }
+    if (binding.projection.authorizationStyle === "basic" && binding.consumer.kind !== "plugin") {
       return false;
     }
     bindings.add(binding.bindingRef);

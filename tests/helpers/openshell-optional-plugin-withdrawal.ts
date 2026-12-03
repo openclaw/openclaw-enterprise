@@ -61,6 +61,46 @@ function endpoints(policy: unknown) {
   return networkEntries(policy).map(({ endpoint }) => endpoint);
 }
 
+// kubectl exec starts outside the native worker's environment. Read the worker's
+// generated configuration and issued placeholder inside the same Sandbox so the
+// direct CLI checks exercise real package and request policy behavior.
+const jiraCliProbe = String.raw`
+const fs = require("node:fs");
+const path = require("node:path");
+const { spawnSync } = require("node:child_process");
+const [site, binary, ...args] = process.argv.slice(1);
+const configPath = path.join(process.env.OPENCLAW_NODE_STATE_DIR, "openclaw.json");
+const vars = JSON.parse(fs.readFileSync(configPath, "utf8")).env?.vars ?? {};
+for (const name of ["JIRA_SERVER", "JIRA_LOGIN", "JIRA_AUTH_TYPE", "JIRA_CONFIG_FILE"]) {
+  if (typeof vars[name] !== "string" || vars[name].trim() === "") {
+    throw new Error("The native worker lacks a required Jira setting.");
+  }
+}
+const markers = new Set();
+for (const pid of fs.readdirSync("/proc").filter((name) => /^[0-9]+$/.test(name))) {
+  try {
+    const entries = fs.readFileSync("/proc/" + pid + "/environ", "utf8").split("\0");
+    const marker = entries.find((entry) => entry.startsWith("JIRA_API_TOKEN="))?.slice(15);
+    if (/^openshell:resolve:env:s[0-9a-f]{64}_JIRA_API_TOKEN$/.test(marker ?? "")) {
+      markers.add(marker);
+    }
+  } catch (error) {
+    if (error.code !== "ENOENT" && error.code !== "EACCES") throw error;
+  }
+}
+if (markers.size !== 1) throw new Error("The native worker lacks one issued Jira placeholder.");
+const result = spawnSync(binary, args, {
+  env: { ...process.env, ...vars, ...(site && { JIRA_SERVER: site }), JIRA_API_TOKEN: [...markers][0] },
+  encoding: "utf8",
+  timeout: 20_000,
+});
+if (result.error || result.status !== 0) {
+  process.stderr.write("Jira CLI request failed.\n");
+  process.exit(13);
+}
+process.stdout.write(result.stdout);
+`;
+
 export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): Promise<void> {
   assert.ok(
     databaseUrl,
@@ -131,7 +171,9 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
   };
   // Route only the synthetic MCP provider through an isolated CONNECT receiver. No
   // external service should ever receive this package's fabricated account or calls.
-  const peer = await startImportedMcpEndpoint(t, fixture.kubectl, gatewayImage);
+  const peer = await startImportedMcpEndpoint(t, fixture.kubectl, gatewayImage, { jira: true });
+  const jiraFixture = peer.jira;
+  assert.ok(jiraFixture);
   const peerUrl = new URL(peer.url);
   const { controller, createApp, inject, state, principal } = await createPostgresAgentApp(t, {
     label: "native-optional-plugin",
@@ -139,8 +181,9 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
     appOptions: { nativeAdminGatewayApiKey: async () => gateway.apiKey },
   });
   const google = managedCliInstalls.find(({ id }) => id === "occ-plugin:google@1.0.0");
+  const jira = managedCliInstalls.find(({ id }) => id === "occ-plugin:jira@1.0.0");
   const slack = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.0");
-  assert.ok(google && slack);
+  assert.ok(google && jira && slack);
   const ports = [{ from: 443, to: 443 }];
   const modelGrant = {
     id: "model",
@@ -166,6 +209,15 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
   const backend = asRecord((startup.backend as unknown[])[0])!;
   const sandbox = asRecord(asRecord(drivers.sandbox)?.configuration)!;
   const sandboxKubernetes = asRecord(sandbox.kubernetes)!;
+  // This mixed release exercises several native plugins in one worker. Match
+  // the OpenShell Pod and Compute budgets so model turns can complete.
+  configuration.drivers.compute.configuration.resources.agent.limits.memory = "3Gi";
+  Object.assign(configuration.drivers.compute.configuration.resources.namespace.quota, {
+    "limits.memory": "10Gi",
+  });
+  const agentLimits = asRecord(asRecord(sandboxKubernetes.agentResources)?.limits);
+  assert.ok(agentLimits);
+  agentLimits.memory = "3Gi";
   Object.assign(drivers, {
     plugin: [{ id: "occ-plugin", configuration: {} }],
   });
@@ -181,6 +233,8 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
       modelGrant,
       independent,
       { id: "google", binary: google.binaryPath, host: "*.googleapis.com", ports },
+      { id: "jira", binary: jira.binaryPath, host: jiraFixture.host, ports },
+      { id: "jira-other-site", binary: jira.binaryPath, host: jiraFixture.wrongHost, ports },
       { id: "slack", binary: slack.binaryPath, host: slack.endpoint.host, ports },
       { id: "imported", binary: slack.binaryPath, host: peerUrl.hostname, ports },
     ],
@@ -343,8 +397,42 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
     },
     201,
   );
+  const jiraTemplate = await request(
+    "POST",
+    "/connection-templates",
+    {
+      namespaceId: namespace.id,
+      displayName: "Jira CLI operations",
+      mode: "static",
+      destinations: [
+        ...["GET", "POST", "PUT"].flatMap((method) =>
+          ["/rest/api/2/**", "/rest/api/3/**", "/rest/agile/1.0/**"].map((path) => ({
+            method,
+            host: jiraFixture.host,
+            port: 443,
+            path,
+          })),
+        ),
+        { method: "DELETE", host: jiraFixture.host, port: 443, path: "/rest/api/2/**" },
+      ],
+    },
+    201,
+  );
+  const jiraSource = await request(
+    "POST",
+    base + "/credential-sources",
+    {
+      name: "Jira",
+      type: "static",
+      connectionTemplateId: jiraTemplate.id,
+      secret: jiraFixture.token,
+    },
+    201,
+  );
   const googleSlot = google.credentials.account;
-  assert.ok(googleSlot);
+  if (!googleSlot || googleSlot.delivery.presentation !== "bearer" || !("issuer" in googleSlot)) {
+    throw new Error("The reviewed Google slot must use Bearer delivery.");
+  }
   const scopes = ["https://www.googleapis.com/auth/gmail.modify"];
   const gmail = { host: "gmail.googleapis.com", port: 443, path: "/gmail/v1/users/me/messages" };
   const templateSettings = {
@@ -402,6 +490,16 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
     t.signal,
   );
   const values = createHarnessConfiguration("openclaw", modelName);
+  Object.assign(values, {
+    env: {
+      vars: {
+        JIRA_SERVER: "https://" + jiraFixture.host,
+        JIRA_LOGIN: jiraFixture.login,
+        JIRA_AUTH_TYPE: "basic",
+        JIRA_CONFIG_FILE: "/usr/local/lib/oce/plugins/jira/config.yml",
+      },
+    },
+  });
   Object.assign(values.gateway, {
     auth: { ...nativeAdminGatewayAuth(), password: values.gateway.auth.password },
     allowRealIpFallback: true,
@@ -443,6 +541,14 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
           credentials: { account: googleSource.id },
         },
       },
+      [jira.id]: {
+        enabled: true,
+        driverPolicy: {
+          releaseSha256: jira.releaseSha256,
+          site: "https://" + jiraFixture.host,
+          credentials: { account: jiraSource.id },
+        },
+      },
       [slack.id]: {
         enabled: true,
         driverPolicy: {
@@ -463,7 +569,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
     view.revisions.findRevision(namespace.id, agent.id, revision.id),
   );
   assert.ok(admitted?.credentialDeployment);
-  assert.equal(admitted.credentialDeployment.bindings.length, 4);
+  assert.equal(admitted.credentialDeployment.bindings.length, 5);
   const customBinding = admitted.credentialDeployment.bindings.find(
     (binding) => binding.sourceRef.id === customSource.id,
   );
@@ -518,7 +624,268 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
     revision: admitted,
   });
   const submit = (method: string, path: string, body: unknown) => inject(method, path, body, app);
-  // Keep all three results visible, even if another runtime check fails.
+  const cliForPod = (pod: string, site: string | undefined, ...args: string[]) =>
+    fixture.kubectl(
+      "exec",
+      "-n",
+      tenantNamespace,
+      pod,
+      "-c",
+      "agent",
+      "--",
+      "node",
+      "-e",
+      jiraCliProbe,
+      "--",
+      site ?? "",
+      jira.binaryPath,
+      ...args,
+    );
+  await t.test("Jira CLI reads and changes work within its selected site and routes", async () => {
+    const pod = await fixture.waitForProviderHarnessPod(tenantNamespace, admitted);
+    const workerName = asRecord(asRecord(pod)?.metadata)?.name;
+    assert.ok(typeof workerName === "string" && workerName.length > 0);
+    const cli = (...args: string[]) => cliForPod(workerName, undefined, ...args);
+    // The executable and Source-backed Basic credential must reach the controlled
+    // receiver from the real Agent Pod before testing its denied requests.
+    const issue = await cli("issue", "view", "QA-1", "--raw");
+    assert.ok(issue.includes(jiraFixture.marker), "the CLI did not return the Jira issue");
+    assert.ok(
+      (await peer.receipts()).some(
+        (row: { provider?: string; method?: string; path?: string; authenticated?: boolean }) =>
+          row.provider === "jira" &&
+          row.method === "GET" &&
+          row.path?.startsWith("/rest/api/3/issue/QA-1") &&
+          row.authenticated,
+      ),
+      "the endpoint did not receive an authenticated issue read",
+    );
+    const search = await cli("issue", "list", "-p", "QA", "-q", "project = QA", "--raw");
+    assert.ok(search.includes(jiraFixture.marker), "the CLI did not return the Jira search result");
+    assert.ok(
+      (await peer.receipts()).some(
+        (row: { provider?: string; method?: string; path?: string; authenticated?: boolean }) =>
+          row.provider === "jira" &&
+          row.method === "GET" &&
+          row.path?.startsWith("/rest/api/3/search/jql?") &&
+          row.authenticated,
+      ),
+      "the endpoint did not receive an authenticated search",
+    );
+    const projects = await cli("project", "list");
+    assert.ok(projects.includes("QA"), "the CLI did not return the Jira project");
+    assert.ok(
+      (await peer.receipts()).some(
+        (row: { provider?: string; method?: string; path?: string; authenticated?: boolean }) =>
+          row.provider === "jira" &&
+          row.method === "GET" &&
+          row.path?.startsWith("/rest/api/2/project") &&
+          row.authenticated,
+      ),
+      "the endpoint did not receive an authenticated project read",
+    );
+    const commandFailed = (error: unknown) =>
+      error instanceof Error && "code" in error && typeof error.code === "number" && error.code > 0;
+    const comment = `QA comment ${randomUUID()}`;
+    const added = await cli("issue", "comment", "add", "QA-1", comment, "--no-input");
+    assert.ok(added.includes("Comment added"), "the CLI did not report a Jira comment");
+    assert.ok(
+      (await peer.receipts()).some(
+        (row: {
+          provider?: string;
+          method?: string;
+          path?: string;
+          authenticated?: boolean;
+          commentBody?: string;
+        }) =>
+          row.provider === "jira" &&
+          row.method === "POST" &&
+          row.path === "/rest/api/2/issue/QA-1/comment" &&
+          row.authenticated &&
+          row.commentBody === comment,
+      ),
+      "the endpoint did not receive the authenticated comment",
+    );
+    const createdSummary = `Created QA ${randomUUID()}`;
+    const created = await cli(
+      "issue",
+      "create",
+      "-p",
+      "QA",
+      "-t",
+      "Task",
+      "-s",
+      createdSummary,
+      "--no-input",
+      "--raw",
+    );
+    assert.equal(JSON.parse(created).key, "QA-2", "the CLI did not create the disposable issue");
+    assert.ok(
+      (await peer.receipts()).some(
+        (row: {
+          provider?: string;
+          method?: string;
+          path?: string;
+          authenticated?: boolean;
+          issueSummary?: string;
+        }) =>
+          row.provider === "jira" &&
+          row.method === "POST" &&
+          row.path === "/rest/api/2/issue" &&
+          row.authenticated &&
+          row.issueSummary === createdSummary,
+      ),
+      "the endpoint did not receive an authenticated issue creation",
+    );
+    const createdIssue = JSON.parse(await cli("issue", "view", "QA-2", "--raw"));
+    assert.equal(createdIssue.fields.summary, createdSummary);
+    const updatedSummary = `Updated QA ${randomUUID()}`;
+    const edited = await cli("issue", "edit", "QA-2", "-s", updatedSummary, "--no-input");
+    assert.ok(edited.includes("Issue updated"), "the CLI did not report an issue edit");
+    assert.ok(
+      (await peer.receipts()).some(
+        (row: {
+          provider?: string;
+          method?: string;
+          path?: string;
+          authenticated?: boolean;
+          issueSummary?: string;
+        }) =>
+          row.provider === "jira" &&
+          row.method === "PUT" &&
+          row.path === "/rest/api/2/issue/QA-2" &&
+          row.authenticated &&
+          row.issueSummary === updatedSummary,
+      ),
+      "the endpoint did not receive an authenticated issue edit",
+    );
+    const updatedIssue = JSON.parse(await cli("issue", "view", "QA-2", "--raw"));
+    assert.equal(updatedIssue.fields.summary, updatedSummary);
+    const deleted = await cli("issue", "delete", "QA-2");
+    assert.ok(deleted.includes("removed"), "the CLI did not report an issue deletion");
+    assert.ok(
+      (await peer.receipts()).some(
+        (row: { provider?: string; method?: string; path?: string; authenticated?: boolean }) =>
+          row.provider === "jira" &&
+          row.method === "DELETE" &&
+          row.path === "/rest/api/2/issue/QA-2" &&
+          row.authenticated,
+      ),
+      "the endpoint did not receive an authenticated issue deletion",
+    );
+    await assert.rejects(cli("issue", "view", "QA-2", "--raw"), commandFailed);
+    const otherPathBefore = (await peer.receipts()).length;
+    await assert.rejects(
+      cliForPod(
+        workerName,
+        "https://" + jiraFixture.host + "/outside",
+        "issue",
+        "view",
+        "QA-1",
+        "--raw",
+      ),
+      commandFailed,
+    );
+    assert.equal(
+      (await peer.receipts())
+        .slice(otherPathBefore)
+        .some((row: { provider?: string }) => row.provider === "jira"),
+      false,
+    );
+    const wrongSiteBefore = (await peer.receipts()).length;
+    await assert.rejects(
+      cliForPod(workerName, "https://" + jiraFixture.wrongHost, "issue", "view", "QA-1", "--raw"),
+      commandFailed,
+    );
+    assert.equal(
+      (await peer.receipts())
+        .slice(wrongSiteBefore)
+        .some((row: { provider?: string }) => row.provider === "jira"),
+      false,
+    );
+  });
+  await t.test("the Agent uses the selected Jira skill to read and change an issue", async () => {
+    // The active revision can precede Envoy accepting its chat route. The direct
+    // CLI proof above stays independent of this routing prerequisite.
+    await waitFor(
+      "Agent chat route acceptance",
+      async () => {
+        const routes = asRecord(
+          JSON.parse(
+            await fixture.kubectl("get", "httproutes", "-n", tenantNamespace, "-o", "json"),
+          ),
+        )?.items;
+        assert.ok(Array.isArray(routes));
+        const chatRoute = routes.map(asRecord).find((route) => {
+          const name = asRecord(route?.metadata)?.name;
+          return typeof name === "string" && name.startsWith("chat-");
+        });
+        const parents = asRecord(chatRoute?.status)?.parents;
+        return Array.isArray(parents) &&
+          parents.some((parent) => {
+            const conditions = asRecord(parent)?.conditions;
+            return (
+              Array.isArray(conditions) &&
+              conditions.some(
+                (condition) =>
+                  asRecord(condition)?.type === "Accepted" &&
+                  asRecord(condition)?.status === "True",
+              )
+            );
+          })
+          ? true
+          : undefined;
+      },
+      { timeoutMs: 180_000, intervalMs: 500 },
+    );
+    const beforeTurn = (await peer.receipts()).length;
+    const jiraResult = await performImportedTurn(
+      "Use the exec tool to run jira issue view QA-1 --raw. Return the command output.",
+      agent.id,
+      submit,
+    );
+    assert.ok(
+      (await peer.receipts())
+        .slice(beforeTurn)
+        .some(
+          (row: { provider?: string; method?: string; path?: string; authenticated?: boolean }) =>
+            row.provider === "jira" &&
+            row.method === "GET" &&
+            row.path?.startsWith("/rest/api/3/issue/QA-1") &&
+            row.authenticated,
+        ),
+      "the Agent did not issue an authenticated Jira read",
+    );
+    assert.ok(jiraResult.includes(jiraFixture.marker), "the Agent did not return the Jira issue");
+    const agentComment = `Agent QA comment ${randomUUID()}`;
+    const beforeWrite = (await peer.receipts()).length;
+    const commentResult = await performImportedTurn(
+      `Use the exec tool to run jira issue comment add QA-1 '${agentComment}' --no-input. Return the command output.`,
+      agent.id,
+      submit,
+    );
+    assert.ok(commentResult.includes("Comment added"), "the Agent did not report a Jira comment");
+    assert.ok(
+      (await peer.receipts())
+        .slice(beforeWrite)
+        .some(
+          (row: {
+            provider?: string;
+            method?: string;
+            path?: string;
+            authenticated?: boolean;
+            commentBody?: string;
+          }) =>
+            row.provider === "jira" &&
+            row.method === "POST" &&
+            row.path === "/rest/api/2/issue/QA-1/comment" &&
+            row.authenticated &&
+            row.commentBody === agentComment,
+        ),
+      "the Agent did not issue the authenticated Jira comment",
+    );
+  });
+  // Keep independent runtime results visible, even if another check fails.
   await t.test("Native MCP call reaches the imported server with its selected credential", () =>
     verifyNativeMcpTurn(peer.receipts, agent.id, submit),
   );
@@ -725,4 +1092,107 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
     "ready",
   );
   assert.equal((await request("GET", agentPath)).activeRevisionId, revision.id);
+  const jiraBinding = admitted.credentialDeployment.bindings.find(
+    (binding) => binding.sourceRef.id === jiraSource.id,
+  );
+  assert.ok(jiraBinding);
+  await request(
+    "POST",
+    agentPath + "/credential-sources/" + jiraSource.id + "/withdraw",
+    undefined,
+    202,
+  );
+  await waitFor(
+    "Jira Source withdrawal",
+    async () =>
+      (await request("GET", agentPath + "/credential-sources/" + jiraSource.id + "/withdrawal"))
+        .state === "revoked"
+        ? true
+        : undefined,
+    { timeoutMs: 120_000, intervalMs: 500 },
+  );
+  assert.equal(
+    Boolean(
+      await service.getProvider(
+        tenantNamespace,
+        openShellCredentialProviderName(jiraBinding),
+        t.signal,
+      ),
+    ),
+    false,
+  );
+  const oldPod = await fixture.waitForProviderHarnessPod(tenantNamespace, admitted);
+  const oldMetadata = asRecord(asRecord(oldPod)?.metadata);
+  const oldName = oldMetadata?.name;
+  const oldUid = oldMetadata?.uid;
+  assert.ok(typeof oldName === "string" && typeof oldUid === "string");
+  // Agent Sandbox suspends a Sandbox when its Pod is deleted. Use its supported
+  // operating mode to stop and restart the worker, then verify a new Pod UID.
+  await fixture.kubectl(
+    "patch",
+    "sandbox",
+    oldName,
+    "-n",
+    tenantNamespace,
+    "--type=merge",
+    "--patch",
+    JSON.stringify({ spec: { operatingMode: "Suspended" } }),
+  );
+  const readPod = async () => {
+    const raw = await fixture.kubectl(
+      "get",
+      "pod",
+      oldName,
+      "-n",
+      tenantNamespace,
+      "--ignore-not-found=true",
+      "-o",
+      "json",
+    );
+    return raw.trim() ? asRecord(JSON.parse(raw)) : undefined;
+  };
+  await waitFor("worker Pod suspension", async () => ((await readPod()) ? undefined : true), {
+    timeoutMs: 60_000,
+    intervalMs: 500,
+  });
+  await fixture.kubectl(
+    "patch",
+    "sandbox",
+    oldName,
+    "-n",
+    tenantNamespace,
+    "--type=merge",
+    "--patch",
+    JSON.stringify({ spec: { operatingMode: "Running" } }),
+  );
+  const newName = await waitFor(
+    "fresh worker after Jira withdrawal",
+    async () => {
+      const next = await readPod();
+      const metadata = asRecord(next?.metadata);
+      const conditions = asRecord(next?.status)?.conditions;
+      return metadata?.uid !== oldUid &&
+        typeof metadata?.name === "string" &&
+        Array.isArray(conditions) &&
+        conditions.some(
+          (condition) =>
+            asRecord(condition)?.type === "Ready" && asRecord(condition)?.status === "True",
+        )
+        ? metadata.name
+        : undefined;
+    },
+    { timeoutMs: 120_000, intervalMs: 500 },
+  );
+  const beforeWithdrawnRead = (await peer.receipts()).length;
+  await assert.rejects(
+    cliForPod(newName, undefined, "issue", "view", "QA-1", "--raw"),
+    (error: unknown) =>
+      error instanceof Error && "code" in error && typeof error.code === "number" && error.code > 0,
+  );
+  assert.equal(
+    (await peer.receipts())
+      .slice(beforeWithdrawnRead)
+      .some((row: { provider?: string }) => row.provider === "jira"),
+    false,
+  );
 }

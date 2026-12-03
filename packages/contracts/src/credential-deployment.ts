@@ -79,11 +79,19 @@ export interface CredentialDeploymentConfiguration {
 export type CredentialDeploymentReadiness =
   { readonly state: "ready" | "pending" } | { readonly state: "failed"; readonly code: string };
 
+export type CredentialAuthorizationStyle = "bearer" | "basic";
+
+export interface CredentialEnvironmentProjection {
+  readonly environment: string;
+  /** Authorization parsing the Proxy uses when replacing this placeholder. Missing means Bearer. */
+  readonly authorizationStyle?: CredentialAuthorizationStyle;
+}
+
 /** The proxy selects and records delivery for each binding inside its own implementation. */
 export interface DeploymentCredentialBinding {
   readonly sourceRef: CredentialSourceReference;
   readonly bindingRef: string;
-  readonly projection: { readonly environment: string };
+  readonly projection: CredentialEnvironmentProjection;
   readonly consumer:
     | {
         readonly kind: "plugin";

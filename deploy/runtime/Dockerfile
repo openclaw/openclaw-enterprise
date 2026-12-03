@@ -492,6 +492,9 @@ RUN --mount=type=secret,id=build-ca,required=false \
 
 COPY apps/controller/plugins/oce-google-workspace/skills/ /usr/local/lib/oce/plugins/google/skills/
 COPY apps/controller/plugins/oce-google-workspace/ai.openclaw.oce/release.json /usr/local/lib/oce/plugins/google/release.json
+COPY apps/controller/plugins/oce-jira/skills/ /usr/local/lib/oce/plugins/jira/skills/
+COPY apps/controller/plugins/oce-jira/ai.openclaw.oce/release.json /usr/local/lib/oce/plugins/jira/release.json
+COPY apps/controller/plugins/oce-jira/config.yml /usr/local/lib/oce/plugins/jira/config.yml
 
 RUN --mount=type=secret,id=build-ca,required=false \
     --mount=type=bind,source=deploy/runtime/google/install-gog.mts,target=/tmp/install-gog.mts \
@@ -500,6 +503,14 @@ RUN --mount=type=secret,id=build-ca,required=false \
     if [ -f /run/secrets/build-ca ]; then export CURL_CA_BUNDLE=/run/secrets/build-ca; fi; \
     mkdir -p /usr/local/lib/oce/plugins/google/bin; \
     node /tmp/install-gog.mts /usr/local/lib/oce/plugins/google "linux-${TARGETARCH:-amd64}" /usr/local/lib/oce/plugins/google/bin /tmp/download-pinned.sh
+
+RUN --mount=type=secret,id=build-ca,required=false \
+    --mount=type=bind,source=deploy/runtime/jira/install-jira.mts,target=/tmp/install-jira.mts \
+    --mount=type=bind,source=scripts/ci/download-pinned.sh,target=/tmp/download-pinned.sh \
+    set -eu; \
+    if [ -f /run/secrets/build-ca ]; then export CURL_CA_BUNDLE=/run/secrets/build-ca; fi; \
+    mkdir -p /usr/local/lib/oce/plugins/jira/bin; \
+    node /tmp/install-jira.mts /usr/local/lib/oce/plugins/jira "linux-${TARGETARCH:-amd64}" /usr/local/lib/oce/plugins/jira/bin /tmp/download-pinned.sh
 
 COPY apps/controller/plugins/ /usr/local/lib/oce/plugin-catalog/
 COPY deploy/runtime/managed-runtime-audit/ /app/oce-plugins/oce-runtime-audit/

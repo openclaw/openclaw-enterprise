@@ -268,6 +268,7 @@ import { startChannelTimer } from "../channel-preparation-timing.ts";
 import { ComputeLifecycleDispatcher } from "../lifecycle-hooks.ts";
 import {
   importedMcpInstall,
+  managedCliWorkerEnvironment,
   managedInstalls,
   managedMcpCredentialBinding,
   managedSelectionsForImportedReleases,
@@ -3471,14 +3472,19 @@ function nativeRuntimeSnapshot(revision: AgentRevision): NativeRuntimeSnapshot |
   if (revision.harness.id !== "openclaw" || revision.harness.mode !== "dedicated") {
     return undefined;
   }
+  const workerEnvironment = managedCliWorkerEnvironment(
+    revision.plugins?.plugins,
+    revision.configuration,
+  );
   return {
-    configuration: JSON.stringify(
-      nativeRuntimeConfiguration(
+    configuration: JSON.stringify({
+      ...nativeRuntimeConfiguration(
         revision.configuration,
         preparationSettingError,
         revision.harnessAuth.method,
       ),
-    ),
+      ...(Object.keys(workerEnvironment).length > 0 && { env: { vars: workerEnvironment } }),
+    }),
   };
 }
 

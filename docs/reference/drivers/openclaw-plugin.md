@@ -24,10 +24,11 @@ and runtime configuration when an Agent revision starts.
 | -------------------------------- | ------------------------- | --------------------------------------------------------------------------------------- |
 | Embedded OpenClaw                | `occ-plugin:diffs`        | Native `diffs` tool from `@openclaw/diffs@2026.8.2`.                                    |
 | Dedicated OpenClaw on Kubernetes | `occ-plugin:google@1.0.0` | Google Workspace skill in the Gateway and `gog` CLI on the worker.                      |
+| Dedicated OpenClaw on Kubernetes | `occ-plugin:jira@1.0.0`   | Jira Cloud skill in the Gateway and `jira` CLI on the worker.                           |
 | Dedicated OpenClaw on Kubernetes | `occ-plugin:slack@1.0.0`  | Hosted Slack MCP server at `https://mcp.slack.com/mcp`.                                 |
 | Dedicated OpenClaw on Kubernetes | `occ-import:<digest>`     | [Namespace release](../namespace-plugin-releases.md) with skills or hosted MCP servers. |
 
-Bundled dedicated entries come from the reviewed [managed package index](../../../apps/controller/plugins/marketplace.json). Google Workspace and Slack can be selected together. The complete Agent policy vocabulary belongs to the [Agent plugin reference](../agent-plugins.md).
+Bundled dedicated entries come from the reviewed [managed package index](../../../apps/controller/plugins/marketplace.json). Google Workspace, Jira, and Slack can be selected together. The complete Agent policy vocabulary belongs to the [Agent plugin reference](../agent-plugins.md).
 
 ## Lifecycle
 
@@ -49,7 +50,11 @@ Dedicated OpenClaw reads bundled material from the controller and runtime images
 It resolves imported releases from the Agent’s Namespace by digest. Compute prepares the Google skill and worker CLI, or the Slack
 worker MCP server and selected tool filter. TokenService resolves each admitted
 Source and the selected Proxy supplies its credential under the Sandbox policy.
-Delivery through a running Plugin Agent still requires qualification. See
+For a connected Jira CLI, the Driver validates `JIRA_SERVER`, `JIRA_LOGIN`,
+`JIRA_AUTH_TYPE`, and `JIRA_CONFIG_FILE` in the Agent Configuration. Compute copies
+these values into the dedicated worker Configuration. The API token reaches the
+worker only as a Source-backed placeholder. Delivery through a running Plugin Agent
+still requires qualification. See
 [Credential Sources](../credential-sources.md).
 
 Kubernetes stores the native OpenClaw installation registry in the Agent-owned
@@ -103,12 +108,13 @@ Managed package settings use a separate scope:
 | `plugins.<id>.enabled`                | boolean      | Required    | Enables or disables the selected package.                                                                                                                |
 | `plugins.<id>.driverPolicy`           | object       | Optional    | Omit to install without an account. A connected package requires the current `releaseSha256` and `credentials.account`, the selected `cs_...` Source ID. |
 | `plugins.<id>.driverPolicy.toolNames` | string array | Optional    | Slack only. Exact upstream tool names; omission selects none. Globs are rejected.                                                                        |
+| `plugins.<id>.driverPolicy.site`      | string       | Jira only   | Exact `https://<site>.atlassian.net` origin. Must equal `env.vars.JIRA_SERVER`. See [Jira setup](../../guides/integrations/jira-cli.md).                 |
 | `plugins.<id>.tools.<name>.approval`  | string       | Optional    | Slack only, for a selected tool: `all_actions` requests human approval for each native call; `none` adds no approval. Omission adds none.                |
 | `pluginApprovers`                     | array        | Optional    | Agent-wide Slack reviewers for plugin approval prompts; see [Slack approver users](../agent-plugins.md#slack-approver-users).                            |
 
 For imported packages, see [per-server selection](../namespace-plugin-releases.md#hosted-mcp-servers).
 Select the release digest and eligible Source from Agent plugin capabilities.
-Google Workspace uses an OAuth Source with a matching Google Template. Slack
+Google Workspace uses an OAuth Source with a matching Google Template. Jira uses a static Source under a `static` Template; the Jira Plugin declares Basic authorization while the Template limits its exact HTTP routes. Slack
 accepts a static bearer or OAuth Source whose Template permits the MCP request
 to `https://mcp.slack.com/mcp`. Loading tools requires Source authorization
 and API connectivity to the MCP server. See [Connection Templates](../connection-templates.md)
@@ -133,6 +139,7 @@ and [Agent Source grants](../credential-sources.md#bind-a-source-to-an-agent).
   [configuration checks](../../guides/topics/plugins-configure.md#before-you-start).
 - Google Workspace uses a CLI, not MCP, and supports package enablement and an
   optional credential slot. It has no per-operation approval policy.
+- Jira Cloud uses the pinned `jira-cli` for its supported read and write commands. Its Basic Source is limited by the selected site, Connection Template, executable, method, and API path. The OCE request guard rejects plaintext before credential substitution; deployment fails if the selected Gateway does not register the required guard. The token stays with TokenService and the Credential Proxy. CLI calls have no per-command approval; account permissions and Template destinations set their scope. The Console cannot configure its site policy or create its Basic Template in this release.
 - Slack advertises only selected tools; the worker limit is 128 MCP tools. A
   generated alias must fit within 64 characters. An approval prompt identifies
   the server and tool but omits arguments. A script with the credential can
@@ -149,13 +156,13 @@ and [Agent Source grants](../credential-sources.md#bind-a-source-to-an-agent).
 
 ## Troubleshooting
 
-| Symptom                                          | First check                                                                                             | Corrective action and expected result                                                                                             |
-| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| Package is missing from the catalog              | Check the selected Harness mode and Driver registration.                                                | Use embedded OpenClaw for Diffs or dedicated OpenClaw on Kubernetes for Google Workspace and Slack; the compatible entry appears. |
-| Account slot is empty or save rejects the source | Check Source grants, release digest, and slot compatibility.                                            | Grant access to an eligible Source and select the account again; save accepts the current release.                                |
-| Slack **Load tools** fails                       | Check API egress, source authorization, token validity, and Slack scopes.                               | Repair the failing prerequisite and reload; the server's tool list appears.                                                       |
-| Slack tool is absent                             | Check `driverPolicy.toolNames` and the deployed revision.                                               | Select the exact upstream name and deploy; the worker advertises it.                                                              |
-| An approval-required deployment fails            | Check native Slack plugin overrides and the packaged managed MCP policy.                                | Remove conflicting overrides or use a matching runtime image; startup can prepare the policy.                                     |
-| Diffs save or startup fails                      | Check `plugins.enabled`, `plugins.allow`, `plugins.deny`, `plugins.entries.diffs`, and tool deny rules. | Remove the conflicting setting or deselect Diffs; admission and startup accept the configuration.                                 |
+| Symptom                                          | First check                                                                                             | Corrective action and expected result                                                                                                    |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Package is missing from the catalog              | Check the selected Harness mode and Driver registration.                                                | Use embedded OpenClaw for Diffs or dedicated OpenClaw on Kubernetes for Google Workspace, Jira, and Slack; the compatible entry appears. |
+| Account slot is empty or save rejects the source | Check Source grants, release digest, and slot compatibility.                                            | Grant access to an eligible Source and select the account again; save accepts the current release.                                       |
+| Slack **Load tools** fails                       | Check API egress, source authorization, token validity, and Slack scopes.                               | Repair the failing prerequisite and reload; the server's tool list appears.                                                              |
+| Slack tool is absent                             | Check `driverPolicy.toolNames` and the deployed revision.                                               | Select the exact upstream name and deploy; the worker advertises it.                                                                     |
+| An approval-required deployment fails            | Check native Slack plugin overrides and the packaged managed MCP policy.                                | Remove conflicting overrides or use a matching runtime image; startup can prepare the policy.                                            |
+| Diffs save or startup fails                      | Check `plugins.enabled`, `plugins.allow`, `plugins.deny`, `plugins.entries.diffs`, and tool deny rules. | Remove the conflicting setting or deselect Diffs; admission and startup accept the configuration.                                        |
 
 For longer recovery procedures, see [Configure Agent plugins](../../guides/topics/plugins-configure.md) and [deployment status](../agents.md#deployment-status).
