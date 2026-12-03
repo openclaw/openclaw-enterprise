@@ -19,6 +19,15 @@ export function registerLauncherStateCases() {
     );
   });
 
+  test("k3d get reports an unavailable field without printing incomplete demo state", async (context) => {
+    await assert.rejects(
+      runLauncher(context, "docker", ["get", "agent-id"], {
+        demoContents: '{"agentId":"agt_demo","gatewayPassword":"synthetic-marker"',
+      }),
+      { code: 1, stdout: "", stderr: "k3d: demo field 'agent-id' is unavailable\n" },
+    );
+  });
+
   test("k3d copy sends sensitive values only to the clipboard", async (context) => {
     const password = await runLauncher(context, "docker", ["copy", "occ-password"]);
     assert.equal(password.stdout, "Copied occ-password to the clipboard.\n");
@@ -39,7 +48,12 @@ export function registerLauncherStateCases() {
     test(`k3d copy leaves the clipboard untouched for a ${reason} demo`, async (context) => {
       await assert.rejects(
         runLauncher(context, "docker", ["copy", "occ-password"], { demoContents }),
-        { stderr: "k3d: demo field 'occ-password' could not be copied\n" },
+        {
+          code: 1,
+          stdout: "",
+          stderr:
+            "k3d: demo password is unavailable; start ./scripts/k3d and wait for it to report readiness\nk3d: demo field 'occ-password' could not be copied\n",
+        },
       );
     });
   }
@@ -47,7 +61,7 @@ export function registerLauncherStateCases() {
   test("k3d copy propagates a clipboard failure after reading the password", async (context) => {
     await assert.rejects(
       runLauncher(context, "docker", ["copy", "occ-password"], { clipboardFails: true }),
-      /demo field 'occ-password' could not be copied/,
+      { code: 1, stdout: "", stderr: "k3d: demo field 'occ-password' could not be copied\n" },
     );
   });
 
@@ -88,7 +102,12 @@ export function registerLauncherStateCases() {
   test("k3d copy requires a Harness flag when multiple demos are active", async (context) => {
     await assert.rejects(
       runLauncher(context, "docker", ["copy", "occ-password"], { ambiguousDemo: true }),
-      /multiple active k3d demos have passwords/,
+      {
+        code: 1,
+        stdout: "",
+        stderr:
+          "k3d: multiple active k3d demos have passwords; pass --harness codex or --harness openclaw\nk3d: demo field 'occ-password' could not be copied\n",
+      },
     );
   });
 

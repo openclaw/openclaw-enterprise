@@ -501,7 +501,10 @@ if [ "$action" = "copy" ]; then
       }
       password = value;
     }
-    if (password === undefined) process.exit(1);
+    if (password === undefined) {
+      console.error("k3d: demo password is unavailable; start ./scripts/k3d and wait for it to report readiness");
+      process.exit(1);
+    }
     process.stdout.write("ready\n");
     process.stdout.write(password);
   ' "$demo_key" "${demo_files[@]}" | {
@@ -710,7 +713,13 @@ read_demo_field() {
   # shellcheck disable=SC2016
   node -e '
     const { readFileSync } = require("node:fs");
-    const value = JSON.parse(readFileSync(process.argv[1], "utf8"))[process.argv[2]];
+    let value;
+    try {
+      value = JSON.parse(readFileSync(process.argv[1], "utf8"))[process.argv[2]];
+    } catch {
+      // Parser diagnostics can include unrelated passwords from the demo file.
+      process.exit(1);
+    }
     if (typeof value !== "string" || value.length === 0) process.exit(1);
     process.stdout.write(`${value}\n`);
   ' "$demo_file" "$1"
