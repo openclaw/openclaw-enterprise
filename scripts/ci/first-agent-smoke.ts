@@ -132,10 +132,19 @@ async function smoke() {
     ]),
   );
   let diagnosticStack: (LocalSetup & Partial<SmokeStack>) | undefined;
-  // Run parallel audit checks to completion so every branch appears in the timing
-  // report, then fail immediately at the end of the group.
-  async function settleAll(operations: readonly (() => Promise<void>)[]) {
-    const results = await Promise.allSettled(operations.map((operation) => operation()));
+  // Run every audit check to completion so each appears in the timing report.
+  async function settleAll(
+    operations: readonly (() => Promise<void>)[],
+    { sequential = false } = {},
+  ) {
+    const results: PromiseSettledResult<void>[] = [];
+    if (sequential) {
+      for (const operation of operations) {
+        results.push(...(await Promise.allSettled([operation()])));
+      }
+    } else {
+      results.push(...(await Promise.allSettled(operations.map((operation) => operation()))));
+    }
     const errors = results.filter((result) => result.status === "rejected");
     if (errors.length > 0) {
       throw new Error(errors.map(({ reason }) => String(reason)).join("\n"));
@@ -191,7 +200,9 @@ async function smoke() {
     const readCodexAudit = codexReader.readAudit;
     const readEmbeddedAudit = embeddedReader.readAudit;
     let linkedEventId: string | undefined;
-    await settleAll([
+    // Both readers modify IAM grants in this Namespace. A concurrent grant can block
+    // the other reader's audit requests, so finish each check before starting the next.
+    const initialAuditChecks = [
       () =>
         smokeStep("codex-chat", async () => {
           const first = await checkLinkedChat(
@@ -222,7 +233,8 @@ async function smoke() {
           );
           await expectPersistedRuntimeAudit(stack, embedded.revisionId, await readEmbeddedAudit());
         }),
-    ]);
+    ];
+    await settleAll(initialAuditChecks, { sequential: true });
     await smokeStep("public-read", () => publicReadTurn(stack, codex, reader));
     const retiredRevision = await smokeStep("reader-retirement", () =>
       proveRetirement(stack, codex, control, reader, proofResults, retirementNotices),
