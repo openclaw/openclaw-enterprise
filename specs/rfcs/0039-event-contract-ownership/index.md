@@ -8,7 +8,7 @@ author: kevinlin-openai
 
 - **ID:** RFC-0039
 - **Created:** 2026-11-06
-- **Last updated:** 2026-12-01
+- **Last updated:** 2026-12-03
 - **RFC PR:** [#4974](https://github.com/openclaw/openclaw-enterprise/pull/4974)
 - **Related:** [Platform audit](../0013-platform-audit/index.md), [production observability](../0012-production-observability.md), [platform design](../../../docs/design.md#implementation-status).
 - **Plan:** [Control-plane audit coverage](../../plans/0039-event-contract-ownership.md)
@@ -18,8 +18,9 @@ author: kevinlin-openai
 Extend OpenClaw Enterprise's (OCE) existing `AuditEvent` to record required
 control-plane and Agent activity. Keep diagnostic logs separate, persist event
 metadata through State in PostgreSQL, and reference optional protected content.
-This is **M0: event contract and ownership**. It proposes four decisions; it does
-not implement collection, grant access or introduce infrastructure.
+This decision defines event ownership. The Milestone 4 revision changes delivery
+guarantees for new operations and adds optional content capture. It does not
+claim that every runtime exposes each observation.
 
 ## Motivation
 
@@ -40,8 +41,9 @@ compliance APIs, without copying their infrastructure or schemas.
 ### 1. Separate logs from required events
 
 Diagnostic logs explain component behavior. Their level, sampling and external
-backend remain configurable. Required events record facts durably and cannot be
-disabled by log level or sampled away. Keep the Collector's content filters.
+backend remain configurable. Required event types cannot be disabled by log level or sampled away. Delivery
+is best effort for new operations: an audit failure can leave evidence missing.
+Keep the Collector's content filters.
 
 The event's registered `kind` and `action` determine its schema, producer,
 required fields and access policy. Producers cannot choose whether a required
@@ -148,47 +150,47 @@ image, a missing trusted signal and a qualified producer through the reader.
 
 ### 3. Reuse State and PostgreSQL
 
-State owns durable metadata and transactional append. OCC composes the producers
-and authorized readers. Use the existing PostgreSQL deployment initially; select
-tables, indexes and capacity limits in delivery plans. M0 adds no broker, storage
-product or Driver method.
+State owns durable metadata and protected content in the existing PostgreSQL
+deployment. OCC and runtime producers deliver observations in bounded background
+queues. No audit-only wait, insert, quota, or failed disclosure record may stop,
+roll back, or change an otherwise permitted operation. Authorization, approval,
+claim ownership, effect receipts, duplicate-execution prevention, and required
+business state remain authoritative and can still refuse work. A database outage
+can stop work that needs the database for its own purpose.
 
-Preserve these requirements:
+This revises the M1–M3 rules for new operations. Historical transactional
+records and `openclaw.runtime.tool_attempt.admitted` retain their original,
+stronger meaning. New tool permission observations use
+`agent.tool_attempt.authorized`; they do not assert durable admission or execution.
+API and chat admission records describe observed authorization or relay admission,
+not a durable prerequisite. State changes and evidence no longer commit together.
 
-- Commit OCC state changes and required evidence in the same transaction.
-- Require authenticated, execution-bound runtime producers. Establish scope at
-  ingestion; payload fields and Pod labels are not authentication.
-- Persist required admission evidence before executing an action. Stop admitting
-  such actions when durable recording is unavailable. Continue denying
-  unauthorized access and report the audit outage independently.
-- Preserve an event's identity across delivery retries. Identical duplicates are
-  harmless; conflicting reuse of an identity is rejected. Append later outcomes
-  and corrections rather than rewriting recorded facts.
-- Record intent before external effects. A timeout or uncertain commit cannot
-  prove success or justify automatic repetition of the effect.
-- Declare observation boundaries and expose missing evidence. Define limits and
-  recovery before enablement; “every request” does not include traffic the
-  instrumented listener never observes.
-
-External log/export outages must not stop locally durable recording while its
-capacity remains available. State and export owners must settle retention versus
-pending delivery in M5; this is not an unlimited-backlog guarantee.
+Authenticate producers and establish exact scope before accepting evidence. Keep
+stable event IDs across bounded retries; reject conflicting identity reuse. A
+retry may repeat delivery of evidence, never the user effect. Report queue pressure,
+writer failures, and known gaps independently of the ledger. After recovery, append
+a gap observation with only known times and counts. Volatile queues can lose data
+on process failure; do not imply complete coverage.
 
 ### 4. Protect content separately
 
-Prompts, responses, tool payloads and channel content are optional protected
-content, referenced from events. Capture defaults off. Installation policy
-controls permitted Namespace overrides; record the effective policy. Credentials
-remain excluded, including from free-text metadata.
+One opt-in capture setting covers supported prompts, model responses, tool inputs
+and outputs, and channel messages together. Capture defaults off. Installation
+policy controls permitted Namespace overrides; record the effective policy version.
+Store protected content separately from metadata. Credentials remain excluded,
+including from content and free-text metadata. Capture attachment details only;
+exclude file bytes and access links.
 
 IAM owns exact-resource metadata, content and export permissions. Administrative
-or ordinary Agent access does not implicitly grant conversation access. Audit
-authorized disclosure before releasing evidence. This RFC does not broaden
+or ordinary Agent access does not implicitly grant conversation access. Queue an observation of authorized disclosure; failure to save that observation
+must not deny the permitted read. This RFC does not broaden
 RFC-0013's administrative view or supersede its History/access restrictions.
 
 Every storing milestone must define basic retention, capacity, deletion and
-access rules before enablement. State owns enforcement; content storage and
-cross-store lifecycle decisions belong to M4. Operational export, archive and
+access rules before enablement. State owns enforcement. M4 must define bounded retention and capacity, exact-resource
+content retrieval, and separately authorized audit deletion. Keep deleted Agent
+records by default, including the deleting actor and time, independently of audit
+delivery. Do not remove retained evidence early to make room. Operational export, archive and
 restore behavior belong to M5. Restoring data must not silently restore access to
 deleted or expired content.
 
@@ -217,7 +219,7 @@ Acceptance of M0 is not a claim that comprehensive audit exists.
 | M1        | Complete covered API/worker audit and authorized retrieval; real PostgreSQL commit, denial, abort and failed-append cases.  |
 | M2        | Authenticated OpenClaw and Codex activity; real turns, retries, cancellation, restart and duplicate delivery.               |
 | M3        | Tool/enforcement evidence; allowed, denied, failed and uncertain effects with receipt correlation.                          |
-| M4        | Integration coverage and content storage; capture on/off, separate permissions and content lifecycle.                       |
+| M4        | Asynchronous delivery, generic Agent events, observed messages/channels, protected PostgreSQL content, separate permissions and lifecycle.                       |
 | M5        | Export and collection framework; outage recovery, retention, deletion, archive/restore and gap reporting.                   |
 | M6        | Provider adapters; authorized API collection, late records, interrupted pagination, revocation and verified reconciliation. |
 
@@ -232,7 +234,8 @@ The [Milestone 3 network proposal](network-audit-producer.md) defines how
 the Sandbox Driver registers the source of network decisions. For tool calls,
 extend the enrolled runtime's reporting role to cover requests, local policy
 decisions, approval requests and resolutions, and attempt admissions and results.
-Require durable admission wherever the Gateway plugin can stop a call.
+For new calls, report authorization asynchronously wherever the Gateway plugin can
+observe the actual permission decision.
 The managed MCP policy can stop the node invocation after review. A runtime
 hook can stop the call at the hook. Label each boundary so a reader can
 distinguish permission to proceed from a reported result. The repository and
@@ -243,6 +246,5 @@ Use each service's verified identifiers for correlation.
 
 Extending the existing contract reuses its producers, ownership and persistence.
 A new universal envelope would add translations before there is a second working
-pipeline. Raw Collector export cannot replace transactional evidence or trusted
-attribution. Keep specialized fields with the event families that need them and
+pipeline. Raw Collector export cannot replace scoped event evidence or trusted attribution. Keep specialized fields with the event families that need them and
 choose additional infrastructure only after measuring the delivered workload.

@@ -7,7 +7,7 @@ rfc: ../rfcs/0039-event-contract-ownership/index.md
 - **ID:** RFC-0039
 - **Delivery status:** In progress
 - **Owner:** OCE maintainers
-- **Authority:** [RFC-0039 milestones 1–3](../rfcs/0039-event-contract-ownership/index.md)
+- **Authority:** [RFC-0039 milestones 1–4](../rfcs/0039-event-contract-ownership/index.md)
 - **Source baseline:** `cea7d46c6956c59ba9604a710022159930eb5aa4`
 
 ## Outcome and scope
@@ -18,8 +18,8 @@ authentication, resource changes, and durable worker transitions) and runtime
 activity (Milestone 2: sessions, turns, and model observations reported by
 managed Gateways). Both milestones use the existing `controlPlaneAudit.enabled`
 switch and PostgreSQL ledger. Milestone 3 adds tool execution, policy approvals, network decisions, and
-receipt-linked send authorization. Protected content storage and external export
-belong to later milestones.
+receipt-linked send authorization. Milestone 4 revises audit delivery and adds protected content. External export
+remains outside this plan.
 
 ## Contract and source touchpoints
 
@@ -128,11 +128,50 @@ approval verdict, attempt admission, start, and result under one `toolCallId`.
   preserves the receipt and its authorization on retry
   (`tests/integration/postgres-egress-policy-transaction.test.ts`).
 
+## Milestone 4
+
+For new operations, audit failure must not stop permitted work. The stronger
+transactional and durable-admission guarantees described above are historical
+M1–M3 behavior; they remain the meaning of existing records, not the guarantee
+for new evidence. Keep existing Installation defaults. The frontend ships separately.
+
+1. Revise RFC-0039 and version the Agent event contract. Use generic `agent.*`
+   actions for new activity and retain legacy reader and producer support. Replace
+   durable tool admission with an authorization observation from the actual policy
+   owner. Metadata must never contain raw protected content.
+2. Deliver OCC and runtime evidence through bounded background work with stable
+   IDs, limited retries, independent health, and honest gap reporting. Remove
+   audit-only API, chat, mutation, worker, tool, and disclosure gates. Preserve
+   permission, approval, claim, receipt, and business-state checks. Never repeat
+   an effect to reconstruct evidence.
+3. Add opt-in protected content in existing PostgreSQL, off by default, with
+   Installation policy and permitted Namespace overrides. Capture all supported
+   types together. Enforce credential filtering, size and capacity bounds,
+   retention, and exact-resource metadata/content permissions. Store attachment
+   details only. Define audit deletion authority separately from Agent deletion.
+4. Record actual incoming/outgoing messages, physical model attempts, tool
+   arguments/results, and channel observations only at exposed boundaries. Mark
+   partial or missing output honestly. Identify upstream gaps by runtime and path.
+5. Keep an independent deleted-Agent record with Namespace, deleting actor, time,
+   and disposition. Default to retaining audit data. Add scoped lookup, content,
+   health, policy, retention, and separately authorized deletion APIs for the later UI.
+6. Extend real Agent workflow integration tests through the API, worker, runtime,
+   and PostgreSQL. Prove permitted work proceeds with a full/unavailable audit
+   writer while denied work stays denied; prove scoped reads, capture on/off,
+   expiry/deletion, retry identity, and no repeated user effects. Measure storage
+   contention before selecting quota and retention defaults. Unrun proofs keep M4
+   incomplete.
+
+Exact size, quota, retention, and installation-default proposals remain pending
+review and workload evidence. No export service or customer infrastructure is required.
+
 ## Manual Notes
 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-03: Add Milestone 4 asynchronous evidence and protected-content delivery scope.
 
 - 2026-12-03: Align Milestone 3 verification scope with seven linked MCP rows, embedded OpenClaw and dedicated Codex smoke coverage, local Helm `allow` vs integration `deny`/unbind proofs, and `repository_send` rollback evidence.
 - 2026-12-02 21:00: Align plan scope and Milestone 2 steps with final delivered M1 and M2 coverage.
