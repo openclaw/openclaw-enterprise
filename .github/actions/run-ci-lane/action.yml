@@ -149,6 +149,7 @@ runs:
         inputs.lane != 'docker-model' && inputs.lane != 'logging-collector' &&
         !(inputs.lane == 'repository-credentials-container' && steps.image-mode.outputs.source-build == 'false' && steps.image-mode.outputs.first-agent == 'false') &&
         !startsWith(inputs.lane, 'k3d-fixture-') && !startsWith(inputs.lane, 'k3d-observability') &&
+        inputs.lane != 'keycloak-oidc' &&
         (inputs.runtime-artifact-id == '' || !contains(fromJSON('["images-runtime-startup","images-runtime-startup-2","images-runtime-startup-3"]'), inputs.lane))
       with:
         # GitHub-hosted and Blacksmith runners are per-job VMs, so skip the builder
@@ -172,7 +173,7 @@ runs:
       run: bash scripts/ci/setup-registry-transport.sh "$CI_SELECTED_LANE"
     - name: Enable Kubernetes bridge packet filtering
       id: kubernetes-bridge
-      if: inputs.lane == 'dev-up-k3d' || inputs.lane == 'qa-matrix' || (inputs.lane == 'openshell' || inputs['suite-view'] == 'full-integration') || startsWith(inputs.lane, 'k3d-fixture-') || startsWith(inputs.lane, 'k3d-observability')
+      if: inputs.lane == 'dev-up-k3d' || inputs.lane == 'qa-matrix' || (inputs.lane == 'openshell' || inputs['suite-view'] == 'full-integration') || startsWith(inputs.lane, 'k3d-fixture-') || startsWith(inputs.lane, 'k3d-observability') || inputs.lane == 'keycloak-oidc'
       shell: bash
       run: |
         # k3d nodes share the runner kernel; K3s cannot load absent host modules.
