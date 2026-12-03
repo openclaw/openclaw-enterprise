@@ -34,6 +34,11 @@
       "optionalEnv": ["OCC_TEST_VAULT_CONFIGURATION_FILE"],
       "expectedTests": [
         "OAuth consent creates an owner-bound Source and refreshes it through the TokenService",
+        "manual consent and renewal use the configured HTTPS endpoints",
+        "OAuth renewal retries before dispatch and requires new consent after a lost response",
+        "competing OAuth renewals send one refresh POST even when the issuer returns HTTP 421",
+        "manual consent pins the callback and checks the issuer on success and provider errors",
+        "MCP verifies issuer metadata at consent and renews only at the original allowed endpoint",
         "OAuth callback persists issuer-granted initial scopes and refuses refresh escalation"
       ]
     }

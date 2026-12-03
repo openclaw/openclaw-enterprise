@@ -3,11 +3,14 @@ import type { PostgresQueryClient } from "./postgres-work-queue.ts";
 
 export function postgresPrivateSecretReceipts(
   client: PostgresQueryClient,
+  lockForUpdate = false,
 ): PrivateSecretReceiptRepository {
   return {
     find: async (store, owner) => {
       const { rows } = await client.query(
-        "SELECT created_at, version FROM occ.private_secret_receipts WHERE store_id=$1 AND owner_id=$2",
+        lockForUpdate
+          ? "SELECT created_at, version FROM occ.private_secret_receipts WHERE store_id=$1 AND owner_id=$2 FOR UPDATE"
+          : "SELECT created_at, version FROM occ.private_secret_receipts WHERE store_id=$1 AND owner_id=$2",
         [store, owner],
       );
       const row = rows[0] as { created_at: string; version: number } | undefined;

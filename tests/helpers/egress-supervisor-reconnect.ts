@@ -10,9 +10,9 @@ import type {
   NamespaceId,
   RevisionId,
 } from "../../packages/contracts/src/index.ts";
-import { wirePolicy } from "../../apps/controller/src/drivers/sandbox/openshell-middleware/openshell-wire-policy.ts";
-import { openShellExchangeCapabilities as capabilities } from "../../apps/controller/src/drivers/sandbox/openshell-middleware/openshell-exchange-capabilities.ts";
-import type { OpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import { wirePolicy } from "../../apps/controller/src/drivers/sandbox/openshell/wire-policy.ts";
+import { openShellExchangeCapabilities as capabilities } from "../../apps/controller/src/backends/openshell/supervisor-middleware/exchange-capabilities.ts";
+import type { OpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { connectedReceiptRevision } from "./egress-connected-inputs.mjs";
 import { isChoice, isRecord, readString, record } from "./egress-observation-values.ts";
 import { processIdentity, type ReconnectInput } from "./egress-supervisor-processes.ts";

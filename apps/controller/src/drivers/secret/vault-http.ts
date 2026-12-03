@@ -1,3 +1,4 @@
+import { X509Certificate } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { request } from "node:https";
 import { createSecureContext } from "node:tls";
@@ -6,7 +7,25 @@ import { DependencyUnavailableError } from "@openclaw-enterprise/occ";
 import { asRecord } from "@openclaw-enterprise/utils";
 
 import { currentComputeAbortSignal } from "../compute/operation-context.ts";
-import type { VaultPrivateStoreConfiguration } from "./vault-configuration.ts";
+import {
+  isValidVaultConfiguration,
+  type VaultPrivateStoreConfiguration,
+} from "./vault-configuration.ts";
+
+function validateCertificateBundle(pem: string): void {
+  const certificate =
+    /\s*-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----/y;
+  let end = 0;
+  let matched = certificate.exec(pem);
+  while (matched) {
+    new X509Certificate(matched[0].trim());
+    end = certificate.lastIndex;
+    matched = certificate.exec(pem);
+  }
+  if (end === 0 || pem.slice(end).trim().length > 0) {
+    throw new Error();
+  }
+}
 
 export class VaultResponseError extends DependencyUnavailableError {
   readonly status: number;
@@ -30,20 +49,17 @@ export class VaultHTTP {
 
   static async create(configuration: VaultPrivateStoreConfiguration): Promise<VaultHTTP> {
     try {
-      const origin = new URL(configuration.origin);
-      if (
-        origin.protocol !== "https:" ||
-        origin.origin !== configuration.origin ||
-        origin.username ||
-        origin.password
-      ) {
+      if (!isValidVaultConfiguration(configuration)) {
         throw new Error();
       }
       const ca =
         configuration.caFile === undefined
           ? undefined
           : await readFile(configuration.caFile, "utf8");
-      createSecureContext({ ...(ca === undefined ? {} : { ca }) });
+      if (ca !== undefined) {
+        validateCertificateBundle(ca);
+      }
+      createSecureContext({ minVersion: "TLSv1.2", ...(ca === undefined ? {} : { ca }) });
       return new VaultHTTP(configuration, ca);
     } catch {
       throw new DependencyUnavailableError("Vault private custody TLS configuration is invalid.");
@@ -57,26 +73,38 @@ export class VaultHTTP {
     if (this.login) {
       return this.login;
     }
+    // Shared login runs on its own deadline so one departing caller cannot abort login for peers.
     this.login = (async () => {
       try {
         const config = this.configuration.authentication;
         const jwt = (await readFile(config.jwtFile, "utf8")).trim();
+        const parts = jwt.split(".");
+        if (parts.length !== 3) {
+          throw new Error();
+        }
         const claims = asRecord(
-          JSON.parse(Buffer.from(jwt.split(".")[1] ?? "", "base64url").toString("utf8")),
+          JSON.parse(Buffer.from(parts[1] ?? "", "base64url").toString("utf8")),
         );
         const audiences = Array.isArray(claims?.aud) ? claims.aud : [claims?.aud];
         if (!audiences.includes(config.audience)) {
           throw new Error();
         }
-        const result = await this.send("POST", `auth/${config.mount}/login`, {
-          role: config.role,
-          jwt,
-        });
+        const result = await this.send(
+          "POST",
+          `auth/${config.mount}/login`,
+          {
+            role: config.role,
+            jwt,
+          },
+          undefined,
+          false,
+        );
         const auth = asRecord(result?.auth);
         if (
           typeof auth?.client_token !== "string" ||
           !auth.client_token ||
           typeof auth.lease_duration !== "number" ||
+          !Number.isFinite(auth.lease_duration) ||
           auth.lease_duration <= 0
         ) {
           throw new Error();
@@ -112,7 +140,7 @@ export class VaultHTTP {
       return data;
     } catch (error) {
       if (error instanceof VaultResponseError) {
-        if (error.status === 403) {
+        if (error.status === 403 && this.token?.value === token) {
           this.token = undefined;
         }
         throw error;
@@ -126,8 +154,9 @@ export class VaultHTTP {
     path: string,
     body?: unknown,
     token?: string,
+    followCallerSignal = true,
   ): Promise<Record<string, unknown>> {
-    const parent = currentComputeAbortSignal();
+    const parent = followCallerSignal ? currentComputeAbortSignal() : undefined;
     const signal = AbortSignal.any([AbortSignal.timeout(15_000), ...(parent ? [parent] : [])]);
     signal.throwIfAborted();
     return new Promise((resolve, reject) => {
@@ -137,6 +166,7 @@ export class VaultHTTP {
           method,
           signal,
           ca: this.ca,
+          minVersion: "TLSv1.2",
           rejectUnauthorized: true,
           headers: {
             "Content-Type": "application/json",

@@ -12,7 +12,7 @@ import { initializeSecretDriver } from "../../apps/controller/src/drivers/secret
 import { VaultPrivateSecretStore } from "../../apps/controller/src/drivers/secret/vault.ts";
 import type { VaultPrivateStoreConfiguration } from "../../apps/controller/src/drivers/secret/vault-configuration.ts";
 import { withIndependentComputeAbortSignal } from "../../apps/controller/src/drivers/compute/operation-context.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { databaseUrl, testPool } from "../helpers/postgres-database.mjs";
@@ -167,7 +167,7 @@ test(
         state,
         store,
         controller.resolveConnectionClient.bind(controller),
-        async (grant) => {
+        async ({ grant }) => {
           // Simulate an issuer that rotates the grant just as the initiating waiter departs.
           departingWaiter.abort();
           return {
@@ -233,10 +233,11 @@ test(
       JSON.stringify({ version: randomUUID(), credential: "one" }),
       JSON.stringify({ version: randomUUID(), credential: "two" }),
     ];
-    const raced = await Promise.allSettled(
+    const raced = await Promise.all(
       replacements.map((value) => store.compareAndSwap(ref, original, value)),
     );
-    assert.equal(raced.filter((result) => result.status === "fulfilled" && result.value).length, 1);
+    assert.equal(raced.filter(Boolean).length, 1);
+    assert.equal(raced.filter((value) => !value).length, 1);
     assert.equal((await receipt()).version, 2);
     // Restore through the supported API; no backend version is adopted to recover the losing CAS.
     const updated = await inject("PATCH", `${base}/${source.id}`, { secret: material });

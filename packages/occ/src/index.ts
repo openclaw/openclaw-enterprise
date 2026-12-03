@@ -1,10 +1,14 @@
+export { CONNECTION_CALLBACK_PATH, connectionCallbackPath } from "./oauth-template.ts";
 export { OpenClawController } from "./controller.ts";
 export type { ClientCleanupWarning } from "./credential-client-cleanup.ts";
 export type {
   PrivateSecretReceipt,
   PrivateSecretReceiptRepository,
 } from "./ports/private-secret-receipts.ts";
-export type { LegacyCredentialSourceMetadata } from "./credential-source-metadata.ts";
+export {
+  oauthConsentUpgradeRequired,
+  type LegacyCredentialSourceMetadata,
+} from "./credential-source-metadata.ts";
 export { BOOTSTRAP_DEFAULT_NAMESPACE_NAME } from "./namespace-operations.ts";
 export type { CreateNamespaceInput } from "./namespace-operations.ts";
 export { namespaceCleanupPlan, participantCleanupSkippedDetail } from "./namespace-lifecycle.ts";
@@ -236,6 +240,8 @@ export {
   TransientDependencyError,
   WorkClaimLostError,
   AgentAuditDisclosureUnavailableError,
+  AgentAuditRevisionUnavailableError,
+  AgentChatAccessUnavailableError,
   AuditAppendUnavailableError,
   PostgresCommitOutcomeUnknownError,
 } from "./errors.ts";
@@ -372,8 +378,13 @@ export type {
   RepositorySessionRepository,
   RepositoryStandingApproval,
 } from "./ports/repository-sessions.ts";
-export { PostgresCertificateRejectedError, PostgresPlatformState } from "./state/postgres-state.ts";
+export {
+  appendReceiptAuthorization,
+  PostgresCertificateRejectedError,
+  PostgresPlatformState,
+} from "./state/postgres-state.ts";
 export type {
+  GatewayRuntimeAuditGrant,
   PersistedNativeIAMState,
   PostgresClient,
   PostgresPlatformStateOptions,

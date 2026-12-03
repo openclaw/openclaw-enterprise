@@ -36,6 +36,7 @@ import { createKubernetesClientConfiguration } from "../../kubernetes/client.ts"
 import { kubernetesRequest } from "../../kubernetes/request.ts";
 import { VaultPrivateSecretStore } from "../vault.ts";
 import {
+  isValidVaultOrigin,
   vaultPrivateStoreSchema,
   type VaultPrivateStoreConfiguration,
 } from "../vault-configuration.ts";
@@ -199,22 +200,17 @@ export class KubernetesSecretDriver implements SecretDriver {
           new ConfigurationValidationError([{ path, code: "INVALID_FORMAT", message }]),
       );
 
-      if (configuration.privateSecrets !== undefined) {
-        const origin = configuration.privateSecrets.configuration.origin;
-        try {
-          const url = new URL(origin);
-          if (url.protocol !== "https:" || url.origin !== origin || url.username || url.password) {
-            throw new Error();
-          }
-        } catch {
-          return [
-            {
-              path: "/privateSecrets/configuration/origin",
-              code: "INVALID_FORMAT",
-              message: "Use an HTTPS origin without credentials, a path, query, or fragment.",
-            },
-          ];
-        }
+      if (
+        configuration.privateSecrets !== undefined &&
+        !isValidVaultOrigin(configuration.privateSecrets.configuration.origin)
+      ) {
+        return [
+          {
+            path: "/privateSecrets/configuration/origin",
+            code: "INVALID_FORMAT",
+            message: "Use an HTTPS origin without credentials, a path, query, or fragment.",
+          },
+        ];
       }
       return [];
     } catch (error) {

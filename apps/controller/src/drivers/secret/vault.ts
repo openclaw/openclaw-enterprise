@@ -122,7 +122,7 @@ export class VaultPrivateSecretStore implements PrivateSecretStore {
       !version ||
       !data ||
       !isDeepStrictEqual(data.owner, { installationId: ref.installationId, id: ref.id }) ||
-      version?.version !== metadata.current_version ||
+      version.version !== metadata.current_version ||
       version.destroyed !== false ||
       version.deletion_time !== ""
     ) {
@@ -146,11 +146,36 @@ export class VaultPrivateSecretStore implements PrivateSecretStore {
     return actual.createdAt === expected?.createdAt && actual.version === expected.version;
   }
 
-  private async write(ref: PrivateSecretRef, cas: number, data: Record<string, unknown>) {
-    const result = await this.http.call("POST", this.path("data", ref), {
-      options: { cas },
-      data: { owner: { installationId: ref.installationId, id: ref.id }, ...data },
-    });
+  private async write(
+    ref: PrivateSecretRef,
+    cas: number,
+    data: Record<string, unknown>,
+    allowCasConflict: true,
+  ): Promise<Awaited<ReturnType<VaultPrivateSecretStore["live"]>> | undefined>;
+  private async write(
+    ref: PrivateSecretRef,
+    cas: number,
+    data: Record<string, unknown>,
+    allowCasConflict?: false,
+  ): Promise<Awaited<ReturnType<VaultPrivateSecretStore["live"]>>>;
+  private async write(
+    ref: PrivateSecretRef,
+    cas: number,
+    data: Record<string, unknown>,
+    allowCasConflict = false,
+  ) {
+    let result: Record<string, unknown>;
+    try {
+      result = await this.http.call("POST", this.path("data", ref), {
+        options: { cas },
+        data: { owner: { installationId: ref.installationId, id: ref.id }, ...data },
+      });
+    } catch (error) {
+      if (allowCasConflict && error instanceof VaultResponseError && error.status === 400) {
+        return undefined;
+      }
+      throw error;
+    }
     if (result.version !== cas + 1) {
       refuse();
     }
@@ -235,19 +260,18 @@ export class VaultPrivateSecretStore implements PrivateSecretStore {
         return false;
       }
       await this.settings(live.metadata);
-      try {
-        const next = await this.write(ref, live.receipt.version, { value });
-        if (next.receipt.createdAt !== live.receipt.createdAt) {
-          refuse();
-        }
-        await receipts.save(this.storeId, this.owner(ref), next.receipt);
-        return true;
-      } catch (error) {
-        if (expected !== undefined && error instanceof VaultResponseError && error.status === 400) {
-          return false;
-        }
-        throw error;
+      const next =
+        expected !== undefined
+          ? await this.write(ref, live.receipt.version, { value }, true)
+          : await this.write(ref, live.receipt.version, { value });
+      if (!next) {
+        return false;
       }
+      if (next.receipt.createdAt !== live.receipt.createdAt) {
+        refuse();
+      }
+      await receipts.save(this.storeId, this.owner(ref), next.receipt);
+      return true;
     });
   }
 
@@ -289,7 +313,7 @@ export class VaultPrivateSecretStore implements PrivateSecretStore {
         !versions ||
         Object.entries(versions).some(
           ([version, value]) =>
-            Number(version) < live.receipt.version && asRecord(value)?.destroyed !== true,
+            Number(version) !== live.receipt.version && asRecord(value)?.destroyed !== true,
         )
       ) {
         refuse();

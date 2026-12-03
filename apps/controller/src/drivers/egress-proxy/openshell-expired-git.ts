@@ -6,8 +6,8 @@ import type {
   OpenShellProviderDesiredIdentity,
   OpenShellSandboxProviderStatus,
   OpenShellSandboxResponse,
-} from "../sandbox/openshell-gateway-client.ts";
-import { OpenShellAdmissionLimitError } from "../sandbox/openshell-gateway-errors.ts";
+} from "../../backends/openshell/gateway-client.ts";
+import { OpenShellAdmissionLimitError } from "../../backends/openshell/gateway-errors.ts";
 import type { OpenShellPreparedGitInstalled as Git } from "./openshell-prepared-git-provider.ts";
 import type { OpenShellGitExpiry, OpenShellGitRouteStore } from "./openshell-git-route-store.ts";
 

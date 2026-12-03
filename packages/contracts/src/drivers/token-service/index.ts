@@ -40,6 +40,11 @@ export type GitHubAppClientSecretInstance = CredentialClientSecretOwner & {
 export type CredentialClientSecretInstance =
   OAuthClientSecretInstance | GitHubAppClientSecretInstance;
 
+/** Endpoint approval belongs to registration and stays fixed when the secret rotates. */
+export type CredentialClientSecretRegistration =
+  | (OAuthClientSecretInstance & { readonly allowedTokenUrls: readonly string[] })
+  | GitHubAppClientSecretInstance;
+
 /** A credential store instance retains its identity across ordinary restarts and redeployments. */
 export interface TokenServiceSourceInstance<
   Ref extends CredentialSourceReference = CredentialSourceReference,
@@ -141,6 +146,7 @@ export interface TokenServiceDeviceAuthorizationContext {
   readonly harnessId: string;
 }
 
+/** A ready poll has finished external enrollment. Its Source may still await OCC publication. */
 export type TokenServiceDeviceAuthorizationResult =
   | { readonly status: "pending" }
   | { readonly status: "ready"; readonly source: OAuthCredentialSource };
@@ -152,7 +158,7 @@ export interface TokenServiceDriver extends Omit<Driver, "capability"> {
   readonly clientScopes: TokenServiceClientScopes;
   /** Identify the store without writing material. Supply recoverClientSecret for these reservations. */
   prepareClientSecret?(
-    client: CredentialClientSecretInstance,
+    client: CredentialClientSecretRegistration,
     secret: string,
     signal: AbortSignal,
     /** Locked placement for a Namespace-scoped Client. */
@@ -160,7 +166,7 @@ export interface TokenServiceDriver extends Omit<Driver, "capability"> {
   ): Promise<Readonly<Record<string, string>>>;
   /** Write to the reserved store. Return the receipt unless the Client itself determines its address. */
   registerClientSecret(
-    client: CredentialClientSecretInstance,
+    client: CredentialClientSecretRegistration,
     secret: string,
     signal: AbortSignal,
   ): Promise<Readonly<Record<string, string>> | void>;
@@ -196,6 +202,11 @@ export interface TokenServiceDriver extends Omit<Driver, "capability"> {
     beforeCreate: () => Promise<void>,
     signal: AbortSignal,
   ): Promise<TokenServiceDeviceAuthorizationResult>;
+  /**
+   * After external OAuth enrollment succeeds, a Driver may return a persisted
+   * registering Source. OCC publishes it with the audit event and any owner
+   * binding. Keep delivery disabled until the stored Source is ready.
+   */
   createSource(input: SourceRegistrationInput, signal: AbortSignal): Promise<CredentialSource>;
   updateSource(
     source: TokenServiceSourceInstance,

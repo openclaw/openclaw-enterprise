@@ -453,6 +453,7 @@ export function registerAdvisoryCases(repo: string) {
       if (diagnostic) {
         assert.match(result.stderr, diagnostic, reason);
       }
+      return result;
     }
     for (const path of [
       "tests/integration/unregistered.test.ts",
@@ -515,7 +516,21 @@ export function registerAdvisoryCases(repo: string) {
       run(event([keycloak]), "pull_request", { GITHUB_SHA: head }),
       "Wrong checkout SHA",
     );
-    await assertRefused(run(event([model], { baseSha: head })), "Wrong event base");
+    const mismatch = await assertRefused(
+      run(event([model], { baseSha: head })),
+      "Wrong event base",
+    );
+    assert.ok(
+      mismatch.stdout.includes(
+        `::error title=PR merge parent mismatch::checkout=${sha} event_base=${head} event_head=${head} parent_count=2 first_parent=${base} second_parent=${head}`,
+      ),
+    );
+    const malformed = await assertRefused(
+      run(event([model], { baseSha: "invalid\n::notice::untrusted" })),
+      "Malformed event base",
+    );
+    assert.match(malformed.stdout, /event_base=invalid /);
+    assert.doesNotMatch(malformed.stdout, /::notice::untrusted/);
     // Full selection must reject an empty manifest; focused selection requires its fixed file.
     const notKeycloak = (path: string) => !path.includes("keycloak");
     for (const [lane, labels, keep, reason] of [

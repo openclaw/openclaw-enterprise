@@ -14,6 +14,7 @@ import { isManagedTokenServiceSource } from "./credential-source-metadata.ts";
 import {
   isName,
   normalizeInitialWorkspaceFiles,
+  normalizeOpenClawConfigEnvironmentKey,
   normalizeWorkspaceDefaultsId,
   type Agent,
   type AgentNetworkProxy,
@@ -61,6 +62,7 @@ import type { ControllerTransactions } from "./controller-transactions.ts";
 import { normalizeGatewayManagedMode, validExecutionMode } from "./agent-provisioning.ts";
 import {
   AGENT_NAME_CONFLICT,
+  AgentCredentialSourceBindingError,
   AgentDeletingError,
   ConfigurationGenerationConflictError,
   QualifiedAuthorizationDeniedError,
@@ -253,6 +255,33 @@ export async function refuseTakenAgentName(
 function requireNamespaceAcceptsAgents(namespace: Pick<Namespace, "status">): void {
   if (namespace.status !== "provisioning" && namespace.status !== "ready") {
     throw new ResourceStateConflictError("The Namespace does not accept new Agents.");
+  }
+}
+
+function assertDistinctBindingEnvironments(
+  sources: readonly AgentCredentialSourceBinding[],
+  secretBindings: SecretBindings,
+): void {
+  const names = new Set<string>();
+  for (const key of Object.keys(secretBindings)) {
+    names.add(key);
+    for (const normalized of normalizeOpenClawConfigEnvironmentKey(key)) {
+      names.add(normalized);
+    }
+  }
+  for (const { environment } of sources) {
+    if (environment === undefined) {
+      continue;
+    }
+    const expanded = [environment, ...normalizeOpenClawConfigEnvironmentKey(environment)];
+    if (expanded.some((name) => names.has(name))) {
+      throw new ResourceStateConflictError(
+        "Credential bindings require distinct environment variables.",
+      );
+    }
+    for (const name of expanded) {
+      names.add(name);
+    }
   }
 }
 
@@ -480,7 +509,7 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
         namespace.id,
         harnessAuth,
       );
-      const sources = await dependencies.credentialAccess.authorizeAgentCredentialSources(
+      const { sources } = await dependencies.credentialAccess.authorizeAgentCredentialSources(
         state,
         principalId,
         namespace.id,
@@ -490,6 +519,7 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
       rejectDraftRepositorySources(sources);
       const agentId = dependencies.nextAgentId();
       const configurationBindings = storedSecretBindings(existingConfiguration.secretBindings);
+      assertDistinctBindingEnvironments(credentialSources ?? [], configurationBindings);
       requireDedicatedGatewaySources(configurationBindings, executionMode);
       await dependencies.authorizeBindings(state, principalId, namespace.id, configurationBindings);
       await authorizeNetworkProxySecret(
@@ -865,17 +895,28 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
       let sources =
         requestedSources === undefined
           ? undefined
-          : await dependencies.credentialAccess.authorizeAgentCredentialSources(
-              state,
-              principalId,
-              namespace.id,
-              requestedSources,
-              auth,
-            );
+          : (
+              await dependencies.credentialAccess.authorizeAgentCredentialSources(
+                state,
+                principalId,
+                namespace.id,
+                requestedSources,
+                auth,
+              )
+            ).sources;
       rejectDraftRepositorySources(sources);
       if (requestedSources === undefined && requestedAuth !== undefined) {
         const retained = agent.credentialSources ?? [];
         assertHarnessSourceListed(retained, requestedAuth);
+        if (
+          requestedAuth?.method === "credential_source" &&
+          retained.find(({ sourceId }) => sourceId === requestedAuth.sourceId)?.environment !==
+            undefined
+        ) {
+          throw new AgentCredentialSourceBindingError(
+            "The Harness authentication credential source cannot specify a custom environment variable.",
+          );
+        }
         // Admission permits a managed TokenService source only as the Harness source, so
         // changing authentication can leave only the previous selection attached incorrectly.
         if (
@@ -902,6 +943,14 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
       // Configuration write (or naming another Configuration) can replace them, so loosening this
       // would not unblock the Agent. SecretBindingDriverError names that fix.
       const secretBindings = storedSecretBindings(configuration.secretBindings);
+      // Deployment checks every variable again, so an update that changes neither the Sources
+      // nor the Configuration is not refused for a Secret binding added to it since.
+      if (requestedSources !== undefined || configurationId !== agent.configurationId) {
+        assertDistinctBindingEnvironments(
+          requestedSources ?? agent.credentialSources ?? [],
+          secretBindings,
+        );
+      }
       requireDedicatedGatewaySources(secretBindings, input.executionMode ?? agent.executionMode);
       await dependencies.authorizeBindings(state, principalId, namespace.id, secretBindings);
       const savedConfiguration = dependencies.savedConfigurationReader(configuration);
@@ -950,13 +999,15 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
       }
       if (plugins !== undefined || sources !== undefined) {
         if (sources === undefined) {
-          sources = await dependencies.credentialAccess.authorizeAgentCredentialSources(
-            state,
-            principalId,
-            namespace.id,
-            agent.credentialSources ?? [],
-            auth,
-          );
+          sources = (
+            await dependencies.credentialAccess.authorizeAgentCredentialSources(
+              state,
+              principalId,
+              namespace.id,
+              agent.credentialSources ?? [],
+              auth,
+            )
+          ).sources;
         }
         const selected = await validatePluginSelection(
           state,

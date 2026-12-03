@@ -24,6 +24,7 @@ Compose/Kubernetes installations. Results gate neither merge nor publication.
 | Manual on `main` with an exact `test_file`         | Jobs that run that file                                                           |
 | Eligible PR with `full-qa`                         | All four groups                                                                   |
 | Eligible PR with only `qa-openshell-compose`       | Compose OpenShell first-Agent job only                                            |
+| Eligible PR with only `qa-openshell-k3d`           | Kubernetes OpenShell first-Agent job only                                         |
 | Eligible PR with `qa-keycloak-installation`        | Keycloak installation shard only                                                  |
 | Eligible PR with `qa-openclaw-model-ui`            | Kubernetes / OpenClaw / `model-ui` only                                           |
 | Push to `main`, when `QA_ADVISORY_ON_PUSH=true`    | QA matrix, native Agent browser and all OpenShell jobs; no local installation job |
@@ -120,6 +121,7 @@ Landlock check, Docker daemon, cluster and private state.
 
 `run-ci-lane` selects each [OpenShell](../../../scripts/ci/test-suites/openshell.json)
 `test-file` separately (`lane: openshell`). `qa-openshell-compose` selects only the first row.
+`qa-openshell-k3d` selects only the last row.
 
 | Test (source)                                                                                              | Coverage                                                                                                                                                                         |
 | ---------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -352,6 +354,12 @@ OCC_TEST_QA_MATRIX=1 node --env-file="$TEST_ENV_FILE" \
 Selected tests and cleanup must pass for the tested commit. Selection records run,
 attempt and SHA. For focused PRs, match `sourceSha` to the merge SHA; its parents
 must match the recorded base then head.
+
+If the parents differ, the selector stops before it creates the test matrix.
+The error shows the checkout SHA, the event’s base and head, and the parent count
+and the first two parent IDs. `invalid` means an ID was missing or malformed.
+Check both refs. A rerun keeps the original SHA and ref. If the source changed,
+use a fresh pull request event for the intended commits.
 
 Focused Keycloak requires both manifest cases and cleanup to pass. Focused OpenClaw
 requires one `kubernetes/OpenClaw` `matrix.json` cell with only `model-ui`, passing
