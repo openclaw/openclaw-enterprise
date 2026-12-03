@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: 2026-12-02
-last_updated_session: authoring-run/ebdb9166-ab24-4ed8-985c-14955ce8f653
+last_updated_session: authoring-run/4c353aea-642b-4bb3-bec3-a8cbf0b97de6
 ---
 
 # Credential source lifecycle flow
@@ -61,9 +61,9 @@ OCC checks `credential_source:create` and validates the Static Template, if any.
 
 OpenShell TokenService enforces the [size limit](../reference/credential-sources/managed-static.md#preview-openshell-custody) before importing profiles or changing Providers.
 
-The deprecated legacy Proxy still exposes a separate [protected metadata Source](../reference/credential-sources/protected-repository-metadata.md). Credential 1.0 retires it; ordinary metadata reads have only a Sandbox network rule.
+Ordinary metadata reads need only a Sandbox network rule. The [protected metadata Source](../reference/credential-sources/protected-repository-metadata.md) is deprecated.
 
-After [Template consent](connection-templates.md#3-authorize-the-account-in-the-browser), TokenService saves the grant, [original Template version and client](../reference/credential-sources.md#read-and-list-sources).
+After [consent](connection-templates.md#3-authorize-the-account-in-the-browser), TokenService stores the grant. [Source metadata](../reference/credential-sources.md#read-and-list-sources) keeps the original Template version and Client. [Reconnect](../reference/connection-templates.md#reconnect-an-incompatible-grant) if that version lacks configuration.
 
 #### Device authorization and configuration
 
@@ -89,9 +89,9 @@ OCC checks each Source’s readiness, owner, Namespace and permissions for the c
 
 For [model requests](../reference/credential-sources/managed-static.md#native-model-requests), OCC checks the destination against the preset or Static Template. Saved grants and derived requests must fit the Installation ceiling.
 
-[Direct bindings](../reference/credential-sources.md#bind-a-source-to-an-agent) require a Sandbox and a Static Template or verified manual OAuth Template with explicit methods and DNS hosts on port 443. OCC rejects reserved `credentialSources[].environment` names and collisions with Secret bindings or normalized Configuration variables, including aliases. OCC uses the Source ID to identify the consumer. For OpenShell, HTTP rules replace the port grant for one executable per destination. Whole-Agent Sandboxes use `subject: "agent"`. The built-in OpenShell and Strands Box Drivers refuse direct delivery.
+[Direct bindings](../reference/credential-sources.md#bind-a-source-to-an-agent) require a Sandbox and a Static Template or configured manual OAuth Template with explicit methods and DNS hosts on port 443. OCC rejects reserved `credentialSources[].environment` names and collisions with Secret bindings or normalized Configuration variables, including aliases. OCC uses the Source ID to identify the consumer. For OpenShell, HTTP rules replace the port grant for one executable per destination. Whole-Agent Sandboxes use `subject: "agent"`. The built-in OpenShell and Strands Box Drivers refuse direct delivery.
 
-[OpenShell](../../apps/controller/src/composition/openshell-credential-admission.ts) rejects ambiguous or unsupported policies. It permits `HEAD` under a Plugin `GET` rule. A static Template or a manual OAuth Template with `methods` must cover `HEAD` on that host, port and full path.
+OCC saves the integration’s [credential header](../reference/drivers/credential-proxy.md#properties) on each approved request and keeps the network grants separate. [OpenShell](../../apps/controller/src/composition/openshell-credential-admission.ts) rejects ambiguous or unsupported policies. It permits `HEAD` under a Plugin `GET` rule. A Static Template or a manual OAuth Template with `methods` must cover `HEAD` on that host, port and full path.
 
 OCC rechecks all model, Plugin and direct Template versions together. A mismatch returns `409`. After the final Template read, OCC rechecks the selected Drivers before asking State to create the revision. [PostgreSQL State](../../packages/occ/src/state/postgres-state.ts) locks every frozen Template version through commit or returns `409`. The revision saves that version and the exact model POST.
 
@@ -207,6 +207,10 @@ For retry failures, check the audit and `credential.resolution_failed` or `crede
 
 ## Changelog
 
+- 2026-12-02 09:53: Record the credential header on each approved request. (authoring-run/4c353aea-642b-4bb3-bec3-a8cbf0b97de6 - 3b2a2f0955d30ee8745fe484aaa0ae379e05001c)
+
+- 2026-12-02 20:11: Link recovery for incompatible grants. (authoring-run/ecafa18f-a2df-4c9d-aa4b-9563056aed3f - dfa0303238612a9caf9003967edafe0e67b8758c)
+
 - 2026-12-02 09:27: Rename Static Templates. (authoring-run/ebdb9166-ab24-4ed8-985c-14955ce8f653 - 0817674ef5fb62ca19731f4908a84bf5d394abef)
 
 - 2026-12-02 05:32: Recheck selected Drivers after the final Template read. (authoring-run/14ce22b9-3e18-450c-916c-c4604ab75839 - bfaa8b7b8ed6b4e5e476acaf098b5d472ede4f67)
@@ -266,17 +270,5 @@ For retry failures, check the audit and `credential.resolution_failed` or `crede
 - 2026-11-23 16:03: Narrow the broad network grant exception to the unique model grant. (authoring-run/9c98e573-cb4a-4060-a169-eccbce1e83cc - 5ce2820dff8456af43fe2444afae1ae63996ec31)
 
 - 2026-11-23 15:59: Preserve the canonical single-model endpoint during serving recovery. (authoring-run/9c98e573-cb4a-4060-a169-eccbce1e83cc - af8cd7ac6bc79de5ebb104461f212ac3df6e250b)
-
-- 2026-11-23 15:50: Describe staged Agent withdrawal, policy reduction, revocation receipts, and shared Provider retirement. (authoring-run/b7ff67de-4bf2-49de-9896-f5a97e79e49b - 82ab46ced89791f2283c64847c68c68bc54b1c02)
-
-- 2026-11-23 15:48: Record native binding isolation, model authentication, and broad network grant refusals. (authoring-run/9c98e573-cb4a-4060-a169-eccbce1e83cc - 9d2d4df6ffdb04c76d4a1443f1f5aeaad00933d7)
-
-- 2026-11-23 13:39: Describe native aggregate HTTP Plugin delivery and its admission proof boundary. (authoring-run/e1b79e98-189c-4036-9eec-f550acf642b9 - 44e86dc26055e434c3690e8601c66d52e6ef0968)
-
-- 2026-11-23 13:30: Trace canonical static and OAuth Source creation through the selected TokenService and remove the separate association and saved connection. (authoring-run/447bea0a-5c7e-477e-9924-ad4cdb7ab35a - d00c725c9c752dee95ffb33bd0395fa5d49e6929)
-
-- 2026-11-23 08:44: Trace Plugin selection of a Template-associated Source. (authoring-run/82130fc5-2b62-4e13-b10f-9521fbd7b536 - 5dcfdf664)
-
-- 2026-11-23 08:04: Distinguish Template consent from the fixed built-in Codex OAuth preset. (authoring-run/cc0bf76f-7449-4eac-b151-d064ddc9580e - e4a24549373e8e111a15ec6da6b753eca4449646)
 
 Earlier entries are preserved in [credential source lifecycle documentation history](credential-source-lifecycle/history.md).

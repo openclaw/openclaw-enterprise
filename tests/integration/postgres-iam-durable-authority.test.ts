@@ -456,7 +456,7 @@ test(
     );
 
     async function connection(namespaceId: string) {
-      const template = data<{ id: string; current: { version: string } }>(
+      const template = data<{ id: string; current: { redirectUri: string } }>(
         await f.inject("POST", "/connection-templates", {
           namespaceId,
           displayName: "Durable authority fixture",
@@ -476,6 +476,7 @@ test(
           issuer,
           displayName: "Durable public fixture",
           clientId: "durable-" + randomUUID(),
+          allowedTokenUrls: [tokenUrl],
           tokenEndpointAuthMethod: "none",
         }),
         201,
@@ -496,7 +497,8 @@ test(
         complete: () =>
           f.request(
             "GET",
-            "/oauth/callback?" +
+            new URL(template.current.redirectUri).pathname +
+              "?" +
               new URLSearchParams({ state, iss: issuer, code: "fixture-" + randomUUID() }),
           ),
       };
