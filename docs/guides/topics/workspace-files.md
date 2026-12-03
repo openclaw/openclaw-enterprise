@@ -57,16 +57,21 @@ for credential values.
 
 ## If files cannot be loaded or saved
 
-- **Immediately after deployment:** the gateway may still be starting. Confirm
-  OCC selected the expected [version](agent-revisions.md) and its gateway is
-  reachable, then reload. If
-  access stays unavailable, have an operator check
-  [workspace routing](../deploy/workspace-routing.md#agent-workspace-files).
-- **A save has an unknown outcome:** it may have succeeded. Reload the affected
-  file and compare its content with your edit before saving again. A failure
-  for one file does not establish what happened to the others.
-- **The request is rejected:** check that the file is one of the four supported
-  names, your text fits the limit, and you have Agent `operate` permission.
+- **After deployment or a gateway restart:** confirm OCC selected the expected
+  [version](agent-revisions.md) and its gateway is reachable. If a separate node
+  serves the workspace, it may still be reconnecting even when the gateway is
+  Ready. Use **Retry** for the files listed in the notice. If the console says
+  a file could not be reread, it may still show the old text. Copy any edits,
+  then select **Reload** for that file before you continue editing. Compare
+  your copy with the current contents before saving. If access stays
+  unavailable, ask an operator to check [workspace routing](../deploy/workspace-routing.md#troubleshooting).
+- **A save has an unknown outcome:** it may have succeeded. Keep a copy of your
+  edit before you select **Reload** for the affected file. Compare the result
+  with your copy before deciding whether to save again. A failure for one file
+  does not establish what happened to the others.
+- **The request is rejected:** check that the file has one of the four supported
+  names. For a load, check Agent `read` permission. For a save, check Agent
+  `operate` permission and the text size.
 
 For automation, the [workspace file API](../../reference/agents.md#workspace-files)
 documents the paths, limits, and errors.

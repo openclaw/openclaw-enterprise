@@ -28,7 +28,9 @@ with a server-assigned ID. It uses the ordinary Namespace creation path,
 authorizes `create` for the bootstrap Principal through the selected IAM
 Driver, and queues reconciliation in the same transaction as Installation
 state and bootstrap audit. The worker provisions it through the selected
-Compute Driver and transitions it from `provisioning` to `ready`. Bootstrap
+Compute Driver, then runs selected registration setup through the
+[Namespace lifecycle](drivers/namespace-lifecycle.md). It transitions
+from `provisioning` to `ready` only after every participant completes. Bootstrap
 success does not imply infrastructure readiness.
 
 Use `GET /namespaces` to discover the ID. The name does not select Kubernetes'
@@ -39,6 +41,12 @@ Repeated initializer runs preserve existing Namespaces and their resources.
 They do not backfill an existing Installation, recreate a deleted Namespace,
 or overwrite configuration. Additional named Namespaces remain available
 through `POST /namespaces`.
+
+**Search Namespaces** finds readable Namespaces by name or ID, regardless of
+letter case. **Clear search** shows the full readable list. **No matching
+Namespaces** reports an empty search result. A separate message appears when
+you have no readable Namespaces. Back from a Namespace's Agents returns focus
+to that Namespace if it remains visible and readable.
 
 In the console, open **Namespaces → Create Namespace**, enter a unique name,
 and submit. The confirmation offers **Open Agents** for the new scope;
@@ -53,6 +61,12 @@ Creation requires Namespace `create` in the Installation. Reads and deletion
 require the corresponding permission on the exact Namespace. Namespace lists
 authorize each result separately; permission to access one Namespace does not
 reveal another. [Authorization](authorization.md) defines scope and grants.
+When the Installation configuration sets an `ownerRole`, OCC binds the creator
+of a Namespace to that
+[Owner Role](authorization/default-users.md#creators-own-what-they-create)
+across it. Creating a Namespace also writes the
+[configured Group bindings](authorization/default-users.md#how-occ-applies-the-configuration)
+that name it, such as Agent creation in `default`.
 
 `POST /namespaces` accepts a name and returns `201` with a Namespace in
 `provisioning` status. `GET /namespaces` lists authorized Namespaces;
@@ -78,9 +92,13 @@ tenant-local RoleBindings must already be in place; see
 Docker and external Compute Drivers reject this option with
 `409`; ordinary creation without the option remains supported. Creating a
 Configuration in an explicitly selected external Namespace returns
-`409 NAMESPACE_NOT_READY` until worker provisioning completes. Deleting the
-OCC Namespace leaves its tenant markers on the Kubernetes namespace, so
-selecting that namespace again ends `failed` until an operator clears them; see
+`409 NAMESPACE_NOT_READY` until worker provisioning completes. After OCC deletes
+the Namespace, its tenant markers remain on the operator-owned Kubernetes
+namespace. Selecting it again ends in status `failed` while those markers remain. Before
+clearing markers for reuse, verify that all tenant markers present identify the
+same earlier OCC Namespace and that OCC finished deleting that exact Namespace.
+A `202` response or `deleting` status doesn't establish completion. If the
+markers disagree or deletion is unconfirmed, leave them in place. See
 [Namespace admission](security.md#namespace-admission-and-resource-isolation).
 
 The API reports `failed` without a cause. Check the worker's `worker.completed`
@@ -101,7 +119,7 @@ in the Console reads its current status.
 | Status         | Meaning                                                                     |
 | -------------- | --------------------------------------------------------------------------- |
 | `provisioning` | The Namespace exists, but its required runtime infrastructure is not ready. |
-| `ready`        | Its backing Namespace infrastructure has reported ready.                    |
+| `ready`        | Compute and all selected Namespace setup hooks have completed.              |
 | `failed`       | Provisioning encountered a permanent failure.                               |
 | `deleting`     | Authorized deletion has started; new Agents and deployments are rejected.   |
 
@@ -148,6 +166,19 @@ Deleting a tenant preserves its discovered, operator-owned Kubernetes namespace
 and external resources, removing only OCC-owned infrastructure. Driver-owned
 Kubernetes namespaces are deleted normally.
 
+An OCC-owned Namespace recorded as never having run participants (`participants_ran` false)
+skips participant cleanup. Participants run only after the Compute ensure
+completes, so they never ran when that ensure never finished: nothing was
+provisioned outside the OCC-owned backing namespace, which is deleted wholesale.
+This lets an operator delete a Namespace whose tenant RoleBindings were never
+created. An adopted `existingNamespace` keeps full participant cleanup, and so
+does a Namespace whose participants ran (its Compute ensure completed) even if it
+never reached `ready`. Unknown history keeps full cleanup. Migration 0104 marks
+existing Namespaces as having run participants, so a pre-upgrade
+Namespace stuck in `deleting` recovers by granting the tenant RoleBindings and
+repeating `DELETE`, which then completes participant cleanup
+([retry behavior](#failure-semantics-and-limitations)).
+
 A Namespace containing any Agent, Configuration, Preset, service account, Secret,
 or [credential source](credential-sources.md) cannot be deleted and returns
 `409 NAMESPACE_NOT_EMPTY`. The error message lists the kinds that remain and
@@ -165,6 +196,12 @@ Installation default Presets that still match their seeded template do not
 block deletion: the request deletes them (this needs `preset:delete`) and
 audits each one. A renamed or edited default counts as a Preset; delete it with
 `DELETE /namespaces/:namespaceId/presets/:presetId`.
+Remove Connection Templates and have an Installation administrator remove
+registered Credential Clients. Active registrations and retired Clients awaiting
+cleanup also block deletion. For a failed registration that never became visible,
+a Driver can support [cleanup during teardown](drivers/namespace-lifecycle.md).
+OCC keeps the reservation until the Driver confirms removal of the original store.
+
 Agent deletion is asynchronous; wait until each deleted Agent disappears from
 reads before retrying Namespace deletion.
 
@@ -207,13 +244,23 @@ workload is ready.
   `provisioning` or `deleting`. Infrastructure readiness is asynchronous.
 - Teardown that fails permanently, exhausts its retries, or misses the worker's
   convergence deadline leaves the Namespace `deleting`. Correct the cause, for
-  example a stuck Kubernetes finalizer, then have the caller who started
-  deletion repeat `DELETE`. That requeues the teardown and adds an audit event.
-  Another caller receives `403` while the initiator still holds delete
-  permission; once it lost permission (for example, it was offboarded), another
-  permitted caller takes over as the work's actor, audited as `takeover`. The
-  original deadline still applies, so the retried pass succeeds only once the
-  Compute namespace is gone.
+  example a stuck Kubernetes finalizer, then have the deletion work's current
+  actor repeat `DELETE`. This requeues permanently failed work and adds an
+  audit event. Another caller receives `403` while the current actor still
+  has delete permission. If that actor loses permission, another permitted
+  caller can take over by repeating `DELETE`. The audit records the
+  `takeover`. The worker's `worker.completed` line for `namespace.delete` and
+  the lifecycle audit include a bounded `reason` when the failure supplies
+  one, such as a refused Sandbox cleanup. A `KUBERNETES_TENANT_ACCESS_DENIED`
+  hint identifies missing tenant access.
+
+  Retrying does not reset the deadline. At or after the deadline, the worker
+  can still confirm completion. If it reports teardown pending, the work
+  fails permanently again. Preserve the operator-owned Kubernetes
+  namespace. If an earlier tenant's markers block deletion of a later failed
+  selection, follow the [reuse checks](#ownership-and-supported-operations).
+  Only after confirming the earlier tenant's deletion may the operator clear
+  its stale markers. Then retry `DELETE` for the failed selection.
 
 ## Related
 
@@ -226,7 +273,7 @@ workload is ready.
 - [IAM](authorization.md)
 - [Controller configuration](settings.md)
 - [Platform architecture](../design.md)
-- [Namespace lifecycle implementation](../../packages/occ/src/index.ts)
+- [Namespace lifecycle implementation](../../packages/occ/src/namespace-operations.ts)
 - [Local testing](../testing/local.md)
 
 ## Manual Notes
@@ -235,6 +282,8 @@ workload is ready.
 
 ## Changelog
 
+- 2026-11-30 12:00: A Namespace whose participants never ran deletes without participant cleanup; failed delete passes report a bounded reason. (fix-4929)
+- 2026-11-04 12:00: With a configured `ownerRole`, the creator of a Namespace owns it; creating a Namespace writes the configured Group bindings that name it. (claude/session_01HzmRt1DGB79VEnEWHt7PRy)
 - 2026-10-18 21:10: The console names a Namespace's status where Agent creation starts and disables creation only where the API refuses new Agents. (ux-a5)
 - 2026-10-06 18:55: The worker log names why a Namespace failed; the API still does not. (fix-d521)
 - 2026-10-06 18:40: Note that a reused existing namespace fails until its old tenant markers are cleared, that `failed` carries no reason, and that `401` covers service API keys. (dogfood-r38)

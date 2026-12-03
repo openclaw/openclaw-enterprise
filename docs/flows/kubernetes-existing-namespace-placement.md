@@ -1,7 +1,7 @@
 ---
 created: 2026-08-25
-updated: 2026-10-23
-last_updated_session: authoring-run/ee7a6b77-c247-4a57-8aa7-cfc15eb650a5
+updated: 2026-11-23
+last_updated_session: authoring-run/cf4336a8-7bdc-4a0b-bdae-84b275c7b44a
 ---
 
 # Existing Kubernetes Namespace Placement Flow
@@ -19,14 +19,20 @@ in place when their tenant markers and OpenClaw manager label are exact.
 
 - Trigger: `POST /namespaces` with optional `existingNamespace`, subsequent
   worker provisioning or deletion, and Configuration CRUD.
-- `packages/occ/src/index.ts:OpenClawController.createNamespace`
-- `apps/controller/src/worker.ts:ControllerWorker.authorize`
+- `packages/occ/src/namespace-operations.ts:createNamespace`
+- `apps/controller/src/worker.ts:ControllerWorker.authorizeNamespace`
 - `apps/controller/src/drivers/compute/kubernetes/index.ts:KubernetesComputeDriver.ensureNamespace`
 - Assumptions: the operator exclusively dedicates an existing, `Active`
   namespace to its tenant and prepares its external-lifecycle annotation,
   restricted Pod Security labels, and tenant-local RoleBindings before the API
   request. The worker cannot verify foreign-Pod absence. The caller holds both
   Namespace-create and Installation-`administer` authorization.
+
+Before this flow starts, API and worker startup load the Installation YAML and
+Kubernetes Compute validates `resources.namespace.quota`. Counted resources
+must pass the native integer-precision rule: `pods: "1.5"` is refused with a
+quota diagnostic before persistence or namespace operations. CPU `"500m"` and
+whole-count suffixes retain their values. See the [configuration reference](../reference/drivers/kubernetes-compute/configuration.md#images-and-resources).
 
 ## Flow
 
@@ -49,7 +55,7 @@ graph TD
 
 ### 1. Authorize and persist explicit external selection
 
-`packages/occ/src/index.ts:OpenClawController.createNamespace`
+`packages/occ/src/namespace-operations.ts:createNamespace`
 
 `internal/occcli/cli.go:namespaceCommand` checks whether the caller supplied
 `--existing-namespace` before creating its HTTP client. An explicitly supplied
@@ -84,12 +90,27 @@ metadata. Missing targets, termination, foreign ownership or additive policies,
 ambiguous identity, and revoked authorization fail closed without managed
 fallback. A missing worker RoleBinding keeps provisioning pending; a missing
 API RoleBinding instead makes subsequent Configuration operations return `503`.
+`KubernetesComputeDriver.validateConfiguration` checks counted quota precision
+through `resource-quantities.ts:hasIntegerQuotaPrecision` during startup, before
+`ensureNamespace` can copy these values into the ResourceQuota. Invalid counts
+therefore do not enter this adoption phase. This does not validate quota capacity
+or establish that a cluster is reachable.
+
 Compute reconciles its owned quota, limit range, and isolation policies; no
 worker pause, restart, or Installation setting is needed.
 
 `apps/controller/src/drivers/compute/kubernetes/index.ts:KubernetesComputeDriver.networkPolicies`
 renders `allow-dns` with UDP and TCP ports `53` and `5353`, scoped to the
 [configured DNS peer](../reference/drivers/kubernetes-compute/networking-and-isolation.md#networking).
+
+For the separate [preprovisioned Namespace profile](../reference/drivers/kubernetes-compute/preprovisioned-namespace.md),
+`KubernetesComputeDriver.verifyExistingNetworkPolicies` compares admitted specs
+with the declared operator policies before initialization. The operator-owned
+`OpenShellSandboxDriver.ensureNamespaceWorkspace` check uses the same
+`drivers/kubernetes/network-policy.ts:networkPolicySpecToJson` projection on both
+observed and configured specs. It restores the SDK ingress alias and accepts
+omitted empty rule lists only for explicitly selected policy directions. Other
+spec differences still stop preparation; neither check repairs the policy.
 
 ### 3. Colocate Configuration and workload resources
 
@@ -143,13 +164,21 @@ Deleting a failed selection that was never bound to either tenant marker also
 leaves the external namespace untouched; partial or foreign markers fail
 closed. An already-missing namespace counts as deleted. After deleting an
 unclaimed failed tenant, an administrator can correct preparation and retry.
-Previously claimed namespaces cannot be readopted until an operator deliberately
-clears the old `openclaw.dev/namespace` label, `openclaw.dev/namespace-id`
-annotation and, in single-cluster Compute, `openclaw.dev/gateway-namespace`
-label. Deleting a failed selection whose namespace still carries another
-tenant's `openclaw.dev/namespace` label or `namespace-id` annotation fails
-permanently and leaves the Namespace `deleting`; clear those markers, then have
-the initiator repeat `DELETE`. Managed namespaces retain their existing
+
+Retained markers block readoption. If the `openclaw.dev/namespace` label
+or `openclaw.dev/namespace-id` annotation names another tenant, deletion of
+the failed selection fails permanently and its status stays `deleting`.
+
+Preserve the Kubernetes namespace. Before clearing any markers, follow the
+[reuse checks](../reference/namespaces.md#ownership-and-supported-operations).
+All tenant markers present must identify the same earlier OCC Namespace.
+If they disagree or you cannot confirm OCC finished deleting that Namespace,
+leave the markers in place. Otherwise, the operator can clear that Namespace's
+stale label and annotation and, in single-cluster Compute, its
+`openclaw.dev/gateway-namespace` label. Then
+[retry deletion](../reference/namespaces.md#failure-semantics-and-limitations)
+for the failed selection. Completing that retry establishes only that the
+failed selection was deleted. Managed namespaces retain their existing
 complete-deletion lifecycle.
 
 ## Debugging and Verification
@@ -193,6 +222,13 @@ complete-deletion lifecycle.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-11-23 15:30: Verify the marked tenant before retrying a failed selection. (authoring-run/cf4336a8-7bdc-4a0b-bdae-84b275c7b44a - 17c71bd601a523a0606797f89f741dbaa1dc00ce)
+
+- 2026-11-20 19:04: Refresh sources. (authoring-run/8a8bde8b-71de-4de5-80bf-e32f0e335c34 - 220f62d86ceb3dfc6f66dbee7c6f86cda50e5d05)
+- 2026-11-07 22:02: Trace the startup quota precision prerequisite before namespace placement. (authoring-run/0e565cf9-f7ee-4e08-8c3f-e680ea2b0b94 - 9b23338c49448b9fc56d637a53bd0d71ec3be76b)
+
+- 2026-11-06 17:40: Trace admitted empty NetworkPolicy rule lists in both operator-owned checks. (authoring-run/22fe6796-3f06-49bf-bb59-d9ac13bb66f7 - eb1ea7a5a6bf1bc706a41e00246cb795ed8dd703)
 
 - 2026-10-23 17:00: Deletion sweeps orphaned OCE-owned ConfigMaps, ServiceAccounts and, with repository credentials, Secrets. (fix-1400)
 - 2026-10-09 20:19: Refuse an explicitly empty CLI adoption flag before creating a client. (authoring-run/ee7a6b77-c247-4a57-8aa7-cfc15eb650a5 - c4cc1d9f23f9bebac8fd82881561cce48fb4fc6a)

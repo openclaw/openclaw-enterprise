@@ -1,10 +1,12 @@
+import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
+import { openShellWorkspaceProtocol } from "../helpers/openshell-workspace-protocol.ts";
 import assert from "node:assert/strict";
 import type { TestContext } from "node:test";
 import type { SandboxNetworkGrant } from "../../packages/contracts/src/sandbox-policy.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
-import { OpenShellGateway } from "../../apps/controller/src/backends/openshell.ts";
-import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/backend.ts";
+import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 
 export async function createPolicyConsole(
   t: TestContext,
@@ -13,9 +15,9 @@ export async function createPolicyConsole(
 ) {
   const sandboxDriver = new OpenShellSandboxDriver(
     {
-      gateway: { workspaceMode: "operator" },
+      integrationMode: "legacy",
+      gateway: {},
       kubernetes: {
-        runtimeClassName: "openshell-sandbox",
         serviceAccount: { mode: "gatewayConfigured" },
         sandboxDataMount: {
           subPath: "workspace",
@@ -40,7 +42,10 @@ export async function createPolicyConsole(
       backend: {
         id: "openshell",
         drivers: { sandbox: "policy-openshell", credential_gateway: "policy-credentials" },
-        client: new OpenShellGateway({ serviceName: "openshell-gateway" }),
+        client: new OpenShellGateway(
+          { serviceName: "openshell-gateway" },
+          { gatewayClient: completeOpenShellGatewayClient(openShellWorkspaceProtocol()) },
+        ),
       },
     },
   );

@@ -1,12 +1,15 @@
 import {
-  GatewayClient,
+  type GatewayClient,
   GatewayClientRequestError,
   GatewayClientRequestTimeoutError,
-  type GatewayClientOptions,
 } from "@openclaw/gateway-client";
+import { privateGatewayUrl, withPrivateGatewayClient } from "./private-client.ts";
+import { recordWorkspaceNodeObservation } from "./workspace-node-observation.ts";
 import { setTimeout as delay } from "node:timers/promises";
 import { TransientDependencyError } from "@openclaw-enterprise/occ";
-import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
+import { asRecord, isNonEmptyString, isWorkspaceNodeDeviceId } from "@openclaw-enterprise/utils";
+
+export { isWorkspaceNodeDeviceId } from "@openclaw-enterprise/utils";
 
 export interface NodeSetup {
   readonly setupId: string;
@@ -17,9 +20,10 @@ export interface NodeSetup {
 export interface GatewayNodeEnrollment {
   createSetup(url: string, nodeUrl: string, signal: AbortSignal): Promise<NodeSetup>;
   /**
-   * Reads the setup's completion and whether its node is connected. With
-   * `waitMs`, keeps one connection and re-reads until the node is connected or
-   * the time is up, so a node that pairs a moment later is seen at once.
+   * Reads the setup receipt before any node lookup, so its owner can persist
+   * the consumed setup's identity before probing credential possession. With
+   * `waitMs`, keeps one connection and re-reads until either receipt appears
+   * or the time is up.
    * `stopWaiting` ends the wait early, after at least one reading, when it
    * returns true between readings.
    */
@@ -29,6 +33,7 @@ export interface GatewayNodeEnrollment {
     signal: AbortSignal,
     options?: NodeSetupObserveOptions,
   ): Promise<NodeSetupObservation | undefined>;
+  /** Requires the supported commands and a current device-token-authenticated session. */
   isConnected(url: string, deviceId: string, signal: AbortSignal): Promise<boolean>;
 }
 
@@ -39,7 +44,8 @@ export interface NodeSetupObserveOptions {
 
 export interface NodeSetupObservation {
   readonly deviceId: string;
-  readonly connected: boolean;
+  /** Native delivery status describes the server write, not client credential custody. */
+  readonly delivery: "confirmed" | "uncertain";
 }
 
 type GatewayRequest = (
@@ -51,8 +57,6 @@ type GatewayRequest = (
 // One status read per interval while a caller waits for a node to pair.
 export const NODE_SETUP_POLL_MS = 250;
 const GATEWAY_CONNECT_BUDGET_MS = 10_000;
-
-type GatewayHello = Parameters<NonNullable<GatewayClientOptions["onHelloOk"]>>[0];
 
 // The Gateway's route answers these while it converges: 404 until Envoy has the
 // HTTPRoute, 502-504 until it has a ready endpoint for the new Pod.
@@ -179,9 +183,9 @@ export function createGatewayNodeEnrollment(
 }
 
 /**
- * Setup status and node presence over one Gateway connection. Without a wait
- * this is a single read. With one, it re-reads every NODE_SETUP_POLL_MS until
- * the node is connected or `waitMs` has passed, and returns the last reading.
+ * Setup status over one Gateway connection. Without a wait this is a single
+ * read. With one, it re-reads every NODE_SETUP_POLL_MS until
+ * a receipt appears or `waitMs` has passed, and returns the last reading.
  * `stopWaiting`, asked between readings, ends the wait early the same way.
  * Every reading gets the same validation; waiting never relaxes it.
  */
@@ -193,34 +197,36 @@ export async function observeNodeSetup(
   stopWaiting?: () => Promise<boolean>,
 ): Promise<NodeSetupObservation | undefined> {
   const deadline = Date.now() + waitMs;
-  let deviceId: string | undefined;
   for (;;) {
     signal.throwIfAborted();
-    if (deviceId === undefined) {
-      const status = asRecord(await request("device.pair.setupStatus", { setupId }, { signal }));
-      if (status === undefined) {
-        throw new Error("The Gateway returned an invalid setup status.");
-      }
-      // A delivery-uncertain handoff may still have reached the node. Live
-      // presence is observed separately; setup status alone is not readiness.
-      const completion = asRecord(status.completion ?? status.deliveryUncertain);
-      if (completion !== undefined) {
-        if (
-          completion.setupId !== setupId ||
-          completion.access !== "node" ||
-          !isNonEmptyString(completion.deviceId)
-        ) {
-          throw new Error("The Gateway returned an invalid node setup completion.");
-        }
-        deviceId = completion.deviceId;
-      }
+    const status = asRecord(await request("device.pair.setupStatus", { setupId }, { signal }));
+    signal.throwIfAborted();
+    if (status === undefined) {
+      throw new Error("The Gateway returned an invalid setup status.");
     }
-    const observation =
-      deviceId === undefined
-        ? undefined
-        : { deviceId, connected: await isConnected(request, deviceId, signal) };
+    // Validate both present receipts before preferring confirmed completion.
+    // Even a confirmed server write can precede the client's hello receipt.
+    let observation: NodeSetupObservation | undefined;
+    for (const field of ["completion", "deliveryUncertain"] as const) {
+      if (!Object.hasOwn(status, field)) {
+        continue;
+      }
+      const completion = asRecord(status[field]);
+      if (
+        completion === undefined ||
+        completion.setupId !== setupId ||
+        completion.access !== "node" ||
+        !isWorkspaceNodeDeviceId(completion.deviceId)
+      ) {
+        throw new Error("The Gateway returned an invalid node setup completion.");
+      }
+      observation ??= {
+        deviceId: completion.deviceId,
+        delivery: field === "completion" ? "confirmed" : "uncertain",
+      };
+    }
     if (
-      observation?.connected === true ||
+      observation !== undefined ||
       Date.now() + NODE_SETUP_POLL_MS > deadline ||
       (stopWaiting !== undefined && (await stopWaiting()))
     ) {
@@ -241,23 +247,40 @@ async function isConnected(
   deviceId: string,
   signal: AbortSignal,
 ): Promise<boolean> {
+  signal.throwIfAborted();
   const node = asRecord(await request("node.describe", { nodeId: deviceId }, { signal }));
-  if (node?.nodeId !== deviceId || typeof node.connected !== "boolean") {
+  signal.throwIfAborted();
+  if (
+    node?.nodeId !== deviceId ||
+    typeof node.connected !== "boolean" ||
+    typeof node.deviceTokenAuthenticated !== "boolean"
+  ) {
     throw new Error("The Gateway returned an invalid node observation.");
   }
+  if (!node.connected) {
+    recordWorkspaceNodeObservation("disconnected");
+    return false;
+  }
   const commands = Array.isArray(node.commands) ? node.commands : [];
-  return (
-    node.connected &&
-    [
-      "file.fetch",
-      "file.stat",
-      "file.write",
-      "file.create",
-      "dir.list",
-      "workspace.memory",
-      "workspace.skills",
-    ].every((command) => commands.includes(command))
+  const missing = [
+    "file.fetch",
+    "file.stat",
+    "file.write",
+    "file.create",
+    "dir.list",
+    "workspace.memory",
+    "workspace.skills",
+  ].filter((command) => !commands.includes(command));
+  if (missing.length > 0) {
+    throw new Error(`The workspace node is missing required commands: ${missing.join(", ")}.`);
+  }
+  // Bootstrap registration and its server receipt do not prove possession.
+  // Native exposes this fact only for the current open session after checking
+  // the exact device token and its still-current pairing generation.
+  recordWorkspaceNodeObservation(
+    node.deviceTokenAuthenticated ? "accepted" : "connected without device-token authentication",
   );
+  return node.deviceTokenAuthenticated;
 }
 
 async function withGateway<T>(
@@ -267,16 +290,7 @@ async function withGateway<T>(
   operation: (client: GatewayClient, signal: AbortSignal) => Promise<T>,
   waitMs = 0,
 ): Promise<T> {
-  const endpoint = new URL(url);
-  if (
-    endpoint.protocol !== "wss:" ||
-    endpoint.username ||
-    endpoint.password ||
-    endpoint.search ||
-    endpoint.hash
-  ) {
-    throw new Error("Node enrollment requires a private WSS Gateway endpoint.");
-  }
+  privateGatewayUrl(url);
   const apiKey = await readApiKey();
   const budget = AbortSignal.timeout(GATEWAY_CONNECT_BUDGET_MS + waitMs);
   const signal = AbortSignal.any([ownerSignal, budget]);
@@ -296,48 +310,14 @@ async function withGateway<T>(
     }
     return transientGatewayFailure(error) ?? error;
   };
-  let resolveHello!: (hello: GatewayHello) => void;
-  let rejectHello!: (error: unknown) => void;
-  const hello = new Promise<GatewayHello>((resolve, reject) => {
-    resolveHello = resolve;
-    rejectHello = reject;
-  });
-  const abort = () => rejectHello(signal.reason);
-  const client = new GatewayClient({
-    url,
-    clientName: "gateway-client",
-    mode: "backend",
-    role: "operator",
-    deviceIdentity: null,
-    scopes: [],
-    edgeAuthHeaders: { "x-api-key": apiKey },
-    onHelloOk: resolveHello,
-    onConnectError: rejectHello,
-  });
-  signal.addEventListener("abort", abort, { once: true });
   try {
-    try {
-      client.start();
-    } catch (error) {
-      rejectHello(error);
-    }
-    let connected: GatewayHello;
-    try {
-      connected = await hello;
-    } catch (error) {
-      throw failure(error);
-    }
-    if (connected.auth?.role !== "operator" || !connected.auth.scopes?.includes("operator.admin")) {
-      throw new Error("Node enrollment requires the Gateway administrative service identity.");
-    }
-    try {
-      return await operation(client, signal);
-    } catch (error) {
-      throw failure(error);
-    }
-  } finally {
-    signal.removeEventListener("abort", abort);
-    client.stop();
-    await client.stopAndWait({ timeoutMs: 1_000 }).catch(() => undefined);
+    return await withPrivateGatewayClient(url, apiKey, signal, (client, { auth }) => {
+      if (auth?.role !== "operator" || !auth.scopes?.includes("operator.admin")) {
+        throw new Error("Node enrollment requires the Gateway administrative service identity.");
+      }
+      return operation(client, signal);
+    });
+  } catch (error) {
+    throw failure(error);
   }
 }

@@ -1,50 +1,59 @@
 ---
 created: 2026-09-08
-updated: 2026-11-03
-last_updated_session: authoring-run/c005ad62-46dd-4f91-8224-3934bc3dbfe7
+updated: 2026-11-30
+last_updated_session: authoring-run/01a22e6c-47da-7c23-bf64-ba3c02cbc61c
 ---
 
 # Agent Plugin Deployment Flow
 
 ## Overview
 
-An authorized caller saves plugin selections, then deploys. OCC validates and
-snapshots policy, selections, and Driver. Startup resolves metadata, translates
-policy, and prepares the version. Version selection may precede cutover; the
-Harness owns tools and approvals.
+OCC freezes selections, Driver and policy at deployment. The Harness owns tools and approvals.
 
 ## Entry Points
 
 `apps/controller/src/index.ts:createFastifyApp`
 
-- Trigger: Agent create/update with `plugins`, including a Console new-version
-  plugin save, followed by Agent deployment.
-- Assumptions: exact Agent permission, valid selections, compatible trusted
-  PluginDriver, and deployment prerequisites.
+- Trigger: Save `plugins`, then deploy.
+- Requires Agent permission and compatible PluginDriver.
 - Source: [HTTP handlers](../../apps/controller/src/index.ts),
-  [OpenClawController](../../packages/occ/src/index.ts), and
+  [OpenClawController](../../packages/occ/src/controller.ts), and
   [bundled PluginDrivers](../../apps/controller/src/drivers/plugin/index.ts).
 
 ## Flow
 
 ```mermaid
 graph TD
+  U0["Preview and publish a package"] -->|Namespace publish_plugins| U1["Store release by Namespace and digest"]
+  U1 -->|select| A
   D0["Request discovery"] -->|Create| D1["Authorize Agent create"]
   D0 -->|Saved| E0["Authorize Agent read/update"]
   E0 -->|no credential| D6
   E0 -->|bound| E1["Caller and Agent operate"] --> D6
-  E0 -->|credentialSource| D2
-  D1 -->|stored source| D2["Caller source operate"] --> D6["Check PluginDriver support"]
-  D1 -->|token or none| D6
+  E0 -->|managed MCP| M0["Check current Source or verified Agent binding"] --> D5
+  E0 -->|credentialSource| E1
+  D1 -->|stored source or managed connection| D2["Caller Source operate"] --> D6["Select Harness catalog"]
+  D1 -->|no credential| D6
   D6 -->|unsupported| D7["Unsupported"]
-  D6 -->|token or none| D4["Call PluginDriver"]
-  D6 -->|stored| D3["Use stored credential"] --> E3["Recheck source authority"] --> D4
+  D6 -->|credentialless catalog| D4["Call PluginDriver"]
+  D6 -->|TokenService Source| D9["Check Source and owner, then resolve"]
+  D9 -->|success| D10["Recheck authority, source and catalog"]
+  D10 -->|allowed and connected| D4
+  D9 -->|canceled or failed| D12["Stop"]
+  D10 -->|denied or disconnected| D12
   D4 -->|disconnect| D8["Cancel hosted reads"]
-  D4 --> D5["Return safe catalog metadata"]
-  A["Authorize and validate policy"] -->|valid| S["Save Agent selections"]
+  D4 --> D5["Return metadata"]
+  A["Authorize selected Sources and validate slots"] -->|valid| S["Save Agent selections"]
   A -->|unsupported| Y["Reject write"]
-  S --> B["Revalidate and snapshot version"]
-  B --> C["Validate native metadata; grant selected plugins"]
+  S --> B["Resolve current Template and qualify deployment"]
+  B -->|unsupported credential policy| Y
+  B -->|qualified| R["Reconcile saved revision"]
+  R -->|imported skills| U2["Mount selected skills read-only on Gateway"]
+  U2 -->|native skill discovery| I
+  R -->|managed MCP| K["Project worker MCP and Gateway tool selections"]
+  K --> L["Sandbox applies account and tool request policy"]
+  L --> I
+  R --> C["Validate native metadata; grant selected plugins"]
   C --> D["Attempt selected installs"]
   D -->|install rejection or auth required| E["Disable failed selections; collect warnings"]
   D -->|success| T["Resolve owned tools; translate final app policy"]
@@ -63,110 +72,81 @@ graph TD
 
 ## Execution Trace
 
+### Publish a Namespace release
+
+[`importPluginRelease`](../../packages/occ/src/plugin-releases.ts) checks
+Namespace `publish_plugins` and both archive and release digests. Publication
+saves immutable content and audit together. Selection needs Namespace `read`.
+
 ### Credential-scoped discovery
 
-[Create discovery](../reference/drivers/plugin.md#selection-and-catalogs) accepts
-transient PATs, same-Namespace Secrets/CredentialSources, or no credential.
-OCC checks Agent `create`. For stored sources, it checks source `operate` and
-rechecks both before Driver use. Cross-Namespace references return
-`400 INVALID_REQUEST`. After caller authorization, missing Secrets return `404`.
-Missing or non-ready explicitly selected CredentialSources return `409 RESOURCE_CONFLICT`.
-Unsupported discovery reads no credential.
+[Create discovery](../reference/drivers/plugin.md#selection-and-catalogs) requires Agent `create`; catalog `credentialSlots` expose eligible readable Sources. Managed MCP details use `managedConnection` and require caller Source `operate`. Saved discovery requires Agent `read`/`update`; delegation requires a Driver-validated saved release, slot, Source and Template plus Agent Source `operate`.
 
-Saved-Agent discovery requires an active dedicated Agent and caller `read` and
-`update`. It lists only plugins that Agent save admits for this Agent; details for
-others return the save refusal. Bound Secrets use [`SecretDriver.withValue`](../reference/drivers/secret.md).
-Bound and explicitly supplied CredentialSources use Credential Gateway `withSourceToken`,
-which may refresh tokens and return account metadata. Bound credential callbacks
-recheck binding and caller and Agent `operate` grants. Missing or non-ready
-Agent-bound CredentialSources return `404` at binding lookup.
-For a caller-specified `credentialSource`, OCC rechecks Agent scope and caller
-source `operate` before the Driver call.
-Stored sources outlive [login sessions](credential-source-lifecycle.md#device-authorization-and-configuration).
-Curated reads need no credential. Source failures stop discovery. Reads may
-precede rotation. Discovery stores no catalog results. Authorization denials
-emit `authorization_denial` audit events.
+`plugin-discovery.ts:withPluginDiscoveryCredential` checks caller and saved-Agent Source access. OCC resolves the bearer through TokenService and passes it and consent account metadata to PluginDriver. OCC rechecks authority before dispatch; cancellation discards late credentials.
 
-The [Codex Driver](../../apps/controller/src/drivers/plugin/index.ts) hydrates
-identity, searches `q`, and pages GLOBAL entries with opaque cursors.
-[Console discovery](../../apps/controller/src/console/agents/plugin-discovery.mjs)
-prefetches catalogs on create or edit. Closing the picker or changing views cancels reads.
-Changing credentials clears results and preserves selections.
-A hidden tab cancels deferred prefetch before sending; reopening its picker can load again.
-See [catalog browsing](../reference/drivers/plugin-bundled.md#selection-and-catalogs)
-for search, paging and tool loading.
+For managed MCP, `getCatalogPlugin` filters tool aliases. OCC checks unique IDs and ownership. Account changes clear selected tools. [Hosted reads](../reference/drivers/plugin-bundled.md#selection-and-catalogs) reject redirects and credential echoes. Duplicate IDs return `503 PLUGIN_DISCOVERY_INVALID_RESPONSE`.
 
-Disconnects during IAM lookup abort the Driver signal before hosted reads start.
-Hosted reads forbid redirects, with a 15-second timeout and 4 MiB response limit.
-Responses use `Cache-Control: no-store`, reject credential echoes, and omit raw
-upstream errors and private artifact URLs. HTTP retains the hosted Driver’s safe
-setup guidance, links, public HTTPS presentation URLs, and availability help. See
-[catalog metadata](../reference/drivers/plugin.md#selection-and-catalogs).
-Connections remain unverified. HTTPS logos omit referrers. Initials are the default.
+Console stages the Source from a nonce-bound popup or PATCHes the Agent and confirms by GET. On failure, reload to check attachment.
 
-Optional `CodexPluginDriver.listCatalog` uses
-[`NativeCodexPluginCatalogReader`](../../apps/controller/src/drivers/plugin/stdio-catalog-reader.ts)
-with a configured executable and Codex home. It reads app-server JSON-RPC stdout.
-Invalid JSON-RPC envelopes or `plugin/list` results reject with `NotImplementedError`;
-teardown sends `SIGTERM`, then `SIGKILL` after one second if needed. HTTP discovery does not call this reader.
+On `409 RESOURCE_CONFLICT`, [Console](../../apps/controller/src/console/agents/plugin-discovery.mts) removes stale **Add**, preserves drafts and offers **Load plugins** (catalog), **Load tools** (connection) or **Retry tools** (details).
+
+A saved catalog/details `403` clears **Add** and tools. **Recheck access** validates Driver, policy, release, bindings and Source IDs. Failure or cancellation preserves both tabs' guidance and IDs. Success hides the button until another denial. **Load plugins**, then reload tools with an eligible Source.
+
+After recovery, **Recheck accounts** checks empty slots on enabled cards. Both rechecks cancel discovery and clear results while preserving drafts and approvers. `409 AGENT_DELETING` blocks recovery.
+
+`apps/controller/src/drivers/plugin/hosted-catalog.ts:catalogEntry` accepts omitted
+`requires_local_executor`. `true` requires skills. Details reject unmatched
+MCP/scheduled tasks. Invalid `plugin/list` stops optional stdio
+`NativeCodexPluginCatalogReader`.
 
 ### 1. Validate desired state under exact-Agent authority
 
 `apps/controller/src/index.ts:createFastifyApp`
 
-HTTP contracts validate input before [OpenClawController](../../packages/occ/src/index.ts)
-checks the exact Namespace and Agent. Reads require Agent `read`; create/PATCH
-stores the `plugins` map. `OpenClawController.validatePluginPolicies` calls the selected Driver's
-`validatePolicies` before Agent create/update and provisioning writes, and its optional
-`validateAgentConfiguration` there and at deployment. The OpenClaw Driver refuses a selection
-whose tools `tools.deny`, the sole `agents.entries` entry's list, the primary provider's
-`byProvider` lists, or these together block, any selection beside an entry denying `*`, or one a
-sole entry's `alsoAllow` hides under a profile. With an OpenClaw Harness,
-[`openClawPluginSettingConflict`](../../apps/controller/src/drivers/plugin/openclaw-plugin-settings.ts)
-first refuses [plugin settings the Gateway refuses](../reference/drivers/plugin-bundled.md#native-mappings-and-limits).
-Unsupported controls, reviewer scopes, and combinations return `400 INVALID_REQUEST`;
-a missing selected Driver returns `501 NOT_IMPLEMENTED`. Validation is static: native app mapping,
-authentication, and release/tool metadata remain startup checks. Agent mutations store desired
-state and audit evidence atomically, leaving the Configuration and active runtime unchanged. On
-update, omission preserves the
-map, `{}` clears it, and a nonempty map replaces it.
+[`getAgentForBrowsing`](../../packages/occ/src/agent-queries.ts) checks exact Agent `read`. [Create and PATCH](../../packages/occ/src/agent-drafts.ts) save `plugins`, Driver identity and audit together. Omitted selections persist. `{}` clears them. Nonempty maps replace them. Clear unknown or differently owned selections before switching catalogs.
 
-Installation uses `GET /installation`; Agent editors use
-`GET .../plugins/capabilities` with Agent read/update. Both return policy capabilities.
+`validateAgentPlugins` checks writes against the Harness catalog and Configuration. Deployment rechecks Configuration. OpenClaw checks `tools.deny`, the sole `agents.entries` tool list, primary-provider `byProvider` lists and their combination. It refuses entries denying `*` and selections hidden by the sole entry’s profile and `alsoAllow`. [Gateway settings](../reference/drivers/plugin-bundled.md#native-mappings-and-limits) take priority in [`openClawPluginSettingConflict`](../../apps/controller/src/drivers/plugin/openclaw-plugin-settings.ts). Incompatible selections or controls return `400 INVALID_REQUEST`.
+
+[`validatePolicies`](../../apps/controller/src/drivers/plugin/runtime-translator.ts) detects conflicting enablement defaults. `BundledPluginDriverBase.validate` maps known errors to OCC’s `PluginPolicyValidationError` guidance. Other refusals stay generic. Console preserves rejected drafts.
+
+Out-of-range **Plugin selections JSON** blocks [Save](../../apps/controller/src/console/agents/plugins.mts#L396), Agent `GET`/`PATCH` and [picker edits](../../apps/controller/src/console/agents/plugin-fields.mts#L414). The draft and [catalogs](../guides/console/configuration-plugins-and-files.md#plugins-tab) remain available.
+
+`GET .../plugins/capabilities` requires Agent `read`/`update`. [Slot choices](../reference/drivers/plugin.md#selection-and-catalogs) require Source `read`; `boundSourceId` reports only a validated saved selection and Agent grant.
 
 ### 2. Admit an immutable plugin deployment
 
-`packages/occ/src/index.ts:OpenClawController.deployAgent`
+`packages/occ/src/agent-deployment-admission.ts:admitAgentDeployment`
 
-OCC validates selections and queues the Agent revision.
+On save, OCC checks `operate`, Template and slot eligibility for [Driver-reported Sources](../../packages/occ/src/plugin-credential-bindings.ts). Deployment rechecks caller and Agent authority, intersects reviewed requests with the approved Template and saves its version and policy. See [delivery limits](../reference/credential-sources.md#bind-a-source-to-an-agent).
 
-- **CLI packages.** The Gateway loads skill instructions. The Harness runs its image’s pinned executable. The shared guard checks operation and credential restrictions before injection.
-- **Hosted MCP packages.** The Credential Gateway matches the endpoint and placeholder. The Sandbox translates selected tool names into OpenShell rules and rejects overlapping routes.
-- **Native runtime plugins.** Startup installs packages and verifies native tool policy.
+Worker checks Driver–Harness compatibility. Gateway and Worker verify Compute descriptors.
 
-Credential withdrawal removes injection. Recovery preserves other attachments.
+- **CLI packages.** Gateway loads skills; Harness runs the pinned executable. OpenShell restricts staged Google injection by endpoint/method/path; Google enforces permissions. The [Sandbox](../../apps/controller/src/drivers/sandbox/openshell/plugin-policy.ts) verifies the [Plugin guard](../../apps/controller/src/plugin-request-guard.ts) version; the guard enforces Source scope and requests through [OpenShell middleware](../../apps/controller/src/backends/openshell/supervisor-middleware/online-authority.ts). Unsigned WebSockets and timely frames naming another Sandbox return `PERMISSION_DENIED`; matching or live late frames return `http_only`. Signed silence waits up to 400 ms, unless the caller deadline expires first. Preflights, independent of HTTP, cap at 256 per Sandbox and 1,024 per guard.
+- **Imported skills.** Worker selects by Namespace and digest. Compute mounts skills read-only. [Workspace skills can take precedence](../reference/namespace-plugin-releases.md#skill-selection).
+- **Hosted MCP packages.** Release digest and name identify imported servers. Worker advertises selected tools. Gateway applies tool policy and grants same-node execution. Hooks and cross-node calls return Code Mode results or denials. The credential Driver attaches the Source. Sandbox supplies its placeholder. OpenShell enforces tool names and rejects overlapping routes.
+- **Native runtime plugins.** [Codex](../../apps/controller/src/drivers/plugin/index.ts) resolves [selected hosted requests](../reference/drivers/codex-plugin.md#hosted-requests-with-a-managed-pat). Admission binds them to the model executable within the Installation ceiling. OpenShell denies `HEAD` on hosted reads and preserves fixed model policies for withdrawal. Codex enforces app and tool policy. Startup installs enabled packages and verifies policy.
+
+Plugin withdrawal removes credential injection. Recovery preserves other attachments.
 
 ### 3. Deliver requested state through Compute preparation
 
 `apps/controller/src/drivers/compute/plugin-runtime.ts:pluginRuntimeSpecForRevision`
 
-Compute validates admitted state, Driver, and Harness. Kubernetes projects the
-nonsecret request; Docker uses environment delivery with a 64 KiB size limit. For Codex, Compute
-writes the policy the Gateway runs into native `approval_policy` before startup
-validation: the configured `appServer.approvalPolicy`, with `on-failure` as
-`on-request`. Omission preserves native defaults; incompatible explicit policies
-remain subject to reviewer checks. At Agent save, provisioning and deployment, the Codex
-PluginDriver refuses an automatic reviewer unless the policy is `on-request` or
-`on-failure`, because an omitted policy lets the Gateway pick one the startup
-check cannot see. Configuration save and Compute Drivers refuse policies the
-Gateway refuses at load, such as `untrusted`.
+Compute validates admitted state, Driver and Harness. Kubernetes projects the
+nonsecret request. Docker uses environment variables (64 KiB maximum).
 
-The Kubernetes ConfigMap is immutable and per version. A version prepared
-by an earlier controller keeps its earlier `config.toml` (without
-`[plugins._default]` (#508), without `approval_policy` (#1995), or with
-`on-failure` as written) until the Agent is deployed again; `KubernetesComputeDriver.reconcilePluginRuntimeConfigMap` refuses any
-other difference. OpenShell dedicated Codex has no such allowance and needs a
-new deployment after that upgrade.
+For Codex, Compute copies `appServer.approvalPolicy` to native `approval_policy`
+before startup, mapping `on-failure` to `on-request`. Omission preserves native
+defaults. The Codex PluginDriver requires either value for automatic reviewers
+at save, provisioning and deployment. Otherwise startup cannot verify the
+Gateway's choice. Configuration and Compute reject policies the Gateway refuses,
+including `untrusted`.
+
+Kubernetes ConfigMaps are immutable per version. Until redeployment,
+`KubernetesComputeDriver.reconcilePluginRuntimeConfigMap` accepts older
+`config.toml` files missing `[plugins._default]` (#508) or `approval_policy`
+(#1995), or retaining `on-failure`. Other differences fail. OpenShell dedicated
+Codex requires redeployment after upgrade.
 
 SSH Compute rejects nonempty plugin maps and Agent default plugin approver
 policies before host effects.
@@ -193,23 +173,14 @@ within the install path. Verification failures keep the Gateway unready. Confirm
 install rejection disables the optional selection and removes its tool allowance
 before startup.
 
-Dedicated launchers capture the [Gateway tool policy](../reference/configuration.md#gateway-tool-policy)
-from the saved Agent revision before plugin grants. Startup and peer respawn
-enforce it; failures keep the Gateway unready. Changes require deployment replacement
-after affected old work ends. Human permissions stay unchanged. An embedded Gateway
-applies a policy that the Configuration sets without this composition, so Compute checks
-it at Configuration save and deployment admission with the same rules
-(`gateway-tool-policy.ts:validateGatewayToolPolicy`), not on maintenance passes.
+Dedicated launchers capture [Gateway tool policy](../reference/configuration.md#gateway-tool-policy) before grants. Startup and peer respawn hold the Gateway unready on failure. Automation `plan` reserves names for the turn. `add` checks caller and command-job restrictions. Policy changes need replacement after active work ends. Human permissions stay unchanged. Codex reads pinned Skill Library skills by name through read-only `skills_search` and `skills_read`. Embedded Gateways apply Configuration policy directly. Compute validates at save and deployment admission, outside maintenance (`gateway-tool-policy.ts:validateGatewayToolPolicy`).
 
-Dedicated Codex uses isolated `CODEX_HOME`, disabling app/plugin defaults.
-Selections enable apps, plugins and remote plugins; disabled entries cannot execute.
-The [native policy mappings](../reference/drivers/plugin-bundled.md#native-mappings-and-limits)
-describe the generated bridge.
+Dedicated Codex disables app and Plugin defaults in isolated `CODEX_HOME`. Only selected apps, Plugins and remote Plugins can execute. See [native policy mappings](../reference/drivers/plugin-bundled.md#native-mappings-and-limits).
 
 <!-- Internal preparation threads one explicit RPC caller through these reads,
 writes, reviewer checks, and no-account disablement; ordinary transport is unchanged. -->
 
-Startup enables experimental APIs and resolves selected IDs through `plugin/search`.
+When every selection is disabled, startup applies default-off configuration and skips remote lookup. Otherwise startup enables experimental APIs and resolves selected IDs through `plugin/search`.
 `codex-plugin-stdio.ts:withCodexPluginStdio` retains fixed
 `nativeErrorType`/`nativeSubErrorType` values, discarding other stderr/RPC content
 and lines over 64 KiB while draining. RPC errors alone do not prove backend
@@ -244,9 +215,8 @@ approval-only or MCP-policy-only entries inherit the verified plugin default-off
 setting. Source/account-disabled plugins remain disabled.
 
 `runtime-entrypoints.ts:startAuthenticatedCodex` passes the admitted Harness model,
-without its provider prefix, to the app-server after the authentication probe
-succeeds. Native configuration readback therefore exposes the model used for
-startup policy validation.
+without its provider prefix, after the authentication probe succeeds; startup
+policy validation reads it back.
 
 `runtime-entrypoints.ts:verifyCodexReviewerConfiguration` checks app/link reviewers
 and `configRequirements/read`. Forbidden reviewers, incompatible automatic-review
@@ -287,16 +257,7 @@ creates it only when the Agent and plugin status are ready and its Service selec
 the version. Existing gateways and full runtime policies retain their activation
 boundary.
 
-The Agent and gateway derive an app-server credential from the transport Secret,
-Agent revision ID, and Agent startup ID. The gateway receives it after matching status
-and rendering exclusions. After a Harness restart, the old credential cannot open
-a new authenticated app-server WebSocket to the replacement Harness. It does not
-revoke access to a still-running old Harness or an established connection. For a
-changed peer, the supervisor publishes non-ready, restarts only OpenClaw and
-rechecks peer startup, Pod, successes and failures after it serves. Changed or
-unavailable peers trigger container restart.
-The supervisor repeats a stop signal that OpenClaw ignored during its own in-place
-restart, seen as readiness returning after its server closed.
+The Agent and gateway derive an app-server credential from the transport Secret, Agent revision ID and startup ID. Gateway receives it after status matches and exclusions render. After Harness restart, the old credential cannot open a new authenticated WebSocket to the replacement; it does not revoke access to a still-running old Harness or an established connection. For a changed peer, the supervisor publishes non-ready, restarts only OpenClaw and rechecks peer startup, Pod, successes and failures after serving. Changed or unavailable peers trigger container restart. If OpenClaw ignores a stop signal during in-place restart and readiness returns after server closure, the supervisor repeats the signal.
 For writable native-admin configuration, recovery reads the bridge baseline from
 the read-only managed snapshot. A Pod-local record binds the last and pending
 generated bridges to the version and snapshot hash before configuration writes.
@@ -316,46 +277,21 @@ for container recovery.
 
 `apps/controller/src/worker.ts:finalizeRevision`
 
-Before the worker commits `activeRevisionId`, preparation failure leaves the
-prior pointer unchanged. After commit, activation/finalization failure retains
-the candidate pointer and records `REVISION_FINALIZATION_INCOMPLETE` for retry.
-Embedded Kubernetes replacement runs after commit; the old gateway may already
-be stopped. The previous version remains stored, without pointer rollback or
-an availability guarantee during cutover. See the [controller worker flow](controller-worker.md).
+Preparation failure before `activeRevisionId` commit preserves the prior pointer. After commit, activation/finalization failure retains the candidate pointer and records `REVISION_FINALIZATION_INCOMPLETE` for retry. Embedded Kubernetes replacement follows commit; the old gateway may already be stopped. The previous version remains stored without rollback or guaranteed availability.
 
-Successful completion reports `REVISION_ACTIVATED` or `REVISION_ALREADY_ACTIVE`.
-A candidate pointer alone is not readiness evidence. Agent turns use native
-policy; the workspace and gateway database remain Agent-owned.
+Completion reports `REVISION_ACTIVATED` or `REVISION_ALREADY_ACTIVE`; the pointer alone does not prove readiness. Agent turns use native policy. The workspace and gateway database remain Agent-owned.
 
-The worker saves plugin warnings with successful work under its live claim; the
-[worker flow](controller-worker.md#7-defer-retry-or-stop-and-hand-off-the-next-iteration)
-covers persistence and deployment status. Claim loss blocks stale completion;
-later workers recheck readiness. No receipt acknowledgment, failed-plugin
-shutdown, or permanent failure latch exists. Warnings describe deployment completion, not ongoing health.
+The [worker](controller-worker.md#7-defer-retry-or-stop-and-hand-off-the-next-iteration) needs a live claim to record warnings and complete. Successors recheck readiness. No receipt acknowledgment, failed-plugin shutdown or permanent failure latch exists.
 
 ## Debugging and Verification
 
-The OpenClaw model probe's CPU-based deadline cannot exceed 600 seconds. CPU wait is the larger PSI or throttled
-delta; throttled time is capped by throttled periods. Missing, nonfinite or reset samples give no delta and cannot
-establish starvation.
+OpenClaw model probes cap CPU-based deadlines at 600 s. CPU wait is max(PSI, throttled delta), capped by throttled periods. Missing, nonfinite or reset samples cannot prove starvation. Starvation requires over 25% CPU wait in the last 15 s without an idle 5 s stretch (`timeoutWindowMs`, `timeoutWindowCpuWaitMs`, `timeoutWindowIdleMs`).
 
-- Compare `Agent.plugins` with the selected version snapshot and deployment status.
-  A successful Agent write alone is not runtime installation evidence.
-- Invalid or unsupported policy leaves Agent desired state unchanged. Catalog
-  membership, authenticated metadata, ownership, and effective native configuration
-  are checked during startup; failure keeps the candidate unready.
-- Check missing native packages, release drift, connector authentication, and
-  effective policy when readiness fails; preserve credential values in protected
-  runtime state rather than copying them into logs.
-- Before host effects, SSH Compute rejects nonempty requested Agent plugin maps or
-  default plugin approver policies. Clear both or use compatible Kubernetes.
-- For plugin warnings, check deployment status for `PLUGIN_INSTALL_FAILED` or
-  `PLUGIN_AUTH_REQUIRED` and the admitted `pluginId`. Confirm the corresponding
-  runtime and gateway entries are disabled. Do not infer plugin attribution
-  from arbitrary native logs.
-- Prove behavior with a model-chosen plugin call in a normal Agent turn, then
-  disable or remove the plugin and verify another Agent is unchanged. Source or
-  fixture tests are not native runtime proof.
+- Check deployment status and version snapshot; `Agent.plugins` records selections. Invalid or unsupported policy preserves desired state.
+- Failed startup validation keeps the candidate unready. Check catalog membership, authenticated metadata, ownership, effective configuration, packages, release drift and connector authentication; exclude credentials from logs.
+- SSH Compute refusal: clear plugin maps and default approver policies or use compatible Kubernetes.
+- Attribute `PLUGIN_INSTALL_FAILED` or `PLUGIN_AUTH_REQUIRED` through deployment status and admitted `pluginId`, never native logs; confirm runtime and Gateway entries are disabled.
+- Native proof requires a model-chosen plugin call in a normal turn. Disable or remove the plugin and verify another Agent stays unchanged.
 
 ## Related docs
 
@@ -373,13 +309,8 @@ establish starvation.
 
 ## Changelog
 
-- 2026-11-03 00:16: Describe plugin types. (authoring-run/c005ad62-46dd-4f91-8224-3934bc3dbfe7 - e1a6ce75ac414131e759b985d280833b3b26b90e)
-
-- 2026-11-02 22:29: Trace Slack credential policy. (authoring-run/84451153-a081-4e74-aa29-e1a4acecddad - 5c0623f136d881356cec3c104b8657c761c14782)
-
-- 2026-10-31 05:52: Classify native install failures. (authoring-run/86b48c89-0c80-493f-b48a-6999988d4766 - 6d941c15081e95ef36b4ba1ffbbbc0b117972c0a)
-- 2026-10-31 03:36: Restore experimental plugin search with the upstream Codex version. (authoring-run/dc99918c-2f5c-4141-bffd-b216830017d0 - 25364fcfdc905e95b5a813a6cd7b2de47b66ca71)
-
-- 2026-10-28 14:40: Trace worker installation and discovery of Slack MCP tools. (authoring-run/55da35a7-f123-436e-9c32-65036b85894d - 0ba3c0fd5a26a82dba6551f04b74a697c5324fdd)
+- 2026-11-30 20:12: Combine Namespace imports and hosted Codex request admission. (authoring-run/01a22e6c-47da-7c23-bf64-ba3c02cbc61c - ab0cbea24df6531904aa373dfa04ac2ffd837b67)
+- 2026-11-30 16:10: Trace hosted plugin request admission and disabled-only startup. (authoring-run/9d8cdfc0-94ba-4b4e-b545-ae275cba9008 - 2e29431fedf2bc72e2c15fb69591c80e6ec9e9d7)
+- 2026-11-30 13:48: Trace Namespace release publication and dedicated skill and MCP delivery. (authoring-run/01a22e6c-47da-7c23-bf64-ba3c02cbc61c - 4ae1eb1db6f89cc9fab76188f903ad7a5d0072ef)
 
 [Agent plugin deployment documentation history](agent-plugins/history.md) preserves the older dated entries.

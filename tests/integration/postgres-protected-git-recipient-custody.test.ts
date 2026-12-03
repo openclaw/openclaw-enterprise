@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
-import { PreparedRepositoryGitStore } from "../../apps/controller/src/drivers/repo/github/credentials/prepared-repository-git.ts";
+import { createCipheriv, randomBytes, randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { createSystemClock } from "../../apps/controller/src/drivers/repo/access/clock.ts";
+import { createGitHubAppSourceIssuer } from "../../apps/controller/src/drivers/token-service/github-app-issuer.ts";
+import { PreparedRepositoryGitStore } from "../../apps/controller/src/drivers/repo/github/access/prepared-repository-git.ts";
+import { preparationIssuerAuthority } from "../../apps/controller/src/drivers/repo/github/access/origin.ts";
+import { selectedGitAdoption } from "../../apps/controller/src/drivers/repo/access/protected-repository-git-installation.ts";
 import test, { type TestContext } from "node:test";
 import {
   selectBundledRepositoryGitCustody,
@@ -9,18 +14,29 @@ import {
 import { openShellGitRecipientEvidence } from "../../apps/controller/src/drivers/egress-proxy/openshell-repository-git-evidence.ts";
 import { PostgresOpenShellGitRouteStore } from "../../apps/controller/src/drivers/egress-proxy/openshell-git-route-store.ts";
 import { postgresRepositorySessions } from "../../packages/occ/src/state/postgres-repository-sessions.ts";
-import { CredentialDeliveries } from "../../packages/occ/src/index.ts";
+import {
+  CredentialDeliveries,
+  repositoryApprovalFingerprint,
+} from "../../packages/occ/src/index.ts";
+import { admitRepositoryNetworkPolicy } from "../../packages/contracts/src/index.ts";
 import type {
   AdmittedRepositoryBinding,
   AgentRevision,
   DriverRegistrationRef,
   PreparedGitHubUseRequest,
   RepositoryGitSendDecision,
+  RepositoryNetworkPolicy,
+  RepositoryRevisionState,
 } from "../../packages/contracts/src/index.ts";
-import { resolveGitHubRepositoryBinding } from "../../apps/controller/src/drivers/repo/github/credentials/registry.ts";
+import {
+  resolveGitHubRepositoryBinding,
+  resolveGitHubStandingApprovalScope,
+  resolveSelectedRepositoryGrant,
+  validateGitHubRepositoryRegistry,
+} from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 import { fixture } from "../fixtures/prepared-repository-git.mjs";
 import { standingGitOrigin } from "../helpers/prepared-standing-git-peer.ts";
-import { waitForLockWaiter } from "../helpers/postgres-lock-waits.mjs";
+import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 
 test(
@@ -46,7 +62,10 @@ test(
     const other = await protectedOwner({
       repositoryGitCustody: selectRegisteredRepositoryGitCustody(otherDriver),
     });
-    const legacy = await f.startOwner({ controlSocket: undefined });
+    const legacy = await f.startOwner({
+      controlSocket: undefined,
+      repositoryGitCustody: { kind: "unavailable" },
+    });
     const mine = owner.protectedGit!;
     const notMine = other.protectedGit!;
     await disposeNativeSession(f);
@@ -300,9 +319,7 @@ test(
     const prior = f.revision as AgentRevision;
     const { namespaceId, agentId } = prior;
     const providerWrites = () =>
-      f.gh.trace
-        .filter((r: { method: string }) => r.method === "POST" || r.method === "DELETE")
-        .map((r: { method: string }) => r.method);
+      f.gh.trace.filter((r) => r.method === "POST" || r.method === "DELETE").map((r) => r.method);
     await f.owner.maintain();
     assert.deepEqual(providerWrites(), ["POST"]);
     const repositoryRef = "team-install";
@@ -383,7 +400,11 @@ test(
         undefined,
         undefined,
         undefined,
-        [{ repositoryRef: f.binding.repositoryRef, profile: f.binding.profile }],
+        undefined,
+        {
+          defaultProfile: "git-write",
+          repositories: [{ repositoryRef: f.binding.repositoryRef, profile: f.binding.profile }],
+        },
       );
       assert.ok(
         await u.agents.compareAndSetActiveRevision(namespaceId, agentId, revisionId, prior.id),
@@ -432,13 +453,189 @@ test(
       "only then may the narrow issuer mint again",
     );
     assert.deepEqual(
-      f.gh.issuesOfTokens.map((i: { repositoryIds: number[] | "installation" }) => i.repositoryIds),
+      f.gh.issuesOfTokens.map((i) => i.repositoryIds),
       [
         [Number(f.binding.grant.repositoryId)],
         "installation",
         [Number(f.binding.grant.repositoryId)],
       ],
     );
+  },
+);
+
+test(
+  "a replacement Git Driver waits out a disposed standing predecessor without taking its custody",
+  requiresPostgres,
+  async (t) => {
+    const f = await fixture(t);
+    await disposeNativeSession(f);
+    const { namespaceId, agentId } = f.revision as AgentRevision;
+    const peer = await standingGitOrigin(t, namespaceId, 600_000, undefined, false, {
+      entries: [{ repositoryRef: "source", repository: "fixture/repository", repositoryId: "73" }],
+      selectedRepositoryIds: ["73"],
+      permissions: { contents: "write", metadata: "read" },
+      allowStandingApproval: true,
+    });
+    const registry = { ...peer.registry, backendId: f.registry.backendId };
+    const binding = resolveGitHubRepositoryBinding(registry, {
+      namespaceId,
+      repositoryRef: "source",
+      profile: "github-repository",
+    });
+    const scope = resolveGitHubStandingApprovalScope(registry, { namespaceId, binding });
+    assert.ok(scope);
+    const scopeFingerprint = repositoryApprovalFingerprint({
+      namespaceId,
+      agentId,
+      binding,
+      scope,
+    });
+    const approval = await f.state.transact(async (u) => {
+      await u.agents.updateConfiguration(
+        namespaceId,
+        agentId,
+        f.revision.configurationId,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        {
+          defaultProfile: "git-write",
+          repositories: [{ repositoryRef: binding.repositoryRef, profile: binding.profile }],
+        },
+      );
+      return u.repositorySessions.approveStanding({
+        id: randomUUID(),
+        namespaceId,
+        agentId,
+        binding,
+        scope,
+        scopeFingerprint,
+        approvedBy: "prepared-git-test-operator",
+        createdAt: new Date().toISOString(),
+      });
+    });
+    const driver = {
+      id: "standing-recipient",
+      implementation: "custody-fixture",
+      configurationId: "a".repeat(64),
+    };
+    const start = (registration: DriverRegistrationRef) =>
+      f.startOwner({
+        controlSocket: undefined,
+        registry,
+        repositoryGitCustody: selectRegisteredRepositoryGitCustody(registration),
+        privateKeyPath: peer.privateKeyPath,
+        custodyKeyPath: peer.custodyKeyPath,
+        apiOrigin: peer.gh.origin,
+        ca: peer.tls.ca,
+      });
+    const predecessor = await admitProtectedSession(f, driver, binding, {
+      standingApproval: {
+        standingApprovalId: approval.id,
+        standingApprovalGeneration: approval.generation,
+        standingApprovalScopeFingerprint: scopeFingerprint,
+      },
+    });
+    const oldOwner = await start(driver);
+    const oldGit = oldOwner.protectedGit!;
+    const oldRoute = await oldGit.recipients.observe(predecessor.installation);
+    assert.ok(oldRoute);
+    await oldOwner.maintain();
+    const original = await oldGit.online.githubRepository!.readMaterial(oldRoute, t.signal);
+    assert.ok(original && "preparationAttemptId" in original && "value" in original);
+    await f.state.transact(async (u) => {
+      for (const [expectedPhase, phase] of [
+        ["open", "closing"],
+        ["closing", "disposed"],
+      ] as const) {
+        assert.ok(
+          await u.repositorySessions.advanceAttempt({
+            admissionId: predecessor.admissionId,
+            expectedPhase,
+            phase,
+            updatedAt: new Date().toISOString(),
+          }),
+        );
+      }
+    });
+
+    const successor = { ...driver, configurationId: "b".repeat(64) };
+    const owner = await start(successor);
+    const git = owner.protectedGit!;
+    const { installation } = await admitProtectedSession(f, successor, binding, {
+      previous: predecessor.revision,
+    });
+    const route = await git.recipients.observe(installation);
+    assert.ok(route);
+    const providerWrites = () =>
+      peer.gh.trace
+        .filter((r) => r.method === "POST" || r.method === "DELETE")
+        .map((r) => r.method);
+    const oldAttempt = async () =>
+      (
+        await f.pool.query(
+          `SELECT f.source->>'adoption' AS adoption, f.source#>'{session,credentialProxyExecution,driver}' AS driver,
+          a.state, a.custody, md5(row_to_json(f)::text) AS family_digest, md5(row_to_json(a)::text) AS attempt_digest
+         FROM occ.prepared_github_families f JOIN occ.prepared_github_attempts a USING (source_id)
+         WHERE a.id=$1`,
+          [original.preparationAttemptId],
+        )
+      ).rows[0];
+    const retained = await oldAttempt();
+    assert.equal(retained.adoption, "credential_proxy_github_repository");
+    assert.deepEqual(retained.driver, driver);
+    assert.equal(retained.state, "committed");
+    assert.equal(retained.custody, "current");
+    await owner.maintain();
+    assert.deepEqual(
+      providerWrites(),
+      ["POST"],
+      "disposal alone cannot release a live provider token",
+    );
+    assert.deepEqual(await oldAttempt(), retained);
+
+    // Move the test row's two timestamps independently using PostgreSQL's time. The owner and
+    // provider clocks remain unchanged, and the predecessor owner never runs during replacement.
+    const positionExpiry = async (secondsAfterExpiry: number, secondsAfterIntent: number) => {
+      assert.equal(
+        (
+          await f.pool.query(
+            `UPDATE occ.prepared_github_attempts
+         SET started_at=statement_timestamp()-$2*interval '1 second',
+             provider_expires_at=statement_timestamp()-$3*interval '1 second',
+             usable_until=statement_timestamp()-($3+60)*interval '1 second'
+         WHERE id=$1`,
+            [original.preparationAttemptId, secondsAfterIntent, secondsAfterExpiry],
+          )
+        ).rowCount,
+        1,
+      );
+    };
+    await positionExpiry(5, 7200);
+    await owner.maintain();
+    assert.deepEqual(providerWrites(), ["POST"], "provider expiry still needs the skew allowance");
+    await positionExpiry(90, 600);
+    await owner.maintain();
+    assert.deepEqual(providerWrites(), ["POST"], "the conservative issue bound still applies");
+
+    await positionExpiry(90, 7200);
+    const expiredPredecessor = await oldAttempt();
+    await owner.maintain();
+    assert.deepEqual(
+      providerWrites(),
+      ["POST", "POST"],
+      "the replacement can issue after both bounds",
+    );
+    assert.deepEqual(
+      await oldAttempt(),
+      expiredPredecessor,
+      "the original Driver retains its custody record",
+    );
+    const material = await git.online.githubRepository!.readMaterial(route, t.signal);
+    assert.ok(material && "preparationAttemptId" in material && "value" in material);
+    assert.notEqual(material.preparationAttemptId, original.preparationAttemptId);
   },
 );
 
@@ -457,15 +654,7 @@ test(
       controlSocket: undefined,
       repositoryGitCustody: selectRegisteredRepositoryGitCustody(driver),
     });
-    const { installation } = await admitProtectedSession(
-      f,
-      driver,
-      f.binding,
-      undefined,
-      undefined,
-      undefined,
-      7,
-    );
+    const { installation } = await admitProtectedSession(f, driver, f.binding, { mode: 7 });
     assert.equal(installation.plan.policyReductionVersion, 2);
     assert.equal(installation.plan.repositoryGitAuthorization, undefined);
     const selected = owner.protectedGit!;
@@ -480,58 +669,540 @@ test(
 );
 
 test(
-  "v6 observed-hook installation material requires OpenShell custody",
+  "bundled OpenShell custody discovers and prepares a native v9 repository session",
   requiresPostgres,
   async (t) => {
-    const f = await fixture(t, { installationAccess: true });
+    const f = await fixture(t, { sessionLifetimeMs: 600_000 });
     await disposeNativeSession(f);
-    const binding = resolveGitHubRepositoryBinding(f.registry, {
-      namespaceId: f.revision.namespaceId,
-      repositoryRef: "team-install",
-      profile: "github-installation",
+    const { namespaceId } = f.revision;
+    const entries = [
+      { repositoryRef: "source", repository: "fixture/repository", repositoryId: "73" },
+    ];
+    const peer = await standingGitOrigin(t, namespaceId, 600_000, undefined, false, {
+      entries,
+      selectedRepositoryIds: ["73"],
+      permissions: { contents: "write", metadata: "read" },
+    });
+    const registry = { ...peer.registry, backendId: f.registry.backendId };
+    const binding = resolveGitHubRepositoryBinding(registry, {
+      namespaceId,
+      repositoryRef: "source",
+      profile: "github-repository",
     });
     const driver = {
-      id: "v6-custody",
+      id: "native-custody",
       implementation: "openshell",
       configurationId: "c".repeat(64),
     };
-    const owner = await f.startOwner({
-      controlSocket: undefined,
-      repositoryGitCustody: selectBundledRepositoryGitCustody(driver),
-    });
-    const registered = await f.startOwner({
-      controlSocket: undefined,
-      repositoryGitCustody: selectRegisteredRepositoryGitCustody(driver),
-    });
-    const { installation, revisionId } = await admitProtectedSession(
+    const grants = [{ repository: "fixture/repository", access: "write" }] as const;
+    const { installation, revisionId, sessionId } = await admitProtectedSession(
       f,
       driver,
       binding,
-      undefined,
-      undefined,
-      undefined,
-      6,
+      {
+        mode: 9,
+        nativePolicy: admitRepositoryNetworkPolicy(grants, grants),
+      },
     );
-    const routes = new PostgresOpenShellGitRouteStore(f.pool);
-    const { observed } = await recordBootstrapRoute(f, routes, installation, revisionId);
+    const revision = await f.pool.query(
+      `SELECT admitted_spec->'execution_admission' AS admission
+       FROM occ.agent_revisions WHERE id=$1`,
+      [revisionId],
+    );
+    assert.deepEqual(revision.rows, [
+      { admission: { version: 9, mode: "protected", repositoryNetworkPolicyVersion: 1 } },
+    ]);
+    const obsoleteId = `rev_${randomUUID()}`;
+    await assert.rejects(
+      f.pool.query(
+        `INSERT INTO occ.agent_revisions
+           (id,namespace_id,agent_id,revision_number,backend_id,admitted_spec,gateway_managed_mode,admitted_at)
+         SELECT $1,namespace_id,agent_id,revision_number+1,backend_id,
+           jsonb_set(jsonb_set(jsonb_set(admitted_spec,'{execution_admission,version}','8'),
+             '{harness_auth,protectedExecutionVersion}','8'),'{egress_plan,execution,revisionId}',to_jsonb($1::text)),
+           gateway_managed_mode,admitted_at
+         FROM occ.agent_revisions WHERE id=$2`,
+        [obsoleteId, revisionId],
+      ),
+      { code: "23514", constraint: "agent_revisions_execution_admission" },
+    );
+    const { observed } = await recordBootstrapRoute(
+      f,
+      new PostgresOpenShellGitRouteStore(f.pool),
+      installation,
+      revisionId,
+    );
+    const owner = await f.startOwner({
+      controlSocket: undefined,
+      registry,
+      repositoryGitCustody: selectBundledRepositoryGitCustody(driver),
+      privateKeyPath: peer.privateKeyPath,
+      custodyKeyPath: peer.custodyKeyPath,
+      apiOrigin: peer.gh.origin,
+      ca: peer.tls.ca,
+    });
+    const authority = owner.protectedGit?.networkPolicy;
+    assert.ok(authority);
     const route = { revisionId, fence: 1, observed };
-    const selected = owner.protectedGit!.observedHook!;
-    assert.ok(selected);
-    assert.equal(registered.protectedGit!.observedHook, undefined);
-    assert.equal(
-      await registered.protectedGit!.recipients.observe(installation),
-      undefined,
-      "the same Driver cannot obtain an exact registered witness for observed-hook custody",
-    );
-    assert.deepEqual(await selected.readMaterial(route, t.signal), { absent: "unprepared" });
+    assert.deepEqual(await authority.readMaterial(route, t.signal), { absent: "unprepared" });
     await owner.maintain();
-    const material = await selected.readMaterial(route, t.signal);
-    assert.ok(material && "value" in material);
-    assert.deepEqual(
-      await registered.protectedGit!.githubInstallation!.readMaterial(route, t.signal),
-      { absent: "unprepared" },
+    assert.equal(peer.gh.issuesOfTokens.length, 1, "native v9 must discover and claim one session");
+    const material = await authority.readMaterial(route, t.signal);
+    assert.ok(
+      material && "value" in material,
+      "the selected native recipient can read the material",
     );
-    assert.equal(f.gh.issuesOfTokens.length, 1);
+    assert.equal(material.scope, "github-repository");
+    assert.equal(material.sessionId, sessionId);
+    assert.deepEqual(material.repositories, [
+      { repositoryId: "73", repository: "fixture/repository" },
+    ]);
+    assert.deepEqual(
+      (
+        await f.pool.query(
+          `SELECT a.state,a.custody,a.material_version
+           FROM occ.prepared_github_attempts a JOIN occ.prepared_github_families f USING (source_id)
+           WHERE a.id=$1 AND f.source#>>'{session,revisionId}'=$2`,
+          [material.preparationAttemptId, revisionId],
+        )
+      ).rows,
+      [{ state: "committed", custody: "current", material_version: material.materialVersion }],
+    );
+  },
+);
+
+test(
+  "native v9 custody narrows outbound token permissions without mutating session identity",
+  requiresPostgres,
+  async (t) => {
+    const f = await fixture(t, { sessionLifetimeMs: 600_000 });
+    await disposeNativeSession(f);
+    const { namespaceId } = f.revision;
+    const broadPermissions = {
+      actions: "write",
+      contents: "write",
+      issues: "write",
+      metadata: "read",
+      pull_requests: "write",
+      workflows: "write",
+    } as const;
+    const expectedNarrowed = {
+      contents: "read",
+      issues: "read",
+      metadata: "read",
+      pull_requests: "read",
+    } as const;
+    const entries = [
+      { repositoryRef: "source", repository: "fixture/repository", repositoryId: "73" },
+    ];
+    const peer = await standingGitOrigin(t, namespaceId, 600_000, undefined, false, {
+      entries,
+      nativeGit: "v1",
+      selectedRepositoryIds: ["73"],
+      permissions: broadPermissions,
+      additionalPermissions: [expectedNarrowed],
+    });
+    const registry = { ...peer.registry, backendId: f.registry.backendId };
+    const binding = resolveGitHubRepositoryBinding(registry, {
+      namespaceId,
+      repositoryRef: "source",
+      profile: "github-repository",
+    });
+    const driver = {
+      id: "native-custody",
+      implementation: "openshell",
+      configurationId: "c".repeat(64),
+    };
+    const grants = [{ repository: "fixture/repository", access: "read" }] as const;
+    const { installation, admissionId, revisionId } = await admitProtectedSession(
+      f,
+      driver,
+      binding,
+      {
+        mode: 9,
+        nativePolicy: admitRepositoryNetworkPolicy(grants, grants),
+      },
+    );
+    const { observed } = await recordBootstrapRoute(
+      f,
+      new PostgresOpenShellGitRouteStore(f.pool),
+      installation,
+      revisionId,
+    );
+    const owner = await f.startOwner({
+      controlSocket: undefined,
+      registry,
+      repositoryGitCustody: selectBundledRepositoryGitCustody(driver),
+      privateKeyPath: peer.privateKeyPath,
+      custodyKeyPath: peer.custodyKeyPath,
+      apiOrigin: peer.gh.origin,
+      ca: peer.tls.ca,
+    });
+    const authority = owner.protectedGit?.networkPolicy;
+    assert.ok(authority);
+    const route = { revisionId, fence: 1, observed };
+    await owner.maintain();
+    assert.equal(peer.gh.issuesOfTokens.length, 1);
+    assert.deepEqual(peer.gh.issuesOfTokens[0]!.permissions, expectedNarrowed);
+    const family = (
+      await f.pool.query("SELECT source FROM occ.prepared_github_families WHERE source_id=$1", [
+        "repository-git:" + admissionId,
+      ])
+    ).rows[0] as { source: { session: Record<string, unknown>; grant: { permissions: unknown } } };
+    assert.equal(Object.hasOwn(family.source.session, "repositoryNetworkGrants"), false);
+    assert.deepEqual(family.source.grant.permissions, expectedNarrowed);
+    const material = await authority.readMaterial(route, t.signal);
+    assert.ok(material && "value" in material);
+  },
+);
+
+test(
+  "upgraded native v9 custody monotonically cuts over a pre-narrowing family with Namespace-only apiLimits, revokes the broad token, and mints narrowed tokens",
+  requiresPostgres,
+  async (t) => {
+    const f = await fixture(t, { sessionLifetimeMs: 600_000 });
+    await disposeNativeSession(f);
+    const { namespaceId } = f.revision;
+    const broadPermissions = {
+      actions: "write",
+      contents: "write",
+      issues: "write",
+      metadata: "read",
+      pull_requests: "write",
+      workflows: "write",
+    } as const;
+    // Namespace apiLimits: { default: "none" } withholds all REST routes even when the saved
+    // Agent Write grant omits Agent-level apiLimits, keeping only metadata, contents, and workflows.
+    const expectedNarrowed = {
+      contents: "write",
+      metadata: "read",
+      workflows: "write",
+    } as const;
+    const entries = [
+      { repositoryRef: "source", repository: "fixture/repository", repositoryId: "73" },
+    ];
+    const peer = await standingGitOrigin(t, namespaceId, 600_000, undefined, false, {
+      entries,
+      nativeGit: "v1",
+      selectedRepositoryIds: ["73"],
+      permissions: broadPermissions,
+      additionalPermissions: [expectedNarrowed],
+    });
+    const registry = validateGitHubRepositoryRegistry({
+      ...peer.registry,
+      backendId: f.registry.backendId,
+      repositories: peer.registry.repositories.map((entry) => ({
+        ...entry,
+        namespaces: entry.namespaces.map((policy) => ({
+          ...policy,
+          apiLimits: { default: "none" as const },
+        })),
+      })),
+    });
+    const binding = resolveGitHubRepositoryBinding(registry, {
+      namespaceId,
+      repositoryRef: "source",
+      profile: "github-repository",
+    });
+    const driver = {
+      id: "native-custody",
+      implementation: "openshell",
+      configurationId: "c".repeat(64),
+    };
+    // Saved Write grant legitimately omits Agent-level apiLimits; Namespace apiLimits governs REST.
+    const grants = [{ repository: "fixture/repository", access: "write" }] as const;
+    const { installation, admissionId, revisionId } = await admitProtectedSession(
+      f,
+      driver,
+      binding,
+      {
+        mode: 9,
+        nativePolicy: admitRepositoryNetworkPolicy(grants, grants),
+      },
+    );
+    const { observed } = await recordBootstrapRoute(
+      f,
+      new PostgresOpenShellGitRouteStore(f.pool),
+      installation,
+      revisionId,
+    );
+    const custody = selectBundledRepositoryGitCustody(driver);
+    const issuerAuthority = preparationIssuerAuthority(peer.gh.origin, peer.tls.ca);
+    const custodyKey = await readFile(peer.custodyKeyPath);
+
+    // Seed a real pre-narrowing broad family row (carrying broadPermissions and ownerEpoch 2
+    // from an earlier key rotation) plus an active custody='current' broad attempt.
+    const preUpgradeStore = new PreparedRepositoryGitStore(
+      f.pool,
+      custodyKey,
+      issuerAuthority,
+      (session, repositoryNetworkGrants) => {
+        if (
+          session.namespaceId !== namespaceId ||
+          session.binding.profile !== "github-repository" ||
+          !session.bindings
+        ) {
+          return undefined;
+        }
+        const narrowedGrant = resolveSelectedRepositoryGrant(
+          registry,
+          session.namespaceId,
+          session.revisionId,
+          session.bindings,
+          repositoryNetworkGrants,
+        );
+        return {
+          key: { source: { id: "repository-git:" + session.admissionId } },
+          session,
+          adoption: selectedGitAdoption,
+          grant: { ...narrowedGrant, permissions: broadPermissions },
+        };
+      },
+      custody,
+    );
+    const preUpgradeSources = await preUpgradeStore.discover();
+    assert.equal(preUpgradeSources.length, 1);
+    assert.equal(preUpgradeSources[0]!.grant.profile, "github-repository");
+    assert.deepEqual(preUpgradeSources[0]!.grant.permissions, broadPermissions);
+    const preUpgradeAdmission = await preUpgradeStore.claimGit(
+      preUpgradeSources[0]!,
+      "pre-upgrade-input-version",
+    );
+    assert.ok(preUpgradeAdmission);
+    const rotatedPreUpgradeAdmission = {
+      ...preUpgradeAdmission,
+      ownerEpoch: 2,
+    };
+    await f.pool.query(
+      "UPDATE occ.prepared_github_families SET admission=$2::jsonb WHERE source_id=$1",
+      ["repository-git:" + admissionId, JSON.stringify(rotatedPreUpgradeAdmission)],
+    );
+
+    // Mint a real pre-upgrade broad token and persist it as the active custody='current' attempt.
+    const preUpgradeToken = await createGitHubAppSourceIssuer({
+      apiOrigin: peer.gh.origin,
+      ca: peer.tls.ca,
+      clock: createSystemClock(),
+    }).mintInstallationToken(
+      {
+        appId: registry.appId,
+        installationId: registry.githubInstallationId,
+        repositories: [{ repositoryId: "73", repository: "fixture/repository" }],
+        permissions: broadPermissions,
+      },
+      await readFile(peer.privateKeyPath, "utf8"),
+      t.signal,
+    );
+    assert.equal(peer.gh.issuesOfTokens.length, 1);
+    assert.deepEqual(peer.gh.issuesOfTokens[0]!.permissions, broadPermissions);
+
+    const broadAttemptId = randomUUID();
+    const nonce = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", custodyKey, nonce);
+    cipher.setAAD(
+      Buffer.from(
+        JSON.stringify([
+          "occ:prepared-github:v2",
+          rotatedPreUpgradeAdmission.issuerAuthority,
+          rotatedPreUpgradeAdmission.familyId,
+          broadAttemptId,
+        ]),
+      ),
+    );
+    const sealed = Buffer.concat([
+      nonce,
+      cipher.update(Buffer.from(preUpgradeToken.credential, "utf8")),
+      cipher.final(),
+      cipher.getAuthTag(),
+    ]);
+    await f.pool.query(
+      `INSERT INTO occ.prepared_github_attempts
+         (id, source_id, admission, state, custody, material_version, provider_expires_at, usable_until, sealed)
+       VALUES ($1, $2, $3::jsonb, 'committed', 'current', $4, clock_timestamp() + interval '1 hour', clock_timestamp() + interval '50 minutes', $5)`,
+      [
+        broadAttemptId,
+        "repository-git:" + admissionId,
+        JSON.stringify(rotatedPreUpgradeAdmission),
+        randomUUID(),
+        sealed,
+      ],
+    );
+
+    const owner = await f.startOwner({
+      controlSocket: undefined,
+      registry,
+      repositoryGitCustody: custody,
+      privateKeyPath: peer.privateKeyPath,
+      custodyKeyPath: peer.custodyKeyPath,
+      apiOrigin: peer.gh.origin,
+      ca: peer.tls.ca,
+    });
+    const authority = owner.protectedGit?.networkPolicy;
+    assert.ok(authority);
+    const route = { revisionId, fence: 1, observed };
+
+    // On first maintenance pass, the owner monotonically narrows the family using the live
+    // Namespace apiLimits, revokes the broad token, and mints a fresh narrowed token.
+    await owner.maintain();
+    assert.deepEqual(
+      (
+        await f.pool.query(
+          `SELECT source #> '{grant,permissions}' AS source_perms,
+                  admission #> '{grant,permissions}' AS admission_perms
+           FROM occ.prepared_github_families WHERE source_id=$1`,
+          ["repository-git:" + admissionId],
+        )
+      ).rows,
+      [{ source_perms: expectedNarrowed, admission_perms: expectedNarrowed }],
+    );
+    assert.equal(
+      peer.gh.trace.filter(
+        ({ method, target }) => method === "DELETE" && target === "/installation/token",
+      ).length,
+      1,
+    );
+    assert.equal(
+      (
+        await f.pool.query("SELECT custody FROM occ.prepared_github_attempts WHERE id=$1", [
+          broadAttemptId,
+        ])
+      ).rows[0]?.custody,
+      "revoked",
+    );
+    assert.equal(peer.gh.issuesOfTokens.length, 2);
+    assert.deepEqual(peer.gh.issuesOfTokens[1]!.permissions, expectedNarrowed);
+    const initial = await authority.readMaterial(route, t.signal);
+    assert.ok(initial && "value" in initial);
+
+    // Subsequent renewal rotates cleanly with narrowed permissions and never broadens.
+    await f.pool.query(
+      "UPDATE occ.prepared_github_attempts SET usable_until=clock_timestamp()+interval '5 minutes' WHERE id=$1",
+      [initial.preparationAttemptId],
+    );
+    await f.pool.query(
+      "UPDATE occ.prepared_github_families SET next_check_at=clock_timestamp() WHERE source_id=$1",
+      ["repository-git:" + admissionId],
+    );
+    await owner.maintain();
+    assert.equal(peer.gh.issuesOfTokens.length, 3);
+    assert.deepEqual(peer.gh.issuesOfTokens[2]!.permissions, expectedNarrowed);
+    const renewed = await authority.readMaterial(route, t.signal);
+    assert.ok(renewed && "value" in renewed);
+    assert.notEqual(renewed.preparationAttemptId, initial.preparationAttemptId);
+    assert.notEqual(renewed.materialVersion, initial.materialVersion);
+    assert.deepEqual(
+      (
+        await f.pool.query("SELECT enabled FROM occ.prepared_github_families WHERE source_id=$1", [
+          "repository-git:" + admissionId,
+        ])
+      ).rows,
+      [{ enabled: true }],
+    );
+  },
+);
+
+test(
+  "OpenShell preparation refuses historical custody and preserves v6 observed-hook custody",
+  requiresPostgres,
+  async (t) => {
+    for (const version of [4, 5, 6] as const) {
+      await t.test(`v${version}`, async (t) => {
+        const f = await fixture(t, { installationAccess: true });
+        await disposeNativeSession(f);
+        const binding =
+          version === 4
+            ? f.binding
+            : resolveGitHubRepositoryBinding(f.registry, {
+                namespaceId: f.revision.namespaceId,
+                repositoryRef: "team-install",
+                profile: "github-installation",
+              });
+        const driver = {
+          id: "installation-custody",
+          implementation: "openshell",
+          configurationId: "c".repeat(64),
+        };
+        const owner = await f.startOwner({
+          controlSocket: undefined,
+          repositoryGitCustody: selectBundledRepositoryGitCustody(driver),
+        });
+        const registered = await f.startOwner({
+          controlSocket: undefined,
+          repositoryGitCustody: selectRegisteredRepositoryGitCustody(driver),
+        });
+        const { installation, revisionId, admissionId } = await admitProtectedSession(
+          f,
+          driver,
+          binding,
+          { mode: version === 4 ? undefined : version },
+        );
+        const routes = new PostgresOpenShellGitRouteStore(f.pool);
+        const { observed } = await recordBootstrapRoute(f, routes, installation, revisionId);
+        const route = { revisionId, fence: 1, observed };
+        if (version !== 6) {
+          // Reconstruct an otherwise live historical admission. The background owner must
+          // reject this retired authorization even without a runtime.prepare or sender lookup.
+          const { rows } = await f.pool.query(
+            `SELECT s.phase, s.broker_protocol, s.live_revision_id,
+          s.deadline_wall_ms > extract(epoch FROM clock_timestamp())*1000 AS unexpired,
+          a.active_revision_id, a.desired_runtime_state,
+          v.admitted_spec#>>'{execution_admission,version}' AS version,
+          p.installation#>>'{plan,repositoryGitAuthorization}' AS authorization,
+          p.installation#>>'{enforcement,repositoryGitRecipient,deliveryProfile}' AS delivery_profile,
+          d.live_revision_id AS delivery_revision, d.blocked, d.settlement
+         FROM occ.repository_session_attempts s
+         JOIN occ.agents a ON (a.namespace_id,a.id)=(s.namespace_id,s.agent_id)
+         JOIN occ.agent_revisions v ON v.id=s.revision_id
+         JOIN occ.egress_installations p ON (p.namespace_id,p.agent_id,p.revision_id)=
+           (s.namespace_id,s.agent_id,s.revision_id)
+         JOIN occ.credential_deliveries d ON (d.namespace_id,d.agent_id,d.revision_id)=
+           (s.namespace_id,s.agent_id,s.revision_id)
+         WHERE s.admission_id=$1`,
+            [admissionId],
+          );
+          assert.deepEqual(rows, [
+            {
+              phase: "open",
+              broker_protocol: 2,
+              live_revision_id: revisionId,
+              unexpired: true,
+              active_revision_id: revisionId,
+              desired_runtime_state: "running",
+              version: String(version),
+              authorization: version === 4 ? null : "online-request",
+              delivery_profile: version === 4 ? null : "github_installation",
+              delivery_revision: revisionId,
+              blocked: null,
+              settlement: "snapshot",
+            },
+          ]);
+          assert.deepEqual(f.gh.trace, []);
+          await owner.maintain();
+          assert.deepEqual(f.gh.trace, [], "historical custody cannot contact the issuer");
+          const authority =
+            version === 4 ? owner.protectedGit! : owner.protectedGit!.online.githubInstallation!;
+          assert.deepEqual(await authority.readMaterial(route, t.signal), { absent: "unprepared" });
+          return;
+        }
+        const selected = owner.protectedGit!.observedHook!;
+        assert.ok(selected);
+        assert.equal(registered.protectedGit!.observedHook, undefined);
+        assert.equal(
+          await registered.protectedGit!.recipients.observe(installation),
+          undefined,
+          "the same Driver cannot obtain an exact registered witness for observed-hook custody",
+        );
+        assert.deepEqual(await selected.readMaterial(route, t.signal), { absent: "unprepared" });
+        await owner.maintain();
+        const material = await selected.readMaterial(route, t.signal);
+        assert.ok(material && "value" in material);
+        assert.deepEqual(
+          await registered.protectedGit!.githubInstallation!.readMaterial(route, t.signal),
+          { absent: "unprepared" },
+        );
+        assert.equal(f.gh.issuesOfTokens.length, 1);
+      });
+    }
   },
 );
 
@@ -546,7 +1217,9 @@ test(
       implementation: "openshell",
       configurationId: "c".repeat(64),
     };
-    const { installation, revisionId } = await admitProtectedSession(f, driver, f.binding);
+    const { installation, revisionId } = await admitProtectedSession(f, driver, f.binding, {
+      mode: 5,
+    });
     const routes = new PostgresOpenShellGitRouteStore(f.pool);
     const { observed, generation } = await recordBootstrapRoute(
       f,
@@ -576,9 +1249,10 @@ test(
       controlSocket: undefined,
       repositoryGitCustody: selectBundledRepositoryGitCustody(driver),
     });
+    assert.ok(owner.protectedGit, "the protected Git authority is selected");
     await owner.maintain();
     const selectedRoute = { revisionId, fence: 1, observed };
-    const selected = await owner.readOpenShellMaterial(revisionId, t.signal, selectedRoute);
+    const selected = await owner.protectedGit.online.readMaterial(selectedRoute, t.signal);
     assert.ok(
       selected && !("absent" in selected),
       "the real prepared owner selects committed material",
@@ -589,12 +1263,12 @@ test(
     };
     assert.equal(await routes.writing(revisionId, 1, "rotate", a), 2);
     assert.deepEqual(
-      await owner.readOpenShellMaterial(revisionId, t.signal, selectedRoute),
+      await owner.protectedGit.online.readMaterial(selectedRoute, t.signal),
       { absent: "unprepared" },
       "the real custody reader refuses the pre-reservation fence",
     );
     assert.deepEqual(
-      await owner.readOpenShellMaterial(revisionId, t.signal, { ...selectedRoute, fence: 2 }),
+      await owner.protectedGit.online.readMaterial({ ...selectedRoute, fence: 2 }, t.signal),
       selected,
       "the real custody reader preserves the material and recipient at the reservation fence",
     );
@@ -791,7 +1465,7 @@ async function assertTerminalRetirement(
         `SELECT f.source, f.enabled, a.id, a.custody, a.sealed IS NULL AS erased,
           s.session_id, s.phase, s.live_revision_id,
           s.deadline_wall_ms > extract(epoch FROM clock_timestamp())*1000 AS unexpired,
-          g.active_revision_id, g.desired_runtime_state, g.repository_bindings
+          g.active_revision_id, g.desired_runtime_state, g.repository_access
          FROM occ.prepared_github_families f
          JOIN occ.prepared_github_attempts a USING (source_id)
          JOIN occ.repository_session_attempts s ON s.admission_id=$2
@@ -814,7 +1488,10 @@ async function assertTerminalRetirement(
     unexpired: true,
     active_revision_id: revisionId,
     desired_runtime_state: "running",
-    repository_bindings: [{ repositoryRef: "A", profile: "github-repository" }],
+    repository_access: {
+      defaultProfile: "git-write",
+      repositories: [{ repositoryRef: "A", profile: "github-repository" }],
+    },
   });
   assert.deepEqual(original[0].source.session.memberSessions, [
     { repositoryRef: "A", admissionId, sessionId },
@@ -1230,6 +1907,7 @@ for (const lostAck of [false, true]) {
         Buffer.alloc(32),
         "unused",
         () => undefined,
+        { kind: "unavailable" },
       );
       const guard = { message: "Prepared GitHub custody transaction did not complete (guard)." };
       await assert.rejects(store.finishPull(randomUUID(), "not-submitted"), guard);
@@ -1340,8 +2018,14 @@ async function recordBootstrapRoute(
     randomUUID(),
   );
   const recipient = installation.enforcement.repositoryGitRecipient;
-  const { providerId, attachmentEpoch, processInstanceId, networkInstanceId, observedHook } =
-    recipient;
+  const {
+    providerId,
+    attachmentEpoch,
+    processInstanceId,
+    networkInstanceId,
+    observedHook,
+    nativeStartupId,
+  } = recipient;
   const observed = {
     providerId,
     attachmentEpoch,
@@ -1353,9 +2037,8 @@ async function recordBootstrapRoute(
     sandboxId: installation.sandboxId,
     executionId: revisionId,
     provider:
-      (recipient.deliveryProfile === "github_installation"
-        ? "oce-github-installation-"
-        : "oce-git-") + "a".repeat(32),
+      (recipient.deliveryProfile !== undefined ? "oce-github-installation-" : "oce-git-") +
+      "a".repeat(32),
     providerResourceVersion: "1",
     profileVersion: "1",
     credentialState: "bootstrap" as const,
@@ -1363,6 +2046,14 @@ async function recordBootstrapRoute(
     configRevision: "1",
     policyHash: installation.enforcement.policyHash,
     supervisorSessionId: "session",
+    ...(nativeStartupId && {
+      enrollment: {
+        configurationId: installation.enforcement.configurationId,
+        bootstrapRevision: "1",
+        release: "held" as const,
+        nativeStartupId,
+      },
+    }),
   };
   const generation = {
     providerId: observed.providerId,
@@ -1382,26 +2073,62 @@ async function admitProtectedSession(
   f: Fixture,
   driver: DriverRegistrationRef,
   binding: AdmittedRepositoryBinding,
-  bindings: readonly AdmittedRepositoryBinding[] = [binding],
-  deadlineWallMs = f.deadlineWallMs,
-  pendingMember?: string,
-  mode?: 6 | 7,
+  {
+    bindings = [binding],
+    deadlineWallMs = f.deadlineWallMs,
+    pendingMember,
+    mode,
+    nativePolicy,
+    previous = f.revision as AgentRevision,
+    standingApproval,
+  }: {
+    bindings?: readonly AdmittedRepositoryBinding[];
+    deadlineWallMs?: number | undefined;
+    pendingMember?: string;
+    mode?: 5 | 6 | 7 | 9 | undefined;
+    nativePolicy?: RepositoryNetworkPolicy | undefined;
+    previous?: AgentRevision;
+    standingApproval?: Pick<
+      RepositoryRevisionState,
+      "standingApprovalId" | "standingApprovalGeneration" | "standingApprovalScopeFingerprint"
+    >;
+  } = {},
 ) {
   if (mode === 6) {
     assert.equal(binding.profile, "github-installation");
+    assert.deepEqual(bindings, [binding]);
+  }
+  if (mode === 5) {
+    assert.ok(binding.profile === "git-write" || binding.profile === "github-installation");
     assert.deepEqual(bindings, [binding]);
   }
   if (mode === 7) {
     assert.equal(binding.profile, "git-write");
     assert.deepEqual(bindings, [binding]);
   }
-  const { namespaceId, agentId, servicePrincipalId, repositoryCredentials } =
-    f.revision as AgentRevision;
+  assert.equal(mode === 9, nativePolicy !== undefined);
+  const admissionAuthorization: NonNullable<
+    AgentRevision["egressPlan"]
+  >["repositoryGitAuthorization"] =
+    mode === 9
+      ? "network-policy"
+      : mode === 6
+        ? "request-hook-observed"
+        : mode === 5 || binding.profile === "github-repository"
+          ? "online-request"
+          : undefined;
+  const { namespaceId, agentId, servicePrincipalId, repositoryCredentials } = previous;
+  assert.ok(repositoryCredentials && repositoryCredentials.authorization !== "credential_source");
   const admissionId = randomUUID();
   const sessionId = randomUUID();
   const revisionId = "rev_" + randomUUID();
   const executionId = randomUUID().replaceAll("-", "");
   const createdAt = new Date().toISOString();
+  const sandboxId = "recipient-" + randomUUID();
+  const policy = nativePolicy
+    ? await f.state.read((view) => view.sandboxPolicies.find(namespaceId, agentId))
+    : undefined;
+  assert.equal(policy !== undefined, nativePolicy !== undefined);
   const plan = {
     id: "custody-proof",
     generation: 1,
@@ -1416,25 +2143,26 @@ async function admitProtectedSession(
     },
     sandboxDriverId: driver.id,
     egressDriverId: driver.id,
-    repositoryGit: { ...repositoryCredentials!, bindings, deadlineWallMs },
+    repositoryGit: { ...repositoryCredentials, ...standingApproval, bindings, deadlineWallMs },
     ...(mode === 7 && { policyReductionVersion: 2 as const }),
-    ...(mode === 6 && { repositoryGitAuthorization: "request-hook-observed" as const }),
-    ...(binding.profile === "github-repository" && {
-      repositoryGitAuthorization: "online-request" as const,
+    ...(admissionAuthorization !== undefined && {
+      repositoryGitAuthorization: admissionAuthorization,
     }),
     routes: [],
   };
   const installation = {
     plan,
-    sandboxId: "recipient-" + randomUUID(),
+    sandboxId,
     sender: { id: driver.id, generation: 1 },
     installedAt: createdAt,
     enforcement: {
-      instanceId: "one-execution",
-      configurationId: "one-config",
+      instanceId: mode === 9 ? sandboxId : "one-execution",
+      configurationId: mode === 9 ? driver.configurationId : "one-config",
       policyHash: "one-policy",
       authorityScope: "execution" as const,
-      ...(mode !== 6 &&
+      ...(mode !== 5 &&
+        mode !== 6 &&
+        mode !== 9 &&
         binding.profile !== "github-repository" && { peerKeyId: "authenticated-test-peer" }),
       repositoryGitRecipient: {
         providerId: "provider",
@@ -1443,10 +2171,10 @@ async function admitProtectedSession(
         networkInstanceId: "net",
         ...(binding.profile === "github-repository" && {
           deliveryProfile: "github_repository" as const,
-          authorization: "online-request" as const,
         }),
+        ...(admissionAuthorization !== undefined && { authorization: admissionAuthorization }),
+        ...(mode === 9 && { nativeStartupId: randomUUID() }),
         ...(mode === 6 && {
-          authorization: "request-hook-observed" as const,
           observedHook: { startupId: randomUUID(), observationId: "d".repeat(64) },
         }),
         ...(binding.profile === "github-installation" && {
@@ -1455,31 +2183,55 @@ async function admitProtectedSession(
       },
     },
   };
+  const revision: AgentRevision = {
+    ...previous,
+    id: revisionId,
+    revision: previous.revision + 1,
+    executionAdmission: {
+      version: mode ?? (binding.profile === "github-repository" ? 5 : 4),
+      mode: "protected",
+    },
+    egressPlan: plan,
+    repositoryCredentials: plan.repositoryGit,
+    ...(nativePolicy &&
+      policy && {
+        sandboxDriverId: driver.id,
+        sandboxPolicy: {
+          driverId: driver.id,
+          implementation: driver.implementation,
+          version: policy.version + 1,
+          defaults: {},
+          additions: policy.additions,
+          repositoryNetworkPolicy: nativePolicy,
+        },
+      }),
+  };
   await f.state.transact(async (u) => {
     const sessions = u.repositorySessions;
     await u.agents.updateConfiguration(
       namespaceId,
       agentId,
-      f.revision.configurationId,
+      previous.configurationId,
       undefined,
       undefined,
       undefined,
       undefined,
-      bindings.map(({ repositoryRef, profile }) => ({ repositoryRef, profile })),
-    );
-    await u.revisions.createRevision({
-      ...(f.revision as AgentRevision),
-      id: revisionId,
-      revision: f.revision.revision + 1,
-      executionAdmission: {
-        version: mode ?? (binding.profile === "github-repository" ? 5 : 4),
-        mode: "protected",
+      undefined,
+      {
+        defaultProfile: "git-write",
+        repositories:
+          bindings.map(({ repositoryRef, profile }) => ({ repositoryRef, profile })) ?? [],
       },
-      egressPlan: plan,
-      repositoryCredentials: plan.repositoryGit,
-    });
+    );
+    if (nativePolicy && policy) {
+      await u.sandboxPolicies.save(
+        { ...policy, version: policy.version + 1, repositoryNetworkPolicy: nativePolicy.grants },
+        policy.version,
+      );
+    }
+    await u.revisions.createRevision(revision);
     assert.ok(
-      await u.agents.compareAndSetActiveRevision(namespaceId, agentId, f.revision.id, revisionId),
+      await u.agents.compareAndSetActiveRevision(namespaceId, agentId, previous.id, revisionId),
     );
     for (const member of bindings) {
       const memberAdmission = member === binding ? admissionId : randomUUID();
@@ -1507,7 +2259,7 @@ async function admitProtectedSession(
     }
     await u.credentialSources.recordEgressInstallation(installation);
   });
-  return { installation, sessionId, admissionId, revisionId };
+  return { installation, sessionId, admissionId, revisionId, revision };
 }
 
 for (const removal of [
@@ -1560,9 +2312,11 @@ for (const removal of [
         f,
         driver,
         bindings[0]!,
-        bindings,
-        removal === "B deadline" ? Date.now() + 5000 : undefined,
-        "B",
+        {
+          bindings,
+          deadlineWallMs: removal === "B deadline" ? Date.now() + 5000 : undefined,
+          pendingMember: "B",
+        },
       );
       const host = owner.protectedGit!;
       const selected = host.online.githubRepository!;
@@ -1745,24 +2499,33 @@ for (const removal of [
             undefined,
             undefined,
             undefined,
-            [],
+            undefined,
+            { defaultProfile: "git-write", repositories: [] },
           ),
         );
       } else {
-        await f.pool.query("UPDATE occ.agents SET repository_bindings=$2::jsonb WHERE id=$1", [
+        await f.pool.query("UPDATE occ.agents SET repository_access=$2::jsonb WHERE id=$1", [
           f.revision.agentId,
           null,
         ]);
       }
       assert.deepEqual(
         (
-          await f.pool.query("SELECT repository_bindings FROM occ.agents WHERE id=$1", [
+          await f.pool.query("SELECT repository_access FROM occ.agents WHERE id=$1", [
             f.revision.agentId,
           ])
-        ).rows[0].repository_bindings,
+        ).rows[0].repository_access,
         removal.startsWith("B ")
-          ? entries.map(({ repositoryRef }) => ({ repositoryRef, profile: "github-repository" }))
-          : null,
+          ? {
+              defaultProfile: "git-write",
+              repositories: entries.map(({ repositoryRef }) => ({
+                repositoryRef,
+                profile: "github-repository",
+              })),
+            }
+          : removal === "empty selection"
+            ? { defaultProfile: "git-write", repositories: [] }
+            : null,
       );
       const denied = await selected.authorize(request(), installed, t.signal);
       const unavailable = await selected.readMaterial(installedRoute, t.signal);

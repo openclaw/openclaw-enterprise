@@ -12,7 +12,7 @@ const { captureRuntimeConfigAsyncReader } = await import(snapshot);
 const config = await captureRuntimeConfigAsyncReader()();
 const pluginConfig = config.plugins.entries["file-transfer"].config;
 const { nodeId, remoteRoot: workspaceDir } = pluginConfig.workspaces.main;
-const root = "/usr/local/lib/oce/plugins/google";
+const root = "/usr/local/lib/oce/plugin-catalog/oce-google-workspace";
 const skills = root + "/skills";
 const skill = skills + "/oce-google";
 const enabled = process.argv[2] === "true";
@@ -37,6 +37,7 @@ async function admits(operation: string, request: object): Promise<boolean> {
   assert.ok(policy, "The runtime registered no workspace.skills policy");
   const result = await policy.handle({
     nodeId,
+    config,
     pluginConfig,
     params: { workspaceDir, operation, request: JSON.stringify(request), watch: false },
     invokeNode: async () => ({ ok: true }),

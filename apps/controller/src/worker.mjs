@@ -24,8 +24,13 @@ import {
   startupDependencyFailure,
   startupConfigurationFailure,
   startupListenerFailure,
+  installationSettingFailureCode,
 } from "./startup-failure.ts";
 import { metricsConfiguration, startMetricsListener } from "./metrics/listener.ts";
+import {
+  controlPlaneAuditDatabaseOptions,
+  controlPlaneAuditEnabled,
+} from "./composition/control-plane-audit.ts";
 
 function configuration() {
   const mode = process.env.NODE_ENV;
@@ -47,6 +52,10 @@ function configuration() {
   return {
     mode,
     databaseUrl,
+    controlPlaneAuditEnabled: controlPlaneAuditEnabled(
+      mode,
+      process.env.OCC_CONTROL_PLANE_AUDIT_ENABLED,
+    ),
     ...workerEnvironmentSettings(process.env),
   };
 }
@@ -74,19 +83,9 @@ function workerStartupFailureCode(error) {
   if (/PostgreSQL connection URL/.test(message)) {
     return "DATABASE_CONFIGURATION_INVALID";
   }
-  if (
-    /observability\.url (?:IPv4 host must be four decimal octets|must not contain user info|must not contain a tab|must be an absolute HTTP)/.test(
-      message,
-    )
-  ) {
-    return "OBSERVABILITY_URL_INVALID";
-  }
-  if (
-    /(?:Gateway|Agent) image (?:must use an immutable SHA-256 digest|repository path must be lowercase|must be a container image reference Kubernetes can pull)/.test(
-      message,
-    )
-  ) {
-    return "RUNTIME_IMAGE_INVALID";
+  const settingCode = installationSettingFailureCode(message);
+  if (settingCode !== undefined) {
+    return settingCode;
   }
   if (/platform persistence repository|ECONNREFUSED|ECONNRESET|connect /i.test(message)) {
     return "PERSISTENCE_UNAVAILABLE";
@@ -107,7 +106,7 @@ let metricsClosing;
 let receiptServer;
 let repositoryGitTransport;
 let preparedRepositoryGit;
-let preparedGitHub;
+let sandboxOwner;
 async function closeMetrics() {
   metricsClosing ??= (async () => {
     try {
@@ -170,7 +169,33 @@ try {
       throw markerRefusal("OCC_WORKER_READINESS_PATH", cause);
     }
   }
-  const drivers = await loadInstallationConfiguration({ mode, startupConfiguration });
+  const databasePoolOptions = workerDatabasePoolOptions(databaseTimeoutMs);
+  pool = await createPostgresPool(databaseUrl, {
+    ...databasePoolOptions,
+    ...(options.controlPlaneAuditEnabled
+      ? {
+          connectionTimeoutMillis: Math.min(
+            databasePoolOptions.connectionTimeoutMillis,
+            controlPlaneAuditDatabaseOptions.connectionTimeoutMillis,
+          ),
+          query_timeout: Math.min(
+            databasePoolOptions.query_timeout,
+            controlPlaneAuditDatabaseOptions.query_timeout,
+          ),
+        }
+      : {}),
+  });
+  const workerState = new PostgresPlatformState(pool);
+  const drivers = await loadInstallationConfiguration({
+    mode,
+    startupConfiguration,
+    gatewayRuntimeAudit: {
+      register: (grant, replay) => workerState.registerGatewayRuntimeGrant(grant, replay),
+      remove: (grant) => workerState.removeGatewayRuntimeGrant(grant),
+      exists: (grant) => workerState.hasGatewayRuntimeGrant(grant),
+    },
+  });
+  sandboxOwner = drivers?.protectedDriver ?? drivers?.credentialDeliveryRegistration;
   let computeDriver;
   if (drivers === undefined && mode === "development") {
     const { createDevelopmentDockerComputeDriver } =
@@ -180,12 +205,11 @@ try {
       await computeDriver.preflight();
     }
   }
-  pool = await createPostgresPool(databaseUrl, workerDatabasePoolOptions(databaseTimeoutMs));
   const repositoryOwner = drivers?.repositoryOwner;
   if (repositoryOwner?.controlSocket !== undefined) {
     receiptServer = await startRepositoryReceiptServer({
       ...repositoryOwner,
-      state: new PostgresPlatformState(pool),
+      state: workerState,
     });
   }
   if (repositoryOwner && drivers.preparedRepositoryGit) {
@@ -235,7 +259,10 @@ try {
     // Native prepared Git: a deployment waits for its version's first GitHub token (finding 2415).
     ...(preparedRepositoryGit?.revisionMaterial === undefined
       ? {}
-      : { repositoryGitMaterial: preparedRepositoryGit.revisionMaterial }),
+      : {
+          repositoryGitMaterial: preparedRepositoryGit.revisionMaterial,
+          observeNativeRepositoryWithdrawal: preparedRepositoryGit.observeNativeWithdrawal,
+        }),
     ...(readinessPath === undefined
       ? {}
       : {
@@ -249,12 +276,7 @@ try {
             writeFile(livenessPath, `${Date.now()}\n`, { encoding: "utf8", mode: 0o600 }),
         }),
   });
-  preparedGitHub = drivers?.preparedGitHub;
-  await preparedGitHub?.connect(pool);
   await worker.start();
-  preparedGitHub?.startWorker((code, context, severity = "error") =>
-    emitOccLogEvent(logger, { event: `worker.${severity}`, code, ...context }),
-  );
 
   let closing = false;
   async function shutdown() {
@@ -269,7 +291,6 @@ try {
         preparedRepositoryGit,
         receiptServer,
         closeMetrics,
-        preparedGitHub,
         worker,
       });
       process.exitCode = 0;
@@ -281,7 +302,6 @@ try {
   process.once("SIGTERM", shutdown);
   process.once("SIGINT", shutdown);
 } catch (error) {
-  await preparedGitHub?.close().catch(() => {});
   await repositoryGitTransport?.close().catch(() => {});
   await preparedRepositoryGit?.close().catch(() => {});
   await receiptServer?.close().catch(() => {});
@@ -290,9 +310,11 @@ try {
     await unlink(readinessPath).catch(() => {});
   }
   if (worker !== undefined) {
+    // The worker closes its Sandbox registration; before it exists, close it here.
     await worker.stop().catch(() => {});
-  } else if (pool !== undefined) {
-    await pool.end();
+  } else {
+    await sandboxOwner?.close().catch(() => {});
+    await pool?.end();
   }
   try {
     const mode = process.env.NODE_ENV === "production" ? "production" : "development";

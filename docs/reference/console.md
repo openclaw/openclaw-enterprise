@@ -11,6 +11,10 @@ runtime checks belong to the [deployment guide](../guides/deploy.md).
 
 ## Start and sign in
 
+If the Console says it could not load, click **Reload page** to try the same
+address again. If it stays on the loading screen without that button, use your
+browser's Reload command. The Console does not automatically reload the page.
+
 Enter your provisioned account email and password, then select **Sign in**. Public
 signup, single sign-on, and self-service password recovery are unavailable; ask
 your administrator for an account or password reset. A wrong email or password
@@ -35,21 +39,20 @@ colors with a mounted [theme bundle](console/theming.md). See
 
 ## Identify the control-plane build
 
-With `debug=true`, the sidebar wordmark shows the first eight characters of the
+With **Debug mode** enabled in Settings, the sidebar wordmark shows the first eight characters of the
 running OCC image's source commit, or **dev** for builds without metadata; hover
 for the full commit. Published images bake their source commit into the console
 HTML.
 
 ## Browse and select a Namespace
 
-The sidebar opens **Agents**, **Secrets**, or **Namespaces**; **Refresh** repeats the read.
-Configure models during creation. [Experimental Backends](backends.md) stay
-hidden. Namespace rows open their Agents.
+**Credentials** lists Namespace Sources and Secrets; administrators can open [Connection templates](connection-templates.md). **Refresh** rereads. Configure models during creation. [Experimental Backends](backends.md) stay hidden. Namespaces open Agents.
 
 | Page          | Scope and permission                                                                                                 |
 | ------------- | -------------------------------------------------------------------------------------------------------------------- |
 | Agents        | Selected Namespace; Namespace `read`, then exact Agent `read` filtering.                                             |
 | Secrets       | Selected Namespace; Namespace `read`, then exact Secret `read` filtering.                                            |
+| Sources       | Selected Namespace; Namespace `read`, then exact Credential Source `read` filtering.                                 |
 | Namespaces    | Installation-wide collection filtered by exact Namespace `read`.                                                     |
 | Observability | External [`observability.url`](configuration.md#installation-startup-configuration) link; Installation `administer`. |
 
@@ -57,27 +60,35 @@ hidden. Namespace rows open their Agents.
 [Delete a Namespace](../guides/console/delete-namespace.md) explains the trash
 control, cleanup blockers, and deletion recovery.
 
-The Console uses light appearance and OCC-served fonts. Navigation focuses the
-destination heading; **Open navigation** opens the mobile drawer.
+The Console uses light appearance and OCC-served fonts. Navigation focuses
+destination headings. **Open navigation** opens a mobile drawer that scrolls
+independently and holds the page until closed.
 
-Click an Agent name or an open area of its row to open its details. Version links
-and Stop or Delete buttons keep their separate actions. Keyboard users can Tab to
-the Agent name and press Enter.
+Click an Agent name or empty row area for details. Version links and Stop or
+Delete buttons retain their actions. In **Search Agents**, Enter opens a single
+match. Down Arrow focuses the first name. Up and Down browse, Enter opens, and
+Escape returns to search. Escape there clears the query. Agent headers show
+**Agent details** until an authorized read supplies the name.
 
-While a Namespace provisions, the Agents list checks its status every ten seconds.
-If that check no longer lists the Namespace, the Console removes its Agent rows
-and previous row feedback, and disables Create Agent. Open row confirmations close
-and focus Search Agents. The unavailable status replaces empty-list messages.
-Submitted requests report acceptance, refusal or an unknown outcome without Agent
-names or IDs and without replay. Session expiry still requires sign-in.
-Clearing search does not restore the removed rows.
+When you return to **Search Agents**, a 5xx response without `Retry-After`
+hides rows and moves focus from search to **Retry**. Press Enter to retry.
+A successful foreground check restores focus and selection unless you changed
+accounts, pages, the query or focus. Background checks defer focus until then.
 
-Opening an Agent shows its details page immediately. While it loads, **Back to
-Agents** returns to your place. A slow return to a retained page says **Still
-checking…** after one second. Refresh rebuilds; refocusing an unchanged page preserves edits,
-Slack searches, focus, and the Namespace selector; at phone width, focus in the open drawer moves to
-**Open navigation**. Views belong to one account, session, route,
-and Namespace. Sign-out, session changes, exit, or Backend denial clear them.
+While a Namespace provisions, the Agents list checks every ten seconds. If the
+Namespace disappears, the Console removes Agent rows and row feedback, disables
+Create Agent, closes row confirmations and focuses Search Agents. The unavailable
+status replaces empty-list messages. Submitted requests report acceptance, refusal
+or unknown outcomes without Agent names, IDs or replay. Session expiry requires
+sign-in. Clearing search cannot restore rows.
+
+**Back to Agents** can restore your place. Retained views stay visible but
+inactive during rechecks. **Still checking…** appears after one second. A slow first visit
+to the list shows **Loading…**.
+**Refresh** reloads the page. Refocusing an unchanged page preserves edits,
+Slack searches, focus and the Namespace selection. On phones, focus in the
+open drawer moves to **Open navigation**. Views belong to one account, session,
+route and Namespace. Sign-out, session changes, exit or Backend denial clear them.
 
 A previously shown Configuration denial can leave Agent metadata visible after
 reload and refocus. Refocus still checks current access. If the read before a
@@ -85,44 +96,57 @@ channel Secret save is denied, the Console clears the binding controls and keeps
 the failed attempt's message. No save is sent. After access is restored, use
 **Refresh** to read saved state before retrying.
 
-**Namespace** switches readable scopes; Namespaces omits this selector. The account menu offers
-**Settings** (the signed-in account, with **Sign out**) and **Sign out**.
+On return to an Agent tab, the Console checks access again. Actions such as
+**Delete Agent** and **Save Configuration** need fresh permission, even if the page
+rebuilds. A failed Agent read that hides unconfirmed details shows **Still
+checking…** immediately during pending checks. A temporary detail read error can
+trigger one automatic retry. If the read still fails, the Console shows a warning.
+**Retry** checks access after any server retry delay. A successful check can restore
+the view and your place.
 
-The URL keeps `?namespace=<id>` across navigation, reload, and Back. An unreadable
-ID shows **Namespace unavailable**: the Namespace is missing or your access does not
-include it. On Namespaces, **Choose a valid Namespace** updates the URL in place.
+The Namespaces page omits the **Namespace** selector. **Sign out** is in the
+account menu and under **Settings**.
 
-During session and Namespace checks, the selector is disabled and hides its choices.
-Once the list is known, it names the destination's Namespace. On returns to the same page,
-later page reads do not block it. Without a readable Namespace, Agents and Namespaces explain how to
-get access; global pages remain available.
+Navigation, reload and Back keep `?namespace=<id>`. **Namespace unavailable**
+means the Namespace is missing or inaccessible. On Namespaces,
+**Choose a valid Namespace** updates the URL in place.
 
-Switching Namespace from Agent detail or creation returns to Agents in the new
-scope; global pages stay open. The selector cannot broaden API authorization.
+Opening a page or refocusing the Agents list disables the selector and hides
+its choices until access checks finish. Refocusing Agent details leaves it
+available. Switching cannot grant access. Agents and Namespaces explain
+how to get access.
+
+Switching Namespaces from an Agent hides its details and focuses the **Agents**
+heading. Focus can return to the row you last opened in the new Namespace,
+unless you moved focus or the row disappeared. Switching from Create also
+opens **Agents**. Global pages stay open, even without Namespace access.
 
 ## Inspect build and runtime images
 
-Append `debug=true` to the console URL, for example
-`/console/agents?debug=true` (or `&debug=true` after an existing query).
+Open **Settings → Browser preferences** and turn on **Debug mode**.
 The sidebar shows the full OCE source commit and per-container image
-observations for readable Agents in the selected Namespace. Navigation preserves
-the flag; remove it to hide diagnostics and stop these reads. **Refresh**
-retries unavailable metadata and updates the snapshot.
+observations for readable Agents in the selected Namespace. Turn it off in
+Settings to hide diagnostics and stop new image reads. **Refresh** retries
+unavailable metadata and updates the snapshot.
 [Debug sidebar fields](console/debug-fields.md) defines every field, Docker and
 Kubernetes differences, inspection scope, and unavailable states.
 
 ## Manage Namespace Secrets
 
-The **Secrets** page lists metadata, creates Secrets, replaces values, inspects
-consumers, and deletes unreferenced Secrets through the existing Secret API.
+In **Credentials**, view Secret metadata and consumers, create Secrets, replace
+values, or delete unreferenced Secrets.
 Creation needs collection `secret:create`; replacement and deletion need exact
 `secret:update` and `secret:delete`. Read access does not grant mutation or use.
 The API authorizes each operation; a refusal disables the submitted action.
 Names are fixed, values remain unreadable, and entered material is never saved
 in browser storage. Consumer counts retain read-permission and truncation limits.
+On return, the Console can restore the library search for the same session and
+Namespace. **Refresh** clears it.
 
 Follow [Manage Secrets in the console](../guides/console/secrets.md) for procedures,
 replacement delivery, deletion effects, and uncertain-write recovery.
+
+See [Managed static Sources](credential-sources/managed-static.md#console) for creation and reuse.
 
 ## Agent creation and deployment
 
@@ -148,8 +172,8 @@ versions, and the Slack channel editor are described in
 
 ## Stop and resume an Agent
 
-Select **Stop Agent** or the Agent's list-row Stop icon, review its effect, and
-confirm. Stop requires exact Agent `operate`. It requests shutdown while
+Select **Stop Agent** or its row icon to review the effect. Check the Agent name
+and ID before confirming Stop or Delete. Stop requires exact Agent `operate`. It requests shutdown while
 retaining version history, credentials, gateway state, and workspace files.
 
 An accepted request means shutdown was queued; the list row shows **Stop
@@ -194,9 +218,9 @@ Agent or a Slack lookup, show the API's sentence naming the missing grant; denia
 an Installation administrator, who grants access. A version link the page cannot list says the
 version does not exist or your access does not include it, because a reader granted read per
 version cannot tell the two apart.
-A rejected model credential tells a person without Agent update which grants fix it: Agent
-update to choose another credential, or, for a Secret-backed credential, Secret update on that
-Secret to replace its value. It also says who gives them.
+After startup authentication fails, the Console tells readers without Agent update
+which grants they need and who grants them. Choosing another authentication source
+requires Agent update. Replacing a Secret value requires Secret update on that Secret.
 A refusal the API explains, such as an invalid field, a name already in use or a
 lifecycle change, shows the API's sentence; a rate limit says how long to wait.
 The console also shows named dependency refusals, recorded deployment and policy
@@ -243,6 +267,8 @@ the [workspace file API](agents.md#workspace-files), within its 16 KiB UTF-8 and
 Loading requires Agent `read`; saving requires `operate`. The last writer wins.
 Reload replaces unsaved edits. The editor uses LF: loading a CRLF file does not
 enable Save or rewrite it, and saving an edit writes LF.
+When you reopen a draft, the editor warns if the file changed since editing began.
+Matching the latest file contents clears the warning and disables Save.
 
 A failed write keeps the editor contents. An unknown outcome disables Save until
 Reload confirms the file or its absence. Review what loaded, or enter new content
@@ -254,8 +280,8 @@ For an unavailable gateway, follow the
 ## Open the native admin UI
 
 When [Agent native admin UI access](agent-native-admin.md) is enabled, all Agent
-detail tabs, including Configuration and Workspace files, show **Open Agent UI**
-in the header and its availability information to callers with exact Agent `administer`.
+detail tabs, including Configuration and Workspace files, show **Open chat** for chat access or **Open Agent UI** for administration
+in the header and its availability information to callers with exact Agent `operate` or `administer`. Chat access uses `operate`; native administration uses `administer`.
 It is hidden otherwise, when the Installation disables the feature, and until
 the next sign-in or new tab after a denial. The panel reports a stopped Agent
 (including before first deployment) as needing to be started, asks you to check

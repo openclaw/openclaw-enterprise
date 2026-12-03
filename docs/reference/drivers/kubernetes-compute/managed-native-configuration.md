@@ -10,7 +10,6 @@ meets the following native admin requirements.
 
 - Trusted-proxy authentication accepts `x-occ-identity: occ-workspace-files`
   with `operator.admin` identity scopes.
-- Trusted-proxy device auto-approval is enabled; the machine identity grant supplies administrator authority independently of device scopes.
 - `controlUi.enabled` is true and `controlUi.allowedOrigins` is nonempty.
 - Dangerous device-auth disabling and host-header origin fallback are disabled.
 
@@ -38,23 +37,34 @@ against that plugin's schema. One failure stops the Gateway. When the Gateway
 exits before it first serves, its wrapper runs `openclaw config validate`. If that
 reports the configuration invalid, the wrapper holds the failed check
 `gateway-config` (code `UNAVAILABLE`) instead of restarting, and the worker fails
-the deployment with `RUNTIME_STARTUP_FAILED` within seconds. The Gateway log
-names up to five setting paths, with OpenClaw's schema message where it gives
-one, and never their values. Fix or remove those settings, then deploy a new
-version. A dedicated Gateway validates its configuration before OpenClaw starts.
-It holds `gateway-config` the same way when no invalid setting belongs to its
-[Gateway tool policy](../../configuration.md#gateway-tool-policy), and
-`gateway-tool-policy` otherwise.
+the deployment with `RUNTIME_STARTUP_FAILED` within seconds.
+
+Read the first startup error in the Gateway log before changing settings.
+The wrapper can suggest editing the Agent's Configuration even when the runtime
+cannot open a newer database schema.
+
+- If a setting is invalid, the wrapper lists up to five setting paths, without
+  their values, and includes schema messages when available. Fix or remove the
+  offending settings, then deploy a new version.
+- If OpenClaw reports a newer database schema, keep the data and
+  [choose a compatible runtime](../../../guides/deploy/upgrade-dispositions.md#compare-gateway-schema-versions).
+  Editing settings cannot change the schema. Restoring an older backup discards
+  later writes.
+
+A dedicated Gateway also validates its configuration before OpenClaw starts.
+When validation names invalid settings, a [Gateway tool policy](../../configuration.md#gateway-tool-policy)
+issue triggers `gateway-tool-policy`. Settings outside that policy trigger
+`gateway-config` if no policy setting failed. A newer database can also stop
+startup at `gateway-tool-policy` without identifying an invalid setting.
 
 ## Custom Codex provider capabilities
 
-`runtime.codexModelSupportsStandaloneWebSearch` defaults to false. Set it to true
-only when the explicit `runtime.codexModelBaseUrl` supports Codex's standalone
+`runtime.modelProvider.supportsStandaloneWebSearch` defaults to false. Set it to true
+only when the explicit `runtime.modelProvider.baseUrl` supports Codex's standalone
 web-search protocol. True without that endpoint or a nonboolean value is rejected.
 
 For dedicated Codex API-key authentication, OCE writes
 `supports_standalone_web_search = true` under the existing custom provider in
-Codex's user configuration. Account logins, other Harnesses, and protected
-credential-source endpoints ignore this declaration. Protected `providerTools: none`
+Codex's user configuration. Account logins and other Harnesses ignore this declaration. Protected `providerTools: none`
 still disables web search. The option does not grant network access or validate
 endpoint support. Deploy a new Agent revision to apply a changed declaration.

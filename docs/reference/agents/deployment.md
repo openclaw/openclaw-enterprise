@@ -1,13 +1,11 @@
 # Agent identity and deployment
 
-Use this reference to select an [Agent](../agents.md) execution mode and understand its stable identity, immutable version, and asynchronous deployment. Creating or editing an Agent alone does not start a workload.
+Select an [Agent](../agents.md) execution mode. Creating or editing an Agent does not start a workload.
 
 ## Agent service principal and workload credentials
 
-Every Agent owns exactly one stable, platform-owned service principal.
-Separate Agents receive separate service principals, even when they share a
-Namespace. The service principal is immutable, belongs to its exact Agent and
-Namespace, and remains the same across every version of that Agent.
+Each Agent has one immutable, platform-owned service principal for all its
+versions. Agents in the same Namespace have distinct service principals.
 
 Inheriting the creator's identity, permissions, session cookie, or provider
 credentials is not yet supported. An Agent service principal cannot assume
@@ -32,11 +30,9 @@ Harness. Both modes are supported in production. OCC token verification,
 identity exchange, and ServicePrincipal
 authentication through the controller API remain deferred.
 
-An Agent may also reference one same-Namespace, OCC-owned
-[service account](../service-accounts.md) through
-`harnessAuth: { method: "codex_pat", source: { kind: "service_account", namespaceId, id: serviceAccountId } }`; setting
-`harnessAuth` to `null` clears it. This credential binding does not
-replace its ServicePrincipal or Kubernetes ServiceAccount.
+To use a PAT issued for a same-Namespace [ServiceAccount](../service-accounts.md#version-snapshots-and-credential-delivery),
+bind its Credential Source through `harnessAuth`. Model authentication is
+separate from the Agent's ServicePrincipal and Kubernetes ServiceAccount.
 
 ## Execution mode
 
@@ -46,34 +42,29 @@ Each Agent explicitly records how its selected Harness runs:
   default when creation omits `executionMode` and is supported in development
   and production; the combined workload receives its own Agent identity and
   model key.
-- `dedicated` starts an Agent-owned gateway and a separate Codex app-server.
-  Production uses separate workload identities, authenticated gateway-to-Codex
-  transport, and either an operator-owned model API key or an associated
-  account's directly projected access token mounted only into Codex.
+- `dedicated` starts an Agent-owned gateway and a separate Harness. Codex uses
+  an authenticated app-server transport. Dedicated native OpenClaw enrolls a
+  worker with the gateway. Only the Harness can use the model credential.
 
 The Agent's native Configuration selects a Harness through model/provider
 `agentRuntime.id` policy. The [Harness execution reference](../harness-execution.md)
 owns supported runtime selections, model catalogs, transport, and credential
 boundaries. OCC rejects conflicting, unknown, missing, or mode-incompatible
 selections before admitting a version: deploy returns `400 INVALID_REQUEST`
-with a reason that names the setting to change. A selected SandboxDriver currently requires
-`dedicated` Codex execution; it does not support embedded OpenClaw.
+with a reason that names the setting to change. A selected Sandbox Driver
+requires `dedicated` execution. Check the supported Harnesses for that Driver.
 
 An Agent update may include `executionMode`, `harnessAuth`, and `backendId`
 alongside its required `configurationId`. Omission preserves the current value;
 `harnessAuth: null` clears authentication and `backendId: null` clears the
 Backend. Existing versions retain their immutable placement, auth binding, and
 Backend association. For the current `harnessAuth` source, an update checks only
-the caller's grant (Secret or credential source `operate`, account `read`) and
-reads no record. After the Installation selects another Secret Driver or
-Credential Gateway, an update can still omit, clear, or replace the old binding;
-naming it again fails with `503`, and so does deploying with it. For a Secret,
-that `503`, like creating an Agent with one, says to bind a Secret stored
-through the selected driver. The named Configuration's Secret bindings get the
-full check on every update, even when `configurationId` is unchanged: until
-that Configuration's `secretBindings` name Secrets stored through the selected
-driver, updates and deploys fail with `503` and a message that says so.
-Updating that Configuration, or naming another one, resolves it. See the
+the caller's grant on the existing credential without reading its record.
+An update can omit, clear, or replace that binding after its owner becomes
+unavailable. Naming it again or deploying with it requires the correct owner.
+OCC checks the named Configuration's Secret bindings on every update. Updates
+and deploys return `503` until the Configuration binds Secrets stored through
+the selected Driver. Update the Configuration or select another one. See the
 [Harness execution topology flow](../../flows/harness-execution-topology.md) for
 runtime selection, identity boundaries, and activation.
 
@@ -81,11 +72,9 @@ runtime selection, identity boundaries, and activation.
 
 ## Versions and deployment
 
-An Agent revision (`AgentRevision`) records one Agent deployment's saved
-configuration and execution settings. It cannot change. The Agent keeps an
-ordered version history and at most one selected version, identified by
-`activeRevisionId`. Saving a version does not select it or prove workload
-readiness. See [Agent revisions](../../guides/topics/agent-revisions.md).
+[Agent revisions](../../guides/topics/agent-revisions.md) preserve configuration
+and execution settings in immutable, ordered history. `activeRevisionId` identifies
+the selected version; saving a revision does not select it or prove readiness.
 
 The Agent revision records the source `configurationId`, `configurationKind`, and
 `configurationGeneration`, [`gatewayManagedMode`](../agent-native-admin.md#gateway-managed-mode), its complete saved native `configuration`
@@ -97,18 +86,15 @@ unresolved inline SecretRefs because the saved document is persisted and
 returned through the API; see [secret boundaries](../configuration/secrets.md#secret-boundaries).
 Nested objects and arrays are immutable.
 
-When a SandboxDriver is selected, its `configureAgent` hook can transform a
-copy of the source document before OCC checks and saves it; it does not
-update the reusable Configuration or its generation. The saved version
-therefore records the source generation and the effective document after that
-transformation. Its SandboxDriver selection and the Agent's stable service
-principal remain internal; the current HTTP Agent revision schema omits them.
+A selected SandboxDriver's `configureAgent` hook can transform a copy before OCC
+checks and saves it. The revision records that effective document and the unchanged
+source generation. The reusable Configuration remains unchanged. HTTP revisions omit
+the SandboxDriver selection and Agent service principal.
 See [SandboxDriver](../drivers/sandbox.md).
 
-After its checks pass, deployment saves the Agent `name` as the sole roster
-entry's `identity.name`, under `agents.entries.main` when the roster is omitted.
-The native admin UI shows it, up to 50 characters, instead of `Assistant`. OCC
-keeps a name the Configuration sets and does not name entries of a larger roster.
+Deployment saves the Agent `name` as the sole roster entry's `identity.name`,
+under `agents.entries.main` if no roster exists. The native admin UI shows up to
+50 characters. OCC preserves configured names and does not name larger rosters.
 
 The bodyless `POST /namespaces/:namespaceId/agents/:agentId/deploy` requires a
 `ready` Namespace, exact-Agent `deploy`, exact
@@ -116,12 +102,10 @@ Configuration `read`, and, for managed credentials, the selected
 [harness source permissions](../agents.md#harness-authentication). If the selected
 Compute Driver requires generated transport credentials and they are missing
 before any Agent revision, deployment also requires exact-Agent `read` and
-`operate` to create them. Missing credentials after any Agent revision
-block deployment and require operator investigation. A
-`202` confirms OCC saved the version and queued deployment work;
-it does not mean the workload is ready. Later Configuration edits or changes to
-an account's selected credential reference affect only future deployments. A
-snapshot freezes a Secret reference, not its stored value.
+`operate` to create them. Missing credentials after any revision
+block deployment and require operator investigation. A `202` confirms a saved
+version and queued work, not readiness. Configuration or account credential-reference
+edits affect future deployments. Snapshots freeze Secret references, not their values.
 
 The PostgreSQL worker prepares the Agent gateway and the
 workload for that version, sets `activeRevisionId`, activates its route, and retires its
@@ -173,9 +157,10 @@ Deployment for that version reports a full Pod quota in `ReplicaFailure`,
 outstanding. Activation of a dedicated version reports
 `WORKSPACE_NODE_BINDING_PENDING` until the gateway applies the workspace node it
 was handed, then `WORKSPACE_NODE_PENDING` until that node connects. Otherwise
-the code is `REVISION_INCOMPLETE`. The version stays pending until it is ready,
-a held failure (such as `WORKSPACE_SETUP_REFUSED`) ends it, or the convergence
-deadline passes. The worker rechecks an unready
+the code is `REVISION_INCOMPLETE`. The version stays pending until ready, a
+startup failure (such as `WORKSPACE_SETUP_REFUSED` or a Kubernetes
+[crash loop](../drivers/kubernetes-compute.md#troubleshooting)) ends it, or the
+convergence deadline passes. The worker rechecks an unready
 version after 500 ms, growing with the deployment's age to 5 s at 200 s.
 
 A dedicated gateway that refuses its own in-Pod CLI as unauthorized can never
@@ -226,20 +211,24 @@ the runtime component, check, time and, when classified, a `cause`: a `kind` and
 an optional `detail` token from this closed vocabulary. A Codex `detail` ending
 `-attempt2` comes from a check retried once.
 
-| `kind`           | Meaning                                                    | `detail`                                                                                                                                                                         |
-| ---------------- | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `PROCESS_EXIT`   | The check process exited nonzero, was killed, or never ran | `exit-<status>`, `signal-<SIGNAL>`, or `error-<ERRNO>`, such as `error-ENOBUFS` (oversized output); others are dropped                                                           |
-| `PROBE_STATUS`   | The check ran and reported the model unusable              | OpenClaw `format`, `rate_limit`, `billing`, `unknown`, `no_model`, or `other`; Codex `rate_limit`, `turn-failed`, `error-event`, `tool-event`, `unexpected-event`, or `no-reply` |
-| `INVALID_OUTPUT` | The check's output was not what the runtime expects        | `json` (unparseable) or `shape` (an unexpected result, such as another provider's)                                                                                               |
-| `WRAPPER_ERROR`  | The runtime wrapper could not prepare or read the check    | none                                                                                                                                                                             |
+| `kind`           | Meaning                                                    | `detail`                                                                                                                                                                                            |
+| ---------------- | ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PROCESS_EXIT`   | The check process exited nonzero, was killed, or never ran | `exit-<status>`, `signal-<SIGNAL>`, or `error-<ERRNO>`, such as `error-ENOBUFS` (oversized output); others are dropped                                                                              |
+| `PROBE_STATUS`   | The check ran and reported the model unusable              | OpenClaw `format`, `rate_limit`, `billing`, `unknown`, `no_model`, or `other`; Codex `rate_limit`, `model_not_found`, `turn-failed`, `error-event`, `tool-event`, `unexpected-event`, or `no-reply` |
+| `INVALID_OUTPUT` | The check's output was not what the runtime expects        | `json` (unparseable) or `shape` (an unexpected result, such as another provider's)                                                                                                                  |
+| `WRAPPER_ERROR`  | The runtime wrapper could not prepare or read the check    | none                                                                                                                                                                                                |
 
 OpenClaw's `format` covers an unknown model or a request the provider rejected
 as malformed, such as invalid provider settings. A 429 or usage limit is
-`rate_limit`. A rejected credential is
-`RUNTIME_AUTHENTICATION_FAILED` and a timeout `RUNTIME_MODEL_PROBE_TIMEOUT`;
-neither has a cause. Compute drops any other cause but keeps the
-code, so a cause never carries native output, provider text, or credentials. The
-console shows it as **Cause**, and `occ agent deployment-status` prints it.
+`rate_limit`. Compute drops unknown causes but keeps the code, so a cause never
+carries native output, provider text, or credentials. The console shows it as
+**Cause**, and `occ agent deployment-status` prints it.
+
+`RUNTIME_AUTHENTICATION_FAILED` means authentication failed during startup.
+For example, a missing external access token can stop Codex startup before any
+model request. A login or model check that reports HTTP 401 or 403 can produce
+the same code. Check the credential and its access to the selected model.
+Neither this code nor `RUNTIME_MODEL_PROBE_TIMEOUT` includes a `cause` field.
 
 <a id="the-active-revision-after-a-failed-deployment" class="anchor-alias"></a>
 
@@ -251,26 +240,29 @@ inspection reads its containers. It is not a health result; each version's [depl
 is. Unless Compute activates before commit, the worker sets the pointer before
 activation finishes.
 
-If a version fails before the worker sets the pointer, the pointer is
-unchanged. After a failed first deployment, the Agent has no selected version.
+Failure before the worker sets the pointer leaves it unchanged: unset for a
+first deployment.
 With [exclusive replacement](../drivers/compute.md#production-revision-stages),
 the unchanged pointer names a predecessor that was already stopped, so nothing
 serves until a new version activates. When the worker refuses such a candidate
-or any first deployment, for example because its deploying actor lost `deploy`
+or a first deployment, for example because its deploying actor lost `deploy`
 or a credential source was revoked, it stops the candidate's workload and
 records the refusal only after the stop succeeds (until then it waits as
 [`REFUSED_CANDIDATE_STOP_PENDING`](#pending-deployment-progress)). Other refused
-candidates stay until a later successful deployment, stop or delete. A candidate
-whose runtime failed by itself, such as `RUNTIME_MODEL_PROBE_FAILED` or
-`CONVERGENCE_DEADLINE_EXCEEDED`, keeps its Pods so its version's Logs tab can
-show the cause; the next deployment stops them.
+candidates stay until a later successful deployment, stop, deletion or
+[repository cleanup](../repository-credentials.md#deletion-and-restart).
+After runtime failures such as `RUNTIME_MODEL_PROBE_FAILED` or
+`CONVERGENCE_DEADLINE_EXCEEDED`, existing workloads remain for diagnosis until
+redeployment, stop, deletion or repository cleanup removes them. Container logs
+require Pods. Repository cleanup clears a stopped revision's pointer only if
+it remains selected; credential disposal may remain pending.
 Kubernetes embedded replacement reports ready while the predecessor still
 serves, so the worker sets the pointer first. Activation then replaces the
 shared gateway, and the new gateway runs the startup model probe. If that
-probe rejects the credential, the deployment fails with
+probe reports an authentication failure, the deployment fails with
 `RUNTIME_AUTHENTICATION_FAILED` (or, for a probe that timed out after its retries,
-`RUNTIME_MODEL_PROBE_TIMEOUT`). The failed version stays selected because its
-workload is the only one left; the predecessor has already been replaced. OCC
+`RUNTIME_MODEL_PROBE_TIMEOUT`). Unless cleanup stops it, the failed version stays selected;
+its predecessor has already been replaced. OCC
 never rolls back to an earlier version. To recover, correct the cause and
 deploy a new version, or stop the Agent.
 
@@ -279,6 +271,29 @@ Agent. Each returned Agent revision requires its own authorized read; substituti
 parent does not grant access to another Agent's history. Public response shapes
 are defined by the [API reference](../api.md).
 
+## Harness settings
+
+Revisions save `harnessOverrides` and resolved settings.
+See the [provider contract](../drivers/kubernetes-compute/model-provider.md) and
+[deployment and recovery workflow](../../guides/topics/agent-revisions.md#choose-a-harness-destination).
+
+## Guarded first deployment
+
+`POST /namespaces/:namespaceId/agents/:agentId/deploy-first` accepts `key`,
+`expectedConfigurationId`, and `expectedGeneration`. Fresh admission requires
+`active` status, stopped desired state, no history, the reviewed Configuration, and
+ordinary deployment validation. `202` returns an admission receipt; conflicts create no revision.
+
+Receipts bind those inputs, Installation, caller, Namespace, Agent, and operation.
+The bodyless `GET /namespaces/:namespaceId/agents/:agentId/deploy-first/:key/:expectedConfigurationId/:expectedGeneration`
+returns the receipt or `null`, with `Cache-Control: no-store`. Recovery requires
+current exact Agent `deploy` and reviewed Configuration `read`.
+
+A matching POST or GET adds no Secret, provider, model, or work calls. Concurrent
+fresh POSTs can repeat channel credential preparation before committing.
+A miss does not authorize a resend. Follow the
+[recovery procedure](../../guides/topics/agent-revisions.md#guarded-first-deployment-and-receipt-recovery).
+
 ## Stop and resume
 
 In the console, use **Stop Agent**, and resume with **Deploy new version**; see the
@@ -286,14 +301,15 @@ In the console, use **Stop Agent**, and resume with **Deploy new version**; see 
 
 `POST /namespaces/:namespaceId/agents/:agentId/stop` is bodyless and requires
 exact-Agent `operate`. A `202` response means OCC committed `desiredRuntimeState:
-"stopped"` and queued Agent-scoped work; it does not claim Compute has already
-finished. The worker reauthorizes the original actor, invokes the selected
+"stopped"` and queued Agent-scoped work; Compute may still be stopping. The worker reauthorizes the original actor, invokes the selected
 Compute Driver's idempotent `stopRevision`, and clears the exact
 `activeRevisionId` only after shutdown succeeds.
 
-Stop terminates inbound routing and execution while retaining the Agent revision, Agent credentials, gateway state, and workspace. It neither creates an
-Agent revision nor calls destructive version retirement. Repeated stop requests
-converge safely, and one Agent's stop does not affect siblings.
+Stop terminates inbound routing and execution. A later deployment may
+[continue eligible interrupted work](interrupted-turns.md). Stop retains the Agent revision, Agent
+credentials, gateway state, and workspace, creates no revision and calls no
+destructive version retirement. Repeated stops converge safely without
+affecting siblings.
 
 Deployment is the resume operation. It saves the next version in a new Agent revision and
 sets desired state to `running`; OCC never restarts an old version by mutating

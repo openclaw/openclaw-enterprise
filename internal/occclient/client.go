@@ -6,8 +6,20 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
+	"strings"
+	"time"
 )
+
+var uuidV4 = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+
+// IsTypedID reports whether value has the expected OCC prefix followed by a
+// lowercase version 4 UUID.
+func IsTypedID(value, prefix string) bool {
+	suffix, ok := strings.CutPrefix(value, prefix)
+	return ok && uuidV4.MatchString(suffix)
+}
 
 // RuntimeLogPage is one page of sanitized runtime log records. Records keep the
 // server's JSON so callers can re-emit them unchanged.
@@ -242,7 +254,7 @@ func (client *Client) DeletePreset(namespaceID, presetID string) error {
 	return client.sendEmpty(http.MethodDelete, []string{"namespaces", namespaceID, "presets", presetID})
 }
 
-// CreateCredentialSource registers a Namespace Secret with the selected Credential Gateway.
+// CreateCredentialSource registers a static credential with the selected TokenService.
 func (client *Client) CreateCredentialSource(namespaceID string, body jsontext.Value) (any, error) {
 	return client.send(
 		http.MethodPost,
@@ -251,17 +263,17 @@ func (client *Client) CreateCredentialSource(namespaceID string, body jsontext.V
 	)
 }
 
-// ListCredentialSources lists credential sources without live gateway status.
+// ListCredentialSources lists readable credential Source metadata.
 func (client *Client) ListCredentialSources(namespaceID string) (any, error) {
 	return client.get("namespaces", namespaceID, "credential-sources")
 }
 
-// GetCredentialSource fetches a credential source with its live gateway status.
+// GetCredentialSource fetches one readable credential Source.
 func (client *Client) GetCredentialSource(namespaceID, sourceID string) (any, error) {
 	return client.get("namespaces", namespaceID, "credential-sources", sourceID)
 }
 
-// UpdateCredentialSource pushes current or replacement Secret values to the gateway copy.
+// UpdateCredentialSource updates a static Source through its selected TokenService.
 func (client *Client) UpdateCredentialSource(
 	namespaceID string,
 	sourceID string,
@@ -274,7 +286,7 @@ func (client *Client) UpdateCredentialSource(
 	)
 }
 
-// RotateCredentialSource forces a refresh-type source to mint a new token.
+// RotateCredentialSource asks TokenService to renew an OAuth or GitHub App Source.
 func (client *Client) RotateCredentialSource(namespaceID, sourceID string) (any, error) {
 	return client.send(
 		http.MethodPost,
@@ -299,7 +311,7 @@ func (client *Client) GetAgentCredentialWithdrawal(namespaceID, agentID, sourceI
 	)
 }
 
-// DeleteCredentialSource removes an unreferenced credential source and its gateway copy.
+// DeleteCredentialSource retires a credential Source and its usable credential.
 func (client *Client) DeleteCredentialSource(namespaceID, sourceID string) error {
 	return client.sendEmpty(
 		http.MethodDelete,
@@ -358,13 +370,115 @@ func (client *Client) ProvisionAgentRuntimeCredentials(namespaceID, agentID stri
 	)
 }
 
-// DeployAgent deploys an Agent and creates an immutable revision.
-func (client *Client) DeployAgent(namespaceID, agentID string) (any, error) {
+// DeployAgent deploys an Agent and creates an immutable revision. Without
+// overrides it sends no body, which OCC treats as no overrides; servers that
+// predate Harness overrides refuse any body.
+func (client *Client) DeployAgent(namespaceID, agentID string, overrides map[string]any) (any, error) {
+	var body any
+	if len(overrides) > 0 {
+		body = map[string]any{"harnessOverrides": overrides}
+	}
 	return client.send(
 		http.MethodPost,
 		[]string{"namespaces", namespaceID, "agents", agentID, "deploy"},
-		nil,
+		body,
 	)
+}
+
+// FirstDeploymentIntent identifies the reviewed saved Configuration and one caller intent.
+// Key is nonsecret and must be reused unchanged for exact recovery.
+type FirstDeploymentIntent struct {
+	HarnessOverrides        map[string]any `json:"harnessOverrides,omitempty"`
+	Key                     string         `json:"key"`
+	ExpectedConfigurationID string         `json:"expectedConfigurationId"`
+	ExpectedGeneration      int64          `json:"expectedGeneration"`
+}
+
+var firstDeploymentKey = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._~-]{0,127}$`)
+
+// Validate checks each intent field before client construction or a request.
+func (intent FirstDeploymentIntent) Validate() error {
+	if !IsTypedID(intent.ExpectedConfigurationID, "cfg_") {
+		return fmt.Errorf("--configuration must be an exact Configuration ID")
+	}
+	if intent.ExpectedGeneration < 1 || intent.ExpectedGeneration > 9007199254740991 {
+		return fmt.Errorf("--generation must be a positive safe integer")
+	}
+	if !firstDeploymentKey.MatchString(intent.Key) {
+		return fmt.Errorf("--key must start with an ASCII letter or digit and contain 1–128 ASCII letters, digits, or ._~-")
+	}
+	return nil
+}
+
+// DeployAgentFirst admits only the first deployment of the reviewed Configuration.
+// It uses a distinct route, so older servers fail closed.
+func (client *Client) DeployAgentFirst(namespaceID, agentID string, intent FirstDeploymentIntent) (any, error) {
+	if err := intent.Validate(); err != nil {
+		return nil, err
+	}
+	receipt, err := client.send(http.MethodPost, []string{"namespaces", namespaceID, "agents", agentID, "deploy-first"}, intent)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateFirstDeploymentReceipt(receipt, namespaceID, agentID, intent); err != nil {
+		return nil, err
+	}
+	return receipt, nil
+}
+
+// RecoverAgentFirstDeployment only reads the original admission. A nil result is
+// not evidence that an in-flight request failed. It must never trigger a redeploy.
+func (client *Client) RecoverAgentFirstDeployment(namespaceID, agentID string, intent FirstDeploymentIntent) (any, error) {
+	if err := intent.Validate(); err != nil {
+		return nil, err
+	}
+	query := url.Values{}
+	if intent.HarnessOverrides != nil {
+		encoded, err := json.Marshal(intent.HarnessOverrides)
+		if err != nil {
+			return nil, err
+		}
+		query.Set("harnessOverrides", string(encoded))
+	}
+	status, headers, body, err := client.executeQuery(http.MethodGet, []string{"namespaces", namespaceID, "agents", agentID, "deploy-first", intent.Key, intent.ExpectedConfigurationID, strconv.FormatInt(intent.ExpectedGeneration, 10)}, query, nil)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, client.apiError(status, headers, body)
+	}
+	receipt, err := decodeResponseData(status, body)
+	if err != nil || receipt == nil {
+		return nil, err
+	}
+	if err := validateFirstDeploymentReceipt(receipt, namespaceID, agentID, intent); err != nil {
+		return nil, err
+	}
+	return receipt, nil
+}
+
+// Both admission and recovery must identify the exact requested intent before
+// callers can treat the response as its receipt. Never echo an invalid payload.
+func validateFirstDeploymentReceipt(value any, namespaceID, agentID string, intent FirstDeploymentIntent) error {
+	receipt, ok := value.(map[string]any)
+	if !ok || len(receipt) != 6 {
+		return fmt.Errorf("OCC returned an invalid first-deployment receipt")
+	}
+	revision, _ := receipt["revisionId"].(string)
+	namespace, _ := receipt["namespaceId"].(string)
+	agent, _ := receipt["agentId"].(string)
+	configuration, _ := receipt["configurationId"].(string)
+	createdAt, _ := receipt["createdAt"].(string)
+	const timestampLayout = "2006-01-02T15:04:05.000Z"
+	created, timeErr := time.Parse(timestampLayout, createdAt)
+	if !IsTypedID(revision, "rev_") || !IsTypedID(namespace, "ns_") ||
+		!IsTypedID(agent, "agt_") || !IsTypedID(configuration, "cfg_") ||
+		namespace != namespaceID || agent != agentID || configuration != intent.ExpectedConfigurationID ||
+		receipt["configurationGeneration"] != float64(intent.ExpectedGeneration) ||
+		timeErr != nil || created.Format(timestampLayout) != createdAt {
+		return fmt.Errorf("OCC returned an invalid first-deployment receipt")
+	}
+	return nil
 }
 
 // AgentRevisionPage is one page of readable revision summaries, newest first.
@@ -418,8 +532,9 @@ func (client *Client) ListAgentRevisions(namespaceID, agentID string, limit int,
 // a later page may be empty if access changes. The loop also supports older servers.
 func (client *Client) LatestAgentRevision(namespaceID, agentID string) (any, error) {
 	cursor := ""
+	limit := 1
 	for {
-		page, err := client.ListAgentRevisions(namespaceID, agentID, 100, cursor)
+		page, err := client.ListAgentRevisions(namespaceID, agentID, limit, cursor)
 		if err != nil {
 			return nil, err
 		}
@@ -430,6 +545,8 @@ func (client *Client) LatestAgentRevision(namespaceID, agentID string) (any, err
 			return nil, nil
 		}
 		cursor = page.NextCursor
+		// Older servers may return empty pages across a gap in readable revisions.
+		limit = 100
 	}
 }
 
@@ -491,13 +608,32 @@ func (client *Client) GetAgentRuntimeLogs(
 	return &page, nil
 }
 
-// StopAgent stops an Agent while retaining its revision history and persistent state.
-func (client *Client) StopAgent(namespaceID, agentID string) (any, error) {
-	return client.send(
-		http.MethodPost,
-		[]string{"namespaces", namespaceID, "agents", agentID, "stop"},
-		nil,
-	)
+// StopAgent requests an asynchronous stop while retaining revision history and
+// persistent state. A supplied expected revision constrains admission.
+func (client *Client) StopAgent(namespaceID, agentID string, expectedActiveRevisionID string) (any, error) {
+	segments := []string{"namespaces", namespaceID, "agents", agentID, "stop"}
+	if expectedActiveRevisionID == "" {
+		return client.send(http.MethodPost, segments, nil)
+	}
+	if !IsTypedID(expectedActiveRevisionID, "rev_") {
+		return nil, fmt.Errorf("expected active revision must be an exact revision ID")
+	}
+	query := url.Values{"expectedActiveRevisionId": {expectedActiveRevisionID}}
+	status, header, body, err := client.executeQuery(http.MethodPost, segments, query, nil)
+	if err == nil && (status < http.StatusOK || status >= http.StatusMultipleChoices) {
+		return nil, client.apiError(status, header, body)
+	}
+	if err == nil && status != http.StatusAccepted {
+		err = fmt.Errorf("expected HTTP 202, received HTTP %d", status)
+	}
+	var data any
+	if err == nil {
+		data, err = decodeResponseData(status, body)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w; the stop outcome is unknown. Check the Agent's state before retrying", err)
+	}
+	return data, nil
 }
 
 // DeleteAgent begins asynchronous Agent deletion.
@@ -520,8 +656,8 @@ func (client *Client) UpdateAgentSandboxPolicy(namespaceID, agentID, facet strin
 }
 
 // ApplyAgentSandboxPolicy requests live application; acknowledgement is not enforcement evidence.
-func (client *Client) ApplyAgentSandboxPolicy(namespaceID, agentID, facet, revisionID string, expectedVersion int) (any, error) {
-	return client.send(http.MethodPost, []string{"namespaces", namespaceID, "agents", agentID, "sandbox-policy", facet, "apply"}, map[string]any{"revisionId": revisionID, "expectedVersion": expectedVersion})
+func (client *Client) ApplyAgentSandboxPolicy(namespaceID, agentID, facet string, body jsontext.Value) (any, error) {
+	return client.send(http.MethodPost, []string{"namespaces", namespaceID, "agents", agentID, "sandbox-policy", facet, "apply"}, body)
 }
 
 // TEMPORARY_API_WILL_BREAK_IN_FUTURE_SetAgentSandboxPolicyEditing changes future edit permission admission, preserving grants.

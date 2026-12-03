@@ -3,6 +3,7 @@ import type {
   AgentDeploymentStatusWire,
   AgentRead,
   AgentRevisionSummaryWire,
+  RuntimeFailureEvidence,
 } from "@openclaw-enterprise/contracts";
 import type { Static } from "typebox";
 import { requestFailure } from "../api-client.mjs";
@@ -14,10 +15,10 @@ import {
   modelCredentialRejectedAsk,
 } from "./access-reasons.mjs";
 import { agentSaveDenial, agentSaveGap, namespacePath } from "./list.mjs";
-import { logTextDenied } from "./logs.mjs";
+import { runtimeReadDenials } from "./logs.mjs";
 
 type RecoveryTab = "credentials" | "configuration" | "logs";
-type RecoveryContext = Parameters<typeof logTextDenied>[0] & {
+type RecoveryContext = Parameters<typeof runtimeReadDenials>[0] & {
   agentId: string;
   isCurrent(): boolean;
   request(path: string): Promise<unknown>;
@@ -27,9 +28,11 @@ type RecoveryContext = Parameters<typeof logTextDenied>[0] & {
 interface FailureToShow {
   latest: Pick<AgentRevisionSummaryWire, "id" | "revision">;
   record: AgentDeploymentStatusWire | null;
+  failedModel: string | undefined;
   agent: AgentRead;
   permissions: Static<typeof AgentCallerPermissionsResponse>["data"] | null;
   currentLabel: string;
+  selectionStale: boolean;
   servingImpact: "replacement-failed" | "selected-failed" | null;
   overviewUnavailable: boolean;
   activityPanel: HTMLElement;
@@ -88,9 +91,33 @@ export function secretBackedCredential(
   return harnessAuth?.source?.kind === "secret";
 }
 
+export function modelUnavailable(error: AgentDeploymentStatusWire["error"] | undefined) {
+  const data = error?.data;
+  const failure: RuntimeFailureEvidence | undefined =
+    data && "runtimeFailure" in data ? data.runtimeFailure : undefined;
+  const cause = failure?.cause;
+  return (
+    error?.code === "RUNTIME_MODEL_PROBE_FAILED" &&
+    cause?.kind === "PROBE_STATUS" &&
+    (cause.detail === "model_not_found" || cause.detail === "model_not_found-attempt2")
+  );
+}
+
+function modelRecoveryStep(canEdit: boolean, canDeploy: boolean) {
+  if (canEdit) {
+    return canDeploy
+      ? "Choose a model this account can use in Configuration, then redeploy this Agent."
+      : "Choose a model this account can use in Configuration. Ask someone with deploy access to redeploy this Agent.";
+  }
+  const ask = "Ask a Configuration editor to choose a model this account can use.";
+  return canDeploy
+    ? `${ask} After they save it, redeploy this Agent.`
+    : `${ask} Someone with deploy access must then redeploy this Agent.`;
+}
+
 const DEPLOYMENT_FAILURE_LINK_LABELS = {
   credentials: "Open Credentials",
-  configuration: "Open Configuration",
+  configuration: "Open Configuration draft",
 };
 
 /** Recovery actions for the latest readable failed deployment. The API authorizes every destination. */
@@ -171,6 +198,7 @@ export function createDeploymentRecovery(
       agent,
       permissions,
       currentLabel,
+      selectionStale,
       servingImpact,
       overviewUnavailable,
       activityPanel,
@@ -203,9 +231,15 @@ export function createDeploymentRecovery(
       : `${version} did not deploy successfully`;
     // Offer only links the caller's permission answer and this tab's remembered denials
     // allow; the API still authorizes each page they open (finding 1458).
-    const logsAllowed =
-      !logTextDenied(context, agentId) &&
+    const denied = runtimeReadDenials(context, agentId, latest.id);
+    const canOpenLogs =
+      !denied.textRefused &&
       !context.deniedReads?.has(`${path}/revisions/${encodeURIComponent(latest.id)}`);
+    const logsAllowed = canOpenLogs && !denied.text && permissions?.readLogs !== false;
+    let logsLabel = logsAllowed ? `Open ${version} Logs` : null;
+    if (canOpenLogs && !logsAllowed && permissions?.operate === true && !denied.status) {
+      logsLabel = `View ${version} runtime status in Logs`;
+    }
     // Agent permissions can support opening a draft; they do not grant Configuration access.
     const configurationId = agent.configurationId;
     const configurationAvailable =
@@ -226,22 +260,7 @@ export function createDeploymentRecovery(
       : "Ask someone with log access to check the failed version’s logs before deploying a new version.";
     const harnessAuth = "harnessAuth" in agent ? agent.harnessAuth : undefined;
     const credentialFixAsk = credentialRejectedAsk(code, harnessAuth, permissions);
-    const failureText = credentialFixAsk ?? errorMessage;
-    let impact = failureText || generic;
-    if (servingImpact === "replacement-failed") {
-      impact = `${currentLabel} is still selected, but its runtime was probably stopped for this deployment.${failureText ? ` ${failureText}` : ""}`;
-    } else if (servingImpact === "selected-failed") {
-      impact = `${currentLabel} is still selected, but its runtime replaced the previous version before deployment finished.${failureText ? ` ${failureText}` : ""}`;
-    }
-    if ((servingImpact || (errorMessage && step === "logs")) && !logsAllowed) {
-      // Without the Logs link this is the reader's only way to the logs (finding 1484).
-      impact += " Ask someone with log access to check the failed version’s logs.";
-    }
-    // The code ends the first sentence, so the reader can match it to Logs and to occ.
-    setText(recoveryLead, code ? `${lead} (` : `${lead}.`);
-    setText(recoveryCode, code ?? "");
-    setHidden(recoveryCode, !code);
-    setText(recoveryRest, code ? `). ${impact}` : ` ${impact}`);
+    const unavailable = modelUnavailable(record?.error);
     // Deploying again is the whole next step only where OCC's table says so. The draft
     // it opens builds Deploy new version only from a readable Configuration, so the link waits
     // for a successful read of it (finding 1931).
@@ -256,7 +275,7 @@ export function createDeploymentRecovery(
     // page disables its editors without them (finding 2441). Open Credentials leads to one.
     const agentEditable =
       permissions?.update === true && agentSaveDenial(permissions) === undefined;
-    // Open Configuration leads to the Configuration editor, which saves with Configuration update
+    // The link opens the Configuration draft. Saving it requires Configuration update
     // and Secret operate on each Secret the Configuration binds, not with an Agent update
     // (finding 2450). A positive answer is required, as before.
     const configurationEditable =
@@ -276,6 +295,30 @@ export function createDeploymentRecovery(
       guidance === "configuration" &&
       configurationAvailable &&
       (configurationEditable || (openDraftAllowed && readableConfigurationId === configurationId));
+    const modelLabel = failure.failedModel
+      ? `Model ${failure.failedModel}`
+      : "The configured model";
+    const failureText = unavailable
+      ? `${modelLabel} is unavailable with this credential (model_not_found). ${modelRecoveryStep(canOpenConfiguration && configurationEditable, canOpenConfiguration && permissions?.deploy === true)}`
+      : (credentialFixAsk ?? errorMessage);
+    const runtimeImpact = selectionStale
+      ? `${currentLabel} was the last known selection. Its runtime`
+      : `${currentLabel} is still selected, but its runtime`;
+    let impact = failureText || generic;
+    if (servingImpact === "replacement-failed") {
+      impact = `${runtimeImpact} was probably stopped for this deployment.${failureText ? ` ${failureText}` : ""}`;
+    } else if (servingImpact === "selected-failed") {
+      impact = `${runtimeImpact} replaced the previous version before deployment finished.${failureText ? ` ${failureText}` : ""}`;
+    }
+    if ((servingImpact || (errorMessage && step === "logs")) && !logsAllowed) {
+      // Runtime status alone cannot show the failed version’s log text.
+      impact += " Ask someone with log access to check the failed version’s logs.";
+    }
+    // The code ends the first sentence, so the reader can match it to Logs and to occ.
+    setText(recoveryLead, code ? `${lead} (` : `${lead}.`);
+    setText(recoveryCode, code ?? "");
+    setHidden(recoveryCode, !code);
+    setText(recoveryRest, code ? `). ${impact}` : ` ${impact}`);
     const canOpenCredentials =
       guidance === "credentials" &&
       agentEditable &&
@@ -286,21 +329,43 @@ export function createDeploymentRecovery(
       (canOpenConfiguration && !configurationEditable
         ? "Open draft"
         : DEPLOYMENT_FAILURE_LINK_LABELS[tab]);
-    const actionsFor = `${latest.id}/${tab}/${nextLabel}/${logsAllowed}/${deployAgain}`;
+    const actionsFor = `${latest.id}/${tab}/${nextLabel}/${logsLabel}/${deployAgain}/${unavailable}`;
     if (recoveryTarget !== actionsFor) {
       recoveryTarget = actionsFor;
       const again = deployAgain
         ? versionLink("Deploy again", "draft", "configuration", { deploy: true })
         : null;
-      const logs = logsAllowed ? versionLink(`Open ${version} Logs`, latest.id, "logs") : null;
+      const logs = logsLabel ? versionLink(logsLabel, latest.id, "logs") : null;
       const next = tab && nextLabel ? versionLink(nextLabel, "draft", tab) : null;
-      // The first action is the one primary on the page: Deploy again where redeploying can
-      // help, else the failed version's Logs. The others are secondary buttons.
-      const actions = [again, logs, next].filter((action) => action !== null);
+      // Put the fix first when the viewer can edit the unavailable model.
+      const actions = (
+        unavailable && configurationEditable ? [next, logs] : [again, logs, next]
+      ).filter((action) => action !== null);
       actions.forEach((action, index) => {
         action.className = index === 0 ? "button button--primary" : "button";
       });
-      recoveryActions.replaceChildren(...actions);
+      // Keep a surviving focused link attached. Deploy again and Open draft can share a URL
+      // but have different click handlers, so the label must match too.
+      const focused = document.activeElement;
+      const retained =
+        focused instanceof HTMLAnchorElement && focused.parentElement === recoveryActions
+          ? actions.find(
+              (link) => link.href === focused.href && link.textContent === focused.textContent,
+            )
+          : undefined;
+      if (focused && retained) {
+        for (const child of Array.from(recoveryActions.children)) {
+          if (child !== focused) {
+            child.remove();
+          }
+        }
+        const index = actions.indexOf(retained);
+        focused.className = retained.className;
+        focused.before(...actions.slice(0, index));
+        focused.after(...actions.slice(index + 1));
+      } else {
+        recoveryActions.replaceChildren(...actions);
+      }
       recoveryActions.hidden = actions.length === 0;
     }
     return { revisionId: latest.id, version, text: `${lead}. ${impact}` };

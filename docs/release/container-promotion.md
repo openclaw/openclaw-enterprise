@@ -1,43 +1,37 @@
 # Docker Hub promotion
 
-[`container-promote.yml`](../../.github/workflows/container-promote.yml) copies the exact
-controller and runtime digests already published by
-[Enterprise Containers](containers.md). It never builds images, creates a
-repository, changes visibility, or falls back to an alternate destination.
-
-Promotion requires an ordinary successful publication from the public Enterprise
-source repository to public GHCR packages. The Docker Hub destinations remain
-private and separately authorized. No-push preparation with `PUBLISH=false` does
-not create a promotion source.
+Copy verified public GHCR controller and runtime digests to separately authorized
+private Docker Hub repositories. Complete [promotion configuration](configuration.md#publication-configuration)
+first. The workflow does not build images, create repositories, or change visibility.
 
 ## Operator setup
 
-Complete the [publication configuration](configuration.md#publication-configuration),
-including the separately authorized private Docker Hub destinations and scoped
-credentials. That page owns the environment, variable, and secret requirements.
-
-The workflow checks Docker Hub's authenticated namespace-scoped repository API
-for exact identity and `is_private: true` before any image transfer. A missing
-repository, inaccessible API, public visibility, or conflicting source tag fails
-closed. No private-code bootstrap is attempted.
+Confirm both configured Docker Hub destinations exist and are private. The
+workflow checks their authenticated namespace-scoped API identity and visibility
+before transfer. Missing or inaccessible metadata fails closed.
 
 ## Promote
 
-1. Merge the reviewed promotion workflow to `main`.
-2. From a successful GHCR publication, record its full source SHA, run ID, and
-   exact attempt. Its publication receipt must still be retained.
-3. Under an explicit publication request, manually dispatch **Promote Enterprise
-   Containers to Docker Hub** on `main` with those three inputs after checking
-   the producer, destinations, and
-   [GHCR package linkage](containers.md#confirm-package-linkage).
-4. Use the digest references in the job summary. Skopeo copies from GHCR by digest
-   with `--all --preserve-digests`; the copied digest is verified at Docker Hub.
-   Existing identical tags are left unchanged; conflicting tags are rejected.
+1. Record the full source SHA, publication run ID, and exact attempt from a
+   successful full **Release OCE**, **Publish OCE images**, or **Enterprise Containers** publication.
+   Its receipt must still be retained. Image-only Release OCE runs, including
+   image-only recovery runs, are not eligible. For a completed full Release OCE recovery, select
+   the successful recovery run; its final alias job and original preparation
+   evidence must remain available. Standalone image recovery receipts are ineligible.
+2. Under an explicit publication request, dispatch
+   [Promote Enterprise Containers to Docker Hub](../../.github/workflows/container-promote.yml)
+   on `main` with `source_sha`, `publication_run_id`, and `publication_attempt`.
+   Check the producer, destinations, and [GHCR linkage](configuration.md#confirm-package-linkage).
+3. Compare both Docker Hub digests with the job summary and original GHCR
+   digests. Existing identical tags remain unchanged; conflicting tags are refused.
 
-Source must be in the selected main workflow's history and retain successful
-exact CI. The receipt's base digest must still match `CONTAINER_NODE_BASE_IMAGE`.
-The two images are not an atomic transaction. Inspect the remote digests after
-partial failure; do not remove or replace tags automatically.
+The source must remain in the workflow's `main` history. Release OCE promotion
+checks the qualification record and full-suite aggregate; standalone promotion
+checks exact push CI. The receipt's base digest must match `CONTAINER_NODE_BASE_IMAGE`.
+The two copies are not atomic. After partial failure, inspect both remote
+digests before retrying; do not remove or replace tags automatically.
 
-Local contract checks: `node --test tests/integration/container-promote.test.mjs`.
-These tests do not authenticate to either registry or prove a live transfer.
+## Verify the served Console
+
+After traffic selection, use the production upgrade guide's
+[served Console check](../guides/deploy/production-upgrade-console.md).

@@ -1,0 +1,799 @@
+import { randomUUID } from "node:crypto";
+import { isOAuthScopeToken } from "@openclaw-enterprise/contracts";
+import type {
+  OAuthCredentialSource,
+  OAuthConnectionAccessToken,
+  OAuthConnectionGrant,
+  OAuthRefreshAttempt,
+  OAuthConnectionClient,
+  OAuthAccountRef,
+  TokenResolveOptions,
+  OAuthConnectionStatus,
+  PrivateSecretRef,
+  PrivateSecretStore,
+} from "@openclaw-enterprise/contracts";
+import {
+  BrowserAuthorizationError,
+  CredentialDeliveryFailedError,
+  ResourceStateConflictError,
+  oauthConsentUpgradeRequired,
+  refreshPinnedOAuthGrant,
+  type PlatformStateStore,
+  type OAuthTokenCustody,
+} from "@openclaw-enterprise/occ";
+import { setTimeout as delay } from "node:timers/promises";
+import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
+import { createRefreshAttempt } from "./oauth-refresh-attempt.ts";
+
+type OAuthConnectionCustody = Pick<OAuthTokenCustody, "sourceId" | "secret">;
+type OAuthCustodyRef = OAuthAccountRef & { readonly secret: PrivateSecretRef };
+
+type CodexGrantRefresh = (request: {
+  readonly grant: Pick<OAuthConnectionGrant, "refreshToken" | "grantedScopes">;
+  readonly signal: AbortSignal;
+  readonly attempt: OAuthRefreshAttempt;
+}) => Promise<
+  | Awaited<ReturnType<typeof refreshPinnedOAuthGrant>>
+  | {
+      readonly refreshToken: string;
+      readonly grantedScopes: readonly string[];
+      readonly accessToken?: never;
+      readonly expiresAt?: never;
+    }
+>;
+
+type OAuthIssuerClient =
+  | OAuthConnectionClient
+  | {
+      readonly refreshGrant: CodexGrantRefresh;
+    };
+
+type ClientRetry = "client_refused" | "client_unavailable";
+
+type ApprovedGrant = Pick<
+  OAuthConnectionGrant,
+  "accessToken" | "refreshToken" | "expiresAt" | "grantedScopes"
+>;
+
+type OAuthMaterial = ApprovedGrant & {
+  readonly version: string;
+  readonly renewAt: string;
+} & (
+    | { readonly phase: "ready" }
+    | { readonly phase: "access_pending" }
+    | { readonly phase: ClientRetry }
+    | { readonly phase: "renewing" | "renewing_unavailable"; readonly renewalDeadline: string }
+  );
+
+interface FailedRefresh {
+  readonly phase: "failed";
+  readonly failureCode: string;
+}
+
+// Includes both Secret Driver CAS operations and the issuer exchange. A provider HTTP deadline
+// alone cannot distinguish an abandoned owner from a healthy one still committing a rotated grant.
+const RENEWAL_BUDGET_MS = 5 * 60_000;
+
+type StoredConnection = OAuthMaterial | FailedRefresh;
+
+function material(value: string): StoredConnection {
+  let data: Record<string, unknown> | undefined;
+  try {
+    data = asRecord(JSON.parse(value));
+  } catch {
+    // A JSON parser error can quote private bytes.
+    throw new Error("Invalid OAuth token custody.");
+  }
+  if (!data) {
+    throw new Error("Invalid OAuth token custody.");
+  }
+  if (data.phase === "failed" && isNonEmptyString(data.failureCode)) {
+    return data as unknown as FailedRefresh;
+  }
+  if (
+    ![
+      "ready",
+      "access_pending",
+      "renewing",
+      "renewing_unavailable",
+      "client_refused",
+      "client_unavailable",
+    ].includes(String(data.phase)) ||
+    !["version", "accessToken", "refreshToken", "expiresAt", "renewAt"].every((key) =>
+      isNonEmptyString(data[key]),
+    ) ||
+    !Array.isArray(data.grantedScopes) ||
+    !data.grantedScopes.every(isOAuthScopeToken) ||
+    Object.hasOwn(data, "clientSecret") ||
+    !Number.isFinite(Date.parse(data.expiresAt as string)) ||
+    !Number.isFinite(Date.parse(data.renewAt as string)) ||
+    ((data.phase === "renewing" || data.phase === "renewing_unavailable") &&
+      (!isNonEmptyString(data.renewalDeadline) ||
+        !Number.isFinite(Date.parse(data.renewalDeadline))))
+  ) {
+    throw new Error("Invalid OAuth token custody.");
+  }
+  return data as unknown as OAuthMaterial;
+}
+
+function ready(
+  grant: ApprovedGrant,
+  now = Date.now(),
+  version: string = randomUUID(),
+): OAuthMaterial {
+  const expires = Date.parse(grant.expiresAt);
+  if (!Number.isFinite(expires) || expires <= now) {
+    throw new BrowserAuthorizationError("access_token_expired", "retry");
+  }
+  // Begin renewal a minute before expiry, or halfway through a shorter token's lifetime.
+  const renewAt = expires - Math.min(60_000, Math.ceil((expires - now) / 2));
+  return {
+    grantedScopes: grant.grantedScopes,
+    accessToken: grant.accessToken,
+    refreshToken: grant.refreshToken,
+    expiresAt: grant.expiresAt,
+    phase: "ready",
+    version,
+    renewAt: new Date(renewAt).toISOString(),
+  };
+}
+
+function status(current: StoredConnection): OAuthConnectionStatus {
+  if (current.phase === "failed") {
+    // Terminal records have no refresh token left. A configuration edit cannot recover one.
+    return { state: "failed", failureCode: current.failureCode, recoveryAction: "reauthorize" };
+  }
+  if (current.phase === "renewing" || current.phase === "renewing_unavailable") {
+    // Only a persisted terminal CAS can retire downstream delivery and its renewal schedule.
+    return { state: "pending", expiresAt: current.expiresAt };
+  }
+  const schedule = {
+    nextRefreshAt: current.renewAt,
+    schedule: {
+      version: current.version,
+      nextRefreshAt: current.renewAt,
+      grantedScopes: current.grantedScopes,
+    },
+    expiresAt: current.expiresAt,
+  };
+  if (current.phase === "access_pending") {
+    return { ...schedule, state: "pending" };
+  }
+  if (current.phase !== "ready") {
+    return {
+      ...schedule,
+      state: "failed",
+      failureCode: current.phase,
+      recoveryAction: current.phase === "client_unavailable" ? "retry" : "fix_configuration",
+    };
+  }
+  return { ...schedule, state: Date.now() < Date.parse(current.expiresAt) ? "ready" : "pending" };
+}
+
+function retryClient(current: OAuthMaterial, phase: ClientRetry): OAuthMaterial {
+  // A new version also fences an earlier due SQL schedule if its acknowledgement was lost.
+  return {
+    ...current,
+    phase,
+    version: randomUUID(),
+    renewAt: new Date(Date.now() + 60_000).toISOString(),
+  };
+}
+
+function failure(failureCode: string): FailedRefresh {
+  return { phase: "failed", failureCode };
+}
+
+async function exchangeGrant(
+  current: OAuthMaterial,
+  client: OAuthIssuerClient,
+  signal: AbortSignal,
+  attempt: OAuthRefreshAttempt,
+) {
+  const grant = { refreshToken: current.refreshToken, grantedScopes: current.grantedScopes };
+  if ("refreshGrant" in client) {
+    return client.refreshGrant({ grant, signal, attempt });
+  }
+  let secret: string | undefined;
+  if (client.registration.tokenEndpointAuthMethod !== "none") {
+    secret = await client.readSecret?.(signal);
+    if (!isNonEmptyString(secret)) {
+      throw new BrowserAuthorizationError("client_unavailable", "fix_configuration");
+    }
+  }
+  return refreshPinnedOAuthGrant({ ...client.registration, ...grant }, signal, secret, (init) =>
+    client.fetchToken({ init, attempt }),
+  );
+}
+
+function renewedGrant(
+  current: OAuthMaterial,
+  issued: Awaited<ReturnType<typeof exchangeGrant>>,
+): OAuthMaterial {
+  const grant = {
+    accessToken: issued.accessToken ?? current.accessToken,
+    expiresAt: issued.expiresAt ?? current.expiresAt,
+    grantedScopes: issued.grantedScopes,
+    refreshToken: issued.refreshToken ?? current.refreshToken,
+  };
+  const partial = issued.accessToken === undefined;
+  const now = Date.now();
+  if (partial && (current.phase !== "ready" || Date.parse(grant.expiresAt) <= now)) {
+    // Keep the rotated grant for retry without delivering unavailable or expired access.
+    return {
+      ...grant,
+      phase: "access_pending",
+      version: current.version,
+      renewAt: new Date(now + 60_000).toISOString(),
+    };
+  }
+  return ready(grant, now, partial ? current.version : undefined);
+}
+
+type ExchangeResult = { grant: OAuthMaterial } | { error: unknown };
+
+function renewalResult(
+  current: OAuthMaterial,
+  result: ExchangeResult,
+  sent: boolean,
+  deadline: number,
+): StoredConnection {
+  if (!sent) {
+    // Only a setup failure is safe to retry. A transport that returns a grant
+    // without marking its send has violated the contract and may have spent it.
+    return "error" in result
+      ? retryClient(current, "client_unavailable")
+      : failure("refresh_outcome_unknown");
+  }
+  if (Date.now() >= deadline) {
+    return failure("refresh_outcome_unknown");
+  }
+  if ("grant" in result) {
+    return result.grant;
+  }
+  const { error } = result;
+  if (error instanceof BrowserAuthorizationError) {
+    // An authentication refusal leaves the grant usable with a corrected Client secret.
+    return error.code === "client_refused"
+      ? retryClient(current, "client_refused")
+      : failure(error.code);
+  }
+  // A lost response can hide a successful rotation. Replaying the old token can revoke
+  // the entire family. A future manual retry would need private retention, an explicit
+  // choice by the owner and a warning about revocation. Never schedule that retry.
+  return failure("refresh_outcome_unknown");
+}
+
+/** The TokenService uses one private store. Its CAS fences refresh across API replicas. */
+export class OAuthGrantStore {
+  private readonly secrets: PrivateSecretStore;
+
+  constructor(secrets: PrivateSecretStore) {
+    this.secrets = secrets;
+  }
+
+  async create(custody: OAuthConnectionCustody, grant: ApprovedGrant, signal: AbortSignal) {
+    signal.throwIfAborted();
+    const initial = ready(grant);
+    await this.secrets.create(custody.secret, JSON.stringify(initial));
+    return {
+      custody,
+      schedule: {
+        version: initial.version,
+        nextRefreshAt: initial.renewAt,
+        grantedScopes: initial.grantedScopes,
+      },
+    };
+  }
+
+  observe(custody: OAuthConnectionCustody, signal: AbortSignal, minimumValidityMs?: number) {
+    signal.throwIfAborted();
+    return this.secrets.withValue(custody.secret, async (value) => {
+      signal.throwIfAborted();
+      const stored = material(value);
+      return {
+        status: status(stored),
+        token:
+          minimumValidityMs === undefined ? undefined : eligibleToken(stored, minimumValidityMs),
+        phase: stored.phase,
+        version: stored.phase !== "failed" ? stored.version : undefined,
+        renewAt: stored.phase !== "failed" ? Date.parse(stored.renewAt) : undefined,
+        renewalDeadline:
+          stored.phase === "renewing" || stored.phase === "renewing_unavailable"
+            ? Date.parse(stored.renewalDeadline)
+            : undefined,
+      };
+    });
+  }
+
+  async renew(
+    custody: OAuthConnectionCustody,
+    signal: AbortSignal,
+    resolveClient: () => Promise<OAuthIssuerClient>,
+    scheduledVersion?: string,
+  ): Promise<OAuthConnectionStatus & { readonly credentialUpdated?: true }> {
+    signal.throwIfAborted();
+    const previous = await this.secrets.withValue(custody.secret, async (value) => value);
+    const current = material(previous);
+    const observed = status(current);
+    if (current.phase === "failed") {
+      return observed;
+    }
+    if (current.phase === "renewing" || current.phase === "renewing_unavailable") {
+      if (Date.now() < Date.parse(current.renewalDeadline)) {
+        return observed;
+      }
+      // A lost issuer response may have rotated the grant. A final CAS fences the owner and
+      // never replays its request. If its result already won, use that result for scheduling.
+      const unknown = failure("refresh_outcome_unknown");
+      const fenced = await this.secrets.compareAndSwap(
+        custody.secret,
+        previous,
+        JSON.stringify(unknown),
+      );
+      return fenced ? status(unknown) : (await this.observe(custody, signal)).status;
+    }
+    // Recover an already renewed grant before consuming its refresh token again.
+    const renewAfter =
+      scheduledVersion === undefined || current.phase !== "ready"
+        ? current.renewAt
+        : current.expiresAt;
+    if (current.version !== scheduledVersion && Date.parse(renewAfter) > Date.now()) {
+      return observed;
+    }
+    const deadline = Date.now() + RENEWAL_BUDGET_MS;
+    const intent = JSON.stringify({
+      ...current,
+      phase: current.phase === "ready" ? "renewing" : "renewing_unavailable",
+      renewalDeadline: new Date(deadline).toISOString(),
+      // Two owners can start in the same millisecond. Only this owner may undo its claim.
+      claimId: randomUUID(),
+    });
+    const tokenSignal = AbortSignal.any([signal, AbortSignal.timeout(RENEWAL_BUDGET_MS)]);
+    const swap = async (expected: string, replacement: string) =>
+      this.secrets.compareAndSwap(custody.secret, expected, replacement);
+    const attempt = createRefreshAttempt(tokenSignal, deadline, () => swap(previous, intent));
+    let result: ExchangeResult;
+    try {
+      const issued = await exchangeGrant(current, await resolveClient(), tokenSignal, attempt);
+      result = { grant: renewedGrant(current, issued) };
+    } catch (error) {
+      result = { error };
+    }
+
+    const dispatch = await attempt.finish();
+    if (dispatch === "lost") {
+      return { state: "pending" };
+    }
+
+    // A lost store reply means either value could be current. Replace the original
+    // first to fence a delayed claim, then try only this owner's unique intent.
+    const publish = async (value: string) => {
+      if (dispatch === "unconfirmed") {
+        return (await swap(previous, value)) || swap(intent, value);
+      }
+      return swap(dispatch === "unclaimed" ? previous : intent, value);
+    };
+
+    const sent = dispatch === "sent";
+    if (!sent && "error" in result && signal.aborted) {
+      if (dispatch !== "unclaimed") {
+        // Preserve the schedule while changing the bytes a late claim would compare.
+        await publish(JSON.stringify({ ...current, claimId: randomUUID() }));
+      }
+      signal.throwIfAborted();
+    }
+
+    const next = renewalResult(current, result, sent, deadline);
+    if (!(await publish(JSON.stringify(next)))) {
+      return sent ? { state: "pending" } : (await this.observe(custody, signal)).status;
+    }
+    return {
+      ...status(next),
+      ...(next.phase === "ready" &&
+        next.version !== current.version && { credentialUpdated: true }),
+    };
+  }
+
+  async delete(custody: OAuthConnectionCustody, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
+    await this.secrets.delete(custody.secret);
+  }
+}
+
+function eligibleToken(
+  stored: StoredConnection,
+  minimumValidityMs: number,
+): OAuthConnectionAccessToken | undefined {
+  const now = Date.now();
+  if (
+    (stored.phase !== "ready" && stored.phase !== "renewing") ||
+    Date.parse(stored.expiresAt) <= now + minimumValidityMs ||
+    (stored.phase === "renewing" && Date.parse(stored.renewalDeadline) <= now)
+  ) {
+    return undefined;
+  }
+  return {
+    accessToken: stored.accessToken,
+    grantedScopes: stored.grantedScopes,
+    expiresAt: stored.expiresAt,
+    version: stored.version,
+    nextRefreshAt: stored.renewAt,
+  };
+}
+
+/** Resolves a saved account through its OCC record. Only this owner opens the private grant. */
+export class OAuthAccountTokens {
+  private readonly grants: OAuthGrantStore;
+  private readonly state: PlatformStateStore;
+  private readonly client: (
+    ref: OAuthAccountRef,
+    registrationSource?: Readonly<OAuthCredentialSource>,
+  ) => Promise<OAuthConnectionClient>;
+  private readonly codexRefresh: CodexGrantRefresh | undefined;
+  private readonly notifyRenewed:
+    ((ref: OAuthAccountRef, version: string, signal: AbortSignal) => Promise<void>) | undefined;
+  private readonly renewing = new Map<string, Promise<OAuthConnectionStatus>>();
+  private readonly role: "api" | "worker";
+
+  constructor(
+    state: PlatformStateStore,
+    secrets: PrivateSecretStore,
+    resolveClient: (
+      ref: OAuthAccountRef,
+      registrationSource?: Readonly<OAuthCredentialSource>,
+    ) => Promise<OAuthConnectionClient>,
+    codexRefresh?: CodexGrantRefresh,
+    notifyRenewed?: (ref: OAuthAccountRef, version: string, signal: AbortSignal) => Promise<void>,
+    role: "api" | "worker" = "api",
+  ) {
+    this.state = state;
+    this.grants = new OAuthGrantStore(secrets);
+    this.client = resolveClient;
+    this.codexRefresh = codexRefresh;
+    this.notifyRenewed = notifyRenewed;
+    this.role = role;
+  }
+
+  private async custody(ref: OAuthCustodyRef) {
+    const custody = await this.state.read((view) =>
+      view.oauthCredentials.findTokenCustody(ref.namespaceId, ref.sourceId),
+    );
+    return this.checkCustody(ref, custody);
+  }
+
+  private checkCustody<T extends OAuthTokenCustody>(ref: OAuthCustodyRef, custody: T | undefined) {
+    if (
+      custody !== undefined &&
+      (custody.secret.installationId !== ref.secret.installationId ||
+        custody.secret.id !== ref.secret.id)
+    ) {
+      throw new ResourceStateConflictError("OAuth custody does not match its Source.");
+    }
+    return custody;
+  }
+
+  private async resolveClient(
+    ref: OAuthAccountRef,
+    registrationSource?: Readonly<OAuthCredentialSource>,
+  ): Promise<OAuthIssuerClient> {
+    const source =
+      registrationSource ??
+      (await this.state.read((view) =>
+        view.credentialSources.findCredentialSource(ref.namespaceId, ref.sourceId),
+      ));
+    if (
+      source?.ownerCapability !== "token_service" ||
+      source.type !== "oauth2-refresh-token" ||
+      source.id !== ref.sourceId ||
+      source.namespaceId !== ref.namespaceId ||
+      source.consent.revocationRequestedBy !== undefined
+    ) {
+      throw new BrowserAuthorizationError("client_unavailable", "fix_configuration");
+    }
+    if (source.consent.kind === "builtin_codex") {
+      if (!this.codexRefresh) {
+        throw new BrowserAuthorizationError("client_unavailable", "fix_configuration");
+      }
+      return {
+        refreshGrant: this.codexRefresh,
+      };
+    }
+    return this.client(ref, registrationSource);
+  }
+
+  /** Publish the ready Source and its usable private grant as one database mutation. */
+  async registerSource(
+    ref: OAuthCustodyRef,
+    source: OAuthCredentialSource,
+    grant: OAuthConnectionGrant,
+    signal: AbortSignal,
+  ): Promise<OAuthCredentialSource> {
+    await this.resolveClient(ref, source);
+    const { custody, schedule } = await this.grants.create(
+      { sourceId: ref.sourceId, secret: ref.secret },
+      grant,
+      signal,
+    );
+    try {
+      signal.throwIfAborted();
+      return await this.state.transact(async (unit) => {
+        const namespace = await unit.namespaces.lockNamespace(source.namespaceId);
+        if (namespace?.status !== "ready") {
+          throw new ResourceStateConflictError("The credential source Namespace is not ready.");
+        }
+        const created = await unit.credentialSources.createCredentialSource(source);
+        if (
+          created.ownerCapability !== "token_service" ||
+          created.type !== "oauth2-refresh-token"
+        ) {
+          throw new ResourceStateConflictError("The persisted OAuth Source is invalid.");
+        }
+        await unit.oauthCredentials.createTokenCustody({
+          ...custody,
+          namespaceId: source.namespaceId,
+        });
+        await unit.oauthCredentials.recordTokenSchedule(source.namespaceId, source.id, {
+          scheduledVersion: schedule.version,
+          nextRefreshAt: schedule.nextRefreshAt,
+          grantedScopes: schedule.grantedScopes,
+        });
+        signal.throwIfAborted();
+        return created;
+      });
+    } catch (error) {
+      // A lost commit acknowledgement cannot justify deleting custody that the database owns.
+      await this.custody(ref)
+        .then(async (published) => {
+          if (published === undefined) {
+            await this.grants.delete(custody, AbortSignal.timeout(RENEWAL_BUDGET_MS));
+          }
+        })
+        .catch(() => undefined);
+      throw error;
+    }
+  }
+
+  async status(ref: OAuthCustodyRef, signal: AbortSignal): Promise<OAuthConnectionStatus> {
+    const custody = await this.activeCustody(ref);
+    if (custody === "reauthorize") {
+      return oauthConsentUpgradeRequired;
+    }
+    return custody ? (await this.grants.observe(custody, signal)).status : { state: "pending" };
+  }
+
+  async retire(ref: OAuthCustodyRef, signal: AbortSignal) {
+    const custody = await this.custody(ref);
+    if (custody) {
+      await this.grants.delete(custody, signal);
+    }
+  }
+
+  private activeCustody(ref: OAuthCustodyRef) {
+    return this.state.read(async (view) => {
+      const source = await view.credentialSources.findCredentialSource(
+        ref.namespaceId,
+        ref.sourceId,
+      );
+      if (source?.ownerCapability !== "token_service" || source.state !== "ready") {
+        return undefined;
+      }
+      if (
+        source.type !== "oauth2-refresh-token" ||
+        source.consent.revocationRequestedBy !== undefined
+      ) {
+        return undefined;
+      }
+      if (source.consent.kind === "connection_template") {
+        // An upgrade preserves the original grant for retirement. Saving a newer
+        // Template cannot authorize credentials issued under its unconfigured version.
+        const version = source.connectionTemplateId
+          ? await view.connectionTemplates.findOAuthConnectionTemplateVersion(
+              source.connectionTemplateId,
+              source.consent.version,
+            )
+          : undefined;
+        if (!version?.configured) {
+          return "reauthorize" as const;
+        }
+      }
+      return this.checkCustody(
+        ref,
+        await view.oauthCredentials.findTokenCustody(ref.namespaceId, ref.sourceId),
+      );
+    });
+  }
+
+  private renew(ref: OAuthAccountRef, custody: OAuthConnectionCustody, expectedVersion?: string) {
+    const key = `${ref.namespaceId}/${ref.sourceId}`;
+    const current = this.renewing.get(key);
+    if (current) {
+      return current.catch((error: unknown) => {
+        throw error instanceof CredentialDeliveryFailedError
+          ? new CredentialDeliveryFailedError(false)
+          : error;
+      });
+    }
+    // After sending a rotating grant, this owner must finish publishing even if one waiter leaves.
+    const signal = AbortSignal.timeout(RENEWAL_BUDGET_MS);
+    const attempt = this.grants
+      .renew(custody, signal, () => this.resolveClient(ref), expectedVersion)
+      .then(async ({ credentialUpdated, ...outcome }) => {
+        if (outcome.state === "pending" && !outcome.schedule) {
+          return outcome;
+        }
+        if (
+          outcome.state === "ready" &&
+          outcome.schedule !== undefined &&
+          outcome.schedule.version !== expectedVersion &&
+          this.notifyRenewed !== undefined
+        ) {
+          const notifiedVersion = outcome.schedule.version;
+          try {
+            await this.notifyRenewed(ref, notifiedVersion, signal);
+          } catch (error) {
+            // Keep the old scheduled version due for redelivery of the committed grant.
+            // Mark it only after a failed push, so a manual refresh does not wake a second sender.
+            await this.state
+              .transact(async ({ credentialSources, oauthCredentials }) => {
+                const source = await credentialSources.lockCredentialSource(
+                  ref.namespaceId,
+                  ref.sourceId,
+                );
+                const schedule = await oauthCredentials.findTokenCustody(
+                  ref.namespaceId,
+                  ref.sourceId,
+                );
+                if (
+                  source?.state !== "ready" ||
+                  schedule?.due !== false ||
+                  schedule.nextRefreshAt === undefined ||
+                  schedule.scheduledVersion === notifiedVersion
+                ) {
+                  return;
+                }
+                // A matching schedule can still be made due if notification timed out.
+                // When a read renewed ahead of SQL, verify custody before waking the old timer.
+                if (schedule.scheduledVersion !== expectedVersion) {
+                  const current = await this.grants.observe(custody, signal);
+                  if (current.phase !== "ready" || current.version !== notifiedVersion) {
+                    return;
+                  }
+                }
+                await oauthCredentials.recordTokenSchedule(ref.namespaceId, ref.sourceId, "due");
+              })
+              .catch(() => undefined);
+            throw error instanceof CredentialDeliveryFailedError
+              ? new CredentialDeliveryFailedError(credentialUpdated === true)
+              : error;
+          }
+        }
+        await this.state.transact(async (unit) => {
+          const source = await unit.credentialSources.lockCredentialSource(
+            ref.namespaceId,
+            ref.sourceId,
+          );
+          if (source?.state !== "ready") {
+            return;
+          }
+          const { phase, status: actual } = await this.grants.observe(custody, signal);
+          if (phase === "ready" && actual.schedule) {
+            const { version, nextRefreshAt } = actual.schedule;
+            let unacknowledged = version !== outcome.schedule?.version;
+            if (!unacknowledged && this.notifyRenewed && version === expectedVersion) {
+              // A read can rotate only the refresh token while delivery of the
+              // unchanged access version is still due. It sent no notification.
+              const schedule = await unit.oauthCredentials.findTokenCustody(
+                ref.namespaceId,
+                ref.sourceId,
+              );
+              if (!schedule?.nextRefreshAt) {
+                return;
+              }
+              unacknowledged = schedule.scheduledVersion !== version;
+            }
+            if (unacknowledged) {
+              await unit.oauthCredentials.bringForwardTokenRefresh(
+                ref.namespaceId,
+                ref.sourceId,
+                version,
+                nextRefreshAt,
+              );
+              return;
+            }
+          }
+          if (actual.schedule || actual.state === "failed") {
+            await unit.oauthCredentials.recordTokenSchedule(
+              ref.namespaceId,
+              ref.sourceId,
+              actual.schedule
+                ? {
+                    scheduledVersion: actual.schedule.version,
+                    nextRefreshAt: actual.schedule.nextRefreshAt,
+                    grantedScopes: actual.schedule.grantedScopes,
+                  }
+                : "stopped",
+            );
+          }
+        });
+        return outcome;
+      })
+      .finally(() => this.renewing.delete(key));
+    this.renewing.set(key, attempt);
+    return attempt;
+  }
+
+  async refresh(ref: OAuthCustodyRef, signal: AbortSignal, mode: "forced" | "due" = "forced") {
+    if (this.role === "worker") {
+      throw new ResourceStateConflictError("OAuth renewal requires the API process.");
+    }
+    const custody = await this.activeCustody(ref);
+    signal.throwIfAborted();
+    if (custody === "reauthorize") {
+      // The migration clears the schedule. Stop any stale wake left by an older writer.
+      if (mode === "due") {
+        await this.state.transact(({ oauthCredentials }) =>
+          oauthCredentials.recordTokenSchedule(ref.namespaceId, ref.sourceId, "stopped"),
+        );
+      }
+      return oauthConsentUpgradeRequired;
+    }
+    if (!custody || (mode === "due" && !custody.due)) {
+      return undefined;
+    }
+    return this.renew(ref, custody, custody.scheduledVersion);
+  }
+
+  async resolve(ref: OAuthCustodyRef, options: TokenResolveOptions) {
+    const { signal } = options;
+    let firstVersion: string | undefined;
+    while (!signal.aborted && Date.now() < Date.parse(options.deadlineAt)) {
+      const custody = await this.activeCustody(ref);
+      if (!custody || custody === "reauthorize" || signal.aborted) {
+        return undefined;
+      }
+      const current = await this.grants.observe(custody, signal, options.minimumValidityMs);
+      if (!current.version || signal.aborted || Date.now() >= Date.parse(options.deadlineAt)) {
+        return undefined;
+      }
+      if (current.token) {
+        // Disconnect can commit while the Secret Driver reads an otherwise usable token.
+        const active = await this.activeCustody(ref);
+        if (
+          !active ||
+          active === "reauthorize" ||
+          signal.aborted ||
+          Date.now() >= Date.parse(options.deadlineAt)
+        ) {
+          return undefined;
+        }
+        if (Date.parse(current.token.expiresAt) <= Date.now() + options.minimumValidityMs) {
+          continue;
+        }
+        if (this.role === "api" && current.phase === "ready" && current.renewAt! <= Date.now()) {
+          // A failed wake leaves the durable schedule available to API maintenance.
+          void this.renew(ref, custody, current.version).catch(() => undefined);
+        }
+        return current.token;
+      }
+      if (
+        this.role === "worker" ||
+        (firstVersion !== undefined && current.version !== firstVersion) ||
+        (current.phase !== "ready" && current.phase !== "renewing" && current.renewAt! > Date.now())
+      ) {
+        return undefined;
+      }
+      firstVersion = current.version;
+      if (current.renewalDeadline !== undefined && current.renewalDeadline > Date.now()) {
+        // Another replica owns the conditional write. Observe its published result without replay.
+        await delay(50, undefined, { signal });
+      } else {
+        const outcome = await this.renew(ref, custody, current.version);
+        if (outcome.state === "failed" || (outcome.state === "pending" && outcome.schedule)) {
+          return undefined;
+        }
+      }
+    }
+    return undefined;
+  }
+}

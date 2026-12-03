@@ -1,0 +1,71 @@
+# Namespace Driver lifecycle
+
+A selected registration can expose `namespaceLifecycleHooks.ensureNamespace` and
+optional `deleteNamespace`. Single-capability Drivers can expose the same hooks.
+Installed packages put them on `DriverRegistration`, not capability views.
+Invalid hooks stop selection. A multi-capability registration participates once;
+unselected registrations do not run.
+
+OpenClaw Control Plane (OCC) first asks Compute to ensure infrastructure, then invokes participants in
+registration-ID order. Context contains an immutable logical Namespace and the
+operation's `AbortSignal`. Each result names that exact Namespace and reports
+`namespaceReady` or `namespaceDeleted`, with optional `retryable` or `permanent`
+failure. A failure may include a sanitized operator reason of at most 256
+printable characters. Pending or failed setup blocks readiness and later participants. Retries
+start from Compute; completed effects must be safe to repeat. OCC performs no
+automatic compensation. A lost claim stops further hooks and state commits.
+
+For deletion, Compute checks eligibility before any participant effects. OCC
+then runs deletion hooks in reverse order before Compute teardown. Incomplete
+cleanup blocks deletion. Compute implementations used with cleanup participants
+must implement `checkNamespaceDeletion`. OCC skips participant cleanup in two
+cases. Compute may confirm that an external backing namespace was never claimed
+by returning `skipParticipantCleanup: true`; OCC then runs only Compute teardown,
+which retains that backing namespace and touches only Compute-owned resources.
+OCC also skips participant cleanup for a Namespace it owns whose participants
+never ran because the Compute ensure never completed. Nothing was provisioned
+there, and Compute deletes that backing namespace wholesale. A Namespace whose
+participants ran keeps participant cleanup even when it never reached `ready`.
+A deletion failure may carry a sanitized reason like a setup failure. Hooks cannot grant IAM permissions or
+change resource state. The worker retains original-actor authorization and
+records sanitized participant outcomes and the skip source with its lifecycle evidence.
+
+## Interrupted Credential Client registration
+
+A TokenService with external object identities supplies `prepareClientSecret`
+and `recoverClientSecret` together. The former identifies the store before OCC
+reserves the Client. Registration writes to that store and returns a private
+receipt. A Driver with a stable address derived from the Client can omit both
+methods and the receipt. The bundled OCC Driver uses the stable address. The
+[OpenShell preview](../credential-sources/openshell.md)
+pins the original Workspace and Secret IDs for confidential Namespace OAuth Clients.
+
+Throw `ClientRegistrationRefusedError` from `registerClientSecret` only when
+the Driver knows no write could start. For example, a required Workspace read
+may fail before dispatch, or the store may conclusively refuse the write. OCC
+can then release the reservation. Once a write is possible, treat timeouts,
+transport failures and ambiguous responses as ordinary errors so recovery
+retains the reservation.
+
+For an unreferenced, unpublished reservation with a saved store, Namespace
+deletion can take over recovery. In `teardown` mode, remove only a verified
+orphan. Report a conflict if ownership differs. Return `pending` only if
+participant cleanup can safely proceed despite an outstanding write. In
+`confirm` mode, verify that the original store is gone and no write can
+recreate the secret. Even if OCC skips participant cleanup, this confirmation
+must succeed before Compute teardown. See
+[registration recovery](../connection-templates.md#recover-an-interrupted-client-registration).
+
+If the Driver finds an orphan in ordinary cleanup or teardown, return
+`{ observedRef }` before deleting it. OCC commits this identity on the hidden
+Client and calls recovery again with `backendRef`. Delete only the matching
+object. After a lost delete response, confirmed absence of that object can
+settle ordinary cleanup. Teardown still requires confirmation for the store.
+
+## Sandbox context
+
+Composition adapts Sandbox setup and cleanup using
+`ComputeDriver.resolveSandboxNamespaceContext`. This read-only resolver supplies
+the selected runtime client and backing namespace; logical `default` does not
+select Kubernetes' `default`. No provider dispatch occurs inside Compute.
+See the [worker flow](../../flows/controller-worker.md).

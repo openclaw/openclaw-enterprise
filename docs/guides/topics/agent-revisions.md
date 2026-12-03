@@ -38,19 +38,40 @@ The commands below also use `jq`.
    Never put credential values in the file. Use
    [Secret references and bindings](../../reference/configuration/secrets.md).
 
-3. Save the Configuration and review its new generation. Then deploy:
+3. Save the Configuration and review its new generation.
 
    ```bash
    occ configuration update "$CONFIGURATION_ID" --file configuration-update.json
+   ```
+
+   To use current Installation defaults, run the command below. To retain or
+   change a provider override, run one command from
+   [Choose a Harness destination](#choose-a-harness-destination) instead.
+   If the Agent uses a provider override, using current Installation defaults
+   can change its model endpoint.
+
+   When replacing an active revision, if either revision uses managed credential
+   delivery, [complete Stop](../../reference/agents/deployment.md#stop-and-resume)
+   first. Stop requires `operate` on the Agent. The OpenShell Proxy removes its
+   delivery copy after the last binding is removed; the Source remains available
+   for redeployment. Source credential rotation does not require Stop. See
+   [credential implementation status](../../reference/credential-sources.md#implementation-status)
+   for delivery recovery limits.
+
+   ```bash
    occ agent deploy "$AGENT_ID" --output json
    ```
 
    Save the returned Agent revision `id`, version number, and
    `configurationGeneration`. An accepted request means the control plane stored
    the version and queued deployment; it does not mean the Agent is running.
-   If the response is lost, check version history before retrying: a second
-   accepted request creates another version. An empty history can mean you
-   lack `read` on the new Agent revision; ask an administrator before retrying.
+   If you lose the response, run `occ agent revisions "$AGENT_ID"`. If you
+   identify your revision, check its deployment status as described in step 4.
+   Older versions can remain visible even if you lack `read` on the new Agent
+   revision. Your request may still be in progress, and another caller may
+   deploy concurrently. If you cannot identify your revision, ask an
+   administrator to inspect the result. Do not retry while the outcome is
+   uncertain. A second accepted request creates another version.
 
 4. Check the deployment until it reports `succeeded` or `failed`:
 
@@ -69,6 +90,115 @@ The commands below also use `jq`.
    ([details](../../reference/agents/deployment.md#the-active-revision-after-a-failed-deployment)).
    A succeeded deployment does not prove that the model responds; use the
    [runtime verification guide](../deploy/production-agents.md#verify-production-workloads).
+
+## Choose a Harness destination
+
+Open **Harness destination** to choose the Installation default, retain the previous
+requested overrides, or enter a provider override. The checklist shows the
+requested URL or an inherited-default label. Select **Deploy new version** to
+validate and admit the request. If admission refuses it, correct the settings or
+source permissions and retry. The admitted version shows the actual resolved
+settings; the default is selected at admission.
+
+To supply a new override with the CLI, create `harness-overrides.json` with the
+following contents.
+
+```json
+{
+  "modelProvider": {
+    "protocol": "openai-responses",
+    "baseUrl": "https://evaluation.example.com/v1"
+  }
+}
+```
+
+Choose one deployment command. Each accepted request creates a new version.
+
+To deploy with the override file, run the following command.
+
+```sh
+occ agent deploy "$AGENT_ID" --harness-overrides harness-overrides.json --output json
+```
+
+To retain the requested overrides from an earlier Agent revision, use its ID.
+
+```sh
+occ agent deploy "$AGENT_ID" --retain-harness-overrides '<revision-id>' --output json
+```
+
+The flags are mutually exclusive. With neither flag, deployment uses current
+Installation defaults. If OCC cannot read the revision's saved settings, the CLI
+retains the overrides that the revision list records for it. A revision saved
+before OCC recorded overrides has none, so the CLI prints a notice and uses
+current Installation defaults. The CLI sends one deployment request; inspect the
+returned revision's settings for the resolved destination. Explicit provider overrides require an authorized
+API-key Credential Source. The [provider reference](../../reference/drivers/kubernetes-compute/model-provider.md)
+defines replacement semantics and authentication and network limits.
+
+For `deploy-first`, use the same `--harness-overrides` file on
+`recover-first-deployment`. Normalized overrides are part of the intent identity;
+a changed endpoint cannot recover or reuse a receipt for another destination.
+
+## Guarded first deployment and receipt recovery
+
+To deploy a saved Agent only at its reviewed Configuration ID and generation, use:
+
+```sh
+occ --namespace NAMESPACE_ID agent deploy-first AGENT_ID \
+  --configuration CONFIGURATION_ID --generation 1 --key review-1
+```
+
+Use the Configuration ID and generation you reviewed; `1` above is an example.
+The key must start with a letter or digit and contain 1–128 ASCII letters, digits, `.`,
+`_`, `~`, or `-`. Write the generation as decimal digits from `1` through
+`9007199254740991`, without leading zeros.
+Keep the nonsecret key with those values, the Namespace and Agent IDs, and the
+caller identity. Fresh admission requires an active, stopped Agent with no revision history
+and the same saved Configuration binding and generation. The
+[deployment reference](../../reference/agents/deployment.md#guarded-first-deployment)
+defines permissions and receipt behavior.
+
+If the reply is lost or its outcome is uncertain, recover with the same caller and
+all the original values. Do not substitute the Agent's current Configuration or a
+new key:
+
+```sh
+occ --namespace NAMESPACE_ID agent recover-first-deployment AGENT_ID \
+  --configuration CONFIGURATION_ID --generation 1 --key review-1
+```
+
+If `deploy-first` loses its reply, receives an invalid or mismatched receipt, or
+receives HTTP `408` or `5xx`, the CLI keeps the original error and prints a
+read-only recovery command to stderr.
+It preserves the connection options and original request values; it sends no
+automatic request. Use the same caller: the printed service-key file path must
+still identify that caller. Completed `3xx` and other `4xx` responses omit this
+uncertainty hint; follow the reported refusal or redirect guidance. A definite
+network dial failure also omits the hint because no request reached the server.
+
+A matching receipt identifies the original Agent revision. Check that revision's
+deployment status as described above; a receipt proves admission, not workload
+readiness. Recovery does not start or repeat deployment work and still works after
+a later deployment, a change to the Agent's Configuration, or the start of Agent deletion.
+
+A missing receipt (`null`) does not prove that an in-flight request failed. Do not
+resend, change the key, or use ordinary `deploy` to resolve that uncertainty. Repeat
+the read-only recovery with the original values and inspect deployment status when
+a receipt becomes available.
+
+After a first-deployment conflict, recover the original request before choosing a
+new action:
+
+- If the binding or generation changed, review the current Configuration and the
+  Agent's binding before deciding whether to deploy it.
+- If revision history exists, inspect it and the deployment status. Use ordinary
+  `deploy` only when you deliberately want a later version.
+- If the Agent is no longer stopped, inspect its deployment status before proceeding.
+
+An empty revision list is not proof of failure: it can hide versions you lack
+permission to read. Ask an administrator to inspect the result if receipt recovery
+or status access is denied. See the [admission flow](../../flows/configuration-driver/persistence-and-revisions.md#guarded-first-admission)
+for the concurrency and persistence boundaries.
 
 <span id="inspect-an-earlier-revision" class="anchor-alias"></span>
 
@@ -105,3 +235,10 @@ wholesale. The new deployment uses current permissions and dependencies; Secret
 references do not restore earlier credential values. See the
 [Agent revision contract](../../reference/agents/deployment.md#revisions-and-deployment)
 for what it captures.
+
+If a revision removes a model, a saved OpenClaw chat may still show it.
+Run `/model default -s` in that chat to clear the saved selection. Even if
+the reset names the Agent's default, a matching `channels.modelByChannel`
+rule can select a different model. Check the rule and confirm which model
+handled a harmless turn in the same chat before sending more work.
+If you need the removed model, wait until it's available again.

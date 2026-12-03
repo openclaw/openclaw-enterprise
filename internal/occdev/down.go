@@ -4,25 +4,33 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
 )
 
 // Down stops the selected Docker stack or the recorded Kubernetes stack.
+// Without a Compute Driver selection it follows the state directory; see
+// chooseDownStack.
 func Down(ctx context.Context, opts Options) error {
 	r := newRunner(opts)
-	sandbox := r.setting("OCC_DEVELOPMENT_SANDBOX_DRIVER", "none")
-	if sandbox != "none" && sandbox != "openshell" {
-		return fmt.Errorf("OCC_DEVELOPMENT_SANDBOX_DRIVER must be none or openshell")
+	profile := resolveProfile(r.env)
+	if err := profile.CheckSandboxDriver(); err != nil {
+		return err
 	}
-	switch driver := r.setting("OCC_DEVELOPMENT_COMPUTE_DRIVER", "docker"); driver {
+	stateSetting := r.env["OCC_DEVELOPMENT_STATE_DIRECTORY"]
+	choice, err := chooseDownStack(r.env, len(opts.ComposeArgs) > 0, func() (string, bool, error) {
+		return recordedStateDirectory(stateSetting)
+	})
+	if err != nil {
+		return err
+	}
+	switch choice.Profile.ComputeDriver {
 	case "docker":
-		if r.env["OCC_DEVELOPMENT_CONTROL_PLANE"] == "kubernetes" {
-			return fmt.Errorf("OCC_DEVELOPMENT_CONTROL_PLANE=kubernetes requires Kubernetes Compute")
-		}
-		if sandbox != "none" {
-			return fmt.Errorf("OCC_DEVELOPMENT_SANDBOX_DRIVER=openshell requires OCC_DEVELOPMENT_COMPUTE_DRIVER=kubernetes")
+		if err := choice.Profile.CheckDockerCompute(); err != nil {
+			return err
 		}
 		// Docker Compute stacks are started by scripts/dev-up with standalone
 		// podman-compose; stop them with the same provider or compose down
@@ -30,6 +38,17 @@ func Down(ctx context.Context, opts Options) error {
 		if err := r.selectDockerComputeEngine(ctx, r.setting("OCC_DEVELOPMENT_CONTAINER_ENGINE", "auto")); err != nil {
 			return err
 		}
+		browserEnvironment, err := DockerBrowserEnvironment(opts.Repository, false)
+		if err != nil {
+			return err
+		}
+		for key, value := range browserEnvironment {
+			r.env[key] = value
+		}
+		// Compose interpolates secret paths even for down, which neither reads nor
+		// mounts credentials. Cleanup must work without retained bootstrap inputs.
+		r.env["OCC_BOOTSTRAP_ADMIN_PASSWORD_INPUT_FILE"] = "/dev/null"
+		r.env["OCC_BOOTSTRAP_SERVICE_KEY_INPUT_FILE"] = "/dev/null"
 		args := append([]string{"compose"}, opts.ComposeArgs...)
 		if r.engine == "podman" {
 			data, err := r.output(ctx, "podman", "info", "--format", "{{.Host.RemoteSocket.Path}}")
@@ -49,12 +68,18 @@ func Down(ctx context.Context, opts Options) error {
 			}
 			args = append([]string{"compose"}, composeArgs...)
 		}
+		args = append([]string{"compose"}, dockerBrowserComposeArgs(args[1:], opts.Repository, r.env["COMPOSE_FILE"], r.env["COMPOSE_PATH_SEPARATOR"])...)
 		args = append(args, "down")
 		if opts.Volumes {
 			args = append(args, "--volumes")
 		}
 		if err := r.run(ctx, r.engine, args...); err != nil {
 			return err
+		}
+		if choice.Reason == downNoRecordedState {
+			// Say why down chose Docker when nothing selected it.
+			fmt.Fprintf(r.opts.Out, "Stopped Docker-compatible development stack (no recorded Kubernetes development state in %s).\n", choice.StateDirectory)
+			return nil
 		}
 		fmt.Fprintln(r.opts.Out, "Stopped Docker-compatible development stack.")
 		return nil
@@ -65,9 +90,23 @@ func Down(ctx context.Context, opts Options) error {
 		if len(opts.ComposeArgs) > 0 {
 			return fmt.Errorf("Compose options come from recorded Kubernetes development state")
 		}
-		directory, err := stateDirectory(r.env["OCC_DEVELOPMENT_STATE_DIRECTORY"], opts.Repository, true)
+		// When down followed a recorded state directory, never fall back to
+		// Docker: name the directory so the operator can repair or remove it.
+		unusable := func(err error) error {
+			if choice.Reason != downRecordedState {
+				if errors.Is(err, fs.ErrNotExist) {
+					if path, pathErr := stateDirectoryPath(stateSetting); pathErr == nil {
+						return fmt.Errorf("no recorded Kubernetes development state in %s: %w", path, err)
+					}
+				}
+				return err
+			}
+			return fmt.Errorf("development state directory %s exists but is not usable Kubernetes development state: %w; "+
+				"occ dev down stopped nothing; repair it and retry, or select OCC_DEVELOPMENT_COMPUTE_DRIVER=docker to stop a Docker-compatible stack", choice.StateDirectory, err)
+		}
+		directory, err := stateDirectory(stateSetting, opts.Repository, true)
 		if err != nil {
-			return err
+			return unusable(err)
 		}
 		lock, err := lockState(directory)
 		if err != nil {
@@ -76,21 +115,39 @@ func Down(ctx context.Context, opts Options) error {
 		defer lock.Close()
 		state, err := readState(directory)
 		if err != nil {
-			return err
+			return unusable(err)
+		}
+		// Every checkout shares the default state directory. Following it
+		// without a selection must not stop another checkout's stack.
+		if choice.Reason == downRecordedState && !sameCheckout(state.Repository, opts.Repository) {
+			return fmt.Errorf("development state directory %s records the Kubernetes development stack %s of checkout %s, not this checkout %s; "+
+				"occ dev down stopped nothing; run occ dev down from %s, or select OCC_DEVELOPMENT_COMPUTE_DRIVER=kubernetes to stop that stack from here "+
+				"(OCC_DEVELOPMENT_COMPUTE_DRIVER=docker stops this checkout's Docker-compatible stack)",
+				directory, state.Cluster, state.Repository, opts.Repository, state.Repository)
 		}
 		r.env["KUBECONFIG"] = filepath.Join(directory, "kubeconfig")
 		r.engine = state.ContainerEngine
+		r.useEndpoint(state.DockerHost)
 		if r.engine == "podman" && state.DeploymentMode == "" {
 			// The same provider preference as startup, so every host that can
 			// start the Compose control plane can also stop it.
 			provider, err := composeProvider()
 			if err != nil {
-				return err
+				// Host image custody does not depend on the Compose executable.
+				return errors.Join(err, r.reconcileOpenShellImageTag(ctx, state))
 			}
 			r.env["PODMAN_COMPOSE_PROVIDER"] = provider
 		}
-		r.useEndpoint(state.DockerHost)
 		if err := r.cleanup(ctx, state, true); err != nil {
+			var setupErr k3dDeleteSetupError
+			if errors.As(err, &setupErr) {
+				repository, pathErr := filepath.Abs(opts.Repository)
+				if pathErr != nil {
+					err = errors.Join(err, fmt.Errorf("resolve checkout for cleanup retry: %w", pathErr))
+				} else {
+					err = fmt.Errorf("%w\n  %s", err, kubernetesDownCommand(directory, state.SandboxDriver, repository))
+				}
+			}
 			return fmt.Errorf("cleanup incomplete; preserving %s for recovery: %w", directory, err)
 		}
 		// k3d can report successful cluster deletion after only warning that
@@ -118,18 +175,37 @@ func Down(ctx context.Context, opts Options) error {
 		fmt.Fprintf(r.opts.Out, "Stopped Kubernetes development stack %s.\n", state.Cluster)
 		return nil
 	default:
-		return fmt.Errorf("OCC_DEVELOPMENT_COMPUTE_DRIVER must be docker or kubernetes")
+		return choice.Profile.CheckComputeDriver()
 	}
 }
+
+// sameCheckout reports whether two checkout paths name the same directory,
+// including through a symlinked path.
+func sameCheckout(recorded, current string) bool {
+	if filepath.Clean(recorded) == filepath.Clean(current) {
+		return true
+	}
+	a, err := os.Stat(recorded)
+	if err != nil {
+		return false
+	}
+	b, err := os.Stat(current)
+	return err == nil && os.SameFile(a, b)
+}
+
 func (r *runner) cleanup(ctx context.Context, s *developmentState, clusterAttempted bool) error {
 	var failures []error
+	if err := r.reconcileOpenShellImageTag(ctx, s); err != nil {
+		failures = append(failures, err)
+	}
+	// A recorded import attachment must not keep either profile's owned network alive.
+	if clusterAttempted {
+		if err := r.detachRecordedDevelopmentImageRegistry(ctx, s); err != nil {
+			return errors.Join(append(failures, err)...)
+		}
+	}
 	if s.DeploymentMode == "k3d" {
 		if clusterAttempted {
-			// Before the delete, which keeps a network the registry still uses
-			// and would leave it behind; a retry detaches, then deletes.
-			if err := r.detachRecordedDevelopmentImageRegistry(ctx, s); err != nil {
-				return err
-			}
 			exists, err := r.clusterExists(ctx, s.Cluster)
 			if err != nil {
 				failures = append(failures, err)
@@ -137,7 +213,7 @@ func (r *runner) cleanup(ctx context.Context, s *developmentState, clusterAttemp
 				if s.SignIn == developmentSignInKeycloak {
 					r.removeDevelopmentKeycloak(ctx, s)
 				}
-				if err := r.run(ctx, "k3d", "cluster", "delete", s.Cluster); err != nil {
+				if err := r.deleteDevelopmentCluster(ctx, s.Cluster); err != nil {
 					failures = append(failures, err)
 				}
 			}
@@ -153,7 +229,7 @@ func (r *runner) cleanup(ctx context.Context, s *developmentState, clusterAttemp
 		if err != nil {
 			failures = append(failures, err)
 		} else if exists {
-			if err := r.run(ctx, "k3d", "cluster", "delete", s.Cluster); err != nil {
+			if err := r.deleteDevelopmentCluster(ctx, s.Cluster); err != nil {
 				failures = append(failures, err)
 			}
 		}
@@ -215,4 +291,45 @@ func podmanComposeArgs(args []string, files, separator string) ([]string, error)
 		result = append(result, "-f", "compose.podman.yaml")
 	}
 	return result, nil
+}
+
+// k3dDeleteSetupError marks failures before k3d starts that can require a
+// different TMPDIR. It keeps the underlying error available to callers.
+type k3dDeleteSetupError struct{ error }
+
+func (e k3dDeleteSetupError) Error() string {
+	return fmt.Sprintf("%v\nSet TMPDIR to the absolute path of a writable directory with no %q in the path. Then retry cleanup.", e.error, os.PathListSeparator)
+}
+
+func (e k3dDeleteSetupError) Unwrap() error { return e.error }
+
+// k3d delete rewrites the default kubeconfig and removes its per-cluster
+// kubeconfig. Give both writes private targets, even before startup has
+// created the development kubeconfig.
+func (r *runner) deleteDevelopmentCluster(ctx context.Context, cluster string) (result error) {
+	parent, err := filepath.Abs(os.TempDir())
+	if err != nil {
+		return k3dDeleteSetupError{fmt.Errorf("resolve temporary directory for k3d cluster deletion: %w", err)}
+	}
+	if strings.ContainsRune(parent, os.PathListSeparator) {
+		return k3dDeleteSetupError{fmt.Errorf("temporary directory for k3d cluster deletion contains the kubeconfig path list separator %q", os.PathListSeparator)}
+	}
+	dir, err := os.MkdirTemp(parent, "occ-dev-k3d-delete-")
+	if err != nil {
+		return k3dDeleteSetupError{fmt.Errorf("create private directory for k3d cluster deletion: %w", err)}
+	}
+	defer func() {
+		if err := os.RemoveAll(dir); err != nil {
+			result = errors.Join(result, fmt.Errorf("remove private k3d deletion directory: %w", err))
+		}
+	}()
+	config := filepath.Join(dir, "kubeconfig")
+	if err := exclusiveWrite(config, []byte("apiVersion: v1\nkind: Config\n"), 0600); err != nil {
+		return k3dDeleteSetupError{fmt.Errorf("prepare private kubeconfig for k3d cluster deletion: %w", err)}
+	}
+
+	deleteRunner := runner{opts: r.opts, env: maps.Clone(r.env)}
+	deleteRunner.env["KUBECONFIG"] = config
+	deleteRunner.env["XDG_CONFIG_HOME"] = dir
+	return deleteRunner.run(ctx, "k3d", "cluster", "delete", cluster)
 }

@@ -1,80 +1,135 @@
-# Why an Agent needs a Credential Proxy
+---
+tags: [human_verified]
+last_verified: "2026-12-03"
+verified_by: stevenlee-oai
+---
 
-An Agent needs to confirm that a private GitHub repository is the one its
-operator approved. Giving the Agent an installation token would also give
-any script it runs a credential it could copy and use elsewhere. A proxy that
-attaches the token to any GitHub request still lets the script exercise the
-token's GitHub permissions.
+<a id="why-an-agent-needs-a-credential-proxy"></a>
 
-The Credential Proxy lets the Agent use one approved operation without receiving
-the token. A trusted sender controls the connection to GitHub. The OpenClaw
-Control Plane (OCC) checks which credential the sender can use and whether it
-can send this particular request. A GitHub adapter decides which fields the Agent receives.
+# How Agent credentials work
 
-## Read one repository's identity
+[TokenService](../reference/drivers/selection.md#supported-selections) keeps each
+managed credential. A **[Credential Source](../reference/credential-sources.md)**
+identifies it in a Namespace. For each Source, decide two things.
 
-Suppose an operator binds a GitHub metadata source to a dedicated Agent. The
-grant names the GitHub App, its installation, the Agent and the expected identity of
-`acme/widgets` (ID `12345`). This example requires an installed sender and Sandbox
-that force the execution's GitHub requests through the protected exchange.
-Stock OpenShell does not provide this path.
+1. **Which Agents can use it?** Each Agent needs permission to use the Source.
+   Several Agents can share a Source and have different access.
+2. **Where may the credential go?** For a request from the Agent’s runtime (the
+   Harness), the approved destinations and operations determine when the request
+   can carry the credential. For a messaging connection, you authorize the
+   OpenClaw Gateway itself to receive a copy.
 
-A process in the execution asks GitHub for the repository with a bodyless HTTPS request.
+<a id="enroll-and-deploy"></a>
 
-```http
-GET /repos/acme/widgets HTTP/1.1
-Host: api.github.com
-```
+## What you configure
 
-The worker prepares a short-lived installation token with the App signing key.
-The sender asks OCC for the credential header, then asks again for permission
-to send. If the Agent loses access between those steps, the request stops there.
+- **[Model](../reference/credential-sources/managed-static.md).** Select the
+  Source for model requests, such as an API key or a Codex login.
+- **[Plugins](../guides/topics/openclaw-plugins.md).** Connect an account or
+  select a Source. Choose which tools the Agent can use.
+- **[Git](../reference/repository-credentials/access-levels.md#native-git-delivery).**
+  The Harness uses Git as a tool. Configure it separately under repository access.
+  Choose a GitHub App Client and Read or Read/write access for each repository.
+- **[Channels](../guides/integrations/channels.md).** Select the Sources the
+  Gateway needs to send and receive messages.
+
+At deployment, the OpenClaw Control Plane (OCC) finds or creates the Git
+installation token Source if needed. It checks the deployer’s and Agent’s
+permissions and saves the approved Sources and their uses in the Agent revision.
+
+## How the Agent uses each credential
+
+The **Harness** calls the model and runs tools. Its managed credentials go through
+the [Credential Proxy Driver](../reference/drivers/credential-proxy.md). This lets
+the Harness use a placeholder while the service receives the credential.
+[Sandbox network policy](../reference/sandbox-policies.md) decides which requests
+can leave. Credential Proxy sets up the rules for adding a credential to an
+allowed request.
+
+The **OpenClaw Gateway** connects to messaging services outside that request path.
+When you [bind a Source](../reference/configuration/secrets.md#secret-bindings) to
+the Gateway, the [Compute Driver](../reference/drivers/compute.md) delivers a
+usable copy at startup. Credential Proxy rules cannot restrict that copy.
 
 ```mermaid
-sequenceDiagram
-    participant A as Agent process
-    participant S as Trusted sender
-    participant C as OCC
-    participant G as GitHub
-    A->>S: GET /repos/acme/widgets
-    S->>C: Check request and connection
-    C-->>S: Authorization header
-    S->>C: Authorize this send
-    C-->>S: Permit if still authorized
-    S->>G: GET + token
-    G-->>S: Full JSON
-    S->>C: Check complete response
-    C-->>S: Approved ID and name
-    S-->>A: ID and name
+---
+config:
+  theme: base
+  htmlLabels: true
+  themeVariables:
+    fontSize: 15px
+    lineColor: "#657483"
+    edgeLabelBackground: "#FFFFFF"
+  flowchart:
+    curve: linear
+    nodeSpacing: 24
+    rankSpacing: 28
+---
+flowchart TB
+  S["<b>Agent revision</b><br/>Approved Sources and uses"]
+  S -->|For Harness requests| P["<b>Credential Proxy Driver</b><br/>Sets up request rules"]
+  S -->|For Gateway startup| C["<b>Compute Driver</b><br/>Prepares a copy"]
+  P -->|Add the credential| R["<b>Matching request</b><br/>Sent to the service"]
+  C -->|Deliver at startup| G["<b>OpenClaw Gateway</b><br/>Holds the credential"]
+  classDef record fill:#EDF3F8,stroke:#8EA5BA,color:#23394D,stroke-width:1px
+  classDef operation fill:#EAF4F1,stroke:#83A8A0,color:#21413B,stroke-width:1px
+  classDef recipient fill:#F1EDF5,stroke:#A392B1,color:#352847,stroke-width:1px
+  class S record
+  class P,C operation
+  class R,G recipient
 ```
 
-If GitHub returns a valid `200` JSON response with the matching ID and name,
-the caller receives this body.
+<a id="which-checks-does-openshell-provide"></a>
+<a id="which-path-checks-the-request"></a>
 
-```json
-{ "id": 12345, "full_name": "acme/widgets" }
-```
+### Example 1. A Git push through OpenShell
 
-The adapter discards other repository fields. If the ID differs, the sender
-withholds the response. If the same process tries `POST /repos/acme/widgets/pulls`
-on the same host, the adapter refuses the request before OCC selects a token.
+An Agent has Read access to `acme/docs` and Read/write access to `acme/site`.
+OpenShell checks the deployed rules locally, without calling OCC. It blocks a
+push to `acme/docs` and adds the token to a push to `acme/site`. GitHub still
+checks permissions and branch rules.
 
-## Which checks does OpenShell provide?
+### Example 2. A Slack connection at startup
 
-| Delivery path               | What happens to a request                                                                                                                                                                                                                |
-| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Ordinary Credential Gateway | A matching process can use a placeholder at an allowed endpoint. The supervisor substitutes the credential. The profile does not check each request body or filter the reply.                                                            |
-| Online GitHub preview       | On stock OpenShell 0.1.5, a one-use probe must receive the expected denial before the Agent starts. This observes the hook at startup. The opt-in profile grants installation-wide GitHub access.                                        |
-| Protected exchange above    | A qualified sender must capture the request, obtain permission to send it and release only the approved response to the original caller. Stock OpenShell lacks this guarantee. Its bundled Driver refuses repository-scoped `git-write`. |
+For Slack Socket Mode, select two ready static Sources held by OCC TokenService.
+Kubernetes gives the dedicated Gateway the app token to connect and the bot token
+to reply. To let the Harness call Slack tools, configure the Slack Plugin
+separately.
+
+<a id="send-renew-and-withdraw"></a>
+
+## When to redeploy
+
+TokenService can renew eligible tokens. You replace static credentials yourself.
+In either case, rotation changes the value and preserves the Agent’s saved rules.
+
+- **Credential Proxy.** On runtimes that support live updates, the Proxy can
+  update the delivery copy for a running Agent (push).
+  [Pulling the credential on demand](../../specs/rfcs/20261124-credential-design-1-0/token-service-instance-and-updates.md#notify-the-proxy-when-a-credential-changes)
+  is planned. If the runtime reads the value only at startup,
+  [deploy a new revision](../reference/drivers/strands-box.md#rotation-and-retirement-limits).
+- **Gateway.** The Compute Driver needs a
+  [new Agent revision](../reference/drivers/kubernetes-compute/gateway-credentials.md)
+  to deliver the replacement. Restarting a Pod for the same revision reuses the
+  old copy.
+
+**Deploy a new revision on either path when you switch Sources or change the
+approved requests.** To end access sooner, withdraw the binding and confirm
+removal, or stop the Agent. If a credential leaks, revoke it at the issuer.
 
 <a id="read-further"></a>
+<a id="read-one-repositorys-identity"></a>
+<a id="read-one-repository-s-identity"></a>
 
 ## Follow the credential through the system
 
-1. [Register the metadata source](../reference/credential-sources.md#register-a-source) and [bind it to the Agent](../reference/credential-sources.md#bind-a-source-to-an-agent).
-2. [Follow the GET and its reply](../flows/credential-source-egress.md#follow-the-metadata-get). See [what a child process can do](../reference/security/credential-proxy.md#what-can-a-process-inside-the-execution-do) with the same grant.
-3. [Trace GitHub token issuance and renewal](../flows/credential-source-refresh.md#6-issue-and-renew-a-github-installation-token). The [repository credential reference](../reference/repository-credentials.md#token-service-lifecycle) distinguishes metadata access from Git access.
-4. [Follow a placeholder through the ordinary Gateway](../reference/drivers/openshell-credential-gateway.md#follow-a-codex-request-through-openshell) or inspect the [installation-wide GitHub preview](../reference/repository-credentials/protected-openshell-git.md#grant-access-to-a-github-app-installation).
+See [setup](../guides/credential-proxy.md),
+[supported configurations](../reference/credential-sources.md#implementation-status),
+[rotation](../guides/deploy/credential-lifecycle.md),
+[withdrawal](../reference/credential-sources/withdrawal.md) and the
+[design RFC](../../specs/rfcs/20261124-credential-design-1-0/index.md).
+[Credential Proxy architecture](credential-proxy-architecture.md) covers request checks,
+including [public repository metadata](../reference/repository-credentials/access-levels.md#public-repository-metadata).
 
-For setup, use the [operator guide](../guides/credential-proxy.md). For a new
-sender, start with the [Driver contract](../reference/drivers/credential-proxy.md).
+[Direct model authentication](../reference/harness-execution.md#harness-authentication)
+is a separate option that gives the Harness the credential itself.

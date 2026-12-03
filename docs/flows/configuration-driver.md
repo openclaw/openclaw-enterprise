@@ -1,26 +1,20 @@
 ---
 created: 2026-08-19
-updated: 2026-10-31
-last_updated_session: fix-3023
+updated: "2026-12-03"
+last_updated_session: "authoring-run/c3fc7a42-b93f-4576-b78e-f624d66701cc"
 ---
 
 # Configuration Driver and Agent Revision Flow
 
 ## Overview
 
-The OCC API and worker load trusted, singleton Installation settings from
-startup YAML and validate each selected Driver before construction.
-Authenticated API
-requests then create, read, replace, or delete exact Namespace-owned native
-OpenClaw configuration documents through the selected bundled or installed
-Configuration Driver. The bundled Kubernetes implementation persists each
+Authenticated API requests manage Namespace-owned native OpenClaw configuration documents through the selected Configuration Driver. The bundled Kubernetes implementation persists each
 document in a tenant-owned ConfigMap.
 Each Configuration requires immutable `kind: "agent"` and a server-managed
 generation; documents preserve unresolved inline SecretRefs without interpreting
 them. Agent deployment authorizes the separate Secret bindings, applies any
 selected Sandbox Driver transformation, and saves the validated values in the
-Agent revision. Configuration identity, kind, generation, and Secret
-references are recorded separately. This flow stops when OCC persists that
+Agent revision. Identity, generation, and exact credential references are recorded separately. This flow stops when OCC persists that
 version and hands off workload reconciliation; the selected Compute Driver
 then owns the Agent gateway, while worker execution and secret resolution remain
 outside this flow's scope.
@@ -32,11 +26,15 @@ outside this flow's scope.
   `OCC_CONFIG_PATH`; production requires the file, while development may use
   its explicit development defaults.
 - Source: `apps/controller/src/composition/installation-config.ts:loadInstallationConfiguration`
-  and `packages/occ/src/index.ts:OpenClawController.createConfiguration`.
+  and `packages/occ/src/configuration-operations.ts:createConfiguration`.
 - Requests: [Configuration routes](../../packages/contracts/src/api/routes.ts)
   accept `POST /namespaces/:namespaceId/configurations` and
   `GET`, `PATCH`, or `DELETE` of
   `/namespaces/:namespaceId/configurations/:configurationId`.
+- First deployment: `apps/controller/src/http/agents.ts:createAgentHandlers` dispatches
+  `deployAgentFirst` and `recoverAgentFirstDeployment` to OCC. Both require exact
+  Agent `deploy` and reviewed Configuration `read`; fresh admission also runs
+  ordinary deployment checks.
 - Assumptions: one persisted Installation, a selected IAM Driver, exact
   Namespace placement, an authorized principal, available PostgreSQL state,
   and the permissions required by the selected Configuration Driver. The
@@ -71,27 +69,22 @@ graph TD
 
 `apps/controller/src/composition/installation-config.ts:loadInstallationConfiguration`
 
-The API and worker load trusted Installation selections and validate the chosen
-Configuration Driver's schema and implementation-owned rules before
-constructing its bundled or installed implementation. OCC receives that exact
-capability and identity; invalid settings or a mismatched factory reject
-startup. Installation settings never come from a Configuration Driver. The
-[Driver package loading flow](driver-plugin-loading.md) owns package identity,
-validation, trust boundaries, and IAM construction.
+The API and worker validate trusted Installation settings against the chosen
+Configuration Driver's schema and rules before constructing it. OCC binds its
+exact capability and identity. Invalid settings or a mismatched factory stop
+startup. See the [Driver loading flow](driver-plugin-loading.md) for package
+identity, validation, trust boundaries, and IAM construction.
 
 ### 2. Resolve singleton state and select Drivers
 
 `apps/controller/src/composition/production.ts:composeProduction`
 
-[Production composition](../../apps/controller/src/composition/production.ts)
-loads the sole persisted Installation from
-[PostgreSQL platform state](../../packages/occ/src/state/postgres-state.ts).
-The API and worker load the same trusted startup document and persisted
-Installation identity. The [Driver loading flow](driver-plugin-loading.md)
-traces process-local construction and the selected Secret, Sandbox, and
-ServiceAccount branches. Existing AgentRevisions retain their selected Compute
-identity and immutable admitted configuration; subsequent Configuration edits
-apply only to later deployments.
+The API and worker use the same startup document and load the sole persisted
+Installation from [PostgreSQL](../../packages/occ/src/state/postgres-state.ts).
+The [Driver loading flow](driver-plugin-loading.md) traces their Secret,
+Sandbox, and ServiceAccount selections. Existing Agent revisions retain their
+selected Compute identity and immutable configuration. Later Configuration
+edits apply to subsequent deployments.
 
 Provisioning's `KubernetesConfigurationDriver.createExact` and `inspectExact`
 use the same verified CP namespace as ordinary Configuration CRUD. Recovery checks
@@ -108,50 +101,53 @@ the exact Configuration.
 
 ### 3. Authorize the exact Namespace Configuration operation
 
-`packages/occ/src/index.ts:OpenClawController.createConfiguration`
+`packages/occ/src/configuration-operations.ts:createConfiguration`
 
-[Configuration route contracts](../../packages/contracts/src/api/routes.ts)
-are dispatched by the
-[controller request handler](../../apps/controller/src/index.ts) to
-`OpenClawController.createConfiguration`, `getConfiguration`,
-`updateConfiguration`, or `deleteConfiguration` in
-[OCC](../../packages/occ/src/index.ts). OCC resolves server-owned Namespace
-identity and checks the selected IAM Driver before touching tenant data:
-creation targets the exact Namespace-owned Configuration resource; reads,
-updates, and deletes target the exact Configuration identifier in that
-Namespace. POST and PATCH accept bodies up to 6 x (1 MiB + 32 KiB): the
-Kubernetes Driver's 1 MiB of values and the envelope in six-byte JSON escapes.
-Their `onRequest` hook runs `authorizeConfigurationWrite` before the body is
-read, so a caller without the grant gets `403` before any body error; the
-transaction repeats the check. The controller's JSON body parser
-(`apps/controller/src/http/json-depth.ts:tooDeepJsonPath`, registered in
-`createFastifyApp`) then scans the raw text once and refuses a value more than
-24 levels below the body root with `400 INVALID_REQUEST` and a `TOO_DEEP`
-detail, before parsing, schema validation, the NUL/surrogate check or
-`validateConfiguration`; other bodies go to Fastify's default JSON parser.
-Every JSON route shares this parser and limit. Creation requires `kind: "agent"` and a native
-root-object JSON document; omitted or unknown kinds and malformed request
-shapes fail with `400`. Updates require the complete replacement `values`
-document and accept optional `secretBindings` and `expectedGeneration`, refusing
-a stale one under the row lock with an `/expectedGeneration` `409` detail.
-On the bundled Kubernetes Compute, writes refuse an enabled channel's unbound
-credential reference, or a Slack token SecretRef the Slack Channel Driver cannot
-read, with deployment's rule (`requireChannelSecretBindings`).
-`kind`, `generation`, and ownership are server-owned. OCC preserves nested values
-and SecretRefs unchanged. Malformed,
-generation-mismatched, or ownership-invalid persisted ConfigMaps fail with
-`503`.
-Authorization denial fails with `403`, a missing exact resource with `404`, an
-Agent dependency conflict with `409`, and unavailable IAM or storage with
-`503`. OCC separately authorizes `operate` on each Secret
-selected by `secretBindings`, including retained bindings when PATCH omits the
-field. Omission preserves bindings; `{}` clears them. A submitted binding with a
-reserved or invalid destination, or a Secret reference to another Namespace, fails
-with `400 INVALID_REQUEST` and a message naming the rule. A reserved destination
-is also named, with a `/secretBindings/<key>` detail; a malformed one is not
-echoed. A Secret the Namespace does not hold stays `404`. The
-[Configuration reference](../reference/configuration/secrets.md#secret-bindings) owns
-the binding contract, and the [Secret flow](secret-storage-and-delivery.md)
+The [controller handler](../../apps/controller/src/index.ts) dispatches
+[Configuration routes](../../packages/contracts/src/api/routes.ts) to
+[OCC](../../packages/occ/src/configuration-operations.ts). OCC resolves the
+server-owned Namespace and checks the selected IAM Driver before data access.
+Create checks Namespace-scoped permission. Read, update, and delete target
+the exact Configuration.
+
+POST and PATCH accept 6 × (1 MiB + 32 KiB) for 1 MiB of Kubernetes Driver
+values and the envelope in six-byte JSON escapes. `onRequest` runs
+`authorizeConfigurationWrite` before reading the body, so denied callers get
+`403` first. OCC repeats the check in the transaction.
+
+`createFastifyApp` uses `apps/controller/src/http/json-depth.ts:tooDeepJsonPath`
+to check the 24-level limit before parsing JSON. Within its 448 KiB body limit,
+Agent create preflight skips the `configuration` wrapper when counting depth
+under `/configuration/values`. Values beyond their limit return
+`400 INVALID_REQUEST` with `TOO_DEEP`.
+
+Text validation checks keys before values. The first NUL (`INVALID_FORMAT`)
+or unpaired UTF-16 surrogate (`INVALID_VALUE`) returns `400 INVALID_REQUEST`
+with a capped JSON Pointer. To identify caller-supplied IDs in a denial, the
+controller checks up to 4,096 path, query, and body entries, including
+reference-list items.
+
+Create requires `kind: "agent"` and a native JSON object. Missing or unknown
+kinds and malformed requests return `400`. Update replaces `values` and
+accepts optional `secretBindings` and `expectedGeneration`. A stale generation
+returns `409` with an `/expectedGeneration` detail under the row lock.
+On Kubernetes Compute, `requireChannelSecretBindings` rejects unbound
+credentials for enabled channels and Slack token SecretRefs the Slack Channel
+Driver cannot read. `kind`, `generation`, and ownership remain server-owned.
+[Preset admission](agent-presets.md) defers renderer-located whole-string
+Gateway-password variables. Configuration writes and deployment require concrete
+references. Malformed, generation-mismatched, or ownership-invalid ConfigMaps
+return `503`.
+
+The API returns `403` for denied access, `404` for a missing resource, `409`
+for an Agent dependency conflict, and `503` for unavailable IAM or storage.
+OCC checks `operate` on each bound Secret, including bindings retained when
+PATCH omits `secretBindings`. `{}` clears bindings. Invalid destinations and
+cross-Namespace Secret references return `400 INVALID_REQUEST` naming the rule.
+The API names a reserved destination with a `/secretBindings/<key>` detail
+and omits a malformed destination. An absent Secret returns `404`. The
+[Configuration reference](../reference/configuration/secrets.md#secret-bindings)
+defines the binding contract. The [Secret flow](secret-storage-and-delivery.md)
 traces storage and delivery. Secret Broker substitution remains unimplemented.
 
 <a id="45-persist-configuration-and-freeze-its-revision" class="anchor-alias"></a>
@@ -172,14 +168,28 @@ or alter OCC's metadata transaction and compensation boundary.
 
 [Configuration persistence and version snapshots](configuration-driver/persistence-and-revisions.md) traces metadata locking, Driver effects, Agent reference resolution, and snapshot validation after request authorization.
 
+Ordinary deployment retains validated Configuration and Driver identities.
+Admission rejects changed Agent bindings, Configuration content or generation,
+or selected Drivers before recording revisions and work. Provider calls remain
+outside the transaction.
+
 ## Debugging and Verification
+
+`tests/integration/occ-api.test.mjs` listens on loopback and uses Slack validation
+with a synthetic sender. It covers one revision/work/success audit,
+receipt recovery without extra calls, ordinary and disabled-Slack deployment,
+Secret authority, Configuration/Driver drift, and late dependency failures.
+
+`tests/integration/postgres-platform-state.test.ts` separately proves persisted
+recovery through a reopened adapter, reconcile counts, and one successful deploy
+audit. Its sender is synthetic.
 
 Run focused Configuration conformance and integration checks:
 
 ```bash
-node --test tests/conformance/configuration-occ.test.mjs tests/conformance/kubernetes-configuration.test.mjs tests/conformance/filesystem-configuration.test.mjs
-node --test tests/integration/configuration-controller.test.mjs tests/integration/postgres-platform-state.test.mjs
-node --test tests/integration/postgres-platform-state-kubernetes.test.mjs
+node --test tests/conformance/configuration-occ.test.ts tests/conformance/kubernetes-configuration.test.ts tests/conformance/filesystem-configuration.test.ts
+node --test tests/integration/configuration-controller.test.mjs tests/integration/postgres-platform-state.test.ts
+node --test tests/integration/postgres-platform-state-kubernetes.test.ts
 ```
 
 PostgreSQL integration requires configured database URLs; skipped cases do not
@@ -219,6 +229,25 @@ its optional integration is skipped.
 
 ## Changelog
 
+- 2026-12-03 07:52: Condense Configuration admission wording. (authoring-run/c3fc7a42-b93f-4576-b78e-f624d66701cc - 5bcad2cf)
+
+- 2026-12-03 07:44: Clarify the depth limit for inline Configuration values on Agent create preflight. (authoring-run/5691efe0-8ef0-4d59-85b0-e8001e4eb970 - b7c3c3ef)
+
+- 2026-11-26 00:44: Include Gateway Source references and selected owner in Configuration admission. (authoring-run/a081fbd2-5a18-464b-a8e2-3c90fbbda8ce - b120ae9c861223e56109dd28f477efa28866ad4d)
+
+- 2026-11-20 16:35: Update OCC Configuration operation source pointers. (authoring-run/a6c7283a-ee8f-4603-ad88-67df4c2f9eea - 81cdb33c3d2d2ba64dfd783b0216b5dbcfebe395)
+- 2026-11-13 12:50: Retain validated Configuration and Driver identities. (authoring-run/01a1d4f7-afbf-7f20-8109-a5f81d8b7d5b - a056cbd25)
+
+- 2026-11-11 21:03: Trace text validation and denial ID lookup. (authoring-run/f2efc59c-e63d-4f5b-a392-e38ad865f04d - dfbdd7bfa6ccfba7d3d2e6b28f2770988c0cfc0d)
+
+- 2026-11-10 23:35: Trace Preset Gateway-password placeholder admission and final concrete validation. (authoring-run/1321c9af-ae4c-4a8f-bf46-69a02bbb2a8d - 60cf8f904c39918ddd5b23a42fa2d7591c2eb193)
+
+- 2026-11-04 08:08: Distinguish network dial failures and invalid receipts in CLI recovery hints. (authoring-run/8886e590-0aa5-4c8a-8665-2e58d1c639cc - 8c2a1e4a)
+
+- 2026-11-04 08:00: Trace deployment grant rechecks at credential use and refuse deleting Agents before fresh preparation while preserving receipt recovery; document uncertain-response CLI hints. (authoring-run/8886e590-0aa5-4c8a-8665-2e58d1c639cc - e3fe8b8f)
+
+- 2026-11-04 07:41: Trace guarded first admission and receipt recovery in the persistence chapter, including locked rechecks and verification boundaries. (authoring-run/06bc63c9-f110-4607-a058-a816a61dd579 - 6371064e)
+
 - 2026-11-01 07:20: Configuration and Secret writes send no Kubernetes call after 12 seconds; slow clusters fail them with `503` or a read's error. (fix-3106, finding 3106)
 - 2026-10-31: Writes, Agent save and deployment refuse a `gateway.auth.password` object OpenClaw cannot read on every Compute (no provider, other keys, a provider or allowlist that cannot serve it); Docker and Kubernetes Compute use the same reader, and a stored row still reads and deletes. (fix-3061, findings 3061-3063)
 - 2026-10-31: Writes, Agent save and deployment also refuse a `secrets.defaults` alias OpenClaw's configuration check refuses, before the password rule; SSH Compute reads the password with the same reader and renders a readable custom-provider reference as written. (fix-3064, findings 3064, 3065)
@@ -250,6 +279,6 @@ its optional integration is skipped.
 - 2026-10-10 08:00: Kubernetes renders `gateway.bind: lan` for an omitted or `auto` bind; Kubernetes and Docker Compute refuse other unreachable listeners (other binds, non-`0.0.0.0` custom hosts, Tailscale exposure) before version creation. (fix-996-999, findings 996-998)
 - 2026-10-10 11:29: Refuse Kubernetes native listeners that pass local readiness but cannot serve Pod-IP routes before version creation. (authoring-run/f29e292f-76cb-44a1-88b5-e0244f9164fc - f8a837e33b5c03bc0c92065e979485ee06960150)
 - 2026-10-09 19:00: Configuration create and update refuse an `agents` roster every deployment refuses, with deployment's text, through the shared `requireDeployableRoster`; an existing row still reads and deploys as before. (q35-roster-save, finding 874)
-- 2026-10-09 15:00: A failed Configuration delete or update compensates only while the metadata row is unchanged, so a delete or update another request committed after the lock was released is never undone and leaves no orphan ConfigMap. (fix-944-945)
+- 2026-10-09 15:00: OCC rechecks metadata after the failed Configuration delete or update transaction releases its row locks. OCC skips compensation if the recheck detects a changed or deleted row. Compensation proceeds if the recheck fails. (fix-944-945)
 
 [Configuration Driver flow documentation history](configuration-driver/history.md) preserves the older dated entries.

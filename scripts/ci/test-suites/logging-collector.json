@@ -9,11 +9,17 @@
       "OCC_TEST_LOGGING_NODE_IMAGE": "docker.io/library/node:24.22.1-bookworm@sha256:6449e19d8184d84062525b6a7524def03146c2cb04a7f08b076680d0e8e4240a"
     }
   },
+  "fileConcurrency": 2,
+  "parallelFiles": [
+    "tests/integration/logging-collector.test.ts",
+    "tests/integration/logging-collector-docker.test.ts",
+    "tests/integration/occ-metrics-monitoring.test.ts",
+    "tests/integration/ci-logging-collector.test.ts"
+  ],
   "files": [
     {
-      "path": "tests/integration/logging-collector.test.mjs",
+      "path": "tests/integration/logging-collector.test.ts",
       "expectedTests": [
-        "native Collector filters actual Docker forwarding, binds transport identity, and survives exporter outage",
         "native Collector preserves Kubernetes identity after a dropped record sharing Pod metadata",
         "native Collector keeps bounded runtime wrapper diagnostics from Gateway and Codex Pods",
         "the Collector exports every OCC API and worker event the docs name",
@@ -23,11 +29,17 @@
       ]
     },
     {
-      "path": "tests/integration/ci-logging-collector.test.mjs",
+      "path": "tests/integration/logging-collector-docker.test.ts",
+      "expectedTests": [
+        "native Collector filters actual Docker forwarding, binds transport identity, and survives exporter outage"
+      ]
+    },
+    {
+      "path": "tests/integration/ci-logging-collector.test.ts",
       "expectedTests": ["prepareLogging backend receives real OTLP/HTTP logs and writes JSONL"]
     },
     {
-      "path": "tests/integration/occ-metrics-monitoring.test.mjs",
+      "path": "tests/integration/occ-metrics-monitoring.test.ts",
       "expectedTests": [
         "Prometheus remote write records real OCC traffic and Grafana provisions its dashboard"
       ]

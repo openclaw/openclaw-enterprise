@@ -1,8 +1,4 @@
-import type {
-  SecretBindings,
-  SecretMetadata,
-  SecretReference,
-} from "@openclaw-enterprise/contracts";
+import type { SecretBindings, SecretMetadata } from "@openclaw-enterprise/contracts";
 import { responseFields } from "../api-client.mjs";
 import type { createDraftStore } from "../drafts.mjs";
 import type { SecretsOperateDenied } from "../agents/credential-access.mjs";
@@ -27,10 +23,15 @@ type Control = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
 type FieldValue = { value: string; checked?: boolean };
 type AppliedField = { id: string; detail: string; skipped?: boolean };
 type Drafts = ReturnType<ReturnType<typeof createDraftStore>["scope"]>;
+const channelSecretSource = (source: SecretBindings[string]["source"] | undefined) =>
+  source?.kind === "secret" ? source : undefined;
 
 interface ChannelDraft {
   provider: string;
-  baseline: string | undefined;
+  baseline: {
+    fingerprint: string | undefined;
+    configurationId: string | undefined;
+  };
   initial: Record<string, FieldValue>;
   initialSecretBindings: SecretBindings | undefined;
   fields: Record<string, FieldValue>;
@@ -57,13 +58,17 @@ export interface ChannelDrawerContext extends SlackDirectoryContext {
   secretBindings?: SecretBindings | undefined;
   draftSecretBindings?: SecretBindings | undefined;
   draftChangedSecrets?: Record<string, SecretMetadata> | undefined;
+  onEnrollmentPending?(pending: boolean): void;
   // The Namespace permission answer's secrets.create, for the token fields' inline Create Secret.
   secretsCreateAllowed?: (() => Promise<boolean | undefined>) | undefined;
   // Readable Secrets the caller may not operate, which the token fields refuse (finding 2453).
   secretsOperateDenied?: SecretsOperateDenied | undefined;
 }
 
-type BindingUpdate = { secretBindings?: SecretBindings; changedSecrets?: SecretMetadata[] };
+export type BindingUpdate = {
+  secretBindings?: SecretBindings;
+  changedSecrets?: SecretMetadata[];
+};
 type SaveState = { pending: boolean; outcomeUnknown: boolean; reloadRequired?: boolean };
 type SectionCopy = Partial<
   Record<
@@ -116,12 +121,50 @@ export interface ChannelProvider<Config extends ChannelValues = ChannelValues> {
   plugin: string;
   listFields: readonly string[];
   secretBindings: readonly { key: string; label: string }[];
+  acceptsBinding?(
+    source: SecretBindings[string]["source"] | undefined,
+    namespaceId: string,
+  ): boolean;
   support(values: ChannelValues): ChannelSupport<Config>;
   summary(config: Config, status: ReturnType<typeof statusOf>): string;
   validate(body: HTMLFormElement): string | null;
   updatedValues(values: ChannelValues, body: HTMLFormElement): ChannelValues;
   updatedSecretBindings(context: ChannelDrawerContext): BindingUpdate | undefined;
   appendFields(body: HTMLFormElement, config: Config, context: ChannelDrawerContext): void;
+}
+
+function acceptsBinding(
+  provider: ChannelProvider,
+  source: SecretBindings[string]["source"] | undefined,
+  namespaceId: string,
+) {
+  return provider.acceptsBinding
+    ? provider.acceptsBinding(source, namespaceId)
+    : channelSecretSource(source) !== undefined;
+}
+
+function renderBindingReference(
+  provider: ChannelProvider,
+  context: ChannelDrawerContext,
+  source: SecretBindings[string]["source"] | undefined,
+) {
+  if (provider.acceptsBinding) {
+    if (
+      source?.kind === "credential_source" &&
+      provider.acceptsBinding(source, context.namespaceId)
+    ) {
+      return element("code", { className: "resource-id" }, source.id);
+    }
+    if (source?.kind === "secret") {
+      return element(
+        "span",
+        {},
+        "Create and select a Credential Source for this former Secret-backed setting.",
+      );
+    }
+    return element("span", {}, "No Credential Source bound");
+  }
+  return renderSecretReference(context, channelSecretSource(source));
 }
 
 export const isRecord = (value: unknown): value is ChannelValues =>
@@ -268,7 +311,8 @@ function errorText(error: Record<string, unknown>) {
 }
 
 function renderCard(section: HTMLElement, state: ChannelState, provider: ChannelProvider) {
-  const status = statusOf(providerConfig(state.values, provider.id));
+  const config = providerConfig(state.values, provider.id);
+  const status = statusOf(config);
   const support = provider.support(state.values);
   const blockReason = pluginBlockReason(state.values, provider);
   const disabledByMode = state.executionMode === "embedded" && !status.enabled;
@@ -284,19 +328,22 @@ function renderCard(section: HTMLElement, state: ChannelState, provider: Channel
     !state.outcomeUnknown &&
     !state.reloadRequired &&
     status.enabled &&
-    isRecord(providerConfig(state.values, provider.id));
+    isRecord(config);
   const action =
     status.label === "Not configured" ? `Configure ${provider.name}` : `Edit ${provider.name}`;
-  // The setup step asks for Secret bindings; once each one is bound it is done (finding 2438).
-  // A read-only view (a version snapshot, or a draft the caller cannot edit) offers no setup
-  // step, so it shows none (finding 2455). An Embedded Agent cannot have channels, so it has no
-  // setup step either: the card says why instead (finding D708).
+  // Offer credential setup before first use or while the channel is enabled.
   const setupShown =
-    !state.readOnly &&
-    !disabledByMode &&
+    canOpen &&
+    state.executionMode !== "embedded" &&
+    (config === undefined || status.enabled) &&
     (provider.secretBindings.length === 0 ||
       provider.secretBindings.some(
-        (binding) => !state.drawerContext.secretBindings?.[binding.key]?.source,
+        (binding) =>
+          !acceptsBinding(
+            provider,
+            state.drawerContext.secretBindings?.[binding.key]?.source,
+            state.drawerContext.namespaceId,
+          ),
       ));
   // A disabled action is described by the reason shown on the card (findings 2495, D749), and
   // stays in the Tab order while it shows (class of finding 2899).
@@ -372,7 +419,8 @@ function renderCard(section: HTMLElement, state: ChannelState, provider: Channel
       element(
         "dd",
         {},
-        renderSecretReference(
+        renderBindingReference(
+          provider,
           state.drawerContext,
           state.drawerContext.secretBindings?.[binding.key]?.source,
         ),
@@ -413,7 +461,7 @@ async function disableProvider(state: ChannelState, provider: ChannelProvider) {
 // (finding 1509).
 function draftChanges(draft: ChannelDraft | undefined) {
   if (!draft) {
-    return { fields: {}, secrets: [] };
+    return { fields: {}, secrets: [], sources: [] };
   }
   const fields = Object.keys(draft?.initial ?? {}).filter((id) => {
     const field = draft.fields?.[id];
@@ -434,14 +482,36 @@ function draftChanges(draft: ChannelDraft | undefined) {
         draft.initialSecretBindings?.[key]?.source ?? {},
       ),
   );
-  return { fields: Object.fromEntries(fields.map((id) => [id, draft.fields[id]!])), secrets };
+  const currentBindings = draft.secretBindings ?? draft.initialSecretBindings;
+  const sources = [
+    ...new Set([
+      ...Object.keys(draft.initialSecretBindings ?? {}),
+      ...Object.keys(currentBindings ?? {}),
+    ]),
+  ].filter((key) => {
+    const current = currentBindings?.[key]?.source;
+    const initial = draft.initialSecretBindings?.[key]?.source;
+    return (
+      (current?.kind === "credential_source" || initial?.kind === "credential_source") &&
+      !sameSource(current, initial)
+    );
+  });
+  return {
+    fields: Object.fromEntries(fields.map((id) => [id, draft.fields[id]!])),
+    secrets,
+    sources,
+  };
 }
 
 // Whether the editor holds a change a reload or tab close would lose (finding 1902).
 function unsavedChannelDraft(draft: unknown) {
   // This draft key is written only by captureDraft and carryDraft below.
   const changes = draftChanges(draft as ChannelDraft | undefined);
-  return Object.keys(changes.fields).length > 0 || changes.secrets.length > 0;
+  return (
+    Object.keys(changes.fields).length > 0 ||
+    changes.secrets.length > 0 ||
+    changes.sources.length > 0
+  );
 }
 
 // A save conflict keeps the editor's changes: Reload draft reopens them over the reread
@@ -456,7 +526,7 @@ function carryDraft(
   state.carriedDraft = null;
   if (
     draft?.provider !== provider.id ||
-    (!Object.keys(changes.fields).length && !changes.secrets.length)
+    (!Object.keys(changes.fields).length && !changes.secrets.length && !changes.sources.length)
   ) {
     state.drawerContext.drafts?.forget("channels");
     return;
@@ -477,7 +547,10 @@ function carriedNotice(draft: ChannelDraft | null | undefined, provider: Channel
   const secrets = names.length
     ? `, including the ${names.length === 1 ? "Secret" : "Secrets"} ${names.map((name) => `“${name}”`).join(" and ")}`
     : "";
-  return ` Reload draft reopens your ${provider.name} edits over the saved settings${secrets}.`;
+  const sources = draftChanges(draft).sources.length
+    ? ", including Credential Source bindings"
+    : "";
+  return ` Reload draft reopens your ${provider.name} edits over the saved settings${secrets}${sources}.`;
 }
 
 async function save(
@@ -587,15 +660,10 @@ export function input(id: string, value: string, attrs: Record<string, string | 
 }
 
 const listValues = (value: string) => uniqueList(value.split(","));
-const sameSource = (left: SecretReference | undefined, right: SecretReference | undefined) =>
-  left === undefined ? right === undefined : refsEqual(left, right ?? {});
-const configurationOf = (baseline: string | undefined): unknown => {
-  try {
-    return JSON.parse(baseline ?? "")?.[0];
-  } catch {
-    return undefined;
-  }
-};
+const sameSource = (
+  left: SecretBindings[string]["source"] | undefined,
+  right: SecretBindings[string]["source"] | undefined,
+) => (left === undefined ? right === undefined : refsEqual(left, right ?? {}));
 
 function fieldValue(control: Control): FieldValue {
   return "checked" in control
@@ -694,6 +762,10 @@ function openDrawer(
   const config = support.config;
   const drawerContext: ChannelDrawerContext = {
     ...state.drawerContext,
+    onEnrollmentPending(pending) {
+      state.pending = pending;
+      state.onStateChange({ pending, outcomeUnknown: state.outcomeUnknown });
+    },
     isConfigured: providerConfig(state.values, provider.id) !== undefined,
     secretBindings:
       state.drawerContext.secretBindings === undefined
@@ -703,16 +775,29 @@ function openDrawer(
   // A draft carried through a save conflict applies over the settings Reload draft rereads
   // (finding 1504). Reached any other way, it reopens like any retained draft.
   const carried = retained?.carried && retained.reloaded ? draftChanges(retained) : null;
-  const stale = retained && !carried && retained.baseline !== state.drawerContext.baseline;
+  const baseline =
+    retained && !carried
+      ? retained.baseline
+      : {
+          fingerprint: state.drawerContext.baseline,
+          configurationId: state.drawerContext.configurationId,
+        };
+  const stale = retained && !carried && baseline.fingerprint !== state.drawerContext.baseline;
   const unresolved = retained?.unresolved;
   if (carried && retained) {
-    if (carried.secrets.length) {
-      drawerContext.draftSecretBindings = {
+    if (carried.secrets.length || carried.sources.length) {
+      const carriedBindings = {
         ...structuredClone(state.drawerContext.secretBindings),
-        ...Object.fromEntries(
-          carried.secrets.map((key) => [key, structuredClone(retained.secretBindings![key]!)]),
-        ),
       };
+      for (const key of [...carried.secrets, ...carried.sources]) {
+        const binding = retained.secretBindings?.[key];
+        if (binding) {
+          carriedBindings[key] = structuredClone(binding);
+        } else {
+          delete carriedBindings[key];
+        }
+      }
+      drawerContext.draftSecretBindings = carriedBindings;
       drawerContext.draftChangedSecrets = Object.fromEntries(
         carried.secrets.map((key) => [key, structuredClone(retained.changedSecrets![key]!)]),
       );
@@ -774,9 +859,11 @@ function openDrawer(
     enabled,
   );
   provider.appendFields(body, config, drawerContext);
-  // Only ordinary channel controls belong to this draft. New Secret dialogs own token bytes.
+  // Only ordinary channel controls belong to this draft. Enrollment fields own their input.
   const fields = [
-    ...body.querySelectorAll<Control>("input[id]:not([type=password]), select[id], textarea[id]"),
+    ...body.querySelectorAll<Control>(
+      "input[id]:not([type=password]):not([data-credential-enrollment]), select[id]:not([data-channel-binding]), textarea[id]",
+    ),
   ];
   const fieldValues = (list: Control[]): Record<string, FieldValue> =>
     Object.fromEntries(list.map((field) => [field.id, fieldValue(field)]));
@@ -836,7 +923,7 @@ function openDrawer(
     const skipped = applied.filter((entry) => entry.skipped).map(fieldName);
     const names = [
       ...applied.filter((entry) => !entry.skipped).map(fieldName),
-      ...carried.secrets.map((key) => {
+      ...[...carried.secrets, ...carried.sources].map((key) => {
         const label = provider.secretBindings?.find((binding) => binding.key === key)?.label ?? key;
         const saved = state.drawerContext.secretBindings?.[key]?.source;
         // Another browser bound a different Secret here too; the reader's choice is shown.
@@ -864,7 +951,7 @@ function openDrawer(
   }
   const captureDraft = (): ChannelDraft => ({
     provider: provider.id,
-    baseline: (!carried && retained?.baseline) || state.drawerContext.baseline,
+    baseline,
     initial,
     initialSecretBindings,
     edited: [...edited],
@@ -1052,7 +1139,9 @@ export function renderChannelSection(
       // Carried edits apply only to the Configuration they were made on: another browser may
       // have moved this Agent to one other Agents share (finding 1510).
       const moved =
-        carried && configurationOf(retained.baseline) !== configurationOf(drawerContext.baseline);
+        carried &&
+        (!retained.baseline.configurationId ||
+          retained.baseline.configurationId !== drawerContext.configurationId);
       const opened = provider && !moved && openDrawer(section, state, provider, retained);
       if (carried && !opened) {
         // A declined carried draft would otherwise reopen on a later visit.

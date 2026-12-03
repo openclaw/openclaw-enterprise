@@ -1,4 +1,4 @@
-import { defaultAgentModel } from "../../apps/controller/src/console/agents/starter-model.mjs";
+import { defaultAgentModel } from "../../apps/controller/src/console/agents/starter-model.mts";
 // Opt-in real SSH, systemd and OpenClaw gateway proof on a disposable Linux host.
 // OCC_TEST_SSH_MODEL also verifies real provider calls and runtime-owned credential behavior.
 import assert from "node:assert/strict";
@@ -12,7 +12,7 @@ import {
   WORKSPACE_DEFAULTS_ID,
 } from "../../packages/contracts/src/index.ts";
 import { sha256Hex } from "../../packages/utils/src/index.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 
 const requiredNames = [
   "OCC_TEST_SSH_ADDRESS",
