@@ -1841,7 +1841,8 @@ test(
       [108, "preOAuthSourcePublication"],
       [109, "preRuntimeAudit"],
       [110, "preDirectTemplateCredentialSources"],
-      [111, "preGitHubSourceLifecycle"],
+      [111, "preSandboxAudit"],
+      [112, "preGitHubSourceLifecycle"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3293,7 +3294,8 @@ test(
       [108, "preOAuthSourcePublication"],
       [109, "preRuntimeAudit"],
       [110, "preDirectTemplateCredentialSources"],
-      [111, "preGitHubSourceLifecycle"],
+      [111, "preSandboxAudit"],
+      [112, "preGitHubSourceLifecycle"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -5683,7 +5685,8 @@ test(
       [108, "preOAuthSourcePublication"],
       [109, "preRuntimeAudit"],
       [110, "preDirectTemplateCredentialSources"],
-      [111, "preGitHubSourceLifecycle"],
+      [111, "preSandboxAudit"],
+      [112, "preGitHubSourceLifecycle"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -5840,7 +5843,8 @@ test(
       [108, "preOAuthSourcePublication"],
       [109, "preRuntimeAudit"],
       [110, "preDirectTemplateCredentialSources"],
-      [111, "preGitHubSourceLifecycle"],
+      [111, "preSandboxAudit"],
+      [112, "preGitHubSourceLifecycle"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -6071,7 +6075,8 @@ test(
       [108, "preOAuthSourcePublication"],
       [109, "preRuntimeAudit"],
       [110, "preDirectTemplateCredentialSources"],
-      [111, "preGitHubSourceLifecycle"],
+      [111, "preSandboxAudit"],
+      [112, "preGitHubSourceLifecycle"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -6100,7 +6105,8 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
-                [111, "CREATE INDEX"],
+                [112, "CREATE INDEX"],
+                [111, "GRANT"],
                 [110, "CREATE FUNCTION"],
                 [108, "ALTER TABLE"],
                 [107, "ALTER TABLE"],
@@ -6149,9 +6155,13 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
-        } else if (prefix === 111) {
-          // Reject the cleanup index after 0112 changes the Source constraints and grants.
+        } else if (history === "preGitHubSourceLifecycle") {
+          // Reject the cleanup index after 0113 changes the Source constraints and grants.
           failAt = "";
+        } else if (history === "preSandboxAudit") {
+          // Abort the final grant after the Sandbox table, index and headroom trigger exist.
+          failAt =
+            "IF to_regclass('occ.audit_events_auto_review_idx') IS NULL THEN RETURN; END IF;";
         } else if (prefix === 110) {
           // Abort 0111 at its last function replacement after retiring the old validator.
           failAt =
@@ -6495,22 +6505,27 @@ test(
         await assertHistoryRefused(db);
       });
     }
-    void context.test("GitHub Source preview in the direct Template slot", async (child) => {
-      const db = await historyDatabase(child, fixture, "github_preview", { prefix: 110 });
-      const journal = JSON.parse(
-        await readFile(join(migrationsDirectory, "meta/_journal.json"), "utf8"),
-      );
-      const direct = journal.entries[110];
-      const github = journal.entries[111];
-      assert.equal(direct.tag, "0111_direct_template_credential_sources");
-      assert.equal(github.tag, "0112_github_source_lifecycle");
-      // The preview applied the GitHub SQL at 0111. Counting that receipt as the direct
-      // Template migration would skip its validators.
-      await installCanonicalPrefix(db, 111, {
-        entries: [{ ...github, idx: direct.idx, when: direct.when }],
+    for (const [prefix, tag] of [
+      [110, "0111_direct_template_credential_sources"],
+      [111, "0112_sandbox_audit"],
+    ]) {
+      void context.test(`GitHub Source preview in the ${tag} slot`, async (child) => {
+        const db = await historyDatabase(child, fixture, "github_preview", { prefix });
+        const journal = JSON.parse(
+          await readFile(join(migrationsDirectory, "meta/_journal.json"), "utf8"),
+        );
+        const stock = journal.entries[prefix];
+        const github = journal.entries[112];
+        assert.equal(stock.tag, tag);
+        assert.equal(github.tag, "0113_github_source_lifecycle");
+        // Both previews applied the same GitHub SQL. Neither receipt proves that
+        // the published migration at that timestamp ran.
+        await installCanonicalPrefix(db, prefix + 1, {
+          entries: [{ ...github, idx: stock.idx, when: stock.when }],
+        });
+        await assertHistoryRefused(db, /applied receipts differ from canonical history/);
       });
-      await assertHistoryRefused(db, /applied receipts differ from canonical history/);
-    });
+    }
     void context.test("direct template preview in the GitHub narrowing slot", async (child) => {
       const db = await historyDatabase(child, fixture, "direct_preview", { prefix: 104 });
       const journal = JSON.parse(

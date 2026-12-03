@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: 2026-12-03
-last_updated_session: authoring-run/dadfde48-c28d-42ac-bd22-79445950d6f7
+last_updated_session: authoring-run/1fa47705-5132-4510-876f-a163fea555c9
 ---
 
 # Credential source lifecycle flow
@@ -179,7 +179,11 @@ OCC checks permission on the exact Source and dispatches static credential repla
 
 `apps/controller/src/composition/token-service.ts:installTokenServiceDriver`, `apps/controller/src/drivers/token-service/occ/driver.ts:updateSource`, `apps/controller/src/drivers/credential-proxy/openshell/driver.ts:notifyCredentialUpdated`
 
-With OCC custody, OpenShell Proxy uses trusted Namespace placement. For each Provider, it checks recipients and reads the Provider resource version before resolving the Source. It rechecks recipients before writing against that resource version. Withdrawal can still race with the conditional write after this check. Versioned retries verify receipts for matching copies. Versionless repairs rewrite copies until the Source version changes. Earlier writes stand.
+Before each push, TokenService authorizes the recipient Agent's `operate`. Static and OAuth pushes check the pushed Source only, since a lost grant elsewhere is that Source's withdrawal; GitHub App pushes check every active binding. A denial refuses delivery (`iam_authorization_denied`).
+
+With OCC custody, OpenShell Proxy uses trusted Namespace placement. It checks each Provider’s recipients and reads its resource version before resolving the Source. It rechecks recipients before writing against that version. Withdrawal can still race with the write.
+
+For a matching Source version, Proxy lists recipients again after resolution and checks active recipients’ authorization and serving receipts without rewriting the Provider. Versionless repairs rewrite copies until the Source version changes. Earlier writes stand.
 
 For rotating OAuth and GitHub tokens, the [Box Proxy](../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts) reads the refresh Secret before resolving the token. On conflict it rechecks authority and reads both again.
 
@@ -222,7 +226,7 @@ For an Agent credential push, OCC selects unwithdrawn bindings from the active r
 
 A principal denial requests restored access and names only explicitly selected or readable Sources.
 
-OCC sends Proxy each authorized Source reference and TokenService-bound resolver. For OCC custody, Proxy retries the conditional update and verifies serving receipts, including stale targets at the same version. The update can affect other Agents using that Provider. With OpenShell custody, Proxy checks Provider metadata. Verify the intended operation in the running Sandbox. OCC reports `succeeded`, `resolution_failed`, or `delivery_failed` per Source. See [verification scope](../reference/credential-sources.md#implementation-status).
+OCC sends Proxy each authorized Source reference and TokenService-bound resolver. For OCC custody, Proxy retries the conditional update and verifies serving receipts, including stale targets at the same version. The update can affect other Agents using that Provider. With OpenShell custody, Proxy checks the Provider and renewal status. Verify delivery in the running Sandbox. OCC reports `succeeded`, `resolution_failed`, or `delivery_failed` per Source. See [verification scope](../reference/credential-sources.md#implementation-status).
 
 #### Retire the Source
 
@@ -254,6 +258,10 @@ For retry failures, check the audit and `credential.resolution_failed` or `crede
 
 ## Changelog
 
+- 2026-12-03 17:35: Clarify what a delivery retry verifies for each TokenService. (authoring-run/1fa47705-5132-4510-876f-a163fea555c9 - da849b9147d313e5fa49f0ee6faecdaffc4c4d19)
+
+- 2026-12-03 11:04: Recheck active recipients on matching-version retries. (authoring-run/e311de7b-430e-4a8f-9e10-0c0a271d380f - 0df7f022171eb01df60c77b5e5d4492b519cb353)
+
 - 2026-12-03 11:03: Document GitHub renewal alongside direct credential delivery. (authoring-run/dadfde48-c28d-42ac-bd22-79445950d6f7 - 0df7f022171eb01df60c77b5e5d4492b519cb353)
 
 - 2026-12-03 10:48: Explain Client registration before repository selection. (authoring-run/f53865e8-8afd-45ed-9d35-7c6504394e4d - 6cf4e275a255a92f477b3277d00f6d157855929e)
@@ -261,9 +269,5 @@ For retry failures, check the audit and `credential.resolution_failed` or `crede
 - 2026-12-03 08:56: Trace the approved installation token URL from the repository registry to Client registration. (authoring-run/5e3164d1-7ff9-4777-8588-081cd3fa72bc - 1ad5d6d7c27efdd73a3bfee3a1d0a6c6d6b9fb29)
 
 - 2026-12-03 07:53: Trace deployment permissions, Gateway issuance and automatic Git Source retirement. (authoring-run/1df9af31-ad00-4980-99f9-a98a64c3a53c - a49aabc680728be16bcb703c534cad00a3a0b664)
-
-- 2026-12-03 06:13: Trace shared GitHub issuance and the OpenShell Provider update. (authoring-run/10891fbc-d5e7-49c9-9674-5aebbfa004a2 - a811b7df5651ce95a7d2f9b923ad598d36c77ae9)
-
-- 2026-12-02 10:16: Trace GitHub App signing, recipient checks, scheduled renewal and retirement under OpenShell custody. (authoring-run/505aeca0-2a60-49f4-8304-5713900ce665 - 53ccc55cdd46c08cfcaccabdd042c678198a21cd)
 
 Earlier entries are preserved in [credential source lifecycle documentation history](credential-source-lifecycle/history.md).

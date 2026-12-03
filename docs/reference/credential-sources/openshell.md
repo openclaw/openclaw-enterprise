@@ -8,7 +8,7 @@ OCC stores the Source metadata and the identities of the Gateway objects it owns
 | ------------------------------------- | ------------------------------------------------------------------------------ |
 | [Static Source](#static-sources)      | A generic key, an OpenAI API key or a Codex PAT                                |
 | [Template OAuth](#oauth-accounts)     | A manual Template and a confidential Namespace Client with a controlled issuer |
-| [Codex device login](#oauth-accounts) | Enrollment with the built-in preset. Live renewal remains unverified.          |
+| [Codex device login](#oauth-accounts) | Enrollment and renewal with the built-in preset                                |
 | [GitHub App](#github-app-custody)     | A Namespace Client and short-lived repository tokens that OpenShell renews     |
 
 Use OCC TokenService for public OAuth Clients and Templates that use MCP
@@ -84,6 +84,14 @@ launch.
 
 If a Source still uses an earlier preview profile, withdraw it, delete it and
 enroll a replacement. OCC can remove those profiles but cannot use or update them.
+
+## Direct bindings
+
+A [direct Template binding](../credential-sources.md#bind-a-source-to-an-agent)
+to a static or OAuth Source attaches the Source's own Provider. The Gateway
+delivers each rotation and renewal itself. OCC does not recheck the Agent's
+permissions then, so removing its `operate` grant does not end access.
+[Withdraw the binding](withdrawal.md) to stop it.
 
 ## Namespace Clients
 
@@ -237,11 +245,15 @@ renewal and retirement with a controlled issuer.
 The [installed Agent test](../../guides/repository-credentials/openshell-git-renewal.md)
 checks Git reads from the same Sandbox after the original token expires,
 then withdraws Git access. It can use controlled GitHub and model endpoints.
-Renewal against live GitHub and Codex accounts remains unverified.
+On [`d4407396b`](https://github.com/openclaw/openclaw-enterprise/commit/d4407396b2f271cb44c15038b565f95e3d990cfc),
+the same Agent read from GitHub after the original token expired. After Git
+withdrawal, Git stayed blocked and Codex continued to work through scheduled
+OAuth renewal.
 
 A [live Dedicated OpenClaw run](https://github.com/openclaw/openclaw-enterprise/pull/7349)
 at `5c41b32aa` completed an OpenAI model turn, observed a synthetic replacement,
 withdrew delivery and deleted the static Source. Live Codex PAT authentication and
-Plugin execution with this custody option remain unverified. After a manual
-credential push, verify delivery in the running Sandbox. The API checks Provider
-metadata and, for Git, the serving receipts of attached Sandboxes.
+Plugin execution with this custody option remain unverified.
+
+After a manual credential push, verify delivery with a request from the running
+Sandbox. The API checks Provider metadata and, for renewable Sources, readiness.

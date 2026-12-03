@@ -31,6 +31,7 @@ import {
   openShellPushedPolicyMatches,
 } from "../../apps/controller/src/drivers/credential-proxy/openshell/pushed-provider.ts";
 import {
+  narrowOpenShellRepositoryRoutes,
   openShellRepositoryCredentialRequests,
   openShellRepositoryDeploymentPolicy,
 } from "../../apps/controller/src/drivers/credential-proxy/openshell/repository-policy.ts";
@@ -250,6 +251,7 @@ async function fixture(
       | "admission-limit"
       | "incarnation-race"
       | "detach-race",
+    onNextSandboxRead: undefined as (() => void) | undefined,
     detachOnNextSandboxRead: false,
   };
   const providerFor = (name: string) =>
@@ -285,15 +287,16 @@ async function fixture(
       if (state.sandboxInventoryMode === "repeated-token") {
         return { sandboxes: [], next_page_token: "again" };
       }
-      if (state.sandboxInventoryMode === "second-page" && pageToken === "") {
-        return { sandboxes: [], next_page_token: "page-two" };
-      }
+      const live = sandboxes.filter((candidate) => candidate !== sandbox || state.sandboxPresent);
       if (state.sandboxInventoryMode === "second-page") {
+        // Keep the last Sandbox on page two, even when it is the only one.
+        if (pageToken === "") {
+          return { sandboxes: live.slice(0, -1), next_page_token: "page-two" };
+        }
         assert.equal(pageToken, "page-two");
+        return { sandboxes: live.slice(-1) };
       }
-      return {
-        sandboxes: sandboxes.filter((candidate) => candidate !== sandbox || state.sandboxPresent),
-      };
+      return { sandboxes: live };
     },
     GetSandbox: (input) => {
       state.sandboxReads++;
@@ -304,6 +307,9 @@ async function fixture(
       if (!target || state.workspaceDenied) {
         return undefined;
       }
+      const onRead = state.onNextSandboxRead;
+      state.onNextSandboxRead = undefined;
+      onRead?.();
       if (state.detachOnNextSandboxRead) {
         target.spec.providers = [];
         target.metadata.resource_version = "7";
@@ -3652,6 +3658,91 @@ test("the OpenShell Proxy binds Git and PR routes to the native GitHub Provider 
   );
 });
 
+test("OpenShell requires Git and pull request endpoint paths to match the admitted route", async (t) => {
+  const { publish, repository, context } = await repositoryDelivery(t);
+  // The endpoint written to OpenShell must agree with the admitted POST, even
+  // when the inner method and path already match.
+  const publicationPath = publish.requestPolicy!.path;
+  const publicationRoute = {
+    binding: repository,
+    provider: "fixture-provider",
+    binary: publish.binary,
+    host: publish.host,
+    port: 443,
+    protocol: "rest" as const,
+    path: publicationPath,
+    endpointPath: publicationPath,
+    rules: [{ allow: { method: "POST", path: publicationPath } }],
+  };
+  assert.deepEqual(narrowOpenShellRepositoryRoutes(context.revision, [publicationRoute]), [
+    publicationRoute,
+  ]);
+  for (const endpointPath of [undefined, "/repos/fixture/write/**", "/repos/fixture/other/pulls"]) {
+    const mismatch = { ...publicationRoute };
+    if (endpointPath === undefined) {
+      Reflect.deleteProperty(mismatch, "endpointPath");
+    } else {
+      mismatch.endpointPath = endpointPath;
+    }
+    for (const routes of [[mismatch], [publicationRoute, mismatch]]) {
+      assert.throws(
+        () => narrowOpenShellRepositoryRoutes(context.revision, routes),
+        /repository route differs from its admitted grant/,
+      );
+    }
+  }
+  // Git smart-HTTP routes must also match their admitted endpointPath, not omit,
+  // wildcard, or redirect it to another repository.
+  for (const { method, gitPath, wildcardPath, otherPath } of [
+    {
+      method: "GET",
+      gitPath: "/fixture/write.git/info/refs",
+      wildcardPath: "/fixture/write.git/**",
+      otherPath: "/fixture/other.git/info/refs",
+    },
+    {
+      method: "POST",
+      gitPath: "/fixture/write.git/git-upload-pack",
+      wildcardPath: "/fixture/write.git/**",
+      otherPath: "/fixture/other.git/git-upload-pack",
+    },
+    {
+      method: "POST",
+      gitPath: "/fixture/write.git/git-receive-pack",
+      wildcardPath: "/fixture/write.git/**",
+      otherPath: "/fixture/other.git/git-receive-pack",
+    },
+  ]) {
+    const gitRoute = {
+      binding: repository,
+      provider: "fixture-provider",
+      binary: "/usr/bin/git",
+      host: "github.com",
+      port: 443,
+      protocol: "rest" as const,
+      path: gitPath,
+      endpointPath: gitPath,
+      rules: [{ allow: { method, path: gitPath } }],
+    };
+    const [narrowedGitRoute] = narrowOpenShellRepositoryRoutes(context.revision, [gitRoute]);
+    assert.equal(narrowedGitRoute?.endpointPath, gitPath);
+    for (const endpointPath of [undefined, wildcardPath, otherPath]) {
+      const mismatch = { ...gitRoute };
+      if (endpointPath === undefined) {
+        Reflect.deleteProperty(mismatch, "endpointPath");
+      } else {
+        mismatch.endpointPath = endpointPath;
+      }
+      for (const routes of [[mismatch], [gitRoute, mismatch]]) {
+        assert.throws(
+          () => narrowOpenShellRepositoryRoutes(context.revision, routes),
+          /repository route differs from its admitted grant/,
+        );
+      }
+    }
+  }
+});
+
 test("canonical OpenShell Proxy preserves exact Repository authority through delivery, refresh, and withdrawal", async (t) => {
   const {
     f,
@@ -3909,13 +4000,26 @@ test("canonical OpenShell Proxy preserves exact Repository authority through del
   // must acknowledge the combined loaded policy against the trusted admitted revision instead.
   f.sandbox.spec.policy = structuredClone(baseline);
   const resolvedRevisions: string[] = [];
+  let authorizePeer = false;
+  const deniedPeer = new DependencyUnavailableError("The new recipient has no Source authority.");
   let denyRecipient = false;
   f.proxy.bindSourceRevisionResolver(async (sourceRef, agentId, revisionId) => {
     assert.deepEqual(sourceRef, repository.sourceRef);
     resolvedRevisions.push(revisionId);
     if (agentId === secondConfiguration.targetRef.agentId) {
       assert.equal(revisionId, secondConfiguration.targetRef.revisionId);
-      throw new DependencyUnavailableError("The new recipient has no Source authority.");
+      if (!authorizePeer) {
+        throw deniedPeer;
+      }
+      return {
+        revision: {
+          ...context.revision,
+          agentId,
+          id: revisionId,
+          configurationId: secondConfiguration.configurationId,
+        },
+        activeBindingRefs: new Set([repository.bindingRef]),
+      };
     }
     assert.equal(agentId, context.revision.agentId);
     assert.equal(revisionId, context.revision.id);
@@ -3950,13 +4054,49 @@ test("canonical OpenShell Proxy preserves exact Repository authority through del
   await assert.rejects(refresh("github-incomplete"), OpenShellGatewayFailure);
   assert.equal(refreshResolutions, 1);
   assert.equal(f.state.updates.length, updates);
+  assert.deepEqual(resolvedRevisions, Array(4).fill(context.revision.id));
+
+  // Even a matching retry must authorize a recipient that attaches on page two during resolution.
+  f.state.sandboxInventoryMode = "second-page";
+  const late = addSecondSandboxTarget(f);
+  const attachLate = () => {
+    late.sandbox.spec.providers = [f.state.provider!.metadata.name];
+    late.sandbox.spec.provider_attachment_epoch = randomUUID();
+  };
+  const beforeLate = f.state.statusReads.length;
+  await assert.rejects(refresh("github-v2", attachLate), (error: unknown) => error === deniedPeer);
+  assert.equal(f.state.statusReads.length, beforeLate);
+  assert.equal(f.state.updates.length, updates);
+
+  // When authorized, the peer still needs its own receipt. The fixture only serves the first
+  // Sandbox's healthy receipt, which cannot confirm delivery to the second.
+  late.sandbox.spec.providers = [];
+  late.sandbox.spec.provider_attachment_epoch = "";
+  authorizePeer = true;
+  await assert.rejects(refresh("github-v2", attachLate), OpenShellCredentialDeliveryRefusedError);
+  assert.ok(
+    f.state.statusReads
+      .slice(beforeLate)
+      .some(
+        (read) =>
+          read.sandbox === late.sandbox.metadata.name &&
+          read.provider === f.state.provider!.metadata.name,
+      ),
+  );
+  assert.equal(f.state.updates.length, updates);
+  assert.equal(f.sandboxes.pop(), late.sandbox);
+  authorizePeer = false;
   f.state.sandboxInventoryMode = "normal";
+  await refresh("github-v2");
+  assert.equal(f.state.updates.length, updates);
+  const beforeMarker = resolvedRevisions.length;
+
   // Same-version observation still checks the effective endpoint's native injection marker.
   Reflect.deleteProperty(effectiveDiscovery, "provider_credentialed");
   await assert.rejects(refresh("github-v2"), DependencyUnavailableError);
   assert.equal(f.state.updates.length, updates);
   effectiveDiscovery.provider_credentialed = true;
-  assert.deepEqual(resolvedRevisions, Array(6).fill(context.revision.id));
+  assert.deepEqual(resolvedRevisions.slice(beforeMarker), Array(3).fill(context.revision.id));
   // A withdrawal that starts during resolution must stop delivery before the Gateway sees a write.
   const beforeWithdrawal = refreshResolutions;
   await assert.rejects(
@@ -3973,7 +4113,7 @@ test("canonical OpenShell Proxy preserves exact Repository authority through del
   );
   assert.equal(f.state.provider!.config.oce_source_version, "github-v2");
   denyRecipient = false;
-  assert.deepEqual(resolvedRevisions, Array(8).fill(context.revision.id));
+  assert.deepEqual(resolvedRevisions.slice(beforeMarker), Array(5).fill(context.revision.id));
   assert.deepEqual(f.sandbox.spec.policy, baseline);
 
   // Checking only the original recipients would miss a Sandbox that attaches during resolution.
@@ -5026,6 +5166,88 @@ test("OpenShell direct credential_source policy enforces HEAD deny_rules, wildca
       ),
     /cannot be bound twice/i,
   );
+
+  // A direct binding on a natively held Source compiles to that Source's own Provider.
+  const native = compileOpenShellCredentialPolicy(basePolicy, undefined, true);
+  assert.deepEqual(
+    native.credentialRoutes
+      .filter(({ binding: candidate }) => candidate.consumer.kind === "credential_source")
+      .map(({ provider }) => provider),
+    [openShellProviderName(directSourceId), openShellProviderName(directSourceId)],
+  );
+});
+
+test("staged OpenShell Proxy attaches a natively held Source's own Provider for a direct binding", async (t) => {
+  for (const sourceType of ["static", "oauth2-refresh-token"] as const) {
+    await t.test(sourceType, async (t) => {
+      const f = await fixture(t);
+      const proxy = f.createProxy("openshell/token-service");
+      const direct = {
+        bindingRef: `credential_source:${binding.sourceRef.id}`,
+        sourceRef: binding.sourceRef,
+        consumer: { kind: "credential_source" as const, sourceId: binding.sourceRef.id },
+        projection: { environment: "REPORTS_TOKEN" },
+      };
+      const directRequest = {
+        binary: "/usr/bin/curl",
+        host: "api.reports.example",
+        ports: [{ from: 443, to: 443 }],
+        requestPolicy: { type: "http" as const, method: "POST", path: "/v1/reports" },
+      };
+      const directInjection = {
+        bindingRef: direct.bindingRef,
+        allowedRequests: [{ ...directRequest, presentation: { header: "authorization" as const } }],
+      };
+      const context: CredentialDeploymentContext = {
+        ...f.context,
+        revision: {
+          ...f.context.revision,
+          credentialSources: [
+            {
+              sourceId: binding.sourceRef.id,
+              sourceType,
+              tokenServiceInstanceId: "tokens",
+              connectionTemplate: { id: "ct_reports", version: 1 },
+            },
+          ],
+          credentialDeployment: {
+            ...f.context.revision.credentialDeployment!,
+            networkAccessPolicy: { allowed: [directRequest] },
+            bindings: [direct],
+            injectionPolicies: [directInjection],
+          },
+        },
+      };
+      const name = openShellProviderName(binding.sourceRef.id);
+      const id = randomUUID();
+      f.state.provider = {
+        metadata: { name, id, workspace: namespace.name, resource_version: "3", labels: {} },
+        type: name,
+        profile_workspace: namespace.name,
+        config: {},
+      };
+      proxy.bindNativeSourceResolver(async (source: CredentialSourceReference) => {
+        assert.deepEqual(source, binding.sourceRef);
+        return {
+          workspace: namespace.name,
+          workspaceId: "workspace-id",
+          name,
+          id,
+          resourceVersion: "3",
+          profileVersion: "1",
+        };
+      });
+      await proxy.configureDeployment(context, {
+        ...configuration,
+        bindings: [{ binding: direct, resolveCredential: f.suppliedBinding.resolveCredential }],
+        injectionPolicies: [directInjection],
+      });
+      // The Gateway holds and renews the Source; the Proxy neither copies nor resolves it.
+      assert.deepEqual(f.sandbox.spec.providers, [name]);
+      assert.equal(f.resolutions(), 0);
+      assert.equal(f.state.creates.length, 0);
+    });
+  }
 });
 
 function observeConfiguredPolicy(f: Awaited<ReturnType<typeof fixture>>, baseline: Wire) {
@@ -5364,6 +5586,45 @@ test("OpenShell supports direct credential_source coexistence with repository, l
   );
   assert.equal(oauthResolveCount, 2);
   assert.equal(f.state.updates.length, 1, "withdrawal during resolution must prevent the write");
+
+  // A matching OAuth retry must also notice a withdrawal during resolution, before reading READY.
+  directActiveRefs.add(directBinding.bindingRef);
+  await renew("direct-v2");
+  const beforeRetry = f.state.statusReads.length;
+  await assert.rejects(
+    renew("direct-v2", () => {
+      directActiveRefs.delete(directBinding.bindingRef);
+    }),
+    OpenShellCredentialDeliveryRefusedError,
+  );
+  assert.equal(f.state.statusReads.length, beforeRetry);
+  assert.equal(f.state.updates.length, 1);
+
+  // A staged recipient needs no serving receipt until it activates. Both inventories see
+  // it staged, then the first GetSandbox observes activation with the same Provider version.
+  const serving = f.sandbox.status;
+  const staged = { phase: "SANDBOX_PHASE_PROVISIONING", configuration_activated: false };
+  f.sandbox.status = staged;
+  await renew("direct-v2");
+  assert.equal(f.state.statusReads.length, beforeRetry);
+  for (const withdraw of [false, true]) {
+    f.sandbox.status = staged;
+    directActiveRefs.add(directBinding.bindingRef);
+    f.state.onNextSandboxRead = () => {
+      f.sandbox.status = serving;
+      if (withdraw) {
+        directActiveRefs.delete(directBinding.bindingRef);
+      }
+    };
+    const reads = f.state.statusReads.length;
+    if (withdraw) {
+      await assert.rejects(renew("direct-v2"), OpenShellCredentialDeliveryRefusedError);
+    } else {
+      await renew("direct-v2");
+    }
+    assert.equal(f.state.statusReads.length, reads + 1);
+    assert.equal(f.state.updates.length, 1, "a matching retry must never rewrite the Provider");
+  }
 
   // Live withdrawal of directBinding removes ONLY its route and detaches ONLY its Provider,
   // preserving repository and model without stopping the Agent!
