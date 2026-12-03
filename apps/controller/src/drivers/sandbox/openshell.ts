@@ -4498,6 +4498,7 @@ export class OpenShellSandboxDriver implements SandboxDriver {
     }
     if (
       live.id === undefined ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(live.id) ||
       live.annotations["openclaw.dev/namespace-id"] !== revision.namespaceId ||
       live.annotations["openclaw.dev/agent-id"] !== revision.agentId ||
       live.annotations["openclaw.dev/revision-id"] !== revision.id
@@ -4515,9 +4516,16 @@ export class OpenShellSandboxDriver implements SandboxDriver {
     }
     this.requireStagedRevision(context);
     const ref = this.sandboxRef(context);
-    const live = await this.gatewayClientForNamespace(ref.namespaceName).getSandbox(
-      { workspace: workspaceName(context.namespace), name: ref.resourceName },
-      context.signal,
+    const workspace = workspaceName(context.namespace);
+    const refused = gatewayIdentityRefusal(
+      workspace,
+      `Sandbox ${ref.resourceName} cannot be enrolled for audit`,
+    );
+    const live = await refused(() =>
+      this.gatewayClientForNamespace(ref.namespaceName).getSandbox(
+        { workspace, name: ref.resourceName },
+        context.signal,
+      ),
     );
     if (live === undefined || live.id !== sandboxId) {
       throw new OpenShellSandboxConfigurationFailure("The staged Sandbox target is unavailable.");
