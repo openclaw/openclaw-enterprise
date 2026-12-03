@@ -136,9 +136,13 @@ grant to remove the rule.
 
 ### GitHub Actions download egress
 
-When both the GitHub App Source and the Namespace repository registry grant
-`actions: read` or `actions: write` for an admitted repository, OCC admits the
-sandbox-agnostic uncredentialed bundle (`github-actions-downloads-v1`) by default.
+OCC admits the `github-actions-downloads-v1` bundle by default when the GitHub
+App Source and Namespace repository registry grant `actions: read` or
+`actions: write` and the Namespace and Agent API limits both permit access on
+the same verified repository. This bundle lets the Agent follow a signed
+redirect to storage without attaching GitHub credentials. Finding a failed
+run or job still requires authenticated access to the GitHub API.
+
 The bundle permits HTTPS `GET /**` with no credentials to 141 exact hosts on
 port `443`: `results-receiver.actions.githubusercontent.com` and Azure Blob
 result shards `productionresultssa{0..19, 30..49, 100..199}.blob.core.windows.net`.
