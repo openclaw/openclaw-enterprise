@@ -33,24 +33,17 @@ A GitHub App installation connects an App to one GitHub account, such as
    the JWT to request a temporary installation token with only metadata read
    access. OCC lists repositories with that token and revokes it after use.
    Refresh runs on demand. Discovery grants nothing automatically.
-3. **Approve a subset.** For `acme/site`, the administrator sets the maximum
-   for all Clients to Write and grants Docs Read through this Client.
-   The Console shows both settings in one form.
+3. **Approve a subset.** For `acme/site`, the administrator gives Docs Read.
+   An OpenShell Client shows only its own Namespace. With OCC custody, a
+   Client can also serve several Namespaces. The administrator can then
+   choose access for each.
 4. **Assign and deploy.** The administrator assigns the Client and `acme`
    to an Agent. Saving with zero repositories grants no access. An Agent
    editor can later select `acme/site` by name. An authorized operator deploys
    the revision. It can fetch the repository but cannot push.
 
-| GitHub App | OCE maximum across Clients | Docs through this Client | Agent choice |
-| ---------- | -------------------------- | ------------------------ | ------------ |
-| Write      | Write                      | Read                     | Read         |
-
-**Why keep a shared maximum?** With OpenShell custody, each Client serves
-one Namespace. With OCC custody, a Client can also serve several. In either
-case, Release could have Write on `acme/site` through its own Client.
-Changing the Docs grant leaves Release unchanged. Lowering the OCE
-Installation limit to Read also reduces Release to Read. Raising that
-limit grants nothing by itself.
+Changing Docs through this Client leaves Release and other Clients alone.
+Even if GitHub allows Write, an Agent using the Docs grant can only read.
 
 **Add another repository.** When the GitHub account owner gives the App
 access to `acme/docs`, refresh `acme`, approve the repository, select it on
@@ -82,6 +75,17 @@ Administrators can still register or rotate a supplied key and remove access.
 Providers can still renew. The existing file-based setup works without reveal.
 Console-managed Git never falls back to files.
 
+## Optional Installation limits
+
+No separate setup is required for the first grant. An Installation administrator
+can use the API to restrict a repository across Clients. For example, a shared
+Read limit rules out Write even if GitHub permits it. The Console explains a
+restriction where it applies. Saving a Client never changes that limit.
+
+An explicit denial blocks every Client. Clearing a limit grants nothing and
+never restores previous access. A Console page for managing Installation
+limits is future work.
+
 ## When access changes
 
 At deployment and before activation, OCC checks IDs, names, permissions and
@@ -107,8 +111,8 @@ Add App preview, discovery and approval edits. Carry reviewed IDs through deploy
 
 ### IAM
 
-Require Installation `administer` for setup, both limits and changing the Agent’s
-assignment. Keep existing editor, disclosure, deployment and Source permissions.
+Require Installation `administer` for setup, Namespace grants, shared limits and
+changes to the Agent’s assignment. Keep existing editor, disclosure, deployment and Source permissions.
 
 ### Database entities
 
@@ -123,7 +127,7 @@ accounts and repositories. Keys and discovery tokens stay private.
 
 Replace both the startup registry and the repository network ceiling for
 Console-managed Git. Reuse OCC’s GitHub integration and built-in policy.
-Leave the public Repo Driver unchanged.
+Add no discovery operation to the public Repo Driver.
 
 ## Acceptance Criteria
 

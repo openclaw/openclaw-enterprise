@@ -87,12 +87,20 @@ approval checks intact. Discovery needs neither a new public Repo Driver operati
 nor an Agent Plugin. It can ship independently of Repo Driver retirement and changes
 to the REST routes an Agent can use.
 
-On one repository selection, let the Installation administrator set the maximum
-across Clients for that repository ID and assign access through this Client and
-account. For a Namespace-scoped Client, offer only its Namespace for assignment.
-Keep pull request creation explicit. Narrow existing assignments when a shared
-limit falls. Raising it must never restore removed access. Check scope, uniqueness
-and the reviewed policy version on each save.
+A Client save replaces only the named repositories’ Namespace grants through
+that Client and GitHub account. Show the fixed Namespace for a scoped Client.
+Allow separate choices for a shared Client. Keep pull request creation explicit.
+Store each reviewed path with its grants. On a rename, require a fresh choice.
+An edit must never change a different Client’s grants or move them to a new path.
+
+Keep optional Installation limits in the backend. Use a separate, versioned
+administrator request on the same API. Reject mixed edits. Bind each limit to
+the GitHub repository ID across renames. An absent limit adds no restriction.
+An explicit denial persists even after all assignments are gone. Lowering a
+limit narrows existing grants and triggers withdrawal across affected Clients.
+Raising or clearing a limit restores nothing. Derive network access from the
+remaining approvals. Explain binding limits in the Client form. Defer a separate
+Installation administration page.
 
 Fix the [Agent editor](../../apps/controller/src/console/agents/repositories.mts).
 Today `hasPolicy` and `accessIntent` can drop the Client when no repositories
@@ -153,7 +161,7 @@ failure cases from live evidence.
 - **AC-2.** For each custodian, use a real App and a private test repository. Enable
   reveal for OpenShell. Record configuration hashes, API and Worker start times, Pod
   IDs and restart counts. Register once. Add the repository at GitHub after startup.
-  As administrator, set both limits and save an Agent with the assigned account and
+  As administrator, grant the Namespace Read and save an Agent with the account and
   zero repositories. Reload. As a separate editor, verify that switching or clearing
   the pair fails. Select the first repository. Deploy, fetch a known commit and verify
   push denial. Then authorize Write, redeploy and verify a push upstream. Discover
@@ -168,6 +176,10 @@ failure cases from live evidence.
   queued revision after reapproval. Verify the authorized peer still works and no
   forbidden request reaches GitHub. Shift entries between successful pages and
   verify the still-authorized Agent keeps access.
+  Give two Clients access to the same repository. Edit, remove and rename through
+  one. Verify that the other keeps its reviewed grant until its own check detects
+  loss. Set a shared limit separately. Verify denial survives Client edits and
+  removing the limit does not restore grants.
   Check running Box delivery separately with OCC custody after a route narrows.
 - **AC-4.** Share between readers. Isolate a writer. Rotate, renew past expiry, withdraw,
   reapprove and verify peer recovery and final retirement. Verify autonomous Gateway renewal.
