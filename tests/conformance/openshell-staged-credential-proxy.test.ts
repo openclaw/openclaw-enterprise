@@ -5004,6 +5004,88 @@ test("OpenShell direct credential_source policy enforces HEAD deny_rules, wildca
       ),
     /cannot be bound twice/i,
   );
+
+  // A direct binding on a natively held Source compiles to that Source's own Provider.
+  const native = compileOpenShellCredentialPolicy(basePolicy, undefined, true);
+  assert.deepEqual(
+    native.credentialRoutes
+      .filter(({ binding: candidate }) => candidate.consumer.kind === "credential_source")
+      .map(({ provider }) => provider),
+    [openShellProviderName(directSourceId), openShellProviderName(directSourceId)],
+  );
+});
+
+test("staged OpenShell Proxy attaches a natively held Source's own Provider for a direct binding", async (t) => {
+  for (const sourceType of ["static", "oauth2-refresh-token"] as const) {
+    await t.test(sourceType, async (t) => {
+      const f = await fixture(t);
+      const proxy = f.createProxy("openshell/token-service");
+      const direct = {
+        bindingRef: `credential_source:${binding.sourceRef.id}`,
+        sourceRef: binding.sourceRef,
+        consumer: { kind: "credential_source" as const, sourceId: binding.sourceRef.id },
+        projection: { environment: "REPORTS_TOKEN" },
+      };
+      const directRequest = {
+        binary: "/usr/bin/curl",
+        host: "api.reports.example",
+        ports: [{ from: 443, to: 443 }],
+        requestPolicy: { type: "http" as const, method: "POST", path: "/v1/reports" },
+      };
+      const directInjection = {
+        bindingRef: direct.bindingRef,
+        allowedRequests: [{ ...directRequest, presentation: { header: "authorization" as const } }],
+      };
+      const context: CredentialDeploymentContext = {
+        ...f.context,
+        revision: {
+          ...f.context.revision,
+          credentialSources: [
+            {
+              sourceId: binding.sourceRef.id,
+              sourceType,
+              tokenServiceInstanceId: "tokens",
+              connectionTemplate: { id: "ct_reports", version: 1 },
+            },
+          ],
+          credentialDeployment: {
+            ...f.context.revision.credentialDeployment!,
+            networkAccessPolicy: { allowed: [directRequest] },
+            bindings: [direct],
+            injectionPolicies: [directInjection],
+          },
+        },
+      };
+      const name = openShellProviderName(binding.sourceRef.id);
+      const id = randomUUID();
+      f.state.provider = {
+        metadata: { name, id, workspace: namespace.name, resource_version: "3", labels: {} },
+        type: name,
+        profile_workspace: namespace.name,
+        config: {},
+      };
+      proxy.bindNativeSourceResolver(async (source: CredentialSourceReference) => {
+        assert.deepEqual(source, binding.sourceRef);
+        return {
+          workspace: namespace.name,
+          workspaceId: "workspace-id",
+          name,
+          id,
+          resourceVersion: "3",
+          profileVersion: "1",
+        };
+      });
+      await proxy.configureDeployment(context, {
+        ...configuration,
+        bindings: [{ binding: direct, resolveCredential: f.suppliedBinding.resolveCredential }],
+        injectionPolicies: [directInjection],
+      });
+      // The Gateway holds and renews the Source; the Proxy neither copies nor resolves it.
+      assert.deepEqual(f.sandbox.spec.providers, [name]);
+      assert.equal(f.resolutions(), 0);
+      assert.equal(f.state.creates.length, 0);
+    });
+  }
 });
 
 test("OpenShell credentialed routes accept the any-executable path on direct, model and repository bindings; Plugin routes and other globs are refused, and an L4 rule may not overlap a credentialed route", () => {
