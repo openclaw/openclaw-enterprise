@@ -557,8 +557,6 @@ function createCredentialServices({
     installationId,
     transactions,
     authority,
-    tokenServiceTimeoutMs: CONNECTION_OPERATION_TIMEOUT_MS,
-    oauthIssuer,
     timestamp: resourceValues.timestamp,
   });
   const credentialClientAdministration = createCredentialClientAdministration({
@@ -1088,6 +1086,12 @@ export function createControllerComposition(
       signal,
       record,
       options,
+      (mode) =>
+        credentials.credentialClientAdministration.recoverNamespaceClients(
+          namespace.id,
+          mode,
+          signal,
+        ),
     );
   }
   function pendingOperations(): readonly Readonly<ReconciliationOperation>[] {

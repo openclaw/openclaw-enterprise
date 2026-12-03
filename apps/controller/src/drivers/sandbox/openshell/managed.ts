@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { bindingUsesHeader } from "@openclaw-enterprise/contracts";
 import type {
   AgentRevision,
   ComputeAgentBinding,
@@ -713,7 +714,7 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
       revision.credentialDeployment.bindings.some(
         (binding) =>
           binding.consumer.kind === "repository" &&
-          binding.projection.presentation === "github_repository" &&
+          bindingUsesHeader(revision.credentialDeployment, binding.bindingRef, "authorization") &&
           binding.sourceRef.namespaceId === revision.namespaceId,
       );
     if (

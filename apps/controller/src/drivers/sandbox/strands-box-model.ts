@@ -1,6 +1,8 @@
 import { immutableCopy } from "@openclaw-enterprise/utils";
 import {
   isNativeStagedRepositoryRevision,
+  bindingUsesHeader,
+  injectionRequestMatch,
   validateDeploymentPolicy,
   type DeploymentPolicy,
   type DeploymentRequestMatch,
@@ -252,7 +254,10 @@ export function supportsStockPolicy(
     policy.injectionPolicies.map((entry) => [entry.bindingRef, entry.allowedRequests]),
   );
   const modelRequests = injections.get("model");
-  if (!isDeepStrictEqual(modelRequests, [STOCK_RESPONSES_MATCH])) {
+  if (
+    !bindingUsesHeader(policy, model.bindingRef, "authorization") ||
+    !isDeepStrictEqual(modelRequests?.map(injectionRequestMatch), [STOCK_RESPONSES_MATCH])
+  ) {
     return false;
   }
   const repository = repositories[0];
@@ -261,7 +266,7 @@ export function supportsStockPolicy(
     if (
       repository.bindingRef !== "repository" ||
       repository.projection.environment !== "GITHUB_TOKEN" ||
-      repository.projection.presentation !== "github_repository" ||
+      !bindingUsesHeader(policy, repository.bindingRef, "authorization") ||
       !repoRequests?.length ||
       !repoRequests.some((m) => m.host === "github.com") ||
       !repoRequests.every((m) => isAgentHttpMatch(m, endpoints) && isValidRepositoryMatch(m))
@@ -302,8 +307,10 @@ export function supportsStockPolicy(
         if (binding.consumer.kind === "model") {
           return {
             destinations: [OPENAI_RESPONSES],
-            allowedRequests: [STOCK_RESPONSES_MATCH],
-            projection: { environment: OPENAI_RESPONSES.key, presentation: "bearer" },
+            allowedRequests: [
+              { ...STOCK_RESPONSES_MATCH, presentation: { header: "authorization" } },
+            ],
+            projection: { environment: OPENAI_RESPONSES.key },
           };
         }
         const destinations = allowedRequests.flatMap((match) => {
@@ -329,7 +336,7 @@ export function supportsStockPolicy(
             return false;
           }
           if (requested.consumer.kind === "model") {
-            return isDeepStrictEqual(match, STOCK_RESPONSES_MATCH);
+            return isDeepStrictEqual(injectionRequestMatch(match), STOCK_RESPONSES_MATCH);
           }
           if (requested.consumer.kind === "repository") {
             return isValidRepositoryMatch(match);

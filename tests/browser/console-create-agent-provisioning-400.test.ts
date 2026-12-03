@@ -1333,13 +1333,21 @@ test("Credentials creates an OAuth Template Source only after eligible-client co
   });
   assert.equal(template.status, 201);
   const templateId = resourceId(template.data);
-  const register = async (displayName: string, clientIssuer: string, namespaceId: string) => {
+  const redirectUri = object(object(template.data).current).redirectUri;
+  assert.ok(typeof redirectUri === "string");
+  const register = async (
+    displayName: string,
+    clientIssuer: string,
+    namespaceId: string,
+    tokenUrl = issuer.tokenUrl,
+  ) => {
     const response = await fixture.request("POST", "/credential-clients", {
       body: {
         kind: "oauth2",
         namespaceId,
         displayName,
         issuer: clientIssuer,
+        allowedTokenUrls: [tokenUrl],
         clientId: displayName.toLowerCase().replaceAll(" ", "-"),
         tokenEndpointAuthMethod: "none",
       },
@@ -1349,25 +1357,27 @@ test("Credentials creates an OAuth Template Source only after eligible-client co
   };
   const clientId = await register("Support client", issuer.issuer, namespace.id);
   await register("Other issuer", "https://unrelated.oauth.test", namespace.id);
+  await register("Other token URL", issuer.issuer, namespace.id, issuer.tokenUrl + "/other");
   await register("Other Namespace", issuer.issuer, sibling.id);
 
   const { page } = await newPage(t, fixture, { browser });
   const authorizationReached = Promise.withResolvers<string>();
   const returnToCallback = Promise.withResolvers<void>();
   t.after(() => returnToCallback.resolve());
-  // Only the external provider's browser interaction is controlled. The Console start,
-  // issuer verification, HTTPS token exchange, Fastify callback, Source custody, and IAM are real.
+  // Simulate a provider that omits iss. The actual callback must match the saved Template URL.
   await page.context().route(`${issuer.authorizationUrl}?*`, async (route) => {
     const url = new URL(route.request().url());
     const state = url.searchParams.get("state");
     assert.ok(state);
     authorizationReached.resolve(state);
     await returnToCallback.promise;
-    const callback = new URL("/oauth/callback", fixture.origin);
+    const target = url.searchParams.get("redirect_uri");
+    assert.ok(target);
+    assert.equal(target, redirectUri);
+    const callback = new URL(target);
     callback.search = new URLSearchParams({
       state,
       code: "synthetic-provider-code",
-      iss: issuer.issuer,
     }).toString();
     await route.fulfill({ status: 302, headers: { location: callback.href } });
   });
@@ -1408,6 +1418,26 @@ test("Credentials creates an OAuth Template Source only after eligible-client co
   assert.equal(issuer.requests.length, 0);
   restoreCreate();
 
+  // Even a provider error must identify the expected issuer when it includes iss.
+  await page.context().route(
+    `${issuer.authorizationUrl}?*`,
+    async (route) => {
+      const state = new URL(route.request().url()).searchParams.get("state");
+      assert.ok(state);
+      const callback = new URL(redirectUri);
+      callback.search = new URLSearchParams({
+        state,
+        error: "access_denied",
+        iss: "https://unexpected.example.test",
+      }).toString();
+      await route.fulfill({ status: 302, headers: { location: callback.href } });
+    },
+    { times: 1 },
+  );
+  await dialog.getByRole("button", { name: "Continue to sign in", exact: true }).click();
+  await dialog.getByText(/Ask an administrator to check the Issuer URL/).waitFor();
+  assert.equal(issuer.requests.length, 0);
+
   const started = page.waitForResponse(
     (response) =>
       response.url() === fixture.origin + connectionsPath && response.request().method() === "POST",
@@ -1422,7 +1452,7 @@ test("Credentials creates an OAuth Template Source only after eligible-client co
   );
   assert.equal(pathRequests(requests, "POST", sourcePath).length, 0);
   const callback = page.context().waitForEvent("response", {
-    predicate: (response) => new URL(response.url()).pathname === "/oauth/callback",
+    predicate: (response) => response.url().split("?")[0] === redirectUri,
   });
   returnToCallback.resolve();
   const completed = await callback;

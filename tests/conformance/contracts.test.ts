@@ -601,7 +601,7 @@ test("an admitted standalone credential policy cannot be retargeted through its 
     bindingRef: "model",
     sourceRef: { kind: "credential_source" as const, namespaceId, id: sourceId },
     consumer: { kind: "model" as const, providerId: "openai" },
-    projection: { environment: "OPENAI_API_KEY", presentation: "bearer" as const },
+    projection: { environment: "OPENAI_API_KEY" },
   };
   const revision = {
     id: `rev_${randomUUID()}`,
@@ -630,7 +630,12 @@ test("an admitted standalone credential policy cannot be retargeted through its 
       proxyDriverId: "native-proxy",
       networkAccessPolicy: { allowed: [request] },
       bindings: [binding],
-      injectionPolicies: [{ bindingRef: binding.bindingRef, allowedRequests: [request] }],
+      injectionPolicies: [
+        {
+          bindingRef: binding.bindingRef,
+          allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
+        },
+      ],
     },
     servicePrincipalId: "agent-principal",
     createdAt: "2026-11-20T00:00:00.000Z",

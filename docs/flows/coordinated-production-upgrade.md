@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
 updated: 2026-12-03
-last_updated_session: authoring-run/98a1b7bc-9d2f-4e8c-a0af-c90a13b64bd3
+last_updated_session: authoring-run/982cbec3-ada0-4eff-9c95-c230145dbe23
 ---
 
 # Production image upgrade flow
@@ -147,23 +147,22 @@ mutable Secret update reviews block preparation. Inconclusive reviews warn.
 for the webhook). Failure preserves protected diagnostics and blocks shutdown.
 
 `scripts/upgrade-startup-preflight.ts` builds single-Pod Jobs with candidate
-images, credentials, mounts, deadlines and zero retries. UID changes, extra
-children or Job failure override Pod success.
+images, credentials, mounts, deadlines and no retries. UID changes, extra
+children or Job failure override Pod success. Both Jobs check offline configuration
+and token readability. The API checks themes.
 
 `migrationMode` rejects invalid or new-install Jobs. `migrationJob` preserves
 policy labels. Separate mode requires `migration.checked-for-installation`
-with `--require-current`. After cleanup, record verified migrator and CA Secret IDs.
+with `--require-current`. Record verified migrator and CA Secret IDs after cleanup.
 
 Before shutdown, `scripts/migration-history.mjs:migrateWithHistory` checks
-[cutover and OAuth blockers](production-startup.md). Schemas 0084–0105 also
-support preflight for unsettled legacy Proxy delivery. Migration always checks
-before retirement. Settlement advice requires one refusal in a failed Job.
+[cutover and OAuth blockers](production-startup.md). Retirement refuses unsettled
+legacy Proxy delivery. Preflight checks this from schema 0084. Settlement advice
+requires one refusal in a failed Job.
 
-Both Jobs check offline configuration and token file readability. The API tests themes.
-
-`connectionPlan` retains private OIDC CA mounts and database preload. A read-only
-`OCC_DATABASE_URL` query compares Installation IDs with OCC and the Secret
-(five seconds per statement or lock, 15 overall). Logs omit connection errors and rows.
+`connectionPlan` retains private OIDC CA mounts and database preload. Read-only
+`OCC_DATABASE_URL` checks compare OCC and Secret Installation IDs (5 seconds
+per statement or lock, 15 total). Logs omit connection errors and rows.
 
 `preflight_resume` checks history and writer identities before shutdown or Helm,
 even when stopped. Completed releases skip these Jobs. Preflight verifies Job
@@ -362,6 +361,8 @@ requires no Agents or Secrets.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-03 08:52: Clarify preflight coverage. (authoring-run/982cbec3-ada0-4eff-9c95-c230145dbe23 - 9917ec71b02a19a57a15a3bf6b236c0c8691ae55)
 
 - 2026-12-03 02:45: Trace the legacy Proxy preflight check. (authoring-run/98a1b7bc-9d2f-4e8c-a0af-c90a13b64bd3 - c88c588767c57447709b835ca51f75927566df81)
 

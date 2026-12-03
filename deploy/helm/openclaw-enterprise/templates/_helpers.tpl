@@ -854,6 +854,8 @@ capabilities:
 {{/* The chart-owned private Gateway expectation checks selected Kubernetes
      routing against the rendered resource identity and hostname. */}}
 {{- define "openclaw.listenerEnv" -}}
+- name: OCC_CHART_STRANDS_BOX_WORKER_READINESS
+  value: {{ if and .Values.strandsBox.workerReadiness .Values.gatewayRouting.enabled }}"enabled"{{ else }}"disabled"{{ end }}
 {{- if .Values.gatewayRouting.enabled }}
 - name: OCC_CHART_GATEWAY_ROUTING
   value: {{ dict "gatewayName" (include "openclaw.gatewayRouting.gatewayName" .) "gatewayNamespace" .Release.Namespace "envoyNamespace" .Values.gatewayRouting.envoyNamespace "hostname" (include "openclaw.gatewayRouting.hostname" .) "defaultHostname" (include "openclaw.gatewayRouting.defaultHostname" .) | toJson | quote }}

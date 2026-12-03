@@ -183,7 +183,11 @@ test("TokenService startup keeps marker ownership with the selected private Secr
     issuer: "https://issuer.example.org",
   };
   const firstClientSecret = randomUUID();
-  await owner.registerClientSecret(client, firstClientSecret, AbortSignal.timeout(5_000));
+  await owner.registerClientSecret(
+    { ...client, allowedTokenUrls: ["https://issuer.example.org/token"] },
+    firstClientSecret,
+    AbortSignal.timeout(5_000),
+  );
   assert.equal(
     await owner.resolveClientSecret(client, AbortSignal.timeout(5_000)),
     firstClientSecret,

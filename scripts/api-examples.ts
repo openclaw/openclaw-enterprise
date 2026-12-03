@@ -255,6 +255,7 @@ const oauthClientInput = {
   displayName: "Example provider client",
   clientId: "example-client",
   issuer: "https://accounts.example.com",
+  allowedTokenUrls: ["https://accounts.example.com/token"],
   tokenEndpointAuthMethod: "client_secret_basic",
 };
 const oauthClient = {
@@ -280,7 +281,9 @@ const createdConnectionTemplate = {
     ...connectionTemplateInput,
     templateId: connectionTemplateId,
     authorizationParameters: {},
-    issuerVerification: { tokenEndpointAuthMethods: ["client_secret_basic"] },
+    configured: true,
+    useSharedCallback: false,
+    redirectUri: "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
     version: 1,
     createdAt: time,
   },
@@ -327,6 +330,7 @@ const oauthSource = {
 };
 
 export const parameterExamples = {
+  callbackId: "pna_exsFLTf_QoGvUipvvQ",
   automationId: "cron-example",
   expectedConfigRevision: "revision-1",
   modelProviderId: modelProvider.id,

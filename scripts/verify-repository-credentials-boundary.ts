@@ -175,6 +175,7 @@ const reviewedImports: ReviewedModules = {
       "BrowserAuthorizationError",
       "CredentialDeliveryFailedError",
       "ResourceStateConflictError",
+      "oauthConsentUpgradeRequired",
       "refreshPinnedOAuthGrant",
     ],
     "@openclaw-enterprise/utils": ["asRecord", "isNonEmptyString"],

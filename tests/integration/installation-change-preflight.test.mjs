@@ -5,7 +5,11 @@ import { join } from "node:path";
 import test from "node:test";
 import { captureChild } from "../helpers/child-processes.ts";
 import { createInstallationDriverConfiguration as installation } from "../helpers/installation-driver-configuration.ts";
-import { chartTooling } from "../helpers/production-chart.ts";
+import {
+  chartTooling,
+  parseProductionChart,
+  renderProductionChart,
+} from "../helpers/production-chart.ts";
 import { compileCacheEnvironment } from "../helpers/compile-cache.ts";
 import { generateInstallationCheck } from "../../deploy/helm/src/generate-installation-check.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
@@ -155,6 +159,7 @@ test(
       assert.deepEqual(check.env, [
         environment(server, "NODE_ENV"),
         environment(server, "OCC_CONFIG_PATH"),
+        environment(server, "OCC_CHART_STRANDS_BOX_WORKER_READINESS"),
         ...("gatewayRouting.enabled" in values
           ? [environment(server, "OCC_CHART_GATEWAY_ROUTING")]
           : []),
@@ -190,6 +195,91 @@ test(
 function runCheck(t, configuration, files, environment) {
   return runHook(t, configuration, { files, environment });
 }
+
+test(
+  "the chart refuses Box before migration without both worker readiness resources",
+  tooling,
+  async (t) => {
+    const configuration = installation();
+    const compute = configuration.drivers.compute.configuration;
+    delete compute.network.gatewayClients;
+    compute.network.gatewayTrustedProxyCidrs = ["192.0.2.11/32"];
+    compute.network.providerHarness = { mode: "namespace", port: 18790 };
+    compute.gatewayRouting = {
+      gatewayName: "oce-agent-gateways",
+      gatewayNamespace: "openclaw-system",
+      envoyNamespace: "envoy-gateway-system",
+    };
+    configuration.drivers.sandbox = {
+      id: "strands-box-sandbox",
+      configuration: {
+        kubernetes: {
+          seccompProfile: "oce-strands-box-v0.3.1.json",
+          nodeSelector: { "kubernetes.io/arch": "arm64" },
+          controlPlanePeer: {
+            namespace: "openclaw-system",
+            podLabels: { "app.kubernetes.io/component": "worker" },
+          },
+        },
+        policy: { network: { endpoints: [{ host: "api.openai.com", ports: [443] }] } },
+      },
+    };
+    // The Installation is supplied by Secret. Exercise the rendered hook after the file is mounted.
+    for (const [values, isUpgrade, replicaSet, egress] of [
+      [gatewayValues, false, false, false],
+      [{ "strandsBox.workerReadiness": true }, true, true, false],
+      [{ ...gatewayValues, "strandsBox.workerReadiness": true }, true, true, true],
+    ]) {
+      const objects = await parseProductionChart(
+        (await renderProductionChart(values, { isUpgrade })).stdout,
+      );
+      const role = objects.find(
+        (o) => o.kind === "ClusterRole" && o.metadata.name === "oce-openclaw-tenant-worker",
+      );
+      assert.equal(
+        role.rules.some(
+          (r) =>
+            r.apiGroups.includes("apps") &&
+            r.resources.includes("replicasets") &&
+            r.verbs.includes("get"),
+        ),
+        replicaSet,
+      );
+      const policy = objects.find(
+        (o) =>
+          o.kind === "NetworkPolicy" &&
+          o.metadata.name === "openclaw-enterprise-strands-worker-readiness",
+      );
+      assert.equal(
+        policy?.spec.egress.some((r) =>
+          r.ports.some((p) => p.protocol === "TCP" && p.port === 18791),
+        ) ?? false,
+        egress,
+      );
+      const { hook } = await render(values, isUpgrade);
+      const [check] = hook.initContainers;
+      assert.deepEqual(check.args, ["--input-type=module", "-e", checkScript]);
+      const environment = () =>
+        Object.fromEntries(
+          check.env
+            .filter(({ name }) => name !== "OCC_CONFIG_PATH")
+            .map(({ name, value }) => [name, value]),
+        );
+      const result = await runCheck(t, configuration, {}, environment);
+      if (replicaSet && egress) {
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(result.stdout, "installation-startup-ready\n");
+      } else {
+        assert.equal(result.status, 1, result.stderr);
+        assert.equal(result.stdout, "");
+        assert.match(
+          result.stderr,
+          /CHART_LISTENER_MISMATCH.*strandsBox\.workerReadiness.*gatewayRouting\.enabled/,
+        );
+      }
+    }
+  },
+);
 
 async function runHook(t, configuration, { files = {}, environment, refusal }) {
   const directory = await temporaryDirectory(t, "occ-installation-check-");

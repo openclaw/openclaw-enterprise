@@ -89,6 +89,10 @@ export function driverHasCapabilityContract(driver: Driver): boolean {
         "getRefreshStatus",
         "removeSource",
       ].every((operation) => typeof candidate[operation] === "function") &&
+      ((candidate.prepareClientSecret === undefined &&
+        candidate.recoverClientSecret === undefined) ||
+        (typeof candidate.prepareClientSecret === "function" &&
+          typeof candidate.recoverClientSecret === "function")) &&
       validClientScopes(candidate.clientScopes)
     );
   }

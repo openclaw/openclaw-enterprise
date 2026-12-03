@@ -12,6 +12,7 @@ import {
   protectedRepositoryGitAdmission,
   validateDeploymentPolicy,
   type CredentialSource,
+  type CredentialInjectionRule,
   type DeploymentPolicy,
   type DeploymentPolicyValidationContext,
   type DeploymentRequestMatch,
@@ -24,7 +25,7 @@ function calendarAccount(connection: string, environment: string) {
     bindingRef: connection,
     sourceRef: { kind: "credential_source", id: "cs_" + connection, namespaceId: "ns_example" },
     consumer: { kind: "plugin", pluginId: "calendar", requirement: "account", connection },
-    projection: { environment, presentation: "bearer" },
+    projection: { environment },
   } as const;
 }
 
@@ -41,13 +42,18 @@ function credentialPolicyFixture<Policy extends DeploymentRequestPolicy>(
   const binding = calendarAccount("work", "WORK_TOKEN");
   const authority = {
     destinations: [{ host: destination.host, port, path: requestPolicy.path, method: null }],
-    allowedRequests: [request],
-    projection: { environment: "WORK_TOKEN", presentation: "bearer" } as const,
+    allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
+    projection: { environment: "WORK_TOKEN" } as const,
   };
   const policy = {
     networkAccessPolicy: { allowed: [request] },
     bindings: [binding],
-    injectionPolicies: [{ bindingRef: binding.bindingRef, allowedRequests: [request] }],
+    injectionPolicies: [
+      {
+        bindingRef: binding.bindingRef,
+        allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
+      },
+    ],
   } satisfies DeploymentPolicy;
   const context = {
     targetMayHoldPlaceholders: false,
@@ -61,7 +67,8 @@ function credentialPolicyFixture<Policy extends DeploymentRequestPolicy>(
       distinguishesExecutable: false,
       distinguishesPort: false,
       rejectsStaleAndMisplacedPlaceholders: true,
-      supportsBindingRequest: (binding) => binding.projection.presentation === "bearer",
+      supportsBindingRequest: (_binding, rule) =>
+        rule.presentation.header.toLowerCase() === "authorization",
     },
   } satisfies DeploymentPolicyValidationContext;
   return { policy, context, request, binding, authority };
@@ -84,14 +91,22 @@ export function registerDeploymentPolicyCases(): void {
     const policy = {
       bindings: [model],
       networkAccessPolicy: { allowed: [agent] },
-      injectionPolicies: [{ bindingRef: binding.bindingRef, allowedRequests: [agent] }],
+      injectionPolicies: [
+        {
+          bindingRef: binding.bindingRef,
+          allowedRequests: [{ ...agent, presentation: { header: "authorization" } }],
+        },
+      ],
     };
     const qualified = {
       ...context,
       ceiling: [agent],
       sandbox: { ...context.sandbox, supportsAgentSubject: true },
       proxy: { ...context.proxy, supportsAgentSubject: true },
-      authorityForBinding: () => ({ ...authority, allowedRequests: [agent] }),
+      authorityForBinding: () => ({
+        ...authority,
+        allowedRequests: [{ ...agent, presentation: { header: "authorization" } }],
+      }),
     };
     assert.deepEqual(validateDeploymentPolicy(policy, qualified), []);
     for (const missing of [
@@ -316,7 +331,11 @@ export function registerDeploymentPolicyCases(): void {
       method: "GET",
       path: "/events",
     });
-    const expected = [binding, request, { ...policy }];
+    const expected = [
+      binding,
+      { ...request, presentation: { header: "authorization" } },
+      { ...policy },
+    ];
     let observed: unknown;
     const proxy: NonNullable<DeploymentPolicyValidationContext["proxy"]> = {
       ...context.proxy,
@@ -346,7 +365,10 @@ export function registerDeploymentPolicyCases(): void {
       requestPolicy: { ...request.requestPolicy, path },
     });
     // The consumer can use either endpoint, but this particular account is scoped to Calendar.
-    const reviewed = { ...authority, allowedRequests: [atPath("/**")] };
+    const reviewed = {
+      ...authority,
+      allowedRequests: [{ ...atPath("/**"), presentation: { header: "authorization" } }],
+    };
     const policy = {
       ...calendar,
       networkAccessPolicy: {
@@ -362,7 +384,12 @@ export function registerDeploymentPolicyCases(): void {
       return policyRefusals(
         {
           ...policy,
-          injectionPolicies: [{ bindingRef: binding.bindingRef, allowedRequests: [atPath(path)] }],
+          injectionPolicies: [
+            {
+              bindingRef: binding.bindingRef,
+              allowedRequests: [{ ...atPath(path), presentation: { header: "authorization" } }],
+            },
+          ],
         },
         { ...context, authorityForBinding: () => reviewed },
       );
@@ -395,11 +422,11 @@ export function registerDeploymentPolicyCases(): void {
       httpOnly,
       { ...httpOnly, requestPolicy: { type: "mcp", path: "/mcp", method: "tools/list" } },
     ] satisfies DeploymentRequestMatch[]) {
-      const allowedRequests = [rule];
+      const allowedRequests = [{ ...rule, presentation: { header: "authorization" } }];
       const result = policyRefusals(
         {
           ...policy,
-          networkAccessPolicy: { allowed: allowedRequests },
+          networkAccessPolicy: { allowed: [rule] },
           injectionPolicies: [{ bindingRef: binding.bindingRef, allowedRequests }],
         },
         {
@@ -504,7 +531,12 @@ export function registerDeploymentPolicyCases(): void {
         policyRefusals(
           {
             ...policy,
-            injectionPolicies: [{ bindingRef: binding.bindingRef, allowedRequests: [extra] }],
+            injectionPolicies: [
+              {
+                bindingRef: binding.bindingRef,
+                allowedRequests: [{ ...extra, presentation: { header: "authorization" } }],
+              },
+            ],
           },
           enforced,
         ),
@@ -571,7 +603,12 @@ export function registerDeploymentPolicyCases(): void {
       policyRefusals(
         {
           ...bound,
-          injectionPolicies: [{ bindingRef: binding.bindingRef, allowedRequests: [events] }],
+          injectionPolicies: [
+            {
+              bindingRef: binding.bindingRef,
+              allowedRequests: [{ ...events, presentation: { header: "authorization" } }],
+            },
+          ],
         },
         portAware,
       ),
@@ -623,18 +660,48 @@ export function registerDeploymentPolicyCases(): void {
         [],
       );
     }
+    // Even when both callers have reviewed access, an indistinguishable caller
+    // must not get the other executable's header on the same destination.
+    const curl = { ...request, binary: "/usr/bin/curl" };
+    const split = [
+      { ...request, presentation: { header: "authorization" } },
+      { ...curl, presentation: { header: "x-api-key" } },
+    ];
+    const splitPolicy = {
+      ...calendar,
+      networkAccessPolicy: { allowed: [request, curl] },
+      injectionPolicies: [{ bindingRef: binding.bindingRef, allowedRequests: split }],
+    };
+    const splitContext = {
+      ...context,
+      ceiling: [...context.ceiling, curl],
+      proxy: { ...context.proxy, supportsBindingRequest: () => true },
+      authorityForBinding: () => ({ ...authority, allowedRequests: split }),
+    };
+    assert.ok(policyRefusals(splitPolicy, splitContext).length);
+    assert.deepEqual(
+      policyRefusals(splitPolicy, {
+        ...splitContext,
+        proxy: { ...splitContext.proxy, distinguishesExecutable: true },
+      }),
+      [],
+    );
+
     // Both executables may use this binding. The Sandbox restricts curl to one calendar path.
     const narrow = {
       ...request,
       binary: "/usr/bin/curl",
       requestPolicy: { ...request.requestPolicy, path: "/calendar/events" },
     };
-    const allowedRequests = [request, narrow];
+    const allowedRequests = [request, narrow].map((rule) => ({
+      ...rule,
+      presentation: { header: "authorization" },
+    }));
     assert.deepEqual(
       policyRefusals(
         {
           ...calendar,
-          networkAccessPolicy: { allowed: allowedRequests },
+          networkAccessPolicy: { allowed: [request, narrow] },
           injectionPolicies: [{ bindingRef: binding.bindingRef, allowedRequests }],
         },
         {
@@ -678,10 +745,13 @@ export function registerDeploymentPolicyCases(): void {
     };
     const eventsAuthority = {
       ...authority,
-      projection: { environment: "EVENTS_TOKEN", presentation: "bearer" } as const,
-      allowedRequests: [other],
+      projection: { environment: "EVENTS_TOKEN" } as const,
+      allowedRequests: [{ ...other, presentation: { header: "authorization" } }],
     };
-    const eventsPolicy = { bindingRef: events.bindingRef, allowedRequests: [other] };
+    const eventsPolicy = {
+      bindingRef: events.bindingRef,
+      allowedRequests: [{ ...other, presentation: { header: "authorization" } }],
+    };
     const policy = {
       ...calendar,
       networkAccessPolicy: { allowed: [request, other] },
@@ -739,7 +809,10 @@ export function registerDeploymentPolicyCases(): void {
           ...policy,
           injectionPolicies: [
             ...calendar.injectionPolicies,
-            { bindingRef: events.bindingRef, allowedRequests: [request] },
+            {
+              bindingRef: events.bindingRef,
+              allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
+            },
           ],
         },
         bothConsumers,
@@ -770,28 +843,62 @@ export function registerDeploymentPolicyCases(): void {
       }),
       [["/injectionPolicies/0", "INVALID_VALUE"]],
     );
-    assert.deepEqual(
+  });
+
+  test("each reviewed request authorizes only its own header, including on a shared host", () => {
+    const { policy, context, request, binding, authority } = credentialPolicyFixture({
+      type: "http",
+      method: "GET",
+      path: "/reports/**",
+    });
+    const publish = {
+      ...request,
+      requestPolicy: { type: "http", method: "POST", path: "/exports" },
+    } as const;
+    const read = { ...request, presentation: { header: "authorization" } };
+    const write = { ...publish, presentation: { header: "x-api-key" } };
+    const reviewed = [read, write];
+    const proxy = { ...context.proxy, supportsBindingRequest: () => true };
+    const check = (rules: readonly CredentialInjectionRule[], approved = reviewed) =>
       policyRefusals(
         {
-          ...calendar,
-          bindings: [
-            {
-              ...binding,
-              consumer: { kind: "repository" },
-              projection: { ...binding.projection, presentation: "repository_git" },
-            },
-          ],
+          ...policy,
+          networkAccessPolicy: { allowed: [request, publish] },
+          injectionPolicies: [{ bindingRef: binding.bindingRef, allowedRequests: rules }],
         },
         {
           ...context,
+          proxy,
           authorityForBinding: () => ({
             ...authority,
-            projection: { ...authority.projection, presentation: "repository_git" },
+            destinations: [{ ...authority.destinations[0]!, path: "/**" }],
+            allowedRequests: approved,
           }),
         },
-      ),
-      [["/injectionPolicies/0/allowedRequests/0", "INVALID_VALUE"]],
-    );
+      );
+    assert.deepEqual(check([{ ...read, presentation: { header: "Authorization" } }, write]), []);
+    const swapped = [
+      { ...read, presentation: write.presentation },
+      { ...write, presentation: read.presentation },
+    ];
+    for (const rule of swapped) {
+      assert.deepEqual(check([rule]), [
+        ["/injectionPolicies/0/allowedRequests/0", "INVALID_VALUE"],
+      ]);
+    }
+    const overlap = {
+      ...read,
+      requestPolicy: { ...read.requestPolicy, path: "/reports/today" },
+      presentation: write.presentation,
+    };
+    // A Driver cannot authorize conflicting headers even if it claims to support both.
+    assert.ok(check([read, overlap], [read, overlap]).length);
+    assert.deepEqual(check([read, { ...overlap, presentation: { header: "AUTHORIZATION" } }]), []);
+    for (const header of ["", " bad", "name:", "a b", "foo\n", "å", ":authority"]) {
+      assert.deepEqual(check([{ ...read, presentation: { header } }]), [
+        ["/injectionPolicies/0/allowedRequests/0/presentation", "INVALID_VALUE"],
+      ]);
+    }
   });
 
   test("a model POST requires static source approval for that method at the same destination", () => {
@@ -803,7 +910,7 @@ export function registerDeploymentPolicyCases(): void {
     const model = {
       ...binding,
       consumer: { kind: "model", providerId: "approved-responses" },
-      projection: { environment: "MODEL_KEY", presentation: "bearer" },
+      projection: { environment: "MODEL_KEY" },
     } as const;
     const get = { host: request.host, port: 443, path: "/v1/responses", method: "GET" };
     const post = { ...get, method: "POST" };
@@ -815,7 +922,7 @@ export function registerDeploymentPolicyCases(): void {
           authorityForBinding: () => ({
             ...authority,
             destinations,
-            projection: { environment: "MODEL_KEY", presentation: "bearer" },
+            projection: { environment: "MODEL_KEY" },
           }),
         },
       );
@@ -844,12 +951,18 @@ export function registerDeploymentPolicyCases(): void {
     const model = {
       ...binding,
       consumer: { kind: "model", providerId: "approved-messages" },
-      projection: { environment: "MODEL_KEY", presentation: "x-api-key" },
+      projection: { environment: "MODEL_KEY" },
     } as const;
-    // The fixture supplies the reviewed Anthropic profile separately from the proposed projection.
+    const approved = {
+      ...calendar.injectionPolicies[0]!,
+      allowedRequests: [
+        { ...calendar.networkAccessPolicy.allowed[0]!, presentation: { header: "x-api-key" } },
+      ],
+    };
     const reviewed = {
       ...authority,
-      projection: { environment: "MODEL_KEY", presentation: "x-api-key" } as const,
+      allowedRequests: approved.allowedRequests,
+      projection: { environment: "MODEL_KEY" } as const,
     };
     const authorityForBinding: NonNullable<
       DeploymentPolicyValidationContext["authorityForBinding"]
@@ -861,7 +974,7 @@ export function registerDeploymentPolicyCases(): void {
       consumer.providerId === "approved-messages"
         ? reviewed
         : undefined;
-    const policy = { ...calendar, bindings: [model] };
+    const policy = { ...calendar, bindings: [model], injectionPolicies: [approved] };
     const modelContext = { ...context, authorityForBinding };
     const bothHeaders = { ...context.proxy, supportsBindingRequest: () => true };
     assert.deepEqual(policyRefusals(policy, { ...modelContext, proxy: bothHeaders }), []);
@@ -882,13 +995,9 @@ export function registerDeploymentPolicyCases(): void {
       }),
       refused,
     );
-    const bearer = {
-      ...model,
-      projection: { ...model.projection, presentation: "bearer" },
-    } as const;
     assert.deepEqual(
-      policyRefusals({ ...policy, bindings: [bearer] }, { ...modelContext, proxy: bothHeaders }),
-      refused,
+      policyRefusals({ ...calendar, bindings: [model] }, { ...modelContext, proxy: bothHeaders }),
+      [["/injectionPolicies/0/allowedRequests/0", "INVALID_VALUE"]],
     );
   });
 

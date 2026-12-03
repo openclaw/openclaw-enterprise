@@ -180,6 +180,7 @@ async function fixture(t: TestContext, transportUrl = databaseUrl) {
     displayName: "Private client",
     issuer: manual.issuer,
     clientId: randomUUID(),
+    allowedTokenUrls: [manual.tokenUrl],
     tokenEndpointAuthMethod: "client_secret_basic" as const,
     clientSecret: inventedValue(),
   });

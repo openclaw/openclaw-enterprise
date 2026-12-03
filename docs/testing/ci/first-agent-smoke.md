@@ -185,6 +185,23 @@ ReplicaSet and Deployment reads share a two-second deadline.
 For `channel-proxy-move-deploy-a`, two log samples share the remaining time.
 The test reports `channelPrepareMs` for the longest channel preparation in the Worker sample.
 That time includes `channelWaitInstalledMs` when the Worker waits for the proxy configuration.
+
+For a dedicated Kubernetes replacement, `predecessorHarnessStopMs` gives the
+longest successful call to stop the active predecessor's Harness in the sample.
+The call runs after Gateway removal and before the Worker removes staged
+credentials or retires the channel. The longest stop and the longest channel
+preparation can come from different passes. The sample can miss the stop.
+
+When the Worker reports these timings, the sample also shows the pass that
+spent the longest removing the old Gateway (`predecessorGatewayRemovalMs`)
+and the pass that spent the longest retiring its channel
+(`predecessorChannelRetireMs`). For each measurement, a tie selects the first
+pass in log order. If both selections name the same pass, the log prints it
+once. Each line keeps the timings from that pass together, including the
+incoming channel timings if preparation ran. The sample omits missing or
+invalid measurements and preserves zero. A `stop yielded` label means that
+pass did not finish the stop. A later pass may already have completed it.
+
 The Harness log shows when the workspace node reported a connection.
 
 - `revisionToEarliestSampledHelloMs` runs from revision creation to the earliest connection in the sample.

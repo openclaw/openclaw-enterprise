@@ -181,7 +181,7 @@ test("an installed delivery-only Driver owns the staged Sandbox without legacy e
           bindingRef: "model",
           sourceRef: { kind: "credential_source", namespaceId: namespace.id, id: "cs_model" },
           consumer: { kind: "model", providerId: "openai" },
-          projection: { environment: "OPENAI_API_KEY", presentation: "bearer" },
+          projection: { environment: "OPENAI_API_KEY" },
         },
       ],
       injectionPolicies: [
@@ -189,6 +189,7 @@ test("an installed delivery-only Driver owns the staged Sandbox without legacy e
           bindingRef: "model",
           allowedRequests: [
             {
+              presentation: { header: "authorization" },
               ...endpoint,
               requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
             },
