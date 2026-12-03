@@ -231,6 +231,11 @@ exceed those requested. TokenService renews using the original consent settings.
 **The same GitHub installation token.** Two Agents that only read `acme/site` can share a Source.
 An Agent that also pushes to that repository needs a separate token.
 
+The repository registry names one GitHub App and installation. The selected TokenService Driver
+exposes the App ID and exact installation token URL for Client registration. The administrator
+reviews both in the Console and supplies the signing key. OCC saves the configured URL on the
+Client. Rotation preserves that approval. Register a new Client if the installation changes.
+
 At deployment, OCC selects the minimum token permissions for the approved operations. GitHub
 applies those permissions to every repository on the token. For example, an Agent can read one
 repository and write to another. Its Sandbox must still block pushes to the first repository.
@@ -255,9 +260,8 @@ saved value. OCC automatically retries recorded Git delivery failures.
 
 With **[OpenShell TokenService](../../../docs/reference/credential-sources/openshell.md#github-app-custody)**,
 OCC configures a Provider with the repository IDs and permissions. The Gateway uses the App key in
-a Workspace Secret to obtain and renew the token. It can renew while the OCC API is down. The Client
-limits the key to the installation token URLs set at registration. Rotating the key preserves that
-list.
+a Workspace Secret to obtain and renew the token. It can renew while the OCC API is down. The Workspace
+Secret allows renewal only at the URL saved on the Client.
 
 <a id="template-policy-changes"></a>
 
