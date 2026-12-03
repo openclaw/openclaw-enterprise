@@ -2498,7 +2498,11 @@ test("staged Box verifies a direct OAuth Source against its grant store through 
       [box.sourceId]: { version: randomUUID(), credential: "sk-model-direct-test-1234" },
       [box.staticDirectId]: { version: randomUUID(), credential: "sk-stripe-direct-test-5678" },
     };
-    box.proxy.bindProjectionVerifier(async (source, projected, signal) => {
+    const verify: Parameters<typeof box.proxy.bindProjectionVerifier>[0] = async (
+      source,
+      projected,
+      signal,
+    ) => {
       const checkSelection = () => undefined;
       if (source.sourceRef.id === oauthRef.id) {
         const check = await store.verifyProjection(custody, projected, (a, b) => a === b, signal);
@@ -2507,7 +2511,8 @@ test("staged Box verifies a direct OAuth Source against its grant store through 
       const value = statics[source.sourceRef.id]!;
       assert.equal(projected.credential, value.credential);
       return { version: "current", checkSelection };
-    });
+    };
+    box.proxy.bindProjectionVerifier(verify);
     box.proxy.bindRenewalAuthorizer(async () => true);
     const seed = await token();
     await box.proxy.configureDeployment(box.context, {
@@ -2565,7 +2570,7 @@ test("staged Box verifies a direct OAuth Source against its grant store through 
       );
       assert.equal(renewed.state, "ready");
     };
-    return { box, oauthRef, token, status, renew, driverContext, report };
+    return { box, oauthRef, token, status, renew, driverContext, report, verify };
   };
 
   // A seed whose expiry differs from custody is never released.
@@ -2635,6 +2640,89 @@ test("staged Box verifies a direct OAuth Source against its grant store through 
     code: "CREDENTIAL_SOURCE_VERSION_CHANGED",
   });
   t.mock.timers.reset();
+
+  await t.test("a current observation must come from one verifier", async (subtest) => {
+    const run = await deliver();
+    const { box, driverContext, report, oauthRef, token, verify } = run;
+    await box.driver.activateStagedHarness(driverContext);
+    box.setReceipt({ ...report, released: true });
+    await run.renew(new Date(Date.now() + 1_800_000).toISOString());
+    await box.proxy.notifyCredentialUpdated({ sourceRef: oauthRef }, token, subtest.signal);
+    assert.deepEqual(await run.status(), { state: "ready" });
+    const refreshed = await token();
+    let originalAcceptedStatic = false;
+    let replacementAcceptedRefresh = false;
+    let replacementRejectedStatic = false;
+    box.proxy.bindProjectionVerifier(async (source, projected, signal) => {
+      const result = await verify(source, projected, signal);
+      if (
+        source.sourceRef.id === box.staticDirectId &&
+        "version" in result &&
+        result.version === "current"
+      ) {
+        originalAcceptedStatic = true;
+      }
+      return result;
+    });
+    box.afterNextRefreshSnapshot(async () => {
+      assert.ok(originalAcceptedStatic);
+      box.proxy.bindProjectionVerifier(async (source, projected, signal) => {
+        if (source.sourceRef.id === box.staticDirectId) {
+          replacementRejectedStatic = true;
+          return { conflict: "replacement rejects the static Source" };
+        }
+        const result = await verify(source, projected, signal);
+        if (
+          source.sourceRef.id === oauthRef.id &&
+          projected.version === refreshed.version &&
+          "version" in result &&
+          result.version === "current"
+        ) {
+          replacementAcceptedRefresh = true;
+        }
+        return result;
+      });
+    });
+    const outcome = await run.status().then(
+      (status) => ({ status, error: undefined }),
+      (error: unknown) => ({ status: undefined, error }),
+    );
+    assert.ok(originalAcceptedStatic);
+    assert.ok(replacementAcceptedRefresh);
+    assert.equal(replacementRejectedStatic, false);
+    // A fresh observation actually asks the replacement about the earlier static Source.
+    await assert.rejects(run.status(), /replacement rejects the static Source/u);
+    assert.ok(replacementRejectedStatic);
+    box.proxy.bindProjectionVerifier(verify);
+    assert.deepEqual(await run.status(), { state: "ready" });
+    assert.equal(outcome.status, undefined);
+    assert.ok(outcome.error instanceof Error);
+    assert.match(outcome.error.message, /does not match the admitted execution/u);
+  });
+
+  // A stale owner must not turn an expired projection into permanent retirement.
+  // Rebind during the confirming GET, after the last custody read.
+  const rebound = await deliver();
+  await rebound.box.driver.activateStagedHarness(rebound.driverContext);
+  rebound.box.setReceipt({ ...rebound.report, released: true });
+  const reboundNow = Date.now();
+  await rebound.renew(new Date(reboundNow + 7_200_000).toISOString());
+  let reboundDuringReread = false;
+  rebound.box.afterNextRefreshSnapshot(async () => {
+    rebound.box.afterNextRefreshSnapshot(async () => {
+      reboundDuringReread = true;
+      rebound.box.proxy.bindProjectionVerifier(async () =>
+        assert.fail("the old observation must not start using the new verifier"),
+      );
+    });
+  });
+  t.mock.timers.enable({ apis: ["Date"], now: reboundNow + 3_601_000 });
+  try {
+    await assert.rejects(rebound.status(), /does not match the admitted execution/u);
+    assert.equal(reboundDuringReread, true);
+  } finally {
+    t.mock.timers.reset();
+  }
 
   // Hold the GET's old snapshot (including the first 404) across a timely push.
   // The next observation must verify the replacement before reporting ready.

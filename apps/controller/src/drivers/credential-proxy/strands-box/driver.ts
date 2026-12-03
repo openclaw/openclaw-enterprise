@@ -700,9 +700,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
         check();
       }
     };
-    if (pending) {
-      requireOwners();
-    }
+    requireOwners();
     return {
       uid: projected.uid,
       current: !changed && !pending,
