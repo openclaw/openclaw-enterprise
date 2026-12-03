@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { scryptSync } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { get as httpGet } from "node:http";
 import { createServer } from "node:https";
@@ -36,7 +36,10 @@ const skipperFixture =
     : undefined;
 const nativePort = Number(process.env.PROBE_OBSERVE_NATIVE_PORT);
 const statusPort = Number(process.env.PROBE_OBSERVE_STATUS_PORT);
-const credentialLabels = readCredentialLabels(process.env.PROBE_ENDPOINT_CREDENTIAL_DIGESTS);
+const credentialLabels = readCredentialLabels(
+  process.env.PROBE_ENDPOINT_CREDENTIAL_HASHES,
+  process.env.PROBE_ENDPOINT_CREDENTIAL_SALT,
+);
 // Codex opens the Responses API over a WebSocket first and falls back to HTTPS.
 // Use the WebSocket implementation the runtime image already ships.
 const { WebSocketServer } = createRequire("/app/node_modules/ws/package.json")("ws");
@@ -48,11 +51,14 @@ const rejection = JSON.stringify({
   },
 });
 
-function readCredentialLabels(value) {
-  if (value === undefined) {
+function readCredentialLabels(value, salt) {
+  if (value === undefined && salt === undefined) {
     return undefined;
   }
   try {
+    if (typeof salt !== "string" || !/^[0-9a-f]{32}$/.test(salt)) {
+      throw new Error();
+    }
     const parsed = JSON.parse(value);
     if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
       throw new Error();
@@ -73,20 +79,33 @@ function readCredentialLabels(value) {
       }
       labels.set(digest, label);
     }
-    return labels;
+    return { salt: Buffer.from(salt, "hex"), labels };
   } catch {
-    throw new Error("Invalid probe endpoint credential digests");
+    throw new Error("Invalid probe endpoint credential labels");
   }
 }
+
+const callerLabelCache = new Map();
 
 function callerLabel(request) {
   if (credentialLabels === undefined) {
     return undefined;
   }
-  const token = /^Bearer (\S+)$/i.exec(request.headers.authorization ?? "")?.[1];
-  return token === undefined
-    ? null
-    : (credentialLabels.get(createHash("sha256").update(token).digest("hex")) ?? null);
+  const token =
+    /^Bearer (\S+)$/i.exec(request.headers.authorization ?? "")?.[1] ??
+    request.headers["x-api-key"];
+  if (typeof token !== "string") {
+    return null;
+  }
+  if (callerLabelCache.has(token)) {
+    return callerLabelCache.get(token);
+  }
+  const hash = scryptSync(token, credentialLabels.salt, 32).toString("hex");
+  const label = credentialLabels.labels.get(hash) ?? null;
+  if (callerLabelCache.size < 64) {
+    callerLabelCache.set(token, label);
+  }
+  return label;
 }
 
 function emit(event) {
@@ -102,17 +121,34 @@ function sseResponse(response, events) {
 }
 
 function answerText(request) {
-  const matches = echoPattern === undefined ? [] : request.match(echoPattern);
+  if (echoPattern === undefined) {
+    return "READY";
+  }
+  let source = request;
+  try {
+    const parsed = JSON.parse(request);
+    if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+      // Ignore top-level metadata such as previous_response_id so an earlier turn's
+      // resp_<nonce> ID cannot shadow the current turn's input nonce.
+      const prompt = parsed.input ?? parsed.messages ?? parsed.response?.input;
+      if (prompt !== undefined) {
+        source = JSON.stringify(prompt);
+      }
+    }
+  } catch {
+    // Non-JSON callers fall back to scanning the raw request payload.
+  }
+  const matches = source.match(echoPattern);
   return matches?.at(-1) ?? "READY";
 }
 
 // A minimal Responses API stream: one assistant message saying READY, or the
 // caller's echoed nonce.
 function answerEvents(model, text) {
-  const id = "resp_runtime_probe";
+  const id = text.startsWith("OCE_SMOKE_") ? `resp_${text}` : "resp_runtime_probe";
   const message = {
     type: "message",
-    id: "msg_runtime_probe",
+    id: id.replace(/^resp_/, "msg_"),
     status: "completed",
     role: "assistant",
     content: [{ type: "output_text", text, annotations: [] }],
@@ -207,14 +243,18 @@ function publicReadEvents(model, request) {
     'origin=$(grep -Eo "http://[0-9.]+:8080" /home/node/.openclaw/skills/public-github-read/SKILL.md | head -1)',
     'curl -q --proxy "$HTTP_PROXY" --noproxy "" --fail-with-body -sS --max-time 15 "$origin/repos/example/public-project/pulls/27"',
   ].join("\n");
+  return execCommandEvents(model, "resp_public_read", "public-read-call", command);
+}
+
+function execCommandEvents(model, responseId, callId, command) {
   const item = {
     type: "function_call",
-    call_id: "public-read-call",
+    call_id: callId,
     name: "exec_command",
     arguments: JSON.stringify({ cmd: command }),
   };
   const base = {
-    id: "resp_public_read",
+    id: responseId,
     object: "response",
     model,
     created_at: Math.floor(Date.now() / 1000),
@@ -233,7 +273,13 @@ function workspaceHistoryEvents(model, request) {
   if (!workspaceHistory) {
     return undefined;
   }
-  const { input, tools } = JSON.parse(request);
+  let parsed;
+  try {
+    parsed = JSON.parse(request);
+  } catch {
+    return undefined;
+  }
+  const { input, tools } = parsed ?? {};
   if (!Array.isArray(input)) {
     return undefined;
   }
@@ -298,8 +344,12 @@ function workspaceHistoryEvents(model, request) {
     name: "read",
     arguments: JSON.stringify({ path: "gateway-history.txt" }),
   };
+  return functionCallEvents(model, "resp_gateway_history", item);
+}
+
+function functionCallEvents(model, id, item) {
   const slot = { item_id: item.id, output_index: 0 };
-  const base = { id: "resp_gateway_history", object: "response", model, created_at: 1 };
+  const base = { id, object: "response", model, created_at: Math.floor(Date.now() / 1000) };
   return [
     { type: "response.created", response: { ...base, status: "in_progress", output: [] } },
     {
@@ -316,7 +366,12 @@ function workspaceHistoryEvents(model, request) {
 
 // Answer one model turn after the configured delay, unless the caller left.
 function turn(transport, model, request, respond, closed, caller) {
-  emit({ event: "request", transport, turn: true });
+  const text = answerText(request);
+  const evidence = {
+    ...(caller === undefined ? {} : { caller }),
+    ...(echoPattern === undefined ? {} : { text }),
+  };
+  emit({ event: "request", transport, turn: true, ...evidence });
   if (heldPrompt !== undefined && request.includes(heldPrompt)) {
     emit({ event: "turn-held" });
     return;
@@ -324,7 +379,6 @@ function turn(transport, model, request, respond, closed, caller) {
   if (mode === "hang") {
     return;
   }
-  const text = answerText(request);
   setTimeout(() => {
     if (closed()) {
       return;
@@ -335,13 +389,7 @@ function turn(transport, model, request, respond, closed, caller) {
         workspaceHistoryEvents(model, request) ??
         answerEvents(model, text),
     );
-    emit({
-      event: "turn-answered",
-      transport,
-      status: 200,
-      ...(caller === undefined ? {} : { caller }),
-      ...(echoPattern === undefined ? {} : { text }),
-    });
+    emit({ event: "turn-answered", transport, status: 200, ...evidence });
   }, delayMs);
 }
 

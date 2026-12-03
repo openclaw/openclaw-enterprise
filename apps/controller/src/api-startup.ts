@@ -1,3 +1,4 @@
+import { startGatewayRuntimeAuditListener } from "./http/runtime-audit.ts";
 import type { ChatGPTBackendDefinition } from "@openclaw-enterprise/contracts";
 import { ScopeViolationError } from "@openclaw-enterprise/occ";
 import {
@@ -17,7 +18,11 @@ import { readFile } from "node:fs/promises";
 import { isIP } from "node:net";
 import { closeResources } from "./composition/close-resources.ts";
 import { ConsoleThemeError, loadConsoleTheme } from "./composition/console-theme.ts";
-import { controlPlaneAuditEnabled } from "./composition/control-plane-audit.ts";
+import {
+  CHART_RUNTIME_AUDIT_TLS_DIRECTORY,
+  chartRuntimeAudit,
+  controlPlaneAuditEnabled,
+} from "./composition/control-plane-audit.ts";
 import {
   loadInstallationConfiguration,
   loadStartupConfigurationSnapshot,
@@ -385,6 +390,9 @@ export async function startApi(env: ApiEnvironment): Promise<void> {
   if (settings.gatewayApiKeyPath !== undefined) {
     await validateWorkspaceFilesApiKeyPath(settings.gatewayApiKeyPath);
   }
+  const privateRuntimeAudit = settings.controlPlaneAuditEnabled
+    ? chartRuntimeAudit(env.OCC_CHART_RUNTIME_AUDIT)
+    : undefined;
   const compositionSettings = {
     ...(consoleTheme === undefined ? {} : { consoleTheme }),
     logger,
@@ -399,6 +407,7 @@ export async function startApi(env: ApiEnvironment): Promise<void> {
     environment: env,
     startupConfiguration,
   });
+  const privateGatewayRuntimeAudit = drivers?.privateGatewayRuntimeAudit === true;
   let app: Awaited<ReturnType<typeof composeProduction>>;
   // Composition owns cleanup once it returns an app. InstalledDriver.close is idempotent.
   await using _startupCleanup = {
@@ -465,6 +474,7 @@ export async function startApi(env: ApiEnvironment): Promise<void> {
       ...compositionSettings,
       databaseUrl,
       drivers,
+      privateGatewayRuntimeAudit,
       ...(serviceAccountDriverFactory === undefined ? {} : { serviceAccountDriverFactory }),
       onStartupPhase: (phase, durationMs) => {
         phasesMs[phase] = durationMs;
@@ -474,7 +484,7 @@ export async function startApi(env: ApiEnvironment): Promise<void> {
   } else {
     const { composePostgresDevelopment } = await import("./composition/development-postgres.ts");
     app = await composePostgresDevelopment(
-      { ...settings, ...compositionSettings, databaseUrl },
+      { ...settings, ...compositionSettings, databaseUrl, privateGatewayRuntimeAudit },
       drivers,
       serviceAccountDriverFactory,
     );
@@ -483,6 +493,17 @@ export async function startApi(env: ApiEnvironment): Promise<void> {
 
   let closing = false;
   let metricsListener: Awaited<ReturnType<typeof startMetricsListener>> | undefined;
+  let gatewayAuditListener:
+    Awaited<ReturnType<typeof startGatewayRuntimeAuditListener>> | undefined;
+  app.addHook("preClose", async () => {
+    const listener = gatewayAuditListener;
+    if (listener !== undefined) {
+      await new Promise<void>((resolve, reject) => {
+        listener.close((error) => (error === undefined ? resolve() : reject(error)));
+        listener.closeIdleConnections();
+      });
+    }
+  });
   app.addHook("onClose", async () => {
     await metricsListener?.close();
   });
@@ -521,6 +542,24 @@ export async function startApi(env: ApiEnvironment): Promise<void> {
     phaseCompleted("ready");
     if (metrics !== undefined && metricsSettings !== undefined) {
       metricsListener = await startMetricsListener(metrics, metricsSettings);
+    }
+    if (privateGatewayRuntimeAudit && privateRuntimeAudit !== undefined) {
+      gatewayAuditListener = await startGatewayRuntimeAuditListener(app, {
+        host: settings.host,
+        port: privateRuntimeAudit.listenerPort,
+        loadTls: async () => {
+          const [key, cert] = await Promise.all([
+            readFile(`${CHART_RUNTIME_AUDIT_TLS_DIRECTORY}/tls.key`),
+            readFile(`${CHART_RUNTIME_AUDIT_TLS_DIRECTORY}/tls.crt`),
+          ]);
+          return { key, cert };
+        },
+        onTlsReloadError: () =>
+          logger.warn({
+            event: "runtime_audit.tls_reload_failed",
+            code: "RUNTIME_AUDIT_TLS_UNAVAILABLE",
+          }),
+      });
     }
     await app.listen({ host: settings.host, port: settings.port });
     phaseCompleted("listen");
