@@ -4027,8 +4027,9 @@ test(
         const maintainBehindWithdrawal = async (
           name: string,
           observe: KubernetesComputeDriver["observeCredentialDeployment"] | undefined,
-          settledCode: string,
+          settledCode: string | undefined,
           maintained: Readonly<AgentRevision> = revision,
+          reads = true,
         ) => {
           maintenanceBucket += 10;
           const key = `agent_revision:${maintained.id}:maintenance:${maintenanceBucket}`;
@@ -4047,12 +4048,15 @@ test(
           try {
             const attempt = await withWorker(box.drivers, () =>
               waitFor(`maintenance ${name} behind the pending withdrawal`, async () =>
-                observed.mock.callCount() > 0
+                !reads || observed.mock.callCount() > 0
                   ? maintenanceQueue.findWorkAttempt(key, settledCode)
                   : undefined,
               ),
             );
-            assert.equal(attempt.code, settledCode);
+            if (settledCode !== undefined) {
+              assert.equal(attempt.code, settledCode);
+            }
+            assert.equal(observed.mock.callCount() > 0, reads, `${name}: status read`);
             assert.ok(
               observed.mock.calls.every(({ arguments: [read] }) => read.id === maintained.id),
             );
@@ -4231,6 +4235,77 @@ test(
           5,
         );
         assert.equal(staticHarness.hasObject("Deployment", staticHarness.harnessName), false);
+
+        // 8. A revision whose only staged Source is the model never reads the status, even one
+        // that would report an expiry: its withdrawal keeps its own path.
+        await request(
+          "PATCH",
+          directAgentPath,
+          {
+            configurationId: codexConfiguration.id,
+            credentialSources: [{ sourceId: nativeSource.id }],
+          },
+          200,
+          box.app,
+        );
+        const modelDeployed = await request("POST", `${directAgentPath}/deploy`, {}, 202, box.app);
+        const modelRevision = await box.controller.transact((unit) =>
+          unit.revisions.findRevision(namespaceId, directBoxAgent.id, modelDeployed.id),
+        );
+        assert.ok(modelRevision);
+        assert.deepEqual(
+          modelRevision.credentialDeployment?.bindings.map(({ consumer }) => consumer.kind),
+          ["model"],
+        );
+        const modelHarness = await attachStagedBoxKubernetesHarness(subtest, {
+          box: box.drivers,
+          namespaceId,
+          kubernetesNamespace,
+          namespaceObject,
+          placedNamespace,
+          agentId: directBoxAgent.id,
+          revision: modelRevision,
+          core,
+        });
+        await withWorker(
+          box.drivers,
+          async () => {
+            await waitForReconcileWork(
+              directBoxAgent.id,
+              modelRevision.id,
+              "Strands Box model-only Agent to activate",
+            );
+          },
+          5,
+        );
+        await request(
+          "POST",
+          `${base}/agents/${directBoxAgent.id}/credential-sources/${nativeSource.id}/withdraw`,
+          undefined,
+          202,
+          box.app,
+        );
+        const modelOnly = await maintainBehindWithdrawal(
+          "model-only",
+          async () => ({ state: "failed" as const, code: "CREDENTIAL_SOURCE_VERSION_CHANGED" }),
+          undefined,
+          modelRevision,
+          false,
+        );
+        assert.notEqual(modelOnly.work?.reasonCode, "CREDENTIAL_SOURCE_VERSION_CHANGED");
+        await withWorker(
+          box.drivers,
+          async () => {
+            await request("POST", `${directAgentPath}/stop`, undefined, 202, box.app);
+            const stopped = await waitForStopWork(
+              directBoxAgent.id,
+              "Strands Box model-only Agent to stop",
+            );
+            assert.equal(stopped.state, "succeeded", stopped.reason_code ?? "");
+          },
+          5,
+        );
+        assert.equal(modelHarness.hasObject("Deployment", modelHarness.harnessName), false);
       },
     );
 
