@@ -25,16 +25,23 @@ type ResolveOverride = (secret: Secret) => SecretBackendRef;
 type SecretDriverCall =
   | { operation: "create"; identity: SecretIdentity; value: string }
   | { operation: "update"; secret: Secret; value: string }
+  | {
+      operation: "compareAndSwap";
+      secret: Secret;
+      expected: string;
+      value: string;
+    }
   | { operation: "delete"; secret: Secret }
+  | { operation: "withValue"; secret: Secret }
   | { operation: "resolve"; secret: Secret };
 
 interface SecretEntry {
-  backendRef: SecretBackendRef | undefined;
+  identity: SecretIdentity;
+  backendRef: SecretBackendRef;
   value: string;
 }
 
 interface TestSecretControls {
-  /** Only Namespace Secret calls. Never copy private custody values into the call log. */
   calls: SecretDriverCall[];
   setResolveOverride(next: ResolveOverride | undefined): void;
   valueFor(secret: SecretKey): string | undefined;
@@ -45,20 +52,19 @@ interface TestSecretControls {
 export function createTestSecretDriver(options: TestSecretDriverOptions = {}) {
   const entries = new Map<string, SecretEntry>();
   const calls: SecretDriverCall[] = [];
+  const privateEntries = new Map<string, string>();
   let resolveOverride: ResolveOverride | undefined;
 
-  function keyOf(secret: SecretKey | PrivateSecretRef): string {
-    return "installationId" in secret
-      ? JSON.stringify(["installation", secret.installationId, secret.id])
-      : JSON.stringify(["namespace", secret.namespaceId, secret.id]);
+  function keyOf(secret: SecretKey): string {
+    return `${secret.namespaceId}:${secret.id}`;
   }
 
-  function requireEntry(secret: Secret | PrivateSecretRef): SecretEntry {
-    const entry = entries.get(keyOf(secret));
+  function requireEntry(key: string, secret: Pick<Secret, "backendRef">): SecretEntry {
+    const entry = entries.get(key);
     if (entry === undefined) {
       throw new Error("Secret does not exist.");
     }
-    if ("backendRef" in secret && !isDeepStrictEqual(entry.backendRef, secret.backendRef)) {
+    if (!isDeepStrictEqual(entry.backendRef, secret.backendRef)) {
       throw new Error("Secret backend identity changed.");
     }
     return entry;
@@ -80,28 +86,47 @@ export function createTestSecretDriver(options: TestSecretDriverOptions = {}) {
     return structuredClone(value);
   }
 
-  async function create(identity: SecretIdentity, value: string): Promise<SecretBackendRef>;
-  async function create(ref: PrivateSecretRef, value: string): Promise<void>;
-  async function create(
-    identity: SecretIdentity | PrivateSecretRef,
-    value: string,
-  ): Promise<SecretBackendRef | void> {
-    if ("namespaceId" in identity) {
-      calls.push({ operation: "create", identity: clone(identity), value });
-      if (options.createError !== undefined) {
-        throw options.createError;
-      }
-    }
-    const key = keyOf(identity);
-    if (entries.has(key)) {
-      throw new Error("Secret already exists.");
-    }
-    const backendRef = "namespaceId" in identity ? backendRefFor(identity) : undefined;
-    entries.set(key, { backendRef, value });
-    return clone(backendRef);
-  }
+  const privateKey = (ref: PrivateSecretRef) => JSON.stringify([ref.installationId, ref.id]);
 
   const driver = {
+    privateSecrets: {
+      async create(ref, value) {
+        const key = privateKey(ref);
+        if (privateEntries.has(key)) {
+          throw new Error("Installation Secret already exists.");
+        }
+        privateEntries.set(key, value);
+      },
+      async update(ref, value) {
+        const key = privateKey(ref);
+        if (!privateEntries.has(key)) {
+          throw new Error("Installation Secret does not exist.");
+        }
+        privateEntries.set(key, value);
+      },
+      async compareAndSwap(ref, expected, value) {
+        const key = privateKey(ref);
+        const current = privateEntries.get(key);
+        if (current === undefined) {
+          throw new Error("Installation Secret does not exist.");
+        }
+        if (current !== expected) {
+          return false;
+        }
+        privateEntries.set(key, value);
+        return true;
+      },
+      async withValue<T>(ref: PrivateSecretRef, use: (value: string) => Promise<T>): Promise<T> {
+        const value = privateEntries.get(privateKey(ref));
+        if (value === undefined) {
+          throw new Error("Installation Secret does not exist.");
+        }
+        return use(value);
+      },
+      async delete(ref) {
+        privateEntries.delete(privateKey(ref));
+      },
+    },
     id: options.id ?? "secret-test",
     capability: "secret",
     implementation: "test-passive-secret-storage",
@@ -115,39 +140,64 @@ export function createTestSecretDriver(options: TestSecretDriverOptions = {}) {
     has(secret) {
       return entries.has(keyOf(secret));
     },
-    create,
-    async update(secret, value) {
-      if ("namespaceId" in secret) {
-        calls.push({ operation: "update", secret: clone(secret), value });
-        if (options.updateError !== undefined) {
-          throw options.updateError;
-        }
+    async create(identity, value) {
+      calls.push({ operation: "create", identity: clone(identity), value });
+      if (options.createError !== undefined) {
+        throw options.createError;
       }
-      requireEntry(secret).value = value;
+      const key = keyOf(identity);
+      if (entries.has(key)) {
+        throw new Error("Secret already exists.");
+      }
+      const backendRef = backendRefFor(identity);
+      entries.set(key, { identity: clone(identity), backendRef, value });
+      return clone(backendRef);
+    },
+    async update(secret, value) {
+      calls.push({ operation: "update", secret: clone(secret), value });
+      if (options.updateError !== undefined) {
+        throw options.updateError;
+      }
+      const key = keyOf(secret);
+      const entry = requireEntry(key, secret);
+      entries.set(key, { ...entry, value });
     },
     async compareAndSwap(secret, expected, value) {
-      const entry = requireEntry(secret);
+      calls.push({
+        operation: "compareAndSwap",
+        secret: clone(secret),
+        expected,
+        value,
+      });
+      if (options.updateError !== undefined) {
+        throw options.updateError;
+      }
+      const key = keyOf(secret);
+      const entry = requireEntry(key, secret);
       if (entry.value !== expected) {
         return false;
       }
-      entry.value = value;
+      entries.set(key, { ...entry, value });
       return true;
     },
     async delete(secret) {
-      if ("namespaceId" in secret) {
-        calls.push({ operation: "delete", secret: clone(secret) });
-        if (options.deleteError !== undefined) {
-          throw options.deleteError;
-        }
+      calls.push({ operation: "delete", secret: clone(secret) });
+      if (options.deleteError !== undefined) {
+        throw options.deleteError;
       }
       const key = keyOf(secret);
       if (entries.has(key)) {
-        requireEntry(secret);
+        requireEntry(key, secret);
         entries.delete(key);
       }
     },
-    async withValue<T>(secret: PrivateSecretRef, use: (value: string) => Promise<T>): Promise<T> {
-      return use(requireEntry(secret).value);
+    async withValue<T>(secret: Secret, use: (value: string) => Promise<T>): Promise<T> {
+      calls.push({ operation: "withValue", secret: clone(secret) });
+      const entry = entries.get(keyOf(secret));
+      if (entry === undefined || !isDeepStrictEqual(entry.backendRef, secret.backendRef)) {
+        throw new Error("Secret backend is unavailable.");
+      }
+      return use(entry.value);
     },
     async resolve(secret) {
       calls.push({ operation: "resolve", secret: clone(secret) });
@@ -157,8 +207,8 @@ export function createTestSecretDriver(options: TestSecretDriverOptions = {}) {
       if (resolveOverride !== undefined) {
         return clone(resolveOverride(secret));
       }
-      requireEntry(secret);
-      return clone(secret.backendRef);
+      const entry = requireEntry(keyOf(secret), secret);
+      return clone(entry.backendRef);
     },
   } satisfies SecretDriver & TestSecretControls;
 

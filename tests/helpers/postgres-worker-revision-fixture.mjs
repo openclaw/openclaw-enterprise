@@ -212,7 +212,6 @@ export async function disposeStep(step, limitMs, work) {
 export function createWorkerRevisionFixtures(
   testFile,
   {
-    lane = "postgres-application",
     exitGraceMs: graceMs = abandonedExitGraceMs,
     exitBackstopMs: backstopMs = abandonedExitBackstopMs,
   } = {},
@@ -249,7 +248,7 @@ export function createWorkerRevisionFixtures(
       "Worker tests copy the database prepared for their file; see docs/testing/postgresql.md.",
     );
     const prepared = await prepareFile({
-      lane,
+      lane: "postgres-application",
       file: fileURLToPath(testFile),
       statePath: process.env.OPENCLAW_ENTERPRISE_CI_STATE,
       template: process.env.OCC_TEST_DATABASE_URL,

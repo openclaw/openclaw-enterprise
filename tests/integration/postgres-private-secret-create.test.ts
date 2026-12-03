@@ -100,6 +100,7 @@ async function fixture(t: TestContext, transportUrl = databaseUrl) {
   controller.registerDriver(iam);
   controller.selectDriver("iam", iam.id);
   const { core, driver } = useInstallationSecretDriver(controller);
+  assert.ok(driver.privateSecrets);
   const instanceId = await controller.activateTokenServiceInstance(
     "private-client-token-service",
     "private-client-store",
@@ -107,7 +108,7 @@ async function fixture(t: TestContext, transportUrl = databaseUrl) {
   const owner = new OCCTokenServiceDriver(
     "private-client-token-service",
     installation.id,
-    driver,
+    driver.privateSecrets,
     instanceId,
     state,
   );
@@ -700,6 +701,7 @@ test(
       await f.controller.withOAuthClientSecret(client, async (value) => value === replacement),
       true,
     );
+    assert.equal(f.core.calls.deleteNamespacedSecret, 0);
     const listed = await f.inject("GET", "/credential-clients");
     assert.equal(
       listed.body.includes(input.clientSecret) ||
@@ -710,19 +712,6 @@ test(
     assert.equal((await f.inject("DELETE", "/connection-templates/" + templateId)).statusCode, 204);
     assert.equal((await f.inject("DELETE", "/credential-clients/" + client.id)).statusCode, 204);
     await f.absentFromPublic(replacement, input.clientId);
-
-    // A retired Client can lose ownership of the object at its address.
-    // Keep the cleanup record and leave the foreign value untouched.
-    const [stored] = f.core.secrets.values();
-    const annotations = stored?.metadata.annotations;
-    assert.ok(annotations);
-    annotations["openclaw.dev/secret-driver-id"] = "another-driver";
-    await f.due(input.clientId);
-    await f.recovered.cleanupCredentialClients();
-    assert.equal(f.core.calls.deleteNamespacedSecret, 0);
-    assert.equal((await f.row(input.clientId))?.due, false);
-
-    annotations["openclaw.dev/secret-driver-id"] = f.driver.id;
     await f.due(input.clientId);
     await f.recovered.cleanupCredentialClients();
     assert.equal(await f.row(input.clientId), undefined);

@@ -49,38 +49,47 @@ To reuse more settings, add fields from the [Preset contract](../../reference/pr
 
 ## Use the Slack team example
 
-The [Slack team Preset](../../../deploy/examples/slack-team-preset.json) uses a
-model Credential Source for dedicated Codex. The Gateway receives the Slack
-app and bot tokens from two separate Sources.
+The [Slack team Preset](../../../deploy/examples/slack-team-preset.json) supplies
+settings for an OpenClaw gateway, dedicated Codex execution, and a mention-only
+Slack channel.
+It targets an Installation with Kubernetes Compute and Namespace Secrets. From
+the repository root, use `--data-binary @deploy/examples/slack-team-preset.json`
+in the creation request above. Then choose **slack-team** in the console.
 
-Use Kubernetes Compute with a compatible Sandbox and Credential Proxy.
-Follow the [Slack setup guide](../integrations/slack.md) to prepare the app,
-runtime images, and managed channel egress. You and the Agent need
-`credential_source:operate` on each Source at deployment. See
-[Source grants](../../reference/credential-sources.md#bind-a-source-to-an-agent)
-for when OCC can grant the Agent access.
-
-From the repository root, use `--data-binary @deploy/examples/slack-team-preset.json`
-in the creation request above. Choose **slack-team** in the Console and supply
-these values.
+Fill the Preset variables with:
 
 - A unique Agent name and the current Namespace ID.
-- A model ID without the `codex/` prefix. The template adds the prefix.
-- Three Source IDs from that Namespace. Use a ready model Source compatible
-  with Codex and ready static Sources for the Slack app and bot tokens. Never
-  paste credential values into the Preset.
+- A model supported by your installed Codex runtime and model credential,
+  without a provider prefix; the template adds `codex/`.
+- The model API-key Secret ID and ready static Credential Source IDs for the
+  Slack app and bot tokens, all in that Namespace. Enter IDs, never credential values.
 - The owner's Slack user ID, a channel ID where the bot is already invited,
   and an IANA timezone. The timezone defaults to `UTC`.
 
-The Preset writes the Slack IDs directly into Configuration. The Agent responds
-only when the owner mentions it in that channel. Direct messages and bot
-messages are disabled. Edit the copied Configuration to admit other users.
-Codex starts with a read-only sandbox and on-request approval.
+Configure the Installation's [managed channel egress](../../reference/drivers/kubernetes-compute/channel-egress.md)
+and use compatible gateway, Codex plugin, and Codex app-server images before deployment.
 
+The owner is initially the only allowed channel user. DMs and bot messages are
+disabled, and channel messages require a mention. Review the copied Configuration
+to admit other users. Codex starts with the console's read-only sandbox and
+on-request approval policy. Model credentials go only to Codex; Slack credentials
+go only to the gateway.
+
+**Create Agent** starts first-time provisioning on supported Dedicated runtimes,
+including transport credentials and access to the selected Secrets. If the console
+saves an ordinary draft instead, complete [transport credentials and deployment](../../reference/console/create-and-deploy.md#initial-runtime-credentials)
+and grant the Agent access through
+[Namespace IAM](../../reference/authorization.md#manage-namespace-policy).
 Kubernetes Compute supplies trusted-proxy authentication from the Installation
-settings. The template references the generated Gateway password through
-`OPENCLAW_GATEWAY_PASSWORD`. After deployment, verify a Slack reply and
-workspace access on your runtime.
+settings. The template references its generated gateway password through
+`OPENCLAW_GATEWAY_PASSWORD`; it does not supply credential values.
+The Preset does not create Secrets, Slack apps, infrastructure, or account
+enrollment. It relies on OCE's workspace routing and leaves additional plugins,
+embedding-backed memory, and scheduling configuration to the operator.
+
+Local template rendering passes, but this example has no live deployment or Slack
+acceptance result. Verify an actual reply and workspace access on your
+selected runtime before relying on it.
 
 ## Use it in the console
 
@@ -98,7 +107,7 @@ workspace access on your runtime.
    To create an Agent without a saved setup, select **Start without Preset** instead.
 3. Review the model, execution mode, native Configuration JSON, authentication,
    plugin selections, and workspace files under Advanced settings. Configure Slack
-   Credential Sources in its channel drawer. Edit any copied setting and fill
+   Secrets in its channel drawer. Edit any copied setting and fill
    missing values. Enter credentials only in password variables or credential
    fields; never in ordinary variables or native JSON.
 4. Select **Create Agent**. Supported Dedicated runtimes start first-time

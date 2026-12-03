@@ -9,7 +9,7 @@ import {
   type Agent,
   type AgentRevision,
   type ComputeDriver,
-  type SecretDriver,
+  type PrivateSecretStore,
   type StoredCredentialSource,
   type TokenServiceDriver,
 } from "@openclaw-enterprise/contracts";
@@ -43,38 +43,28 @@ import { emitOccLogEvent, type OccLogger } from "../logging.ts";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-/** OpenShell operator access qualifies Gateway bindings and Slack, not Envoy delivery. */
-export function gatewayStartupSourceDelivery(drivers: InstallationRuntimeDrivers | undefined) {
-  return (
-    compute: ComputeDriver,
-    owner: TokenServiceDriver,
-    destination: "gateway" | "network_proxy" = "gateway",
-  ): boolean => {
-    const selection = drivers?.installation.drivers.token_service;
-    if (
-      compute !== drivers?.computeDriver ||
-      !(compute instanceof KubernetesComputeDriver) ||
-      owner.id !== selection?.id ||
-      owner.implementation !== selection.implementation
-    ) {
-      return false;
-    }
-    return (
-      owner instanceof OCCTokenServiceDriver ||
-      (destination === "gateway" &&
-        owner instanceof OpenShellTokenServiceDriver &&
-        drivers.openShellTokenServiceBackend?.client.operatorConfigured === true)
-    );
-  };
+/** Current composition qualification; other owners and Compute transports require separate proof. */
+export function gatewayStartupSourceDelivery(
+  drivers: InstallationRuntimeDrivers | undefined,
+): (compute: ComputeDriver, owner: TokenServiceDriver) => boolean {
+  return (compute, owner) =>
+    drivers !== undefined &&
+    compute === drivers.computeDriver &&
+    compute instanceof KubernetesComputeDriver &&
+    owner instanceof OCCTokenServiceDriver &&
+    owner.id === drivers.installation.drivers.token_service?.id &&
+    drivers.installation.drivers.token_service?.implementation ===
+      OCCTokenServiceDriver.implementation;
 }
 
-/** The marker identifies the selected Secret Driver's credential storage. */
+/** The marker belongs to the selected Secret Driver's private store ownership. */
 async function credentialStoreIdentity(
-  store: SecretDriver,
+  store: PrivateSecretStore,
   installationId: string,
+  secretDriverId: string,
   role: "api" | "worker",
 ): Promise<string> {
-  const ref = { installationId, id: `token-service-store-identity:${store.id}` };
+  const ref = { installationId, id: `token-service-store-identity:${secretDriverId}` };
   const read = () => store.withValue(ref, async (value) => value);
   let value: string;
   try {
@@ -153,9 +143,17 @@ export async function installTokenServiceDriver(
     controller.selectDriver("token_service", owner.id);
     return;
   }
-  const store = drivers.secretDriver;
+  const store = drivers.secretDriver.privateSecrets;
   const role = options.role ?? "api";
-  const storeIdentity = await credentialStoreIdentity(store, controller.installation.id, role);
+  if (!store) {
+    throw new Error("The OCC TokenService requires a private credential store.");
+  }
+  const storeIdentity = await credentialStoreIdentity(
+    store,
+    controller.installation.id,
+    drivers.secretDriver.id,
+    role,
+  );
   const instanceId = await controller.activateTokenServiceInstance(selection.id, storeIdentity);
   const owner: OCCTokenServiceDriver = new OCCTokenServiceDriver(
     selection.id,

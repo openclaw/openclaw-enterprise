@@ -6,11 +6,13 @@ kind: reference/driver
 
 ## Overview
 
-`SecretDriver` is the storage backend for OCC TokenService and existing
-Namespace Secrets. OpenClaw Control Plane (OCC) owns the resource IDs,
-authorization, and metadata that the API returns. The Driver verifies that
-stored material belongs to the exact owner before it allows access. Compute
-owns the separate workload delivery copies.
+`SecretDriver` stores secret values for an OpenClaw Namespace and validates the
+backend references used to deliver them. OpenClaw Control Plane (OCC) owns the
+Secret ID, Namespace, authorization, references, and public metadata. The Driver
+owns backend storage and must verify that stored material still belongs to the
+requested Secret. Compute delivers workload projections. OCC returns only Secret
+metadata to API readers. Trusted server-side operations can read the current
+value through the selected Secret Driver.
 
 Trusted Installation YAML requires the bundled Kubernetes implementation,
 including when Compute is SSH; delivery to SSH hosts is unsupported. Default
@@ -19,27 +21,28 @@ Compose without Installation YAML selects no Secret Driver. See
 
 ## Interface
 
-The [shared interface](../../../packages/contracts/src/drivers/secret/index.ts)
-serves OCC TokenService and Namespace Secret bindings. TokenService uses
-`create`, `withValue`, `update`, `compareAndSwap` and `delete` directly.
-Only TokenService addresses support the value callback and conditional
-replacement. Only Namespace Secrets support projection and the legacy
-versioned read.
+The [shared interface](../../../packages/contracts/src/drivers/secret/index.ts) requires four
+storage and projection methods and optionally supports transient server-side use.
 
 | Method                                    | Contract                                                                                                                            |
 | ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `create(identity, value)`                 | Store the value at the supplied owner address. A Namespace Secret registration also returns a backend reference.                    |
+| `create(identity, value)`                 | Store the value for OCC's `{ id, namespaceId, name }` and return a safe backend reference.                                          |
 | `update(secret, value)`                   | Replace the value at the stored, owned backend identity. Returns no value and does not report delivery.                             |
 | `delete(secret)`                          | Remove only the backend object belonging to this Secret. Returns no value.                                                          |
 | `resolve(secret)`                         | Check live ownership and return only the reference safe to use for projection. Never return the value or substitute another object. |
-| `compareAndSwap(secret, expected, value)` | Atomically replace a matching value. Return false if it differs or a concurrent write wins.                                         |
-| `withValue(secret, use)`                  | Verify ownership, pass the current value to the trusted callback, and return its result.                                            |
-| `readCredentialInput(input)`              | Optional. Legacy egress requires the authoritative Namespace Secret value and its version.                                          |
+| `compareAndSwap(secret, expected, value)` | Optional. Replace the value only if it matches the expected value. Return false on mismatch.                                        |
+| `withValue(secret, use)`                  | Optional. Verify ownership, pass the current value to the trusted callback, and return its result.                                  |
+| `readCredentialInput(input)`              | Optional. Required for protected static sources. Read the authoritative value and its version from the owned Secret.                |
 
 The current `SecretBackendRef` contains `namespaceName`, `name`, `key`, and
 `uid`; these are internal metadata, never caller-selected locations. The public
 `SecretMetadata` contains only `id`, `namespaceId`, `name`, and a platform `ref`.
 OCC rejects empty values, NUL, invalid text, and values above 65,536 UTF-8 bytes.
+
+OCC can use optional `withValue` for trusted operations on a Namespace Secret.
+Active Slack credential validation and directory lookup use ready static
+Credential Sources in the same Namespace. Managed model and Plugin credentials
+use the separate TokenService custody path.
 
 For `readCredentialInput`, [`CredentialInputRead`](../../../packages/contracts/src/drivers/credential-proxy/index.ts)
 supplies the stored `secret`, `retention: "none"`, and a `lifetime`. Honor its
@@ -49,19 +52,7 @@ optional `expiresAt`. Read each value from the authoritative store without
 caching it. Kubernetes verifies the stored UID and returns the object's
 `resourceVersion` as the version.
 
-### Source and Client storage
-
-OCC TokenService supplies an Installation ID and a stable address for each
-[Source](../credential-sources.md) or [Client](../connection-templates.md).
-The address identifies the TokenService instance and the exact owner, including
-its Namespace when it has one. Kubernetes keeps these values in the
-[Installation storage namespace](kubernetes-secret.md#tokenservice-private-custody).
-This placement gives no Namespace Secret caller access to them.
-
-The API creates or reads the store identity marker. The Worker reads it at
-startup. Keep this marker and the existing addresses when updating the Driver.
-Compare-and-swap protects OAuth rotation. On cleanup, verify ownership even
-when a create response was lost. An absent value completes a deletion retry.
+The optional `privateSecrets` store holds [TokenService Sources](../credential-sources.md) and [credential client secrets](../connection-templates.md). OCC supplies the Installation ID and an opaque address for the resource and its owner. The Driver creates, replaces, reads and deletes that value. Compare-and-swap fences OAuth grant replacement. An absent value counts as deleted, so the Worker can finish an interrupted retirement. Namespace Secret APIs and workload projections cannot access this material.
 
 ## IAM
 
@@ -83,16 +74,15 @@ Credential Source in the same Namespace. OCC checks the target create or update
 permission and exact Source `operate`, then rechecks permissions and Source
 readiness before giving the token to the Channel Driver. The result never
 contains the token. See [Agent channel directory lookup](../../flows/agent-channel-directory.md).
-
 Backend permissions and encryption remain the operator's responsibility. See
 [Secret binding permissions](../configuration/secrets.md) and [authorization](../authorization.md).
 
 ## Lifecycle
 
-Startup constructs the selected Driver from trusted configuration. Shutting
-down the process leaves stored values intact. To create or update a Namespace
-Secret, OCC requires a ready Namespace. Projection also requires the tenant
-infrastructure to be ready.
+Startup constructs the selected Driver from trusted configuration. The shared
+interface has no initializer or destructor; process shutdown does not delete
+Secrets. OCC requires a ready Namespace for creation and updates; the current
+projection path also requires the tenant infrastructure to be ready.
 
 On creation, the Driver writes the value and OCC stores the returned identity.
 OCC registers backend deletion for a known failed transaction; it does not do

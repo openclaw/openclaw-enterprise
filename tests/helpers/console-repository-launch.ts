@@ -228,6 +228,7 @@ export async function createConsoleRepositoryLaunchFixture(
   });
   await fixture.bootstrap("Repository demo");
   if (gatewaySources) {
+    assert.ok(secretDriver.privateSecrets);
     const instanceId = await fixture.controller.activateTokenServiceInstance(
       tokenServiceId,
       randomUUID(),
@@ -235,7 +236,7 @@ export async function createConsoleRepositoryLaunchFixture(
     const owner = new OCCTokenServiceDriver(
       tokenServiceId,
       fixture.controller.installation.id,
-      secretDriver,
+      secretDriver.privateSecrets,
       instanceId,
       storage,
     );

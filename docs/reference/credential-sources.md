@@ -8,7 +8,7 @@ reads use separate Sandbox network access and return the upstream response; they
 do not need a Source. The older [protected metadata Source](credential-sources/protected-repository-metadata.md)
 is deprecated and retired from Credential Design 1.0, pending code removal.
 [Runtime Secret placement](drivers/kubernetes-compute/storage-and-credentials.md#runtime-credentials)
-covers Channel and Gateway Secret delivery. [Configuration secret bindings](configuration/secrets.md#secret-bindings) can also deliver a ready static Source to a dedicated Kubernetes Gateway independently of any Proxy binding. Use OCC TokenService or the [OpenShell development preview](drivers/kubernetes-compute/gateway-credentials.md#openshell-development-preview).
+covers Channel and Gateway Secret delivery. An authorized caller can also select a ready static OCC-owned Source for a dedicated Kubernetes Gateway through [Configuration secret bindings](configuration/secrets.md#secret-bindings), independently of any Proxy binding.
 
 <a id="intended-credential-flow"></a>
 

@@ -47,9 +47,7 @@ interface DeploymentRequestDependencies {
     ReturnType<typeof createConfigurationOperations>,
     "configurationIdentity"
   >;
-  readonly admitDeployment: ReturnType<
-    typeof createAgentDeploymentAdmission
-  >["admitAgentDeployment"];
+  readonly admitDeployment: ReturnType<typeof createAgentDeploymentAdmission>;
 }
 
 function createDeploymentRequests(dependencies: DeploymentRequestDependencies) {
@@ -293,19 +291,15 @@ export function createAgentDeploymentOperations(
   installationId: string,
   dependencies: AgentDeploymentDependencies,
 ) {
-  const { admitAgentDeployment, validateProvisioningModel } =
-    createAgentDeploymentAdmission(dependencies);
+  const admitDeployment = createAgentDeploymentAdmission(dependencies);
   const { authority, channels, configuration, selectedCompute, transactions } = dependencies;
-  return {
-    ...createDeploymentRequests({
-      installationId,
-      authority,
-      transactions,
-      channels,
-      selectedCompute,
-      configuration,
-      admitDeployment: admitAgentDeployment,
-    }),
-    validateProvisioningModel,
-  };
+  return createDeploymentRequests({
+    installationId,
+    authority,
+    transactions,
+    channels,
+    selectedCompute,
+    configuration,
+    admitDeployment,
+  });
 }

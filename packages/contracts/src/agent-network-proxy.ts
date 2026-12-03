@@ -1,11 +1,7 @@
-import { CREDENTIAL_SOURCE_ID_PATTERN } from "./api/plain-text.ts";
-
-const credentialSourceIdPattern = new RegExp(CREDENTIAL_SOURCE_ID_PATTERN, "u");
-
 /** An Agent's Gateway-channel-only upstream proxy selection. */
 export interface AgentNetworkProxy {
   readonly url: string;
-  readonly credentialSourceId?: string;
+  readonly credentialSecretId?: string;
 }
 
 function hasControlCharacter(value: string, includeSpace = false): boolean {
@@ -38,9 +34,6 @@ export function normalizeAgentNetworkProxy(value: unknown): Readonly<AgentNetwor
     throw new Error("Invalid Network proxy selection.");
   }
   const selection = value as Record<string, unknown>;
-  if (Object.keys(selection).some((key) => key !== "url" && key !== "credentialSourceId")) {
-    throw new Error("Invalid Network proxy selection.");
-  }
   const input = selection.url;
   if (
     typeof input !== "string" ||
@@ -75,16 +68,15 @@ export function normalizeAgentNetworkProxy(value: unknown): Readonly<AgentNetwor
     );
   }
   if (
-    selection.credentialSourceId !== undefined &&
-    (typeof selection.credentialSourceId !== "string" ||
-      !credentialSourceIdPattern.test(selection.credentialSourceId))
+    selection.credentialSecretId !== undefined &&
+    (typeof selection.credentialSecretId !== "string" || !selection.credentialSecretId)
   ) {
-    throw new Error("Invalid Network proxy Credential Source reference.");
+    throw new Error("Invalid Network proxy credential Secret reference.");
   }
   return Object.freeze({
     url: parsed.origin,
-    ...(selection.credentialSourceId === undefined
+    ...(selection.credentialSecretId === undefined
       ? {}
-      : { credentialSourceId: selection.credentialSourceId }),
+      : { credentialSecretId: selection.credentialSecretId }),
   });
 }

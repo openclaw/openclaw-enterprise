@@ -121,7 +121,7 @@ test(
     const second = await createPostgresAgentApp(t, options);
     await first.controller.applyIAMConfiguration();
     const storeIdentity = randomUUID();
-    await secretDriver.create(
+    await secretDriver.privateSecrets.create(
       {
         installationId: first.controller.installation.id,
         id: `token-service-store-identity:${secretDriver.id}`,
@@ -145,13 +145,13 @@ test(
       const owner = new OCCTokenServiceDriver(
         "device-oauth-owner",
         controller.installation.id,
-        secretDriver,
+        secretDriver.privateSecrets,
         current,
         state,
         undefined,
         new OAuthAccountTokens(
           state,
-          secretDriver,
+          secretDriver.privateSecrets,
           controller.resolveConnectionClient.bind(controller),
           refreshCodexOAuthGrant,
         ),
@@ -246,9 +246,7 @@ test(
       assert.equal(result.rowCount, 1);
       return result.rows[0];
     }
-    const creates = t.mock.method(secretDriver, "create");
-    const privateCreates = () =>
-      creates.mock.calls.filter((call) => "installationId" in call.arguments[0]).length;
+    const privateCreates = t.mock.method(secretDriver.privateSecrets, "create");
     const { id, userCode, verificationUrl } = await start();
     const pending = await row(id);
     assert.equal(pending.device_source_id, null, "pending login has no Source result");
@@ -261,7 +259,7 @@ test(
       0,
       "starting device login creates no Source",
     );
-    assert.equal(privateCreates(), 0, "pending login creates no private custody");
+    assert.equal(privateCreates.mock.callCount(), 0, "pending login creates no private custody");
     assert.equal(secretDriver.calls.length, 0, "pending login creates no tenant Secret");
     assert.equal(
       pending.duplicated_source,
@@ -488,13 +486,13 @@ test(
     assert.equal(abandonedRow.encrypted_challenge, null);
     const expired = await second.inject("POST", `${path}/${abandoned}/poll`, {});
     assert.equal(expired.statusCode, 409, expired.body);
-    assert.ok(privateCreates() > 0, "successful OAuth grant enters private custody");
+    assert.ok(privateCreates.mock.callCount() > 0, "successful OAuth grant enters private custody");
     const readyCustody = await first.state.read((view) =>
       view.oauthCredentials.findTokenCustody(namespaceId, ready.device_source_id),
     );
     assert.ok(readyCustody);
     assert.equal(
-      await secretDriver.withValue(readyCustody.secret, async (value) =>
+      await secretDriver.privateSecrets.withValue(readyCustody.secret, async (value) =>
         value.includes("CODE-12345"),
       ),
       false,
@@ -509,7 +507,7 @@ test(
     );
     assert.equal(deleted.statusCode, 204, deleted.body);
     await assert.rejects(
-      secretDriver.withValue(readyCustody.secret, async () => true),
+      secretDriver.privateSecrets.withValue(readyCustody.secret, async () => true),
       { message: /Secret does not exist\./u },
       "deleting a new OAuth Source removes its private grant from custody",
     );
@@ -727,7 +725,10 @@ test(
         ),
         custody,
       );
-      assert.equal(await secretDriver.withValue(custodySecret, async () => true), true);
+      assert.equal(
+        await secretDriver.privateSecrets.withValue(custodySecret, async () => true),
+        true,
+      );
     }
     await assertReferencedSourceRetained();
 

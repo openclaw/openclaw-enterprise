@@ -387,10 +387,6 @@ test("one-off checks original Harness overrides before stopping any Agent", asyn
     `${prefix}_00000000-0000-4000-8000-00000000000${digit}`;
   const namespaceId = id("ns", 1);
   const installationId = id("ins", 2);
-  const envBinding = (kind: "secret" | "credential_source", id: string) => ({
-    source: { kind, namespaceId, id },
-    delivery: { type: "env" },
-  });
 
   async function lifecycleFixture(
     t: TestContext,
@@ -564,31 +560,34 @@ test("one-off checks original Harness overrides before stopping any Agent", asyn
     async (t) => {
       const f = await lifecycleFixture(t);
       const [first, second] = f.targets;
-      // Retired selections in a dormant account do not affect the upgrade.
-      // Active Slack sender and channel selections use literal IDs.
+      // The upgrade retires active Slack credential bindings. An ordinary policy
+      // setting and a dormant account may retain their existing Secret bindings.
       first.configuration.values.channels = {
         slack: {
           enabled: true,
           appToken: "${SLACK_APP}",
           botToken: { source: "env", id: "SLACK_BOT" },
           replyToMode: "${SLACK_REPLY_MODE}",
-          allowFrom: ["U0123ABCDEF"],
-          channels: { C0123ABCDEF: { users: ["U0123ABCDEF"] } },
-          accounts: {
-            paused: {
-              enabled: false,
-              signingSecret: "${PAUSED_SLACK_SIGNING}",
-              allowFrom: ["${PAUSED_SLACK_SENDERS}"],
-            },
-          },
+          accounts: { paused: { enabled: false, signingSecret: "${PAUSED_SLACK_SIGNING}" } },
         },
       };
       Object.assign(first.configuration.secretBindings, {
-        SLACK_APP: envBinding("credential_source", id("cs", 5)),
-        SLACK_BOT: envBinding("credential_source", id("cs", 6)),
-        SLACK_REPLY_MODE: envBinding("secret", id("sec", 8)),
-        PAUSED_SLACK_SIGNING: envBinding("secret", id("sec", 9)),
-        PAUSED_SLACK_SENDERS: envBinding("secret", id("sec", 1)),
+        SLACK_APP: {
+          source: { kind: "credential_source", namespaceId, id: id("cs", 5) },
+          delivery: { type: "env" },
+        },
+        SLACK_BOT: {
+          source: { kind: "credential_source", namespaceId, id: id("cs", 6) },
+          delivery: { type: "env" },
+        },
+        SLACK_REPLY_MODE: {
+          source: { kind: "secret", namespaceId, id: id("sec", 8) },
+          delivery: { type: "env" },
+        },
+        PAUSED_SLACK_SIGNING: {
+          source: { kind: "secret", namespaceId, id: id("sec", 9) },
+          delivery: { type: "env" },
+        },
       });
       await f.run("stop");
       await f.run("deploy");
@@ -622,43 +621,16 @@ test("one-off checks original Harness overrides before stopping any Agent", asyn
     later.configuration.values = {
       channels: { slack: { enabled: true, botToken: { source: "env", id: "SLACK_BOT" } } },
     };
-    later.configuration.secretBindings.SLACK_BOT = envBinding("secret", id("sec", 8));
+    later.configuration.secretBindings.SLACK_BOT = {
+      source: { kind: "secret", namespaceId, id: id("sec", 8) },
+      delivery: { type: "env" },
+    };
     await assert.rejects(f.run("stop"), /public Namespace Secret.*recreate.*Credential Sources/);
     assert.equal(
       f.requests.some((wire) => wire.startsWith("POST")),
       false,
     );
     assert.ok(f.requests.includes(later.configurationRead));
-    const journal = JSON.parse(await readFile(f.journal, "utf8"));
-    assert.ok(journal.targets.every((target: { stop: string }) => target.stop === "unsent"));
-  });
-
-  await t.test("a later Slack policy reference refuses before any Agent Stop", async (t) => {
-    const f = await lifecycleFixture(t);
-    const [, later] = f.targets;
-    // Tokens have already moved to Sources. The old controller still accepts a
-    // public Secret binding for a policy selection that the destination will refuse.
-    later.configuration.values = {
-      channels: {
-        slack: {
-          enabled: true,
-          appToken: "${SLACK_APP}",
-          botToken: { source: "env", id: "SLACK_BOT" },
-          accounts: { support: { enabled: true, allowFrom: ["${SUPPORT_SENDERS}"] } },
-        },
-      },
-    };
-    Object.assign(later.configuration.secretBindings, {
-      SLACK_APP: envBinding("credential_source", id("cs", 5)),
-      SLACK_BOT: envBinding("credential_source", id("cs", 6)),
-      SUPPORT_SENDERS: envBinding("secret", id("sec", 8)),
-    });
-    await assert.rejects(
-      f.run("stop"),
-      /channels\.slack\.accounts\.support\.allowFrom\[0\].*literal Slack user IDs/,
-    );
-    assert.ok(f.requests.includes(later.configurationRead));
-    assert.ok(f.requests.every((wire) => wire.startsWith("GET ") && !wire.includes("/secrets")));
     const journal = JSON.parse(await readFile(f.journal, "utf8"));
     assert.ok(journal.targets.every((target: { stop: string }) => target.stop === "unsent"));
   });

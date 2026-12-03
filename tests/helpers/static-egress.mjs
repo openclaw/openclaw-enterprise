@@ -217,6 +217,18 @@ async function buildStaticEgressFixture(
     authentication: { mode: "kubeconfig", kubeconfigPath, context: "fixture" },
   });
 
+  const materialReads = { ordinary: 0, versioned: 0 };
+  for (const [method, counter] of [
+    ["withValue", "ordinary"],
+    ["readCredentialInput", "versioned"],
+  ]) {
+    const original = secretDriver[method].bind(secretDriver);
+    secretDriver[method] = (...args) => {
+      materialReads[counter] += 1;
+      return original(...args);
+    };
+  }
+
   const Gateway = grpc.loadPackageDefinition(loadGatewayDefinition()).openshell.v1.OpenShell;
   const gateway = new grpc.Server();
   const observed = {
@@ -570,6 +582,7 @@ async function buildStaticEgressFixture(
     profiles,
     gatewayRequests,
     providerRequests,
+    materialReads,
     egress,
     observed,
   };

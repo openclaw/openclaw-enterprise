@@ -9,20 +9,28 @@ export interface PrivateSecretRef {
   readonly id: string;
 }
 
-export interface SecretDriver extends Driver {
-  readonly capability: "secret";
-  // TODO: Remove the Namespace Secret inputs and projection after their last callers retire.
-  create(identity: SecretIdentity, value: string): Promise<SecretBackendRef>;
+export interface PrivateSecretStore {
   create(ref: PrivateSecretRef, value: string): Promise<void>;
-  update(secret: Secret | PrivateSecretRef, value: string): Promise<void>;
+  update(ref: PrivateSecretRef, value: string): Promise<void>;
+  /** Replace the exact current private value atomically. */
+  compareAndSwap(ref: PrivateSecretRef, expected: string, value: string): Promise<boolean>;
+  withValue<T>(ref: PrivateSecretRef, use: (value: string) => Promise<T>): Promise<T>;
+  /** Cleanup also works when create succeeded but the response was lost. */
+  delete(ref: PrivateSecretRef): Promise<void>;
+}
+
+export interface SecretDriver extends Driver {
+  readonly privateSecrets?: PrivateSecretStore;
+  readonly capability: "secret";
+  create(identity: SecretIdentity, value: string): Promise<SecretBackendRef>;
+  update(secret: Secret, value: string): Promise<void>;
   /** Replace an exact current value atomically. */
-  compareAndSwap(secret: PrivateSecretRef, expected: string, value: string): Promise<boolean>;
-  /** The private address also supports cleanup when create succeeded but its response was lost. */
-  delete(secret: Secret | PrivateSecretRef): Promise<void>;
+  compareAndSwap?(secret: Secret, expected: string, value: string): Promise<boolean>;
+  delete(secret: Secret): Promise<void>;
   /** Authoritative, versioned read confined to trusted credential resolution. */
   readCredentialInput?(input: CredentialInputRead): Promise<VersionedSecretValue>;
   /** Verify live exact ownership and return only safe projection identity. */
   resolve(secret: Secret): Promise<SecretBackendRef>;
   /** Verify live ownership and use the current value only within a transient server-side operation. */
-  withValue<T>(secret: PrivateSecretRef, use: (value: string) => Promise<T>): Promise<T>;
+  withValue?<T>(secret: Secret, use: (value: string) => Promise<T>): Promise<T>;
 }

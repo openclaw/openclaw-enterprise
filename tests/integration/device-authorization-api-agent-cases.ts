@@ -200,7 +200,10 @@ export function registerDeviceAuthorizationAgentCases(): void {
       ),
       custody,
     );
-    assert.equal(await fixture.secretDriver.withValue(custody.secret, async () => true), true);
+    assert.equal(
+      await fixture.secretDriver.privateSecrets.withValue(custody.secret, async () => true),
+      true,
+    );
     assertNoCredentials(fixture);
   });
 

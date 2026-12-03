@@ -15,12 +15,6 @@
       "expectedTests": [
         "OpenShell TokenService keeps managed Source material in the native Gateway through update and deletion"
       ]
-    },
-    {
-      "path": "tests/integration/postgres-openshell-token-service-gateway.test.ts",
-      "expectedTests": [
-        "the Worker stages the bound OpenShell Source for the admitted Gateway revision"
-      ]
     }
   ]
 }

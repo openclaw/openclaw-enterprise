@@ -201,9 +201,6 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 107 && completedCount > 107) {
     return "preCredentialRequestHeaders";
   }
-  if (count === 108 && completedCount > 108) {
-    return "preUpstreamProxyCredentialSources";
-  }
   if (count === completedCount) {
     return "completed";
   }
@@ -578,35 +575,6 @@ async function checkMigration0097(client, installedCount, targetCount) {
 }
 
 /**
- * @param {import("pg").PoolClient} client
- * @param {number} installedCount
- * @param {number} targetCount
- */
-async function checkMigration0109(client, installedCount, targetCount) {
-  // Only 0091 through 0108 store upstream proxy Namespace Secret selections.
-  if (installedCount < 91 || installedCount >= 109 || targetCount < 109) {
-    return;
-  }
-  const { rows } = await client.query(
-    `SELECT EXISTS (SELECT 1 FROM occ.agents WHERE network_proxy_secret_id IS NOT NULL)
-       OR EXISTS (SELECT 1 FROM occ.agent_revisions WHERE network_proxy_secret_id IS NOT NULL)
-       OR EXISTS (
-         SELECT 1 FROM occ.agent_provisioning_work
-         WHERE status IN ('queued', 'running') AND (plan->'networkProxy') ? 'credentialSecretId'
-       ) AS legacy_proxy_references`,
-  );
-  if (rows[0]?.legacy_proxy_references === true) {
-    throw Object.assign(
-      new Error(
-        "Migration 0109 is blocked by legacy authenticated Network proxy selections. " +
-          "Delete affected Agents and settle their outstanding provisioning work on the current controller before retrying the upgrade.",
-      ),
-      { code: "MIGRATION_LEGACY_PROXY_REFERENCES" },
-    );
-  }
-}
-
-/**
  * @param {Pick<import("pg").Pool, "connect">} pool
  * @param {{ checkOnly?: boolean; expectEmpty?: boolean; requireCurrent?: boolean; installationId?: string | undefined }} [options]
  */
@@ -677,12 +645,12 @@ export async function migrateWithHistory(
         );
       }
     }
-    // Check before stopping writers, while the old controller can still retire affected
-    // records. The SQL migrations repeat these checks atomically on apply.
+    // Check 0095 credential cutover and 0097 OAuth endpoint authority preconditions before
+    // stopping writers, while the old controller can still settle or revoke affected records.
+    // The 0095 and 0097 SQL transactions recheck atomically on apply.
     if (checkOnly) {
       await checkMigration0095(client, installedCount, migrations.length);
       await checkMigration0097(client, installedCount, migrations.length);
-      await checkMigration0109(client, installedCount, migrations.length);
     }
     if (!checkOnly) {
       if (history === "completed") {

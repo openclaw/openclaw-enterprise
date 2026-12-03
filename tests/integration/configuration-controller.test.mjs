@@ -2832,27 +2832,26 @@ test("Preset save refuses a model selection or apiKey off the primary model's pr
       const saved = await request(context.app, "POST", context.presets, { body: preset });
       assert.equal(saved.status, 201, `${file}: ${JSON.stringify(saved.body)}`);
       if (file.pathname.endsWith("/slack-team-preset.json")) {
-        const modelSourceId = `cs_${randomUUID()}`;
+        const modelSecretId = `sec_${randomUUID()}`;
         const slackAppSourceId = `cs_${randomUUID()}`;
         const slackBotSourceId = `cs_${randomUUID()}`;
-        // The Console renders model access separately from the Gateway's Slack bindings.
+        // Preview uses the same renderer as the Console. It must retain model Secret
+        // authentication while producing explicit Source delivery bindings for Slack.
         const preview = renderPresetTemplate(saved.body.data.template, {
           name: "Slack team",
           namespaceId: context.namespace.id,
           model: "gpt-5",
-          modelSourceId,
+          modelSecretId,
           slackAppSourceId,
           slackBotSourceId,
           slackOwnerId: "U0123456789",
           slackChannelId: "C0123456789",
         });
-        assert.deepEqual(preview.agent.harnessAuth, {
-          method: "credential_source",
-          sourceId: modelSourceId,
+        assert.deepEqual(preview.agent.harnessAuth.source, {
+          kind: "secret",
+          namespaceId: context.namespace.id,
+          id: modelSecretId,
         });
-        assert.deepEqual(preview.configuration.values.channels.slack.channels.C0123456789.users, [
-          "U0123456789",
-        ]);
         assert.deepEqual(preview.configuration.secretBindings, {
           SLACK_APP_TOKEN: {
             source: {
@@ -2873,7 +2872,7 @@ test("Preset save refuses a model selection or apiKey off the primary model's pr
         });
         // Preset save still refuses a Source paired with a Secret ID or a foreign Namespace.
         for (const [label, field, value] of [
-          ["wrong-id-kind", "id", `sec_${randomUUID()}`],
+          ["wrong-id-kind", "id", modelSecretId],
           ["foreign-namespace", "namespaceId", `ns_${randomUUID()}`],
         ]) {
           const invalid = structuredClone(preset);

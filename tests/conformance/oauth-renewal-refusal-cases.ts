@@ -31,10 +31,10 @@ export function registerOAuthRenewalRefusalCases(): void {
     assert.deepEqual((await service.observe(custody, t.signal, 0)).token, accepted);
 
     const stop = new AbortController();
-    const swap = driver.compareAndSwap.bind(driver);
+    const swap = driver.privateSecrets.compareAndSwap.bind(driver.privateSecrets);
     // Now cancel after the Secret Driver commits the claim, before the transport can send.
     t.mock.method(
-      driver,
+      driver.privateSecrets,
       "compareAndSwap",
       async (...args: Parameters<typeof swap>) => {
         const claimed = await swap(...args);
@@ -104,10 +104,13 @@ export function registerOAuthRenewalRefusalCases(): void {
     assert.equal(unavailable.mock.callCount(), 1);
     assert.equal(issuer.requests.length, 0);
     // Source metadata, not private token custody, chooses the registered client and endpoint.
-    const retryMaterial = await driver.withValue(custody.secret, async (value) => value);
+    const retryMaterial = await driver.privateSecrets.withValue(
+      custody.secret,
+      async (value) => value,
+    );
     const record = asRecord(JSON.parse(retryMaterial));
     assert.ok(record);
-    await driver.update(
+    await driver.privateSecrets.update(
       custody.secret,
       JSON.stringify({
         ...record,
@@ -136,7 +139,10 @@ export function registerOAuthRenewalRefusalCases(): void {
       (await worker.renew(custody, t.signal, resolveClient, refusedAgain.schedule.version)).state,
       "ready",
     );
-    const renewedMaterial = await driver.withValue(custody.secret, async (value) => value);
+    const renewedMaterial = await driver.privateSecrets.withValue(
+      custody.secret,
+      async (value) => value,
+    );
     assert.ok(!renewedMaterial.includes(currentSecret));
     // A definitive grant refusal is terminal, even with a working client credential.
     revoked = true;

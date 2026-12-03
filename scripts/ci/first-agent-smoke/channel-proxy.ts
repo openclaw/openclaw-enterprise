@@ -458,27 +458,34 @@ async function configureApiTrust(stack: SmokeStack, ca: string, smokeStep: Smoke
   );
 }
 
-async function grantSource(
+async function grantCredential(
   stack: SmokeStack,
   admission: CodexAdmission,
+  kind: "secret" | "credential_source",
   value: string,
   label: string,
 ) {
   const base = `/namespaces/${stack.namespaceId}`;
   const name = `smoke-${label}-${randomUUID()}`;
   const [credential, agent, role] = await Promise.all([
-    stack.api("POST", `${base}/credential-sources`, { name, type: "static", secret: value }),
+    kind === "secret"
+      ? stack.api("POST", `${base}/secrets`, { name, value })
+      : stack.api("POST", `${base}/credential-sources`, {
+          name,
+          type: "static",
+          secret: value,
+        }),
     stack.api("GET", `${base}/agents/${admission.agent.id}`),
     stack.api("POST", `${base}/iam/roles`, {
       name: `Smoke ${label} ${randomUUID()}`,
-      permissions: [{ action: "operate", resourceKind: "credential_source" }],
+      permissions: [{ action: "operate", resourceKind: kind }],
     }),
   ]);
   await stack.api("POST", `${base}/iam/access-bindings`, {
     subjectKind: "identity",
     subjectId: wireField(agent, "servicePrincipalId"),
     roleId: wireField(role, "id"),
-    resourceKind: "credential_source",
+    resourceKind: kind,
     resourceId: wireField(credential, "id"),
   });
   return { id: wireField(credential, "id") as string, ref: wireField(credential, "ref") };
@@ -503,9 +510,21 @@ async function enableSlack(
       values: unknown;
       secretBindings?: Record<string, unknown>;
     }>,
-    grantSource(stack, admission, `xapp-1-smoke-${suffix}`, `${suffix}-slack_app_token`),
-    grantSource(stack, admission, `xoxb-smoke-${suffix}`, `${suffix}-slack_bot_token`),
-    grantSource(stack, admission, proxy.authorization, `${suffix}-proxy`),
+    grantCredential(
+      stack,
+      admission,
+      "credential_source",
+      `xapp-1-smoke-${suffix}`,
+      `${suffix}-slack_app_token`,
+    ),
+    grantCredential(
+      stack,
+      admission,
+      "credential_source",
+      `xoxb-smoke-${suffix}`,
+      `${suffix}-slack_bot_token`,
+    ),
+    grantCredential(stack, admission, "secret", proxy.authorization, `${suffix}-proxy`),
   ]);
   const harnessPolicy = structuredClone(codexNetworkPolicy(configuration.values));
   const bindings = {
@@ -541,7 +560,7 @@ async function enableSlack(
       secretBindings: bindings,
     }),
     stack.api("PATCH", `${base}/agents/${admission.agent.id}`, {
-      networkProxy: { url: proxy.url, credentialSourceId: credential.id },
+      networkProxy: { url: proxy.url, credentialSecretId: credential.id },
     }),
   ]);
   return { credential, botSourceId: botSource.id, harnessPolicy };
@@ -978,11 +997,11 @@ export async function proveControlledChannelProxy(
 
     const base = `/namespaces/${stack.namespaceId}/agents/${a.agent.id}`;
     const [moved, runningRevision] = await Promise.all([
-      grantSource(stack, a, https.authorization, "a-moved-proxy"),
+      grantCredential(stack, a, "secret", https.authorization, "a-moved-proxy"),
       stack.api("GET", `${base}/revisions/${aRevision}`),
     ]);
     await stack.api("PATCH", base, {
-      networkProxy: { url: https.url, credentialSourceId: moved.id },
+      networkProxy: { url: https.url, credentialSecretId: moved.id },
     });
     const [edited, unchangedRevision, unchangedGateway] = await Promise.all([
       stack.api("GET", base),
@@ -1040,9 +1059,15 @@ export async function proveControlledChannelProxy(
       "cleared selection contacted an upstream proxy during the direct CONNECT check",
     );
 
-    const badCredential = await grantSource(stack, a, bad.authorization, "a-bad-cert");
+    const badCredential = await grantCredential(
+      stack,
+      a,
+      "secret",
+      bad.authorization,
+      "a-bad-cert",
+    );
     await stack.api("PATCH", base, {
-      networkProxy: { url: bad.url, credentialSourceId: badCredential.id },
+      networkProxy: { url: bad.url, credentialSecretId: badCredential.id },
     });
     const badDeployment = await smokeStep("channel-proxy-tls-control-deploy", () =>
       deploy(a, "channel-proxy-tls-control-deploy-a"),

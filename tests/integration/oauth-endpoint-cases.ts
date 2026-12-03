@@ -233,7 +233,7 @@ export async function manualCallbacks(t: TestContext) {
   }
 
   // Even a provider denial must identify the right issuer on the shared callback.
-  const read = t.mock.method(f.secrets, "withValue");
+  const read = t.mock.method(f.secrets.privateSecrets, "withValue");
   const mismatch = issuer.issuer + "/";
   for (const [iss, reason] of [
     [undefined, "issuer_required"],
@@ -343,7 +343,7 @@ export async function mcpTokenUrls(t: TestContext) {
   const shared = await f.save(config);
   assert.equal(shared.current.useSharedCallback, true);
   assert.equal(shared.current.redirectUri, publicOrigin + "/oauth/callback");
-  const read = t.mock.method(f.secrets, "withValue");
+  const read = t.mock.method(f.secrets.privateSecrets, "withValue");
   for (const [iss, reason] of [
     [undefined, "issuer_required"],
     [issuer + "/wrong", "issuer_mismatch"],

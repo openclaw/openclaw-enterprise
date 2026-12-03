@@ -99,7 +99,7 @@ interface ConfigurationOperationsDependencies {
   ) => void;
   readonly requireBundledChannelBindings: (
     values: Readonly<OpenClawConfigurationDocument>,
-    secretBindings?: SecretBindings,
+    secretBindings: SecretBindings,
   ) => void;
   readonly ownedSecretDriver: SecretOperations["ownedSecretDriver"];
   readonly ownedTokenServiceDriver: (instanceId: string) => unknown;
@@ -655,7 +655,9 @@ export function createConfigurationOperations(deps: ConfigurationOperationsDepen
     validateConfigurationSettings(values, options);
     requireDeployableRoster(values, options, agent);
     deps.validateComputeConfiguration(values, options);
-    deps.requireBundledChannelBindings(values, secretBindings);
+    if (secretBindings !== undefined) {
+      deps.requireBundledChannelBindings(values, secretBindings);
+    }
   }
 
   async function validateConfigurationWrite(

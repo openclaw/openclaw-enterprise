@@ -3972,11 +3972,13 @@ export function registerSharingCredentialsAndChannelsCases(
     const controller: unknown = fixture.controller;
     assert.ok(controller instanceof OpenClawController && state);
     const { driver } = useInstallationSecretDriver(controller);
+    const store = driver.privateSecrets;
+    assert.ok(store);
     const instance = await controller.activateTokenServiceInstance("occ", randomUUID());
     const owner = new OCCTokenServiceDriver(
       "occ",
       controller.installation.id,
-      driver,
+      store,
       instance,
       state,
     );
@@ -4157,11 +4159,13 @@ export function registerSharingCredentialsAndChannelsCases(
     const controller: unknown = fixture.controller;
     assert.ok(controller instanceof OpenClawController && state);
     const { driver } = useInstallationSecretDriver(controller);
+    const store = driver.privateSecrets;
+    assert.ok(store);
     const instance = await controller.activateTokenServiceInstance("occ", randomUUID());
     const owner = new OCCTokenServiceDriver(
       "occ",
       controller.installation.id,
-      driver,
+      store,
       instance,
       state,
     );

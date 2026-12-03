@@ -17,8 +17,8 @@ export async function oauthCustody(
   grant: OAuthConnectionGrant,
 ) {
   const driver = createTestSecretDriver();
-  const service = new OAuthGrantStore(driver);
-  const worker = new OAuthGrantStore(driver);
+  const service = new OAuthGrantStore(driver.privateSecrets);
+  const worker = new OAuthGrantStore(driver.privateSecrets);
   const { custody, schedule } = await service.create(
     {
       sourceId: "source",

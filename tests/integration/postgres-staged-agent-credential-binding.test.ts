@@ -42,6 +42,7 @@ import {
   type CredentialProxyDriver,
   type CredentialSourceReference,
   type CredentialUpdateNotification,
+  type PrivateSecretStore,
   type ResolvedCredential,
 } from "../../packages/contracts/src/index.ts";
 import { sha256Hex } from "../../packages/utils/src/index.ts";
@@ -434,6 +435,33 @@ test(
     await controller.applyIAMConfiguration();
     // The selected owner and Secret Driver are concrete; only the Kubernetes API transport is simulated.
     const { core, driver } = useInstallationSecretDriver(controller);
+    // Controlled pre-write supplier failures exercise the privacy boundary; normal custody uses the concrete Secret Driver.
+    const privateStore = driver.privateSecrets;
+    assert.ok(privateStore);
+    let controlledStoreFailure: Error | undefined;
+    const sourceCountsBeforeCustody: number[] = [];
+    const ownerStore: PrivateSecretStore = {
+      create: async (ref, value) => {
+        // An independent connection must not see an OCC reservation before TokenService takes custody.
+        const existing = await pool.query(
+          "SELECT count(*)::int AS count FROM occ.credential_sources WHERE namespace_id=$1",
+          [namespaceId],
+        );
+        sourceCountsBeforeCustody.push(existing.rows[0].count);
+        await privateStore.create(ref, value);
+      },
+      update: async (ref, value) => {
+        if (controlledStoreFailure !== undefined) {
+          const failure = controlledStoreFailure;
+          controlledStoreFailure = undefined;
+          throw failure;
+        }
+        await privateStore.update(ref, value);
+      },
+      compareAndSwap: (ref, expected, value) => privateStore.compareAndSwap(ref, expected, value),
+      withValue: (ref, use) => privateStore.withValue(ref, use),
+      delete: (ref) => privateStore.delete(ref),
+    };
     const storeIdentity = randomUUID();
     const instanceId = await controller.activateTokenServiceInstance(
       "selected-owner",
@@ -460,13 +488,13 @@ test(
     const owner = new OCCTokenServiceDriver(
       "selected-owner",
       controller.installation.id,
-      driver,
+      ownerStore,
       instanceId,
       state,
       { notifyCredentialUpdated: notify },
       new OAuthAccountTokens(
         state,
-        driver,
+        ownerStore,
         controller.resolveConnectionClient.bind(controller),
         refreshCodexOAuthGrant,
       ),
@@ -488,21 +516,6 @@ test(
     assert.equal(configuration.statusCode, 201, configuration.body);
     const configurationId: string = configuration.json().data.id;
 
-    const sourceCountsBeforeCustody: number[] = [];
-    const createSecret = core.createNamespacedSecret.bind(core);
-    const observer = t.mock.method(
-      core,
-      "createNamespacedSecret",
-      async (request: Parameters<typeof createSecret>[0]) => {
-        // An independent connection must not see an OCC reservation before TokenService takes custody.
-        const existing = await pool.query(
-          "SELECT count(*)::int AS count FROM occ.credential_sources WHERE namespace_id=$1",
-          [namespaceId],
-        );
-        sourceCountsBeforeCustody.push(existing.rows[0].count);
-        return createSecret(request);
-      },
-    );
     const enrollmentMaterial = randomUUID();
     const material = [enrollmentMaterial];
     const publicResponses: string[] = [];
@@ -724,7 +737,6 @@ test(
     );
     assert.equal(createdSource.statusCode, 201, createdSource.body);
     assert.deepEqual(sourceCountsBeforeCustody, [0]);
-    observer.mock.restore();
     const source = createdSource.json().data;
     const sourceId = source.id;
     // Nor can the application role attach a Template to an existing model-preset Source.
@@ -1058,18 +1070,15 @@ test(
         await pool.query("SELECT config FROM occ.credential_sources WHERE id=$1", [sourceId])
       ).rows[0].config;
       const logOffset = logs.length;
-      const rejectedUpdate = t.mock.method(
-        driver,
-        "update",
-        async () => {
-          throw new errorType(`Controlled supplier failure ${submittedMaterial}`);
-        },
-        { times: 1 },
-      );
+      controlledStoreFailure = new errorType(`Controlled supplier failure ${submittedMaterial}`);
       const refused = remember(
         await memberRequest("PATCH", sourcePath, { secret: submittedMaterial }),
       );
-      assert.equal(rejectedUpdate.mock.callCount(), 1);
+      assert.equal(
+        controlledStoreFailure,
+        undefined,
+        "the controlled store failure must be reached",
+      );
       assert.equal(refused.statusCode, status, refused.body);
       assert.equal(refused.body.includes(submittedMaterial), false);
       assert.equal(await resolve(), deliveryFailureMaterial);
@@ -1343,7 +1352,7 @@ test(
     const replacement = new OCCTokenServiceDriver(
       "replacement-owner",
       controller.installation.id,
-      driver,
+      driver.privateSecrets,
       instanceId,
       state,
     );
@@ -1363,14 +1372,7 @@ test(
     assert.equal(metadata.rowCount, 1);
     // A failed owner removal leaves the admitted Source deleting. New IAM grants must
     // not target that Source while an authorized retry can still finish retirement.
-    t.mock.method(
-      driver,
-      "update",
-      async () => {
-        throw new Error("Controlled retirement failure");
-      },
-      { times: 1 },
-    );
+    controlledStoreFailure = new Error("Controlled retirement failure");
     const retirementFailed = remember(await inject("DELETE", sourcePath));
     assert.equal(retirementFailed.statusCode, 503, retirementFailed.body);
     assert.equal((await inject("GET", sourcePath)).json().data.state, "deleting");
@@ -1753,8 +1755,8 @@ test(
       config: { provider_preset: "openai" },
     });
 
-    // An otherwise authorized guided provisioning caller cannot use this Source
-    // without its exact operate grant. The denial must leave no work or resources.
+    // Guided provisioning cannot supply the network grants that staged delivery requires.
+    // Exact Source authorization must still precede that refusal, and neither request may queue work or create resources.
     const guidedConfigurationDriver = createTestConfigurationDriver({
       id: "guided-source-configuration",
       exact: true,
@@ -1826,6 +1828,15 @@ test(
         nativeApp,
       );
       assert.equal(deniedGuided.statusCode, 403, deniedGuided.body);
+      const refusedGuided = await inject(
+        "POST",
+        `${base}/agents/provision`,
+        guidedRequest,
+        nativeApp,
+      );
+      assert.equal(refusedGuided.statusCode, 409, refusedGuided.body);
+      assert.equal(refusedGuided.json().error.code, "RESOURCE_CONFLICT");
+      assert.match(refusedGuided.json().error.message, /guided.*managed credential source/i);
       assert.deepEqual(await guidedEffects(), effectsBeforeGuided);
     } finally {
       nativeController.selectDriver("configuration", originalConfigurationDriver.id);
@@ -2086,7 +2097,7 @@ test(
       state.read((view) => view.oauthCredentials.findTokenCustody(namespaceId, oauth.id));
     const custody = await readCustody();
     assert.ok(custody);
-    const storedGrant = await driver.withValue(custody.secret, async (value) => value);
+    const storedGrant = await privateStore.withValue(custody.secret, async (value) => value);
     nativeTransport.seed(oauth.id);
 
     nativeTransport.refused = true;
@@ -2101,7 +2112,7 @@ test(
     assert.equal(retiringOAuth.json().data.consent.revokedAt, undefined);
     assert.deepEqual(await readCustody(), custody);
     assert.equal(
-      await driver.withValue(custody.secret, async (value) => value === storedGrant),
+      await privateStore.withValue(custody.secret, async (value) => value === storedGrant),
       true,
     );
     assert.ok(await readProvider(oauthDeliveryName));
@@ -2117,7 +2128,7 @@ test(
     assert.equal(remember(await inject("GET", oauthPath, undefined, nativeApp)).statusCode, 404);
     assert.equal(await readCustody(), undefined);
     await assert.rejects(
-      driver.withValue(custody.secret, async () => true),
+      privateStore.withValue(custody.secret, async () => true),
       {
         message: "The Kubernetes Secret backend is unavailable.",
       },
@@ -2616,7 +2627,7 @@ test(
     }
     // The original test selected this TokenService owner directly. Give worker composition the
     // same private-store identity that production startup reads before selecting that owner.
-    await driver.create(
+    await privateStore.create(
       {
         installationId: controller.installation.id,
         id: `token-service-store-identity:${driver.id}`,
@@ -2661,6 +2672,15 @@ test(
           : undefined;
       });
       assert.equal(pending.completedAt, undefined);
+      const selectChat = () =>
+        nativeController.resolveAgentChat(principal.id, dedicatedId, namespaceId);
+      // Only a Box binding's pending withdrawal gates chat. OpenShell keeps
+      // its existing chat behavior while the model withdrawal is pending.
+      assert.equal(
+        (await selectChat()).revision?.id,
+        revision.id,
+        "a pending model withdrawal outside Box must preserve chat",
+      );
       assert.equal(nativeTransport.actions.includes("provider-detached"), false);
       const nativeProvider = openShellProviderName(nativeSource.id);
       assert.deepEqual((nativeTransport.sandbox(sandboxName)!.spec as Wire).providers, [
@@ -2719,6 +2739,11 @@ test(
         return status.state === "revoked" ? status : undefined;
       });
       assert.equal(revoked.revisionId, revision.id);
+      assert.equal(
+        (await selectChat()).revision?.id,
+        revision.id,
+        "an in-place revoked model withdrawal outside Box must preserve chat",
+      );
       const sequence = ["policy-reduced", "policy-loaded", "provider-detached", "revoked-observed"];
       let previous = -1;
       for (const action of sequence) {
@@ -3251,6 +3276,8 @@ test(
             async () => (await row())?.state === "revoked",
           );
           assert.equal((await row())?.lastReason, "WITHDRAWAL_REVISION_RETIRED");
+          // Revocation follows a confirmed Stop, so no chat endpoint returns.
+          assert.equal((await selectChat()).revision, undefined);
         });
         agentGrant.agentId = other.id;
         const replacement = await loadInstallationFile(subtest, stagedConfig());

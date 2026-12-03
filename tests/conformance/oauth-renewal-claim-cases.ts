@@ -44,10 +44,10 @@ export function registerOAuthRenewalClaimCases(): void {
       });
       const { custody, schedule, driver, service, worker, client, grant, received } =
         await rotatingGrant(t);
-      const swap = driver.compareAndSwap.bind(driver);
+      const swap = driver.privateSecrets.compareAndSwap.bind(driver.privateSecrets);
       let claims = 0;
       t.mock.method(
-        driver,
+        driver.privateSecrets,
         "compareAndSwap",
         async (...args: Parameters<typeof swap>) => {
           if (++claims === 2) {
@@ -84,9 +84,9 @@ export function registerOAuthRenewalClaimCases(): void {
     t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-01-01T00:00:00Z") });
     const fixture = await rotatingGrant(t);
     const { custody, schedule, driver, worker, client } = fixture;
-    const swap = driver.compareAndSwap.bind(driver);
+    const swap = driver.privateSecrets.compareAndSwap.bind(driver.privateSecrets);
     t.mock.method(
-      driver,
+      driver.privateSecrets,
       "compareAndSwap",
       async (...args: Parameters<typeof swap>) => {
         const claimed = await swap(...args);
@@ -103,25 +103,29 @@ export function registerOAuthRenewalClaimCases(): void {
     test(`a lost custody reply leaves the grant retryable when the write commits ${timing}`, async (t) => {
       const fixture = await rotatingGrant(t);
       const { custody, schedule, driver, worker, client } = fixture;
-      const swap = driver.compareAndSwap.bind(driver);
+      const swap = driver.privateSecrets.compareAndSwap.bind(driver.privateSecrets);
       let claim: { original: string; commit(): Promise<boolean> } | undefined;
       let committed = false;
-      t.mock.method(driver, "compareAndSwap", async (...args: Parameters<typeof swap>) => {
-        const [, expected] = args;
-        if (!claim) {
-          claim = { original: expected, commit: () => swap(...args) };
-          if (timing === "before timeout") {
+      t.mock.method(
+        driver.privateSecrets,
+        "compareAndSwap",
+        async (...args: Parameters<typeof swap>) => {
+          const [, expected] = args;
+          if (!claim) {
+            claim = { original: expected, commit: () => swap(...args) };
+            if (timing === "before timeout") {
+              committed = await claim.commit();
+            }
+            throw new Error("The private store request timed out.");
+          }
+          // Race recovery's write to the original grant. Checking for a committed claim
+          // before this point would miss a delayed write.
+          if (timing === "during recovery" && !committed && expected === claim.original) {
             committed = await claim.commit();
           }
-          throw new Error("The private store request timed out.");
-        }
-        // Race recovery's write to the original grant. Checking for a committed claim
-        // before this point would miss a delayed write.
-        if (timing === "during recovery" && !committed && expected === claim.original) {
-          committed = await claim.commit();
-        }
-        return swap(...args);
-      });
+          return swap(...args);
+        },
+      );
       const retry = await worker.renew(custody, t.signal, async () => client, schedule.version);
       assert.ok(committed);
       await assertUnsentRetry(t, fixture, retry);
@@ -137,11 +141,11 @@ export function registerOAuthRenewalClaimCases(): void {
       t.after(() => disconnected.resolve());
       const fixture = await rotatingGrant(t);
       const { custody, schedule, driver, worker, client } = fixture;
-      const swap = driver.compareAndSwap.bind(driver);
+      const swap = driver.privateSecrets.compareAndSwap.bind(driver.privateSecrets);
       // The transport times out after the store commits the claim but before it acknowledges it.
       // Leave the renewal owner alive so it can recover the unsent grant and set a retry.
       t.mock.method(
-        driver,
+        driver.privateSecrets,
         "compareAndSwap",
         async (...args: Parameters<typeof swap>) => {
           const claimed = await swap(...args);

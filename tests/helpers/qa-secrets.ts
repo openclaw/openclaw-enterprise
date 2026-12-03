@@ -381,16 +381,16 @@ type QaIamTransport = {
   ): Promise<unknown>;
 };
 
-export async function grantQaCredential(
+export async function grantQaSecret(
   f: QaIamTransport,
   agent: Pick<Agent, "namespaceId" | "servicePrincipalId">,
-  credential: { kind: "secret" | "credential_source"; id: string },
+  secretId: string,
   name: string,
 ): Promise<void> {
   const base: `/namespaces/${string}` = `/namespaces/${agent.namespaceId}`;
   const roleBody: CreateIAMRoleBody = {
     name,
-    permissions: [{ action: "operate", resourceKind: credential.kind }],
+    permissions: [{ action: "operate", resourceKind: "secret" }],
   };
   const role = await f.api("POST", `${base}/iam/roles`, roleBody);
   const roleId = typeof role === "object" && role !== null && "id" in role ? role.id : undefined;
@@ -402,8 +402,8 @@ export async function grantQaCredential(
     subjectKind: "identity",
     subjectId: agent.servicePrincipalId,
     roleId,
-    resourceKind: credential.kind,
-    resourceId: credential.id,
+    resourceKind: "secret",
+    resourceId: secretId,
   };
   await f.api("POST", `${base}/iam/access-bindings`, bindingBody);
 }

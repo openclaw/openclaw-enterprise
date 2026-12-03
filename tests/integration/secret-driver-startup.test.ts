@@ -14,7 +14,6 @@ import { installTokenServiceDriver } from "../../apps/controller/src/composition
 import {
   KubernetesSecretDriver,
   SecretBackendUnavailableError,
-  SecretOwnershipError,
 } from "../../apps/controller/src/drivers/secret/kubernetes/index.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
 import { createSystemClock } from "../../apps/controller/src/drivers/repo/access/clock.ts";
@@ -275,15 +274,12 @@ test("TokenService startup keeps marker ownership with the selected private Secr
     replacement.currentTokenServiceInstanceId(),
   );
   assert.equal(core.secrets.size, 2);
-  const ownerKey = "openclaw.dev/secret-driver-id";
-  const markers = [...core.secrets.values()].map((secret) => secret.metadata.annotations);
-  assert.deepEqual(markers.map((marker) => marker?.[ownerKey]).sort(), ["secret-a", "secret-b"]);
-
-  // A restart must refuse a marker at the right address if its live owner changed.
-  const marker = markers.find((entry) => entry?.[ownerKey] === "secret-b");
-  assert.ok(marker);
-  marker[ownerKey] = "secret-a";
-  await assert.rejects(start("secret-b", "worker"), SecretOwnershipError);
+  assert.deepEqual(
+    [...core.secrets.values()]
+      .map((secret) => secret.metadata.annotations?.["openclaw.dev/secret-driver-id"])
+      .sort(),
+    ["secret-a", "secret-b"],
+  );
 });
 
 test("TokenService verifies the GitHub App before private custody and hot key replacement", async (t) => {
@@ -296,7 +292,7 @@ test("TokenService verifies the GitHub App before private custody and hot key re
   const owner = new OCCTokenServiceDriver(
     "occ",
     installationId,
-    secretDriver,
+    secretDriver.privateSecrets,
     instanceId,
     new InMemoryPlatformState(),
     undefined,
@@ -330,7 +326,7 @@ test("TokenService verifies the GitHub App before private custody and hot key re
   const untrustedOwner = new OCCTokenServiceDriver(
     "occ",
     installationId,
-    secretDriver,
+    secretDriver.privateSecrets,
     instanceId,
     new InMemoryPlatformState(),
     undefined,

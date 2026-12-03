@@ -136,10 +136,8 @@ Driver; admitted Agents must use a supported
 The OpenShell Backend holds the connection to one OpenShell gateway deployment.
 These paths are the files Helm `backend.openshell.clientSecretName` projects
 (`ca.crt`, `tls.crt`, `tls.key` under `/etc/openclaw/openshell`). The chart
-mounts the mTLS files for the ordinary gateway connection. Supply any bearer
-token file separately. For OpenShell-owned Gateway credentials, use the
-[development API and Worker setup](drivers/kubernetes-compute/gateway-credentials.md#configure-both-development-processes).
-The stock production chart cannot select that TokenService owner.
+mounts the mTLS files for the ordinary Gateway connection. If you use a bearer
+token file or separate `operatorTls` pair, mount those files separately.
 
 ```yaml
 backend:
@@ -184,9 +182,9 @@ Its closed `configuration` accepts:
   `endpoint` at an IP address sends no TLS server name, so the gateway
   certificate must carry that IP address.
 - `operatorTls`: optional `{ certificatePath, privateKeyPath }`, both absolute
-  paths. OpenShell TokenService uses this separate HTTPS connection to read
-  Provider credentials. Review [operator access across Workspaces](drivers/kubernetes-compute/gateway-credentials.md#openshell-development-preview)
-  before mounting the key. Other RPCs use the configured `auth` identity.
+  paths. This requires HTTPS. Authorized OpenShell TokenService callers can use
+  this separate certificate-only connection to read Provider credentials. Other
+  RPCs use the configured `auth` identity.
 - `insecureTransport: network-policy`: required when the connection lacks TLS or
   bearer/mTLS authentication, and rejected otherwise. It cannot enable plaintext
   mTLS. It declares that

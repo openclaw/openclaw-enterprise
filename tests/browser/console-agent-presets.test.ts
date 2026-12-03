@@ -116,10 +116,7 @@ import {
   PLUGIN_CREDENTIALS_REJECTED,
   KUBERNETES_ALLOW_USERS_REFUSAL,
 } from "../helpers/refusal-text.mjs";
-import {
-  createHarnessConfiguration,
-  nativeAdminGatewayAuth,
-} from "../helpers/harness-configuration.ts";
+import { nativeAdminGatewayAuth } from "../helpers/harness-configuration.ts";
 import { restrict } from "../helpers/iam-grants.ts";
 import { within } from "../helpers/wait-for.ts";
 
@@ -3204,99 +3201,6 @@ test("Preset with a prebound model Secret grants the created draft access", asyn
         binding.resourceId === modelSecret.id,
     ),
   );
-});
-
-test("The Slack team Preset submits its bound Sources for guided provisioning", async (t) => {
-  const fixture = await createBaseConsoleAppFixture(t, {
-    agentProvisioning: true,
-    channelRuntime: true,
-    filesystemConfiguration: true,
-  });
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Slack team", { ready: true });
-  const file = new URL("../../deploy/examples/slack-team-preset.json", import.meta.url);
-  const preset = await createPreset(
-    fixture,
-    namespace.id,
-    JSON.parse(await readFile(file, "utf8")),
-  );
-  const { page } = await newPage(t, fixture);
-  const inputs = {
-    Name: "Slack Agent",
-    "Namespace Id": namespace.id,
-    Model: "gpt-5",
-    "Model Source Id": `cs_${crypto.randomUUID()}`,
-    "Slack App Source Id": `cs_${crypto.randomUUID()}`,
-    "Slack Bot Source Id": `cs_${crypto.randomUUID()}`,
-    "Slack Owner Id": "U0123456789",
-    "Slack Channel Id": "C0123456789",
-  };
-  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByLabel("Preset template").selectOption(preset.id);
-  for (const [label, value] of Object.entries(inputs)) {
-    await page.getByLabel(label, { exact: true }).fill(value);
-  }
-  await page.getByRole("button", { name: "Use Preset" }).click();
-  // Check the actual submission here. The PostgreSQL Worker suite covers admission and queueing.
-  const submitted = page.waitForRequest(/\/agents\/(?:validate|provision)$/);
-  await page.getByRole("button", { name: "Create Agent", exact: true }).click();
-  const request = await submitted;
-  assert.equal(request.url(), `${fixture.origin}/namespaces/${namespace.id}/agents/provision`);
-  const { harnessAuth, configuration } = request.postDataJSON();
-  const { SLACK_APP_TOKEN, SLACK_BOT_TOKEN } = configuration.secretBindings;
-  assert.deepEqual(harnessAuth, {
-    method: "credential_source",
-    sourceId: inputs["Model Source Id"],
-  });
-  assert.equal(SLACK_APP_TOKEN.source.id, inputs["Slack App Source Id"]);
-  assert.equal(SLACK_BOT_TOKEN.source.id, inputs["Slack Bot Source Id"]);
-});
-
-test("Preset launch reuses a model Credential Source in the Agent draft", async (t) => {
-  const fixture = await createTokenServiceConsoleFixture(t);
-  const namespace = await fixture.createNamespace("Source Preset", { ready: true });
-  const sources = `/namespaces/${namespace.id}/credential-sources`;
-  const source: FixtureResponse<{ id: string }> = await fixture.request("POST", sources, {
-    body: {
-      name: "Preset model credential",
-      type: "static",
-      secret: "at-preset-source-fixture",
-      config: { provider_preset: "codex-pat" },
-    },
-  });
-  assert.equal(source.status, 201);
-  const harnessAuth = { method: "credential_source", sourceId: source.data.id } as const;
-  const values = createHarnessConfiguration("codex", "{{ vars.model }}");
-  // An explicit roster can choose its model on the main Agent without a default model.
-  const preset = await createPreset(fixture, namespace.id, {
-    name: "source-backed-model",
-    template: {
-      variables: { model: { type: "string" } },
-      agent: { name: "Source Preset Agent", executionMode: "dedicated", harnessAuth },
-      configuration: {
-        values: {
-          ...values,
-          agents: { ownership: "explicit", entries: { main: values.agents.defaults } },
-        },
-      },
-    },
-  });
-
-  const { page } = await newPage(t, fixture);
-  const requests = apiRequests(page, fixture.origin);
-  await routeInstallationWithoutProvisioning(page, fixture);
-  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByLabel("Preset template").selectOption(preset.id);
-  await page.getByLabel("Model", { exact: true }).fill("gpt-6-astra");
-  await page.getByRole("button", { name: "Use Preset" }).click();
-  await page.getByText(`Preset authentication: Credential Source · ${source.data.id}`).waitFor();
-  const created = await createAgentThroughForm(page, fixture, namespace.id);
-  await page.waitForURL((url) => url.pathname === `/console/agents/${created.id}`);
-
-  assert.deepEqual(created.harnessAuth, harnessAuth);
-  assert.deepEqual(created.credentialSources, [{ sourceId: source.data.id }]);
-  assert.equal(secretPostRequests(requests, namespace.id).length, 0);
-  assert.equal(pathRequests(requests, "POST", sources).length, 0);
 });
 
 for (const collection of ["secrets", "configurations"]) {

@@ -291,6 +291,7 @@ async function modelSourceFixture(
   await fixture.bootstrap();
   const controller = controllerOf(fixture);
   const { core, driver } = useInstallationSecretDriver(controller);
+  assert.ok(driver.privateSecrets);
   assert.ok(state);
   const instanceId = await controller.activateTokenServiceInstance(
     "console-token-service",
@@ -299,7 +300,7 @@ async function modelSourceFixture(
   const owner = new OCCTokenServiceDriver(
     "console-token-service",
     controller.installation.id,
-    driver,
+    driver.privateSecrets,
     instanceId,
     state,
   );
