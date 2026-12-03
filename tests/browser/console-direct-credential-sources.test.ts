@@ -84,7 +84,7 @@ async function createDirectSourceFixture(
             serviceAccount: { mode: "gatewayConfigured" },
             sandboxDataMount: {
               subPath: "workspace",
-              mountPath: "/sandbox/enterprise",
+              mountPath: "/sandbox/oce/workspace",
               readOnly: false,
             },
           },

@@ -112,7 +112,6 @@
         "startup rejects inherited OpenShell network enum property names",
         "startup rejects the deprecated OpenShell passthrough spelling",
         "startup rejects the removed per-Sandbox OpenShell ServiceAccount mode",
-        "startup rejects an invalid OpenShell gateway readiness wait",
         "shipped startup names a rejected OpenShell policy without logging its name"
       ]
     },

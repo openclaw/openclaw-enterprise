@@ -1950,6 +1950,13 @@ exec "$0.fixture" "$@"
           const drivers = evidenceObject(selected.drivers, "OpenShell Drivers");
           installation.backend = selected.backend;
           installation.drivers.sandbox = drivers.sandbox;
+          const compute = evidenceObject(installation.drivers.compute, "Compute Driver");
+          evidenceObject(
+            compute.configuration,
+            "Compute configuration",
+          ).servicePrincipalCredentials = {
+            mode: "disabled",
+          };
           installation.drivers.credential_gateway = drivers.credential_gateway;
           return installation;
         },

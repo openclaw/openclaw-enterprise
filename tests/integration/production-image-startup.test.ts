@@ -95,11 +95,7 @@ function productionInstallation() {
               }),
             ],
           },
-          servicePrincipalCredentials: {
-            mode: "projectedServiceAccountToken",
-            audience: "openclaw-enterprise",
-            expirationSeconds: 3600,
-          },
+          servicePrincipalCredentials: { mode: "disabled" },
           runtime: {
             transportSecretPrefix: "agent-transport",
             gatewayStorageClassName: "sqlite-block",
@@ -115,8 +111,8 @@ function productionInstallation() {
           kubernetes: {
             serviceAccount: { mode: "gatewayConfigured" },
             sandboxDataMount: {
-              subPath: "sandboxes",
-              mountPath: "/sandbox/data",
+              subPath: "workspace",
+              mountPath: "/sandbox/oce/workspace",
               readOnly: false,
             },
           },

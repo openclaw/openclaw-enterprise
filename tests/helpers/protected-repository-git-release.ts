@@ -74,6 +74,9 @@ export function protectedRepositoryGitRelease(
     // This sender fixture implements revision admission, not Namespace infrastructure.
     // Do not inherit a setup operation whose OpenShell instance state it does not own.
     ensureNamespace: undefined,
+    async cleanup() {
+      assert.fail("the protected sender fixture does not own Sandbox cleanup");
+    },
     supportsHarnessExecutionMode: DEDICATED_OPENCLAW_SUPPORT,
     facets: ["networking", "filesystem", "process"],
     networkPolicy: { wildcards: true, portRanges: true, live: true },

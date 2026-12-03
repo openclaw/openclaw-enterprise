@@ -250,7 +250,11 @@ async function modelSourceFixture(
   const sandboxDriver: SandboxDriver = runtime
     ? present(runtime.sandboxDriver)
     : nativeSandboxDriver();
-  const drivers = provisioningDrivers({ ...compute, sandboxDriver });
+  const drivers = provisioningDrivers({
+    ...compute,
+    ...(runtime && { gatewayRuntime: true }),
+    sandboxDriver,
+  });
   const placements = new Map<string, string>();
   drivers.computeDriver.resolveSandboxNamespace = async (namespace) => {
     let name = placements.get(namespace.id);
