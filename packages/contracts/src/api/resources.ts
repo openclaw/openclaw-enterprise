@@ -1650,6 +1650,11 @@ export const RepositoryRevisionStateSchema = Type.Object(
     ),
     deadlineWallMs: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
     bindings: RepositoryBindingSelectionsSchema,
+    grants: Type.Optional(
+      Type.Array(RepositoryNetworkGrantSchema, {
+        description: "Git repository names and access frozen for this Source-backed revision.",
+      }),
+    ),
   },
   { additionalProperties: false },
 );

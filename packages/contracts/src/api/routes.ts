@@ -744,7 +744,7 @@ export const occApiRoutes = [
     schema: {
       querystring: GitHubSavedQuery,
       params: CredentialClientParams,
-      response: { 200: GitHubInstallationsResponse, ...createErrors },
+      response: { 200: GitHubInstallationsResponse, ...mutationErrors },
     },
   },
   {
@@ -777,7 +777,7 @@ export const occApiRoutes = [
     schema: {
       querystring: GitHubSavedQuery,
       params: GitHubInstallationParams,
-      response: { 200: GitHubRepositoriesResponse, ...createErrors },
+      response: { 200: GitHubRepositoriesResponse, ...mutationErrors },
     },
   },
   {

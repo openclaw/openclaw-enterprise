@@ -15149,26 +15149,6 @@
             },
             "description": "The requested operation conflicts with the current resource state."
           },
-          "413": {
-            "content": {
-              "application/json": {
-                "examples": { "example": { "$ref": "#/components/examples/PAYLOAD_TOO_LARGE" } },
-                "schema": { "$ref": "#/components/schemas/def-7" }
-              }
-            },
-            "description": "The request body exceeds the permitted size."
-          },
-          "415": {
-            "content": {
-              "application/json": {
-                "examples": {
-                  "example": { "$ref": "#/components/examples/UNSUPPORTED_MEDIA_TYPE" }
-                },
-                "schema": { "$ref": "#/components/schemas/def-7" }
-              }
-            },
-            "description": "The request content type is not supported."
-          },
           "500": {
             "content": {
               "application/json": {
@@ -15839,26 +15819,6 @@
               }
             },
             "description": "The requested operation conflicts with the current resource state."
-          },
-          "413": {
-            "content": {
-              "application/json": {
-                "examples": { "example": { "$ref": "#/components/examples/PAYLOAD_TOO_LARGE" } },
-                "schema": { "$ref": "#/components/schemas/def-7" }
-              }
-            },
-            "description": "The request body exceeds the permitted size."
-          },
-          "415": {
-            "content": {
-              "application/json": {
-                "examples": {
-                  "example": { "$ref": "#/components/examples/UNSUPPORTED_MEDIA_TYPE" }
-                },
-                "schema": { "$ref": "#/components/schemas/def-7" }
-              }
-            },
-            "description": "The request content type is not supported."
           },
           "500": {
             "content": {
@@ -30977,6 +30937,29 @@
                               },
                               "required": ["id", "implementation"],
                               "type": "object"
+                            },
+                            "grants": {
+                              "description": "Git repository names and access frozen for this Source-backed revision.",
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "access": {
+                                    "anyOf": [
+                                      { "const": "read", "type": "string" },
+                                      { "const": "write", "type": "string" }
+                                    ]
+                                  },
+                                  "repository": {
+                                    "description": "Canonical lowercase GitHub owner/name without a .git suffix.",
+                                    "not": { "pattern": "\\.git$|\\s", "type": "string" },
+                                    "pattern": "^[a-z0-9][a-z0-9-]{0,38}\\/[a-z0-9][a-z0-9._-]{0,99}$",
+                                    "type": "string"
+                                  }
+                                },
+                                "required": ["repository", "access"],
+                                "type": "object"
+                              },
+                              "type": "array"
                             }
                           },
                           "required": ["driver", "bindings"],
@@ -38561,6 +38544,29 @@
                                   },
                                   "required": ["id", "implementation"],
                                   "type": "object"
+                                },
+                                "grants": {
+                                  "description": "Git repository names and access frozen for this Source-backed revision.",
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "access": {
+                                        "anyOf": [
+                                          { "const": "read", "type": "string" },
+                                          { "const": "write", "type": "string" }
+                                        ]
+                                      },
+                                      "repository": {
+                                        "description": "Canonical lowercase GitHub owner/name without a .git suffix.",
+                                        "not": { "pattern": "\\.git$|\\s", "type": "string" },
+                                        "pattern": "^[a-z0-9][a-z0-9-]{0,38}\\/[a-z0-9][a-z0-9._-]{0,99}$",
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": ["repository", "access"],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
                                 }
                               },
                               "required": ["driver", "bindings"],
