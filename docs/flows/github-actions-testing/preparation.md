@@ -35,7 +35,7 @@ architecture, Node.js, pnpm and lockfile hash; prefix matches can cross lockfile
 Frozen installation fetches missing packages.
 
 First Agent Smoke and `run-ci-lane` cache yq, k3d and kubectl outside `PATH`.
-The `images`, `k3d` and `full` profiles share caches by platform and installer.
+`images`, `k3d` and `full` use separate cache keys and share a restore prefix.
 `scripts/ci/setup-tools.sh` selects checksums. `scripts/ci/download-pinned.sh`
 verifies a private copy before installing each tool atomically with mode 0755.
 Setup can reuse a verified local tool or download it if the cache fails.
