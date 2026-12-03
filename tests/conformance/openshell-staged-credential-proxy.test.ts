@@ -1866,60 +1866,59 @@ test("OpenShell Source retry updates each owned copy in workspace inventory", as
   );
 });
 
-async function fixtureWithConcurrentRotation(
-  t: TestContext,
-  notification: "delivered" | "pending",
-) {
-  const copies = await fixtureWithRetainedCopy(t);
-  const { f, primary, name } = copies;
-  f.setResolvedCredential("synthetic-material-v2", "source-v2");
+test("an older OpenShell Source push or repair cannot roll back or split a concurrent rotation", async (t) => {
+  // Each row rotates to source-v3 after the first Provider write, before the caller reads the
+  // next Provider. "delivered": the rotation's own push lands first; "pending": it has not.
+  for (const [rotation, version] of [
+    ["delivered", "source-v2"],
+    ["delivered", undefined],
+    ["pending", undefined],
+  ] as const) {
+    const push = version ? "versioned notification" : "versionless repair";
+    const row =
+      rotation === "delivered"
+        ? `an older ${push} cannot roll back a newer delivery to the next Provider`
+        : "a repair that spans Source versions is refused and a fresh repair delivers the new version";
+    await t.test(row, async (t) => {
+      const { f, primary, environment, name } = await fixtureWithRetainedCopy(t);
+      f.setResolvedCredential("synthetic-material-v2", "source-v2");
+      const getProvider = f.client.getProvider.bind(f.client);
+      let rotated = false;
+      t.mock.method(f.client, "getProvider", async (...args: Parameters<typeof getProvider>) => {
+        if (args[1] === name && !rotated) {
+          assert.equal(primary.config.oce_source_version, "source-v2");
+          rotated = true;
+          f.setResolvedCredential("synthetic-material-v3", "source-v3");
+          if (rotation === "delivered") {
+            await f.notify("source-v3");
+          }
+        }
+        return getProvider(...args);
+      });
 
-  // Rotate after the first write, before the caller reads the next Provider.
-  const getProvider = f.client.getProvider.bind(f.client);
-  let rotated = false;
-  t.mock.method(f.client, "getProvider", async (...args: Parameters<typeof getProvider>) => {
-    if (args[1] === name && !rotated) {
-      assert.equal(primary.config.oce_source_version, "source-v2");
-      rotated = true;
-      f.setResolvedCredential("synthetic-material-v3", "source-v3");
-      if (notification === "delivered") {
-        await f.notify("source-v3");
-      }
-    }
-    return getProvider(...args);
-  });
-  return copies;
-}
-
-test("an older OpenShell Source push cannot roll back a newer delivery to the next Provider", async (t) => {
-  for (const version of ["source-v2", undefined]) {
-    await t.test(version ? "versioned notification" : "versionless repair", async (t) => {
-      const { f, primary, environment, name } = await fixtureWithConcurrentRotation(t, "delivered");
       await assert.rejects(f.notify(version), OpenShellCredentialDeliveryRefusedError);
+      if (rotation === "delivered") {
+        assert.equal(primary.config.oce_source_version, "source-v3");
+        assert.equal(f.state.additionalProviders.get(name)!.config.oce_source_version, "source-v3");
+        assert.equal(f.state.updates.length, 3);
+        assert.deepEqual(record(f.state.updates.at(-1)!.provider).credentials, {
+          [environment]: "synthetic-material-v3",
+        });
+        return;
+      }
+      assert.equal(f.state.updates.length, 1);
+      assert.equal(primary.config.oce_source_version, "source-v2");
+      assert.equal(f.state.additionalProviders.get(name)!.config.oce_source_version, "source-v1");
+
+      await f.notify();
       assert.equal(primary.config.oce_source_version, "source-v3");
       assert.equal(f.state.additionalProviders.get(name)!.config.oce_source_version, "source-v3");
-      assert.equal(f.state.updates.length, 3);
-      assert.deepEqual(record(f.state.updates.at(-1)!.provider).credentials, {
-        [environment]: "synthetic-material-v3",
-      });
+      assert.deepEqual(
+        f.state.updates.slice(1).map(({ provider }) => record(provider).credentials),
+        [{ OPENAI_API_KEY: "synthetic-material-v3" }, { [environment]: "synthetic-material-v3" }],
+      );
     });
   }
-});
-
-test("OpenShell refuses a repair that spans Source versions and a fresh repair delivers the new version", async (t) => {
-  const { f, primary, environment, name } = await fixtureWithConcurrentRotation(t, "pending");
-  await assert.rejects(f.notify(), OpenShellCredentialDeliveryRefusedError);
-  assert.equal(f.state.updates.length, 1);
-  assert.equal(primary.config.oce_source_version, "source-v2");
-  assert.equal(f.state.additionalProviders.get(name)!.config.oce_source_version, "source-v1");
-
-  await f.notify();
-  assert.equal(primary.config.oce_source_version, "source-v3");
-  assert.equal(f.state.additionalProviders.get(name)!.config.oce_source_version, "source-v3");
-  assert.deepEqual(
-    f.state.updates.slice(1).map(({ provider }) => record(provider).credentials),
-    [{ OPENAI_API_KEY: "synthetic-material-v3" }, { [environment]: "synthetic-material-v3" }],
-  );
 });
 
 test("staged OpenShell Proxy rejects an unsupported TokenService before resolving or mutating the Gateway", async (t) => {
