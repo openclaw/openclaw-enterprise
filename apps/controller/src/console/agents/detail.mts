@@ -7407,6 +7407,8 @@ export async function renderAgentDetail(
             // Agent is deleting without replacing the page. Recheck before each IAM request.
             const grantIsCurrent = () => context.isCurrent() && directForm.isConnected;
             let grantMutation = false;
+            let creatingRole = false;
+            let unconfirmedRoleCreation: { error: unknown } | undefined;
             const grantContext: DetailContext = {
               ...context,
               request: (grantPath, options) => {
@@ -7414,6 +7416,13 @@ export async function renderAgentDetail(
                   throw new DOMException("View closed", "AbortError");
                 }
                 grantMutation = options?.method === "POST";
+                creatingRole =
+                  grantMutation && grantPath === `${namespacePath(namespaceId)}/iam/roles`;
+                // Every Source uses the same role. A later read can find it, but an empty
+                // read cannot rule out a late commit of the first creation.
+                if (creatingRole && unconfirmedRoleCreation) {
+                  throw unconfirmedRoleCreation.error;
+                }
                 return context.request(grantPath, {
                   ...options,
                   preserveStatusOnBodyError: (status) => grantProblemFor(status) !== null,
@@ -7435,8 +7444,12 @@ export async function renderAgentDetail(
                 if (status === 401) {
                   throw error;
                 }
+                const problem = grantProblemFor(status);
+                if (creatingRole && problem === null) {
+                  unconfirmedRoleCreation = { error };
+                }
                 const reason =
-                  grantMutation && grantProblemFor(status) === "refused"
+                  grantMutation && problem === "refused"
                     ? "The request to grant it was refused; an Installation administrator can grant it."
                     : describeFailure(error, { mutation: grantMutation });
                 const sources = grantFailures.get(reason) ?? [];

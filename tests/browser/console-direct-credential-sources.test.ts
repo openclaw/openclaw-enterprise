@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
-import type { Locator, Page } from "playwright";
+import type { APIResponse, Locator, Page } from "playwright";
 import type { createFastifyApp } from "../../apps/controller/src/index.ts";
 import test, { type TestContext } from "node:test";
 import { InstalledDriver, type PlatformStateStore } from "../../packages/occ/src/index.ts";
@@ -1556,6 +1556,109 @@ async function openDirectGrantSave(t: TestContext, options: { onSend?: OnSend } 
     archiveSource,
     modelSource,
   };
+}
+
+for (const outcome of ["a lost reply", "an invalid role"] as const) {
+  test(`a direct save does not repeat a shared role creation after ${outcome}`, async (t) => {
+    const { fixture, namespace, page, directCard, reportsSource, archiveSource } =
+      await openDirectGrantSave(t);
+    const rolesPath = `/namespaces/${namespace.id}/iam/roles`;
+    const rolesUrl = fixture.origin + rolesPath;
+    let before: APIResponse | undefined;
+    const created: number[] = [];
+    await page.route(rolesUrl, async (route) => {
+      if (route.request().method() === "GET") {
+        // The next Source sees the same empty list while the first write is still invisible.
+        before ??= await route.fetch();
+        await route.fulfill({ response: before });
+        return;
+      }
+      assert.equal(route.request().method(), "POST");
+      const response = await route.fetch();
+      created.push(response.status());
+      if (outcome === "a lost reply") {
+        await route.fulfill(apiErrorResponse(503, "DEPENDENCY_UNAVAILABLE", "Try again later."));
+      } else {
+        await route.fulfill({ response, json: { data: {} } });
+      }
+    });
+    const save = directCard.getByRole("button", {
+      name: "Save direct API credentials",
+      exact: true,
+    });
+    await save.click();
+    const warning = await directCard
+      .getByText(/^Direct API credentials saved, but this Agent’s access to/)
+      .innerText();
+    assert.match(warning, /Reports API key, Reports archive key is not confirmed/);
+    assert.match(warning, /Select Save direct API credentials to try again/);
+    assert.deepEqual(created, [201]);
+    const roles = fixture.fixtureResponse(
+      await fixture.request("GET", rolesPath),
+      200,
+      IAMRoleListResponse,
+      "read the committed role",
+    ).data;
+    assert.equal(roles.length, 1);
+    assert.deepEqual(await fixture.addedAccessBindings(namespace.id), []);
+
+    // A new Save sees the committed role and can grant both Sources.
+    await page.unroute(rolesUrl);
+    await save.click();
+    await directCard.getByText("Direct API credentials saved.", { exact: true }).waitFor();
+    const bindings = await fixture.addedAccessBindings(namespace.id);
+    assert.deepEqual(
+      bindings.map((binding) => {
+        assert.ok("resourceId" in binding);
+        return [binding.roleId, binding.resourceId];
+      }),
+      [
+        [roles[0]!.id, reportsSource.id],
+        [roles[0]!.id, archiveSource.id],
+      ],
+    );
+  });
+}
+
+for (const first of ["committed", "refused"] as const) {
+  test(`a direct save still grants the next Source after a ${first} role request`, async (t) => {
+    const { fixture, namespace, page, directCard, agent, archiveSource } =
+      await openDirectGrantSave(t);
+    const rolesUrl = `${fixture.origin}/namespaces/${namespace.id}/iam/roles`;
+    let posts = 0;
+    await page.route(rolesUrl, async (route) => {
+      if (route.request().method() !== "POST") {
+        await route.continue();
+        return;
+      }
+      posts += 1;
+      if (posts > 1) {
+        await route.continue();
+        return;
+      }
+      if (first === "refused") {
+        await route.fulfill(apiErrorResponse(403, "FORBIDDEN", "Access denied."));
+      } else {
+        assert.equal((await route.fetch()).status(), 201);
+        await route.fulfill(apiErrorResponse(503, "DEPENDENCY_UNAVAILABLE", "Try again later."));
+      }
+    });
+    await directCard
+      .getByRole("button", { name: "Save direct API credentials", exact: true })
+      .click();
+    const warning = await directCard
+      .getByText(/^Direct API credentials saved, but this Agent’s access to/)
+      .innerText();
+    assert.match(warning, /Reports API key is not confirmed/);
+    assert.doesNotMatch(warning, /Reports archive key/);
+    assert.equal(posts, first === "refused" ? 2 : 1);
+    const bindings = await fixture.addedAccessBindings(namespace.id);
+    assert.equal(bindings.length, 1);
+    const [binding] = bindings;
+    assert.ok(binding && "resourceId" in binding);
+    assert.equal(binding.subjectId, agent.servicePrincipalId);
+    assert.equal(binding.resourceId, archiveSource.id);
+  });
 }
 
 test("a direct API credential save names every Source whose grant failed and says how to retry", async (t) => {

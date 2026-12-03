@@ -11,6 +11,17 @@ import type { configurationValues } from "../configuration-fixture.mts";
 import type { createFixtureFetch } from "../preview-rules.mts";
 import { click, modelCredentialSourceTypes } from "../create-agent-form-data.mts";
 
+const directGrantSources = [
+  {
+    sourceId: "cs_00000000-0000-4000-8000-000000000021",
+    environment: "REPORTS_TOKEN",
+  },
+  {
+    sourceId: "cs_00000000-0000-4000-8000-000000000022",
+    environment: "BILLING_TOKEN",
+  },
+] satisfies AgentCredentialSourceBinding[];
+
 const directTemplateSources: readonly CredentialSourceResponse["data"][] = [
   {
     id: "cs_00000000-0000-4000-8000-000000000021",
@@ -897,16 +908,7 @@ export function credentialsScenarios({
       name: "Direct API credentials, saved with unconfirmed access",
       path: `${draft}&tab=credentials`,
       initialCredentialSources: directTemplateSources,
-      credentialSources: [
-        {
-          sourceId: "cs_00000000-0000-4000-8000-000000000021",
-          environment: "REPORTS_TOKEN",
-        },
-        {
-          sourceId: "cs_00000000-0000-4000-8000-000000000022",
-          environment: "BILLING_TOKEN",
-        },
-      ],
+      credentialSources: directGrantSources,
       rules: [
         { suffix: "/iam/access-bindings", method: "POST", status: 403, once: true },
         { suffix: "/iam/access-bindings", method: "POST", status: 503 },
@@ -914,6 +916,17 @@ export function credentialsScenarios({
       actions: [click("Save direct API credentials")],
       description:
         "The Agent saves both direct API credentials. The first grant is refused (403) and the second returns 503. Check that the warning names the Source that needs an Installation administrator and the Source whose grant needs checking before retrying.",
+    },
+    credentialsDirectRoleUnconfirmed: {
+      group: "Components/Credentials",
+      name: "Direct API credentials, shared role creation unconfirmed",
+      path: `${draft}&tab=credentials`,
+      initialCredentialSources: directTemplateSources,
+      credentialSources: directGrantSources,
+      rules: [{ suffix: "/iam/roles", method: "POST", status: 503, once: true }],
+      actions: [click("Save direct API credentials")],
+      description:
+        "The shared role request returns 503. Check that the warning names both Sources and the request log shows one role POST. Save again to grant access.",
     },
     credentialsDirectStopRequired: {
       group: "Components/Credentials",
