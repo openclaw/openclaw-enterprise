@@ -275,7 +275,7 @@ export function registerFirstAgentDeploymentCases({
                 const values = record(withGatewaySecurityDefaults(record(servedConfiguration)));
                 if (!embedded) {
                   assert.deepEqual(savedGrants, modelGrants);
-                  record(record(values.agents).defaults).workspace = "/sandbox/enterprise";
+                  record(record(values.agents).defaults).workspace = "/sandbox/oce/workspace";
                   const appServer = record(
                     record(record(record(record(values.plugins).entries).codex).config).appServer,
                   );

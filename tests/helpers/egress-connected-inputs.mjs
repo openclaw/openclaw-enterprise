@@ -59,7 +59,10 @@ export function assertConnectedCheckout(input) {
     ...(input.controllerUpgrade ? [input.controllerUpgrade.fromCommit] : []),
   ];
   // An upgrade can span the move into the OpenShell implementation directory.
-  const driverPaths = ["apps/controller/src/drivers/sandbox/openshell/driver.ts"];
+  const driverPaths = [
+    "apps/controller/src/drivers/sandbox/openshell/driver.ts",
+    "apps/controller/src/drivers/sandbox/openshell.ts",
+  ];
   for (const commit of controllers) {
     const path = git("ls-tree", "--name-only", commit, "--", ...driverPaths);
     assert.ok(driverPaths.includes(path), `Expected one OpenShell Sandbox Driver at ${commit}`);
