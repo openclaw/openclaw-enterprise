@@ -260,16 +260,26 @@ test("the single audit switch configures private Gateway HTTPS and scopes audit 
     assert.equal(resource.metadata.labels["app.kubernetes.io/instance"], dottedRelease, name);
     assert.equal(resource.metadata.labels["app.kubernetes.io/component"], "api", name);
   }
+  const auditWithDatabaseCa = {
+    ...gatewayRoutingValues,
+    "controlPlaneAudit.enabled": "true",
+    "database.caSecretName": "occ-rds-ca",
+    "database.caKey": "ca.pem",
+  };
+  // The exporter mount is free until the API actually uses it.
+  await renderProductionChart({
+    ...auditWithDatabaseCa,
+    "database.caMountPath": "/etc/openclaw/openshell-audit",
+  });
   for (const reservedMount of [
     "/etc/openclaw/runtime-audit-tls",
     "/etc/openclaw/runtime-audit-ca",
+    "/etc/openclaw/openshell-audit",
   ]) {
     await assert.rejects(
       renderProductionChart({
-        ...gatewayRoutingValues,
-        "controlPlaneAudit.enabled": "true",
-        "database.caSecretName": "occ-rds-ca",
-        "database.caKey": "ca.pem",
+        ...auditWithDatabaseCa,
+        "controlPlaneAudit.openShellExporterSecret": "exporter-secret",
         "database.caMountPath": reservedMount,
       }),
       /database\.caMountPath must be distinct/,
