@@ -3,7 +3,7 @@ import { mkdir, open, readdir, readFile, stat, symlink, writeFile } from "node:f
 import { delimiter, join } from "node:path";
 import test from "node:test";
 
-import { browserEnvironment } from "../helpers/compose.ts";
+import { browserEnvironment, composeConfiguration } from "../helpers/compose.ts";
 import {
   composeInvocations,
   composeOptions,
@@ -115,8 +115,12 @@ test("dev-up builds the default runtime only when real Compose leaves runtime im
   );
   assert.ok(result.stdout.includes(`Installation ID: ${matchingInstallationId}`));
   assert.ok(result.stdout.includes(`Service key file: ${keyOutput}`));
-  assert.ok(result.stdout.includes(`OCC_SERVICE_KEY_FILE=${keyOutput.replaceAll(" ", "\\ ")}`));
-  assert.ok(result.stdout.includes(`${fixture.occCli} installation get`));
+  assert.ok(
+    result.stdout.includes(
+      `Check API access again:\n  env OCC_URL=http://127.0.0.1:3000 OCC_SERVICE_KEY_FILE=${keyOutput.replaceAll(" ", "\\ ")} ${fixture.occCli} installation get`,
+    ),
+    result.stdout,
+  );
   assert.doesNotMatch(result.stdout + result.stderr, new RegExp(serviceKey));
 
   const output = await open(keyOutput, "r");
@@ -142,8 +146,36 @@ test("dev-up builds the default runtime only when real Compose leaves runtime im
   assert.equal(password, "openclaw-development-password");
   assert.match(key, /^occ_[A-Za-z0-9_-]{43}$/);
   assert.deepEqual(JSON.parse(keyDocument), { data: { key } });
-  for (const path of [passwordPath, keyPath]) {
+  for (const path of [
+    passwordPath,
+    keyPath,
+    join(keyPath, "..", "mount-browser-tls.crt"),
+    join(keyPath, "..", "mount-browser-tls.key"),
+  ]) {
     assert.equal((await stat(path)).mode & 0o777, 0o600);
+  }
+  assert.ok(
+    dockerLogs.some(
+      (entry) =>
+        entry.args[0] === "run" &&
+        entry.args.includes("CHOWN") &&
+        entry.args.includes("mount-browser-tls.crt") &&
+        entry.args.includes("mount-browser-tls.key"),
+    ),
+    "browser-proxy TLS mount copies must receive non-root container ownership",
+  );
+  const [browserDirectory] = (await readdir(fixture.directory)).filter((name) =>
+    name.startsWith("occ-docker-"),
+  );
+  assert.ok(browserDirectory, "expected a persistent browser TLS directory");
+  assert.ok(
+    result.stdout.includes(
+      `Browser CA certificate: ${join(fixture.directory, browserDirectory, "browser-ca.crt")}`,
+    ),
+    result.stdout,
+  );
+  for (const name of ["browser-ca.crt", "browser-tls.crt", "browser-tls.key"]) {
+    assert.equal((await stat(join(fixture.directory, browserDirectory, name))).mode & 0o777, 0o600);
   }
   assert.equal((await stat(join(keyPath, ".."))).mode & 0o777, 0o700);
   assert.ok(!(result.stdout + result.stderr + JSON.stringify(dockerLogs)).includes(key));
@@ -216,6 +248,59 @@ test("dev-up builds the default runtime only when real Compose leaves runtime im
   const occLogs = await readRecordedInvocations(fixture.occLog);
   assert.deepEqual(occLogs, [{ args: ["installation", "get", "--output", "json"] }]);
   assert.doesNotMatch(JSON.stringify(occLogs), new RegExp(serviceKey));
+
+  await t.test("forwards a validated OCC_DEVELOPMENT_BUILD_CA_FILE to runtime build", async (t) => {
+    const caFile = join(fixture.directory, browserDirectory, "browser-ca.crt");
+    const withCa = await createFixture(t);
+    const caResult = await runDevUp(
+      ["--key-output", join(withCa.directory, "ca-key.json"), "--", ...composeOptions(withCa)],
+      { ...withCa.env, OCC_DEVELOPMENT_BUILD_CA_FILE: caFile },
+    );
+    assert.equal(caResult.status, 0, caResult.stderr);
+    const caBuild = (await readEngineInvocations(withCa.dockerLog)).find(
+      (entry) => entry.args[0] === "build",
+    );
+    assert.deepEqual(caBuild?.args, [
+      "build",
+      "-f",
+      "deploy/runtime/Dockerfile",
+      "--build-arg",
+      `OPENCLAW_COMMIT=${source.commit}`,
+      "--build-arg",
+      `OPENCLAW_SOURCE_SHA256=${source.sourceArchiveSha256}`,
+      "--build-arg",
+      `OPENCLAW_BUILD_TIMESTAMP=${source.buildTimestamp}`,
+      "--secret",
+      `id=build-ca,src=${caFile}`,
+      "--tag",
+      defaultRuntimeImage,
+      ".",
+    ]);
+
+    const keyFile = join(fixture.directory, browserDirectory, "browser-tls.key");
+    for (const invalid of [
+      "relative/ca.crt",
+      join(withCa.directory, "bad,comma.crt"),
+      join(withCa.directory, "missing.crt"),
+      withCa.directory,
+      keyFile,
+    ]) {
+      const rejected = await createFixture(t);
+      const result = await runDevUp(["--", ...composeOptions(rejected)], {
+        ...rejected.env,
+        OCC_DEVELOPMENT_BUILD_CA_FILE: invalid,
+      });
+      assert.notEqual(result.status, 0, invalid);
+      assert.match(result.stderr, /OCC_DEVELOPMENT_BUILD_CA_FILE/);
+      const logs = await readEngineInvocations(rejected.dockerLog);
+      assert.equal(
+        logs.some((entry) => entry.args[0] === "build"),
+        false,
+        invalid,
+      );
+      assert.deepEqual(await bootstrapInputDirectories(rejected), [], invalid);
+    }
+  });
 });
 
 test("dev-up starts Docker without Compose options on Bash 3.2", async (t) => {
@@ -337,6 +422,12 @@ async function ownedKeyDirectories(fixture: { directory: string }) {
   // TMPDIR is the fixture directory, so dev-up creates its key directories here.
   return (await readdir(fixture.directory)).filter((name) =>
     name.startsWith("openclaw-dev-up-key."),
+  );
+}
+
+async function bootstrapInputDirectories(fixture: { directory: string }) {
+  return (await readdir(fixture.directory)).filter((name) =>
+    name.startsWith("openclaw-bootstrap-inputs."),
   );
 }
 
@@ -610,6 +701,92 @@ test("dev-up fails closed when the worker exits before readiness", async (t) => 
     dockerLogs.some((entry) => entry.args[0] === "compose" && entry.args.includes("cp")),
     false,
   );
+
+  await t.test("browser-proxy exited before readiness", async (t) => {
+    const proxyFixture = await createFixture(t, { scenario: "browser-proxy-exited" });
+    const proxyResult = await runDevUp(
+      [
+        "--key-output",
+        join(proxyFixture.directory, "proxy-key.json"),
+        "--",
+        ...composeOptions(proxyFixture),
+      ],
+      proxyFixture.env,
+    );
+    assert.notEqual(proxyResult.status, 0);
+    assert.match(proxyResult.stderr, /startup failed: browser-proxy exited with 1/);
+    assert.match(proxyResult.stderr, /diagnostic: docker compose .* logs browser-proxy/);
+    await assert.rejects(readFile(join(proxyFixture.directory, "proxy-key.json")), {
+      code: "ENOENT",
+    });
+  });
+
+  await t.test("startup timeout reports the actual unready service", async (t) => {
+    const cases = [
+      {
+        scenario: "migrate-running" as const,
+        message: /startup failed: migrate has not completed within 0s/,
+        diagnostic: /diagnostic: docker compose .* ps --all migrate/,
+      },
+      {
+        scenario: "bootstrap-running" as const,
+        message: /startup failed: bootstrap has not completed within 0s/,
+        diagnostic: /diagnostic: docker compose .* ps --all bootstrap/,
+      },
+      {
+        scenario: "controller-unhealthy" as const,
+        message: /startup failed: controller is not healthy within 0s/,
+        diagnostic: /diagnostic: docker compose .* logs controller/,
+      },
+      {
+        scenario: "browser-proxy-created" as const,
+        message: /startup failed: browser-proxy is not running within 0s/,
+        diagnostic: /diagnostic: docker compose .* logs browser-proxy/,
+      },
+      {
+        scenario: "browser-proxy-and-worker-created" as const,
+        message: /startup failed: browser-proxy and worker are not running within 0s/,
+        diagnostic: /diagnostic: docker compose .* ps --all$/m,
+      },
+      {
+        scenario: "worker-timeout" as const,
+        message: /readiness failed: worker readiness probe did not pass within 0s/,
+        diagnostic: /diagnostic: docker compose .* logs worker/,
+      },
+    ];
+    await Promise.all(
+      cases.map(async ({ scenario, message, diagnostic }) => {
+        const timeoutFixture = await createFixture(t, { scenario });
+        const scriptPath = join(timeoutFixture.fixtureRepository, "scripts", "dev-up");
+        const scriptSource = await readFile(scriptPath, "utf8");
+        assert.ok(scriptSource.includes("STARTUP_TIMEOUT_SECONDS=300"));
+        await writeFile(
+          scriptPath,
+          scriptSource.replace("STARTUP_TIMEOUT_SECONDS=300", "STARTUP_TIMEOUT_SECONDS=0"),
+          { mode: 0o755 },
+        );
+        const timeoutResult = await runDevUp(
+          [
+            "--key-output",
+            join(timeoutFixture.directory, `${scenario}-key.json`),
+            "--",
+            ...composeOptions(timeoutFixture),
+          ],
+          timeoutFixture.env,
+        );
+        assert.notEqual(timeoutResult.status, 0, scenario);
+        assert.match(timeoutResult.stderr, message, scenario);
+        assert.match(timeoutResult.stderr, diagnostic, scenario);
+        if (scenario !== "worker-timeout") {
+          assert.doesNotMatch(
+            timeoutResult.stderr,
+            /worker readiness probe did not pass/,
+            scenario,
+          );
+        }
+      }),
+    );
+  });
 });
 
 test("dev-up preserves its precreated key when the authenticated installation check is rejected", async (t) => {
@@ -678,11 +855,28 @@ test("dev-up refuses retained PostgreSQL storage before starting Compose", async
   );
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /PostgreSQL storage already exists.*retained client-key.json/);
+  assert.doesNotMatch(result.stdout, /^Bootstrap input files:/m);
+  assert.deepEqual(await bootstrapInputDirectories(fixture), []);
   await assert.rejects(readFile(keyOutput), { code: "ENOENT" });
   const calls = await readEngineInvocations(fixture.dockerLog);
   assert.equal(
     calls.some(({ args }) => args[0] === "compose" && args.includes("up")),
     false,
+  );
+
+  await t.test(
+    "pre-start configuration refusal also removes bootstrap input directory",
+    async (t) => {
+      const rejected = await createFixture(t);
+      const override = await publicControllerOverride(rejected);
+      const rejectedResult = await runDevUp(
+        ["--", ...composeOptions(rejected, override)],
+        rejected.env,
+      );
+      assert.notEqual(rejectedResult.status, 0);
+      assert.doesNotMatch(rejectedResult.stdout, /^Bootstrap input files:/m);
+      assert.deepEqual(await bootstrapInputDirectories(rejected), []);
+    },
   );
 });
 
@@ -719,7 +913,7 @@ test("dev-up selects Podman when no docker command exists and completes the supp
         entry.args.includes("up") &&
         entry.args.includes("--no-build") &&
         entry.env.PODMAN_COMPOSE_PROVIDER?.endsWith("/podman-compose") &&
-        entry.env.OCC_CONTAINER_ENGINE_SOCKET === "/run/user/501/podman/podman.sock",
+        entry.env.OCC_CONTAINER_ENGINE_SOCKET === fixture.podmanSocket,
     ),
   );
   assert.ok(
@@ -748,6 +942,64 @@ test("dev-up selects Podman when no docker command exists and completes the supp
     false,
   );
   assert.equal(await readEngineInvocations(fixture.dockerLog).then((entries) => entries.length), 0);
+
+  assert.ok(
+    invocations.some(
+      (entry) =>
+        entry.args.includes("build") &&
+        entry.args.at(-1) === "browser-proxy" &&
+        entry.args.some((argument) => argument.endsWith("/compose.native-admin.yaml")),
+    ),
+    "Podman must build browser-proxy when compose.native-admin.yaml is active before compose up --no-build",
+  );
+
+  await t.test(
+    "compose.podman.yaml stays scoped to base services without compose.native-admin.yaml",
+    () => {
+      const rendered = composeConfiguration(["compose.yaml", "compose.podman.yaml"], {
+        COMPOSE_PROJECT_NAME: "oce-podman-shared",
+        OCC_CONTAINER_ENGINE_SOCKET: fixture.podmanSocket,
+      });
+      assert.ok(isRecord(rendered.services));
+      for (const name of ["migrate", "controller", "bootstrap", "worker"]) {
+        const service: unknown = rendered.services[name];
+        assert.ok(isRecord(service), name);
+        assert.equal(service.image, "oce-podman-shared-application", name);
+      }
+      assert.equal("browser-proxy" in rendered.services, false);
+    },
+  );
+
+  await t.test("fails fast on Linux when podman.socket is absent", async (t) => {
+    const stopped = await createFixture(t, { engine: "podman", podmanSocketMissing: true });
+    const stoppedResult = await runDevUp(
+      [
+        "--key-output",
+        join(stopped.directory, "unused-key.json"),
+        "--",
+        ...composeOptions(stopped),
+      ],
+      stopped.env,
+    );
+    assert.equal(stoppedResult.status, 1);
+    assert.match(
+      stoppedResult.stderr,
+      /prerequisite failed: Podman API socket does not exist at .*podman\.sock/,
+    );
+    assert.deepEqual(await bootstrapInputDirectories(stopped), []);
+    const calls = await readEngineInvocations(stopped.podmanLog);
+    assert.equal(
+      calls.some(
+        (entry) =>
+          entry.args[0] === "build" ||
+          (entry.args[0] === "compose" &&
+            (entry.args.includes("config") ||
+              entry.args.includes("build") ||
+              entry.args.includes("up"))),
+      ),
+      false,
+    );
+  });
 });
 
 test("dev-up trusts only the rootful macOS Podman machine gateway", async (t) => {
@@ -1307,10 +1559,11 @@ test("development cleanup without selectors stops Docker when no state is record
   delete fixture.env.OCC_DEVELOPMENT_COMPUTE_DRIVER;
   delete fixture.env.OCC_DEVELOPMENT_CONTROL_PLANE;
   delete fixture.env.OCC_DEVELOPMENT_SANDBOX_DRIVER;
-  const directory = fixture.env.OCC_DEVELOPMENT_STATE_DIRECTORY;
-  assert.ok(directory, "expected the fixture state directory");
+  delete fixture.env.OCC_DEVELOPMENT_STATE_DIRECTORY;
+  fixture.env.TMPDIR = fixture.directory;
+  const directory = join(fixture.directory, "openclaw-development");
 
-  // Only an absent state directory sends an unselected cleanup to Compose.
+  // Only an absent default state directory sends an unselected cleanup to Compose.
   const result = await runDevDown(fixture.env);
   assert.equal(result.status, 0, result.stderr);
   assert.ok(
@@ -1333,8 +1586,9 @@ test("development cleanup without selectors refuses an unusable state directory"
   delete fixture.env.OCC_DEVELOPMENT_COMPUTE_DRIVER;
   delete fixture.env.OCC_DEVELOPMENT_CONTROL_PLANE;
   delete fixture.env.OCC_DEVELOPMENT_SANDBOX_DRIVER;
-  const directory = fixture.env.OCC_DEVELOPMENT_STATE_DIRECTORY;
-  assert.ok(directory, "expected the fixture state directory");
+  delete fixture.env.OCC_DEVELOPMENT_STATE_DIRECTORY;
+  fixture.env.TMPDIR = fixture.directory;
+  const directory = join(fixture.directory, "openclaw-development");
   await mkdir(directory, { mode: 0o700 });
   await writeFile(join(directory, "state.json"), "{", { mode: 0o600 });
 
@@ -1362,9 +1616,10 @@ test("development cleanup with Compose options keeps the Docker profile", async 
   delete fixture.env.OCC_DEVELOPMENT_COMPUTE_DRIVER;
   delete fixture.env.OCC_DEVELOPMENT_CONTROL_PLANE;
   delete fixture.env.OCC_DEVELOPMENT_SANDBOX_DRIVER;
-  // Even a present state directory does not redirect explicit Compose options.
-  const directory = fixture.env.OCC_DEVELOPMENT_STATE_DIRECTORY;
-  assert.ok(directory, "expected the fixture state directory");
+  delete fixture.env.OCC_DEVELOPMENT_STATE_DIRECTORY;
+  fixture.env.TMPDIR = fixture.directory;
+  // Even a present default state directory does not redirect explicit Compose options.
+  const directory = join(fixture.directory, "openclaw-development");
   await mkdir(directory, { mode: 0o700 });
 
   const result = await runCommand(fixture.cli, ["dev", "down", "--", ...composeOptions(fixture)], {

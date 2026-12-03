@@ -209,7 +209,8 @@ export function validateGitHubRepositoryRegistry(
     ? validateInstallationAccess(root.installationAccess)
     : undefined;
   let namespaceRows = installationAccess?.namespaces.length ?? 0;
-  const entries = array(root.repositories, 1000, installationAccess ? 0 : 1);
+  // Administrators can register the App before granting access to any repositories.
+  const entries = array(root.repositories, 1000, 0);
   const repositories = entries.map((candidate) => {
     const entry = object(candidate, ["repositoryRef", "repositoryId", "repository", "namespaces"]);
     const namespaces = array(entry.namespaces, 128).map((candidatePolicy) => {

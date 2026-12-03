@@ -1,7 +1,7 @@
 ---
 created: 2026-09-08
-updated: 2026-11-30
-last_updated_session: authoring-run/01a22e6c-47da-7c23-bf64-ba3c02cbc61c
+updated: 2026-12-03
+last_updated_session: authoring-run/82948306-4034-48aa-8293-5d7322d6a1b3
 ---
 
 # Agent Plugin Deployment Flow
@@ -86,7 +86,7 @@ saves immutable content and audit together. Selection needs Namespace `read`.
 
 For managed MCP, `getCatalogPlugin` filters tool aliases. OCC checks unique IDs and ownership. Account changes clear selected tools. [Hosted reads](../reference/drivers/plugin-bundled.md#selection-and-catalogs) reject redirects and credential echoes. Duplicate IDs return `503 PLUGIN_DISCOVERY_INVALID_RESPONSE`.
 
-Console stages the Source from a nonce-bound popup or PATCHes the Agent and confirms by GET. On failure, reload to check attachment.
+A [nonce-bound popup](../../apps/controller/src/console/agents/plugin-connection.mts) returns the Source. [Console](../../apps/controller/src/console/agents/plugins.mts) stages it or checks the saved Agent and slot before PATCH, then confirms by GET. Console applies the binding to the draft and its clean copy, keeping other edits unsaved. The page retains the confirmed selections across tabs. Retry, account changes, or Save cancel pending attachment before dispatch. Check saved state after an uncertain PATCH.
 
 On `409 RESOURCE_CONFLICT`, [Console](../../apps/controller/src/console/agents/plugin-discovery.mts) removes stale **Add**, preserves drafts and offers **Load plugins** (catalog), **Load tools** (connection) or **Retry tools** (details).
 
@@ -309,8 +309,9 @@ OpenClaw model probes cap CPU-based deadlines at 600 s. CPU wait is max(PSI, thr
 
 ## Changelog
 
+- 2026-12-03 22:11: Trace clean editor text after account attachment. (authoring-run/82948306-4034-48aa-8293-5d7322d6a1b3 - 87a2ede5238311aa3c85f9320687f5f271fdf774)
+- 2026-12-03 16:09: Trace saved Plugin account retry checks and attachment confirmation. (authoring-run/e657edf5-a904-43b8-9284-0e81f07a4c5b - a22a0ce6feb7f9c12a8312d735d455d14a78a781)
 - 2026-11-30 20:12: Combine Namespace imports and hosted Codex request admission. (authoring-run/01a22e6c-47da-7c23-bf64-ba3c02cbc61c - ab0cbea24df6531904aa373dfa04ac2ffd837b67)
 - 2026-11-30 16:10: Trace hosted plugin request admission and disabled-only startup. (authoring-run/9d8cdfc0-94ba-4b4e-b545-ae275cba9008 - 2e29431fedf2bc72e2c15fb69591c80e6ec9e9d7)
-- 2026-11-30 13:48: Trace Namespace release publication and dedicated skill and MCP delivery. (authoring-run/01a22e6c-47da-7c23-bf64-ba3c02cbc61c - 4ae1eb1db6f89cc9fab76188f903ad7a5d0072ef)
 
-[Agent plugin deployment documentation history](agent-plugins/history.md) preserves the older dated entries.
+[Earlier entries](agent-plugins/history.md)

@@ -81,6 +81,7 @@
     "tests/integration/production-image-upgrade.test.ts",
     "tests/integration/production-upgrade-chart-inputs.test.ts",
     "tests/conformance/record-walkthrough.test.ts",
+    "tests/conformance/child-process-helpers.test.ts",
     "tests/conformance/test-files.test.ts",
     "tests/conformance/local-first-agent-profile.test.ts",
     "tests/conformance/update-contributors.test.ts",
@@ -469,6 +470,9 @@
     },
     {
       "path": "tests/conformance/record-walkthrough.test.ts"
+    },
+    {
+      "path": "tests/conformance/child-process-helpers.test.ts"
     },
     {
       "path": "tests/conformance/test-files.test.ts"

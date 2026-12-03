@@ -262,6 +262,7 @@
     "integration/keycloak-session-lifecycle-cases.ts",
     "integration/skipper-private-git-replacement-cases.ts",
     "integration/skipper-private-git-model-adapter.test.ts",
+    "helpers/skipper-cold-recovery.ts",
     "helpers/node-test-summary.ts",
     "helpers/reuse-port-preload.ts",
     "helpers/released-controller-process.mts",

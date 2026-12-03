@@ -25,6 +25,15 @@ import {
 } from "./skipper-failure-receipt.ts";
 import { createInterface } from "node:readline";
 import {
+  coldModelCustody,
+  recordColdInstallIntent,
+  settleSkipperInstall,
+} from "./skipper-cold-install-custody.ts";
+import {
+  coldMinutes,
+  skipperColdRecoveryProof,
+} from "../../tests/helpers/skipper-cold-recovery.ts";
+import {
   kubectl,
   modelContainer,
   routeModelProvider,
@@ -36,6 +45,16 @@ import {
 const env = process.env;
 const lane = "skipper-prepared-git-installed";
 const minute = 60_000;
+const coldRecovery = env.OCC_TEST_SKIPPER_COLD_RECOVERY === "1";
+if (coldRecovery) {
+  assert.equal(env.OCC_TEST_SKIPPER_TEAM_REVIEW, "0");
+  assert.equal(
+    env.CI_RUNNER_DEADLINE_MS,
+    undefined,
+    "allocate the documented manual runner window",
+  );
+  assert.ok(env.DOCKER_HOST?.startsWith("unix:///") && env.DOCKER_CONTEXT === undefined);
+}
 const read = async (path) => JSON.parse(await readFile(path));
 const output = async (command, args) => (await run(command, args)).stdout.trim();
 await recordSkipperCheckpoint("skipper_stage", "preflight");
@@ -74,7 +93,8 @@ delete install.OPENAI_API_KEY;
 const privateResult = join(directory, "selected-test-result.json");
 const registry = env.OCC_SKIPPER_IMAGE_REGISTRY_CONTAINER;
 assert.match(registry, /^[a-f0-9]{64}$/);
-const cleanup = [() => run("docker", ["rm", "--force", "--volumes", registry])];
+const releaseRegistry = () => run("docker", ["rm", "--force", "--volumes", registry]);
+const cleanup = coldRecovery ? [] : [releaseRegistry];
 const proof = skipperInstalledProof(env.OCC_TEST_SKIPPER_TEAM_REVIEW === "1");
 const progress = (name) => console.log("Private Git acceptance: " + name);
 const noCluster = async () => {
@@ -117,10 +137,11 @@ async function applicationDatabase(stack, system) {
     { stdio: ["ignore", "pipe", "ignore"] },
   );
   const exited = once(forward, "exit");
-  cleanup.push(async () => {
+  stopForward = async () => {
     forward.kill();
     await exited;
-  });
+  };
+  cleanup.push(stopForward);
   const lines = createInterface({ input: forward.stdout });
   const line = await Promise.race([
     once(lines, "line", { signal: AbortSignal.timeout(30_000) }).then(([value]) => value),
@@ -167,15 +188,49 @@ async function checkImage(stack, selected, built) {
 let phase = "fresh cluster preflight";
 let failed = false;
 let runnerReceipt;
+let coldStages;
+let installedNodeImage;
 let imageDigests;
 let clusterCleanupVerified = false;
 let cleanupFailed = false;
 let installerFailure;
+let installInvoked = false;
+let coldModelResourceLabel;
+let stopForward = async () => {};
+const coldIntent = join(directory, "cold-install-intent.json");
 try {
   await noCluster();
+  if (coldRecovery) {
+    const names = await output("docker", ["ps", "-a", "--format", "{{.Names}}"]);
+    const networks = await output("docker", ["network", "ls", "--format", "{{.Name}}"]);
+    assert.ok(!names.split("\n").includes(modelContainer));
+    assert.ok(!networks.split("\n").includes(modelContainer));
+    const volumes = await output("docker", ["volume", "ls", "--format", "{{.Name}}"]);
+    assert.ok(!volumes.split("\n").includes("k3d-" + cluster + "-images"));
+    assert.equal(env.OCC_FIRST_AGENT_SMOKE_MODEL_DIRECTORY, join(workDirectory, "model"));
+    assert.equal(
+      await output("docker", ["inspect", "--format", "{{.Id}} {{.Name}}", registry]),
+      registry + " /oce-first-agent-smoke-registry",
+    );
+    coldModelResourceLabel = await recordColdInstallIntent(coldIntent, {
+      checkout: process.cwd(),
+      sourceSha: sourceCommit,
+      cluster,
+      database,
+      stateDirectory: install.OCC_DEVELOPMENT_STATE_DIRECTORY,
+      dockerHost: env.DOCKER_HOST,
+      dockerContext: env.DOCKER_CONTEXT,
+      dockerId: await output("docker", ["info", "--format", "{{.ID}}"]),
+      registryId: registry,
+      modelDirectory: env.OCC_FIRST_AGENT_SMOKE_MODEL_DIRECTORY,
+    });
+    cleanup.push(releaseRegistry);
+    progress("cold install intent " + coldIntent);
+  }
   phase = "install checkout images, prepared repository service and fresh application database";
   await recordSkipperCheckpoint("skipper_stage", "install");
   progress(phase);
+  installInvoked = true;
   const stack = await startLocalSetup(install, { privateInstall: true }).catch(async (error) => {
     installerFailure = await recordSkipperInstallerExit(error.result);
     throw error;
@@ -185,6 +240,11 @@ try {
   assert.equal(state.databaseName, database);
   assert.equal(state.sandboxDriver, "none");
   assert.ok(!state.protectedEgress);
+  if (coldRecovery) {
+    assert.equal(state.containerEngine, "docker");
+    assert.equal(state.dockerHost, env.DOCKER_HOST);
+    assert.equal(state.deploymentMode, "k3d");
+  }
   const uid = async () =>
     (await kubectl(stack, ["get", "namespace", "kube-system", "-o", "jsonpath={.metadata.uid}"]))
       .stdout;
@@ -203,6 +263,16 @@ try {
     clusterCleanupVerified = true;
     progress("owned cluster and network removed; installation ports released");
   });
+
+  if (coldRecovery) {
+    installedNodeImage = await output("docker", [
+      "inspect",
+      "--format",
+      "{{.Config.Image}}",
+      "k3d-" + cluster + "-server-0",
+    ]);
+    assert.match(installedNodeImage, /^\S+@sha256:[0-9a-f]{64}$/u);
+  }
 
   phase = "bind installed image identities and model fixture";
   await recordSkipperCheckpoint("skipper_stage", "bind-images");
@@ -238,9 +308,18 @@ try {
   };
   progress("installed controller, agent, gateway and repository image identities verified");
   const modelDirectory = env.OCC_FIRST_AGENT_SMOKE_MODEL_DIRECTORY;
+  const modelCustody = coldModelResourceLabel
+    ? coldModelCustody(join(directory, "cold-model-owned.json"), {
+        modelResourceLabel: coldModelResourceLabel,
+        modelContainer,
+        clusterUID,
+        installedNodeImage,
+      })
+    : undefined;
   await routeModelProvider(stack, modelDirectory, env.OCC_KUBERNETES_RUNTIME_IMAGE, {
     journey: "PROBE_SKIPPER_PREPARED_COMPUTE",
     cleanup,
+    modelCustody,
   });
 
   phase = "bind application database, namespace and owned cluster UID";
@@ -274,7 +353,8 @@ try {
   );
   const databaseUrl = await applicationDatabase(stack, system);
 
-  // The test gets 30 minutes, its runner 38, then the owner checks retirement and cleanup.
+  // The scheduled warm test retains its 30/38/42-minute limits. The manual
+  // cold test needs real expiry, exact teardown, and a second deployment.
   // Its raw result and runner diagnostics stay in the private directory. Publish only a pass
   // with the exact selected case, all required journey stages and allowlisted runner fields.
   phase = "run selected installed native Git test";
@@ -297,9 +377,9 @@ try {
         OCC_TEST_DATABASE_URL: databaseUrl,
         OCC_TEST_SKIPPER_COMPUTE_SERVICE_KEY: serviceKey,
         OCC_TEST_SKIPPER_COMPUTE_INPUTS: input,
-        CI_RUNNER_TEST_TIMEOUT_MS: String(38 * minute),
+        CI_RUNNER_TEST_TIMEOUT_MS: String((coldRecovery ? coldMinutes.file : 38) * minute),
       },
-      timeout: 42 * minute,
+      timeout: (coldRecovery ? coldMinutes.runner : 42) * minute,
     },
   ).then(
     () => ({ status: 0 }),
@@ -335,10 +415,22 @@ try {
   const entries = failure?.entries ?? (await readSkipperJourney(ledgerPath, false));
   const records = entries.map((entry) => entry.phase);
   const observed = records.filter((p) => proof.includes(p));
+  const coldEntries = entries.filter(({ phase }) => skipperColdRecoveryProof.includes(phase));
+  for (const { phase } of coldEntries) {
+    progress(phase);
+  }
   for (const name of observed) {
     progress(name);
   }
   if (failure) {
+    if (coldRecovery) {
+      const lastCold = records.findLast(
+        (phase) => typeof phase === "string" && /^cold-[a-z-]{1,72}$/.test(phase),
+      );
+      if (lastCold) {
+        progress("last cold checkpoint " + lastCold);
+      }
+    }
     if (failure.gatewayChat) {
       const { httpStatus, gatewayCategory, runtimeSignal, modelRequestObservation } =
         failure.gatewayChat;
@@ -396,6 +488,14 @@ try {
   }
   await recordSkipperCheckpoint("skipper_stage", "verify-proof");
   assert.deepEqual(observed, proof);
+  assert.deepEqual(
+    coldEntries.map(({ phase }) => phase),
+    coldRecovery ? skipperColdRecoveryProof : [],
+  );
+  if (coldRecovery) {
+    // This manual artifact is not the standard release-qualification receipt.
+    coldStages = coldEntries;
+  }
   assert.equal(records.at(-1), proof.at(-1));
   const summary = await read(privateResult);
   assert.equal(summary.sourceSha, sourceCommit);
@@ -414,21 +514,62 @@ try {
     installerFailure ?? (error.code === "ERR_ASSERTION" ? "assertion failed" : "operation failed"),
   );
 } finally {
-  for (const release of cleanup.reverse()) {
-    try {
-      await release();
-    } catch {
+  const reportCleanupFailure = () => {
+    failed = true;
+    cleanupFailed = true;
+    console.error("Private Git acceptance: owned resource cleanup failed");
+  };
+  const returnInstallation = async () => {
+    const returned = await settleSkipperInstall(
+      cleanup,
+      coldRecovery
+        ? {
+            bound: coldModelResourceLabel !== undefined,
+            installInvoked,
+            completed: !failed && runnerReceipt !== undefined,
+            stopForward,
+          }
+        : undefined,
+      coldRecovery ? undefined : reportCleanupFailure,
+    );
+    if (returned === "held") {
       failed = true;
-      cleanupFailed = true;
-      console.error("Private Git acceptance: owned resource cleanup failed");
+      progress(
+        coldModelResourceLabel
+          ? "venue return held; reconcile the original install using " + coldIntent
+          : "install did not start; the operator retains its prepared image inputs",
+      );
+    } else {
+      if (coldRecovery) {
+        const containers = await output("docker", [
+          "ps",
+          "-a",
+          "--no-trunc",
+          "--format",
+          "{{.ID}} {{.Names}}",
+        ]);
+        const networks = await output("docker", ["network", "ls", "--format", "{{.Name}}"]);
+        assert.ok(
+          !containers
+            .split("\n")
+            .some((line) => line.startsWith(registry + " ") || line.endsWith(" " + modelContainer)),
+        );
+        assert.ok(!networks.split("\n").includes(modelContainer));
+        const socket = createServer().listen(5000, "127.0.0.1");
+        await once(socket, "listening");
+        await new Promise((resolve) => socket.close(resolve));
+      }
+      await rm(env.OCC_FIRST_AGENT_SMOKE_MODEL_DIRECTORY, { recursive: true, force: true });
     }
-  }
-  await rm(env.OCC_FIRST_AGENT_SMOKE_MODEL_DIRECTORY, { recursive: true, force: true }).catch(
-    async (error) => {
-      await recordSkipperCheckpoint("skipper_installed_cleanup", "failed");
+  };
+  await returnInstallation().catch(async (error) => {
+    await recordSkipperCheckpoint("skipper_installed_cleanup", "failed");
+    if (!coldRecovery) {
       throw error;
-    },
-  );
+    }
+    reportCleanupFailure();
+    progress("venue return held; reconcile the original install using " + coldIntent);
+  });
   await recordSkipperCheckpoint(
     "skipper_installed_cleanup",
     cleanupFailed ? "failed" : clusterCleanupVerified ? "passed" : "unknown",
@@ -437,6 +578,27 @@ try {
 
 if (failed || !runnerReceipt) {
   process.exitCode = 1;
+} else if (coldStages) {
+  await recordSkipperCheckpoint("skipper_stage", "write-success-receipt");
+  await writeFile(
+    join(env.RUNNER_TEMP, "skipper-cold-recovery-result.json"),
+    JSON.stringify(
+      {
+        sourceCommit,
+        imageDigests,
+        installedNodeImage,
+        counts: runnerReceipt.counts,
+        coldStages,
+        cleanup: "passed",
+      },
+      null,
+      2,
+    ) + "\n",
+    { flag: "wx", mode: 0o600 },
+  );
+  await rm(directory, { recursive: true });
+  progress("cold recovery passed; owned resources retired");
+  await recordSkipperCheckpoint("skipper_stage", "finish-fixture");
 } else {
   // No raw ledger, test output, Git/model traffic, database URLs, kubeconfig or diagnostics.
   // Retain only actual, passing runner evidence accepted by Full Integration's aggregator.

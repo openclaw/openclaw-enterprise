@@ -20,10 +20,9 @@ async function createRepositoryFixture(
     join(repositoryRoot, "scripts/install-git-hooks.mjs"),
     join(fixtureRoot, "scripts/install-git-hooks.mjs"),
   );
-  await copyFile(
-    join(repositoryRoot, ".githooks/pre-push"),
-    join(fixtureRoot, ".githooks/pre-push"),
-  );
+  for (const name of ["pre-commit", "pre-push"]) {
+    await copyFile(join(repositoryRoot, ".githooks", name), join(fixtureRoot, ".githooks", name));
+  }
 
   if (initializeGit) {
     const initialize = spawnSync("git", ["init", "--quiet"], {
@@ -110,6 +109,81 @@ test("hook installation refuses to replace an existing unmanaged native hook", a
   assert.match(result.stderr, /unmanaged.*pre-push/i);
   assert.equal(await readFile(nativeHookPath, "utf8"), unmanagedHook);
   assert.notEqual((await stat(nativeHookPath)).mode & 0o111, 0);
+  await assert.rejects(stat(join(fixtureRoot, ".git/hooks/pre-commit")), { code: "ENOENT" });
+});
+
+test("the installed documentation hook checks staged Markdown and the staged template", async (t) => {
+  const root = await createRepositoryFixture(t);
+  const git = (...args: string[]) => spawnSync("git", args, { cwd: root, encoding: "utf8" });
+  const stage = () => {
+    const result = git("add", "--", "docs", ".agents");
+    assert.equal(result.status, 0, result.stderr);
+  };
+  const run = () => git("-c", "core.hooksPath=.git/hooks", "hook", "run", "pre-commit");
+  const templates = ".agents/skills/technical-writing/assets";
+  await mkdir(join(root, templates), { recursive: true });
+  await mkdir(join(root, "docs/nested"), { recursive: true });
+  await symlink(join(repositoryRoot, "scripts/docs-site"), join(root, "scripts/docs-site"), "dir");
+  for (const name of ["reference-driver", "reference-driver-impl", "reference-ci"]) {
+    await copyFile(
+      join(repositoryRoot, templates, name + ".md"),
+      join(root, templates, name + ".md"),
+    );
+  }
+  const installed = installHooks(root);
+  assert.equal(installed.status, 0, installed.stderr);
+  const page = join(root, "docs/nested/driver contract.md");
+  const template = await readFile(join(root, templates, "reference-driver.md"), "utf8");
+  const contract = template.replace(
+    "## Implementations",
+    "## Implementations\n\n[Example](../implementation.md)",
+  );
+  await writeFile(page, contract);
+  const implementation = await readFile(join(root, templates, "reference-driver-impl.md"), "utf8");
+  await writeFile(
+    join(root, "docs/implementation.md"),
+    implementation
+      .replace("## Overview", "## Overview\n\n[Contract](nested/driver%20contract.md)")
+      .replace("## Configuration", "## Configuration\n\n```yaml\nconfiguration: {}\n```"),
+  );
+  await copyFile(join(root, templates, "reference-ci.md"), join(root, "docs/workflow.md"));
+  await writeFile(join(root, "docs/plain.md"), "# Notes\n\n```yaml\nkind: Job\n```\n");
+  stage();
+  await writeFile(page, "---\nkind: unknown\n---\n");
+  await writeFile(join(root, templates, "reference-driver.md"), "## Unstaged change\n");
+  const accepted = run();
+  assert.equal(accepted.status, 0, accepted.stderr);
+
+  const invalid = [
+    [contract.replace("## IAM", "## Authorization"), /H2 sections/u],
+    [contract.replace("](#method-required-method)", "](#broken)"), /Interface contents/u],
+    [contract.replace("| Required ", "| Conditional "), /Required or Optional/u],
+    [contract.replace("sequenceDiagram", "flowchart TB"), /sequence diagram/u],
+    ["---\nkind: unknown\n---\n", /Expected kind/u],
+    ["---\ntags: human_verified\n---\n", /tags/u],
+    ["---\ntags: [human_verified]\nlast_verified: 2026-02-30\n---\n", /last_verified/u],
+    ["---\nverified_by: 'invalid--reviewer'\n---\n", /verified_by/u],
+    ["---\nkind: reference/driver\n", /Close YAML/u],
+  ] as const;
+  await writeFile(join(root, templates, "reference-driver.md"), template);
+  for (const [content, message] of invalid) {
+    await writeFile(page, content);
+    stage();
+    await writeFile(page, contract);
+    const rejected = run();
+    assert.equal(rejected.status, 1, rejected.stderr);
+    assert.match(rejected.stderr, /driver contract\.md/u);
+    assert.match(rejected.stderr, message);
+  }
+  await writeFile(page, "---\npublished: false\n---\n# Unpublished note\n");
+  await writeFile(join(root, "docs/implementation.md"), implementation);
+  await writeFile(join(root, "docs/workflow.md"), "---\nkind: reference/ci\n---\n# Workflow\n");
+  stage();
+  const rejected = run();
+  assert.equal(rejected.status, 1);
+  assert.match(rejected.stderr, /implementation\.md: Link the shared Driver contract/u);
+  assert.match(rejected.stderr, /workflow\.md: Expected these H2 sections/u);
+  assert.doesNotMatch(rejected.stderr, /driver contract\.md/u);
 });
 
 test("hook installation preserves a pre-existing temporary hook on collision", async (t) => {
