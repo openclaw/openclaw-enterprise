@@ -395,11 +395,21 @@ func TestDownFollowsRecordedStateWithoutComputeSelection(t *testing.T) {
 	}
 }
 
-// Every checkout shares the default state directory, so an unselected down
-// in another checkout must not stop the stack this state records.
 func TestDownRefusesRecordedStateOfAnotherCheckout(t *testing.T) {
-	directory, log, sentinel := downVolumeFixture(t, "docker", "k3d", "success", false)
-	directory = moveFixtureToDefaultStateDirectory(t, directory, "docker")
+	t.Run("default state directory", func(t *testing.T) {
+		checkOtherCheckoutRefused(t, "k3d", true)
+	})
+	t.Run("explicit state directory", func(t *testing.T) {
+		checkOtherCheckoutRefused(t, "", false)
+	})
+}
+
+func checkOtherCheckoutRefused(t *testing.T, mode string, useDefault bool) {
+	t.Helper()
+	directory, log, sentinel := downVolumeFixture(t, "docker", mode, "success", false)
+	if useDefault {
+		directory = moveFixtureToDefaultStateDirectory(t, directory, "docker")
+	}
 	for _, key := range []string{"OCC_DEVELOPMENT_COMPUTE_DRIVER", "OCC_DEVELOPMENT_CONTROL_PLANE", "OCC_DEVELOPMENT_SANDBOX_DRIVER"} {
 		t.Setenv(key, "")
 	}
