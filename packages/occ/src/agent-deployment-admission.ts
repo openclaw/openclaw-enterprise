@@ -796,7 +796,8 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           anyExecutableNetwork.add(request);
         }
       }
-      // Deduplicating the network policy would erase the public request's distinct role.
+      // A public request must not share a destination with a direct route. The compile would
+      // refuse the pair too, but only with its generic message; this check names the cause.
       // Compare destinations only: a direct route names every executable, a public one names one.
       for (const { owner, request } of publicRequests) {
         if (
