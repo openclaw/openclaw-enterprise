@@ -6408,7 +6408,7 @@ test(
         openShellController.selectDriver("compute", directRuntime.computeDriver.id);
         installSelectedSandboxDrivers(openShellController, directRuntime);
         openShellController.installPluginDrivers([new OCCPluginDriver()]);
-        const deliveryLogs: Record<string, unknown>[] = [];
+        const deliveryLogs: unknown[] = [];
         await installTokenServiceDriver(openShellController, withCustody(directRuntime), state, {
           logger: createOccLogger({
             component: "direct-source-delivery-test",
@@ -6523,7 +6523,10 @@ test(
                 revisionId,
                 sub.signal,
               );
-              assert.equal(peer.activeBindingRefs.has(`credential_source:${billingSource.id}`), true);
+              assert.equal(
+                peer.activeBindingRefs.has(`credential_source:${billingSource.id}`),
+                true,
+              );
             }
             const codexStatic = await sourceRevisionResolver!(
               crmSourceRef,
@@ -6543,12 +6546,14 @@ test(
               DependencyUnavailableError,
             );
             assert.deepEqual(
-              deliveryLogs.slice(logsBefore).map(({ event, agentId, revisionId, reason }) => ({
-                event,
-                agentId,
-                revisionId,
-                reason,
-              })),
+              (deliveryLogs.slice(logsBefore) as Record<string, unknown>[]).map(
+                ({ event, agentId, revisionId, reason }) => ({
+                  event,
+                  agentId,
+                  revisionId,
+                  reason,
+                }),
+              ),
               [
                 {
                   event: "credential-source.delivery-recipient-warning",
