@@ -2484,7 +2484,7 @@ test(
         bindingRef: "model",
         allowedRequests: ["/v1/responses", "/v1/alpha/search"]
           .map((path) => ({
-            binary: codexGrant.binary,
+            binary: ANY_EXECUTABLE,
             host: codexGrant.host,
             ports: codexGrant.ports,
             requestPolicy: { type: "http", method: "POST", path },
@@ -4230,7 +4230,7 @@ test(
           );
           const requests = [
             {
-              binary: grant.binary,
+              binary: ANY_EXECUTABLE,
               host: grant.host,
               ports: grant.ports,
               requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
@@ -4249,9 +4249,8 @@ test(
             next.credentialDeployment.injectionPolicies,
             revision.credentialDeployment.injectionPolicies,
           );
-          assert.deepEqual(next.credentialDeployment.networkAccessPolicy.allowed, [
-            { binary: grant.binary, host: grant.host, ports: grant.ports },
-          ]);
+          // The saved exact rule loses port 443 to the model route, so only the route remains.
+          assert.deepEqual(next.credentialDeployment.networkAccessPolicy.allowed, requests);
         } finally {
           assert.ok(Reflect.set(compute, "apiClients", retirementClients));
         }
