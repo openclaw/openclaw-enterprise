@@ -165,6 +165,14 @@ stronger meaning. New tool permission observations use
 API and chat admission records describe observed authorization or relay admission,
 not a durable prerequisite. State changes and evidence no longer commit together.
 
+Worker recovery currently consults reconciliation audit rows to decide whether a
+candidate or predecessor still needs cleanup and whether a recovery was already
+used. Before decoupling those inserts, State must retain the exact work-scoped
+progress needed for recovery as business state, independent of audit capacity.
+Backfill current work from verified legacy reconciliation rows. Keep claim tokens,
+leases, recovery limits, and cleanup ownership unchanged. The worker can then
+deliver its separate audit observation asynchronously.
+
 Authenticate producers and establish exact scope before accepting evidence. Keep
 stable event IDs across bounded retries; reject conflicting identity reuse. A
 retry may repeat delivery of evidence, never the user effect. Report queue pressure,

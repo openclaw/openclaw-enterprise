@@ -142,8 +142,10 @@ for new evidence. Keep existing Installation defaults. The frontend ships separa
 2. Deliver OCC and runtime evidence through bounded background work with stable
    IDs, limited retries, independent health, and honest gap reporting. Remove
    audit-only API, chat, mutation, worker, tool, and disclosure gates. Preserve
-   permission, approval, claim, receipt, and business-state checks. Never repeat
-   an effect to reconstruct evidence.
+   permission, approval, claim, receipt, and business-state checks. Move worker
+   recovery facts out of the audit ledger into exact work-scoped State before
+   removing transactional worker evidence. Never repeat an effect to reconstruct
+   evidence.
 3. Add opt-in protected content in existing PostgreSQL, off by default, with
    Installation policy and permitted Namespace overrides. Capture all supported
    types together. Enforce credential filtering, size and capacity bounds,
