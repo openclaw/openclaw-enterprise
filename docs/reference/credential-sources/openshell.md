@@ -211,10 +211,12 @@ explicitly. Issued tokens may remain valid at GitHub until expiry.
 ### Planned GitHub App discovery
 
 [#7870](https://github.com/openclaw/openclaw-enterprise/pull/7870) uses configured
-installation and repository IDs. Credential Design 1.0 also plans to let the
-GitHub Repo Driver discover them. For discovery with a stored OpenShell key,
-TokenService will call `RevealSecret` over operator mTLS and sign a short-lived
-App JWT in OCC memory. This brings the long-lived key into OCC and requires
+installation and repository IDs. For Credential Design 1.0, OCC will query
+GitHub for available installations and repositories.
+
+For discovery with a stored OpenShell key, TokenService will call `RevealSecret`
+over operator mTLS and sign a short-lived App JWT in OCC memory. This brings
+the long-lived key into OCC and requires
 [Gateway-wide Secret reveal](#configure-the-installation). With reveal disabled,
 stored-key discovery will be unavailable. Configured Git and Provider renewal
 can continue.
