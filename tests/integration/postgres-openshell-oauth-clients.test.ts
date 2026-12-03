@@ -8,6 +8,10 @@ import {
 } from "../../apps/controller/src/backends/openshell.ts";
 import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
 import { supportsOpenShellRenewal } from "../../apps/controller/src/drivers/token-service/openshell-refresh.ts";
+import {
+  ActivationPendingError,
+  CredentialDeploymentFailedError,
+} from "../../packages/occ/src/index.ts";
 import { controlledOAuthIssuer, type ControlledTokenRequest } from "../helpers/oauth-issuer.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import {
@@ -685,6 +689,48 @@ test(
     assert.ok(issuer.requests.every((request) => request.url === issuer.tokenUrl));
     assert.equal(occSecretStorage.secrets.size, 0);
     assert.equal(occSecretStorage.calls.createNamespacedSecret, 0);
+  },
+);
+
+test(
+  "OpenShell requires reconnection for delivery after the issuer rejects a refresh grant",
+  options,
+  async (t) => {
+    const fixture = await createFixture(t);
+    const { controller, inject, issuer, namespaceId, owner, signal, sourcePath } = fixture;
+    const registration = await registerConfidentialClient(fixture, "client_secret_basic");
+    const account = await connectAccount(fixture, registration);
+    const instance = {
+      sourceRef: { kind: "credential_source", namespaceId, id: account.id },
+      tokenServiceInstanceId: controller.currentTokenServiceInstanceId(),
+    } as const;
+    const path = `${sourcePath}/${account.id}`;
+
+    // Rotate explicitly to exercise both responses without waiting for the Gateway's retry timer.
+    async function checkFailedRefresh(action: "retry" | "reauthorize") {
+      const rejected = await inject("POST", path + "/rotate");
+      assert.equal(rejected.statusCode, 503, rejected.body);
+      const source = await inject("GET", path);
+      assert.equal(source.statusCode, 200, source.body);
+      const refresh = source.json().data.status.refresh;
+      assert.equal(refresh.state, "failed");
+      assert.equal(refresh.recoveryAction, action);
+    }
+
+    issuer.setTokenHandler(() => new Response(null, { status: 503 }));
+    await checkFailedRefresh("retry");
+    await assert.rejects(owner.resolveNativeProvider(instance, signal), ActivationPendingError);
+
+    issuer.setTokenHandler(() => Response.json({ error: "invalid_grant" }, { status: 400 }));
+    await checkFailedRefresh("reauthorize");
+    await assert.rejects(owner.resolveNativeProvider(instance, signal), {
+      name: CredentialDeploymentFailedError.name,
+      code: "OAUTH_RECONNECT_REQUIRED",
+    });
+    const provider = await owner.resolveNativeProvider(instance, signal, "withdrawal");
+    assert.equal(provider.id, account.providerId);
+    await retireAccount(fixture, registration, account);
+    await retireClient(fixture, registration, account.secretName);
   },
 );
 

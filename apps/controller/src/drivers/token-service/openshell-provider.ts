@@ -8,6 +8,7 @@ import type {
 } from "@openclaw-enterprise/contracts";
 import {
   ActivationPendingError,
+  CredentialDeploymentFailedError,
   DependencyUnavailableError,
   ResourceStateConflictError,
 } from "@openclaw-enterprise/occ";
@@ -308,6 +309,10 @@ export class OpenShellProviderStore {
       );
       if (status.state !== "ready") {
         if (purpose === "delivery" && source.type === "oauth2-refresh-token") {
+          // OpenShell stops automatic renewal when the account must reconnect.
+          if (status.recoveryAction === "reauthorize") {
+            throw new CredentialDeploymentFailedError("OAUTH_RECONNECT_REQUIRED");
+          }
           throw new ActivationPendingError(
             "CREDENTIAL_ACTIVATION_PENDING",
             "Deployment is waiting for a usable OAuth credential.",

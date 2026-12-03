@@ -99,6 +99,11 @@ HTTP, HTTPS and all-proxy settings from its environment.
   registered Client. Limit testing to controlled accounts. Use a token
   endpoint that responds directly without redirects.
 
+If deployment reports **Reconnect required**, OpenShell has stopped renewing
+the grant. Connect the account again, select the new Source for the Agent, and
+deploy again. You can [retire the old Source](#retire-an-account) once nothing
+uses it.
+
 ### If enrollment stops
 
 Check the [Source list](../credential-sources.md#read-and-list-sources) before
