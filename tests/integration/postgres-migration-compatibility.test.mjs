@@ -2204,6 +2204,41 @@ test(
   },
 );
 
+/** Revisions stored before an upgrade, including executable grants, still decode afterwards. */
+async function assertStoredRevisionsReadable(db, namespaceId) {
+  const { PostgresPlatformState } = await import("../../packages/occ/src/state/postgres-state.ts");
+  const application = new URL(db.migrationUrl);
+  application.username = "occ_app";
+  application.password = "occ-app-local";
+  const stored = (
+    await db.app.query("SELECT agent_id, id FROM occ.agent_revisions WHERE namespace_id=$1", [
+      namespaceId,
+    ])
+  ).rows;
+  assert.equal(stored.length, 2);
+  const pool = new pg.Pool({ connectionString: application.toString(), max: 1 });
+  try {
+    const state = new PostgresPlatformState(pool);
+    const found = [];
+    for (const { agent_id: agentId, id } of stored) {
+      const revision = await state.read((view) =>
+        view.revisions.findRevision(namespaceId, agentId, id),
+      );
+      assert.equal(revision?.id, id, "findRevision must decode each pre-upgrade revision");
+      found.push(revision);
+    }
+    const staged = found.filter((revision) => revision.credentialDeployment);
+    assert.equal(staged.length, 1);
+    const [injection] = staged[0].credentialDeployment.injectionPolicies;
+    assert.deepEqual(
+      injection.allowedRequests.map(({ binary }) => binary),
+      ["/usr/bin/model-client"],
+    );
+  } finally {
+    await pool.end();
+  }
+}
+
 // Build the expected current representation for fixtures written against the
 // historical schemas. Equality checks compare the entire snapshot, including order.
 function withRequestHeaders(original) {
@@ -3524,7 +3559,10 @@ test(
             return;
           }
           if (history === "preAgentDeploymentSubjects") {
-            await assertAgentSubjectUpgrade(spec, insert, upgrade);
+            await assertAgentSubjectUpgrade(spec, insert, async () => {
+              await upgrade();
+              await assertStoredRevisionsReadable(db, namespaceId);
+            });
             return;
           }
           if (history === "preStrandsBoxAgentGitHubPr") {
