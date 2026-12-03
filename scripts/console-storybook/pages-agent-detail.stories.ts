@@ -9,6 +9,7 @@ export const SelectImportedRelease = story("pluginImportAgent");
 
 export const Draft = story("draft");
 export const Layout = story("agentDetailLayout");
+export const NativeHeaderRefresh = story("nativeHeaderRefresh");
 export const ChannelsAccessUnconfirmedOnRefocus = story("channelsAccessUnconfirmedOnRefocus", {
   openInNewTab: true,
 });
@@ -51,7 +52,7 @@ export const FailedFirstVersion = story("failedFirstVersion");
 export const EditCurrentConfiguration = story("editCurrentConfiguration");
 export const CurrentConfigurationReader = story("currentConfigurationReader");
 export const HeaderActions = story("agentHeaderActions");
-export const EarlierFailedVersion = story("earlierFailedVersion");
+export const EarlierFailedVersion = story("earlierFailedVersion", { openInNewTab: true });
 export const EarlierSupersededVersion = story("earlierSupersededVersion");
 export const LongVersionHistory = story("longVersionHistory");
 export const RetainedHarnessHistory = story("retainedHarnessHistory");

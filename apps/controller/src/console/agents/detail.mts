@@ -736,7 +736,12 @@ export async function renderAgentDetail(
   {
     agent: preloadedAgent,
     confirmPermissions = false,
-  }: { agent?: AgentRead | null; confirmPermissions?: boolean } = {},
+    retryDeniedNativeAccess = false,
+  }: {
+    agent?: AgentRead | null;
+    confirmPermissions?: boolean;
+    retryDeniedNativeAccess?: boolean;
+  } = {},
 ): Promise<AgentRead | null> {
   const { view, namespaceId, agentId, request, url } = context;
   const path = `${namespacePath(namespaceId)}/agents/${encodeURIComponent(agentId)}`;
@@ -2060,6 +2065,7 @@ export async function renderAgentDetail(
         return undefined;
       }),
     {
+      retryDenied: retryDeniedNativeAccess,
       // One the caller cannot read is not named by its ID (finding D791).
       versionLabel: () =>
         unreadableCurrentLabel() === null ? currentVersionLabel() : "current version",
@@ -3119,6 +3125,15 @@ export async function renderAgentDetail(
     logsFailure?.(recoveryLine);
   }
 
+  // The selected version can still have a permission-dependent failure after a newer success.
+  function refreshDeploymentGuidance() {
+    if (latestDeploymentStatus === "failed") {
+      renderLatestDeployment();
+    } else {
+      versionRecord?.rerender();
+    }
+  }
+
   function renderLatestDeployment() {
     // Recovery can change when the outcome arrives, or later when permissions or revision details
     // arrive. Keep an in-use tab in place while that content above it is rendered.
@@ -3770,9 +3785,8 @@ export async function renderAgentDetail(
     if (!context.isCurrent()) {
       return;
     }
-    // A failed-version recovery held for this answer can now show, with or without its draft link.
-    if (latestDeploymentStatus === "failed" && !deleting) {
-      renderLatestDeployment();
+    if (!deleting) {
+      refreshDeploymentGuidance();
     }
     if (!permissions) {
       return;
@@ -5740,14 +5754,11 @@ export async function renderAgentDetail(
           reread === permissionsRereads
             ? Promise.resolve(agentSaveDenial(permissions, agent))
             : latestPermissionsRead.then((newest) => agentSaveDenial(newest, agent));
-        if (latestDeploymentStatus === "failed") {
-          renderLatestDeployment();
-        }
+        refreshDeploymentGuidance();
         applyDraftAccess();
         deletion.applyDelete(permissions?.delete, reread);
         applyOperateAnswer(permissions?.operate, reread);
-        nativeAdmin.launch.inert =
-          permissions?.administer === false && permissions.operate === false;
+        nativeAdmin.applyPermissions(permissions);
         const redrawnTab = mountedTab;
         if (
           channelsTab &&

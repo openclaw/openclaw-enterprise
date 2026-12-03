@@ -4,7 +4,7 @@ import type { TestContext } from "node:test";
 import type { AgentAuditPage } from "@openclaw-enterprise/contracts";
 import type pg from "pg";
 
-import { toolAuditStartedMessage } from "../../deploy/runtime/managed-runtime-audit/tools.mjs";
+import { toolAuditStartedMessage } from "../../deploy/runtime/managed-runtime-audit/tools.ts";
 import { withPool } from "../helpers/postgres-database.mjs";
 import { createRuntimeAuditHarness, readAllAuditEvents } from "../helpers/runtime-audit-harness.ts";
 import { waitUntil } from "../helpers/wait-for.ts";
@@ -295,10 +295,12 @@ export async function checkToolAudit(
   };
   openclaw.tools.observeTranscript({ ...update, runId: randomUUID() });
   openclaw.tools.observeTranscript({ ...update, messageId: "unsafe message id" });
+  const [firstBlock] = update.message.content;
+  assert.ok(firstBlock);
   openclaw.tools.observeTranscript({
     ...update,
     messageId: randomUUID(),
-    message: { ...update.message, content: [update.message.content[0], update.message.content[0]] },
+    message: { ...update.message, content: [firstBlock, firstBlock] },
   });
   openclaw.tools.observeTranscript({
     ...update,

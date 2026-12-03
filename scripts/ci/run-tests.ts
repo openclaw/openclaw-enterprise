@@ -907,7 +907,11 @@ async function completePhaseChild() {
       "prepareFailureReason" in error
     ) {
       const reason = error.prepareFailureReason;
-      if (reason === "docker-subnet-exhausted" || reason === "postgres-connection-refused") {
+      if (
+        reason === "docker-subnet-exhausted" ||
+        reason === "postgres-connection-refused" ||
+        reason === "workspace-node-check-failed"
+      ) {
         phaseError.reason = reason;
       }
     }

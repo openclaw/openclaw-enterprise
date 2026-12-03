@@ -148,6 +148,32 @@ test(
   },
 );
 
+test("runtime image loads its packaged Gateway audit plugin", imageTestOptions, async () => {
+  assert.ok(image);
+  // Load the declared entry point with the image's Node and OpenClaw SDK as the Gateway user.
+  await runDocker([
+    "run",
+    "--rm",
+    "--pull=never",
+    "--network=none",
+    "--read-only",
+    "--cap-drop=ALL",
+    "--user=1000:1000",
+    "--workdir=/app/oce-plugins/oce-runtime-audit",
+    "--entrypoint=node",
+    image,
+    "--input-type=module",
+    "--eval",
+    `
+      import assert from "node:assert/strict";
+      import manifest from "./package.json" with { type: "json" };
+      const { default: plugin } = await import(manifest.openclaw.extensions[0]);
+      assert.equal(plugin.id, "oce-runtime-audit");
+      assert.equal(typeof plugin.register, "function");
+    `,
+  ]);
+});
+
 // The previous image used the same version-1 queue without a retry capacity guard.
 // Bootstrap its on-disk format directly so the first opener really is the packaged CLI.
 test(
