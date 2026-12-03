@@ -13,7 +13,7 @@ const harnessId = process.env.OCC_K3D_HARNESS ?? "codex";
 
 async function main() {
   assert.ok(demoStatePath, "OCC_K3D_DEMO_STATE is required");
-  const cleanups: (() => unknown)[] = [];
+  const cleanups: (() => unknown)[] = [() => rm(demoStatePath, { force: true })];
   const context = {
     after(cleanup: () => unknown): void {
       cleanups.push(cleanup);
@@ -25,7 +25,7 @@ async function main() {
   const { promise: stopping, resolve: stopDemo } = Promise.withResolvers<void>();
   process.once("SIGINT", stopDemo);
   process.once("SIGTERM", stopDemo);
-  let failure: unknown;
+  const failures: unknown[] = [];
   try {
     assert.ok(harnessId === "codex" || harnessId === "openclaw", "invalid k3d Harness");
     const harnessName = harnessId === "codex" ? "Codex" : "native OpenClaw";
@@ -105,24 +105,23 @@ async function main() {
 
     await stopping;
   } catch (error) {
-    failure = error;
+    failures.push(error);
   } finally {
     process.removeListener("SIGINT", stopDemo);
     process.removeListener("SIGTERM", stopDemo);
-    await rm(demoStatePath, { force: true });
     for (const cleanup of cleanups) {
       try {
         await cleanup();
       } catch (error) {
-        failure =
-          failure === undefined
-            ? error
-            : new AggregateError([failure, error], "k3d demo and cleanup both failed");
+        failures.push(error);
       }
     }
   }
-  if (failure !== undefined) {
-    throw failure;
+  if (failures.length === 1) {
+    throw failures[0];
+  }
+  if (failures.length > 1) {
+    throw new AggregateError(failures, "k3d demo or cleanup failed");
   }
   process.stdout.write(
     [
