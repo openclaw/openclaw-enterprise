@@ -40,7 +40,8 @@ export const RegisterGitHubAppTokenServiceSourceBody = Type.Object(
     type: Type.Literal("github-app-installation"),
     clientId: {
       ...CredentialClientId,
-      description: "OCC registration ID of the GitHub App client.",
+      description:
+        "Use the GitHub App Credential Client’s id (ccr_…) returned by OCC. The separate registrationId UUID identifies a registration attempt.",
     },
     installationId: Type.Optional({
       ...GitHubNumericId,

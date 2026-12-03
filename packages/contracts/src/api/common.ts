@@ -42,6 +42,7 @@ export const SecretId = Type.String({ pattern: `^sec_${UUID_V4}$` });
 export const DeviceAuthorizationSessionId = Type.String({ pattern: `^sec_${UUID_V4}$` });
 export const CredentialSourceId = Type.String({ pattern: `^cs_${UUID_V4}$` });
 export const CredentialClientId = Type.String({ pattern: `^ccr_${UUID_V4}$` });
+export const CredentialClientDisplayName = Type.String({ minLength: 1, maxLength: 200 });
 export const IAMRoleId = Type.String({ minLength: 1, maxLength: 200 });
 export const IAMAccessBindingId = Type.String({ minLength: 1, maxLength: 200 });
 export const IAMServicePrincipalId = Type.String({ minLength: 1, maxLength: 200 });
@@ -776,6 +777,10 @@ export const RepositoryNetworkGrantSchema = Type.Object(
 );
 
 export const GitHubNumericId = Type.String({ pattern: "^[1-9][0-9]{0,15}$" });
+export const GitHubApiLimits = Type.Object(
+  { pull_requests: Type.Literal("write") },
+  { additionalProperties: false },
+);
 export const RepositoryReview = Type.String({
   pattern: "^[a-f0-9]{64}$",
   description:
@@ -811,7 +816,7 @@ export const RepositoryAccessSchema = Type.Object(
   {
     additionalProperties: false,
     description:
-      "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select the GitHub installation. Keep repositoryRef and copy repository and review from githubSelection. Choose access up to its limit.",
+      "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Stay within each grant and use the same permissions, including pull request creation, for every selected repository.",
   },
 );
 

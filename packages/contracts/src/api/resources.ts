@@ -15,6 +15,7 @@ import {
   ConfigurationKindSchema,
   ConfigurationValues,
   ConnectionTemplateId,
+  CredentialClientDisplayName,
   CredentialClientId,
   CredentialSourceConfig,
   CredentialSourceId,
@@ -23,6 +24,7 @@ import {
   CredentialSourceType,
   DeviceAuthorizationSessionId,
   GatewayManagedModeSchema,
+  GitHubApiLimits,
   GitHubNumericId,
   AgentNetworkProxySchema,
   HarnessExecutionModeSchema,
@@ -1335,11 +1337,15 @@ export const RepositoryOptionSchema = Type.Object(
   {
     githubSelection: Type.Optional(
       Type.Object(
-        { ...RepositoryNetworkGrantSchema.properties, review: RepositoryReview },
+        {
+          ...RepositoryNetworkGrantSchema.properties,
+          apiLimits: Type.Optional(GitHubApiLimits),
+          review: RepositoryReview,
+        },
         {
           additionalProperties: false,
           description:
-            "For Console-managed Git, this is the most access the editor can select. Save the canonical repository path and review value unchanged with repositoryRef. The display name is only a label.",
+            "For Console-managed Git, access is the most the editor can select. If apiLimits includes pull_requests, choosing Write also permits opening pull requests. Read never does. Save the chosen access, repositoryRef, canonical repository path and unchanged review value. OCC checks the permissions again.",
         },
       ),
     ),
@@ -1623,12 +1629,16 @@ export const RepositoryOptionListResponse = Type.Object(
             Type.Object(
               {
                 githubAppClientId: CredentialClientId,
-                clientName: Name,
+                clientName: CredentialClientDisplayName,
                 githubInstallationId: GitHubNumericId,
                 accountLogin: Name,
               },
               { additionalProperties: false },
             ),
+            {
+              description:
+                "For Console-managed Git, omit both IDs to list the Client and installation pairs you can use. This first response has empty data. Send githubAppClientId and githubInstallationId from one pair together to check GitHub and get repositoryRef and githubSelection for each available repository.",
+            },
           ),
         ),
         notConfigured: Type.Optional(
