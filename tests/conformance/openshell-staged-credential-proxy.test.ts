@@ -17,6 +17,7 @@ import {
 } from "../../apps/controller/src/composition/openshell-credential-admission.ts";
 import { restrictRepositoryPullRequestCreation } from "../../apps/controller/src/drivers/repo/access/delivery.ts";
 import {
+  githubPullRequestCreationRequest,
   resolveGitHubRepositoryBinding,
   type GitHubRepositoryRegistry,
 } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
@@ -3457,19 +3458,46 @@ test("staged OpenShell Proxy reports failure when target membership cannot be co
   assert.deepEqual(f.state.deletes, []);
 });
 
-test("canonical OpenShell Proxy preserves exact Repository authority through delivery, refresh, and withdrawal", async (t) => {
+// Revisions admitted before every process could use repository routes named each Git
+// executable and stock gh. They must still render, read back and withdraw.
+const RETAINED_GIT_EXECUTABLES = [
+  "/usr/bin/git",
+  "/usr/lib/git-core/git-remote-https",
+  "/usr/lib/git-core/git-remote-http",
+  "/usr/libexec/git-core/git-remote-https",
+  "/usr/libexec/git-core/git-remote-http",
+];
+
+for (const [label, retained] of [
+  ["", false],
+  [" for a retained revision with exact executables", true],
+] as const) {
+  test(`canonical OpenShell Proxy preserves exact Repository authority through delivery, refresh, and withdrawal${label}`, (t) =>
+    checkRepositoryAuthority(t, retained));
+}
+
+async function checkRepositoryAuthority(t: TestContext, retained: boolean) {
   const f = await fixture(t);
   const grants = [
     { repository: "fixture/repository", access: "read" },
     { repository: "fixture/write", access: "write" },
   ] as const;
-  const publish: DeploymentRequestMatch = {
-    binary: "/usr/local/bin/gh",
-    host: "api.github.com",
-    ports: [{ from: 443, to: 443 }],
-    requestPolicy: { type: "http", method: "POST", path: "/repos/fixture/write/pulls" },
-  };
-  const requests = [...openShellRepositoryCredentialRequests(grants), publish];
+  const gitRequests = openShellRepositoryCredentialRequests(grants);
+  const publication = githubPullRequestCreationRequest("fixture/write");
+  const publish: DeploymentRequestMatch = retained
+    ? { ...publication, binary: "/usr/local/bin/gh" }
+    : publication;
+  const requests = [
+    ...(retained
+      ? RETAINED_GIT_EXECUTABLES.flatMap((binary) =>
+          gitRequests.map((request) => ({ ...request, binary })),
+        )
+      : gitRequests),
+    publish,
+  ];
+  // One request per Git path, for every process in the Sandbox.
+  assert.equal(gitRequests.length, 5);
+  assert.ok(gitRequests.every(({ binary }) => binary === ANY_EXECUTABLE));
   const repository = {
     bindingRef: "repository",
     sourceRef: { kind: "credential_source", id: "cs_github", namespaceId: namespace.id },
@@ -3604,6 +3632,38 @@ test("canonical OpenShell Proxy preserves exact Repository authority through del
     ),
     DependencyUnavailableError,
   );
+  // A Git request for a repository without a grant is refused, whichever process may use it.
+  const ungranted = {
+    ...requests[0]!,
+    requestPolicy: { type: "http" as const, method: "POST", path: "/fixture/other.git/git-upload-pack" },
+  };
+  const ungrantedInjections = [
+    {
+      ...repositoryInjection,
+      allowedRequests: [...requests, ungranted].map((request) => ({
+        ...request,
+        presentation: { header: "authorization" },
+      })),
+    },
+    pluginInjection,
+  ];
+  await assert.rejects(
+    f.proxy.configureDeployment(
+      {
+        ...context,
+        revision: {
+          ...context.revision,
+          credentialDeployment: {
+            ...context.revision.credentialDeployment!,
+            networkAccessPolicy: { allowed: [...requests, ungranted, pluginRequest] },
+            injectionPolicies: ungrantedInjections,
+          },
+        },
+      },
+      { ...input, injectionPolicies: ungrantedInjections },
+    ),
+    DependencyUnavailableError,
+  );
   const configure = () => f.proxy.configureDeployment(context, input);
   const pending = { name: ActivationPendingError.name, code: "CREDENTIAL_ACTIVATION_PENDING" };
   const initial = record(f.state.policyStatus.revision);
@@ -3663,21 +3723,15 @@ test("canonical OpenShell Proxy preserves exact Repository authority through del
   const repoRules = Object.values(record(source.network_policies)).filter(
     (rule) => record(rule).name !== "baseline",
   );
-  assert.equal(repoRules.length, 26);
+  // One rule per Git path plus publication; a retained revision keeps one per executable.
+  assert.equal(repoRules.length, retained ? 26 : 6);
   assert.deepEqual(
     [
       ...new Set(
         repoRules.flatMap((rule) => (record(rule).binaries as Wire[]).map(({ path }) => path)),
       ),
     ].sort(),
-    [
-      "/usr/bin/git",
-      "/usr/lib/git-core/git-remote-http",
-      "/usr/lib/git-core/git-remote-https",
-      "/usr/libexec/git-core/git-remote-http",
-      "/usr/libexec/git-core/git-remote-https",
-      "/usr/local/bin/gh",
-    ],
+    retained ? [...RETAINED_GIT_EXECUTABLES, "/usr/local/bin/gh"].sort() : [ANY_EXECUTABLE],
   );
   const discovery = repoRules
     .map((rule) => (record(rule).endpoints as Wire[])[0]!)
@@ -3688,7 +3742,7 @@ test("canonical OpenShell Proxy preserves exact Repository authority through del
     query: { service: { glob: "git-upload-pack" } },
   });
   assert.match(String(record(discovery.credential_binding).provider), /^oce-cs-/);
-  // The publication endpoint uses the same Provider as smart Git and grants one stock gh request.
+  // The publication endpoint uses the same Provider as smart Git and grants one request.
   assert.deepEqual(
     repoRules.flatMap((rule) =>
       (record(rule).endpoints as Wire[])
@@ -3697,7 +3751,7 @@ test("canonical OpenShell Proxy preserves exact Repository authority through del
     ),
     [
       {
-        binaries: [{ path: "/usr/local/bin/gh" }],
+        binaries: [{ path: publish.binary }],
         endpoint: {
           host: "api.github.com",
           ports: [443],
@@ -4013,7 +4067,7 @@ test("canonical OpenShell Proxy preserves exact Repository authority through del
   assert.equal(f.state.provider!.metadata.name, sharedProvider);
   assert.deepEqual(Object.keys(record(f.sandbox.spec.policy!.network_policies)), ["baseline"]);
   assert.equal(f.state.profileDeletes.length, 0);
-});
+}
 
 test("OpenShell GitHub App Source admission requires exact repository sets and normalizes mixed-case scopes", () => {
   const namespaceId = "ns_00000000-0000-4000-8000-000000000001";
@@ -5043,12 +5097,7 @@ function observeConfiguredPolicy(f: Awaited<ReturnType<typeof fixture>>, baselin
 test("OpenShell supports direct credential_source coexistence with repository, live withdrawal in both orders, and OAuth renewal recipient checks", async (t) => {
   const f = await fixture(t);
   const grants = [{ repository: "fixture/write", access: "write" as const }];
-  const publish: DeploymentRequestMatch = {
-    binary: "/usr/local/bin/gh",
-    host: "api.github.com",
-    ports: [{ from: 443, to: 443 }],
-    requestPolicy: { type: "http", method: "POST", path: "/repos/fixture/write/pulls" },
-  };
+  const publish: DeploymentRequestMatch = githubPullRequestCreationRequest("fixture/write");
   const metadata: DeploymentRequestMatch = {
     binary: "/usr/local/bin/gh",
     host: "api.github.com",

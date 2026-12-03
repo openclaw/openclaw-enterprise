@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import type { TestContext } from "node:test";
 
 import { asRecord } from "../../packages/utils/src/index.ts";
+import { ANY_EXECUTABLE } from "../../packages/contracts/src/deployment-request-match.ts";
 import {
   openShellProviderName,
   SOURCE_ID_LABEL,
@@ -409,7 +410,7 @@ export async function verifyNativeGitAgent(
     );
     assert.deepEqual(publicationRules, [
       {
-        binaries: [{ path: "/usr/local/bin/gh" }],
+        binaries: [{ path: ANY_EXECUTABLE }],
         path: publicationPath,
         ports: [443],
         rules: [{ allow: { method: "POST", path: publicationPath } }],

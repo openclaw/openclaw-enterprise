@@ -17,15 +17,10 @@ export type OpenShellGitNetworkTarget =
   | { readonly repository: string; readonly installationId?: never }
   | { readonly repository?: never; readonly installationId: string };
 
-/** Stock Git and transport helpers eligible to receive Repository credentials. */
-export const OPEN_SHELL_GIT_CREDENTIAL_BINARIES = Object.freeze([
-  "/usr/bin/git",
-  "/usr/lib/git-core/git-remote-https",
-  "/usr/lib/git-core/git-remote-http",
-  "/usr/libexec/git-core/git-remote-https",
-  "/usr/libexec/git-core/git-remote-http",
-]);
-
+/**
+ * Credential-free metadata request. It keeps its executable because admission adds it only
+ * when the Installation's Sandbox network ceiling allows that executable.
+ */
 export function openShellRepositoryMetadataRequest(repository: string) {
   return {
     binary: "/usr/bin/curl",
@@ -35,8 +30,13 @@ export function openShellRepositoryMetadataRequest(repository: string) {
   } satisfies DeploymentRequestMatch;
 }
 
+/** Stock Git, its transport helpers and tools of the prepared Git Provider rule. */
 const binaries = Object.freeze([
-  ...OPEN_SHELL_GIT_CREDENTIAL_BINARIES,
+  "/usr/bin/git",
+  "/usr/lib/git-core/git-remote-https",
+  "/usr/lib/git-core/git-remote-http",
+  "/usr/libexec/git-core/git-remote-https",
+  "/usr/libexec/git-core/git-remote-http",
   "/usr/bin/curl",
   "/usr/local/bin/node",
   "/usr/bin/node",

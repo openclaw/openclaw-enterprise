@@ -15010,18 +15010,14 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         ({ bindingRef }) => bindingRef === "repository",
       );
       const grants = revision.sandboxPolicy?.repositoryNetworkPolicy?.grants ?? [];
+      // Any subject: every process, the whole Agent, or the executable of a retained revision.
       const publicationAllowed = grants.some(({ repository }) => {
-        const publication = githubPullRequestCreationRequest(repository);
-        const agentPublication = {
-          subject: "agent" as const,
-          host: publication.host,
-          ports: publication.ports,
-          requestPolicy: publication.requestPolicy,
-        };
+        const { host, ports, requestPolicy } = githubPullRequestCreationRequest(repository);
         return injection?.allowedRequests.some((rule) => {
           const request = injectionRequestMatch(rule);
-          return (
-            isDeepStrictEqual(request, publication) || isDeepStrictEqual(request, agentPublication)
+          return isDeepStrictEqual(
+            { host: request.host, ports: request.ports, requestPolicy: request.requestPolicy },
+            { host, ports, requestPolicy },
           );
         });
       });

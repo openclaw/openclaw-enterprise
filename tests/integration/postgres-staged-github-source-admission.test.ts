@@ -31,6 +31,7 @@ import {
   kubernetesNamespaceName,
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
+import { githubPullRequestCreationRequest } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import { compileOpenShellCredentialPolicy } from "../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts";
 import type { OpenShellSandboxProviderStatus } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
@@ -43,6 +44,7 @@ import { decodeGitHubAppSourceCredential } from "../../apps/controller/src/drive
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import {
+  ANY_EXECUTABLE,
   isNativeStagedRepositoryRevision,
   type AgentRevision,
   type ComputeRevisionContext,
@@ -890,16 +892,6 @@ test(
           JSON.stringify(value),
         ],
       );
-    const publicationRequest = (repository: string) => ({
-      binary: "/usr/local/bin/gh",
-      host: "api.github.com",
-      ports: [{ from: 443, to: 443 }],
-      requestPolicy: {
-        type: "http" as const,
-        method: "POST",
-        path: `/repos/${repository}/pulls`,
-      },
-    });
     const agents: string[] = [];
     let gitSourceId: string | undefined;
     for (const access of ["write", "read"] as const) {
@@ -1046,7 +1038,7 @@ test(
       const deployedPolicy = revision.credentialDeployment;
       assert.ok(deployedPolicy);
       const publication =
-        access === "write" ? [publicationRequest(repositories[1]!.repository)] : [];
+        access === "write" ? [githubPullRequestCreationRequest(repositories[1]!.repository)] : [];
       const repositoryInjection = deployedPolicy.injectionPolicies.find(
         ({ bindingRef }) => bindingRef === "repository",
       );
@@ -1059,6 +1051,12 @@ test(
         repositoryInjection.allowedRequests.filter(({ host }) => host === "api.github.com"),
         publication.map((request) => ({ ...request, presentation: { header: "authorization" } })),
       );
+      // Every process in the Sandbox may use the Git routes: one request per path.
+      const gitRequests = repositoryInjection.allowedRequests.filter(
+        ({ host }) => host === "github.com",
+      );
+      assert.equal(gitRequests.length, access === "write" ? 5 : 4);
+      assert.ok(gitRequests.every(({ binary }) => binary === ANY_EXECUTABLE));
       if (agents.length === 0) {
         // The obsolete standalone snapshot has a valid finite deadline and the same grants;
         // removing the Source marker cannot turn it into an eligible native revision.
@@ -1076,7 +1074,7 @@ test(
         );
         // A writer cannot grant publication on a Read target by adding the identical
         // request to both policy lists. The immutable revision still enforces its Write grant.
-        const readTarget = publicationRequest(repositories[0]!.repository);
+        const readTarget = githubPullRequestCreationRequest(repositories[0]!.repository);
         await assert.rejects(
           () =>
             insertAlteredRevision(revision, ["credential_deployment"], {
@@ -2484,7 +2482,7 @@ test(
     );
     assert.ok(scopedBinding);
     const secondRepository = repositories[1]!;
-    const scopedPublication = [publicationRequest(secondRepository.repository)];
+    const scopedPublication = [githubPullRequestCreationRequest(secondRepository.repository)];
     assert.deepEqual(
       scopedPolicy.networkAccessPolicy.allowed.filter(({ host }) => host === "api.github.com"),
       [...repositories.map(({ repository }) => metadataRequest(repository)), ...scopedPublication],

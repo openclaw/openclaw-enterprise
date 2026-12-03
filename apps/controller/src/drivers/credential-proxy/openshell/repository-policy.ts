@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 
 import {
+  ANY_EXECUTABLE,
   isCanonicalRepositoryGrantList,
   injectionRequestMatch,
   bindingUsesHeader,
@@ -24,10 +25,7 @@ import {
   openShellNetworkRouteMayOverlap,
 } from "../../sandbox/openshell/policy.ts";
 import { stagedCredentialPolicies } from "../../sandbox/openshell/staged-credential-policy.ts";
-import {
-  OPEN_SHELL_GIT_CREDENTIAL_BINARIES,
-  openShellGitServiceRules,
-} from "../../sandbox/openshell/git-network-policy.ts";
+import { openShellGitServiceRules } from "../../sandbox/openshell/git-network-policy.ts";
 
 function checkedGrants(
   grants: readonly RepositoryNetworkGrant[],
@@ -46,7 +44,10 @@ function checkedGrants(
   return grants;
 }
 
-/** Generic admission bounds. Exact Git service-query narrowing remains owned by this Proxy. */
+/**
+ * Generic admission bounds for every process in the Sandbox. Exact Git service-query
+ * narrowing remains owned by this Proxy.
+ */
 export function openShellRepositoryCredentialRequests(
   grants: readonly RepositoryNetworkGrant[],
 ): readonly DeploymentRequestMatch[] {
@@ -55,15 +56,32 @@ export function openShellRepositoryCredentialRequests(
     const requests = new Map(
       openShellGitServiceRules(grant).map(({ allow }) => [allow.path, allow]),
     );
-    return OPEN_SHELL_GIT_CREDENTIAL_BINARIES.flatMap((binary) =>
-      [...requests.values()].map(({ method, path }) => ({
-        binary,
-        host: "github.com",
-        ports: [{ from: 443, to: 443 }],
-        requestPolicy: { type: "http" as const, method, path },
-      })),
-    );
+    return [...requests.values()].map(({ method, path }) => ({
+      binary: ANY_EXECUTABLE,
+      host: "github.com",
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http" as const, method, path },
+    }));
   });
+}
+
+/**
+ * A retained revision names one request per Git executable. Compare destinations only, so
+ * it still renders, reads back and withdraws with the executables it was admitted with.
+ */
+function destination<T extends DeploymentRequestMatch>({ host, ports, requestPolicy }: T) {
+  return { host, ports, requestPolicy };
+}
+
+function requestDestinations(requests: readonly DeploymentRequestMatch[]) {
+  const destinations: ReturnType<typeof destination<DeploymentRequestMatch>>[] = [];
+  for (const request of requests) {
+    const candidate = destination(request);
+    if (!destinations.some((existing) => isDeepStrictEqual(existing, candidate))) {
+      destinations.push(candidate);
+    }
+  }
+  return destinations;
 }
 
 /** Narrow admitted method/path bounds using the frozen Agent repository grants. */
@@ -94,17 +112,20 @@ export function narrowOpenShellRepositoryRoutes(
   ) {
     throw new Error("The admitted repository credential policy is unsupported.");
   }
-  const requests = injection.allowedRequests.map(injectionRequestMatch);
+  const requests = requestDestinations(injection.allowedRequests.map(injectionRequestMatch));
   // The Worker revalidates current Source authority. This boundary checks the frozen tuple.
   const publication = grants.flatMap(({ repository, access, apiLimits }) => {
     if (limitRepositoryApi(apiLimits, "pull_requests", true, access === "write") !== "write") {
       return [];
     }
-    const request = githubPullRequestCreationRequest(repository);
+    const request = destination(githubPullRequestCreationRequest(repository));
     return requests.some((allowed) => isDeepStrictEqual(request, allowed)) ? [request] : [];
   });
   if (
-    !isDeepStrictEqual(requests, [...openShellRepositoryCredentialRequests(grants), ...publication])
+    !isDeepStrictEqual(requests, [
+      ...requestDestinations(openShellRepositoryCredentialRequests(grants)),
+      ...publication,
+    ])
   ) {
     throw new Error("The admitted repository credential policy is unsupported.");
   }
@@ -127,8 +148,7 @@ export function narrowOpenShellRepositoryRoutes(
     const allowed = route.rules[0]?.allow;
     if (
       publication.some(
-        ({ binary, host, requestPolicy }) =>
-          route.binary === binary &&
+        ({ host, requestPolicy }) =>
           route.host === host &&
           route.port === 443 &&
           route.path === requestPolicy.path &&
