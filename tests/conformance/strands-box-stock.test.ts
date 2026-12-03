@@ -9,6 +9,7 @@ import {
   admitRepositoryNetworkPolicy,
   type RepositoryNetworkGrant,
 } from "../../packages/contracts/src/repository-network-policy.ts";
+import { isAllowedDirectCredentialEnvironment } from "../../packages/contracts/src/secret-bindings.ts";
 import type {
   V1ConfigMap,
   V1Deployment,
@@ -1796,6 +1797,29 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
     }),
     false,
   );
+  // A saved policy is checked by name shape only: a name the reserved-name rule now blocks still
+  // passes (admission refuses it first), while a malformed name is refused.
+  assert.equal(isAllowedDirectCredentialEnvironment("OCE_RESERVED"), false);
+  for (const [environment, expected] of [
+    ["OCE_RESERVED", true],
+    ["lower", false],
+    [`A${"B".repeat(128)}`, false],
+  ] as const) {
+    assert.equal(
+      supportsStockPolicy(
+        {
+          ...staticOnlyDeployment,
+          bindings: [
+            staticOnlyDeployment.bindings[0]!,
+            { ...staticDirectBinding, projection: { environment } },
+          ],
+        },
+        { endpoints: apiOptions.policy.network.endpoints },
+      ),
+      expected,
+      environment,
+    );
+  }
   // Same path / different HTTP methods across two direct bindings must be refused (Box egress cannot split by method).
   const conflictingMethodBinding = {
     bindingRef: "credential_source:cs_conflict",

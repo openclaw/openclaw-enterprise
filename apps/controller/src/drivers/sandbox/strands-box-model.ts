@@ -1,6 +1,7 @@
 import { immutableCopy } from "@openclaw-enterprise/utils";
 import {
-  isAllowedDirectCredentialEnvironment,
+  DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
+  DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN,
   isNativeStagedRepositoryRevision,
   bindingUsesHeader,
   injectionRequestMatch,
@@ -329,7 +330,9 @@ export function supportsStockPolicy(
       !direct.sourceRef.namespaceId ||
       direct.consumer.sourceId !== direct.sourceRef.id ||
       !bindingUsesHeader(policy, direct.bindingRef, "authorization") ||
-      !isAllowedDirectCredentialEnvironment(direct.projection.environment) ||
+      // Shape only: admission applied the reserved-name rule, which follows the OpenClaw pin.
+      direct.projection.environment.length > DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH ||
+      !DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN.test(direct.projection.environment) ||
       usedEnvironments.has(direct.projection.environment) ||
       !directRequests?.length ||
       !directRequests.every(

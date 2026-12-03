@@ -1,7 +1,7 @@
 import {
   importedPluginDigest,
   bindingUsesHeader,
-  isAllowedDirectCredentialEnvironment,
+  DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
   isStandardHttpMethod,
   validateInjectionRules,
   pathCovered,
@@ -343,9 +343,11 @@ export function compileOpenShellCredentialPolicy(
       binding.sourceRef.kind !== "credential_source" ||
       !binding.sourceRef.id ||
       !binding.sourceRef.namespaceId ||
+      // A saved policy is checked by shape only: admission applied the reserved-name rule,
+      // whose blocked lists follow the OpenClaw pin and must not strand a running revision.
       (binding.consumer.kind === "credential_source" &&
         (binding.consumer.sourceId !== binding.sourceRef.id ||
-          !isAllowedDirectCredentialEnvironment(environment))) ||
+          environment.length > DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH)) ||
       (binding.consumer.kind === "repository" && environment !== "GITHUB_TOKEN") ||
       validateInjectionRules(requests, "").length !== 0 ||
       // Both enrolled and pushed Providers currently have an Authorization-only profile.
