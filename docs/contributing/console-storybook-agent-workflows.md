@@ -182,27 +182,25 @@ during failed or pending reads.
 
 ## Discover and configure plugins
 
-Plugin stories simulate catalogs, Secret metadata, and policy capabilities; they
-do not prove installation, invocation access, runtime enforcement, or live Agent
-turns.
+Stories simulate catalogs, Secret metadata, and policy. Verify installation,
+invocation access, enforcement, and live turns separately.
 
-In **Pages/Agent detail → Plugin Account Consent**, check the Template, OAuth Client, and scopes. The **Start Failed** and **Start Delayed** stories cover starting and canceling consent. The signed-in browser tests cover changes to the selection while Console checks the account.
+In **Pages/Agent detail → Plugin Account Consent**, check Template, OAuth Client,
+and scopes. **Start Failed** and **Start Delayed** cover starting and canceling
+consent. Signed-in tests cover selection changes during account checks.
 
-In **Pages/Agent detail → Choose tools for a connected Slack account**, select the
-simulated account and load tools. After the simulated permission error, choose
-**Recheck access**. Verify it disappears and focus moves to **Load plugins**
-when the recheck still owns focus. Choose **Load plugins**, reopen Slack and
-load its tools.
-Enable a tool, open **Tool policy**, and set **Require approval for** to **Every
-action**. Confirm unsupported settings are disabled. Save, reopen, and verify the
-selection. Disable the tool to remove its approval setting. The displayed note
-explains that Gateway approval does not cover direct credentialed scripts.
+In **Pages/Agent detail → Choose tools for a connected Slack account**, select
+an account and load tools. After the denial choose **Recheck access**. The
+button disappears. If it had focus, **Load plugins** gains focus. Reload
+plugins, reopen Slack, and load tools. Enable one, open **Tool policy**, and set
+**Require approval for** to **Every action**. Verify unsupported settings are
+disabled. Save and reopen to check persistence. Disabling the tool removes its
+approval setting. Gateway approval excludes direct credentialed scripts.
 
 In **Pages/Agent detail → Recover a Slack account after access is restored**,
-follow the same steps through **Recheck access** and **Load plugins**. Reopen
-Slack. Check that no account is eligible. Activate **Recheck accounts** with the
-keyboard. Focus moves to **Load plugins**. Load plugins, reopen Slack, and load
-tools for the restored account.
+recheck access and reload plugins. Reopen Slack. With no eligible account, use
+**Recheck accounts** by keyboard. Focus returns to **Load plugins**. Reload
+plugins, reopen Slack, and load the restored account's tools.
 
 In **Create Agent / Discover plugins with a service account token**, expand
 **Access and credential setup** and inspect its links. Collapse it; at 390×844
