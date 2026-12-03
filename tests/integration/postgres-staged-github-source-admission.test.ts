@@ -4254,7 +4254,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         assert.equal(refusedTarget.statusCode, 503);
         assert.equal(refusedTarget.json().error.code, "DEPENDENCY_UNAVAILABLE");
         assert.equal(github.issuesOfTokens.length, prior + 1);
-        assert.equal((await readReceipt()).deliveryPending, true);
+        assert.equal((await readLatestMint()).deliveryPending, true);
         assert.equal(harness.hasObject("Secret", refreshName), false);
       } finally {
         recipientLabels[label] = original;
