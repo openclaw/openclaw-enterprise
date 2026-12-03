@@ -6707,7 +6707,7 @@ test(
               requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
             };
             const crmRoute = {
-              binary: "/usr/bin/curl",
+              binary: ANY_EXECUTABLE,
               host: "api.crm.example",
               ports: [{ from: 443, to: 443 }],
               requestPolicy: { type: "http", method: "GET", path: "/v1/contacts/current" },
@@ -6727,7 +6727,7 @@ test(
                 },
               ],
             );
-            // The broad CRM grant may retain other ports, never raw access on 443.
+            // Neither host keeps raw access on the port of its HTTP route.
             assert.deepEqual(
               saved.credentialDeployment.networkAccessPolicy.allowed.filter(
                 ({ host, ports }) =>
