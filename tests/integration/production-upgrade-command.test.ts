@@ -1122,7 +1122,11 @@ test("the same local candidate is explained by plan and apply without printing i
     join(f.directory, f.input.kubeconfig),
     JSON.stringify(kubeconfigFor(f.input.context, { "proxy-url": proxy })),
   );
+  const helmCanary = randomBytes(24).toString("hex");
+  const auth = { baseUrl: `https://${helmCanary}.example.com` };
+  await writeFile(join(f.rendered, "values.yaml"), JSON.stringify({ auth }));
   const candidate = JSON.stringify({
+    auth,
     database: { upgradeMigration: "separate" },
     api: {},
     installation: { secretName: "occ-staged" },
@@ -1160,6 +1164,8 @@ test("the same local candidate is explained by plan and apply without printing i
   ];
   const plan = run("plan", f, options);
   const apply = run("apply", f, options, { automaticEvidence: true });
+  const output = plan.stdout + plan.stderr + apply.stdout + apply.stderr;
+  assert.ok(!output.includes(helmCanary));
   assert.equal(plan.status, 0, plan.stderr);
   assert.equal(apply.status, 2);
   assert.match(apply.stderr, /--auto-approve/);
@@ -1190,7 +1196,6 @@ test("the same local candidate is explained by plan and apply without printing i
     /migrator must accept the upgraded history.*controller must be able to read later writes/,
   );
   assert.ok(plan.stdout.includes(f.input.images.controller));
-  const output = plan.stdout + plan.stderr + apply.stdout + apply.stderr;
   assert.doesNotMatch(output, /rejected the candidate migration history/);
   for (const withheld of [password, proxy, receiptCanary, receipt, releasedController]) {
     assert.ok(!output.includes(withheld));
@@ -1344,7 +1349,7 @@ test("the same local candidate is explained by plan and apply without printing i
 
   const privateValue = randomBytes(32).toString("hex");
   for (const [file, invalid, description] of [
-    [values, { deployment: { internalField: privateValue } }, "Helm values"],
+    [values, { auth, deployment: { internalField: privateValue } }, "Helm values"],
     [installation, { auth: { extra: true } }, "Installation"],
     [
       installation,
