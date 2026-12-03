@@ -13,13 +13,13 @@ import {
 } from "../../access/delivery.ts";
 import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
-import { maxGitHubPolicyRepositories } from "@openclaw-enterprise/contracts";
 import type {
   AdmittedRepositoryBinding,
   CredentialInjectionRule,
   DeploymentRequestMatch,
   GitHubAppInstallationCredentialSource,
   githubInstallationProfile as installationProfile,
+  maxGitHubPolicyRepositories,
   RepositoryApiLevel,
   RepositoryApiLimits,
   RepositoryApprovalScope,
@@ -42,6 +42,7 @@ import {
 export const GITHUB_REPOSITORY_REGISTRY_MAX_BYTES = 256 * 1024;
 // Keep the credential service's runtime boundary closed while checking the shared profile contract.
 export const githubInstallationProfile: typeof installationProfile = "github-installation";
+const maxRepositories: typeof maxGitHubPolicyRepositories = 1000;
 
 export interface GitHubRepositoryRegistration {
   readonly repositoryRef: string;
@@ -213,7 +214,7 @@ export function validateGitHubRepositoryRegistry(
     : undefined;
   let namespaceRows = installationAccess?.namespaces.length ?? 0;
   // Administrators can register the App before granting access to any repositories.
-  const entries = array(root.repositories, maxGitHubPolicyRepositories, 0);
+  const entries = array(root.repositories, maxRepositories, 0);
   const repositories = entries.map((candidate) => {
     const entry = object(candidate, ["repositoryRef", "repositoryId", "repository", "namespaces"]);
     const namespaces = array(entry.namespaces, 128).map((candidatePolicy) => {
