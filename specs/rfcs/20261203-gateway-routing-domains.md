@@ -9,26 +9,21 @@ author: kevinlin-openai
 - **ID:** RFC-20261203-gateway-routing-domains
 - **Created:** 2026-12-03
 - **Last updated:** 2026-12-03
+- **RFC PR:** [#8072](https://github.com/openclaw/openclaw-enterprise/pull/8072)
 
 ## Decision
 
-Keep one private HTTPS listener on the shared Envoy Gateway when
-routing is enabled. This listener is required. Add one optional public HTTPS listener. Operators list
-public domains in Helm. Each entry enables a purpose. Kubernetes Compute
-selects the exact routes, backends and authentication rules for that purpose.
-Agents cannot choose a public host, path, authentication exemption or backend.
+Configure Gateway routing once in Helm. When enabled, the shared Envoy
+Gateway requires one private HTTPS listener. Listing public domains adds one
+public HTTPS listener. Each purpose enables fixed Kubernetes Compute rules.
+Agents cannot choose public hosts, paths, authentication exemptions or backends.
 
-On [main at 629bfb87f3](https://github.com/openclaw/openclaw-enterprise/commit/629bfb87f3d5e074f16d4abbd0794229ea32131c),
-[Gateway routing](../../docs/reference/gateway-routing.md) has a private
-listener and an optional HTML preview listener. Operators enter the preview
-domain in both Helm and the Installation.
-[The callback RFC](https://github.com/openclaw/openclaw-enterprise/pull/7806)
-proposes another listener for messaging providers.
-[The Teams PR](https://github.com/openclaw/openclaw-enterprise/pull/7771)
-implements that proposal on its branch. This RFC keeps their exact callback
-route and provider authentication requirements. It proposes a different
-listener and configuration contract. Provider implementation, outbound
-channel traffic and arbitrary public webhooks are outside this decision.
+Today operators repeat [routing settings](../../docs/reference/gateway-routing.md)
+in the Installation. [The callback RFC](https://github.com/openclaw/openclaw-enterprise/pull/7806)
+and [Teams implementation](https://github.com/openclaw/openclaw-enterprise/pull/7771)
+propose a third listener. Keep their exact callback route and provider checks.
+Share the public listener with HTML previews. Provider implementation,
+outbound traffic and arbitrary webhooks remain outside scope.
 
 ## Helm configuration
 
@@ -84,47 +79,40 @@ gatewayRouting:
 | Only `channels`                                                   | Private and public. Only admitted callback transports get routes.  |
 | Both purposes                                                     | The same two listeners. Each purpose retains its own route checks. |
 
-With routing enabled, Helm always renders the private listener. Keep the
-[chart defaults](../../docs/reference/gateway-routing.md#routing-configuration),
+Keep [chart defaults](../../docs/reference/gateway-routing.md#routing-configuration),
 including `<release>-agent-gateways` and shared `envoyGatewayPodLabels`.
-Require an existing GatewayClass and the private service-key Secret with key
-`occ`. Empty private hostname and TLS Secret name retain Service DNS and
-chart naming. An empty issuer name selects the generated CA.
-Only an external issuer permits the optional CA Secret name and key. Supply
-both together. Remote node CIDRs default to none. Continue to reject `/0`.
+Require a GatewayClass and service-key Secret with key `occ`. Empty private
+hostname and TLS Secret name select Service DNS and chart naming. An empty
+issuer name generates a private CA. Only external issuers allow the optional
+CA Secret name and key pair. Remote node CIDRs default to none. Reject `/0`.
 
-Use the ports shown by default. Validate TCP ranges and the actual Service to
-Pod mapping. `private.targetPort` tells NetworkPolicy which port Envoy uses.
-Changing this number cannot remap Envoy. Require an unprivileged public listener
-port distinct from both private ports. Allow optional `public.externalPort`
-(default 443) for installations that advertise another HTTPS port. Use it in
-external URLs. Keep `ClusterIP` by default. Operators who expose the Service
-must keep its private port inaccessible from public networks.
+Ports default as shown. Verify TCP ranges and Service forwarding.
+`private.targetPort` describes Envoy's Pod port for NetworkPolicy.
+The public listener needs an unprivileged port distinct from both private
+ports. For external forwarding, set the private client port
+`private.endpointPort` (defaults to `private.listenerPort`) or the advertised
+`public.externalPort` (defaults to 443). Keep the private port off public networks.
 
 ### Domain rules
 
-Validate the list in Helm and again in Compute. Accept only `hostname` and
-`purpose` per entry. Initially allow one entry per purpose so each Agent has
-one canonical preview origin and each callback has one advertised URL.
-Reject duplicates, unknown purposes and ambiguous names in any list order.
+Helm and Compute accept only `hostname` and `purpose` per entry. Allow at most
+one entry per purpose to keep URLs unambiguous. Reject duplicates and unknown
+purposes regardless of order.
 
-- Use lowercase DNS names with valid labels and lengths. Reject addresses,
-  numeric or `0x` final labels, trailing dots, ports, paths and schemes.
-- Require exactly one leading `*.` for `sandbox`. Limit the suffix to 214
-  characters. For `channels`, require an exact name. It can sit under the
-  wildcard. Reject a callback name there with an `agent-<32 lowercase hex>`
-  label. Compute reserves that entire set, even before an Agent exists.
-- Keep public names separate from private and admin hosts. Keep the preview
-  suffix disjoint from the shared cookie domain in both directions. Also
-  exclude callback hosts from session cookie scope. Reject previews in
+- Require lowercase DNS names. Enforce DNS lengths. Reject addresses, numeric
+  or hex address suffixes, trailing dots, ports, paths and schemes.
+- Require one leading `*.` and a suffix of at most 214 characters for `sandbox`.
+  Require an exact `channels` host. Allow it under the wildcard except for
+  `agent-<32 lowercase hex>` labels, which Compute reserves even before deployment.
+- Exclude private hosts, admin hosts and session cookie scope. Keep the preview
+  suffix disjoint from the cookie domain in both directions. Reject previews in
   [host-only exchange mode](../../docs/guides/deploy/native-admin.md#enable-html-previews).
 
-Require one distinct operator TLS Secret in the release namespace for public
-traffic. In the example, the certificate name `*.public.example.com` covers
-both a generated single-label preview host and `channels.public.example.com`.
-For unrelated domains, include both names in the certificate. The operator
-provides DNS and verifies the served chain and names before opening ingress.
-Keep ingress closed on a missing Secret, invalid certificate or failed attachment.
+Require one separate public TLS Secret in the release namespace.
+`*.public.example.com` covers each generated single-label preview host and
+`channels.public.example.com`. Include unrelated names on the same certificate.
+Operators supply DNS and keep ingress closed until routes attach and the
+served certificate chain and names verify.
 
 ## Request handling
 
@@ -163,42 +151,40 @@ and route-specific worker credentials. Private peers and remote node CIDRs
 retain their existing access on the private target port.
 
 A [Gateway API listener](https://gateway-api.sigs.k8s.io/docs/concepts/hostnames/)
-has at most one hostname. Omit it on `public`. Restrict attachment to labeled
-namespaces. Reserve labels, route and policy writes for trusted controllers
-through cluster permissions and admission. Namespace selection alone is insufficient.
-Require explicit listener sections on **all** routes. Compute sets
-`parentRefs[].sectionName: public` and one exact hostname per public HTTPRoute.
-Use the wildcard for name generation, DNS and TLS. Never install a
-wildcard route, a default backend or a fallback to private routing. Reject
-conflicting routes. Unknown hosts and unmatched requests reach no backend.
+takes one hostname at most. Omit it on `public`. Restrict attachment to labeled
+namespaces. Reserve label, route and policy writes for trusted controllers.
+Require explicit listener sections. Compute sets `parentRefs[].sectionName: public`
+and one exact hostname per public HTTPRoute. Reject conflicts. Never install
+wildcard routes or default backends. Unmatched requests cannot reach private routes.
 
-Require explicit, nonempty `ingressPeers` for public routing. Reject unrestricted
-peers, including empty rules and all-address CIDRs. The
-example selects Pods matching both selectors. NetworkPolicy permits each peer
-to reach **both purposes** on this port. It grants no private access. Installations that need separate
-network peers must enforce that distinction at trusted ingress or keep one
-purpose off. Ingress must validate the requested authority against TLS server
-name, preserve it upstream, verify TLS and limit requests, bodies and
-connections. Public traffic shares Envoy capacity with private traffic.
+Require nonempty `ingressPeers`. Reject open rules and all-address CIDRs.
+Helm admits these peers only on the public port. Both example selectors must
+match. Each peer can reach **both purposes**. Enforce finer restrictions at
+trusted ingress or keep one purpose off. Ingress must match authority to TLS
+server name, preserve authority upstream and verify TLS. Limit requests,
+bodies and connections because private traffic shares Envoy capacity.
 
-For public traffic, override the inherited SecurityPolicy only on each Compute
-HTTPRoute. Check that the override takes effect. Strip cookies, API keys, delegated
-credentials, identity, scope, Tailscale and untrusted forwarding headers.
-Derive client address from the trusted hop. Drop Authorization unless the
-provider requires it. A public request never receives OCC identity.
+Override the service-key policy only on individual public routes. Verify the
+override. Strip cookies, keys, delegation, identity, scope, Tailscale and
+untrusted forwarding headers. Derive client address from the trusted hop.
+Drop Authorization unless the provider requires it. Never grant OCC identity.
 
 ### HTML previews
 
 For a Dedicated Agent, replace `*` with `agent-` and the first 32 lowercase
 hex digits of SHA-256 over `namespaceId/agentId`. For example, the resulting
 host can be `agent-0123456789abcdef0123456789abcdef.public.example.com`.
-Keep this origin stable across revisions. Only GET and HEAD reach the separate
-preview server. Compute owns `mcp.apps.sandboxOrigin`, `mcp.apps.sandboxPort`,
-the Service port and the matching ingress and egress grants. Only previews
-require a compatible preview runtime and a valid `network.gatewayPort + 1`
-other than the reserved 18791. Reject conflicting Agent settings. Keep private
-HTML delivery through the authenticated native UI and runtime iframe isolation.
-Embedded Agents keep their existing behavior.
+Keep this origin stable across revisions. Only GET and HEAD reach the preview
+server. Require a compatible runtime and valid `network.gatewayPort + 1`
+excluding 18791. Compute owns `mcp.apps.sandboxOrigin` and `sandboxPort`.
+Reject conflicting Agent settings. Preserve authenticated native UI delivery,
+iframe isolation and existing Embedded behavior.
+
+[Helm](../../deploy/helm/openclaw-enterprise/templates/gateway-routing.yaml)
+allows shared Envoy egress to that port only while `sandbox` is listed.
+[Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts)
+owns each Agent's Service port and ingress policy. Stopping one Agent leaves
+shared egress intact.
 
 ### Channel callbacks
 
@@ -242,136 +228,172 @@ No changes.
 
 ### Driver contracts
 
-Keep the [Kubernetes Compute](../../docs/reference/drivers/kubernetes-compute/configuration.md)
-private fields under `drivers.compute.configuration.gatewayRouting`. Match
-Gateway name, release namespace, Envoy namespace and effective private hostname
-as today. Match `envoyHttpsTargetPort` to `private.targetPort` and
-`network.gatewayPort` to `tenantGatewayPort`. Keep `endpointPort` as the
-client port (default 443). Verify forwarding if it differs from the listener.
+For every Helm installation, including disabled routing, omit **all** of
+`drivers.compute.configuration.gatewayRouting` from the Installation.
+Reject the field if present, even if values match. Update [profiles](../../scripts/render-installation-profile.ts)
+and examples to emit routing only in Helm values.
 
-For the example, the operator supplies only these routing fields in the
-Installation (assuming release namespace `oce`). Other Compute settings,
-including `network.gatewayPort`, remain required as today.
+Today [startup](../../apps/controller/src/composition/installation-fields.ts)
+compares private identity after Driver selection. Instead, extend the existing
+[Helm input](../../deploy/helm/openclaw-enterprise/templates/_helpers.tpl)
+`OCC_CHART_GATEWAY_ROUTING`. Always emit it. With routing disabled, send
+`{"enabled":false}` and derive no Gateway. Preserve direct access validation,
+including `network.gatewayClients`. With routing enabled, send
+`enabled: true` and derive the following effective
+[Kubernetes Compute](../../docs/reference/drivers/kubernetes-compute/configuration.md)
+settings from the release.
 
-```yaml
-# drivers.compute.configuration
-gatewayRouting:
-  gatewayName: oce-agent-gateways
-  gatewayNamespace: oce
-  envoyNamespace: envoy-gateway-system
-  hostname: gateway.internal.example.com
+| Compute field                                       | Helm source                                                                                                 |
+| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `gatewayName`, `gatewayNamespace`, `envoyNamespace` | Resolved Gateway name, release namespace, Envoy namespace                                                   |
+| `hostname`                                          | `private.hostname`. Preserve omission for automatic Service DNS. Require an explicit name for two clusters. |
+| `endpointPort`, `envoyHttpsTargetPort`              | Resolved `private.endpointPort`, `private.targetPort`                                                       |
+| `public`                                            | `domains` (explicitly empty when private only) and `externalPort`                                           |
+
+[Composition](../../apps/controller/src/composition/installation-config.ts)
+inserts this object into a copy of the bundled Kubernetes selection before
+schema validation and inspection. Reject malformed or obsolete chart input.
+Include Helm `tenantGatewayPort` in the startup input to check equality with
+Compute’s existing `network.gatewayPort`. Reject chart domains without
+compatible bundled Kubernetes routing. Keep certificates, keys and peers in Helm.
+Use the same result in the chart check Job, API and worker. Switch readers
+of raw Installation settings, including upgrade diagnostics, to effective
+routing. Preserve preprovisioned namespace and Strands Box validation.
+Startup leaves the Installation Secret intact. Restart consumers on changes.
+Check live attachment and TLS separately from configuration validation.
+
+Only deployments outside Helm omit the chart input. There the Installation
+can configure an external Gateway with the same fields, defaulting to private
+only. Operators supply equivalent listeners and controls. Omitting routing
+retains direct access rules. Other Drivers and shared interfaces stay unchanged.
+
+## Replacement and withdrawal
+
+Follow the serving Deployment and the [replacement stop boundary](../../docs/reference/agents/planned-replacement.md).
+A failed candidate preserves routes while its predecessor serves. Dedicated replacement
+stops the predecessor before preparation. If preparation fails, keep routes
+withdrawn. Deploy a valid revision to recover. Publish only for an eligible
+serving revision.
+
+Check ownership, revision and UID before deleting obsolete routes on withdrawal,
+stop or retirement. Delete each route before its policy. Remove unused Agent
+ports and grants. Preserve newer resources. Helm removes the public listener
+and peer grant with the last domain.
+
+A Service can outlive its revision. Before switching to an incompatible backend,
+confirm Envoy has withdrawn the callback and drained requests. Keep the backend
+unavailable on uncertainty. Publish only when every reachable backend enforces
+the intended handler and provider policy.
+
+## Migration
+
+Extend [the production upgrade helper](../../scripts/upgrade-production-images).
+Its normal guards reject this conversion. Allow the old and new files to differ
+only by the equivalent conversion below and the helper’s normal permitted
+changes. Refuse inconsistent old inputs and any expansion of public access.
+Preserve Installation identity, Secret handling, checksum updates and recovery
+checks. Validate candidate inputs together before
+stopping writers. Prevent old API and worker instances from writing during
+the switch. Apply chart, controller and Installation together. Keep the
+conversion out of normal Driver startup.
+Reject obsolete keys with replacement paths. Put a comment like this at the
+temporary validator and each call site.
+
+```sh
+# RFC-20261203-gateway-routing-domains. Remove this conversion and its callers
+# when no supported upgrade or recovery starts from flat Gateway settings.
 ```
 
-Use Helm as the only source of public domains for a chart-managed Gateway.
+### Manual steps for Helm installations
 
-1. Extend [the chart expectation](../../deploy/helm/openclaw-enterprise/templates/_helpers.tpl)
-   in `OCC_CHART_GATEWAY_ROUTING` with the expected ports and normalized
-   `public: {domains, externalPort}`, including an explicit empty list.
-   TLS material and peers stay with Helm. Reject an older expectation missing
-   the list so that an upgrade cannot silently disable previews.
-2. Today [startup](../../apps/controller/src/composition/installation-fields.ts)
-   only compares private identity after Driver selection. Instead,
-   [compose](../../apps/controller/src/composition/installation-config.ts)
-   a copy of the bundled Kubernetes selection with that public object **before**
-   schema validation and the inspection snapshot. Use the same result for the
-   upgrade check, API admission and worker. Leave the Installation Secret intact.
-3. Reject duplicate Installation input (even if equal), malformed expectations, private
-   mismatches and nonempty domains without compatible Kubernetes routing.
-   For externally managed Gateways with no chart expectation, accept the same
-   `gatewayRouting.public` object in the Installation alone. Omission enables
-   no public routes. Operators enforce equivalent edge controls and supply
-   the same listener sections. Other Drivers stay unchanged.
+Prepare both candidate files before running the helper. Stop automatic
+conversion if the old chart and Kubernetes Compute disagree on whether routing
+is enabled. This includes a disabled chart Gateway with Installation-supplied
+routing. Require the operator to choose direct access, Helm routing or external
+management outside Helm. Never silently enable or discard routes.
 
-The shared Compute and Channel Driver interfaces stay unchanged. The upgrade
-check reads configuration. It cannot verify live routes or certificates.
+1. Save current inputs. Block affected public traffic at every trusted ingress.
+   Close the whole port if necessary. Keep it closed on failure.
+2. In Helm, move `hostname`, `tlsSecretName`, `apiKeySecretName`, `remoteNodeCidrs`,
+   `issuerRef`, `caSecretName` and `caSecretKey` under `private`. Rename
+   `envoyHttpsTargetPort` to `private.targetPort`. Keep listener 443.
+3. Replace enabled Helm `sandbox` with `public`. Transfer its port, TLS Secret
+   and peers. Convert domain `d` to `*.d` with purpose `sandbox`. Omit disabled
+   settings. Add callbacks separately after migration.
+4. Preserve Compute `endpointPort` and `sandbox.publicPort` in Helm
+   `private.endpointPort` and `public.externalPort`. Verify matching Gateway
+   identity and domains. **Delete the entire Compute `gatewayRouting` block**
+   from the candidate Installation. Retain independent fields such as
+   `executionCluster.harnessRouting`.
+5. Complete the preflight preparation below. Supply both files to the helper
+   with `--candidate-values` and `--candidate-installation`. Reconcile as below.
 
-## Migration and withdrawal
+Outside Helm, external Gateway operators keep their Installation block. Replace its
+`sandbox` with `public.domains` and `public.externalPort` using the same
+mapping. Update external listener sections, peers and policies together.
 
-First migrate private routing and previews with matching chart and controller
-versions. Qualify callbacks separately. The implementation plan must cover
-[profile rendering](../../scripts/render-installation-profile.ts), upgrade
-validation and operator guides. Reject obsolete keys with replacement paths.
-Start from fresh chart defaults.
+### Prepare and reconcile migrations and domain changes
 
-- Move flat Helm `hostname`, `tlsSecretName`, `apiKeySecretName`,
-  `remoteNodeCidrs`, `issuerRef`, `caSecretName` and `caSecretKey` under
-  `private`. Rename `envoyHttpsTargetPort` to `private.targetPort`. Keep the
-  private listener at 443 during migration.
-- For enabled Helm `sandbox`, move the listener port, TLS Secret and peers to
-  `public`. Convert bare domain `d` to `*.d` with purpose `sandbox`. Omit
-  the entry when disabled. Remove both old sandbox blocks. Transfer any
-  Compute `sandbox.publicPort` to `public.externalPort`. Move the domain into
-  the Installation only for external Gateways. Add callbacks separately.
+Block affected ingress before changes. Before removing callbacks, disable
+dependent transports or stop their Agents. Before disabling routing entirely,
+finish cleanup while Compute retains access.
 
-[Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts) must
-remove routes it no longer needs. Follow the serving Deployment. A failed
-candidate must preserve the serving routes. On withdrawal, stop or deletion,
-check ownership, revision and UID. Delete the route before its policy. Then
-remove unused preview ports and network grants. Retirement must preserve newer resources.
+Before preflight or changing domains, inspect saved Agent drafts. Clear
+explicit copies of retiring `mcp.apps.sandboxOrigin` and `sandboxPort` in
+mutable Configuration. Otherwise preflight can reject a rename or browsers
+can retain an obsolete origin after removal. Preserve independent native
+settings and immutable revisions.
 
-The Agent Service can outlive a revision. Before switching to a backend that
-cannot safely serve an existing callback, confirm that Envoy has withdrawn
-that route and drained requests. A Kubernetes deletion request is insufficient.
-Keep incompatible backends out of service on uncertainty. Publish only when
-every reachable backend enforces the intended handler and provider policy.
+After the switch, deploy new revisions for every affected serving Agent,
+even with unchanged files. Remove stale attachments, including the old
+`sandbox` section. Check stopped Agents too.
 
-Changing Helm values alone cannot revoke an attached route on a shared port.
-Use a controlled upgrade for migration, removal, rename and re-enablement.
-
-1. Block affected traffic at every trusted ingress first. Close the whole
-   public port if isolation is uncertain. Keep access closed on failure.
-   Before removing callbacks, deploy revisions without the dependent transport
-   or stop those Agents. Finish outstanding operations and stop old workers.
-2. Apply the new configuration and restart the API and workers. Use OCC to
-   redeploy each affected serving Agent to reconcile routes and origins.
-   Include Agents with unchanged files. Check stopped Agents for incomplete cleanup.
-   Remove stale attachments, including the old `sandbox` section. Removing the
-   last domain removes the public listener and peer grant. Before disabling
-   routing entirely, finish cleanup while Compute still has routing and access.
-3. Verify obsolete URLs fail and only current serving routes attach before
-   reopening traffic. Update provider registrations when URLs change. For rollback,
-   keep ingress closed, restore matching values, image and Installation, then
-   repeat reconciliation and verification. Do not restore revoked access.
+Verify browser destinations, current routes and denial of obsolete URLs before
+reopening. Update provider registrations. For rollback, keep ingress closed,
+use the helper’s recovery checks, restore matching chart, image, values and
+Installation, then reconcile again. Do not reopen revoked access.
 
 ## Simplifications
 
-One public port removes a listener, peer list and certificate configuration
-from the combined proposals. Putting callbacks on the private port would expose
-administrative traffic to public peers. A single wildcard proxy would lose
-per-Agent backend and authentication checks. No new registry or polling service
-is needed.
+One public listener shares peers and TLS. Helm supplies routing once.
+Exact routes preserve per-Agent authorization and keep administration private.
+Putting callbacks on the private port would expose administrative routes to
+public peers. A wildcard proxy cannot enforce the separate backend rules by
+hostname alone.
 
 ## Acceptance Criteria
 
-These are implementation requirements. No runtime qualification accompanies this RFC.
+These are future checks.
 
-- **AC-1.** Render all rows in the configuration table. Exercise upgrade checks
-  and both startup paths. Verify matching effective settings, external ownership
-  and refusal of invalid, mixed or conflicting inputs.
-- **AC-2.** On an enforcing Kubernetes cluster with real Envoy, DNS and TLS,
-  check attachments, certificates and allowed and denied peers. Verify private
-  machine, delegated browser and node operations and denials. Try forged headers,
-  wrong authorities and private paths through public ingress. Verify no private
-  access and no forwarded identity. Include a missing or wrong certificate.
-- **AC-3.** As an authorized user, open HTML for two Agents. Verify distinct
-  origins, no session cookie, only preview assets and no administrative access.
-  Confirm unknown hosts, extra DNS labels and unsupported methods reach no backend.
-- **AC-4.** Before enabling a provider, demonstrate authorized delivery through
-  its real service. Show rejection without work for invalid credentials, wrong
-  audience or sender, path variants and conflicting handlers. A valid native
-  hook credential must never start work through a callback.
-- **AC-5.** Upgrade a preview installation. Fail a candidate, replace and stop
-  Agents, remove each purpose independently, then remove both. Send callbacks
-  during an incompatible switch and verify no other handler runs. Interrupt cleanup,
-  retry, re-enable and roll back. Record redacted route status and request outcomes.
+- **AC-1.** Exercise every configuration row through upgrade checks, API and
+  worker startup. Verify identical effective routing, custom ports, two-cluster
+  hostname validation, external and direct modes. Reject Installation routing
+  even with the chart Gateway disabled. Refuse automatic conversion of mixed ownership.
+- **AC-2.** On an enforcing cluster, verify real Envoy, DNS, TLS, policy overrides
+  and allowed and denied peers. Exercise private machine, browser and node
+  authorization. Deny forged identities, wrong authorities, invalid certificates
+  and public access to private routes.
+- **AC-3.** Render HTML for two Agents. Verify distinct origins, isolated assets,
+  no session cookie and denial of unknown hosts and unsupported methods. Stop
+  one Agent and verify the other preview works.
+- **AC-4.** Demonstrate real provider delivery. Reject invalid credentials,
+  audience, sender, path variants and conflicting handlers without work.
+  A native hook credential must never start work through a callback.
+- **AC-5.** Upgrade an existing preview installation through the helper. Verify
+  identity, rollback and rejection of unrelated changes. Rename and remove domains
+  with explicit Agent overrides. Inspect browser destinations. Interrupt cleanup,
+  retry and re-enable. Remove each purpose independently and then both.
   Verify surviving routes work and stale access stays closed.
+- **AC-6.** Fail Dedicated replacement before and after stop. Verify continued
+  service before stop and denial after stop until recovery. Send callbacks
+  throughout and confirm only the authorized handler runs. Capture redacted
+  route conditions and request outcomes.
 
 ## Open decisions
 
-Maintainers must decide whether shared capacity and ingress limits suffice
-for the first callback deployment. Provider owners must establish how their
-runtime preserves exclusive dispatch under configuration changes before
-publication. Separate peer sets and multiple aliases per purpose remain deferred.
+Maintainers must assess shared capacity and ingress limits. Provider owners
+must prove exclusive dispatch across configuration changes. Separate peer sets
+and multiple aliases per purpose remain deferred.
 
 ## Manual Notes
 
@@ -379,4 +401,5 @@ publication. Separate peer sets and multiple aliases per purpose remain deferred
 
 ## Changelog
 
+- 2026-12-03 15:48 — Derive chart-managed routing from Helm. Define conversion, withdrawal and replacement checks.
 - 2026-12-03 11:49 — Propose private and shared public Gateway routing against `629bfb87f3`.
