@@ -10,10 +10,10 @@ import {
   type CredentialSourceWire,
 } from "../../packages/contracts/src/api/resources.ts";
 import { Check } from "typebox/value";
-import { OpenShellGateway } from "../../apps/controller/src/backends/openshell.ts";
+import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/backend.ts";
 import { sandboxNamespaceLifecycleBinding } from "../../apps/controller/src/composition/namespace-lifecycle.ts";
-import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { apiErrorResponse } from "../helpers/api-error-response.ts";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 import { installDeviceTokenService } from "../helpers/device-token-service.ts";
