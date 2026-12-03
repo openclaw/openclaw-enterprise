@@ -819,7 +819,7 @@ export function credentialsScenarios({
       name: "Direct API credentials, no attachable Source",
       path: `${draft}&tab=credentials`,
       initialCredentialSources: directTemplateSources.filter(
-        (source) => source.directCapable === false,
+        (source) => "directCapable" in source && source.directCapable === false,
       ),
       actions: [click("Add API credential")],
       description:
