@@ -128,6 +128,7 @@ import type {
   NetworkingV1Api,
   VersionApi,
   V1ConfigMap,
+  V1EndpointSliceList,
   V1EnvVar,
   V1NetworkPolicyPeer,
   V1NetworkPolicySpec,
@@ -7151,15 +7152,16 @@ export class KubernetesComputeDriver implements ComputeDriver {
     ) {
       return { state: "unknown" };
     }
-    const [gatewayReady, gatewayPod, harnessPod] = await Promise.all([
-      this.gatewayReady(gatewayOwner, gatewayName, gatewayNamespace, undefined, gateway),
+    const [endpoints, gatewayPod, harnessPod] = await Promise.all([
+      this.readGatewayEndpoints(gatewayOwner, gatewayName, gatewayNamespace, undefined, gateway),
       this.privateStatusPod(revision, gatewayNamespace, "gateway", true),
       this.privateStatusPod(revision, namespace, "agent", true),
     ]);
     if (
-      !gatewayReady ||
+      !endpoints ||
       !gatewayPod ||
       !harnessPod ||
+      !this.preparedGatewayTargetsPod(endpoints.service, endpoints.slices, gatewayPod) ||
       !(await enrollment.isConnected(endpoint, device, this.operationSignal()))
     ) {
       return { state: "unknown" };
@@ -14382,6 +14384,149 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
    * explicit network profile, so it is judged without the profile requirement.
    * Every template rendered for the revision itself still needs the profile.
    */
+  private async readGatewayEndpoints(
+    ownership: Ownership,
+    gatewayName: string,
+    namespace: KubernetesNamespaceAddress,
+    preparingRevisionId?: string,
+    observedDeployment?: ManagedKubernetesObject,
+  ) {
+    const clients = await this.clients(namespace.plane);
+    const deployment =
+      observedDeployment ?? (await this.getOwned("Deployment", gatewayName, namespace, ownership));
+    if (deployment === undefined) {
+      return undefined;
+    }
+    if (deployment.spec?.replicas !== 1) {
+      return undefined;
+    }
+    const predecessor =
+      preparingRevisionId !== undefined &&
+      deployment.metadata.annotations?.[AGENT_REVISION_ID_ANNOTATION] !== preparingRevisionId;
+    if (!this.deploymentReady(deployment, !predecessor)) {
+      return undefined;
+    }
+    if (!this.deploymentRolledOut(deployment)) {
+      return undefined;
+    }
+    const service = await this.getOwned("Service", gatewayName, namespace, ownership);
+    if (service === undefined) {
+      return undefined;
+    }
+    const slices = await this.request(() =>
+      clients.discovery.listNamespacedEndpointSlice({
+        namespace: namespace.name,
+        labelSelector: `kubernetes.io/service-name=${gatewayName}`,
+        timeoutSeconds: Math.ceil(REQUEST_TIMEOUT_MS / 1000),
+      }),
+    );
+    return { service, slices };
+  }
+
+  // A ready endpoint alone cannot establish that the Service routes to the Pod
+  // whose status we use to retain the Agent after native Git withdrawal.
+  private preparedGatewayTargetsPod(
+    service: ManagedKubernetesObject<"Service">,
+    listed: V1EndpointSliceList,
+    pod: KubernetesRecord,
+  ): boolean {
+    const metadata = asRecord(pod.metadata);
+    const status = asRecord(pod.status);
+    const { name, namespace, uid } = service.metadata;
+    if (
+      !isNonEmptyString(uid) ||
+      service.metadata.deletionTimestamp !== undefined ||
+      !isNonEmptyString(namespace) ||
+      metadata?.namespace !== namespace ||
+      !isNonEmptyString(metadata.name) ||
+      !isNonEmptyString(metadata.uid)
+    ) {
+      return false;
+    }
+    const port = this.options.network.gatewayPort;
+    // HTTPRoute selects by number. A second protocol on the same number
+    // can make the route and this check select different Service ports.
+    const servicePorts = Array.isArray(service.spec?.ports)
+      ? service.spec.ports.map(asRecord).filter((entry) => entry?.port === port)
+      : [];
+    const portName = servicePorts[0]?.name;
+    if (
+      servicePorts.length !== 1 ||
+      (servicePorts[0]?.protocol ?? "TCP") !== "TCP" ||
+      !isNonEmptyString(portName)
+    ) {
+      return false;
+    }
+    const addresses = new Set<string>();
+    if (isNonEmptyString(status?.podIP)) {
+      addresses.add(status.podIP);
+    }
+    if (Array.isArray(status?.podIPs)) {
+      for (const entry of status.podIPs) {
+        const address = asRecord(entry)?.ip;
+        if (isNonEmptyString(address)) {
+          addresses.add(address);
+        }
+      }
+    }
+    let slices;
+    try {
+      slices = completeKubernetesList(listed);
+    } catch {
+      return false;
+    }
+    let ready = false;
+    for (const slice of slices) {
+      if (
+        slice.metadata?.namespace !== namespace ||
+        slice.metadata.labels?.["kubernetes.io/service-name"] !== name ||
+        !slice.metadata.ownerReferences?.some(
+          (owner) => owner.kind === "Service" && owner.name === name && owner.uid === uid,
+        ) ||
+        !Array.isArray(slice.endpoints)
+      ) {
+        return false;
+      }
+      const ports = slice.ports?.filter((entry) => entry.name === portName);
+      const family = slice.addressType === "IPv4" ? 4 : slice.addressType === "IPv6" ? 6 : 0;
+      for (const endpoint of slice.endpoints) {
+        const conditions = endpoint.conditions;
+        // Proxies may fall back to a serving, terminating endpoint. Absent
+        // ready/serving conditions default to true in the Kubernetes API.
+        if (
+          conditions?.ready === false &&
+          conditions.serving !== true &&
+          (conditions.terminating !== true || conditions.serving === false)
+        ) {
+          continue;
+        }
+        const target = endpoint.targetRef;
+        if (
+          conditions?.ready !== true ||
+          conditions.terminating === true ||
+          conditions.serving === false ||
+          target?.kind !== "Pod" ||
+          target.namespace !== namespace ||
+          target.name !== metadata.name ||
+          target.uid !== metadata.uid ||
+          !Array.isArray(endpoint.addresses) ||
+          endpoint.addresses.length === 0 ||
+          family === 0 ||
+          !endpoint.addresses.every(
+            (address) => addresses.has(address) && isIP(address) === family,
+          ) ||
+          ports?.length !== 1 ||
+          ports[0]?.port !== port ||
+          (ports[0].protocol ?? "TCP") !== "TCP"
+        ) {
+          return false;
+        }
+        ready = true;
+      }
+    }
+    return ready;
+  }
+
   private async gatewayReady(
     ownership: Ownership,
     gatewayName: string,
@@ -14389,37 +14534,18 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     preparingRevisionId?: string,
     observedDeployment?: ManagedKubernetesObject,
   ): Promise<boolean> {
-    const clients = await this.clients(namespace.plane);
-    const deployment =
-      observedDeployment ?? (await this.getOwned("Deployment", gatewayName, namespace, ownership));
-    if (deployment === undefined) {
-      return false;
-    }
-    if (deployment.spec?.replicas !== 1) {
-      return false;
-    }
-    const predecessor =
-      preparingRevisionId !== undefined &&
-      deployment.metadata.annotations?.[AGENT_REVISION_ID_ANNOTATION] !== preparingRevisionId;
-    if (!this.deploymentReady(deployment, !predecessor)) {
-      return false;
-    }
-    if (!this.deploymentRolledOut(deployment)) {
-      return false;
-    }
-    const service = await this.getOwned("Service", gatewayName, namespace, ownership);
-    if (service === undefined) {
-      return false;
-    }
-    const slices = asRecord(
-      await this.request(() =>
-        clients.discovery.listNamespacedEndpointSlice({
-          namespace: namespace.name,
-          labelSelector: `kubernetes.io/service-name=${gatewayName}`,
-          timeoutSeconds: Math.ceil(REQUEST_TIMEOUT_MS / 1000),
-        }),
-      ),
+    const endpoints = await this.readGatewayEndpoints(
+      ownership,
+      gatewayName,
+      namespace,
+      preparingRevisionId,
+      observedDeployment,
     );
+    if (!endpoints) {
+      return false;
+    }
+    const { service } = endpoints;
+    const slices = asRecord(endpoints.slices);
     const items = Array.isArray(slices?.items) ? slices.items : [];
     return items.some((item) => {
       const slice = asRecord(item);
