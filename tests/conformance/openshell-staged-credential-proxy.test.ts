@@ -4309,6 +4309,59 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
   assert.ok(withActions);
   assert.equal(withActions.uncredentialedNetworkRequests?.length, 141);
 
+  // A Namespace and an Agent must both permit the same repository. In particular,
+  // allowing the Namespace on one and the Agent on another must not enable storage.
+  const deny = { apiLimits: { default: "none" as const } };
+  const first = actionsReg.repositories[0]!;
+  const second = {
+    ...first,
+    repositoryRef: "peer",
+    repository: "acme/peer",
+    repositoryId: "1002",
+    namespaces: [{ ...first.namespaces[0]!, ...deny }],
+  };
+  const paired = { ...actionsReg, repositories: [first, second] };
+  const pairedSource = makeSource(actionsPerms);
+  const registered = [
+    { repository: "acme/app", repositoryId: "1001" },
+    { repository: "acme/peer", repositoryId: "1002" },
+  ];
+  const pairedInput = {
+    namespaceId: namespace.id,
+    source: { ...pairedSource, scope: { ...pairedSource.scope, repositories: registered } },
+    bindings: paired.repositories.map(({ repositoryRef }) =>
+      resolveGitHubRepositoryBinding(paired, {
+        namespaceId: namespace.id,
+        repositoryRef,
+        profile: "github-repository",
+      }),
+    ),
+    ceiling: registered.map(({ repository }) => ({ repository, access: "read" as const })),
+    sandbox: defaultSandbox,
+  };
+  const app = pairedInput.ceiling[0]!;
+  const peer = pairedInput.ceiling[1]!;
+  const destinations = (
+    selected: ReadonlyArray<typeof app & { apiLimits?: { default: "none" } }>,
+  ) => {
+    const result = admitOpenShellRepositoryCredentials(paired, {
+      ...pairedInput,
+      grants: selected,
+    });
+    assert.ok(result);
+    assert.ok(result.credentialRequests.length > 0);
+    return result.uncredentialedNetworkRequests?.length ?? 0;
+  };
+  assert.deepEqual(
+    {
+      namespaceNone: destinations([peer]),
+      agentNone: destinations([{ ...app, ...deny }]),
+      disjoint: destinations([{ ...app, ...deny }, peer]),
+      shared: destinations([app, peer]),
+    },
+    { namespaceNone: 0, agentNone: 0, disjoint: 0, shared: 141 },
+  );
+
   // Explicit opt-out on OpenShell SandboxDriver omits Actions download egress for fresh admission.
   const optedOut = admitOpenShellRepositoryCredentials(actionsReg, {
     namespaceId: namespace.id,

@@ -223,9 +223,24 @@ export function resolveStagedRepositoryEligibility(
   const actionsDownloadsEligible =
     (sourceActions === "read" || sourceActions === "write") &&
     (scopeActions === "read" || scopeActions === "write") &&
-    selected.some(({ repository }) =>
-      grants.some((grant) => grant.repository.toLowerCase() === repository),
-    );
+    bindings.some(({ repositoryRef }) => {
+      const configured = registry.repositories.find(
+        (entry) => entry.repositoryRef === repositoryRef,
+      );
+      const policy = configured?.namespaces.find((entry) => entry.namespaceId === namespaceId);
+      if (!configured || !policy || policy.apiLimits?.default === "none") {
+        return false;
+      }
+      return source.scope.repositories.some(
+        (verified) =>
+          matchesConfiguredGitHubRepository(configured, verified) &&
+          grants.some(
+            (grant) =>
+              grant.repository.toLowerCase() === verified.repository.toLowerCase() &&
+              grant.apiLimits?.default !== "none",
+          ),
+      );
+    });
   if (source.scope.permissions.pull_requests !== "write") {
     return { pullRequestRepositories: [], actionsDownloadsEligible };
   }
