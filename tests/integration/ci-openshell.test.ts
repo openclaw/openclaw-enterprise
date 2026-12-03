@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { promisify } from "node:util";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, request, type IncomingMessage, type Server } from "node:http";
+import { createServer as createHttpsServer } from "node:https";
+import { createServer as createTcpServer } from "node:net";
 import type { EventEmitter } from "node:events";
 import type { Duplex } from "node:stream";
 import { createRequire } from "node:module";
@@ -31,6 +36,13 @@ import {
 } from "../helpers/k3d-failure-diagnostics.ts";
 import { recordImportedMcpCall, verifyNativeMcpTurn } from "../helpers/imported-skill-evidence.ts";
 import { listen } from "../helpers/listen.ts";
+import { issueServingCertificate } from "../helpers/keycloak-issuer-material.ts";
+import {
+  assertUpstreamGitRead,
+  parseUpstreamGitResult,
+  createUpstreamGitServers,
+  upstreamGitProbeScript,
+} from "../helpers/openshell-upstream-git.ts";
 import { hasOrderedDurableCommands } from "../helpers/openshell-durable-command-proof.ts";
 import {
   createOpenShellInstallationConfiguration,
@@ -1823,4 +1835,175 @@ test("OpenShell fixture networking admits the supervisor callback without granti
       false,
     );
   }
+});
+
+// Exercise the same Git client, shell parser and TLS endpoint used by the installed case.
+// The loopback credential helper supplies a synthetic value where OpenShell normally substitutes it.
+test("the upstream Git probe distinguishes a disconnected receiver, a new credential and stale evidence", async (t) => {
+  const home = await openShellTestDirectory(t);
+  await issueServingCertificate(home, "github.com");
+  const service = { host: "127.0.0.1", port: 0 };
+  const servers = await createUpstreamGitServers(
+    "/fixture/repository.git/info/refs?service=git-upload-pack",
+    service,
+    {
+      key: await readFile(join(home, "tls.key")),
+      cert: await readFile(join(home, "tls.crt")),
+    },
+  );
+  service.port = await listen(t, servers.receiver);
+  const relay = await listen(t, servers.relay);
+  const receipts = await listen(t, servers.receipts);
+  const observe = async (token: string) => {
+    const response = await fetch("http://127.0.0.1:" + receipts);
+    assert.equal(response.status, 200);
+    const receipt = (await response.json()) as Awaited<Parameters<typeof assertUpstreamGitRead>[0]>;
+    return {
+      ...receipt,
+      expectedDigest: createHash("sha256")
+        .update("Basic " + Buffer.from("x-access-token:" + token).toString("base64"))
+        .digest("hex"),
+    };
+  };
+  const run = async (token: string, proxy = relay, transparentPort?: number) => {
+    const { stdout } = await promisify(execFile)("bash", ["-c", upstreamGitProbeScript()], {
+      cwd: home,
+      timeout: 15_000,
+      env: {
+        PATH: process.env.PATH,
+        HOME: home,
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_SSL_CAINFO: join(home, "ca.crt"),
+        GIT_CONFIG_COUNT: "3",
+        GIT_CONFIG_KEY_0: transparentPort
+          ? `url.https://github.com:${transparentPort}/.insteadOf`
+          : "http.proxy",
+        GIT_CONFIG_VALUE_0: transparentPort ? "https://github.com/" : "http://127.0.0.1:" + proxy,
+        GIT_CONFIG_KEY_1: "http.curloptResolve",
+        GIT_CONFIG_VALUE_1: `github.com:${transparentPort ?? 443}:127.0.0.1`,
+        GIT_CONFIG_KEY_2: "credential.helper",
+        GIT_CONFIG_VALUE_2:
+          '!f() { printf "username=x-access-token\\npassword=%s\\n" "$FIXTURE_TOKEN"; }; f',
+        FIXTURE_TOKEN: token,
+      },
+    });
+    return stdout;
+  };
+  const first = randomUUID();
+  const refusedProxy = createServer();
+  const marker = "never-log-" + randomUUID();
+  refusedProxy.on("connect", (_request, socket) =>
+    socket.end("HTTP/1.1 403 Forbidden\r\nX-Private: " + marker + "\r\n\r\n"),
+  );
+  const denied = await run(first, await listen(t, refusedProxy));
+  assert.match(denied, /TOOL_HTTP=1/);
+  assert.equal(denied.includes(marker), false);
+  const receiverPort = service.port;
+  let reached = 0;
+  let releasedByTest = false;
+  const stalled = createHttpsServer(
+    {
+      key: await readFile(join(home, "tls.key")),
+      cert: await readFile(join(home, "tls.crt")),
+    },
+    (_request, response) => {
+      reached++;
+      // Continuous progress defeats an idle timeout. Never complete the advertisement.
+      const socket = response.socket;
+      assert.ok(socket);
+      socket.write("HTTP/1.1 200 OK\r\nX-Progress: ");
+      const drip = setInterval(() => socket.write("."), 500);
+      // Release even a broken relay so a failed regression cannot strand the Git subprocess.
+      const release = setTimeout(() => {
+        releasedByTest = true;
+        socket.destroy();
+      }, 10_000);
+      response.on("close", () => {
+        clearInterval(drip);
+        clearTimeout(release);
+      });
+    },
+  );
+  service.port = await listen(t, stalled);
+  const started = performance.now();
+  const blocked = await run(first);
+  const ms = performance.now() - started;
+  assert.equal(reached, 1);
+  assert.equal(releasedByTest, false, "The relay must close the tunnel itself.");
+  assert.match(blocked, /TOOL_EXIT=128/);
+  assert.match(blocked, /TOOL_RESULT=failed/);
+  assert.ok(
+    ms >= 4_800 && ms < 14_000,
+    "The connected tunnel must close before the post-turn grace.",
+  );
+  service.port = receiverPort;
+  const before = await observe(first);
+  assert.deepEqual(before.requests, []);
+  assert.equal(before.connects, 1);
+  assert.equal(before.failedConnections, 0, "A connected stall is not a failed dial.");
+  const good = await run(first);
+  assert.match(good, /TOOL_RESULT=matched/);
+  assert.match(good, /TOOL_HTTP=1/);
+  const served = await observe(first);
+  assertUpstreamGitRead(before, served);
+  await new Promise<void>((resolve, reject) =>
+    servers.receiver.close((error) => (error ? reject(error) : resolve())),
+  );
+  // Like the transparent supervisor, consume CONNECT before passing the workload's
+  // TLS bytes. If the relay drops the socket before replying, the bridge never opens.
+  let established = false;
+  const bridge = createTcpServer((client) => {
+    const tunnel = request({
+      host: "127.0.0.1",
+      port: relay,
+      method: "CONNECT",
+      path: "github.com:443",
+    });
+    tunnel.on("error", () => client.destroy());
+    tunnel.on("connect", (response, socket, head) => {
+      assert.equal(response.statusCode, 200);
+      assert.equal(head.length, 0);
+      established = true;
+      socket.on("error", () => client.destroy());
+      client.on("error", () => socket.destroy());
+      socket.on("close", () => client.destroy());
+      client.on("close", () => socket.destroy());
+      client.pipe(socket).pipe(client);
+    });
+    tunnel.end();
+  });
+  const refused = await run(first, relay, await listen(t, bridge));
+  assert.equal(
+    established,
+    true,
+    "The transparent bridge must receive CONNECT 200 before the failed dial.",
+  );
+  assert.match(refused, /TOOL_EXIT=128/);
+  assert.match(refused, /TOOL_RESULT=failed/);
+  assert.match(refused, /TOOL_HTTP=0/);
+  const down = await observe(first);
+  assert.deepEqual(down.requests, served.requests);
+  assert.ok(down.failedConnections > served.failedConnections);
+  service.port = await listen(t, servers.receiver);
+  const next = randomUUID();
+  assert.match(await run(next), /TOOL_RESULT=matched/);
+  const recovered = await observe(next);
+  assertUpstreamGitRead(down, recovered);
+  assert.throws(
+    () => assertUpstreamGitRead(down, { ...recovered, expectedDigest: served.expectedDigest }),
+    /current issued credential/,
+  );
+});
+
+test("unexpected model output cannot enter Git outage diagnostics", () => {
+  const unexpected = "untrusted-" + randomUUID();
+  const parsed = parseUpstreamGitResult(() => unexpected);
+  assert.deepEqual(parsed, {
+    exitCode: null,
+    elapsedMs: null,
+    result: "unknown",
+    receivedHttp: "unknown",
+  });
+  assert.equal(JSON.stringify(parsed).includes(unexpected), false);
 });
