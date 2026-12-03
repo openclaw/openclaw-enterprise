@@ -1,14 +1,11 @@
-import {
-  injectionRequestMatch,
-  isNativeStagedRepositoryRevision,
-} from "@openclaw-enterprise/contracts";
+import { isNativeStagedRepositoryRevision } from "@openclaw-enterprise/contracts";
 import {
   admitStrandsBoxRepositoryCredentials,
   strandsBoxAgentModelGrant,
   supportsStrandsBoxCredentialDeployment,
 } from "./composition/strands-box-credential-admission.ts";
 import { admitOpenShellRepositoryCredentials } from "./composition/openshell-credential-admission.ts";
-import { repositoryRequestDestinations } from "./drivers/repo/access/delivery.ts";
+import { frozenRepositoryRequestsApproved } from "./drivers/repo/access/delivery.ts";
 import { StrandsBoxSandboxDriver } from "./drivers/sandbox/strands-box/driver.ts";
 import { OpenShellTokenServiceDriver } from "./drivers/token-service/openshell/driver.ts";
 import { OCCTokenServiceDriver } from "./drivers/token-service/occ/driver.ts";
@@ -27,9 +24,7 @@ import {
 } from "@openclaw-enterprise/contracts";
 import type {
   CredentialDeploymentContext,
-  CredentialInjectionRule,
   CredentialProxyDriver,
-  DeploymentRequestMatch,
   LegacyEgressProxyDriver,
 } from "@openclaw-enterprise/contracts";
 import { isDeepStrictEqual } from "node:util";
@@ -6875,29 +6870,13 @@ export class ControllerWorker {
       const injections = policy.injectionPolicies.filter(
         ({ bindingRef }) => bindingRef === repositoryBinding.bindingRef,
       );
-      const frozen = injections[0]?.allowedRequests ?? [];
-      const isGit = ({ host, ports }: DeploymentRequestMatch) =>
-        host.toLowerCase() === "github.com" &&
-        ports.some(({ from, to }) => from <= 443 && 443 <= to);
-      // Newly eligible publication must not change the policy of an existing revision.
-      // Compare without executables: a retained revision names one request per Git executable.
-      const frozenDestinations = repositoryRequestDestinations(frozen);
-      const isRepositoryRequest = (request: CredentialInjectionRule) =>
-        isGit(request) ||
-        frozenDestinations.some((saved) =>
-          isDeepStrictEqual(saved, repositoryRequestDestinations([request])[0]),
-        );
-      const approved = repositoryRequestDestinations(matches?.filter(isRepositoryRequest) ?? []);
-      const requestedNetwork = frozen.map(injectionRequestMatch);
-      const network = policy.networkAccessPolicy.allowed.filter(
-        (request) =>
-          isGit(request) || requestedNetwork.some((saved) => isDeepStrictEqual(saved, request)),
-      );
       if (
         injections.length !== 1 ||
-        !matches?.some(isGit) ||
-        !isDeepStrictEqual(frozenDestinations, approved) ||
-        !isDeepStrictEqual(network, requestedNetwork)
+        !frozenRepositoryRequestsApproved({
+          frozen: injections[0]!.allowedRequests,
+          admitted: matches,
+          network: policy.networkAccessPolicy.allowed,
+        })
       ) {
         throw new DependencyUnavailableError("The staged Repository policy is no longer approved.");
       }

@@ -15,7 +15,10 @@ import {
   prepareOpenShellRepositorySource,
   resolveOpenShellRepositoryBinding,
 } from "../../apps/controller/src/composition/openshell-credential-admission.ts";
-import { restrictRepositoryPullRequestCreation } from "../../apps/controller/src/drivers/repo/access/delivery.ts";
+import {
+  frozenRepositoryRequestsApproved,
+  restrictRepositoryPullRequestCreation,
+} from "../../apps/controller/src/drivers/repo/access/delivery.ts";
 import {
   githubPullRequestCreationRequest,
   resolveGitHubRepositoryBinding,
@@ -3482,6 +3485,54 @@ for (const [label, retained] of [
   test(`canonical OpenShell Proxy preserves exact Repository authority through delivery, refresh, and withdrawal${label}`, (t) =>
     checkRepositoryAuthority(t, retained));
 }
+
+// The Worker re-admits every deployed repository revision on configure and refresh.
+test("the Worker re-admits a retained repository revision by destination, not by executable", () => {
+  const grants = [
+    { repository: "fixture/repository", access: "read" },
+    { repository: "fixture/write", access: "write" },
+  ] as const;
+  const authorize = (request: DeploymentRequestMatch) => ({
+    ...request,
+    presentation: { header: "authorization" },
+  });
+  const publication = githubPullRequestCreationRequest("fixture/write");
+  const git = openShellRepositoryCredentialRequests(grants);
+  // Admitted before every process could use the Git routes: by grant, executable, then path.
+  const retained = [
+    ...grants.flatMap((grant) =>
+      RETAINED_GIT_EXECUTABLES.flatMap((binary) =>
+        openShellRepositoryCredentialRequests([grant]).map((request) => ({ ...request, binary })),
+      ),
+    ),
+    publication,
+  ];
+  assert.equal(retained.length, 26);
+  const approved = (
+    frozen: readonly DeploymentRequestMatch[],
+    current: readonly DeploymentRequestMatch[] = [...git, publication],
+  ) =>
+    frozenRepositoryRequestsApproved({
+      frozen: frozen.map(authorize),
+      admitted: current.map(authorize),
+      network: frozen,
+    });
+  assert.equal(approved([...git, publication]), true);
+  assert.equal(approved(retained), true);
+  // Newly eligible publication leaves an existing revision as it was deployed.
+  assert.equal(approved(retained.slice(0, -1)), true);
+  // Publication that is no longer eligible is refused.
+  assert.equal(approved(retained, git), false);
+  // A frozen list that misses a granted Git path no longer matches the admission.
+  assert.equal(
+    approved(
+      retained.filter(
+        ({ requestPolicy }) => requestPolicy?.path !== "/fixture/write.git/git-receive-pack",
+      ),
+    ),
+    false,
+  );
+});
 
 async function checkRepositoryAuthority(t: TestContext, retained: boolean) {
   const f = await fixture(t);
