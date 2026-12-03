@@ -37,6 +37,7 @@ type ReconnectKubernetes = {
 type ReconnectStack = {
   pool: PostgresPool;
   placement: string;
+  harnessNamespace: string;
   namespace: { id: NamespaceId };
   namespacePath: string;
   installation: { id: string };
@@ -117,7 +118,7 @@ export async function requireSupervisorReconnect(
   const { f, input } = setup;
   const { checkpoint, api, ledger } = evidence;
   const { agent, revision, sandboxId, deploymentPath } = deployment;
-  const { placement, namespace, gatewayClient } = stack;
+  const { placement, harnessNamespace, namespace, gatewayClient } = stack;
   // Reuse the production current-view accessor and its separate READ ONLY
   // transactions. The prepared stack, not this observer, owns the pool lifetime.
   const state = new PostgresPlatformState(stack.pool);
@@ -143,10 +144,10 @@ export async function requireSupervisorReconnect(
     return value;
   };
   const supervisor = async () => {
-    const pod = await f.resource("pod", installed.supervisor.metadata.name, placement);
+    const pod = await f.resource("pod", installed.supervisor.metadata.name, harnessNamespace);
     const metadata = record(record(pod).metadata);
     const labels = record(metadata.labels);
-    assert.equal(metadata.namespace, placement);
+    assert.equal(metadata.namespace, harnessNamespace);
     assert.equal(labels["openshell.ai/sandbox-id"], sandboxId);
     assert.equal(labels["openshell.ai/boundary-role"], "supervisor");
     return processIdentity(pod, input.images.supervisor);
@@ -161,7 +162,7 @@ export async function requireSupervisorReconnect(
       isDeepStrictEqual(await supervisor(), baselineProcess),
       "supervisor process changed during reconnect",
     );
-    const harness = await f.resource("pod", installed.harness.metadata.name, placement);
+    const harness = await f.resource("pod", installed.harness.metadata.name, harnessNamespace);
     assert.ok(
       isDeepStrictEqual(processIdentity(harness, input.images.agent), baselineHarness),
       "Agent runtime changed during reconnect",

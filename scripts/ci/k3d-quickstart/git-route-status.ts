@@ -45,7 +45,8 @@ const diagnosticReasons = new Set([
   "write_unknown",
 ]);
 
-const [namespace, agent, revision, mode, originalReason, tenant, sandbox] = process.argv.slice(2);
+const [namespace, agent, revision, mode, originalReason, workspace, sandbox, sandboxId] =
+  process.argv.slice(2);
 const identity: RevisionIdentity = [namespace, agent, revision];
 // Without a connection string, pg uses its environment defaults.
 const pool = await createPostgresPool(process.env.OCC_DATABASE_URL ?? "", { max: 1 });
@@ -59,18 +60,23 @@ try {
     identity,
   );
   if (mode === "recovery-target") {
-    if (!printRecoveryTarget(rows)) {
+    if (!(await printRecoveryTarget(rows, identity))) {
       process.exitCode = 1;
     }
   } else if (mode === "retired") {
     if (!(await retirementComplete(client, identity, rows, originalReason))) {
       process.exitCode = 1;
     }
-  } else if (mode === "sandbox-deleted") {
+  } else if (mode === "sandbox-stopped") {
     assert.equal(originalReason, "supervisor_replaced");
-    assert.ok(tenant && sandbox);
-    assert.ok(rows.every((route) => route.workspace === tenant && route.sandbox === sandbox));
-    await verifySandboxDeleted(tenant, sandbox);
+    assert.ok(workspace && sandbox && sandboxId);
+    assert.ok(rows.every((route) => route.workspace === workspace && route.sandbox === sandbox));
+    const retained = await readOwnedSandbox(identity, workspace, sandbox);
+    assert.ok(retained.id === sandboxId, "Stop did not retain the previous Sandbox");
+    assert.ok(
+      retained.phase === "SANDBOX_PHASE_STOPPED" || retained.phase === 7,
+      "Previous Sandbox is not stopped",
+    );
   } else {
     for (const { blocked } of rows) {
       if (blocked !== null && diagnosticReasons.has(blocked)) {
@@ -83,7 +89,10 @@ try {
   await pool.end();
 }
 
-function printRecoveryTarget(rows: readonly RouteRow[]): boolean {
+async function printRecoveryTarget(
+  rows: readonly RouteRow[],
+  identity: RevisionIdentity,
+): Promise<boolean> {
   // A pending provider write needs independent investigation, even on a closed route.
   const [route] = rows;
   if (rows.length !== 1 || route === undefined || route.write_pending !== null) {
@@ -99,7 +108,11 @@ function printRecoveryTarget(rows: readonly RouteRow[]): boolean {
   }
   // Store the target on the private runner before retirement can delete its row.
   assert.ok(workspace && sandbox);
-  console.log(JSON.stringify({ reason, workspace, sandbox }));
+  const sandboxId =
+    reason === "supervisor_replaced"
+      ? (await readOwnedSandbox(identity, workspace, sandbox)).id
+      : undefined;
+  console.log(JSON.stringify({ reason, workspace, sandbox, sandboxId }));
   return true;
 }
 
@@ -190,30 +203,35 @@ function gatewayConfiguration(): OpenShellBackendConfiguration {
   };
 }
 
-// OpenShell can hide an existing Sandbox with NOT_FOUND. Prove Workspace membership
-// and repeat the authenticated read before confirming that the Sandbox is gone.
-async function verifySandboxDeleted(tenant: string, sandbox: string): Promise<void> {
-  const { OpenShellGateway } =
+// A missing or hidden Sandbox does not prove that the previous workload stopped.
+async function readOwnedSandbox(
+  [namespace, agent, revision]: RevisionIdentity,
+  workspace: string,
+  sandbox: string,
+) {
+  assert.ok(namespace && agent && revision);
+  const { OpenShellGateway, ownedOpenShellWorkspace } =
     await import("/app/apps/controller/src/backends/openshell/backend.ts");
   const gateway = new OpenShellGateway(gatewayConfiguration());
   try {
-    const client = gateway.clientForNamespace(tenant);
+    const client = gateway.clientForNamespace(workspace);
     const signal = AbortSignal.timeout(15_000);
-    const read = () => client.getSandbox({ workspace: tenant, name: sandbox }, signal);
-    const { confirmSandboxAbsent } =
-      await import("/app/apps/controller/src/backends/openshell/gateway-errors.ts");
-    const old =
-      (await read()) ??
-      (await confirmSandboxAbsent(
-        client,
-        tenant,
-        signal,
-        (call) => call(),
-        () => new Error("Previous Workspace cannot be verified"),
-        read,
-      ));
+    const owner = await client.getWorkspace(workspace, signal);
+    assert.ok(
+      owner && ownedOpenShellWorkspace(owner, workspace, namespace)?.active,
+      "Previous Workspace ownership cannot be verified",
+    );
+    const current = await client.getSandbox({ workspace, name: sandbox }, signal);
     // Do not include a returned Sandbox object in an assertion failure.
-    assert.ok(old === undefined, "Previous Sandbox still present");
+    assert.ok(
+      current?.id &&
+        current.name === sandbox &&
+        current.annotations["openclaw.dev/namespace-id"] === namespace &&
+        current.annotations["openclaw.dev/agent-id"] === agent &&
+        current.annotations["openclaw.dev/revision-id"] === revision,
+      "Previous Sandbox ownership cannot be verified",
+    );
+    return { id: current.id, phase: current.phase };
   } finally {
     gateway.close();
   }

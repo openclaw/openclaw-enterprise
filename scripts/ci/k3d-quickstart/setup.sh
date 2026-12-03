@@ -16,14 +16,15 @@ source "$RUN_DIR/setup-before-browser.sh"
 
 # Verify the bootstrap file in the same Agent workspace before and after onboarding.
 revision=$(request GET "$base/agents/$agent" | jq -er .data.activeRevisionId)
-agent_pod=$(kube -n "${TENANT_NAMESPACE:?}" get pods \
+harness_namespace="openshell-openshell-gateway-${TENANT_NAMESPACE:?}"
+agent_pod=$(kube -n "$harness_namespace" get pods \
   -l "openclaw.dev/agent=$agent,openclaw.dev/revision=${revision:?}" -o json |
   jq -er '[.items[] | select(.metadata.deletionTimestamp == null and
     any(.status.containerStatuses[]?; .name == "agent" and .ready))] |
     select(length == 1) | first.metadata.name')
 workspace_check() {
-  kube -n "$TENANT_NAMESPACE" exec "$agent_pod" -c agent -- sh -c \
-    'cd /sandbox/enterprise && test -x . && test "$@"' sh "$@"
+  kube -n "$harness_namespace" exec "$agent_pod" -c agent -- sh -c \
+    'cd /sandbox/oce/workspace && test -x . && test "$@"' sh "$@"
 }
 workspace_check -f BOOTSTRAP.md
 

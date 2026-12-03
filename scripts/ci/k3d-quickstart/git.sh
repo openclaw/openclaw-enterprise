@@ -49,12 +49,22 @@ kube -n "$PLATFORM_NS" create configmap qa-git-issuer --from-file="gateway-publi
 helmopts=(--kubeconfig "$KUBECONFIG" --kube-context "$CONTEXT" -n "$PLATFORM_NS")
 helm get values openshell-gateway "${helmopts[@]}" --all -o json > "$RUN_DIR/openshell-values.json"
 node "$dir/git-configure.ts"
+harness_namespace=$(jq -er '.metadata.namespace' "$RUN_DIR/git-egress.json")
+verify_harness_namespace() {
+  kube get namespace "$harness_namespace" -o json |
+    jq -e --arg n "$harness_namespace" --arg w "$TENANT_NAMESPACE" '
+      .metadata.name==$n and .metadata.deletionTimestamp==null and
+      (.metadata.labels | .["openshell.ai/gateway-id"]=="openshell-gateway" and
+        .["openshell.ai/sandbox-workspace"]==$w and .["openshell.ai/managed-by"]=="openshell")' >/dev/null
+}
 
 request POST "$base/agents/$agent/stop" > "$RUN_DIR/git-stop.json"
 stopped() { request GET "$base/agents/$agent" | jq -e '.data.desiredRuntimeState=="stopped" and .data.activeRevisionId==null' >/dev/null; }
 for ((i=0;i<90;i++)); do if stopped; then break; fi; sleep 2; done
 stopped
-kube -n "$TENANT_NAMESPACE" apply -f "$RUN_DIR/git-egress.json"
+# OpenShell retains the Workspace namespace after Stop; do not grant egress in the OCC tenant.
+verify_harness_namespace
+kube apply -f "$RUN_DIR/git-egress.json"
 upgrade_installation
 helm upgrade openshell-gateway "$OCC_DEVELOPMENT_STATE_DIRECTORY/openshell/chart/openshell-0.1.11.tgz" \
   "${helmopts[@]}" -f "$RUN_DIR/openshell-git-values.json" --wait
@@ -114,14 +124,14 @@ if ! deploy_and_wait; then
   route_check recovery-target > "$RUN_DIR/git-read-recovery-target.json"
   reason=$(jq -er '.reason' "$RUN_DIR/git-read-recovery-target.json")
   old_sandbox=$(jq -er --arg ns "$TENANT_NAMESPACE" 'select(.workspace==$ns)|.sandbox|
-    select(type=="string" and test("^[a-z0-9][a-z0-9-]{0,18}$"))' "$RUN_DIR/git-read-recovery-target.json")
+    select(type=="string" and test("^oc-[0-9a-f]{16}$"))' "$RUN_DIR/git-read-recovery-target.json")
   [[ $reason == bootstrap_failed || $reason == worker_replaced || $reason == supervisor_replaced ]]
   read_recovery=$(jq -nc --arg revision "$failed_read" --arg reason "$reason" '{revision:$revision,reason:$reason}')
   printf '%s\n' "$read_recovery" > "$RUN_DIR/git-read-recovery.json"
   checking ownership
   request GET "$base/agents/$agent" | jq -e --arg r "$failed_read" --arg ref "$ref" '
     .data | (.activeRevisionId==null or .activeRevisionId==$r) and
-    .repositoryAccess | .defaultProfile=="github-repository" and .repositories==[{repositoryRef:$ref}]' >/dev/null
+    (.repositoryAccess | .defaultProfile=="github-repository" and .repositories==[{repositoryRef:$ref}])' >/dev/null
   request GET "$base/agents/$agent/repository-approvals" | jq -e '.data==[]' >/dev/null
   checking stop
   request POST "$base/agents/$agent/stop" > "$RUN_DIR/git-stop.json"
@@ -134,23 +144,24 @@ if ! deploy_and_wait; then
   checking custody
   route_check retired "$reason"
   if [[ $reason == supervisor_replaced ]]; then
-    # This fresh CI tenant is exclusive. Confirm all paired Pods and any
-    # remaining old Agent containers are gone, including terminating Pods.
+    # Stop retains the exact Sandbox but must remove its workload, including terminating Pods.
     checking sandbox
+    sandbox_id=$(jq -er '.sandboxId | strings | select(length > 0)' "$RUN_DIR/git-read-recovery-target.json")
     for ((i=0;i<20;i++)); do
-      if route_check sandbox-deleted "$reason" "$TENANT_NAMESPACE" "$old_sandbox"; then break; fi
+      if route_check sandbox-stopped "$reason" "$TENANT_NAMESPACE" "$old_sandbox" "$sandbox_id"; then break; fi
       sleep 3
     done
     test "$i" -lt 20
     checking pods
+    # The disposable Workspace is exclusive to this Agent. Check its OpenShell-owned namespace.
     for ((i=0;i<40;i++)); do
-      if kube -n "$TENANT_NAMESPACE" get pods -o json |
+      if verify_harness_namespace && kube -n "$harness_namespace" get pods -o json |
         jq -e --arg a "$agent" 'all(.items[]; .metadata.labels["openclaw.dev/agent"]!=$a and
           (.metadata.labels | has("openshell.ai/boundary-pair") or has("openshell.ai/boundary-role") | not))' >/dev/null; then break; fi
       sleep 3
     done
     test "$i" -lt 40
-    read_recovery=$(jq -c '. + {oldRuntimeDeleted:true}' <<< "$read_recovery")
+    read_recovery=$(jq -c '. + {sandboxStopped:true,oldPodsRemoved:true}' <<< "$read_recovery")
     printf '%s\n' "$read_recovery" > "$RUN_DIR/git-read-recovery.json"
   fi
   checking registry

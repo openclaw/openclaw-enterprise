@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: "2026-12-03"
-last_updated_session: "authoring-run/3aa6a9c1-7c85-46e2-b8f5-c6a60134905f"
+last_updated_session: "authoring-run/489ab2b3-7eba-4137-8fd8-7502b8dd4ed8"
 ---
 
 # Audit ledger flow
@@ -74,7 +74,6 @@ graph TD
   ToolGate -->|Yes| Dispatch["Continue tool checks"]
   ToolGate -->|No| RefuseTool["Refuse this tool"]
   Dispatch -->|Observed result| Gateway
-  Supervisor["OpenShell network decision"] -->|Enrolled Sandbox| Ledger
   Embedded["OpenClaw embedded or dedicated worker"] -->|Model calls and attempts| Gateway
   Codex["Dedicated Codex"] -->|Sessions, turns, responses| Gateway
   Gateway["Gateway reports runtime activity"] --> Local{"Queue event on disk?"}
@@ -316,16 +315,9 @@ link on both list (`SELECT_AGENT_AUDIT`) and `/message`
 `apps/controller/src/http/openshell-runtime-audit.ts`, and
 `apps/controller/src/http/openshell-network-audit.ts`
 
-The Driver enrolls each revision's Sandbox ID in
-`occ.sandbox_runtime_audit_bindings` (`bindSandboxRuntimeAudit` serializes on
-`occ.agents`) and removes it on cleanup. The private receiver requires
-uncompressed `application/x-protobuf` (`415` otherwise), authenticates the
-exporter, enforces rate limits (`429 RATE_LIMITED`) and concurrency `1`
-(`503 receiver_busy`), decodes via a bounded protobuf wire reader
-(`MAX_RECORDS = 101`, 2 MiB), and batch-inserts via `appendSandboxRuntimeAudit`.
-Past 75 % (`openshell_audit_headroom`), OCC returns `503`
-(`AUDIT_HEADROOM_EXCEEDED`). It logs refused batches, unenrolled Sandboxes, and
-loss reports. See [OpenShell audit setup](../guides/topics/openshell-audit.md).
+The bundled OpenShell Sandbox Driver reuses a Sandbox ID across Agent revisions.
+OCC rejects exporter configuration for this Driver because a delayed decision
+cannot be attributed to one revision. See [network decision audit availability](../guides/topics/openshell-audit.md).
 
 ### 11. A receipt owner authorizes a covered send
 
@@ -360,6 +352,8 @@ upstream responses establish only what it observed.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-03 11:02: Record the managed Sandbox network audit limit and keep Gateway runtime audit separate. (authoring-run/489ab2b3-7eba-4137-8fd8-7502b8dd4ed8 - 1a197ac46398b8fd3f0cdca9c9f0d517e9ea1505)
 
 - 2026-12-03: Trace tool admission, approvals, linked tool content, single-spool deduplication, OpenShell network enrollment, and send-receipt authorization. (authoring-run/3aa6a9c1-7c85-46e2-b8f5-c6a60134905f)
 - 2026-12-02 21:00: Trace runtime audit enrollment, embedded/dedicated OpenClaw and Codex reporting, headroom limits, signed replay, HTTP chat turn links, and message disclosure. (authoring-run/9b482bb7-9cf2-48e0-99d5-a644354a3cfe)

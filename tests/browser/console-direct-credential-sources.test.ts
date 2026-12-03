@@ -16,6 +16,7 @@ import {
 import { Check } from "typebox/value";
 import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/backend.ts";
 import { sandboxNamespaceLifecycleBinding } from "../../apps/controller/src/composition/namespace-lifecycle.ts";
+import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { refocus } from "./console-refocus-helpers.ts";
@@ -76,15 +77,14 @@ async function createDirectSourceFixture(
     },
   ];
   const sandboxDriver = options.withDeploymentDrivers
-    ? new OpenShellSandboxDriver(
+    ? new ManagedOpenShellSandbox(
         {
-          integrationMode: "legacy",
           gateway: {},
           kubernetes: {
             serviceAccount: { mode: "gatewayConfigured" },
             sandboxDataMount: {
               subPath: "workspace",
-              mountPath: "/sandbox/enterprise",
+              mountPath: "/sandbox/oce/workspace",
               readOnly: false,
             },
           },

@@ -82,7 +82,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
     openShellSupervisorImage: process.env.OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE,
     openShellHelmPath: process.env.OCC_TEST_OPENSHELL_HELM,
     openShellHelmChart: process.env.OCC_TEST_OPENSHELL_HELM_CHART,
-    openShellWorkspaceHelmChart: process.env.OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART,
+    openShellChartVersion: process.env.OCC_TEST_OPENSHELL_CHART_VERSION,
     signal: t.signal,
   });
   assert.equal(process.env.OCC_TEST_OPENSHELL_HARNESS, "openclaw");
@@ -94,26 +94,28 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
   const platformNamespace = `oce-optional-${randomUUID().slice(0, 8)}`;
   const resources: {
     tenantNamespace?: string;
+    managedGatewayStarted?: boolean;
     worker?: ReturnType<typeof createControllerWorker>;
   } = {};
   t.after(async () => {
     await resources.worker?.stop();
-    if (resources.tenantNamespace) {
-      await fixture.kubectl(
-        "delete",
-        "namespace",
-        resources.tenantNamespace,
-        "--ignore-not-found=true",
-        "--wait=false",
-      );
+    try {
+      if (resources.tenantNamespace && resources.managedGatewayStarted) {
+        await fixture.removeManagedOpenShellGateway(resources.tenantNamespace);
+      }
+    } finally {
+      for (const namespace of [resources.tenantNamespace, platformNamespace]) {
+        if (namespace) {
+          await fixture.kubectl(
+            "delete",
+            "namespace",
+            namespace,
+            "--ignore-not-found=true",
+            "--wait=false",
+          );
+        }
+      }
     }
-    await fixture.kubectl(
-      "delete",
-      "namespace",
-      platformNamespace,
-      "--ignore-not-found=true",
-      "--wait=false",
-    );
   });
   await fixture.kubectl("create", "namespace", platformNamespace);
   const gateway = await createEnvoyWorkspaceGatewayPlan(t, { platformNamespace }, fixture);
@@ -208,13 +210,18 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
   const tenantNamespace = kubernetesNamespaceName(namespace.id);
   resources.tenantNamespace = tenantNamespace;
   assert.equal((await initial.computeDriver.ensureNamespace(namespace)).namespaceReady, true);
+  resources.managedGatewayStarted = true;
   await fixture.installOpenShellGateway(tenantNamespace, {
-    sandboxServiceAccountName: "openshell-sandbox",
     upstreamProxy: {
       ...peer.upstreamProxy,
       noProxy: ["api.openai.com", ".svc.cluster.local", "localhost", "127.0.0.1"].join(","),
     },
   });
+  const removeSupervisorRoute = await fixture.allowManagedSupervisorRoute(
+    tenantNamespace,
+    gateway.routing,
+  );
+  t.after(removeSupervisorRoute);
   const forward = await fixture.startOpenShellGatewayPortForward(tenantNamespace);
   t.after(() => forward.stop());
   backend.configuration = {
@@ -513,9 +520,43 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
     },
   );
   assert.ok(runtime.sandboxDriver.harnessResource);
+  // Gateway and logical Workspace stay in the tenant's scope. Only OpenShell
+  // places the Harness and its claim in the separate managed namespace.
+  const harnessNamespace = fixture.managedHarnessNamespace(tenantNamespace);
+  const harness = await fixture.waitForManagedHarnessPod(harnessNamespace, admitted);
+  const managedSandbox = await fixture.waitForManagedSandbox(tenantNamespace, agent.id);
+  fixture.assertManagedHarnessBinding(harnessNamespace, admitted, managedSandbox, harness);
+  await fixture.requireManagedWorkspaceClaim(harnessNamespace, harness);
   const target = runtime.sandboxDriver.harnessResource({
     namespace: sandboxContext.namespace,
     revision: admitted,
+  });
+  // Activation can precede Envoy's observation of the revision-scoped chat route.
+  await fixture.waitFor("accepted revision chat route", async () => {
+    const routes = (await fixture.resources("httproutes", tenantNamespace)) ?? [];
+    return routes.map(asRecord).find((route) => {
+      const metadata = asRecord(route?.metadata);
+      const status = asRecord(route?.status);
+      return (
+        typeof metadata?.name === "string" &&
+        metadata.name.startsWith("chat-") &&
+        asRecord(metadata.annotations)?.["openclaw.dev/agent-revision-id"] === revision.id &&
+        Array.isArray(status?.parents) &&
+        status.parents.some((entry) => {
+          const parent = asRecord(entry);
+          const reference = asRecord(parent?.parentRef);
+          return (
+            reference?.name === gateway.routing.gatewayName &&
+            reference.namespace === gateway.routing.gatewayNamespace &&
+            Array.isArray(parent?.conditions) &&
+            parent.conditions.some(
+              (condition) =>
+                asRecord(condition)?.type === "Accepted" && asRecord(condition)?.status === "True",
+            )
+          );
+        })
+      );
+    });
   });
   const submit = (method: string, path: string, body: unknown) => inject(method, path, body, app);
   // Keep all three results visible, even if another runtime check fails.
@@ -525,11 +566,10 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
   await t.test("MCP policy forwards the selected tool and blocks the excluded tool", async () => {
     // The receiver accepts both names. A scripted call tries the unselected name under
     // the same credential, to prove enforcement beyond the tools advertised to the model.
-    const pod = await fixture.waitForProviderHarnessPod(tenantNamespace, admitted);
-    const workerName = asRecord(asRecord(pod)?.metadata)?.name;
+    const workerName = asRecord(asRecord(harness)?.metadata)?.name;
     assert.ok(typeof workerName === "string" && workerName.length > 0);
     const podExec = (...args: string[]) =>
-      fixture.kubectl("exec", "-n", tenantNamespace, workerName, "-c", "agent", "--", ...args);
+      fixture.kubectl("exec", "-n", harnessNamespace, workerName, "-c", "agent", "--", ...args);
     const workerDirectory = async (variable: string) => {
       const value = (
         await podExec(
@@ -582,7 +622,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
   await t.test("The mixed package mounts and runs the imported skill", async () => {
     await verifyImportedSkill({
       fixture,
-      tenantNamespace,
+      harnessNamespace,
       gatewayNamespace: tenantNamespace,
       revision: admitted,
       agentId: agent.id,

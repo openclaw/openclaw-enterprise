@@ -1,3 +1,4 @@
+import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import { createReadyComputeDriver } from "../helpers/development.ts";
 import { bindRepositoryGitTransport } from "../../apps/controller/src/composition/repository-credentials/transport.ts";
@@ -12,10 +13,7 @@ import type { OpenShellGitRuntime } from "../../apps/controller/src/drivers/egre
 import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { OpenShellLegacyEgressProxyDriver } from "../../apps/controller/src/drivers/egress-proxy/openshell.ts";
 import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/backend.ts";
-import {
-  OpenShellSandboxDriver,
-  type OpenShellSandboxDriverOptions,
-} from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
+import { type OpenShellSandboxDriverOptions } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { spawnSync } from "node:child_process";
@@ -820,12 +818,15 @@ test("protected Git resolves repository and installation grants without granting
 test("OpenShell registration pairs its capabilities using only a Repo delivery resolver", async (t) => {
   const { registry, revision: seed, binding } = repositoryDeliveryFixture();
   const configuration: OpenShellSandboxDriverOptions = {
-    integrationMode: "legacy",
     gateway: {},
     kubernetes: {
       userNamespaces: false,
       serviceAccount: { mode: "gatewayConfigured" },
-      sandboxDataMount: { subPath: "workspace", mountPath: "/sandbox/enterprise", readOnly: false },
+      sandboxDataMount: {
+        subPath: "workspace",
+        mountPath: "/sandbox/oce/workspace",
+        readOnly: false,
+      },
     },
     policy: {
       process: { runAsUser: "1000", runAsGroup: "1000" },
@@ -856,10 +857,10 @@ test("OpenShell registration pairs its capabilities using only a Repo delivery r
       drivers: { sandbox: "openshell-sandbox" },
       client: new OpenShellGateway({ serviceName: "openshell-gateway" }),
     },
-    operatorOwnedKubernetesResources: true,
+
     createSandbox(options, selection) {
       runtime = selection.openShellGit;
-      return new OpenShellSandboxDriver(
+      return new ManagedOpenShellSandbox(
         options as unknown as OpenShellSandboxDriverOptions,
         selection,
       );
@@ -1080,7 +1081,7 @@ test("OpenShell registration pairs its capabilities using only a Repo delivery r
               client: new OpenShellGateway({ serviceName: "openshell-gateway" }, { gatewayClient }),
             },
             createSandbox: (_options, selection) =>
-              new OpenShellSandboxDriver(configuration, selection),
+              new ManagedOpenShellSandbox(configuration, selection),
             proxy: {
               ...input.proxy,
               configuration: {

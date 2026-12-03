@@ -363,6 +363,20 @@ export async function observePreparedStack(t, setup, evidence, progress) {
   });
   assert.equal(placements.length, 1, "select a single-cluster tenant placement");
   const placement = readString(record(placements[0]?.metadata).name);
+  // The selected Workspace already exists on the supplier Gateway. Observe
+  // its owned Kubernetes namespace without assuming a fixture Helm release name.
+  const managed = entries(record(namespaceList).items).filter((resource) => {
+    const metadata = record(resource.metadata);
+    const labels = record(metadata.labels);
+    return (
+      labels["openshell.ai/managed-by"] === "openshell" &&
+      labels["openshell.ai/sandbox-workspace"] === placement &&
+      typeof labels["openshell.ai/gateway-id"] === "string" &&
+      metadata.name === `openshell-${labels["openshell.ai/gateway-id"]}-${placement}`
+    );
+  });
+  assert.equal(managed.length, 1, "select exactly one provider-owned namespace for the Workspace");
+  const harnessNamespace = readString(record(managed[0]?.metadata).name);
   const controllerPods = await selectLiveControllerPods(setup);
   const gateway = new OpenShellGateway(input.openShellBackend);
   t.after(() => gateway.close());
@@ -435,6 +449,7 @@ export async function observePreparedStack(t, setup, evidence, progress) {
     namespacePath,
     namespace,
     placement,
+    harnessNamespace,
     controllerPods,
     supplierPods,
     gatewayClient,

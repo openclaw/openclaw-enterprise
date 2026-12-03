@@ -1,3 +1,4 @@
+import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import { sandboxNamespaceLifecycleBinding } from "../../apps/controller/src/composition/namespace-lifecycle.ts";
 import { TokenService } from "../../apps/controller/src/backends/token-service/service.ts";
 import { InstalledDriver } from "../../packages/occ/src/index.ts";
@@ -453,16 +454,16 @@ async function buildStaticEgressFixture(
   );
   t.after(() => backend.client.close());
   const egressOptions = { middlewareName: "oce-authority", authorityScope: "execution" };
-  const sandbox = new OpenShellSandboxDriver(
+  const sandbox = new ManagedOpenShellSandbox(
     {
       egress: egressOptions,
-      integrationMode: "legacy",
+
       gateway: {},
       kubernetes: {
         serviceAccount: { mode: "gatewayConfigured" },
         sandboxDataMount: {
           subPath: "workspace",
-          mountPath: "/sandbox/enterprise",
+          mountPath: "/sandbox/oce/workspace",
           readOnly: false,
         },
       },

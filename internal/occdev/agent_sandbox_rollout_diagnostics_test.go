@@ -41,7 +41,9 @@ func TestAgentSandboxKubectlProcess(t *testing.T) {
 		if len(args) > 0 && args[0] == "show" {
 			os.Exit(0)
 		}
-		// Stop immediately after successful rollout, before image import is reachable.
+		os.Exit(97)
+	}
+	if tool == "docker" && len(args) == 2 && args[0] == "pull" && args[1] == openShellGatewayImage {
 		os.Exit(41)
 	}
 	if tool == "k3d" {
@@ -165,7 +167,6 @@ func agentSandboxTestRunner(t *testing.T) (*runner, *developmentState, *bytes.Bu
 		t.Fatal(err)
 	}
 	r.env["OCC_DEVELOPMENT_OPENSHELL_HELM_CHART"] = chart
-	r.env["OCC_DEVELOPMENT_OPENSHELL_WORKSPACE_HELM_CHART"] = chart
 	r.env["OCC_DEVELOPMENT_OPENSHELL_AGENT_SANDBOX_MANIFEST"] = manifest
 	writeAgentSandboxFixtures(t, directory, agentSandboxTestObjects())
 	return r, state, output, directory
@@ -270,10 +271,10 @@ func TestAgentSandboxRolloutSuccessDoesNotRead(t *testing.T) {
 	_, err := r.prepareOpenShell(context.Background(), state, time.Second)
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != 41 {
-		t.Fatalf("did not reach later chart rendering: %v", err)
+		t.Fatalf("did not reach Gateway image acquisition: %v", err)
 	}
-	// The successful rollout must not hide the later real Helm subprocess failure.
-	if !strings.Contains(err.Error(), "PRIVATE-CHART") || strings.Contains(timings.String(), "PRIVATE-CHART") || !regexp.MustCompile(`(?m)^\[occ-dev-timing\] stage=openshell-workspace-render elapsed_ms=[0-9]+ failed=true$`).Match(timings.Bytes()) {
+	// Successful rollout must leave a later image acquisition failure attributable.
+	if strings.Contains(timings.String(), "PRIVATE-CHART") || !regexp.MustCompile(`(?m)^\[occ-dev-timing\] stage=openshell-gateway-import elapsed_ms=[0-9]+ failed=true$`).Match(timings.Bytes()) {
 		t.Fatalf("lost or unsafe preparation operation: %s", timings.String())
 	}
 	log, _ := os.ReadFile(filepath.Join(directory, "commands.log"))

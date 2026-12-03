@@ -370,10 +370,9 @@ async function request(
   return { status: response.statusCode, ...record(response.json<unknown>()) };
 }
 
-test("Installation inspection returns accepted Driver values, redacts opaque resources, and rechecks administration", async (t) => {
+test("Installation inspection returns accepted Driver values, redacts protected fields, and rechecks administration", async (t) => {
   const directory = await temporaryDirectory(t, "occ-driver-inspection-");
   const configuration = credentialProxyInstallation();
-  const privateAnnotation = `private-resource-metadata-${randomUUID()}`;
   configuration.drivers.compute.configuration.network.gatewayPort = 18080;
   configuration.drivers.compute.configuration.runtime.gatewayStorageClassName = "operator-storage";
   configuration.drivers.compute.configuration.servicePrincipalCredentials = {
@@ -381,24 +380,6 @@ test("Installation inspection returns accepted Driver values, redacts opaque res
     audience: "configured-audience",
     expirationSeconds: 900,
   };
-  const sandboxGateway = record(
-    record(record(record(configuration.drivers).sandbox).configuration).gateway,
-  );
-  sandboxGateway.operatorWorkspaceResources = [
-    {
-      apiVersion: "v1",
-      kind: "ServiceAccount",
-      metadata: { name: "workspace", annotations: { private: privateAnnotation } },
-    },
-  ];
-  sandboxGateway.networkPolicyResources = [
-    {
-      apiVersion: "networking.k8s.io/v1",
-      kind: "NetworkPolicy",
-      metadata: { name: "workspace", annotations: { private: privateAnnotation } },
-      spec: { podSelector: {}, policyTypes: ["Egress"], egress: [] },
-    },
-  ];
   const path = join(directory, "installation.yaml");
   await writeFile(path, JSON.stringify(configuration));
   // Load and construct the real bundled Drivers. Inspection must not connect to their services.
@@ -442,12 +423,16 @@ test("Installation inspection returns accepted Driver values, redacts opaque res
   });
   assert.equal(record(computeNetwork.dns).podLabels, "[redacted]");
   assert.equal(computeRuntime.gatewayNodeSelector, "[redacted]");
-  const sandbox = record(record(descriptors.get("sandbox")).startupConfiguration);
+  const sandboxDescriptor = record(descriptors.get("sandbox"));
+  const sandbox = record(sandboxDescriptor.startupConfiguration);
+  const schemaProperties = record(record(sandboxDescriptor.configurationSchema).properties);
   const gateway = record(sandbox.gateway);
   const networkPolicy = record(records(record(sandbox.policy).networkPolicies)[0]);
-  assert.equal(sandbox.integrationMode, "legacy");
-  assert.equal(gateway.operatorWorkspaceResources, "[redacted]");
-  assert.equal(gateway.networkPolicyResources, "[redacted]");
+  for (const removed of ["integrationMode", "sandboxNamePrefix"]) {
+    assert.equal(Object.hasOwn(schemaProperties, removed), false);
+    assert.equal(Object.hasOwn(sandbox, removed), false);
+  }
+  assert.deepEqual(gateway, {});
   assert.deepEqual(networkPolicy.binaries, [{ path: "/usr/bin/model-client" }]);
   assert.equal(record(records(networkPolicy.endpoints)[0]).host, "[redacted]");
   assert.equal(
@@ -455,7 +440,6 @@ test("Installation inspection returns accepted Driver values, redacts opaque res
     false,
     "omitted defaults are not configured values",
   );
-  assert.ok(!JSON.stringify(inspected).includes(privateAnnotation));
   assert.ok(!JSON.stringify(inspected).includes("/usr/bin/next-startup"));
 
   fixture.restrictInstallationAdministration();

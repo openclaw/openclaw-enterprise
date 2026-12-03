@@ -3120,7 +3120,7 @@ test("Kubernetes Stop detaches native Git and model Providers from a retained ma
   const kubernetesNamespace = kubernetesNamespaceName(namespace.id);
   const f = await fixture(t, kubernetesNamespace);
   const sandboxOptions = openShellWorkspaceHarnessConfiguration();
-  sandboxOptions.integrationMode = "service";
+
   sandboxOptions.kubernetes.sandboxDataMount.mountPath = "/sandbox/oce/workspace";
   const sandbox = new ManagedOpenShellSandbox(sandboxOptions, {
     id: f.proxy.id,

@@ -56,7 +56,7 @@ export async function registerCleanupAndStartProvider(
     selection,
     f: { waitFor },
   } = setup;
-  const { namespacePath, placement, controllerPods } = stack;
+  const { namespacePath, placement, harnessNamespace, controllerPods } = stack;
   const { ledger, directory, credentials, request, api, checkpoint } = evidence;
   const providerCleanup = [];
   let provider;
@@ -119,8 +119,14 @@ export async function registerCleanupAndStartProvider(
         await cleanup.waitFor(
           "all observed owned Sandbox and Pod identities gone",
           async () => {
-            const pods = await cleanup.resources("pods", placement);
-            const sandboxes = await cleanup.customResources("sandboxes.agents.x-k8s.io", placement);
+            const pods = [
+              ...(await cleanup.resources("pods", placement)),
+              ...(await cleanup.resources("pods", harnessNamespace)),
+            ];
+            const sandboxes = await cleanup.customResources(
+              "sandboxes.agents.x-k8s.io",
+              harnessNamespace,
+            );
             const owned = ({ metadata: m }) =>
               podUids.has(m.uid) ||
               agentIds.includes(m.labels?.["openclaw.dev/agent"]) ||
@@ -575,18 +581,26 @@ export async function observeInstalledProtection(
 ) {
   const { input, f } = setup;
   const { resources } = f;
-  const { placement, gatewayClient, pool, namespace, installation } = stack;
+  const { placement, harnessNamespace, gatewayClient, pool, namespace, installation } = stack;
   const { checkpoint } = evidence;
   const { agent, source, revision, sandbox, sandboxId } = deployment;
-  const harness = await f.waitForProviderHarnessPod(placement, revision);
+  const managedRevision = { ...revision, agentId: agent.id, namespaceId: namespace.id };
+  const harness = await f.waitForManagedHarnessPod(harnessNamespace, managedRevision);
   assert.ok(hasPodIdentity(harness), "expected the enrolled Harness Pod identity");
-  await f.assertProviderOwnedHarness(placement, revision, sandbox, harness, "maintainedLauncher");
-  f.assertWorkspaceMounts(harness);
+  f.assertManagedHarnessBinding(harnessNamespace, managedRevision, sandbox, harness);
+  await f.requireManagedWorkspaceClaim(harnessNamespace, harness);
   f.assertApprovedOpenShellPrivileges(harness);
   await f.assertGatewayBootstrapPolicies(placement);
+  const container = entries(record(harness.spec).containers).find(({ name }) => name === "agent");
+  assert.equal(container?.image, input.images.agent);
+  const environment = entries(container?.env);
   assert.equal(
-    entries(record(harness.spec).containers).find(({ name }) => name === "agent")?.image,
-    input.images.agent,
+    environment.some(({ name }) => name === "APP_SERVER_TOKEN"),
+    false,
+  );
+  assert.match(
+    readString(environment.find(({ name }) => name === "APP_TOKEN_SHA")?.value),
+    /^[a-f0-9]{64}$/,
   );
   assert.equal(
     entries(record(harness.spec).initContainers).find(
@@ -733,7 +747,7 @@ export async function observeInstalledProtection(
     input.images.gateway,
   );
   const gatewayPods = /** @type {const} */ ([gateway]);
-  const pods = await resources("pods", placement);
+  const pods = await resources("pods", harnessNamespace);
   assert.ok(isArray(pods));
   const supervisors = pods.filter((pod) => {
     const labels = record(record(record(pod).metadata).labels);
@@ -756,7 +770,7 @@ export async function observeInstalledProtection(
     sandbox: sandboxName,
     sandboxId: observedSandbox.id,
     supervisor,
-    readSupervisor: () => f.resource("pod", supervisor.metadata.name, placement),
+    readSupervisor: () => f.resource("pod", supervisor.metadata.name, harnessNamespace),
   });
   return {
     harness,

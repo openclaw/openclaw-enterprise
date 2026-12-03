@@ -915,13 +915,10 @@ async function prepareLifecycleCommands(
   fixture.env.OCC_DEVELOPMENT_STARTUP_TIMEOUT_SECONDS = "1";
   fixture.env.DOCKER_HOST = "unix:///fixture/owned-docker.sock";
   const openShellChart = join(fixture.directory, "openshell-chart.tgz");
-  const openShellWorkspaceChart = join(fixture.directory, "openshell-workspace-chart.tgz");
   const agentSandboxManifest = join(fixture.directory, "agent-sandbox.yaml");
   await writeFile(openShellChart, "fixture OpenShell chart\n", { mode: 0o600 });
-  await writeFile(openShellWorkspaceChart, "fixture OpenShell workspace chart\n", { mode: 0o600 });
   await writeFile(agentSandboxManifest, "fixture Agent Sandbox manifest\n", { mode: 0o600 });
   fixture.env.OCC_DEVELOPMENT_OPENSHELL_HELM_CHART = openShellChart;
-  fixture.env.OCC_DEVELOPMENT_OPENSHELL_WORKSPACE_HELM_CHART = openShellWorkspaceChart;
   fixture.env.OCC_DEVELOPMENT_OPENSHELL_AGENT_SANDBOX_MANIFEST = agentSandboxManifest;
   delete fixture.env.DOCKER_CONTEXT;
   await writeFile(

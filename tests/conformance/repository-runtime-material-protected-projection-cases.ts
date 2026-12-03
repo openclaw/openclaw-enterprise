@@ -88,10 +88,14 @@ test("a historical protected credential-free Source projects no inference tools 
   });
   // The API fixture stores the protected plan. Apply the production Compute admission
   // to that revision and check the release gate and projection with the saved tag.
-  const launchTag = "http-chat:v1:openshell-codex-launch:v1:";
+  const launchTag = "http-chat:v1:openshell-managed:v1:openshell-codex-launch:v1:";
   assert.equal(driver.admitRevision(r), launchTag);
   assert.equal(ordinary.admitRevision(r), "http-chat:v1:");
-  assert.equal(driver.admitRevision({ ...r, sandboxDriverId: "foreign-sandbox" }), "http-chat:v1:");
+  assert.equal(
+    driver.admitRevision({ ...r, sandboxDriverId: "foreign-sandbox" }),
+    "http-chat:v1:openshell-managed:v1:",
+    "a foreign Sandbox never receives the Codex launch tag",
+  );
   const tagged = {
     ...r,
     egressPlan: r.egressPlan,
@@ -108,7 +112,7 @@ test("a historical protected credential-free Source projects no inference tools 
   assert.throws(() => ports.codexLaunch(tagged, undefined), /Compute admission is invalid/);
   const { runtime } = present(ports.pluginRuntimeSnapshot(tagged));
   assert.ok(runtime.kind === "codex" && runtime.egressEnrollment);
-  assert.deepEqual(runtime, present(ports.pluginRuntimeSnapshot(r)).runtime);
+  assert.throws(() => ports.pluginRuntimeSnapshot(r), /Harness storage mode differs/);
   assert.equal(runtime.providerTools, "none");
   assert.equal(runtime.egressEnrollment.inference, false);
   assert.equal(runtime.egressEnrollment.routeCount, 1);
@@ -126,9 +130,7 @@ test("a historical protected credential-free Source projects no inference tools 
     /saved model provider does not match/,
   );
   assert.equal(driver.rejectedExecutionWithdrawal(borrowedReader), undefined);
-  const borrowedRuntime = present(ports.pluginRuntimeSnapshot(borrowedReader)).runtime;
-  assert.ok(borrowedRuntime.kind === "codex");
-  assert.equal(borrowedRuntime.publicGithubRead, undefined);
+  assert.throws(() => ports.pluginRuntimeSnapshot(borrowedReader), /Harness storage mode differs/);
   const unknown = structuredClone(tagged);
   const route = present(unknown.egressPlan.routes[0]);
   // Persisted grants can contain an unknown kind. Keep the forged value on the wire.

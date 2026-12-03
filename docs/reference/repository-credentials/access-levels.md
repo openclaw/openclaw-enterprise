@@ -103,7 +103,7 @@ Compute, and the paired OpenShell Sandbox and Credential Proxy.
 [Installation and Agent setup](../../guides/repository-credentials.md#set-github-app-access-for-an-openshell-agent)
 
 Dedicated Codex and Dedicated OpenClaw use the configured runtime images without
-build-time image approval. Dedicated OpenClaw requires service mode. The
+build-time image approval. The
 administrator is responsible for trusting those images. OCC still checks the
 managed Workspace route, the selected Sandbox and Credential Proxy, the saved
 runtime images, and each repository grant.

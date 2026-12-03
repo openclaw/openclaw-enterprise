@@ -13,9 +13,9 @@ last_updated_session: authoring-run/b26d6cc5-26c0-4a3d-9f0f-413fbaf635a9
 [local k3d](../guides/deploy/local-kubernetes-development.md): Kubernetes Compute
 and control plane. Operators can select the Compose
 control plane, or Docker Compute with OCC and PostgreSQL in Compose. The
-Kubernetes profile can select the OpenShell Sandbox Driver for its fail-closed
-path; it prepares pinned OpenShell infrastructure and reconciles rendered
-workspace-chart resources before reporting readiness.
+Kubernetes profile can select the bundled OpenShell Sandbox Driver. The
+launcher installs the pinned Gateway in managed mode. The worker ensures the
+Workspace through the OpenShell API before reporting readiness.
 Compose profiles select Docker or Podman, prepare images, and wait for migration,
 bootstrap, API and worker readiness. Kubernetes-only runs equivalent checks
 inside its owned cluster.
@@ -182,9 +182,8 @@ networks in place because the Compose project does not own them. See
 
 `internal/occdev/up.go:Up`, `internal/occdev/down.go:Down`.
 
-[The Kubernetes startup and cleanup trace](docker-compose-development/startup.md#12-select-kubernetes-development-and-preserve-cleanup-ownership)
-follows profile selection, the private Compose snapshot, k3d creation, runtime
-import, authenticated readiness, and cleanup through the recorded engine.
+See the [Kubernetes startup and cleanup trace](docker-compose-development/startup.md#12-select-kubernetes-development-and-preserve-cleanup-ownership)
+for profile selection and cleanup through the recorded engine.
 
 `internal/occdev/openshell_k3d.go:upK3d` creates the cluster, checks DNS, and
 selects kubeconfig. With Sandbox Driver `none`, default `workspace-write`
@@ -225,7 +224,7 @@ builds serial and runtime before smaller assets.
 
 `internal/occdev/openshell_k3d.go:upK3d`,
 `internal/occdev/openshell.go:prepareOpenShell`,
-`apps/controller/src/drivers/sandbox/openshell/driver.ts:ensureNamespace`
+`apps/controller/src/drivers/sandbox/openshell/managed.ts:ensureNamespace`
 
 With `OCC_DEVELOPMENT_CONTROL_PLANE=kubernetes`, the launcher skips Compose.
 It pins K3s and OpenShell 0.1.11, installs PostgreSQL, OCE and one Gateway in
@@ -243,9 +242,10 @@ routing resources, and copies the generated public CA and a dedicated service
 key into the private state directory. The Installation uses the k3d node name
 and Envoy HTTPS NodePort. After Compose starts, the launcher reapplies Envoy
 ingress with the controller, Kubernetes worker, and k3d node `/32` addresses.
-In both modes, the worker reconciles the bootstrap Namespace through Compute.
-The OpenShell Sandbox Driver applies rendered workspace resources and the operator
-label, then ensures its owned Gateway Workspace. Startup waits for Namespace readiness. See the
+In both modes, the worker reconciles the bootstrap Namespace through Compute
+and ensures its Workspace through the OpenShell API. OpenShell creates a
+separate Harness namespace when it first places a Sandbox. Startup waits for
+OCE Namespace readiness. See the
 [OpenShell flow](openshell-sandbox-provisioning.md#0-create-the-development-control-plane).
 
 <a id="6-start-protected-openshell-transport"></a>
@@ -305,19 +305,15 @@ describes accepted selectors.
   `Compute Driver: Docker (control-plane preview; it cannot deploy Agents)`,
   the API URL, Installation ID and service key file. The printed command checks
   authenticated access.
-- With `OCC_DEVELOPMENT_SANDBOX_DRIVER=openshell` and
-  `OCC_DEVELOPMENT_CONTROL_PLANE=kubernetes`, startup reports the deployment and Sandbox
-  Driver. Startup checks infrastructure readiness. The
-  [Kubernetes-only integration test](../testing/openshell.md#test-setup-and-cleanup)
-  inspects the ready `oce-system/openshell-gateway` Service, Agent Sandbox CRD
-  and bootstrap Namespace workspace resources. It reads the owned Workspace
-  through the Gateway API and checks a real model reply with an OIDC fixture and
-  sandboxed browser. OpenShell rejects Agent deployments with unsupported
+- The [Kubernetes-only OpenShell test](../testing/openshell.md#test-setup-and-cleanup)
+  checks `oce-system/openshell-gateway`, the Agent Sandbox CRD and the managed
+  Workspace. It reads the Workspace through the Gateway API and checks a model
+  reply in a browser with an OIDC fixture. OpenShell rejects unsupported
   `secretKeyRef` environment variables.
 - With `OCC_DEVELOPMENT_CONTROL_PLANE=compose`, OpenShell startup reports
   `Control plane: Compose`. The launcher retains the private Compose snapshot,
   installs the Gateway in `openshell-system` and programs
-  `oce-system/openclaw-enterprise-agent-gateways`. The worker ensures the bootstrap Namespace's operator-mode
+  `oce-system/openclaw-enterprise-agent-gateways`. The worker ensures the bootstrap Namespace's managed
   Workspace during reconciliation. `installation.yaml` contains the Envoy NodePort endpoint. Only
   the controller and `worker-kubernetes` receive `gateway-api-key` and
   `gateway-ca.crt` mounts.
@@ -354,6 +350,8 @@ describes accepted selectors.
 ## Changelog
 
 - 2026-12-03 21:52: Check the recorded checkout when only the state path selects cleanup. (authoring-run/b26d6cc5-26c0-4a3d-9f0f-413fbaf635a9 - 79d08140e11ca72b7593159d024ee2bef31c3533)
+- 2026-12-03 11:02: Retain the OpenShell 0.1.11 pin with the managed Workspace profile. (authoring-run/489ab2b3-7eba-4137-8fd8-7502b8dd4ed8 - 1a197ac46398b8fd3f0cdca9c9f0d517e9ea1505)
+- 2026-12-02 14:21: Trace managed Workspace reconciliation in both local OpenShell profiles. (authoring-run/ab9a7946-0f73-4d92-8b13-d072ab588326 - 8311e22fa930b8080b18a27de9d3b2382c8da120)
 - 2026-12-02 09:37: Pin OpenShell 0.1.11. (authoring-run/6b7430b0-7515-43bc-9a7c-e7e67f5540a8 - a3b9c544caa2d8a74afa0613f62f5bb1e49bfeb8)
 - 2026-11-23 06:11: Correct startup ordering, defaults and OpenShell verification. (authoring-run/6fb5b1fd-3462-4afa-b59a-da8a6412cdfe - 7e51be77638e6784b75a12f2b4b5c6fc3c0222c4)
 

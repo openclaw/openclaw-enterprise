@@ -137,7 +137,7 @@ test(
 async function deployProtectedAgent(setup, stack, evidence, owned) {
   const { controller, f } = setup;
   const { waitFor } = f;
-  const { namespacePath, placement } = stack;
+  const { namespacePath } = stack;
   const { runId, credentials, api, checkpoint } = evidence;
   const { create, recordSandbox } = owned;
   const secret = await create("secrets", {
@@ -225,7 +225,7 @@ async function deployProtectedAgent(setup, stack, evidence, owned) {
     deploymentPath,
     revisionId: revision.id,
   });
-  const sandbox = await f.waitForSandbox(placement, revision);
+  const sandbox = await f.waitForManagedSandboxInNamespace(stack.harnessNamespace, agent.id);
   const sandboxId = await recordSandbox(sandbox);
   return {
     secret,
@@ -258,13 +258,13 @@ async function observeRunningAgent(setup, stack, evidence, owned, deployment, in
   const { agent, revision } = deployment;
   const { harness, readReceipt, receipt, gatewayPods } = installed;
   const identity = async () => {
-    const current = await resource("pod", harness.metadata.name, placement);
+    const current = await resource("pod", harness.metadata.name, stack.harnessNamespace);
     const processes = JSON.parse(
       await kubectl(
         "exec",
         harness.metadata.name,
         "--namespace",
-        placement,
+        stack.harnessNamespace,
         "--container",
         "agent",
         "--",
@@ -725,7 +725,12 @@ async function observeCredentialLeaks(setup, stack, evidence, owned, deployment,
   );
   excludesCredentials(audit.rows, "attributable audit");
   await f.assertNoSecretBytes(placement, Object.values(credentials));
-  for (const pod of await resources("pods", placement)) {
+  await f.assertNoSecretBytes(stack.harnessNamespace, Object.values(credentials));
+  const pods = [
+    ...(await resources("pods", placement)),
+    ...(await resources("pods", stack.harnessNamespace)),
+  ];
+  for (const pod of pods) {
     if (pod.metadata.labels?.["openclaw.dev/agent"] === agent.id) {
       excludesCredentials(pod, "Agent Pod");
       assert.equal(
@@ -839,8 +844,11 @@ async function withdrawAndObserveSandboxAbsence(setup, stack, evidence, deployme
         { workspace: placement, name: sandboxName },
         AbortSignal.timeout(10_000),
       );
-      const pods = await resources("pods", placement);
-      const sandboxes = await customResources("sandboxes.agents.x-k8s.io", placement);
+      const pods = [
+        ...(await resources("pods", placement)),
+        ...(await resources("pods", stack.harnessNamespace)),
+      ];
+      const sandboxes = await customResources("sandboxes.agents.x-k8s.io", stack.harnessNamespace);
       const owned = ({ metadata }) =>
         podUids.has(metadata.uid) ||
         metadata.uid === sandbox.metadata.uid ||

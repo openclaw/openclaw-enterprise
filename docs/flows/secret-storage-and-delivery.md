@@ -190,7 +190,7 @@ temporary output without replacing the previous record.
 The tool provisions runtime credentials and requests deployment through OCC.
 Reruns follow newer revisions after drift checks. A stopped Agent fails immediately
 with the `occ agent deploy` command. Local OpenShell requires the Driver-owned
-`/sandbox/enterprise` workspace and frozen Codex policy: `sandbox: "danger-full-access"`
+`/sandbox/oce/workspace` workspace and frozen Codex policy: `sandbox: "danger-full-access"`
 and `approvalsReviewer: "user"` for API-key and PAT sources. Prior PAT revisions
 with `workspace-write` are recognized; new deployments use current policy.
 Other workspace or Configuration differences fail drift checks.

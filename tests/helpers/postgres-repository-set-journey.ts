@@ -1,3 +1,4 @@
+import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import { createHarnessConfiguration } from "./harness-configuration.ts";
 import { createTestKubernetesComputeDriver } from "./kubernetes-compute.ts";
 import assert from "node:assert/strict";
@@ -111,15 +112,14 @@ export async function beforeNarrowGitPreparation(
       },
       (revision) => createGitHubRepositoryDeliveryResolver(peer.registry)(revision),
     );
-    const sandbox = new OpenShellSandboxDriver(
+    const sandbox = new ManagedOpenShellSandbox(
       {
-        integrationMode: "legacy",
         gateway: {},
         kubernetes: {
           serviceAccount: { mode: "gatewayConfigured" },
           sandboxDataMount: {
             subPath: "workspace",
-            mountPath: "/sandbox/enterprise",
+            mountPath: "/sandbox/oce/workspace",
             readOnly: false,
           },
         },

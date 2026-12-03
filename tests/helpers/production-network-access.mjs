@@ -360,6 +360,7 @@ export async function createProductionNetworkAccess(t, { selection, image }) {
           management: { namespace: system, labels: management },
           managementinitialization: { namespace: system, labels: sources.initialization.labels },
           ordinary: { namespace, labels: { app: "ordinary-tenant" } },
+          tenantsupervisor: { namespace, labels: supervisor },
           foreignsupervisor: { namespace: envoyNamespace, labels: supervisor },
         };
         for (const component of ["api", "worker"]) {
@@ -386,8 +387,21 @@ export async function createProductionNetworkAccess(t, { selection, image }) {
             "openclaw.dev/workload-role": "gateway",
           };
           await kubectl("label", "namespace", space, `openclaw.dev/namespace=${id}`);
-          managementTenants.push({ namespace: space, id, agent });
-          managementSources[`supervisor${index}`] = { namespace: space, labels: supervisor };
+          // Model the namespace name and labels created by stock OpenShell in managed mode.
+          // A Pod with identical labels in the OCC tenant namespace must not get this grant.
+          const workspace = `openshell-openshell-gateway-${space}`;
+          await kubectl("create", "namespace", workspace);
+          ownedNamespaces.push(workspace);
+          await kubectl(
+            "label",
+            "namespace",
+            workspace,
+            "openshell.ai/gateway-id=openshell-gateway",
+            `openshell.ai/sandbox-workspace=${space}`,
+            "openshell.ai/managed-by=openshell",
+          );
+          managementTenants.push({ namespace: space, id, agent, workspace });
+          managementSources[`supervisor${index}`] = { namespace: workspace, labels: supervisor };
           managementSources[`gateway${index}`] = { namespace: space, labels };
           resources.push(
             service(`gateway-${kubernetesHash(agent)}`, space, labels, 8080),
@@ -434,8 +448,8 @@ export async function createProductionNetworkAccess(t, { selection, image }) {
         await apply(resources);
       }
       await runNetworkHelper("deployment_network", managementTenants[tenantIndex]);
-      // Let each selected caller send to the second listener. Leave the unconfigured
-      // tenant unrestricted until its production policies have been applied.
+      // Let each selected caller send to the second listener to isolate the ingress check.
+      // OpenShell owns supervisor egress, so permit the first listener in that fixture too.
       await apply(
         [
           "managementapi",
@@ -454,7 +468,9 @@ export async function createProductionNetworkAccess(t, { selection, image }) {
                     podSelector: { matchLabels: sources.management.labels },
                   },
                 ],
-                ports: [{ protocol: "TCP", port: 8081 }],
+                ports: (name === `supervisor${tenantIndex}` ? [8080, 8081] : [8081]).map(
+                  (port) => ({ protocol: "TCP", port }),
+                ),
               },
             ],
           }),

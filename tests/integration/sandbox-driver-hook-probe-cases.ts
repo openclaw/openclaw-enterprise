@@ -1,3 +1,4 @@
+import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
@@ -13,7 +14,6 @@ import {
   GrpcOpenShellGatewayClient,
   type OpenShellGatewayClient,
 } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
-import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import type {
   AgentRevision,
   EgressInstallation,
@@ -23,25 +23,14 @@ import type {
 } from "../../packages/contracts/src/index.ts";
 import { TransientDependencyError } from "../../packages/occ/src/index.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
-import { labelSelectorLabels } from "../helpers/kubernetes-routed-scenarios.mjs";
 import { listen } from "../helpers/listen.ts";
 import { loader } from "../helpers/openshell-grpc-sdk.ts";
 import { storedSandbox } from "./sandbox-driver-gateway-response-fixture.ts";
 import { verifySandboxDriverHarnessObservation } from "./sandbox-driver-harness-observation-cases.ts";
-import { registerSandboxDriverNativePreparationCases } from "./sandbox-driver-native-preparation-cases.ts";
 import { backendFor, openShellDriver } from "./sandbox-driver-openshell-fixture.ts";
-import { registerSandboxDriverOperatorKubernetesCases } from "./sandbox-driver-operator-kubernetes-cases.ts";
-import { createOrphanedNativePreparation } from "./sandbox-driver-preparation-cases.ts";
-import { registerSandboxDriverPreparerCleanupCases } from "./sandbox-driver-preparer-cleanup-cases.ts";
-import { registerSandboxDriverPreparerQuotaCases } from "./sandbox-driver-preparer-quota-cases.ts";
 import { completeWorkspaceRevision } from "./sandbox-driver-revision-fixture.ts";
 import { buildSandboxInstallation as sandboxInstallation } from "./sandbox-driver-startup-installation-fixture.ts";
-import {
-  V1Deployment,
-  harnessService,
-  ownedWorkspace,
-  runtimeSandboxFixture,
-} from "./sandbox-driver-startup-orchestration.ts";
+import { harnessService, runtimeSandboxFixture } from "./sandbox-driver-startup-orchestration.ts";
 import {
   verifyStockExtensionRoundTrips,
   verifyStockReadinessEvidence,
@@ -53,7 +42,6 @@ export function registerSandboxDriverHookProbeCases(): void {
     await verifySandboxDriverHarnessObservation({
       openShellDriver,
       runtimeSandboxFixture,
-      sandboxInstallation,
       TransientDependencyError,
     });
   });
@@ -195,11 +183,14 @@ export function registerSandboxDriverHookProbeCases(): void {
           },
         ),
     } satisfies OpenShellGatewayClient;
-    const driver = new OpenShellSandboxDriver(sandboxInstallation().drivers.sandbox.configuration, {
-      id: driverId,
-      backend: backendFor(gateway),
-      openShellGit: git,
-    });
+    const driver = new ManagedOpenShellSandbox(
+      sandboxInstallation().drivers.sandbox.configuration,
+      {
+        id: driverId,
+        backend: backendFor(gateway),
+        openShellGit: git,
+      },
+    );
     const admitted = completeWorkspaceRevision(fixtureRevision, requirements);
     const repositoryCredentials: RepositoryRevisionState = {
       driver: { id: "repository", implementation: "github" },
@@ -349,22 +340,4 @@ export function registerSandboxDriverHookProbeCases(): void {
       assert.deepEqual(gateway.calls, []);
     }
   });
-
-  const orphanedNativePreparation = createOrphanedNativePreparation({
-    V1Deployment,
-    openShellDriver,
-    runtimeSandboxFixture,
-    ownedWorkspace,
-  });
-
-  registerSandboxDriverNativePreparationCases(orphanedNativePreparation);
-
-  registerSandboxDriverPreparerCleanupCases({
-    orphanedNativePreparation,
-    labelSelectorLabels,
-  });
-
-  registerSandboxDriverPreparerQuotaCases(orphanedNativePreparation);
-
-  registerSandboxDriverOperatorKubernetesCases();
 }

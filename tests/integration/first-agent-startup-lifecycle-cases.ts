@@ -239,7 +239,7 @@ export function registerFirstAgentFailureAdviceCases({
                   name,
                 );
                 const values = record(withGatewaySecurityDefaults(record(servedConfiguration)));
-                record(record(values.agents).defaults).workspace = "/sandbox/enterprise";
+                record(record(values.agents).defaults).workspace = "/sandbox/oce/workspace";
                 const appServer = record(
                   record(record(record(record(values.plugins).entries).codex).config).appServer,
                 );

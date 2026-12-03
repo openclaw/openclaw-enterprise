@@ -216,26 +216,6 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
       mode,
       environment,
       startupConfiguration,
-      ...(options.controlPlaneAuditEnabled &&
-        environment.OCC_CHART_OPENSHELL_AUDIT === "true" && {
-          sandboxRuntimeAudit: {
-            bind: async (revision, id) => {
-              if (!(await workerState.bindSandboxRuntimeAudit(revision, id))) {
-                // OCC accepts and drops this Sandbox's network decisions: no Gateway grant
-                // (for example an execution-cluster revision).
-                emitOccLogEvent(logger, {
-                  event: "worker.openshell-audit-unbound-warning",
-                  namespaceId: revision.namespaceId,
-                  agentId: revision.agentId,
-                  revisionId: revision.id,
-                  sandboxId: id,
-                  reason: "no_gateway_grant",
-                });
-              }
-            },
-            unbind: (revision) => workerState.unbindSandboxRuntimeAudit(revision),
-          },
-        }),
       gatewayRuntimeAudit: {
         register: (grant, replay) => workerState.registerGatewayRuntimeGrant(grant, replay),
         remove: (grant) => workerState.removeGatewayRuntimeGrant(grant),
