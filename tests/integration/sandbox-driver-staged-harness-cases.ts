@@ -730,6 +730,107 @@ export async function verifyStagedModelPolicyObservation(
       "replaying withdrawal on the pre-upgrade Sandbox must be idempotent",
     );
 
+    // 6. Live-editing the original `model` grant ID to a disjoint destination keeps the new L4
+    // rule under `oce-agent-model` while moving the credential rule to `oce-staged-http-*`.
+    // Withdrawal must classify `oce-agent-model` by its current credential-free L4 content,
+    // remove `oce-staged-http-*`, preserve `oce-agent-model`, and still fail closed on overlap.
+    loaded = structuredClone(activatedMultiPortPolicy);
+    const reusedModelGrantSnapshot = driver.admitNetworkPolicy(
+      [
+        {
+          id: "model",
+          binary: "/usr/bin/curl",
+          host: "extra.example.test",
+          ports: [{ from: 443, to: 443 }],
+        },
+      ],
+      6,
+      multiPortRevision.sandboxPolicy!.defaults,
+    );
+    await driver.applyNetworkPolicy(multiPortContext, {
+      snapshot: reusedModelGrantSnapshot,
+      expectedProviderVersion: "1",
+      operationId: randomUUID(),
+    });
+    const reusedNetworks = loaded.network_policies as Record<
+      string,
+      { endpoints: { host: string; ports: number[]; credential_binding?: unknown; tls?: string }[] }
+    >;
+    assert.equal(reusedNetworks["oce-agent-model"]?.endpoints[0]?.host, "extra.example.test");
+    assert.equal(reusedNetworks["oce-agent-model"]?.endpoints[0]?.tls, "NETWORK_TLS_MODE_SKIP");
+    assert.equal(reusedNetworks["oce-agent-model"]?.endpoints[0]?.credential_binding, undefined);
+    const movedModelRuleName = Object.keys(reusedNetworks).find((name) =>
+      name.startsWith("oce-staged-http-"),
+    );
+    assert.ok(
+      movedModelRuleName,
+      "reusing grant id `model` must move credential route to oce-staged-http-*",
+    );
+    assert.equal(
+      (await driver.observeNetworkPolicy(multiPortContext, reusedModelGrantSnapshot)).matches,
+      true,
+    );
+
+    // Tampering the reused `oce-agent-model` L4 rule to overlap the model destination must fail closed.
+    const savedReusedPolicy = structuredClone(loaded);
+    loaded = {
+      ...savedReusedPolicy,
+      network_policies: {
+        ...(savedReusedPolicy.network_policies as Record<string, unknown>),
+        "oce-agent-model": {
+          name: "oce-agent-model",
+          binaries: [{ path: "/usr/bin/curl" }],
+          endpoints: [
+            {
+              host: multiPortGrant.host,
+              ports: [443],
+              tls: "NETWORK_TLS_MODE_SKIP",
+              enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
+            },
+          ],
+        },
+      },
+    };
+    const versionBeforeOverlapWithdraw = legacyPolicyVersion;
+    await assert.rejects(
+      driver.withdrawStagedCredentialRoute(
+        multiPortContext,
+        createdMultiPortId,
+        binding.bindingRef,
+      ),
+      /differs from the admitted credential routes/,
+    );
+    assert.equal(legacyPolicyVersion, versionBeforeOverlapWithdraw);
+    loaded = structuredClone(savedReusedPolicy);
+
+    const versionBeforeReusedWithdraw = legacyPolicyVersion;
+    await driver.withdrawStagedCredentialRoute(
+      multiPortContext,
+      createdMultiPortId,
+      binding.bindingRef,
+    );
+    assert.equal(legacyPolicyVersion, versionBeforeReusedWithdraw + 1);
+    const afterReusedWithdraw = loaded.network_policies as Record<
+      string,
+      { endpoints: { host: string }[] }
+    >;
+    assert.equal(afterReusedWithdraw[movedModelRuleName], undefined);
+    assert.equal(
+      afterReusedWithdraw["oce-agent-model"]?.endpoints[0]?.host,
+      "extra.example.test",
+      "withdrawing the moved credential rule must preserve the disjoint reused `oce-agent-model` L4 rule",
+    );
+    await driver.withdrawStagedCredentialRoute(
+      multiPortContext,
+      createdMultiPortId,
+      binding.bindingRef,
+    );
+    assert.equal(
+      legacyPolicyVersion,
+      versionBeforeReusedWithdraw + 1,
+      "replaying withdrawal after grant-id reuse must be idempotent",
+    );
+
     if (previousGetSandboxConfig === undefined) {
       delete gateway.getSandboxConfig;
     } else {
@@ -2650,16 +2751,32 @@ ${NATIVE_WORKER_ENTRYPOINT}
   assert.deepEqual(policyRevision.network_policies, baseRetainedNetworks);
   await driver.prepareStagedHarness(context, [projections[0]!]);
 
-  // Clearing additions renames the model credential rule from oce-agent-model to oce-staged-http-*.
-  // Model credential withdrawal must still match by binding/route identity and remove the renamed
-  // rule so Provider detachment cannot be blocked by a permitted live policy edit.
-  const clearedAfterPlugin = driver.admitNetworkPolicy([], 3, revision.sandboxPolicy!.defaults);
+  // Reusing the original `model` grant ID for a disjoint destination keeps the new credential-free
+  // L4 rule under `oce-agent-model` and moves the preserved model credential rule to
+  // `oce-staged-http-*`. Model credential withdrawal must match by current content, remove the
+  // renamed credential rule, and preserve the disjoint `oce-agent-model` L4 rule so Provider
+  // detachment is not blocked by a permitted live policy edit.
+  const reusedModelGrantAfterPlugin = driver.admitNetworkPolicy(
+    [
+      {
+        id: "model",
+        binary: "/usr/bin/curl",
+        host: "extra.example.test",
+        ports: [{ from: 443, to: 443 }],
+      },
+    ],
+    3,
+    revision.sandboxPolicy!.defaults,
+  );
   await driver.applyNetworkPolicy(context, {
-    snapshot: clearedAfterPlugin,
+    snapshot: reusedModelGrantAfterPlugin,
     expectedProviderVersion: "3",
     operationId: randomUUID(),
   });
-  assert.equal(policyRevision.network_policies["oce-agent-model"], undefined);
+  assert.equal(
+    policyRevision.network_policies["oce-agent-model"]?.endpoints[0]?.host,
+    "extra.example.test",
+  );
   const renamedModelEntry = Object.entries(policyRevision.network_policies).find(
     ([name, value]) =>
       name.startsWith("oce-staged-http-") &&
@@ -2667,12 +2784,17 @@ ${NATIVE_WORKER_ENTRYPOINT}
   );
   assert.ok(
     renamedModelEntry,
-    "clearing additions must keep the model route under oce-staged-http-*",
+    "reusing grant id `model` must move the model credential route to oce-staged-http-*",
   );
   const versionBeforeModelWithdraw = policyVersion;
   await driver.withdrawStagedCredentialRoute(context, target.sandboxId, binding.bindingRef);
   assert.equal(policyVersion, versionBeforeModelWithdraw + 1);
   assert.equal(policyRevision.network_policies[renamedModelEntry[0]], undefined);
+  assert.equal(
+    policyRevision.network_policies["oce-agent-model"]?.endpoints[0]?.host,
+    "extra.example.test",
+    "model withdrawal must preserve the disjoint reused oce-agent-model L4 rule",
+  );
   assert.equal(
     Object.values(policyRevision.network_policies).some(({ endpoints }) =>
       endpoints.some(

@@ -5613,11 +5613,13 @@ export class OpenShellSandboxDriver implements SandboxDriver {
         "The staged credential route does not match the admitted binding.",
       );
     }
-    const routes = compileOpenShellCredentialPolicy(
+    const compiled = compileOpenShellCredentialPolicy(
       deployment,
       undefined,
       this.nativeSourceOwner,
-    ).credentialRoutes;
+    );
+    const routes = compiled.credentialRoutes;
+    const httpDestinations = [...routes, ...compiled.publicRoutes];
     const selected = routes.filter((route) => route.binding.bindingRef === bindingRef);
     if (selected.length === 0) {
       throw new OpenShellSandboxConfigurationFailure("The staged credential binding has no route.");
@@ -5682,7 +5684,9 @@ export class OpenShellSandboxDriver implements SandboxDriver {
       if (route) {
         removable.set(name, {
           bindingRef: route.binding.bindingRef,
-          renameable: route.binding.consumer.kind === "model",
+          renameable:
+            route.binding.consumer.kind === "model" ||
+            route.binding.consumer.kind === "credential_source",
           value: rule,
         });
       }
@@ -5696,10 +5700,10 @@ export class OpenShellSandboxDriver implements SandboxDriver {
         "The admitted staged credential routes differ from the revision.",
       );
     }
-    // Live Agent policy edits can rename a model credential rule between `oce-agent-<grantId>`
-    // and `oce-staged-http-<hash>` without altering its binaries, endpoint, rules, or provider
-    // binding. Match current credential rules 1-to-1 by exact rule content and remove their
-    // current names so live edits cannot block subsequent credential withdrawal.
+    // Live Agent policy edits can rename a model or direct credential rule between
+    // `oce-agent-<grantId>` and `oce-staged-http-<hash>` without altering its binaries, endpoint,
+    // rules, or provider binding. Match current credential rules 1-to-1 by exact rule content and
+    // remove their current names so live edits cannot block subsequent credential withdrawal.
     const currentRemovable = new Map<string, string>();
     const matchedAdmittedRemovable = new Map<string, string>();
     for (const [currentName, currentValue] of Object.entries(currentNetworks)) {
@@ -5722,10 +5726,16 @@ export class OpenShellSandboxDriver implements SandboxDriver {
         }
       }
     }
-    const isAgentAddition = (name: string, value: unknown): boolean =>
-      !removable.has(name) &&
+    // Classify current Agent L4 additions from current rule content and current credential
+    // matches (not admitted rule names), because a live edit can reuse an original grant ID
+    // (such as `oce-agent-model`) for a disjoint L4 destination while moving the preserved
+    // credential rule to `oce-staged-http-*`.
+    const isAdmittedAgentAddition = (name: string, value: unknown): boolean =>
+      !removable.has(name) && isCredentialFreeAgentL4Rule(name, value);
+    const isCurrentAgentAddition = (name: string, value: unknown): boolean =>
       !currentRemovable.has(name) &&
-      isCredentialFreeAgentL4Rule(name, value);
+      isCredentialFreeAgentL4Rule(name, value) &&
+      !httpDestinations.some((route) => openShellNetworkRouteMayOverlap({ [name]: value }, route));
     const retainedEntries: [string, unknown][] = [];
     for (const [admittedName, admittedValue] of Object.entries(admittedNetworks)) {
       if (removable.has(admittedName)) {
@@ -5735,10 +5745,10 @@ export class OpenShellSandboxDriver implements SandboxDriver {
         }
         continue;
       }
-      if (isAgentAddition(admittedName, admittedValue)) {
+      if (isAdmittedAgentAddition(admittedName, admittedValue)) {
         if (
           Object.hasOwn(currentNetworks, admittedName) &&
-          isAgentAddition(admittedName, currentNetworks[admittedName])
+          isCurrentAgentAddition(admittedName, currentNetworks[admittedName])
         ) {
           retainedEntries.push([admittedName, currentNetworks[admittedName]]);
         }
@@ -5753,7 +5763,7 @@ export class OpenShellSandboxDriver implements SandboxDriver {
     }
     const retainedNames = new Set(retainedEntries.map(([name]) => name));
     for (const [currentName, currentValue] of Object.entries(currentNetworks)) {
-      if (!retainedNames.has(currentName) && isAgentAddition(currentName, currentValue)) {
+      if (!retainedNames.has(currentName) && isCurrentAgentAddition(currentName, currentValue)) {
         retainedEntries.push([currentName, currentValue]);
       }
     }

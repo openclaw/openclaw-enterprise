@@ -143,24 +143,27 @@ export function stagedCredentialPolicies(
       if (!openShellNetworkRouteMayOverlap({ [name]: rule }, route)) {
         continue;
       }
-      const model = routes.find(
+      const replaced = routes.find(
         (candidate) =>
-          candidate.binding.consumer.kind === "model" &&
+          (candidate.binding.consumer.kind === "model" ||
+            candidate.binding.consumer.kind === "credential_source") &&
           candidate.binary === grant.binary &&
           candidate.host.toLowerCase() === grant.host.toLowerCase() &&
           candidate.port === route.port,
       );
       if (
-        !model ||
+        !replaced ||
         (route.binary === grant.binary &&
-          (!("binding" in route) || route.binding.bindingRef !== model.binding.bindingRef)) ||
+          (!("binding" in route) ||
+            (route.binding.consumer.kind !== "model" &&
+              route.binding.consumer.kind !== "credential_source"))) ||
         snapshot.additions.filter((candidate) =>
           openShellNetworkRouteMayOverlap(
             {
               [`${AGENT_POLICY_PREFIX}${candidate.id}`]:
                 original[`${AGENT_POLICY_PREFIX}${candidate.id}`],
             },
-            model,
+            replaced,
           ),
         ).length !== 1
       ) {
