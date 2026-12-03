@@ -4,6 +4,10 @@ import {
   repositoryNetworkGrantPattern,
 } from "../repository-network-policy.ts";
 import {
+  DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
+  DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN,
+} from "../secret-bindings.ts";
+import {
   BACKEND_ID_MAX_CHARACTERS,
   BACKEND_ID_PATTERN,
   CREDENTIAL_SOURCE_ID_PATTERN,
@@ -410,13 +414,27 @@ export const HarnessAuthBindingSchema = Type.Union([
 
 export const MAX_AGENT_CREDENTIAL_SOURCES = 64;
 
+export const DirectCredentialEnvironment = Type.String({
+  minLength: 1,
+  maxLength: DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
+  pattern: DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN.source,
+  description:
+    "Caller-chosen placeholder environment variable name for a direct template-associated Credential Source. Must match ^[A-Z][A-Z0-9_]*$, be at most 128 characters, and avoid reserved runtime, OS, and driver variable names.",
+});
+
 export const AgentCredentialSourcesSchema = Type.Array(
-  Type.Object({ sourceId: CredentialSourceId }, { additionalProperties: false }),
+  Type.Object(
+    {
+      sourceId: CredentialSourceId,
+      environment: Type.Optional(DirectCredentialEnvironment),
+    },
+    { additionalProperties: false },
+  ),
   {
     maxItems: MAX_AGENT_CREDENTIAL_SOURCES,
     uniqueItems: true,
     description:
-      "Credential Source IDs selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
+      "Credential Source bindings selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. Direct template-associated Sources include a placeholder environment variable name. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
   },
 );
 
@@ -1392,6 +1410,7 @@ export const PresetTemplateSchema = Type.Object(
               "executionMode",
               "backendId",
               "harnessAuth",
+              "credentialSources",
               "plugins",
               "pluginApprovers",
               "repositoryAccess",

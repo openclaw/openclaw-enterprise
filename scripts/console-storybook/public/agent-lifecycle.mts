@@ -107,6 +107,17 @@ type LifecycleScenario = Parameters<typeof createAgentRoutes>[0] & {
   firstDeploymentFailed?: boolean;
   firstDeploymentQueued?: boolean;
   credentialSources?: AgentWire["credentialSources"];
+  activeRevisionCredentialSources?: AgentWire["credentialSources"];
+  credentialWithdrawals?: Readonly<
+    Record<
+      string,
+      {
+        state: "pending" | "revoked";
+        reason?: string;
+        withdrawalInProgress?: boolean;
+      }
+    >
+  >;
   agentPlugins?: AgentWire["plugins"];
   agentPluginApprovers?: AgentWire["pluginApprovers"];
   repositoryAccess?: AgentWire["repositoryAccess"];
@@ -213,6 +224,14 @@ export function createAgentLifecycle(
   const agents = new Map<string, StoredAgent>();
   const revisions = new Map<string, StoredRevision>();
   const deployments = new Map<string, StoredDeployment>();
+  const withdrawals = new Map<
+    string,
+    {
+      state: "pending" | "revoked";
+      reason?: string;
+      withdrawalInProgress?: boolean;
+    }
+  >(Object.entries(scenario.credentialWithdrawals ?? {}));
   const files = new Map<string, unknown>();
   const stagedWorkspaceFiles = new Map<string, Record<string, string>>();
   const deleted = new Set<string>();
@@ -304,7 +323,11 @@ export function createAgentLifecycle(
       configuration: structuredClone(configuration.values),
       secretBindings: structuredClone(configuration.secretBindings),
       harnessAuth: structuredClone(owner.harnessAuth),
-      credentialSources: structuredClone(owner.credentialSources),
+      credentialSources: structuredClone(
+        id === activeRevisionId && scenario.activeRevisionCredentialSources !== undefined
+          ? scenario.activeRevisionCredentialSources
+          : owner.credentialSources,
+      ),
       ...(owner.pluginApprovers !== undefined
         ? { pluginApprovers: structuredClone(owner.pluginApprovers) }
         : {}),
@@ -776,6 +799,50 @@ export function createAgentLifecycle(
       }
       const { reads: _reads, cleanupReads: _cleanupReads, ...status } = deployment;
       return response(status);
+    }
+    const withdrawalMatch = /^\/credential-sources\/([^/]+)\/(withdrawal|withdraw)$/.exec(suffix);
+    if (withdrawalMatch) {
+      const sourceId = decodeURIComponent(withdrawalMatch[1] ?? "");
+      const action = withdrawalMatch[2];
+      const revisionId =
+        typeof saved.activeRevisionId === "string"
+          ? saved.activeRevisionId
+          : (selectedRevisionId ?? "rev_00000000-0000-4000-8000-000000000001");
+      if (action === "withdrawal" && method === "GET") {
+        const record = withdrawals.get(sourceId);
+        if (!record) {
+          return error(404, "NOT_FOUND", "No credential withdrawal record exists for this source.");
+        }
+        return response({
+          namespaceId,
+          agentId: id,
+          revisionId,
+          credentialSourceId: sourceId,
+          state: record.state,
+          requestedBy: "storybook-operator",
+          requestedAt: createdAt,
+          ...(record.state === "revoked" ? { completedAt: createdAt } : {}),
+          ...(record.reason ? { reason: record.reason } : {}),
+          withdrawalInProgress: record.withdrawalInProgress ?? false,
+        });
+      }
+      if (action === "withdraw" && method === "POST") {
+        const next = { state: "pending" as const, withdrawalInProgress: true };
+        withdrawals.set(sourceId, next);
+        return response(
+          {
+            namespaceId,
+            agentId: id,
+            revisionId,
+            credentialSourceId: sourceId,
+            state: next.state,
+            requestedBy: "storybook-operator",
+            requestedAt: createdAt,
+            withdrawalInProgress: true,
+          },
+          202,
+        );
+      }
     }
     if (suffix.startsWith("/workspace/files/")) {
       const filename = decodeURIComponent(suffix.split("/").at(-1) ?? "undefined");

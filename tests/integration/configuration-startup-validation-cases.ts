@@ -3,11 +3,16 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { isDeepStrictEqual } from "node:util";
+import { startupFailureFields } from "../../apps/controller/src/api-startup.ts";
+import { composePostgresDevelopment } from "../../apps/controller/src/composition/development-postgres.ts";
 import { loadInstallationConfiguration } from "../../apps/controller/src/composition/installation-config.ts";
+import { composeProduction } from "../../apps/controller/src/composition/production.ts";
 import { formatStartupConfigurationFailure } from "../../apps/controller/src/startup-failure.ts";
 import { ConfigurationValidationError } from "../../packages/contracts/src/index.ts";
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
+import { withEnvironment } from "../helpers/environment.ts";
 import { createInstallationDriverConfiguration as installation } from "../helpers/installation-driver-configuration.ts";
+import { buildSandboxInstallation } from "./sandbox-driver-installation-fixture.ts";
 
 type ValidationConfiguration = ReturnType<typeof installation> & {
   observability?: { url: string };
@@ -85,6 +90,76 @@ export function registerStartupDiagnosticsCases({
   settled,
 }: StartupCaseContext & { readFile: typeof import("node:fs/promises").readFile }): void {
   const boot = safeBoot(runBoot);
+
+  test("OpenShell audit export requires at least two effective API pool connections", async (t) => {
+    const configPath = await fixture(t);
+    const drivers = await loadInstallationConfiguration({
+      mode: "production",
+      environment: {
+        OCC_CONFIG_PATH: configPath,
+        OCC_CONTROL_PLANE_AUDIT_ENABLED: "true",
+        OCC_CHART_RUNTIME_AUDIT: JSON.stringify({
+          namespace: "occ-system",
+          release: "oce",
+          servicePort: 10445,
+          listenerPort: 10445,
+        }),
+      },
+    });
+    assert.ok(drivers);
+    const { privateGatewayRuntimeAudit } = drivers;
+    assert.ok(privateGatewayRuntimeAudit);
+
+    // This socket does not exist. Cases that pass the guard reach PostgreSQL
+    // connection setup and fail before any database session or Azure token request.
+    const socket = encodeURIComponent(join(dirname(configPath), "unavailable-postgres"));
+    const url = `postgresql:///occ?host=${socket}&sslmode=verify-full`;
+    await withEnvironment(
+      {
+        OCC_DATABASE_AUTH: "azure-workload-identity",
+        AZURE_TENANT_ID: "00000000-0000-0000-0000-000000000001",
+        AZURE_CLIENT_ID: "00000000-0000-0000-0000-000000000002",
+        AZURE_FEDERATED_TOKEN_FILE: "/unused-in-construction-test",
+      },
+      async () => {
+        for (const mode of ["production", "development"] as const) {
+          const compose = (databaseUrl: string, poolMax?: number, exporterEnabled = true) => {
+            const config = {
+              databaseUrl,
+              authSecret: "startup-test-auth-secret-with-at-least-32-characters",
+              authBaseURL: "https://console.example.test",
+              privateGatewayRuntimeAudit,
+              controlPlaneAuditEnabled: true,
+              ...(poolMax === undefined ? {} : { poolMax }),
+              ...(exporterEnabled ? { openShellAuditHeaders: "Authorization=Bearer fixture" } : {}),
+            };
+            return mode === "production"
+              ? composeProduction({ ...config, mode, host: "192.0.2.10", drivers })
+              : composePostgresDevelopment({ ...config, mode, host: "127.0.0.1" }, drivers);
+          };
+          const refused = (error: unknown) => {
+            assert.deepEqual(startupFailureFields(error), {
+              code: "DATABASE_CONFIGURATION_INVALID",
+              reason:
+                "OpenShell audit export requires at least two PostgreSQL connections. Set OCC_DATABASE_POOL_MAX to 2 or higher.",
+            });
+            return true;
+          };
+
+          await assert.rejects(compose(url, 1), refused);
+          await assert.rejects(compose(`${url}&max=1`), refused);
+          await assert.rejects(compose(`${url}&poolSize=1`), refused);
+          const reachedDatabase = (error: unknown) => {
+            assert.deepEqual(startupFailureFields(error), { code: "PERSISTENCE_UNAVAILABLE" });
+            return true;
+          };
+          // An explicit maximum of two overrides the URL. Disabling the exporter permits one.
+          await assert.rejects(compose(`${url}&max=1`, 2), reachedDatabase);
+          await assert.rejects(compose(`${url}&poolSize=1`, undefined, false), reachedDatabase);
+        }
+      },
+    );
+  });
 
   test("API, worker, and Helm hook report safe field diagnostics before persistence", async (t) => {
     const cases: DiagnosticCase[] = [
@@ -503,6 +578,22 @@ export function registerStartupDiagnosticsCases({
     assert.ok(
       corrected.observability.url === "http://192.168.1.1",
       "corrected configuration must preserve the observability URL",
+    );
+  });
+
+  test("refuses OpenShell service integration mode when OCC_CHART_OPENSHELL_AUDIT is enabled", async (t) => {
+    const configuration = buildSandboxInstallation();
+    configuration.drivers.sandbox.configuration.integrationMode = "service";
+    const path = await fixture(t, configuration as unknown as ValidationConfiguration);
+    await assert.rejects(
+      loadInstallationConfiguration({
+        mode: "production",
+        environment: {
+          OCC_CONFIG_PATH: path,
+          OCC_CHART_OPENSHELL_AUDIT: "true",
+        },
+      }),
+      /OpenShell network audit requires a separate Sandbox per revision \(integrationMode: legacy\)\./,
     );
   });
 }

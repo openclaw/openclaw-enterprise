@@ -73,6 +73,14 @@ for Compute. Redeploy the Agent after replacing the Source value.
 If a Source still uses an earlier preview profile, withdraw it, delete it and
 enroll a replacement. OCC can remove those profiles but cannot use or update them.
 
+## Direct bindings
+
+A [direct Template binding](../credential-sources.md#bind-a-source-to-an-agent)
+to a static or OAuth Source attaches the Source's own Provider. The Gateway
+delivers each rotation and renewal itself. OCC does not recheck the Agent's
+permissions then, so removing its `operate` grant does not end access.
+[Withdraw the binding](withdrawal.md) to stop it.
+
 ## Namespace Clients
 
 Register a [confidential OAuth Client](../connection-templates.md#register-a-client)

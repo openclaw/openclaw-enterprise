@@ -135,6 +135,13 @@ audit listener's service identity and ports. Not an operator input.
 Changing `controlPlaneAudit.enabled` takes effect when Agents are deployed
 or redeployed. See
 [Agent runtime audit](../../guides/topics/audit-log.md#agent-runtime-activity).
+Gateway runtime audit uses the Agent state volume for its delivery queue. See
+[local recovery](../../guides/topics/agent-runtime-audit.md#recover-local-tool-audit-state).
+For the `legacy` Sandbox integration, set `controlPlaneAudit.openShellExporterSecret`
+to receive [OpenShell network decisions](../../guides/topics/openshell-audit.md).
+When the OpenShell exporter is enabled, the API requires at least two PostgreSQL
+pool connections. Set `OCC_DATABASE_POOL_MAX` to `2` or higher to override a
+smaller pool limit in the database URL.
 
 ### External sign-in and trusted proxies
 

@@ -32,6 +32,7 @@ import {
 import { BUILTIN_CODEX_OAUTH_PRESET } from "../../apps/controller/src/backends/token-service/codex-oauth-preset.ts";
 import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
 import type { KubernetesChannelEgress } from "../../apps/controller/src/drivers/compute/kubernetes/channel-egress.ts";
+import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { OpenShellCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/openshell/driver.ts";
 import { prepareOccTokenServiceProviderCopy } from "../../apps/controller/src/drivers/credential-proxy/openshell/pushed-provider.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
@@ -49,6 +50,7 @@ import { authenticatedHeaders, signInToControllerApp } from "../helpers/auth-ses
 import { channelEgressOptions } from "../helpers/channel-egress.ts";
 import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
 import { createPostgresControllerAuth } from "../helpers/password-hasher.ts";
+import { createDedicatedDeployKubernetesFixture } from "../conformance/kubernetes-dedicated-deploy-fixture.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import type { RevisionFixture } from "../helpers/postgres-worker-refused-candidate.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
@@ -1413,8 +1415,12 @@ function recordingActiveGateway(
   workspace: string,
   sandboxId: string,
   sourceId: string,
+  options?: {
+    readonly sandboxName?: string;
+    readonly annotations?: Record<string, string>;
+  },
 ) {
-  const sandboxName = "active-source-sandbox";
+  const sandboxName = options?.sandboxName ?? "active-source-sandbox";
   const providerName = openShellProviderName(sourceId);
   const workspaceId = randomUUID();
   const attachmentEpoch = randomUUID();
@@ -1431,7 +1437,7 @@ function recordingActiveGateway(
     name: sandboxName,
     workspace,
     labels: {},
-    annotations: {},
+    annotations: { ...(options?.annotations ?? {}) },
     serviceUrls: {},
     spec: { providers: [] as string[], provider_attachment_epoch: attachmentEpoch },
     configurationActivated: true,
@@ -1868,7 +1874,23 @@ async function attachActiveSource(
     sourceRef: source.ref,
     tokenServiceInstanceId: controller.currentTokenServiceInstanceId(),
   };
-  const gateway = recordingActiveGateway(namespaceId, placedName, sandboxId, source.id);
+  const sandboxDriver = controller.selectedDriver("sandbox");
+  const sandboxName = sandboxDriver.harnessResource?.({
+    namespace: {
+      id: namespaceId,
+      name: placedName,
+      status: "ready",
+      createdAt: new Date(0).toISOString(),
+    },
+    revision,
+  })?.resourceName;
+  const gateway = recordingActiveGateway(namespaceId, placedName, sandboxId, source.id, {
+    ...(sandboxName ? { sandboxName } : {}),
+    annotations: {
+      "openclaw.dev/agent-id": revision.agentId,
+      "openclaw.dev/revision-id": revision.id,
+    },
+  });
   Object.assign(gatewayTransport, gateway.client);
   const preparedProvider = await prepareOccTokenServiceProviderCopy({
     client: gateway.client,
@@ -3134,5 +3156,378 @@ cases.revisionTest(
       (await controller.getAgent(actorId, namespaceId, agent.id)).activeRevisionId,
       revision.id,
     );
+  },
+);
+
+cases.revisionTest(
+  "standalone predecessor replacement stops and retires an earlier revision after Sandbox Driver reconfiguration",
+  async (fixture, context) => {
+    const grant = {
+      id: "model-egress",
+      binary: "/app/bin/model-client",
+      host: "api.openai.com",
+      ports: [{ from: 443, to: 443 }],
+    };
+    const buildConfig = (baselineHost: string) => {
+      const installation = buildSandboxInstallation();
+      Object.assign(installation.drivers, { token_service: { id: "occ", configuration: {} } });
+      installation.drivers.compute.id = fixture.compute.id;
+      Reflect.deleteProperty(installation.drivers.compute.configuration.network, "gatewayClients");
+      Object.assign(installation.drivers.compute.configuration, {
+        gatewayRouting: {
+          hostname: "agents.example.test",
+          gatewayName: "gateways",
+          gatewayNamespace: "occ-system",
+          envoyNamespace: "envoy",
+        },
+      });
+      const baseline = installation.drivers.sandbox.configuration.policy.networkPolicies[0]!;
+      baseline.name = "baseline";
+      baseline.endpoints[0]!.host = baselineHost;
+      return installation;
+    };
+    const gatewayTransport: Partial<OpenShellGatewayClient> = {};
+    const runtimeA = await loadInstallationFile(context, buildConfig("baseline-a.example.test"), {
+      createOpenShellBackend: (definition) =>
+        createOpenShellBackend(definition, {
+          gatewayClient: completeOpenShellGatewayClient(gatewayTransport),
+        }),
+    });
+    const runtimeB = await loadInstallationFile(context, buildConfig("baseline-b.example.test"), {
+      createOpenShellBackend: (definition) =>
+        createOpenShellBackend(definition, {
+          gatewayClient: completeOpenShellGatewayClient(gatewayTransport),
+        }),
+    });
+    assert.ok(
+      runtimeA?.credentialDeliveryRegistration &&
+        runtimeA.sandboxDriver &&
+        runtimeB?.credentialDeliveryRegistration &&
+        runtimeB.sandboxDriver,
+    );
+    const registrationA = runtimeA.credentialDeliveryRegistration;
+    const registrationB = runtimeB.credentialDeliveryRegistration;
+    assert.equal(registrationA.ref.id, registrationB.ref.id);
+    assert.equal(registrationA.ref.implementation, registrationB.ref.implementation);
+    assert.notEqual(registrationA.ref.configurationId, registrationB.ref.configurationId);
+    assert.ok(runtimeA.computeDriver instanceof KubernetesComputeDriver);
+    assert.ok(runtimeB.computeDriver instanceof KubernetesComputeDriver);
+
+    const namespaceId = fixture.namespace.id;
+    const actorId = fixture.actor.id;
+    const { core, driver: secretDriver } = useInstallationSecretDriver(fixture.controller);
+    core.addNamespace(namespaceId);
+
+    const namespaceManifest = Reflect.apply(
+      Reflect.get(runtimeB.computeDriver, "gatewayNamespaceManifest") as (
+        ownership: Record<string, string>,
+      ) => {
+        apiVersion: string;
+        kind: string;
+        metadata: { name: string; [key: string]: unknown };
+        [key: string]: unknown;
+      },
+      runtimeB.computeDriver,
+      [{ namespaceId }],
+    );
+    const k8sNamespace = namespaceManifest.metadata.name;
+    const transport = createDedicatedDeployKubernetesFixture(
+      {
+        namespace: k8sNamespace,
+        gatewayName: "pending",
+        state: { gatewayAppliesBinding: false },
+        revision: { id: "pending" },
+        sandboxDriver: undefined,
+        clock: undefined,
+      },
+      (save) => {
+        save({
+          ...namespaceManifest,
+          status: { phase: "Active" },
+        });
+      },
+    );
+    const k8sClients = {
+      ...transport.clients,
+      core: {
+        ...transport.clients.core,
+        async listNamespace() {
+          return { items: [] };
+        },
+        async listNamespacedPod() {
+          return { items: [] };
+        },
+      },
+      apps: {
+        ...transport.clients.apps,
+        async listNamespacedDeployment() {
+          return { items: [] };
+        },
+      },
+      version: {
+        async getCode() {
+          return { gitVersion: "v1.35.0" };
+        },
+      },
+    };
+    Reflect.set(runtimeA.computeDriver, "apiClients", Promise.resolve(k8sClients));
+    Reflect.set(runtimeB.computeDriver, "apiClients", Promise.resolve(k8sClients));
+
+    const events: string[] = [];
+    const wireController = async (runtime: typeof runtimeA, compute: ComputeDriver) => {
+      const controller = new OpenClawController(fixture.installation, {
+        state: fixture.state,
+        ...installationControllerOptions(runtime.installation),
+        nativeWorkerSupport: "custom-image",
+        sandboxNetworkPolicyCeiling: [grant],
+        namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
+        backends: runtime.installation.backend,
+        recordOperations: true,
+      });
+      for (const capability of ["iam", "configuration"] as const) {
+        const selected = fixture.controller.selectedDriver(capability);
+        controller.registerDriver(selected);
+        controller.selectDriver(capability, selected.id);
+      }
+      controller.registerDriver(compute);
+      controller.selectDriver("compute", compute.id);
+      installSelectedSandboxDrivers(controller, runtime);
+      controller.registerDriver(secretDriver);
+      controller.selectDriver("secret", secretDriver.id);
+      await installTokenServiceDriver(
+        controller,
+        {
+          ...runtime,
+          secretDriver,
+          installation: {
+            ...runtime.installation,
+            drivers: {
+              ...runtime.installation.drivers,
+              secret: { ...runtime.installation.drivers.secret, id: secretDriver.id },
+            },
+          },
+        },
+        fixture.state,
+      );
+      return controller;
+    };
+
+    const wrapCompute = (realCompute: KubernetesComputeDriver) =>
+      Object.assign(Object.create(realCompute), {
+        async prepareRevision(revision: AgentRevision) {
+          realCompute.validateExecutionAdmission(revision, "stored");
+          events.push(`prepare:${revision.id}`);
+          return {
+            ...(await fixture.compute.prepareRevision(revision)),
+            ready: true,
+          };
+        },
+        async activateRevision(revision: AgentRevision) {
+          realCompute.validateExecutionAdmission(revision, "stored");
+          events.push(`activate:${revision.id}`);
+        },
+        async deactivateRevision(revision: AgentRevision) {
+          events.push(`deactivate:${revision.id}`);
+        },
+        async stopRevision(revision: AgentRevision) {
+          events.push(`stop:${revision.id}`);
+          await realCompute.stopRevision(revision);
+        },
+        async retireRevision(revision: AgentRevision) {
+          events.push(`retire:${revision.id}`);
+          await realCompute.retireRevision(revision);
+        },
+      }) as ComputeDriver;
+
+    const computeA = wrapCompute(runtimeA.computeDriver);
+    const controllerA = await wireController(runtimeA, computeA);
+    const source = await controllerA.createManagedCredentialSource(
+      actorId,
+      namespaceId,
+      {
+        type: "static",
+        name: `Reconfig source ${randomUUID()}`,
+        lifecycleConfig: { settings: {} },
+        secret: randomUUID(),
+        providerPreset: "openai",
+      },
+      (ref, phase) => ({
+        ...auditEvent(
+          fixture.installation.id,
+          namespaceId,
+          actorId,
+          phase
+            ? "openclaw.credential_sources.create.started"
+            : "openclaw.credential_sources.create",
+          ref,
+        ),
+        ...(phase ? { details: { phase } } : {}),
+      }),
+    );
+    const configuration = await controllerA.createConfiguration(actorId, {
+      namespaceId,
+      kind: "agent",
+      values: createHarnessConfiguration("openclaw", "gpt-4.1"),
+    });
+    const owner = await controllerA.createAgent(
+      actorId,
+      {
+        namespaceId,
+        name: `Reconfig predecessor ${randomUUID()}`,
+        configurationId: configuration.id,
+        executionMode: "dedicated",
+        harnessAuth: { method: "credential_source", sourceId: source.id },
+        credentialSources: [{ sourceId: source.id }],
+      },
+      resolveApprovedHarness,
+    );
+    await controllerA.TEMPORARY_API_WILL_BREAK_IN_FUTURE_setAgentSandboxPolicyEditing(
+      actorId,
+      namespaceId,
+      owner.id,
+      "networking",
+      true,
+    );
+    await controllerA.updateAgentSandboxPolicy(actorId, namespaceId, owner.id, "networking", 1, [
+      grant,
+    ]);
+
+    const workerOptionsFor = (runtime: typeof runtimeA) =>
+      ({
+        transformDrivers: (drivers) => ({
+          ...drivers,
+          installation: {
+            ...runtime.installation,
+            drivers: {
+              ...runtime.installation.drivers,
+              secret: { ...runtime.installation.drivers.secret, id: secretDriver.id },
+            },
+          },
+          secretDriver,
+          namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
+          credentialDeliveryRegistration: runtime.credentialDeliveryRegistration,
+          sandboxDriver: runtime.sandboxDriver,
+        }),
+      }) satisfies NonNullable<Parameters<RevisionFixture["start"]>[1]>;
+
+    // Deploy and activate Revision 1 under Sandbox Driver configuration A.
+    await fixture.start(computeA, workerOptionsFor(runtimeA));
+    const revision1 = await controllerA.deployAgent(
+      actorId,
+      { namespaceId, agentId: owner.id },
+      resolveApprovedHarness,
+    );
+    assert.equal(
+      revision1.credentialDeployment?.driver.configurationId,
+      registrationA.ref.configurationId,
+    );
+    const work1 = { id: revision1.id, idempotencyKey: `agent_revision:${revision1.id}:reconcile` };
+    await fixture.work(work1, "succeeded");
+    assert.equal((await fixture.currentAgent(owner))?.activeRevisionId, revision1.id);
+
+    // Seed Revision 1's staged target ConfigMap so real KubernetesComputeDriver.stopRevision
+    // exercises both Sandbox cleanup and staged Proxy deployment removal under config B.
+    const targetName = Reflect.apply(
+      Reflect.get(runtimeB.computeDriver, "credentialDeploymentTargetName") as (
+        revision: AgentRevision,
+      ) => string,
+      runtimeB.computeDriver,
+      [revision1],
+    );
+    const targetManifest = Reflect.apply(
+      Reflect.get(runtimeB.computeDriver, "manifest") as (
+        apiVersion: string,
+        kind: string,
+        name: string,
+        ownership: Record<string, string>,
+        namespace: { readonly name: string; readonly plane: "control" | "execution" },
+      ) => Parameters<typeof transport.save>[0],
+      runtimeB.computeDriver,
+      [
+        "v1",
+        "ConfigMap",
+        targetName,
+        {
+          namespaceId,
+          agentId: owner.id,
+          servicePrincipalId: owner.servicePrincipalId,
+          revisionId: revision1.id,
+        },
+        { name: k8sNamespace, plane: "control" },
+      ],
+    );
+    transport.save({
+      ...targetManifest,
+      immutable: true,
+      metadata: {
+        ...targetManifest.metadata,
+        uid: "target-uid-1",
+        resourceVersion: "1",
+      },
+      data: { sandboxId: "sandbox-rev-1" },
+    });
+
+    // Restart the Controller & Worker with Sandbox Driver configuration B (new configurationId).
+    await fixture.stop();
+    const cleanedRevisions: string[] = [];
+    const removedTargets: string[] = [];
+    runtimeB.sandboxDriver.cleanup = async ({ revision }) => {
+      if (revision) {
+        cleanedRevisions.push(revision.id);
+      }
+    };
+    const proxyB = registrationB.require("credential_proxy_delivery");
+    proxyB.removeDeployment = async (_context, removal) => {
+      if ("targetRef" in removal) {
+        removedTargets.push(`${removal.targetRef.revisionId}:${removal.targetRef.sandboxId}`);
+      }
+    };
+    const computeB = wrapCompute(runtimeB.computeDriver);
+    const controllerB = await wireController(runtimeB, computeB);
+    await fixture.start(computeB, workerOptionsFor(runtimeB));
+
+    // Stopping the active Agent under configuration B must cleanly stop Revision 1
+    // (from configuration A) and tear down its Sandbox and staged Proxy deployment.
+    await controllerB.stopAgent(actorId, namespaceId, owner.id);
+    const stopWorkRows = await fixture.observerPool.query(
+      `SELECT idempotency_key FROM occ.controller_work
+       WHERE namespace_id = $1 AND agent_id = $2 AND agent_target = 'stopped'
+       ORDER BY created_at DESC LIMIT 1`,
+      [namespaceId, owner.id],
+    );
+    assert.equal(stopWorkRows.rowCount, 1);
+    await fixture.work(
+      { id: owner.id, idempotencyKey: stopWorkRows.rows[0].idempotency_key },
+      "succeeded",
+    );
+    assert.deepEqual(removedTargets, [`${revision1.id}:sandbox-rev-1`]);
+    assert.equal(transport.objects.has(transport.key("ConfigMap", targetName)), false);
+
+    // Deploying Revision 2 under configuration B must run stopPredecessors on
+    // Revision 1 (from configuration A), prepare & activate Revision 2, and retire Revision 1.
+    const eventsBeforeDeploy2 = events.length;
+    const revision2 = await controllerB.deployAgent(
+      actorId,
+      { namespaceId, agentId: owner.id },
+      resolveApprovedHarness,
+    );
+    assert.equal(
+      revision2.credentialDeployment?.driver.configurationId,
+      registrationB.ref.configurationId,
+    );
+    const work2 = { id: revision2.id, idempotencyKey: `agent_revision:${revision2.id}:reconcile` };
+    await fixture.work(work2, "succeeded");
+
+    const deploy2Events = events.slice(eventsBeforeDeploy2);
+    assert.equal((await fixture.currentAgent(owner))?.activeRevisionId, revision2.id);
+    assert.ok(deploy2Events.includes(`stop:${revision1.id}`));
+    assert.ok(deploy2Events.includes(`prepare:${revision2.id}`));
+    assert.ok(deploy2Events.includes(`activate:${revision2.id}`));
+    assert.ok(deploy2Events.includes(`retire:${revision1.id}`));
+    assert.ok(
+      deploy2Events.indexOf(`stop:${revision1.id}`) <
+        deploy2Events.indexOf(`prepare:${revision2.id}`),
+    );
+    assert.ok(cleanedRevisions.includes(revision1.id));
   },
 );

@@ -284,6 +284,10 @@ export function strandsBoxResources(
   const staged = stock?.staged;
   const stagedSources = staged?.sources;
   const hasRepository = stagedSources?.some((s) => s.presentation === "github_repository") ?? false;
+  const hasDirectApi =
+    context.revision.credentialDeployment?.bindings.some(
+      ({ consumer }) => consumer.kind === "credential_source",
+    ) ?? false;
   const hasRotating = stagedSources?.some((s) => s.rotating) ?? false;
   const material = `${name}-material`;
   const refresh = `${name}-refresh`;
@@ -393,11 +397,10 @@ export function strandsBoxResources(
   }
   const boxManagedEnvs = new Set<string>([
     OPENAI_RESPONSES.key,
-    ...(stagedSources?.flatMap((source) =>
-      source.presentation === "github_repository"
-        ? [source.environment, GITHUB_GIT_ENV]
-        : [source.environment],
-    ) ?? []),
+    ...(stagedSources?.flatMap((source) => [
+      source.environment,
+      ...(source.presentation === "github_repository" ? [GITHUB_GIT_ENV] : []),
+    ]) ?? []),
   ]);
   const seen = new Set<string>();
   for (const [index, entry] of r.environment.entries()) {
@@ -583,7 +586,9 @@ export function strandsBoxResources(
       : [responsesRoute()];
   const extraExec = hasRepository
     ? ["/usr/bin/git", "/usr/lib/git-core", "/usr/local/bin/gh", "/usr/bin/curl"]
-    : [];
+    : hasDirectApi
+      ? ["/usr/bin/curl"]
+      : [];
   const agentEnv: Record<string, string> | undefined = hasRepository
     ? {
         TMPDIR: "/home/node/tmp",

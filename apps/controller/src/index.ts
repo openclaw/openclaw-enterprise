@@ -2,6 +2,10 @@ import { AGENT_CHAT_BODY_LIMIT, relayAgentChat } from "./http/agent-chat.ts";
 import { sandboxPolicyHandlers } from "./http/sandbox-policy.ts";
 import { createAgentAuditReader, getAgentAuditEventMessage } from "./http/agent-audit.ts";
 import {
+  registerOpenShellRuntimeAudit,
+  type OpenShellRuntimeAuditOptions,
+} from "./http/openshell-runtime-audit.ts";
+import {
   registerGatewayRuntimeAudit,
   type GatewayRuntimeAuditWriter,
 } from "./http/runtime-audit.ts";
@@ -226,6 +230,7 @@ export interface ControllerAppOptions {
   readonly resolveHarness: HarnessResolver;
   readonly auditSink: AuditSink;
   readonly gatewayRuntimeAuditWriter?: GatewayRuntimeAuditWriter;
+  readonly openShellRuntimeAudit?: OpenShellRuntimeAuditOptions;
   /** Durable sink for required HTTP admission and result records. */
   readonly durableRequestAuditSink?: AuditSink;
   readonly agentAuditCursorSecret?: string;
@@ -994,6 +999,9 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
   const chatDrain = agentChatDrain(app);
   if (options.gatewayRuntimeAuditWriter !== undefined) {
     registerGatewayRuntimeAudit(app, options.gatewayRuntimeAuditWriter);
+  }
+  if (options.openShellRuntimeAudit !== undefined) {
+    registerOpenShellRuntimeAudit(app, options.openShellRuntimeAudit);
   }
   const factory = options.auditEventFactory ?? new AuditEventFactory();
   const readAgentAudit =

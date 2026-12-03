@@ -19,6 +19,7 @@
     "tests/integration/postgres-plugin-discovery.test.ts",
     "tests/integration/postgres-platform-state.test.ts",
     "tests/integration/postgres-deployment-inventory.test.ts",
+    "tests/integration/postgres-permission-advice.test.ts",
     "tests/integration/postgres-oidc-recovery-replacement.test.ts",
     "tests/integration/postgres-production-wireup.test.ts",
     "tests/integration/compute-singleton-worker-postgres.test.ts",
@@ -85,7 +86,8 @@
     "tests/integration/postgres-metrics-listener-capacity.test.ts",
     "tests/integration/postgres-private-secret-create.test.ts",
     "tests/integration/postgres-iam-durable-authority.test.ts",
-    "tests/integration/postgres-egress-replacement.test.ts"
+    "tests/integration/postgres-egress-replacement.test.ts",
+    "tests/integration/postgres-timeout-caps.test.ts"
   ],
   "files": [
     {
@@ -147,6 +149,10 @@
       "expectedTests": [
         "deployment inventory bounds PostgreSQL queries across retained revision history"
       ]
+    },
+    {
+      "path": "tests/integration/postgres-permission-advice.test.ts",
+      "expectedTests": ["Agent permission advice loads the IAM policy once for all its probes"]
     },
     {
       "path": "tests/integration/postgres-platform-state.test.ts",
@@ -217,7 +223,8 @@
         "a missing tenant Namespace cannot confirm a mixed Gateway and Proxy withdrawal",
         "public managed Source enrollment and active staged Agent withdrawal preserve custody",
         "successor admission preserves a Source's Proxy policy after removing its Gateway binding",
-        "Worker honors each withdrawal requester's authority at dispatch"
+        "Worker honors each withdrawal requester's authority at dispatch",
+        "direct template-associated Credential Sources enforce AC-1 admission and isolation"
       ]
     },
     {
@@ -390,6 +397,10 @@
     {
       "path": "tests/integration/postgres-worker-stale-claim.test.ts",
       "expectedTests": [
+        "a worker stopped while claiming a Namespace leaves its only attempt for the next worker",
+        "a stopping worker cannot return a Namespace claim after another worker takes it",
+        "a stopping worker leaves capped repository cleanup to lease recovery",
+        "a stopping worker returns the new attempt for repository cleanup below the cap",
         "a worker that loses its claim during Compute cannot publish Namespace status, lifecycle audit, or completion",
         "a worker whose lease renewal answers after the lease drops the claim before its Compute effect",
         "a stale worker whose held renewal succeeds after a takeover starts no Compute effect",
@@ -768,6 +779,12 @@
     },
     {
       "path": "tests/integration/postgres-egress-replacement.test.ts"
+    },
+    {
+      "path": "tests/integration/postgres-timeout-caps.test.ts",
+      "expectedTests": [
+        "PostgreSQL timeout caps avoid pg_catalog.pg_settings and preserve units, tighter SET LOCAL limits, and restoration"
+      ]
     }
   ]
 }
