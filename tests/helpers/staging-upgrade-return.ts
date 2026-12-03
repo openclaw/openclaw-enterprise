@@ -1165,6 +1165,7 @@ export async function verifyCompletedMigrationHistory(
 
 // Timing is optional. Malformed diagnostics must not fail the custody checks.
 const kubeTime = (value: unknown) => (validRuntimeLogFrontierTime(value) ? value : undefined);
+const kubeUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
 const runningState = Type.Object({ running: Type.Object({ startedAt: Type.Unknown() }) });
 const readyCondition = Type.Object({
   type: Type.Literal("Ready"),
@@ -1172,7 +1173,7 @@ const readyCondition = Type.Object({
   lastTransitionTime: Type.Unknown(),
 });
 
-const startupReadLimit = 1_048_576;
+const timingReadLimit = 1_048_576;
 const startupPhases = [
   "modules",
   "configuration",
@@ -1235,21 +1236,13 @@ function runningApiID(pod: Static<typeof controllerPod>) {
     : undefined;
 }
 
-async function readApiStartup(
-  run: FixtureRun,
-  kubeArgs: string[],
-  pod: Static<typeof controllerPod>,
-) {
-  const containerID = runningApiID(pod);
-  if (!containerID) {
-    return undefined;
-  }
-  const read = async (...args: string[]) => {
+function timingReader(run: FixtureRun, kubeArgs: string[]) {
+  return async (...args: string[]) => {
     try {
       return await run("kubectl", [...kubeArgs, ...args], {
         protectedInput: true,
         timeout: 5_000,
-        maxStdoutBytes: startupReadLimit,
+        maxStdoutBytes: timingReadLimit,
       });
     } catch (error) {
       if (
@@ -1261,6 +1254,24 @@ async function readApiStartup(
       throw error;
     }
   };
+}
+
+function timingJSON(json: string | undefined): unknown {
+  try {
+    return json ? protectedJSON<unknown>(json) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function readApiStartup(
+  read: ReturnType<typeof timingReader>,
+  pod: Static<typeof controllerPod>,
+) {
+  const containerID = runningApiID(pod);
+  if (!containerID) {
+    return undefined;
+  }
   const resource = `pod/${pod.metadata.name}`;
   // A server-side limit can hide a second listening event even in a short, complete-line prefix.
   const log = await read("logs", resource, "-c", "api");
@@ -1269,22 +1280,94 @@ async function readApiStartup(
     return undefined;
   }
   // kubectl logs selects by name. Bracket it with the verified Pod and a fresh identity read.
-  const json = await read("get", resource, "-o", "json");
-  if (!json) {
-    return undefined;
-  }
-  let after: unknown;
-  try {
-    after = protectedJSON<unknown>(json);
-  } catch {
-    return undefined;
-  }
+  const after = timingJSON(await read("get", resource, "-o", "json"));
   return Check(controllerPod, after) &&
     after.metadata.name === pod.metadata.name &&
     after.metadata.uid === pod.metadata.uid &&
     runningApiID(after) === containerID
     ? timing
     : undefined;
+}
+
+const completedContainer = Type.Object({
+  name: Type.String(),
+  restartCount: Type.Literal(0),
+  state: Type.Object(
+    {
+      terminated: Type.Object({
+        exitCode: Type.Literal(0),
+        startedAt: Type.String(),
+        finishedAt: Type.String(),
+      }),
+    },
+    { additionalProperties: false },
+  ),
+});
+const completedInitializerPod = Type.Object({
+  metadata: Type.Object({
+    uid: Type.String(),
+    deletionTimestamp: Type.Optional(Type.Never()),
+    ownerReferences: Type.Array(
+      Type.Object({
+        apiVersion: Type.String(),
+        kind: Type.String(),
+        uid: Type.String(),
+        controller: Type.Optional(Type.Boolean()),
+      }),
+    ),
+  }),
+  status: Type.Object({
+    phase: Type.Literal("Succeeded"),
+    initContainerStatuses: Type.Tuple([completedContainer, completedContainer]),
+    containerStatuses: Type.Tuple([completedContainer]),
+  }),
+});
+const initializerPods = Type.Object({ items: Type.Tuple([completedInitializerPod]) });
+
+async function readInitializerTimings(read: ReturnType<typeof timingReader>, uid: string) {
+  const list = timingJSON(
+    await read("get", "pods", "-l", `batch.kubernetes.io/controller-uid=${uid}`, "-o", "json"),
+  );
+  if (!Check(initializerPods, list)) {
+    return undefined;
+  }
+  const { metadata, status } = list.items[0];
+  const owners = metadata.ownerReferences.filter((owner) => owner.controller);
+  const owner = owners[0];
+  if (
+    !kubeUID.test(metadata.uid) ||
+    owners.length !== 1 ||
+    owner?.uid !== uid ||
+    owner.kind !== "Job" ||
+    owner.apiVersion !== "batch/v1"
+  ) {
+    return undefined;
+  }
+  const times = (statuses: Static<typeof completedContainer>[], name: string) => {
+    const terminated = statuses.find((container) => container.name === name)?.state.terminated;
+    const startedAt = kubeTime(terminated?.startedAt);
+    const finishedAt = kubeTime(terminated?.finishedAt);
+    return startedAt && finishedAt ? { startedAt, finishedAt } : undefined;
+  };
+  const check = times(status.initContainerStatuses, "installation-check");
+  const migration = times(status.initContainerStatuses, "migration");
+  const bootstrap = times(status.containerStatuses, "bootstrap");
+  if (!check || !migration || !bootstrap) {
+    return undefined;
+  }
+  // Kubelet reports all three on the same Pod. Compare UTC times at their original
+  // precision; two successive events can share a timestamp.
+  const keys = [check, migration, bootstrap].flatMap(({ startedAt, finishedAt }) =>
+    [startedAt, finishedAt].map((time) => time.slice(0, 19) + time.slice(20, -1).padEnd(9, "0")),
+  );
+  if (keys.some((value, i) => i > 0 && value < keys[i - 1]!)) {
+    return undefined;
+  }
+  return { podUID: metadata.uid, "installation-check": check, migration, bootstrap };
+}
+
+async function readInitializerJob(kube: Kubectl, release: string) {
+  return protectedJSON<V1Job>(await kube("get", `job/${release}-initialization`, "-o", "json"));
 }
 
 export function rehearsalPlane({
@@ -1308,20 +1391,32 @@ export function rehearsalPlane({
     `--context=${context}`,
     `--namespace=${namespace}`,
   ];
+  const readTiming = timingReader(run, kubeArgs);
   const getInitializer = async () => {
-    const job = protectedJSON<V1Job>(
-      await kube("get", `job/${release}-initialization`, "-o", "json"),
-    );
+    const job = await readInitializerJob(kube, release);
     const uid = job.metadata?.uid;
-    const observation =
-      typeof uid === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(uid)
-        ? {
-            uid,
-            createdAt: kubeTime(job.metadata?.creationTimestamp),
-            startedAt: kubeTime(job.status?.startTime),
-            completedAt: kubeTime(job.status?.completionTime),
-          }
+    if (typeof uid !== "string" || !kubeUID.test(uid)) {
+      return { job, observation: undefined };
+    }
+    const completedAt = kubeTime(job.status?.completionTime);
+    const containerTimings =
+      recordRehearsalDetails &&
+      completedAt &&
+      !job.metadata?.deletionTimestamp &&
+      !job.status?.failed &&
+      Array.isArray(job.status?.conditions) &&
+      job.status.conditions.some(
+        (condition) => condition?.type === "Complete" && condition.status === "True",
+      )
+        ? await readInitializerTimings(readTiming, uid)
         : undefined;
+    const observation = {
+      uid,
+      createdAt: kubeTime(job.metadata?.creationTimestamp),
+      startedAt: kubeTime(job.status?.startTime),
+      completedAt,
+      ...(containerTimings && { containerTimings }),
+    };
     return { job, observation };
   };
   const pods = async () => {
@@ -1461,7 +1556,7 @@ export function rehearsalPlane({
     const api = currentPods.find(
       (pod) => pod.metadata.labels["app.kubernetes.io/component"] === "api",
     );
-    const apiStartup = recordRehearsalDetails && api && (await readApiStartup(run, kubeArgs, api));
+    const apiStartup = recordRehearsalDetails && api && (await readApiStartup(readTiming, api));
     return observed.map((pod) => ({
       ...pod,
       ...(pod.component === "api" && apiStartup && { apiStartup }),
@@ -1974,7 +2069,7 @@ export async function rehearsePopulatedReturn({
           // A successful Job alone is insufficient: require its owned, successful
           // Pod, then independently check PostgreSQL with the candidate migrator.
           completedPod = await waitFor<Pod>("the interrupted initializer to complete", async () => {
-            const { job } = await getInitializer();
+            const job = await readInitializerJob(kube, release);
             const metadata = job.metadata;
             assert.ok(metadata);
             assert.equal(metadata.uid, initializerUID, "initializer Job was replaced");
