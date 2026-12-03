@@ -50,7 +50,7 @@ deployment on the merged code and a genuine Codex PAT turn remain unverified. [C
 
 ### Codex account model requests
 
-OCC adds the exact requests below for every process in the Sandbox; the
+OCC adds the exact requests below for every Sandbox process; the
 Installation ceiling does not gate them. The built-in Codex account Source
 permits only `chatgpt.com:443`:
 
