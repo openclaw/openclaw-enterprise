@@ -95,11 +95,18 @@ Measure compact UTF-8 bytes; variable grant sizes prevent a fixed entry count.
 The 16,384-rule fixture's ceiling alone is 1,780,053 bytes and cannot fit.
 File startup proves schema capacity, not full-size Helm deployability.
 
-Default rules, workspace access, model credential delivery and Compute isolation
-retain their owners. Users cannot submit provider YAML, alter defaults, share
-policies or change ownership. Identities use `sbp_` and the Agent UUID. Agent
-lifecycle creates and removes policies and their exact IAM records; no standalone
-create/delete or policy-reference API exists.
+Default rules, generated workspace access, model credential delivery, and Compute
+isolation remain controlled by their existing owners. Direct template-associated Credential
+Sources on OpenShell intersect each Template destination (`host:443`) with exactly one exact
+`(binary, host, 443)` addition (rejecting wildcard hosts, IPv4 literals, multi-binary matches,
+and cross-binding path overlaps), replace that L4 grant with explicit HTTP rules (emitting
+explicit `HEAD` `deny_rules` whenever `GET` is allowed without `HEAD`), and preserve coexistence
+with `repository` routes on disjoint paths. Users cannot submit
+arbitrary provider policy YAML, alter defaults, share policies, or change their
+Agent/Namespace association. Policy identities use `sbp_` and the owner's UUID.
+Policies are created and removed with the Agent; there is no standalone
+create/delete or policy-reference API. Exact policy AccessBindings and
+Restrictions are removed with their policy.
 
 ## Desired and applied versions
 

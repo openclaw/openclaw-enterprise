@@ -103,6 +103,12 @@ function clientRevision(revision: Readonly<AgentRevisionRead>): Record<string, u
   if ("configurationReadError" in revision) {
     return { ...revision };
   }
+  const directEnvironments = new Map<string, string>();
+  for (const binding of revision.credentialDeployment?.bindings ?? []) {
+    if (binding.consumer.kind === "credential_source") {
+      directEnvironments.set(binding.consumer.sourceId, binding.projection.environment);
+    }
+  }
   return {
     id: revision.id,
     namespaceId: revision.namespaceId,
@@ -139,7 +145,12 @@ function clientRevision(revision: Readonly<AgentRevisionRead>): Record<string, u
     harnessAuth: harnessAuthBindingFromSnapshot(revision.harnessAuth),
     ...(revision.credentialSources === undefined
       ? {}
-      : { credentialSources: revision.credentialSources.map(({ sourceId }) => ({ sourceId })) }),
+      : {
+          credentialSources: revision.credentialSources.map(({ sourceId }) => {
+            const environment = directEnvironments.get(sourceId);
+            return environment === undefined ? { sourceId } : { sourceId, environment };
+          }),
+        }),
     createdAt: revision.createdAt,
   };
 }

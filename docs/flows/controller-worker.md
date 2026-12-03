@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
-updated: 2026-12-01
-last_updated_session: authoring-run/b537699b-7b53-4ee5-8730-d322298004fc
+updated: 2026-12-03
+last_updated_session: authoring-run/b1f14829-4d55-41c6-9c26-addc3b0468ec
 ---
 
 # Controller Worker Flow
@@ -15,14 +15,13 @@ See the [controller reference](../reference/controller.md) and
 
 ## Entry Points
 
-- Trigger: Compose or Helm starts `apps/controller/src/worker.mjs`; an
-  authenticated API mutation commits Namespace, Agent lifecycle, or Agent revision work.
-- Source: `apps/controller/src/worker.mjs:configuration`,
+- Trigger: Compose or Helm starts `apps/controller/src/worker.mjs`.
+  Authenticated API mutations enqueue Namespace and Agent work.
+- Source: `apps/controller/src/worker-startup.ts:startWorker`,
   `apps/controller/src/worker.ts:ControllerWorker.start`, and
   `packages/occ/src/state/postgres-state.ts:operations.append`.
-- Assumptions: The initialized database contains the singleton Installation; the
-  API and worker share its application role and selected Drivers. Production
-  supplies trusted Installation YAML.
+- Assumptions: The database holds the Installation. API and worker share its
+  application role and Drivers. Production supplies trusted Installation YAML.
 
 ## Flow
 
@@ -60,16 +59,15 @@ graph TD
 
 ### 1. Initialize the independent worker process
 
-`apps/controller/src/worker.mjs:configuration`,
+`apps/controller/src/worker-startup.ts:startWorker`,
 `apps/controller/src/worker.ts:ControllerWorker.start`
 
-The [entrypoint](../../apps/controller/src/worker.mjs) validates configuration,
-removes stale readiness, and constructs `ControllerWorker` with an
-application-role pool. Development without `OCC_CONFIG_PATH` preflights Docker;
-production requires explicit configuration.
+`startWorker` validates settings, clears stale readiness and creates `ControllerWorker`
+with an application-role pool. Development without `OCC_CONFIG_PATH` preflights
+Docker. Production requires explicit configuration.
 
-`start()` loads the Installation, validates IAM, attaches lifecycle hooks, and
-preflights Compute before `worker.started`. Unsupported selections stop startup.
+`start()` loads the Installation, validates IAM, attaches lifecycle hooks and
+checks Compute support before `worker.started`. Unsupported selections abort.
 
 `packages/occ/src/state/postgres-metrics.ts:PostgresMetricsSnapshot.collect`
 reads lifecycle and backlog metrics without runtime probes. The
@@ -233,7 +231,7 @@ An active setup claim blocks teardown for that Namespace. Compute checks
 deletion eligibility before participant cleanup. Unclaimed external namespaces
 stay intact (`compute-unclaimed`). If Compute setup never completed for an
 OCC-owned Namespace, OCC records `never-ready` and Compute deletes the backing
-namespace without participant cleanup. On retry, [Strands cleanup](../../apps/controller/src/drivers/sandbox/strands-box.ts)
+namespace without participant cleanup. On retry, [Strands cleanup](../../apps/controller/src/drivers/sandbox/strands-box/driver.ts)
 completes after 403/404 only when the same Kubernetes client confirms the exact
 backing Namespace's core-v1 `NotFound` (404). Later participants, including Compute,
 still run.
@@ -428,6 +426,7 @@ a failed retry keeps the active runtime) or whose predecessor stop yielded
 
 ## Changelog
 
+- 2026-12-03 03:36: Trace worker startup to its TypeScript module. (authoring-run/b1f14829-4d55-41c6-9c26-addc3b0468ec - 7433bfdd5e50a406c9f3d61e24c78a1e28da6005)
 - 2026-12-01 08:55: Record claim ordering for Namespace setup and deletion. (authoring-run/b537699b-7b53-4ee5-8730-d322298004fc - b883c37c810f3ba5451e937add04da7a6864d441)
 - 2026-11-22 23:55: Remove unrelated retry edge. (authoring-run/1addf51b-6904-4124-bfe7-9e103a974c29 - 003f7f0740756b4d685b5d737f6203a626dcd16a)
 - 2026-11-22 10:47: Trace repository cleanup settlement and metrics. (authoring-run/18e09cc2-273a-4950-b512-3648f405ac27 - f31e3395fff2f025a36a31e8b7bcca31d5d45938)

@@ -11,7 +11,7 @@ import {
   type OpenShellPreparedGitScope,
   type OpenShellPreparedGitToken,
 } from "../../apps/controller/src/drivers/egress-proxy/openshell-prepared-git-provider.ts";
-import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { grpc, loader, openShellService, type Grpc } from "../helpers/openshell-grpc-sdk.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 

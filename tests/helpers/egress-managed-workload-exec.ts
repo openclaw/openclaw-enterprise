@@ -8,7 +8,7 @@ import {
   openShellGatewayGrpcMetadata,
   type OpenShellGatewayClientOptions,
   type OpenShellSandboxObserver,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import type { CleanupRegistrar } from "./cleanup-registrar.ts";
 import { grpc, loader, openShellService, type Grpc } from "./openshell-grpc-sdk.ts";
 

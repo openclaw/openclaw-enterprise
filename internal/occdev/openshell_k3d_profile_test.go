@@ -489,7 +489,7 @@ func TestKubernetesOnlyOpenShellGatewayInstallsImportedImagesBehindAClusterIP(t 
 // the OpenShell Sandbox Driver source, which owns the labels it forwards to the gateway.
 func sandboxDriverHarnessPodLabelAllowlist(t *testing.T) []string {
 	t.Helper()
-	source, err := os.ReadFile(filepath.Join("..", "..", "apps", "controller", "src", "drivers", "sandbox", "openshell.ts"))
+	source, err := os.ReadFile(filepath.Join("..", "..", "apps", "controller", "src", "drivers", "sandbox", "openshell", "driver.ts"))
 	if err != nil {
 		t.Fatal(err)
 	}

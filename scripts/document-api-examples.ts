@@ -22,6 +22,7 @@ const rateLimitCodes: Record<string, string | undefined> = {
   updateConfiguration: "RATE_LIMITED",
   signInEmail: "RATE_LIMITED",
   completeNamespaceConnection: "RATE_LIMITED",
+  completeNamespaceConnectionAtCallback: "RATE_LIMITED",
   previewPluginRelease: "RATE_LIMITED",
   publishPluginRelease: "RATE_LIMITED",
   getAgentSandboxRecommendations: "RUNTIME_LOGS_RATE_LIMITED",
@@ -163,7 +164,11 @@ export function documentApiExamples<T>(document: T): T {
               'data: {"object":"chat.completion.chunk","choices":[{"delta":{"content":"Hello."},"index":0}]}\n\ndata: [DONE]\n\n',
               "Native SSE completion",
             );
-          } else if (name === "completeNamespaceConnection" && mediaType === "text/html") {
+          } else if (
+            (name === "completeNamespaceConnection" ||
+              name === "completeNamespaceConnectionAtCallback") &&
+            mediaType === "text/html"
+          ) {
             content.examples = example(
               "<!doctype html><html>Account connected</html>",
               "Browser consent completion page",
