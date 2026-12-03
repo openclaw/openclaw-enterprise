@@ -121,6 +121,7 @@ Preparation rejects extra active Deployments or StatefulSets matching the drain 
 `read_restart_inventory` requires complete authorized inventory without nonterminal deployments. Running revisions require saved Harness objects and an accepted
 [restart assessment](../reference/repository-credentials/worker-replacement.md).
 Standalone preflight records original-worker requirements. Unknown assessments block rehearsal.
+The incumbent API produces the assessments, so the candidate's classification applies only from the next upgrade.
 Runtime upgrades record replacements and check draft images, sizes, baseline versions
 and Namespace readiness. Exclude stopped or deleting Agents. Allow pending repository cleanup.
 

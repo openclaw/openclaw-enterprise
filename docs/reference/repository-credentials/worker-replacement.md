@@ -53,9 +53,14 @@ when repository credentials and the egress plan's `repositoryGit` and
 Source-backed repository revision on the selected OpenShell Sandbox and its
 Credential Proxy: TokenService custody, the Gateway Provider and policy, and
 withdrawal state outlive the worker, and the worker never renews the token.
-With OCC custody, a renewal due while both writers are stopped runs on the new
-API's first pass, and Git can fail until then. Other delivery modes, including
-broker delivery and Strands Box, remain `unknown`.
+With OCC custody, the replacement API resumes periodic renewal when it starts.
+If the token expires while both writers are stopped, Git fails until a renewal
+succeeds and the Gateway accepts the new token, which can take more than one
+pass. Other delivery modes, including broker delivery and Strands Box, remain
+`unknown`. The helper reads this assessment from the running API, so the
+installed controller must already report `not-applicable`: the first upgrade
+from a controller that reports `unknown` for these revisions still needs a Stop
+or revision replacement.
 
 Supported OpenShell standing routes also need matching durable installation and
 route evidence. The saved execution fingerprint must match the route's observed
