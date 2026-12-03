@@ -38,7 +38,7 @@ const runtimeFailureCodes = new Set([
   "CONVERGENCE_DEADLINE_EXCEEDED",
   "PROVISIONING_DEPLOYMENT_FAILED",
 ] as const);
-// The fixed values the runtime wrapper logs on `openclaw.model_probe` (runtime-entrypoints.ts):
+// The fixed values the runtime wrapper logs on `openclaw.model_probe` (model-authentication-probe.ts):
 // its result code and a provider error code from its closed list or classified upfront 401.
 const modelProbeCodes = new Set([
   "READY",
@@ -70,7 +70,7 @@ const responseHeaderMarkers = new Set([
 ] as const);
 // The upfront 401 body's form and its error.code and error.type, each from a closed
 // set ("other" off-set); the message never reaches the log. They mirror the sets in
-// runtime-entrypoints.ts; runtime-model-probe-settlement.test.ts pins that.
+// model-authentication-probe.ts; runtime-model-probe-settlement.test.ts pins that.
 export const bodyShapes = new Set([
   "json-error-code",
   "json-error-no-code",

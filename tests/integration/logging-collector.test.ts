@@ -8,6 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { createOccLogger, createWorkerLogEmitter } from "../../apps/controller/src/logging.ts";
+import { kubernetesRuntimeSources } from "../helpers/kubernetes-runtime-sources.ts";
 import {
   attributeEntries,
   attributes,
@@ -98,10 +99,10 @@ test("the Collector exports every OCC API and worker event the docs name", async
     ...(await sourceFiles("apps/controller/src", [".ts", ".mjs"])),
     ...(await sourceFiles("packages/occ/src", [".ts"])),
   ]) {
-    // The Kubernetes Compute Driver renders this file's events into Gateway and Codex
+    // The Kubernetes Compute Driver renders these files' events into Gateway and Codex
     // Pods; the Collector classifies those runtime wrapper diagnostics separately.
     if (
-      path.endsWith("drivers/compute/kubernetes/runtime-entrypoints.ts") ||
+      kubernetesRuntimeSources.includes(path) ||
       path.endsWith("drivers/compute/harness-egress-enrollment.ts")
     ) {
       continue;

@@ -14,6 +14,7 @@ import {
   cpuScaledImageTimeoutMs,
   imageSmokeTimeoutMultiplier,
 } from "../helpers/image-smoke-timeout.ts";
+import { kubernetesRuntimeSources } from "../helpers/kubernetes-runtime-sources.ts";
 import { assertAllPassed } from "../helpers/node-test-summary.ts";
 import { GATEWAY_RUNTIME_ENTRYPOINT as DOCKER_GATEWAY_RUNTIME_ENTRYPOINT } from "../../apps/controller/src/drivers/compute/docker/index.ts";
 import {
@@ -761,7 +762,7 @@ ${AGENT_WITH_NODE_ENTRYPOINT}`;
         "packages/utils/src/validation.ts",
         "tests/helpers/available-port.ts",
         "tests/helpers/reuse-port-preload.ts",
-        "apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts",
+        ...kubernetesRuntimeSources,
         "apps/controller/src/drivers/compute/kubernetes/codex-plugin-stdio.ts",
         "apps/controller/plugins/marketplace.json",
         ...managedInstalls.map(
