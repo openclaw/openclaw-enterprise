@@ -6,8 +6,8 @@ import {
   MANAGED_BY,
   MANAGED_BY_LABEL,
   SOURCE_ID_LABEL,
+  openShellBearerProfile,
   openShellProviderName,
-  openShellStaticBearerProfile,
 } from "../../apps/controller/src/backends/openshell.ts";
 import type { OpenShellStoredProviderProfile } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
 import { createAuthenticatedControllerRequest } from "../helpers/auth-session.ts";
@@ -305,7 +305,7 @@ test(
     };
     await client.importProviderProfile(
       workspace,
-      openShellStaticBearerProfile({
+      openShellBearerProfile({
         id: oldName,
         displayName: "OpenClaw Enterprise static credential",
         environment: "OPENAI_API_KEY",

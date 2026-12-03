@@ -16,10 +16,18 @@ Each Credential Source has its own **Provider**.
 Template consent in this preview requires a manual Template and a confidential
 Namespace Client. Use OCC TokenService for public Clients and MCP-discovered Templates.
 
-The Credential Proxy attaches the Source's Provider to the Sandbox. The
-workload gets a placeholder in its environment. The Proxy substitutes the
-credential on permitted requests. OCC never attaches the shared Client Secret
-to a Sandbox.
+The [Provider profile](../../backends/openshell.ts) leaves endpoints and binaries
+empty. Each Agent deployment specifies which executables may use the credential
+and where they may send it. The Credential Proxy attaches the Provider to the
+Sandbox. The workload receives a placeholder in its environment. The Proxy
+replaces it with the credential on permitted requests.
+OCC never attaches the shared Client Secret to a Sandbox.
+
+The workload keeps the same placeholder when the credential value changes.
+OCC sets `stable_placeholder: true` for static credentials.
+[Gateway renewal](https://github.com/ai-openshell/openshell/blob/2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2/docs/how-it-works/providers/profiles.mdx#L1000-L1014)
+preserves the placeholder automatically. OpenShell rejects the flag when enabled
+on a credential it renews.
 
 Detaching a Sandbox keeps the stored credentials. Deleting a Source removes
 its [Provider and profile](openshell-provider.ts). Deleting a confidential

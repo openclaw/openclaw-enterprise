@@ -8,20 +8,25 @@ import type {
   SourceRegistrationInput,
 } from "@openclaw-enterprise/contracts";
 import { ResourceStateConflictError, type PlatformUnitOfWork } from "@openclaw-enterprise/occ";
-import { openShellProviderName } from "../../backends/openshell.ts";
+import {
+  openShellProviderName,
+  openShellSourceCredentialEnvironment,
+} from "../../backends/openshell.ts";
 import { BUILTIN_CODEX_OAUTH_PRESET } from "../../backends/token-service/codex-oauth-preset.ts";
-import type { OpenShellStoredProviderProfile } from "../sandbox/openshell-gateway-client.ts";
+import type {
+  OpenShellRefreshClient,
+  OpenShellStoredProviderProfile,
+} from "../sandbox/openshell-gateway-client.ts";
 import { oauthSource } from "./oauth-source.ts";
 import type { OpenShellTokenServiceOptions } from "./openshell.ts";
 import type { OpenShellClientSecrets } from "./openshell-workspace-secret.ts";
 import { type OpenShellProviderStore, ownershipConflict } from "./openshell-provider.ts";
 import {
   checkRenewableProfile,
-  custodyClient,
-  nativeCredentialKey,
   nativeRefreshStatus,
   oauthRefresh,
-  renewableProfile,
+  refreshDeclaration,
+  requireRefreshSupport,
   supportsOpenShellRenewal,
 } from "./openshell-refresh.ts";
 
@@ -103,7 +108,7 @@ export class OpenShellOAuth {
         }
         const placed = await this.providers.renewableWorkspace(namespace, signal);
         const { client, workspace, workspaceId } = placed;
-        custodyClient(client);
+        requireRefreshSupport(client);
         const secretName = await this.clientSecretName(
           source,
           registration,
@@ -112,9 +117,9 @@ export class OpenShellOAuth {
           signal,
         );
         const refresh = oauthRefresh(registration, grant.refreshToken, secretName);
-        const key = nativeCredentialKey(source);
-        const name = openShellProviderName(ref.id);
-        const profile = renewableProfile(name, key, this.providers.labels(ref), refresh);
+        const key = openShellSourceCredentialEnvironment(ref.id);
+        const profile = this.providers.profile(ref, refreshDeclaration(refresh));
+        const name = profile.id;
         await client.importProviderProfile(workspace, profile, signal);
         const storedProfile = await client.getProviderProfile(workspace, name, signal);
         const profileVersion = this.providers.ownedProfileVersion(storedProfile, ref);
@@ -183,7 +188,7 @@ export class OpenShellOAuth {
         name,
         providerId,
         workspace,
-        manager,
+        client,
         key,
         credentialClients,
         profile,
@@ -197,7 +202,7 @@ export class OpenShellOAuth {
         );
         const refresh = oauthRefresh(registration, grant.refreshToken, secretName);
         checkRenewableProfile(profile, current, refresh);
-        const status = await manager.configureProviderRefresh(
+        const status = await client.configureProviderRefresh(
           {
             workspace,
             provider: name,
@@ -268,7 +273,7 @@ export class OpenShellOAuth {
       credentialClients: PlatformUnitOfWork["credentialClients"];
       profile: OpenShellStoredProviderProfile;
       workspace: string;
-      manager: ReturnType<typeof custodyClient>;
+      client: OpenShellRefreshClient;
       key: string;
     }) => Promise<T>,
   ) {
@@ -303,6 +308,7 @@ export class OpenShellOAuth {
           placed.workspace,
           providerId,
         );
+        requireRefreshSupport(placed.client);
         return operation({
           source: saved,
           credentialClients,
@@ -310,8 +316,8 @@ export class OpenShellOAuth {
           name,
           providerId,
           workspace: placed.workspace,
-          manager: custodyClient(placed.client),
-          key: nativeCredentialKey(saved),
+          client: placed.client,
+          key: openShellSourceCredentialEnvironment(saved.id),
         });
       },
     );

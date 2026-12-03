@@ -50,7 +50,7 @@ import {
   ownershipConflict,
   type OpenShellNativeProvider,
 } from "./openshell-provider.ts";
-import { nativeCredentialKey, nativeRefreshStatus } from "./openshell-refresh.ts";
+import { nativeRefreshStatus } from "./openshell-refresh.ts";
 import { OpenShellClientSecrets, isWorkspaceSecretValue } from "./openshell-workspace-secret.ts";
 
 export type { OpenShellNativeProvider } from "./openshell-provider.ts";
@@ -477,7 +477,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     const resolved = await operator.getProviderCredential(
       current.workspace,
       current.name,
-      nativeCredentialKey(saved),
+      openShellSourceCredentialEnvironment(saved.id),
       signal,
     );
     const after = await this.deliveryWorkspace(namespace, saved, workspaceId, signal);
@@ -503,7 +503,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     signal.throwIfAborted();
     return this.oauth.withProvider(this.ownedRef(source), "ready", signal, async (current) => {
       const operationId = randomUUID();
-      const result = await current.manager.rotateProviderCredential(
+      const result = await current.client.rotateProviderCredential(
         current.workspace,
         current.name,
         current.key,
@@ -521,7 +521,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
   ): Promise<CredentialRefreshStatus> {
     signal.throwIfAborted();
     return this.oauth.withProvider(this.ownedRef(operation), "ready", signal, async (current) => {
-      const result = await current.manager.getProviderRefreshStatus(
+      const result = await current.client.getProviderRefreshStatus(
         current.workspace,
         current.name,
         current.key,

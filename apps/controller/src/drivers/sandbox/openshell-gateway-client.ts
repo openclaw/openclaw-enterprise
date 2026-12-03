@@ -184,7 +184,9 @@ export function openShellProfileEndpoint(endpoint: OpenShellProviderProfileEndpo
   };
 }
 
-export type OpenShellRefreshStrategy = "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_OAUTH2_REFRESH_TOKEN";
+export const OAUTH2_REFRESH_TOKEN_STRATEGY =
+  "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_OAUTH2_REFRESH_TOKEN";
+export type OpenShellRefreshStrategy = typeof OAUTH2_REFRESH_TOKEN_STRATEGY;
 
 /** Gateway-owned refresh for one profile credential; the token endpoint lives only here. */
 export interface OpenShellProfileCredentialRefresh {

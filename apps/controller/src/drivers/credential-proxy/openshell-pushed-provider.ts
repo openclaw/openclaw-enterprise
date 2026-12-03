@@ -14,8 +14,8 @@ import {
   MANAGED_BY,
   MANAGED_BY_LABEL,
   SOURCE_ID_LABEL,
+  openShellBearerProfile,
   openShellProviderName,
-  openShellStaticBearerProfile,
   openShellStaticBearerProfileVersion,
 } from "../../backends/openshell.ts";
 import {
@@ -97,7 +97,7 @@ function profileForSource(
   environment: string,
   name: string,
 ): OpenShellProviderProfile {
-  return openShellStaticBearerProfile({
+  return openShellBearerProfile({
     id: name,
     displayName: "OCC credential delivery",
     environment,

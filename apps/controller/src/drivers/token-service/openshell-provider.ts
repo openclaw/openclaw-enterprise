@@ -17,10 +17,10 @@ import {
   MANAGED_BY,
   MANAGED_BY_LABEL,
   SOURCE_ID_LABEL,
+  openShellBearerProfile,
   openShellOwnedBy,
   openShellProviderName,
   openShellSourceCredentialEnvironment,
-  openShellStaticBearerProfile,
   openShellStaticBearerProfileVersion,
   openShellWorkspaceName,
   ownedOpenShellWorkspace,
@@ -28,6 +28,7 @@ import {
 } from "../../backends/openshell.ts";
 import type {
   OpenShellGatewayClient,
+  OpenShellProfileCredentialRefresh,
   OpenShellProviderProfile,
   OpenShellProviderResponse,
   OpenShellStoredProviderProfile,
@@ -35,9 +36,8 @@ import type {
 
 import {
   checkRenewableProfile,
-  custodyClient,
-  nativeCredentialKey,
   nativeRefreshStatus,
+  requireRefreshSupport,
 } from "./openshell-refresh.ts";
 
 const namespaceLabel = "openclaw.dev/namespace-id";
@@ -140,12 +140,18 @@ export class OpenShellProviderStore {
     };
   }
 
-  profile(ref: CredentialSourceReference): OpenShellProviderProfile {
-    return openShellStaticBearerProfile({
+  profile(
+    ref: CredentialSourceReference,
+    refresh?: OpenShellProfileCredentialRefresh,
+  ): OpenShellProviderProfile {
+    return openShellBearerProfile({
       id: openShellProviderName(ref.id),
-      displayName: "OpenClaw Enterprise static credential",
+      displayName: refresh
+        ? "OpenClaw Enterprise renewable credential"
+        : "OpenClaw Enterprise static credential",
       environment: openShellSourceCredentialEnvironment(ref.id),
       annotations: this.labels(ref),
+      ...(refresh && { refresh }),
     });
   }
 
@@ -296,11 +302,12 @@ export class OpenShellProviderStore {
         ownershipConflict();
       }
       checkRenewableProfile(profile, source);
+      requireRefreshSupport(client);
       const status = nativeRefreshStatus(
-        await custodyClient(client).getProviderRefreshStatus(
+        await client.getProviderRefreshStatus(
           workspace,
           name,
-          nativeCredentialKey(source),
+          openShellSourceCredentialEnvironment(source.id),
           signal,
         ),
         source,

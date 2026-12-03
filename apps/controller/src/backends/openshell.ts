@@ -13,6 +13,7 @@ import {
   GrpcOpenShellGatewayClient,
   type OpenShellGatewayClient,
   type OpenShellGatewayClientOptions,
+  type OpenShellProfileCredentialRefresh,
   type OpenShellProviderProfile,
   type OpenShellProviderResponse,
   type OpenShellStoredProviderProfile,
@@ -289,16 +290,18 @@ export function isOpenShellProviderName(value: string): boolean {
   return OCC_PROVIDER_NAME.test(value);
 }
 
-export function openShellStaticBearerProfile({
+export function openShellBearerProfile({
   id,
   displayName,
   environment,
   annotations,
+  refresh,
 }: {
   readonly id: string;
   readonly displayName: string;
   readonly environment: string;
   readonly annotations: Readonly<Record<string, string>>;
+  readonly refresh?: OpenShellProfileCredentialRefresh;
 }): OpenShellProviderProfile {
   return {
     id,
@@ -311,9 +314,12 @@ export function openShellStaticBearerProfile({
         required: true,
         authStyle: "bearer",
         headerName: "authorization",
-        stablePlaceholder: true,
+        // Gateway renewal already preserves the placeholder. OpenShell rejects
+        // stablePlaceholder on credentials with Gateway-managed refresh.
+        ...(refresh ? { refresh } : { stablePlaceholder: true }),
       },
     ],
+    // Each Agent deployment grants its own destinations and executables.
     endpoints: [],
     binaries: [],
     inferenceCapable: false,

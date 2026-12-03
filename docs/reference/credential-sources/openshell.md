@@ -11,7 +11,9 @@ OCC stores the Source metadata and the identities of the Gateway objects it owns
 | [Codex device login](#oauth-accounts) | Enrollment with the built-in preset. Live renewal remains unverified.          |
 
 Use OCC TokenService for GitHub App Sources, public OAuth Clients and Templates
-that use MCP discovery. MCP requires a public address check on each token request.
+that use MCP discovery. OCC currently checks that an MCP-discovered token endpoint
+resolves only to public addresses on each token request. The Gateway resolves the
+host independently during renewal and cannot apply that check.
 See [current support](../credential-sources.md#implementation-status) for Agent
 and Plugin limits.
 
