@@ -4014,6 +4014,10 @@ test(
         // withdrawal's outcome; an expired delivery fails the revision as the unblocked pass does.
         const maintenanceQueue = new PostgresWorkQueue(pool);
         const boxCompute = box.drivers.computeDriver as KubernetesComputeDriver;
+        // The real read still answers while the withdrawal blocks every push.
+        assert.deepEqual(await boxCompute.observeCredentialDeployment(revision, subtest.signal), {
+          state: "ready",
+        });
         const maintainBehindWithdrawal = async (
           name: string,
           observe: () => ReturnType<KubernetesComputeDriver["observeCredentialDeployment"]>,
