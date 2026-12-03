@@ -3392,7 +3392,7 @@ test(
       assert.equal(patched.statusCode, 200, patched.body);
     };
 
-    // Repository metadata must stay public even when curl matches the exact direct request.
+    // Repository metadata must stay public when a direct request names the same destination.
     await bindDirect("/repos/org-b/app");
     const collision = await tightened.request("POST", `${secondPath}/deploy`, {});
     assert.equal(collision.statusCode, 409, collision.body);

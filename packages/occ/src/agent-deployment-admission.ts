@@ -843,8 +843,16 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         }
       }
       // Deduplicating the network policy would erase the public request's distinct role.
+      // Compare destinations only: a direct route names every executable, a public one names one.
       for (const { owner, request } of publicRequests) {
-        if (allowedNetworkRequests.some((direct) => isDeepStrictEqual(direct, request))) {
+        if (
+          allowedNetworkRequests.some(
+            (direct) =>
+              direct.host.toLowerCase() === request.host.toLowerCase() &&
+              isDeepStrictEqual(direct.ports, request.ports) &&
+              isDeepStrictEqual(direct.requestPolicy, request.requestPolicy),
+          )
+        ) {
           throw new ResourceStateConflictError(
             `A public ${owner} request cannot receive a direct credential.`,
           );
