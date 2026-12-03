@@ -295,11 +295,14 @@ export function createToolAudit(
               revisionId,
               call.identity.sessionId,
               call.identity.turnId,
+              call.identity.messageId ?? "",
               call.identity.toolCallId,
               call.identity.toolName,
               approvalId,
               reviewerType,
               decision,
+              reviewerType === "auto" ? (reviewTrigger ?? "") : "",
+              reviewerType === "human" && isReference(reviewerId) ? reviewerId : "",
             ),
           }
         : {}),
@@ -358,8 +361,10 @@ export function createToolAudit(
         revisionId,
         identity.sessionId,
         identity.turnId,
+        identity.messageId ?? "",
         identity.toolCallId,
         identity.toolName,
+        observedBy,
       ),
       occurredAt,
     };
@@ -517,9 +522,11 @@ export function createToolAudit(
         revisionId,
         call.identity.sessionId,
         call.identity.turnId,
+        call.identity.messageId ?? "",
         call.identity.toolCallId,
         call.identity.toolName,
         data.attemptId,
+        started ? "" : data.outcome,
       ),
       ...call.identity,
       observedBy: "runtime",
@@ -629,6 +636,7 @@ export function createToolAudit(
               revisionId,
               call.identity.sessionId,
               call.identity.turnId,
+              call.identity.messageId ?? "",
               call.identity.toolCallId,
               call.identity.toolName,
               attemptId,
@@ -725,6 +733,10 @@ export function createToolAudit(
       }
       call.completed = true;
       const outcome = diagnosticOutcome(event);
+      const finalOutcome =
+        sink.source === "openclaw" && call.identity.toolName === "exec" && outcome === "succeeded"
+          ? "unknown"
+          : outcome;
       sink.emit({
         action: "openclaw.runtime.tool_attempt.completed",
         eventId: stableId(
@@ -732,19 +744,18 @@ export function createToolAudit(
           revisionId,
           call.identity.sessionId,
           call.identity.turnId,
+          call.identity.messageId ?? "",
           call.identity.toolCallId,
           call.identity.toolName,
           attemptId,
+          finalOutcome,
         ),
         ...call.identity,
         observedBy: "runtime",
         occurredAt,
         attemptId,
         // The OpenClaw exec wrapper can return approval-pending or a live process.
-        outcome:
-          sink.source === "openclaw" && call.identity.toolName === "exec" && outcome === "succeeded"
-            ? "unknown"
-            : outcome,
+        outcome: finalOutcome,
       });
     },
   };

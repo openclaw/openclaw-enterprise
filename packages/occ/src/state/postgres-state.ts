@@ -1368,7 +1368,11 @@ function auditDetails(event: AuditEvent): Record<string, unknown> | undefined {
   return Object.keys(details).length > 0 ? details : undefined;
 }
 
-async function appendAuditRow(client: PostgresQueryClient, event: AuditEvent) {
+async function appendAuditRow(
+  client: PostgresQueryClient,
+  event: AuditEvent,
+  matchOccurredAt = true,
+) {
   const details = auditDetails(event);
   const values = [
     event.id,
@@ -1402,14 +1406,26 @@ async function appendAuditRow(client: PostgresQueryClient, event: AuditEvent) {
       : new AuditAppendUnavailableError();
   }
   if (inserted.rowCount === 0) {
-    const sameEvent = await client.query(
-      `SELECT id FROM occ.audit_events
-       WHERE id = $1 AND occurred_at = $2::timestamptz AND kind = $3
-         AND actor_id = $4 AND action = $5 AND namespace_id IS NOT DISTINCT FROM $6
-         AND resource_kind = $7 AND resource_id = $8 AND outcome = $9
-         AND details IS NOT DISTINCT FROM $10::jsonb`,
-      values,
-    );
+    // Runtime producers with deterministic eventIds can re-emit identical evidence with
+    // a new wall-clock occurredAt after a restart. Keep the original occurred_at immutable
+    // and accept only when every non-timestamp evidence field matches exactly.
+    const sameEvent = matchOccurredAt
+      ? await client.query(
+          `SELECT id FROM occ.audit_events
+           WHERE id = $1 AND occurred_at = $2::timestamptz AND kind = $3
+             AND actor_id = $4 AND action = $5 AND namespace_id IS NOT DISTINCT FROM $6
+             AND resource_kind = $7 AND resource_id = $8 AND outcome = $9
+             AND details IS NOT DISTINCT FROM $10::jsonb`,
+          values,
+        )
+      : await client.query(
+          `SELECT id FROM occ.audit_events
+           WHERE id = $1 AND kind = $2 AND actor_id = $3 AND action = $4
+             AND namespace_id IS NOT DISTINCT FROM $5 AND resource_kind = $6
+             AND resource_id = $7 AND outcome = $8
+             AND details IS NOT DISTINCT FROM $9::jsonb`,
+          [values[0], ...values.slice(2)],
+        );
     if (sameEvent.rowCount !== 1) {
       throw new ResourceConflictError("The audit event ID already identifies different evidence.");
     }
@@ -2478,6 +2494,21 @@ export class PostgresPlatformState implements PlatformStateStore {
     });
   }
 
+  private async appendRuntimeAuditRowInTransaction(
+    unit: PlatformUnitOfWork,
+    event: AuditEvent,
+  ): Promise<void> {
+    const context = this.contexts.get(unit);
+    if (context === undefined) {
+      throw new DependencyUnavailableError("The platform transaction is unavailable.");
+    }
+    await this.requireInstallation(context, event.installationId);
+    if (event.resource.namespaceId !== event.namespaceId) {
+      throw new ScopeViolationError("The audit event and resource scopes do not match.");
+    }
+    await context.lifetime.run(() => appendAuditRow(context.client, event, false));
+  }
+
   private async appendRuntimeAuditEvidence(
     unit: PlatformUnitOfWork,
     row: PostgresRow,
@@ -2487,7 +2518,8 @@ export class PostgresPlatformState implements PlatformStateStore {
     if (installation === undefined) {
       throw new ScopeViolationError("A runtime audit event requires an Installation.");
     }
-    await unit.audit.append(
+    await this.appendRuntimeAuditRowInTransaction(
+      unit,
       build(installation.id, {
         namespaceId: text(row, "namespace_id"),
         agentId: text(row, "agent_id"),

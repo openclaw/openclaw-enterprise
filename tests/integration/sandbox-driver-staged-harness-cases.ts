@@ -70,7 +70,7 @@ import {
 } from "./sandbox-driver-startup-orchestration.ts";
 import { workspaceGatewayClient } from "./sandbox-workspace-gateway-fixture.ts";
 
-const SANDBOX_FIXTURE_ID = "11111111-1111-4111-8111-111111111111";
+const SANDBOX_FIXTURE_ID = "11111111-1111-4111-8a11-11111111111a";
 
 export async function verifyStagedModelPolicyObservation(
   t: TestContext,
