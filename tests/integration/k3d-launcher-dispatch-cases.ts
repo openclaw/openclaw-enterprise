@@ -210,6 +210,7 @@ exit 1
 exit 1
 `,
     );
+    await writeCommand(noDockerBin, "docker", "exit 1\n");
     await writeCommand(noDockerBin, "podman-compose", "exit 0\n");
     await writeCommand(noDockerBin, "k3d", "exit 0\n");
     await writeCommand(noDockerBin, "kubectl", "exit 0\n");
