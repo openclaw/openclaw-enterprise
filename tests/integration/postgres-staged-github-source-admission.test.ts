@@ -52,6 +52,7 @@ import {
 import {
   ActivationPendingError,
   OpenClawController,
+  PostgresWorkQueue,
   ResourceStateConflictError,
 } from "../../packages/occ/src/index.ts";
 import { repositoryRemovalWorkKey } from "../../packages/occ/src/repository-withdrawal.ts";
@@ -3513,6 +3514,10 @@ const boxGitCases = [
     "Strands Box keeps a released revision active when Git rotation starts after maintenance preparation",
     { kind: "rotation", during: "activation", reason: "REVISION_FINALIZATION_INCOMPLETE" },
   ],
+  [
+    "Strands Box with Repository access reads only the delivery status behind a pending withdrawal",
+    { kind: "withdrawal" },
+  ],
 ] as const;
 
 for (const [name, scenario] of boxGitCases) {
@@ -3953,6 +3958,81 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         maxAttempts: 5,
         emit() {},
       });
+      if (scenario.kind === "withdrawal") {
+        // Box drops a withdrawn binding only at Stop. Until then the repository authority check
+        // refuses maintenance; the status read runs first and only an expired delivery ends it.
+        const compute = active.runtime.computeDriver;
+        assert.ok(compute instanceof KubernetesComputeDriver);
+        const prefix = `agent_revision:${revisionId}:`;
+        const maintenanceKey = async () => {
+          const due = await pool.query<{ idempotency_key: string }>(
+            `UPDATE occ.controller_work SET available_at=clock_timestamp()
+             WHERE namespace_id=$1 AND revision_id=$2
+               AND starts_with(idempotency_key,$3) AND state='queued'
+             RETURNING idempotency_key`,
+            [namespaceId, revisionId, `${prefix}maintenance:`],
+          );
+          assert.equal(due.rowCount, 1);
+          return due.rows[0]!.idempotency_key;
+        };
+        const queue = new PostgresWorkQueue(pool);
+        const maintain = async (
+          observe: () => ReturnType<KubernetesComputeDriver["observeCredentialDeployment"]>,
+          code: string,
+        ) => {
+          const since = Date.now();
+          const observed = t.mock.method(compute, "observeCredentialDeployment", observe);
+          const prepare = t.mock.method(compute, "prepareRevision");
+          try {
+            const key = await maintenanceKey();
+            const attempt = await waitFor(`maintenance behind the withdrawal (${code})`, async () => {
+              const found = observed.mock.callCount() > 0 && (await queue.findWorkAttempt(key));
+              return found && found.at.getTime() >= since ? found : undefined;
+            });
+            assert.equal(attempt.code, code);
+            assert.ok(observed.mock.calls.every(({ arguments: [read] }) => read.id === revisionId));
+            assert.equal(prepare.mock.callCount(), 0);
+            return state.read((view) => view.operations.findWork(key));
+          } finally {
+            observed.mock.restore();
+            prepare.mock.restore();
+          }
+        };
+        try {
+          await worker.start();
+          const initial = await waitFor("the initial release", async () => {
+            const work = await state.read((view) => view.operations.findWork(`${prefix}reconcile`));
+            return work && work.state !== "queued" && work.state !== "claimed" ? work : undefined;
+          });
+          assert.equal(initial.state, "succeeded", initial.reasonCode ?? "initial release");
+          await pool.query(
+            `INSERT INTO occ.credential_withdrawals
+               (namespace_id, agent_id, revision_id, credential_source_id, state, requested_by, requested_at)
+             VALUES ($1, $2, $3, $4, 'pending', $5, now())`,
+            [namespaceId, agentId, revisionId, sourceId, principal.id],
+          );
+          // A still-valid token and an unavailable status keep today's refusal.
+          for (const observe of [
+            async () => ({ state: "pending" as const }),
+            async () => {
+              throw new Error("status unavailable");
+            },
+          ]) {
+            const work = await maintain(observe, "DEPENDENCY_UNAVAILABLE");
+            assert.notEqual(work?.state, "failed_permanent");
+          }
+          // An expired delivery ends the revision as the unblocked pass does.
+          const expired = await maintain(
+            async () => ({ state: "failed" as const, code: "CREDENTIAL_SOURCE_VERSION_CHANGED" }),
+            "CREDENTIAL_SOURCE_VERSION_CHANGED",
+          );
+          assert.equal(expired?.state, "failed_permanent");
+          assert.equal(expired.reasonCode, "CREDENTIAL_SOURCE_VERSION_CHANGED");
+        } finally {
+          await worker.stop();
+        }
+        return;
+      }
       if (scenario.kind === "rotation") {
         const proxy = active.boxed.selectedDriver("credential_proxy_delivery");
         assert.ok(proxy instanceof StrandsBoxCredentialProxyDriver);
