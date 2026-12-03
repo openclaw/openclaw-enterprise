@@ -860,7 +860,10 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         // The Installation ceiling must still list each model host and port, for any executable.
         modelNetwork.every((request) =>
           dependencies.sandboxNetworkPolicyCeiling.some((entry) =>
-            sandboxNetworkGrantsWithinCeiling([{ ...request, binary: entry.binary }], [entry]),
+            sandboxNetworkGrantsWithinCeiling(
+              [{ binary: entry.binary, host: request.host, ports: request.ports }],
+              [entry],
+            ),
           ),
         ) &&
         dependencies.supportsCredentialDeployment?.({
