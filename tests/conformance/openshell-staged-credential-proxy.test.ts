@@ -14,6 +14,7 @@ import {
   openShellRepositorySourceCeiling,
   prepareOpenShellRepositorySource,
   resolveOpenShellRepositoryBinding,
+  stagedRepositoryRequestsApproved,
 } from "../../apps/controller/src/composition/openshell-credential-admission.ts";
 import { frozenRepositoryRequestsApproved } from "../../apps/controller/src/drivers/credential-proxy/openshell/repository-requests.ts";
 import { restrictRepositoryPullRequestCreation } from "../../apps/controller/src/drivers/repo/access/delivery.ts";
@@ -3561,7 +3562,7 @@ test("the Worker re-admits a retained repository revision by destination, not by
   );
 });
 
-async function checkRepositoryAuthority(t: TestContext, retained: boolean) {
+async function repositoryDelivery(t: TestContext, retained = false) {
   const f = await fixture(t);
   const grants = [
     { repository: "fixture/repository", access: "read" },
@@ -3663,6 +3664,113 @@ async function checkRepositoryAuthority(t: TestContext, retained: boolean) {
     // effective Repository binding after optional Plugin withdrawal.
     injectionPolicies: [repositoryInjection, pluginInjection],
   };
+  return {
+    f,
+    grants,
+    publish,
+    requests,
+    repository,
+    repositoryInjection,
+    optionalPlugin,
+    pluginRequest,
+    pluginInjection,
+    baseline,
+    context,
+    input,
+    resolutions: () => resolutions,
+  };
+}
+
+async function nativeRepositoryDelivery(t: TestContext) {
+  const delivery = await repositoryDelivery(t);
+  const { f, repository, optionalPlugin } = delivery;
+  const proxy = f.createProxy("openshell/token-service");
+
+  // These Providers already belong to the Source owner.
+  for (const binding of [repository, optionalPlugin]) {
+    const name = openShellProviderName(binding.sourceRef.id);
+    const provider = {
+      metadata: {
+        name,
+        id: randomUUID(),
+        workspace: namespace.name,
+        resource_version: "3",
+        labels: {},
+      },
+      type: name,
+      profile_workspace: namespace.name,
+      config: {},
+    };
+    f.state.additionalProviders.set(name, provider);
+  }
+  proxy.bindNativeSourceResolver(async (ref: CredentialSourceReference) => {
+    const name = openShellProviderName(ref.id);
+    const { metadata } = f.state.additionalProviders.get(name)!;
+    return {
+      name,
+      id: metadata.id,
+      workspace: namespace.name,
+      workspaceId: "workspace-id",
+      resourceVersion: metadata.resource_version,
+      profileVersion: "1",
+    };
+  });
+  assert.ok(f.state.policyStatus);
+  const initial = record(f.state.policyStatus.revision);
+  initial.status = "POLICY_STATUS_LOADED";
+  f.state.policyStatus.active_version = 1;
+  return { ...delivery, proxy };
+}
+
+test("the OpenShell Proxy binds Git and PR routes to the native GitHub Provider without reading a token", async (t) => {
+  const { f, proxy, repository, optionalPlugin, pluginInjection, context, input, resolutions } =
+    await nativeRepositoryDelivery(t);
+  // Keep the plugin attached too, so composing the repository policy must preserve its native name.
+  const configured = await proxy.configureDeployment(context, {
+    ...input,
+    bindings: [
+      ...input.bindings,
+      { binding: optionalPlugin, resolveCredential: f.suppliedBinding.resolveCredential },
+    ],
+  });
+  assert.equal(resolutions(), 0);
+  assert.equal(f.resolutions(), 0);
+  assert.equal(f.state.creates.length, 0);
+  const git = openShellProviderName(repository.sourceRef.id);
+  const plugin = openShellProviderName(optionalPlugin.sourceRef.id);
+  assert.deepEqual(f.sandbox.spec.providers, [git, plugin]);
+  assert.deepEqual(configured.credentialProjections[0], {
+    bindingRef: "repository",
+    environment: "GITHUB_TOKEN",
+    placeholder: { kind: "runtime" },
+  });
+  const endpoints = Object.values(record(f.sandbox.spec.policy!.network_policies)).flatMap(
+    (rule) => record(rule).endpoints as Wire[],
+  );
+  const forHost = (host: string) => endpoints.filter((endpoint) => endpoint.host === host);
+  const github = forHost("github.com");
+  assert.ok(github.length > 0);
+  assert.ok(github.every((endpoint) => record(endpoint.credential_binding).provider === git));
+  assert.ok(
+    !github.some((endpoint) => endpoint.path === "/fixture/repository.git/git-receive-pack"),
+  );
+  assert.deepEqual(
+    forHost("api.github.com").map((endpoint) => [
+      endpoint.path,
+      record(endpoint.credential_binding).provider,
+    ]),
+    [["/repos/fixture/write/pulls", git]],
+  );
+  assert.deepEqual(
+    forHost(pluginInjection.allowedRequests[0]!.host).map(
+      (endpoint) => record(endpoint.credential_binding).provider,
+    ),
+    [plugin],
+  );
+});
+
+test("OpenShell requires Git and pull request endpoint paths to match the admitted route", async (t) => {
+  const { publish, repository, context } = await repositoryDelivery(t);
   // The endpoint written to OpenShell must agree with the admitted POST, even
   // when the inner method and path already match.
   const publicationPath = publish.requestPolicy!.path;
@@ -3744,6 +3852,24 @@ async function checkRepositoryAuthority(t: TestContext, retained: boolean) {
       }
     }
   }
+});
+
+async function checkRepositoryAuthority(t: TestContext, retained: boolean) {
+  const {
+    f,
+    grants,
+    publish,
+    requests,
+    repository,
+    repositoryInjection,
+    optionalPlugin,
+    pluginRequest,
+    pluginInjection,
+    baseline,
+    context,
+    input,
+    resolutions,
+  } = await repositoryDelivery(t, retained);
   // A generic allow at the same GitHub destination would bypass the saved Repo grant.
   const overlapping = {
     ...context,
@@ -3845,6 +3971,7 @@ async function checkRepositoryAuthority(t: TestContext, retained: boolean) {
   );
   const configure = () => f.proxy.configureDeployment(context, input);
   const pending = { name: ActivationPendingError.name, code: "CREDENTIAL_ACTIVATION_PENDING" };
+  assert.ok(f.state.policyStatus);
   const initial = record(f.state.policyStatus.revision);
   // A pending revision must still contain one of the approved policies.
   initial.policy = {
@@ -3861,7 +3988,7 @@ async function checkRepositoryAuthority(t: TestContext, retained: boolean) {
   // Stock OpenShell reports the initial idle policy before it has an active version.
   initial.status = "POLICY_STATUS_PENDING";
   await assert.rejects(configure, pending);
-  assert.equal(resolutions, 0);
+  assert.equal(resolutions(), 0);
   assert.equal(f.state.profile, undefined);
   assert.equal(f.state.creates.length, 0);
   assert.equal(f.state.attaches.length, 0);
@@ -3872,7 +3999,7 @@ async function checkRepositoryAuthority(t: TestContext, retained: boolean) {
   assert.deepEqual(configured.credentialProjections, [
     { bindingRef: "repository", environment: "GITHUB_TOKEN", placeholder: { kind: "runtime" } },
   ]);
-  assert.equal(resolutions, 1);
+  assert.equal(resolutions(), 1);
   assert.equal(f.state.policyUpdates.length, 1);
   // The combined policy now exists at v2 while v1 is still active on the same Sandbox.
   const combined = record(f.state.policyStatus.revision);
@@ -3884,7 +4011,7 @@ async function checkRepositoryAuthority(t: TestContext, retained: boolean) {
   await assert.rejects(configure, pending);
   f.state.policyStatus.active_version = 2;
   assert.deepEqual(await configure(), configured);
-  assert.equal(resolutions, 1);
+  assert.equal(resolutions(), 1);
   assert.equal(f.state.creates.length, 1);
   assert.equal(f.state.attaches.length, 1);
   assert.equal(f.state.updates.length, 0);
@@ -3895,7 +4022,7 @@ async function checkRepositoryAuthority(t: TestContext, retained: boolean) {
   f.state.provider = undefined;
   f.state.providerStatus = undefined;
   await f.proxy.configureDeployment(context, input);
-  assert.equal(resolutions, 2);
+  assert.equal(resolutions(), 2);
   assert.equal(f.state.creates.length, 2);
   assert.ok(record(f.sandbox.spec.policy!.network_policies).baseline);
   const source = structuredClone(f.sandbox.spec.policy!);
@@ -4233,7 +4360,7 @@ async function checkRepositoryAuthority(t: TestContext, retained: boolean) {
     injectionPolicies: [peerInjection, pluginInjection],
   });
   const sharedProvider = f.state.provider!.metadata.name;
-  assert.equal(resolutions, 2, "a peer must reuse the Source Provider without resolving again");
+  assert.equal(resolutions(), 2, "a peer must reuse the Source Provider without resolving again");
   assert.equal(f.state.creates.length, 2);
   assert.deepEqual(peer.spec.providers, [sharedProvider]);
   assert.deepEqual(record(f.state.policyStatus.revision).policy, peer.spec.policy);
@@ -4488,6 +4615,50 @@ test("OpenShell GitHub App Source admission requires exact repository sets and n
     { repository: "fixture/first", access: "read" as const },
     { repository: "fixture/second", access: "write" as const },
   ];
+  // The shared token still needs pull_requests:write for the first repository.
+  // Removing publication from only the second must invalidate its frozen binding
+  // even though the Source's aggregate permissions and Git access did not change.
+  const narrowed: GitHubRepositoryRegistry = {
+    ...registry,
+    repositories: registry.repositories.map((entry) =>
+      entry.repositoryRef !== "second"
+        ? entry
+        : {
+            ...entry,
+            namespaces: entry.namespaces.map((policy) => ({
+              ...policy,
+              apiLimits: { issues: "read", pull_requests: "none" },
+            })),
+          },
+    ),
+  };
+  const selection = {
+    namespaceId,
+    source: twoRepoSource,
+    bindings: [firstBinding, secondBinding],
+    grants: writeGrants,
+    ceiling,
+  };
+  assert.ok(admitOpenShellRepositoryCredentials(registry, selection));
+  assert.equal(admitOpenShellRepositoryCredentials(narrowed, selection), undefined);
+  const replacement = resolveGitHubRepositoryBinding(narrowed, {
+    namespaceId,
+    repositoryRef: "second",
+    profile: "github-repository",
+  });
+  const current = admitOpenShellRepositoryCredentials(narrowed, {
+    ...selection,
+    bindings: [firstBinding, replacement],
+  });
+  assert.ok(current);
+  assert.equal(
+    current.credentialRequests.some(
+      ({ host, requestPolicy }) =>
+        host === "api.github.com" && requestPolicy?.path === "/repos/fixture/second/pulls",
+    ),
+    false,
+  );
+
   const stagedRevision = {
     namespaceId,
     harnessAuth: {
@@ -5503,6 +5674,7 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string) 
     requestPolicy: { type: "http", method: "GET", path: "/user" },
   };
   const authorization = { header: "authorization" as const };
+  const gitRules = repoRequests.map((item) => ({ ...item, presentation: authorization }));
   const directRule = { ...directRequest, presentation: authorization };
   const baselineRule = {
     name: "baseline",
@@ -5538,13 +5710,51 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string) 
           injection,
           {
             bindingRef: repository.bindingRef,
-            allowedRequests: repoRequests.map((item) => ({ ...item, presentation: authorization })),
+            allowedRequests: gitRules,
           },
           { bindingRef: directBinding.bindingRef, allowedRequests: [directRule] },
         ],
       },
     },
   };
+
+  // A direct Source can also use github.com itself. Git revalidation must distinguish
+  // its exact request from an extra network grant or a route into the repository.
+  const policy = context.revision.credentialDeployment!;
+  const approved = (candidate: typeof policy, rules = gitRules) =>
+    stagedRepositoryRequestsApproved(candidate, repository.bindingRef, rules);
+  const withDirectPath = (path: string) => {
+    const route: DeploymentRequestMatch = {
+      ...directRequest,
+      host: "github.com",
+      requestPolicy: { type: "http", method: "GET", path },
+    };
+    return {
+      ...policy,
+      networkAccessPolicy: { allowed: [request, ...repoRequests, metadata, route] },
+      injectionPolicies: policy.injectionPolicies.map((entry) =>
+        entry.bindingRef === directBinding.bindingRef
+          ? { ...entry, allowedRequests: [{ ...route, presentation: authorization }] }
+          : entry,
+      ),
+    };
+  };
+  const disjoint = withDirectPath("/user");
+  assert.equal(approved(disjoint), true);
+  assert.equal(approved(withDirectPath("/fixture/write.git/**")), false, "overlaps Git");
+  assert.equal(
+    approved({ ...disjoint, injectionPolicies: policy.injectionPolicies }),
+    false,
+    "unbound route",
+  );
+  assert.equal(
+    approved(
+      disjoint,
+      gitRules.filter(({ host }) => host === "github.com"),
+    ),
+    false,
+    "lost PR access",
+  );
 
   // openShellRepositoryDeploymentPolicy allows api.github.com:443 addition replaced by directBinding,
   // including when active routes only retain repository (after directBinding withdrawal), while

@@ -26,6 +26,10 @@ export function readCredentialSourceMetadata(
 ): CredentialSourceSummary | null {
   const data = responseFields(value);
   const ref = responseFields(data.ref);
+  const { state } = data;
+  if (state !== "ready" && state !== "registering" && state !== "deleting") {
+    return null;
+  }
   if (
     typeof data.id !== "string" ||
     !data.id ||
@@ -36,9 +40,7 @@ export function readCredentialSourceMetadata(
       data.type !== "oauth2-refresh-token" &&
       data.type !== "github-app-installation") ||
     Object.hasOwn(data, "ownerCapability") ||
-    (data.state !== "ready" &&
-      data.state !== "deleting" &&
-      !(data.type === "oauth2-refresh-token" && data.state === "registering")) ||
+    (data.type === "static" && state === "registering") ||
     typeof data.createdAt !== "string" ||
     !data.createdAt ||
     ref.kind !== "credential_source" ||
@@ -60,14 +62,14 @@ export function readCredentialSourceMetadata(
   const refresh = responseFields(responseFields(data.status).refresh);
   const reconnectRequired =
     data.type === "oauth2-refresh-token" &&
-    data.state === "ready" &&
+    state === "ready" &&
     refresh.recoveryAction === "reauthorize";
   return {
     id: data.id,
     namespaceId,
     name: data.name,
     type: data.type,
-    state: data.state,
+    state,
     ...(reconnectRequired ? { reconnectRequired: true as const } : {}),
     createdAt: data.createdAt,
     ref: { kind: "credential_source", namespaceId, id: data.id },
