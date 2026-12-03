@@ -3970,7 +3970,25 @@ test(
           true,
         );
 
-        // IAM revocation immediately blocks direct OAuth renewal with Worker offline.
+        // IAM revocation on the pushed Source immediately blocks direct OAuth renewal with Worker
+        // offline, whereas revoking operate on an unrelated static binding leaves renewal allowed.
+        const stripeRef = {
+          kind: "credential_source" as const,
+          namespaceId,
+          id: stripeSource.id,
+        };
+        await withRevokedSourceAccess(
+          box.controller.selectedDriver("iam"),
+          revision.servicePrincipalId,
+          stripeRef,
+          async () => {
+            assert.equal(
+              await renewalAuthorizer!(linearRef, directBoxAgent.id, revision.id, subtest.signal),
+              true,
+              "losing operate on an unrelated static binding must not block rotating OAuth renewal",
+            );
+          },
+        );
         await withRevokedSourceAccess(
           box.controller.selectedDriver("iam"),
           revision.servicePrincipalId,

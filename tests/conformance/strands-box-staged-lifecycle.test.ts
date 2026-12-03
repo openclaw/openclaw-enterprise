@@ -2660,7 +2660,7 @@ test("staged Box accepts a 64 KiB refresh and keeps it when renewal grows by one
   assert.deepEqual(secret(), retained);
 });
 
-test("Strands Box renewal authorizer denies direct OAuth renewal when a pending finite repository withdrawal exists on the same Pod", async (t) => {
+async function createBoxRenewalAuthorizerFixture(t: TestContext) {
   const installationId = "ins_" + randomUUID();
   const installation = {
     id: installationId,
@@ -2986,6 +2986,8 @@ test("Strands Box renewal authorizer denies direct OAuth renewal when a pending 
       },
     ],
   });
+  const deniedSourceIds = new Set<string>();
+  const checkedResourceIds: string[] = [];
   controller.installDriver(
     new InstalledDriver(
       { id: "allow-iam", implementation: "test/iam", configuration: {} },
@@ -2998,11 +3000,23 @@ test("Strands Box renewal authorizer denies direct OAuth renewal when a pending 
             async lookupIdentity() {
               return undefined;
             },
-            async authorize() {
+            async authorize(request) {
+              if (
+                request.action === "operate" &&
+                request.resource.kind === "credential_source" &&
+                request.resource.id !== undefined
+              ) {
+                checkedResourceIds.push(request.resource.id);
+              }
+              const denied =
+                request.action === "operate" &&
+                request.resource.kind === "credential_source" &&
+                request.resource.id !== undefined &&
+                deniedSourceIds.has(request.resource.id);
               return {
                 driverId: "allow-iam",
-                allowed: true,
-                reason: "test",
+                allowed: !denied,
+                reason: denied ? "revoked" : "test",
                 evidence: { groupIds: [], bindingIds: [], roleIds: [], restrictionIds: [] },
               };
             },
@@ -3021,7 +3035,25 @@ test("Strands Box renewal authorizer denies direct OAuth renewal when a pending 
   const [authorize] = renewalBinding.mock.calls[0]!.arguments;
   renewalBinding.mock.restore();
 
-  const oauthRef = { kind: "credential_source" as const, namespaceId, id: oauthSourceId };
+  return {
+    authorize,
+    store,
+    namespaceId,
+    agentId,
+    revisionId,
+    modelSourceId,
+    githubSourceId,
+    oauthSourceId,
+    deniedSourceIds,
+    checkedResourceIds,
+    oauthRef: { kind: "credential_source" as const, namespaceId, id: oauthSourceId },
+  };
+}
+
+test("Strands Box renewal authorizer denies direct OAuth renewal when a pending finite repository withdrawal exists on the same Pod", async (t) => {
+  const { authorize, store, namespaceId, agentId, revisionId, oauthRef } =
+    await createBoxRenewalAuthorizerFixture(t);
+
   assert.equal(
     await authorize(oauthRef, agentId, revisionId, t.signal),
     true,
@@ -3038,5 +3070,74 @@ test("Strands Box renewal authorizer denies direct OAuth renewal when a pending 
     await authorize(oauthRef, agentId, revisionId, t.signal),
     false,
     "pending finite repository withdrawal on the same Pod must deny direct OAuth renewal",
+  );
+});
+
+test("Strands Box renewal authorizer checks credential_source:operate on the pushed Source while keeping revision-wide withdrawal refusal", async (t) => {
+  const {
+    authorize,
+    store,
+    namespaceId,
+    agentId,
+    revisionId,
+    modelSourceId,
+    githubSourceId,
+    oauthSourceId,
+    deniedSourceIds,
+    checkedResourceIds,
+    oauthRef,
+  } = await createBoxRenewalAuthorizerFixture(t);
+
+  // (a) Losing credential_source:operate on unrelated bound Sources does not block rotating renewal.
+  deniedSourceIds.add(modelSourceId);
+  deniedSourceIds.add(githubSourceId);
+  checkedResourceIds.length = 0;
+  assert.equal(
+    await authorize(oauthRef, agentId, revisionId, t.signal),
+    true,
+    "losing operate on unrelated bound Sources must not block direct OAuth renewal",
+  );
+  assert.deepEqual(checkedResourceIds, [oauthSourceId]);
+
+  // (b) Losing credential_source:operate on the pushed Source refuses renewal.
+  deniedSourceIds.clear();
+  deniedSourceIds.add(oauthSourceId);
+  assert.equal(
+    await authorize(oauthRef, agentId, revisionId, t.signal),
+    false,
+    "losing operate on the pushed Source must refuse renewal",
+  );
+  deniedSourceIds.clear();
+
+  // An unbound Source is refused before IAM authorization.
+  checkedResourceIds.length = 0;
+  assert.equal(
+    await authorize(
+      { kind: "credential_source", namespaceId, id: "cs_" + randomUUID() },
+      agentId,
+      revisionId,
+      t.signal,
+    ),
+    false,
+    "unbound Source must be refused",
+  );
+  assert.deepEqual(checkedResourceIds, []);
+
+  // (c) A pending withdrawal on ANY bound Source on the revision still refuses renewal.
+  await store.transact((unit) =>
+    unit.credentialSources.requestCredentialWithdrawal({
+      namespaceId,
+      agentId,
+      revisionId,
+      credentialSourceId: modelSourceId,
+      state: "pending",
+      requestedBy: "operator",
+      requestedAt: new Date().toISOString(),
+    }),
+  );
+  assert.equal(
+    await authorize(oauthRef, agentId, revisionId, t.signal),
+    false,
+    "a pending withdrawal on another bound Source on the revision must still refuse renewal",
   );
 });

@@ -1,8 +1,15 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
-import { parseAgentCredentialSources } from "../../packages/occ/src/agent-credential-access.ts";
-import { AgentCredentialSourceBindingError } from "../../packages/occ/src/errors.ts";
+import {
+  createAgentCredentialAccess,
+  parseAgentCredentialSources,
+} from "../../packages/occ/src/agent-credential-access.ts";
+import { createControllerAuthority } from "../../packages/occ/src/controller-authority.ts";
+import {
+  AgentCredentialSourceBindingError,
+  ResourceStateConflictError,
+} from "../../packages/occ/src/errors.ts";
 import {
   credentialSourcesMatch,
   InMemoryPlatformState,
@@ -354,4 +361,177 @@ test("credentialSourcesMatch requires exact bidirectional direct sourceId and en
     ],
   };
   assert.equal(credentialSourcesMatch(envOnModel, baseRevision), false);
+});
+
+test("qualifyAssociatedTemplate uses the direct label for an unconfigured OAuth consent version", async () => {
+  const state = new InMemoryPlatformState();
+  const installationId = `ins_${randomUUID()}`;
+  const namespaceId = `ns_${randomUUID()}`;
+  const templateId = `ctp_${randomUUID()}`;
+  const sourceId = `cs_${randomUUID()}`;
+  const oauthClientId = `ccr_${randomUUID()}`;
+  const instanceId = randomUUID();
+  const now = new Date().toISOString();
+  const baseVersion = {
+    templateId,
+    mode: "manual" as const,
+    issuer: "https://auth.partner.example",
+    authorizationUrl: "https://auth.partner.example/authorize",
+    tokenUrl: "https://auth.partner.example/token",
+    scopes: ["read"],
+    authorizationParameters: {},
+    destinations: [
+      { host: "api.partner.example", port: 443, path: "/v1/**", methods: ["GET" as const] },
+    ],
+    useSharedCallback: false,
+    createdAt: now,
+  };
+
+  await state.transact(async (unit) => {
+    await unit.installations.createInstallation({
+      id: installationId,
+      name: "direct-label-test",
+      createdAt: now,
+    });
+    await unit.installations.selectTokenServiceInstance({
+      id: instanceId,
+      driverId: "occ",
+      storeIdentity: "occ:test",
+    });
+    await unit.namespaces.createNamespace({
+      id: namespaceId,
+      name: "direct-label-test",
+      status: "ready",
+      createdAt: now,
+    });
+    await unit.credentialClients.create({
+      id: oauthClientId,
+      namespaceId,
+      kind: "oauth2",
+      displayName: "Partner OAuth Client",
+      issuer: baseVersion.issuer,
+      allowedTokenUrls: [baseVersion.tokenUrl],
+      clientId: "partner-client",
+      tokenEndpointAuthMethod: "none",
+      createdAt: now,
+    });
+    await unit.connectionTemplates.createConnectionTemplate({
+      id: templateId,
+      namespaceId,
+      displayName: "Partner OAuth Template",
+      createdAt: now,
+      current: { ...baseVersion, version: 1, configured: true },
+    });
+    await unit.credentialSources.createCredentialSource({
+      id: sourceId,
+      namespaceId,
+      name: "Partner OAuth Direct Source",
+      ownerCapability: "token_service",
+      type: "oauth2-refresh-token",
+      tokenServiceInstanceId: instanceId,
+      connectionTemplateId: templateId,
+      consent: {
+        kind: "connection_template",
+        version: 1,
+        oauthClientId,
+        ownerPrincipalId: "operator",
+        requestedScopes: ["read"],
+        grantedScopes: ["read"],
+      },
+      state: "ready",
+      createdAt: now,
+      backendRef: { provider: "occ" },
+    });
+    await unit.connectionTemplates.updateConnectionTemplate(templateId, {
+      version: { ...baseVersion, version: 2, configured: true },
+    });
+  });
+
+  const iamDriver = {
+    capability: "iam" as const,
+    id: "test-iam",
+    implementation: "test/iam",
+    async lookupIdentity() {
+      return undefined;
+    },
+    async authorize() {
+      return {
+        driverId: "test-iam",
+        allowed: true,
+        reason: "test",
+        evidence: { groupIds: [], bindingIds: [], roleIds: [], restrictionIds: [] },
+      };
+    },
+  };
+  const access = createAgentCredentialAccess({
+    authority: createControllerAuthority({
+      selectedIAM: () => iamDriver,
+      authorizeOverride: undefined,
+    }),
+    iamPolicy: {
+      iamPolicyDriver: () => {
+        throw new Error("unexpected iamPolicyDriver call");
+      },
+      occBindingDriver: () => undefined,
+    },
+    drivers: { hasSelection: () => false },
+    installationId,
+    timestamp: () => now,
+    sourceDrivers: {
+      credentialSourceOwner: () => {
+        throw new Error("unexpected credentialSourceOwner call");
+      },
+    },
+    requireTokenServiceOwner: () => undefined,
+    offersProtectedType: () => false,
+  });
+
+  await state.transact(async (unit) => {
+    const withUnconfiguredConsent = {
+      ...unit,
+      connectionTemplates: {
+        ...unit.connectionTemplates,
+        async findOAuthConnectionTemplateVersion(id: string, version: number) {
+          const found = await unit.connectionTemplates.findOAuthConnectionTemplateVersion(
+            id,
+            version,
+          );
+          return found ? { ...found, configured: false } : undefined;
+        },
+      },
+    };
+
+    await assert.rejects(
+      access.authorizeAgentCredentialSources(
+        withUnconfiguredConsent,
+        "operator",
+        namespaceId,
+        [{ sourceId, environment: "PARTNER_API_TOKEN" }],
+        null,
+      ),
+      (error: unknown) => {
+        assert.ok(error instanceof ResourceStateConflictError);
+        assert.equal(
+          error.message,
+          "Reconnect the direct Source using a configured OAuth Connection Template.",
+        );
+        assert.doesNotMatch(error.message, /\bPlugin\b/);
+        return true;
+      },
+    );
+
+    const source = await unit.credentialSources.findCredentialSource(namespaceId, sourceId);
+    assert.ok(source && source.ownerCapability === "token_service");
+    await assert.rejects(
+      access.qualifyPluginCredentialSource(withUnconfiguredConsent, namespaceId, source),
+      (error: unknown) => {
+        assert.ok(error instanceof ResourceStateConflictError);
+        assert.equal(
+          error.message,
+          "Reconnect the Plugin Source using a configured OAuth Connection Template.",
+        );
+        return true;
+      },
+    );
+  });
 });

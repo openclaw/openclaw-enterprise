@@ -509,7 +509,7 @@ export function createAgentCredentialAccess({
     }
     if (!consent.configured) {
       throw new ResourceStateConflictError(
-        "Reconnect the Plugin Source using a configured OAuth Connection Template.",
+        `Reconnect the ${label} Source using a configured OAuth Connection Template.`,
       );
     }
     if (
