@@ -588,7 +588,10 @@ export function redactArgvCredentials(value: string): string {
       if (client !== undefined) {
         client.secret.forEach((flag) => clientSecrets.add(flag));
         for (const [flag, separator] of Object.entries(client.userinfo)) {
-          clientSeparators.set(flag, (clientSeparators.get(flag) ?? "") + separator);
+          const existing = clientSeparators.get(flag) ?? "";
+          if (!existing.includes(separator)) {
+            clientSeparators.set(flag, existing + separator);
+          }
         }
       }
     }

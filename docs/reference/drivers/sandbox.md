@@ -69,7 +69,7 @@ Construct a new Driver after changing Installation settings.
 | `withdrawHarnessExposure`                    | Optional              | Remove the temporary Harness status endpoint after the dedicated worker's workspace node enrolls.                                                                                                                                                         |
 | `enrollHarness`                              | Optional              | Binds the verified installation to the Harness before Compute releases startup. Protected egress needs this method plus `provisionHarness`, `harnessEndpoint`, and `harnessStatus`.                                                                       |
 | `observeHeldRepositoryGitPreview`            | Optional              | Reports the held or installed stage for request-hook-observed Git startup. Without a stage, startup stays pending.                                                                                                                                        |
-| `harnessResource`                            | Optional              | Derives the Sandbox reference without side effects. Without it, Compute cannot [withdraw credentials](credential-gateway.md#optional-additions) from a running revision.                                                                                  |
+| `harnessResource`                            | Optional              | Derives the Sandbox reference without side effects. Compute uses it to [withdraw protected egress](../credential-sources/withdrawal.md) from a running revision.                                                                                          |
 | `workspaceNodePeerLabels`                    | Optional              | Return exact Pod labels for this revision's workspace-node connection, or `undefined` before its Sandbox exists. Compute admits only those Pods and the serving revision's Pods during replacement.                                                       |
 | `readSandboxLogs`                            | Optional              | Derive the Sandbox from the revision. Return at most `lines` raw lines at or after `sinceTime` and the number examined, using read-only access. OCC classifies and redacts each line. See [Agent logs](../../guides/topics/agent-logs.md#sandbox-source). |
 | `observeHarness`                             | Optional              | Read provider lifecycle state for [Harness Sandbox status](#harness-sandbox-status).                                                                                                                                                                      |
@@ -176,7 +176,12 @@ the marker is missing or mismatched, refuse startup with
 `SandboxWorkspaceSetupRefusedError` to preserve later edits. See the
 [workspace setup sequence](../../flows/workspace-files.md#2-deployment-initializes-storage-before-execution).
 
-For Gateway-owned Sources, [Credential Gateway](credential-gateway.md#lifecycle) issues opaque `{ sourceId, ref }` attachments. Compute passes them in `credentialAttachments`; Sandbox consumes each and rejects foreign references. Compute waits until the Gateway reports every attachment ready before activation. For TokenService-owned Sources, the paired Credential Proxy configures delivery separately.
+For managed credentials, Compute provisions an idle Sandbox. The paired
+[Credential Proxy](credential-proxy.md#interface) configures delivery for the
+revision's admitted Sources. Compute waits for the applied policies and delivery
+before starting the Harness. `credentialAttachments` remains required by the
+launch interface for compatibility. Bundled Kubernetes Compute passes an empty
+array, and OpenShell refuses nonempty attachments on the managed path.
 
 ### Sandbox resource identity
 
@@ -188,27 +193,29 @@ node route without Kubernetes namespace or Pod selectors for its Sandboxes.
 
 ### Optional network policy operations
 
-`networkPolicy` declares `wildcards`, `portRanges`, and `live` support. An
-implementation advertising it must declare the configuration contribution
-`{ scope: "agent", key: "sandbox-network-policy" }` for `{ additions }`, using the
+`networkPolicy` declares `wildcards`, `portRanges`, and `live` support. Register
+`{ scope: "agent", key: "sandbox-network-policy" }` for `{ additions }` using the
 [shared definition contract](selection.md#configuration-definitions-and-discovery).
-OCC resolves this definition through the registry before admission. For invalid
-settings, throw `ConfigurationValidationError` and identify the rejected fields
-in `error.details` without including secret values.
-`admitNetworkPolicy(additions, version, defaults?, scope?)` validates every requested
-constraint and returns a detached snapshot of Driver identity, version, defaults,
-and additions. Provisioning uses that saved policy even if startup defaults change. `scope.repositoryCredentials` marks an
-Agent with repository bindings: a Driver that routes repository hosts only through
-its own path refuses a rule that reaches them with a
-`SandboxNetworkPolicyConflictError` naming the rule.
+OCC resolves it before admission. For invalid settings, throw
+`ConfigurationValidationError` with rejected field paths in `error.details`.
+Omit secret values.
 
-`observeNetworkPolicy(context, snapshot)` returns the provider resource version,
-policy version, load state, and whether the complete candidate matches.
+`admitNetworkPolicy(additions, version, defaults?, scope?)` validates requested
+constraints and returns a detached snapshot of Driver identity, version, defaults,
+and additions. Provisioning uses this snapshot after startup defaults change.
+With `scope.repositoryCredentials`, reject grants that bypass the Driver's
+repository route with a `SandboxNetworkPolicyConflictError` naming the rule.
+For a staged Codex PAT, `scope.pluginArtifactConsumer` names the executable
+eligible for declared package downloads. OCC passes null to remove those rules
+from every standalone dedicated Codex Agent without an enabled plugin.
+Repository admission checks the same scope.
+
+`observeNetworkPolicy(context, snapshot)` returns provider resource version,
+policy version, load state, and whether the complete policy matches.
 `applyNetworkPolicy(context, {snapshot, expectedProviderVersion, operationId})`
-must apply the change only at the expected provider version and must tolerate a
-retry with the same operation ID. OCC confirms application only when the full
-policy matches the requested snapshot and the provider has loaded that version.
-Reject a change that would discard static, default, or generated policy.
+checks the provider version and supports retries with the same operation ID.
+OCC confirms the change once the provider loads the matching snapshot.
+Preserve static, default, and generated policy.
 
 `readPolicyRecommendations(context, limit)` must honor `limit`. OCC currently
 requests at most 32 suggestions. Return each suggestion's ID, grant, status,
@@ -266,7 +273,7 @@ sequenceDiagram
     else Compute owns the Harness
         C->>C: Create Harness workload
     end
-    C->>C: Verify revision and credential attachment readiness
+    C->>C: Verify revision and credential delivery readiness
     C->>C: Activate traffic
     opt Revision stop or retirement
         C->>C: Stop any Compute-owned workload
@@ -340,10 +347,10 @@ inputs as Sandbox startup fields.
 
 ## Implementations
 
-- [OpenShell SandboxDriver](openshell-sandbox.md): bundled implementation, paired
-  with the OpenShell Credential Gateway through an `openshell` Backend. Trusted
-  YAML can also select an operator-installed Sandbox package, which cannot pair
-  with a Credential Gateway.
+- [OpenShell SandboxDriver](openshell-sandbox.md): bundled implementation
+  with an `openshell` Backend and paired native Credential Proxy delivery.
+- [Installed Sandbox packages](selection.md#select-the-installed-driver): operators
+  can select a trusted registration in Installation YAML.
 
 ## Related
 

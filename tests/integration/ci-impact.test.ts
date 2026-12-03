@@ -23,7 +23,7 @@ import {
   concurrencyLimit,
   eachSettled as all,
   settled,
-} from "../helpers/child-processes.mjs";
+} from "../helpers/child-processes.ts";
 import { expectedFullLanes, passingGateNeeds } from "../helpers/ci-expected-coverage.ts";
 import { fileTemporaryDirectory, temporaryDirectorySync } from "../helpers/temporary-directory.mjs";
 import { checkArguments, classify, respond } from "../../scripts/ci/impact.ts";
@@ -825,7 +825,7 @@ test("asset reader shadow uses the CI manifest and includes the standalone Story
     "tests/integration/console-theme.test.ts",
     "tests/browser/console-shell.test.ts",
     "tests/browser/console-agents.test.ts",
-    "tests/integration/production-image-startup.test.mjs",
+    "tests/integration/production-image-startup.test.ts",
   ]) {
     initial[path] = "";
   }
@@ -2007,9 +2007,7 @@ test("full-integration preserves qualified runners for kernel, sandbox, and imag
   // Hosted ubuntu-24.04 refuses Chromium's sandbox, which PostgreSQL Authentication's
   // sign-in cases turn on (finding 1383), and the k3d lanes need a kernel that enforces
   // NetworkPolicy. Keep the runner family; State retains its qualified eight-CPU
-  // Full Integration allocation while ordinary CI uses four CPUs. Observability,
-  // Network Isolation and Plugin Status retain four CPUs here while ordinary CI
-  // qualifies two CPUs.
+  // Full Integration allocation while ordinary CI uses four CPUs.
   const jobs = loadYaml(".github/workflows/full-integration-execution.yml").jobs;
   const job = present(jobs["pr-safe-same-sha"]);
   const runnerFor = (target: WorkflowJob, lane: string) => {
@@ -2035,11 +2033,7 @@ test("full-integration preserves qualified runners for kernel, sandbox, and imag
   for (const lane of pinned) {
     assert.equal(
       runnerFor(job, lane),
-      lane === "k3d-fixture-state"
-        ? "blacksmith-8vcpu-ubuntu-2404"
-        : ["k3d-observability", "k3d-fixture-network", "k3d-fixture-plugins"].includes(lane)
-          ? "blacksmith-4vcpu-ubuntu-2404"
-          : ciRunners.get(lane),
+      lane === "k3d-fixture-state" ? "blacksmith-8vcpu-ubuntu-2404" : ciRunners.get(lane),
       lane,
     );
   }
@@ -2239,9 +2233,8 @@ test("failed lane summary preserves the first unsuccessful step", (t) => {
 
 test("lane lists outside the lane table name every lane they must", async (t) => {
   const suiteIndex = indexData(read("scripts/ci/test-suites.json"));
-  // The lane action exposes the cache credentials and sets OCC_CI_IMAGE_CACHE for
-  // exactly the lanes prepare.ts restores the BuildKit cache for. A lane missing
-  // from either condition builds its images cold, and nothing fails.
+  // A missing cache silently makes source builds cold. A shared runtime can
+  // remove the last build from a lane, in which case it needs no cache access.
   const action = loadYaml(".github/actions/run-ci-lane/action.yml");
   const preparation: unknown = await import(
     pathToFileURL(join(repositoryRoot, "scripts/ci/prepare.ts")).href
@@ -2252,6 +2245,15 @@ test("lane lists outside the lane table name every lane they must", async (t) =>
   assert.ok(cached.includes("k3d-otel"), "OTEL preparation restores the image cache");
   const exposeStep = present(action.runs.steps.find((step) => step.id === "image-cache"));
   const prepareStep = present(action.runs.steps.find((step) => step.name === "Prepare lane"));
+  const expression = (value: string) =>
+    value
+      .replace(/^\$\{\{\s*|\s*\}\}$/g, "")
+      .replaceAll(
+        "steps.image-mode.outputs.source-build",
+        'steps["image-mode"].outputs["source-build"]',
+      );
+  const exposeIf = expression(present(exposeStep.if));
+  const cacheFlag = expression(present(prepareStep.env.OCC_CI_IMAGE_CACHE));
   const mode = present(action.runs.steps.find(({ id }) => id === "image-mode"));
   const root = temporaryDirectorySync(t, "cache-lane-selection-");
   const output = join(root, "outputs");
@@ -2283,42 +2285,32 @@ test("lane lists outside the lane table name every lane they must", async (t) =>
       assert.ok(firstAgent);
       const sourceBuild = /^source-build=(true|false)$/m.exec(readFileSync(output, "utf8"))?.[1];
       assert.ok(sourceBuild);
-      const evaluate = (expression: string) =>
-        evaluateInContext(
-          expression
-            .replace(/^\$\{\{\s*|\s*\}\}$/g, "")
-            .replaceAll(
-              "steps.image-mode.outputs.first-agent",
-              'steps["image-mode"].outputs["first-agent"]',
-            )
-            .replaceAll(
-              "steps.image-mode.outputs.source-build",
-              'steps["image-mode"].outputs["source-build"]',
-            ),
-          {
-            inputs: { lane },
-            steps: {
-              "image-mode": { outputs: { "first-agent": firstAgent, "source-build": sourceBuild } },
-            },
-          },
-        );
-      const expected = ["dev-up-k3d", "qa-matrix"].includes(lane)
+      const builds = ["dev-up-k3d", "qa-matrix"].includes(lane)
         ? present(
             { "dev-up-k3d": installation, "qa-matrix": qaMatrix }[lane],
           ).prepare.sourceBuildFiles.some((path) => !file || path === file)
         : cached.includes(lane);
-      assert.equal(
-        evaluate(present(exposeStep.if)),
-        expected,
-        `${lane}: ${file}: cache credentials`,
-      );
-      assert.equal(
-        evaluate(present(prepareStep.env.OCC_CI_IMAGE_CACHE)),
-        expected ? "1" : "",
-        `${lane}: ${file}: cache flag`,
-      );
-      if (expected) {
-        observed.add(lane);
+      const acceptsArtifact =
+        lane.startsWith("images-") ||
+        ["gateway-routing", "production-tui", "docker-model"].includes(lane);
+      for (const artifactId of acceptsArtifact ? ["", "123"] : [""]) {
+        const expected = builds && !(artifactId && lane.startsWith("images-runtime-startup"));
+        const label = `${lane}: ${file}: ${artifactId ? "shared runtime" : "source"}`;
+        const inputs = { lane, "runtime-artifact-id": artifactId };
+        const steps = {
+          "image-mode": { outputs: { "first-agent": firstAgent, "source-build": sourceBuild } },
+        };
+        const expose = evaluateInContext(exposeIf, { inputs, steps });
+        assert.equal(expose, expected, `${label}: cache credentials`);
+        const outcome = expose ? "success" : "skipped";
+        const flag = evaluateInContext(cacheFlag, {
+          inputs,
+          steps: { ...steps, "image-cache": { outcome } },
+        });
+        assert.equal(flag, expected ? "1" : "", `${label}: cache flag`);
+        if (expose) {
+          observed.add(lane);
+        }
       }
     }
   }
@@ -3204,8 +3196,8 @@ test("main test advisory reports only a verified single modification and leaves 
     ],
     [editTest(path), {}, narrow],
     [
-      ...registeredEdit("postgres-external-session-provider", "mjs"),
-      ["postgres-application", "postgres-auth"],
+      ...registeredEdit("postgres-external-session-provider", "ts"),
+      ["checks-baseline-2", "postgres-application", "postgres-auth"],
     ],
     [...registeredEdit("postgres-worker-agent-revision-health", "mjs"), ["postgres-application"]],
     [...registeredEdit("production-kubernetes-packaging", "mjs"), ["images-packaging"]],
@@ -3685,6 +3677,18 @@ test("the lane matrix runs every lane in full mode and only selected lanes in te
     present(table.find((row) => row.lane === "checks-baseline-1")).runner,
     "blacksmith-4vcpu-ubuntu-2404",
   );
+  assert.equal(
+    present(table.find((row) => row.lane === "postgres-platform")).runner,
+    "blacksmith-8vcpu-ubuntu-2404",
+  );
+  assert.equal(
+    present(table.find((row) => row.lane === "images-packaging")).runner,
+    "blacksmith-8vcpu-ubuntu-2404",
+  );
+  assert.equal(
+    present(table.find((row) => row.lane === "logging-collector")).runner,
+    "blacksmith-4vcpu-ubuntu-2404",
+  );
   // A runner label nobody provides leaves the job queued until it times out.
   // Every lane must use a self-hosted label that actionlint knows (the only
   // list in .github/actionlint.yaml).
@@ -3695,19 +3699,18 @@ test("the lane matrix runs every lane in full mode and only selected lanes in te
     selfHostedLabels.includes("blacksmith-16vcpu-ubuntu-2404"),
     "actionlint.yaml lists the self-hosted runner labels",
   );
+  const firstAgentSmokeRunner = present(
+    present(loadYaml(".github/workflows/ci.yml").jobs["first-agent-smoke"])["runs-on"],
+  );
+  assert.equal(firstAgentSmokeRunner, "blacksmith-8vcpu-ubuntu-2404");
+  assert.ok(selfHostedLabels.includes(firstAgentSmokeRunner));
   for (const row of table) {
     assert.deepEqual(Object.keys(row), ["lane", "title", "profile", "timeout", "runner"]);
     assert.ok(selfHostedLabels.includes(row.runner), `${row.lane} runner ${row.runner}`);
     // NetworkPolicy proofs need a runner kernel shown to enforce them.
     const netfilter = row.lane.startsWith("k3d-fixture-") || row.lane === "k3d-observability";
     if (netfilter) {
-      assert.equal(
-        row.runner,
-        ["k3d-observability", "k3d-fixture-network", "k3d-fixture-plugins"].includes(row.lane)
-          ? "blacksmith-2vcpu-ubuntu-2404"
-          : "blacksmith-4vcpu-ubuntu-2404",
-        row.lane,
-      );
+      assert.equal(row.runner, "blacksmith-4vcpu-ubuntu-2404", row.lane);
     }
   }
   const valid: [string, string, LaneRow[], string][] = [

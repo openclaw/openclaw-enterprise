@@ -3,7 +3,8 @@ import test from "node:test";
 import pg from "pg";
 
 import type { InstallationDeploymentInventoryResponse } from "../../packages/contracts/src/index.ts";
-import { seedInventoryAgent } from "../helpers/postgres-inventory-agent.ts";
+import { appendRevisionHistory, seedInventoryAgent } from "../helpers/postgres-inventory-agent.ts";
+import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 
 test(
@@ -84,5 +85,67 @@ test(
       populated.queries <= small.queries + 2,
       `terminal history must not add per-revision database queries (${small.queries} → ${populated.queries})`,
     );
+  },
+);
+
+test(
+  "revision listing bounds PostgreSQL queries across a page of settled revisions",
+  requiresPostgres,
+  async (t) => {
+    const { deployAgent, inject, pool, principal } = await createPostgresAgentApp(t, {
+      label: "revision-list-work",
+      authSecret: "synthetic-revision-list-auth-secret",
+      controllerOptions: { recordOperations: true },
+    });
+    const { namespace, agent, revision } = await deployAgent("Revision List Agent");
+    const path = `/namespaces/${namespace.id}/agents/${agent.id}/revisions`;
+
+    // Count real pg calls around each default-sized page read.
+    const sql = t.mock.method(pg.Client.prototype, "query");
+    const read = async () => {
+      const before = sql.mock.callCount();
+      const reply = await inject("GET", path);
+      const queries = sql.mock.callCount() - before;
+      assert.equal(reply.statusCode, 200, reply.body);
+      return {
+        revisions: reply.json().data as {
+          deploymentStatus: string | null;
+          deploymentErrorCode: string | null;
+        }[],
+        queries,
+      };
+    };
+    const small = await read();
+    assert.equal(small.revisions.length, 1);
+
+    // Each settled revision keeps its own work row. The page must still read them together.
+    const settled = 40;
+    await appendRevisionHistory(pool, revision.id, principal.id, 1, settled, "failed_permanent");
+    const populated = await read();
+    assert.equal(populated.revisions.length, settled + 1);
+    assert.equal(
+      populated.revisions.filter(({ deploymentStatus }) => deploymentStatus === "failed").length,
+      settled,
+    );
+
+    t.diagnostic(
+      `Revision list queries with 1 and ${settled + 1} revisions: ${small.queries} and ${populated.queries}`,
+    );
+    assert.ok(
+      populated.queries <= small.queries + 2,
+      `a page of settled revisions must not add per-revision queries (${small.queries} to ${populated.queries})`,
+    );
+
+    // An unclaimed queued revision keeps its own attempt read, so it still reports queued, not running.
+    const queuedBefore = populated.revisions.filter(
+      ({ deploymentStatus }) => deploymentStatus === "queued",
+    ).length;
+    await appendRevisionHistory(pool, revision.id, principal.id, settled + 1, 1, "queued");
+    const waiting = await read();
+    const queued = waiting.revisions.filter(
+      ({ deploymentStatus }) => deploymentStatus === "queued",
+    );
+    assert.equal(queued.length, queuedBefore + 1);
+    assert.ok(queued.every(({ deploymentErrorCode }) => deploymentErrorCode === null));
   },
 );

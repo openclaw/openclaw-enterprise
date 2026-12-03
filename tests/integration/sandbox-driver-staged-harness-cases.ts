@@ -1,48 +1,58 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess, type SpawnSyncReturns } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
+import { getCACertificates } from "node:tls";
 import {
   openShellProviderName,
   openShellSourceCredentialEnvironment,
-} from "../../apps/controller/src/backends/openshell.ts";
+} from "../../apps/controller/src/backends/openshell/backend.ts";
 import {
   stagedHarnessSupervisor,
   STAGED_HARNESS_ACTIVATE,
   STAGED_HARNESS_PREPARE,
-} from "../../apps/controller/src/drivers/sandbox/openshell-staged-harness.ts";
+} from "../../apps/controller/src/drivers/sandbox/openshell/staged-harness.ts";
 import {
   MANAGED_PLUGIN_CREDENTIAL_HELPER,
   managedCredentialAliasesEnvironment,
-} from "../../apps/controller/src/drivers/sandbox/openshell-plugin-runtime.ts";
+} from "../../apps/controller/src/drivers/sandbox/openshell/plugin-runtime.ts";
 import { supportsOpenShellCredentialDeployment } from "../../apps/controller/src/composition/openshell-credential-admission.ts";
-import { OpenShellCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/openshell.ts";
+import { OpenShellCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/openshell/driver.ts";
 import {
   narrowOpenShellRepositoryRoutes,
   openShellRepositoryCredentialRequests,
   openShellRepositoryDeploymentPolicy,
-} from "../../apps/controller/src/drivers/credential-proxy/openshell-repository-policy.ts";
+} from "../../apps/controller/src/drivers/credential-proxy/openshell/repository-policy.ts";
 import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
 import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
-import { managedMcpInstalls } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
+import {
+  importedMcpInstall,
+  managedMcpInstalls,
+} from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import {
   compileOpenShellCredentialPolicy,
   openShellCredentialProviderName,
-} from "../../apps/controller/src/drivers/sandbox/openshell-credential-policy.ts";
+} from "../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts";
 import {
   NATIVE_WORKER_ENTRYPOINT,
   RUNTIME_WRAPPER_COMMAND,
 } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import { encodeReplacementRuntime } from "../../apps/controller/src/drivers/compute/kubernetes/replacement-runtime.ts";
-import { inspectedWorkspaceBuild } from "../../apps/controller/src/drivers/sandbox/inspected-workspace-release.ts";
-import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+import {
+  OpenShellSandboxDriver,
+  sandboxCommand,
+} from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
-import { workspaceNodePathFor } from "../../apps/controller/src/drivers/sandbox/openshell-workspace-node-policy.ts";
+import { workspaceNodePathFor } from "../../apps/controller/src/drivers/sandbox/openshell/workspace-node-policy.ts";
 import {
   admitRepositoryNetworkPolicy,
   type AgentRevision,
+  type ConnectionEndpoint,
+  type ConnectionTemplateVersion,
   type DeploymentCredentialBinding,
 } from "../../packages/contracts/src/index.ts";
 import { SandboxRevisionUnsupportedError } from "../../packages/occ/src/index.ts";
@@ -63,9 +73,19 @@ import {
 } from "./sandbox-driver-startup-orchestration.ts";
 import { workspaceGatewayClient } from "./sandbox-workspace-gateway-fixture.ts";
 
+const SANDBOX_FIXTURE_ID = "11111111-1111-4111-8a11-11111111111a";
+
+// Captured from the pre-direct launcher. Pin the serialized command, including its
+// wrapper and packed arguments, because the Gateway persists those bytes on creation.
+function assertRetainedCommand(command: unknown, expected: string): void {
+  assert.ok(Array.isArray(command));
+  assert.equal(createHash("sha256").update(JSON.stringify(command)).digest("hex"), expected);
+}
+
 export async function verifyStagedModelPolicyObservation(
   t: TestContext,
   mode: "service" | "legacy",
+  nativeSourceOwner = false,
 ): Promise<void> {
   const gateway = workspaceGatewayClient();
   const configuration = openShellWorkspaceHarnessConfiguration();
@@ -73,16 +93,21 @@ export async function verifyStagedModelPolicyObservation(
   if (mode === "service") {
     configuration.kubernetes.sandboxDataMount.mountPath = "/sandbox/oce/workspace";
   }
+  const backend = backendFor(gateway);
   const selection = {
     id: "openshell-sandbox",
-    backend: backendFor(gateway),
+    backend: nativeSourceOwner
+      ? { ...backend, drivers: { ...backend.drivers, token_service: "openshell-token-service" } }
+      : backend,
     stagedRepositoryPolicy: true,
   };
   const driver =
     mode === "service"
       ? new ManagedOpenShellSandbox(configuration, selection)
       : new OpenShellSandboxDriver(configuration, selection);
-  const fixture = runtimeSandboxFixture(driver);
+  const fixture = runtimeSandboxFixture(driver, {
+    harnessId: mode === "service" ? "openclaw" : "codex",
+  });
   if (mode === "service") {
     fixture.requirements.workspaceMounts = [];
   }
@@ -107,7 +132,7 @@ export async function verifyStagedModelPolicyObservation(
       id: "cs_fixture",
     },
     consumer: { kind: "model" as const, providerId: "openai" },
-    projection: { environment: "OPENAI_API_KEY", presentation: "bearer" as const },
+    projection: { environment: "OPENAI_API_KEY" },
   };
   const revision: AgentRevision = {
     ...completeSandboxRevision(fixture.revision, {
@@ -136,14 +161,19 @@ export async function verifyStagedModelPolicyObservation(
         allowed: [{ binary: grant.binary, host: grant.host, ports: grant.ports }],
       },
       bindings: [binding],
-      injectionPolicies: [{ bindingRef: binding.bindingRef, allowedRequests: [request] }],
+      injectionPolicies: [
+        {
+          bindingRef: binding.bindingRef,
+          allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
+        },
+      ],
     },
   };
   const context = { ...fixture.context, revision, requirements: fixture.requirements };
   let loaded: Record<string, unknown> = {};
   gateway.createSandbox = async (request) => {
     const sandbox = storedSandbox(request, {
-      id: "sandbox-fixture",
+      id: SANDBOX_FIXTURE_ID,
       resourceVersion: "1",
       phase: "SANDBOX_PHASE_READY",
     });
@@ -154,8 +184,16 @@ export async function verifyStagedModelPolicyObservation(
   gateway.getService = async (_workspace, name) =>
     harnessService(name, "", "http://codex.example.test:8080/");
   await driver.ensureNamespace(context);
-  await driver.provisionStagedHarness(context);
+  const modelTarget = await driver.provisionStagedHarness(context);
   const sandbox = [...gateway.sandboxes.values()][0]!;
+  if (mode === "service") {
+    assertRetainedCommand(
+      sandbox.spec!.command,
+      "75de41052399dd8e92105559b7cb38cab5a183a5c22c9e85543e1b3c4ad9fdc8",
+    );
+    assert.deepEqual(await driver.provisionStagedHarness(context), modelTarget);
+    assert.strictEqual(gateway.sandboxes.get(sandbox.name), sandbox);
+  }
   const idle = sandbox.spec!.policy as Record<string, unknown> & {
     network_policies: Record<string, unknown>;
   };
@@ -243,12 +281,10 @@ export async function verifyStagedModelPolicyObservation(
       id: "cs_repository",
     },
     consumer: { kind: "repository" },
-    projection: { environment: "GITHUB_TOKEN", presentation: "github_repository" },
+    projection: { environment: "GITHUB_TOKEN" },
   } as const;
-  // Simulate the trusted build-time release selection; this does not qualify a live image.
   const gatewayDigest = "sha256:" + "a".repeat(64);
   const agentDigest = "sha256:" + "b".repeat(64);
-  t.mock.getter(inspectedWorkspaceBuild, "release", () => ({ gatewayDigest, agentDigest }));
   const gatewayImage = `docker.io/example/gateway@${gatewayDigest}`;
   const agentImage = `docker.io/example/agent@${agentDigest}`;
   const workspaceUrl = `wss://gateway.example.test${workspaceNodePathFor(revision.namespaceId, revision.agentId)}`;
@@ -303,14 +339,21 @@ export async function verifyStagedModelPolicyObservation(
         {
           ...revision.credentialDeployment!.injectionPolicies[0]!,
           allowedRequests: [
-            request,
+            { ...request, presentation: { header: "authorization" } },
             {
+              presentation: { header: "authorization" },
               ...request,
               requestPolicy: { type: "http", method: "POST", path: "/v1/chat/completions" },
             },
           ],
         },
-        { bindingRef: repositoryBinding.bindingRef, allowedRequests: repositoryRequests },
+        {
+          bindingRef: repositoryBinding.bindingRef,
+          allowedRequests: repositoryRequests.map((request) => ({
+            ...request,
+            presentation: { header: "authorization" },
+          })),
+        },
       ],
     },
   };
@@ -319,7 +362,14 @@ export async function verifyStagedModelPolicyObservation(
     revision: repositoryRevision,
     requirements: {
       ...context.requirements,
-      image: agentImage,
+      image: mode === "service" ? gatewayImage : agentImage,
+      ...(mode === "service" && {
+        command: harnessRuntimeCommand(`(() => {
+require("node:fs").writeFileSync(process.env.MARKER, process.env.OPENCLAW_NODE_WORKER_EXECUTION ?? "");
+return;
+${NATIVE_WORKER_ENTRYPOINT}
+})();`),
+      }),
       environment: [
         ...context.requirements.environment,
         { name: "OCE_INSPECTED_WORKSPACE_NODE_URL", value: workspaceUrl },
@@ -344,10 +394,20 @@ export async function verifyStagedModelPolicyObservation(
   // Exercise native Repository composition on a fresh target; the staged recipient must not
   // enter the old prepared Git broker or attach its Provider before Proxy configuration.
   gateway.sandboxes.clear();
-  await driver.provisionStagedHarness(repositoryContext);
+  const repositoryTarget = await driver.provisionStagedHarness(repositoryContext);
   const repositorySandboxName = driver.harnessResource(repositoryContext).resourceName;
   const repositorySandbox = gateway.sandboxes.get(repositorySandboxName)!;
-  const repositoryProvider = openShellCredentialProviderName(repositoryBinding);
+  if (mode === "service") {
+    assertRetainedCommand(
+      repositorySandbox.spec!.command,
+      "d322f829d40f33ca45deb35414a23f1ff19139d5ee0475ed5713a9db1b0ed6e6",
+    );
+    assert.deepEqual(await driver.provisionStagedHarness(repositoryContext), repositoryTarget);
+    assert.strictEqual(gateway.sandboxes.get(repositorySandboxName), repositorySandbox);
+  }
+  const repositoryProvider = nativeSourceOwner
+    ? openShellProviderName(repositoryBinding.sourceRef.id)
+    : openShellCredentialProviderName(repositoryBinding);
   const idleProviders = repositorySandbox.spec!.providers;
   assert.ok(Array.isArray(idleProviders));
   assert.equal(idleProviders.includes(repositoryProvider), false);
@@ -395,17 +455,33 @@ export async function verifyStagedModelPolicyObservation(
     assert.equal(denied.stdout.includes(marker), false);
   }
   const repositoryIdle = repositorySandbox.spec!.policy as Record<string, unknown>;
+  if (mode === "service") {
+    // Both image-owned worker Git files live here. Landlock must allow reading
+    // the configuration and executing the helper without granting write access.
+    const filesystem = repositoryIdle.filesystem as { read_only: string[]; read_write: string[] };
+    for (const file of [
+      "/usr/local/lib/oce/openshell-worker.gitconfig",
+      "/usr/local/lib/oce/openshell-git-credential.cjs",
+    ]) {
+      const coversFile = (grant: string) =>
+        file === grant || file.startsWith(grant.endsWith("/") ? grant : grant + "/");
+      assert.ok(filesystem.read_only.some(coversFile), file);
+      assert.equal(filesystem.read_write.some(coversFile), false, file);
+    }
+  }
   const repositoryRoutes = narrowOpenShellRepositoryRoutes(
     repositoryRevision,
     compileOpenShellCredentialPolicy(
       repositoryRevision.credentialDeployment!,
       repositoryRevision.sandboxPolicy!.defaults,
+      nativeSourceOwner,
     ).credentialRoutes,
   );
   const combined = openShellRepositoryDeploymentPolicy(
     repositoryRevision,
     repositoryIdle,
     repositoryRoutes,
+    nativeSourceOwner,
   ).combined as Record<string, unknown> & {
     network_policies: Record<string, Record<string, unknown>>;
   };
@@ -413,7 +489,7 @@ export async function verifyStagedModelPolicyObservation(
     ...repositorySandbox,
     spec: {
       ...repositorySandbox.spec!,
-      providers: [provider, repositoryProvider],
+      providers: [...idleProviders, provider, repositoryProvider],
       policy: combined,
     },
   });
@@ -436,6 +512,34 @@ export async function verifyStagedModelPolicyObservation(
       .matches,
     true,
   );
+  if (mode === "service") {
+    // Feed the Driver's actual preparation into the local supervisor. Managed renewal
+    // uses GITHUB_TOKEN directly, while the model may use a Source-specific alias.
+    await verifyWorkerGitActivation(
+      t,
+      repositorySandbox.spec!.command,
+      repositoryGrants[0].repository,
+      marker,
+      nativeSourceOwner
+        ? openShellSourceCredentialEnvironment(binding.sourceRef.id)
+        : "OPENAI_API_KEY",
+      async (run) => {
+        gateway.execSandbox = async ({ command, stdin }) => run(command, stdin);
+        await driver.prepareStagedHarness(repositoryContext, [
+          {
+            bindingRef: binding.bindingRef,
+            environment: binding.projection.environment,
+            placeholder: { kind: "runtime" },
+          },
+          {
+            bindingRef: repositoryBinding.bindingRef,
+            environment: repositoryBinding.projection.environment,
+            placeholder: { kind: "runtime" },
+          },
+        ]);
+      },
+    );
+  }
 
   const stagedEntry = Object.entries(combined.network_policies).find(([name]) =>
     name.startsWith("oce-staged-http-"),
@@ -502,17 +606,47 @@ export async function verifyStagedModelPolicyObservation(
 }
 
 export async function verifyStagedCodexAccountProjection(t: TestContext): Promise<void> {
+  await verifyCodexAccountLaunch(t);
+  await verifyCodexAccountLaunch(t, openShellSourceCredentialEnvironment("cs_codex_fixture"));
+  // The supervisor used for revisions with direct bindings carries the same account.
+  await verifyCodexAccountLaunch(t, openShellSourceCredentialEnvironment("cs_codex_fixture"), true);
+}
+
+async function verifyCodexAccountLaunch(
+  t: TestContext,
+  runtimeEnvironment?: string,
+  forwardDirectPlaceholders = false,
+): Promise<void> {
+  const account = { accountId: "account-fixture", planType: "business", isFedramp: false };
   const home = await temporaryDirectory(t, "staged-codex-account-");
   const marker = join(home, "launch.json");
-  const placeholder = `openshell:resolve:env:s${"a".repeat(64)}_CODEX_ACCESS_TOKEN`;
-  const account = { accountId: "account-fixture", planType: "business", isFedramp: false };
-  const launcher = stagedHarnessSupervisor([
-    process.execPath,
-    "-e",
-    `require("node:fs").writeFileSync(${JSON.stringify(marker)}, JSON.stringify({ placeholder: process.env.CODEX_ACCESS_TOKEN, account: JSON.parse(process.env.OCE_CODEX_CHATGPT_ACCOUNT) }))`,
-  ]);
+  const key = runtimeEnvironment ?? "CODEX_ACCESS_TOKEN";
+  const handle = `s${"a".repeat(64)}_${key}`;
+  // Run the actual Codex JWT prelude. An observer stands in for the final Harness process.
+  const launch = sandboxCommand(
+    harnessRuntimeCommand(`require("node:fs").writeFileSync(process.env.MARKER, JSON.stringify({
+      token: process.env.CODEX_ACCESS_TOKEN,
+      account: JSON.parse(process.env.OCE_CODEX_CHATGPT_ACCOUNT),
+      workerExecutionPresent: Object.hasOwn(process.env, "OPENCLAW_NODE_WORKER_EXECUTION")
+    }));`),
+    [],
+    false,
+    "chatgptAuthTokens",
+    undefined,
+  );
+  const nodeArgs = launch.slice(RUNTIME_WRAPPER_COMMAND.indexOf("node") + 1);
+  const launcher = stagedHarnessSupervisor(
+    [process.execPath, ...nodeArgs],
+    undefined,
+    forwardDirectPlaceholders,
+  );
   const supervisor = spawn(process.execPath, ["-e", launcher], {
-    env: { ...process.env, HOME: home },
+    env: {
+      ...process.env,
+      HOME: home,
+      MARKER: marker,
+      OPENCLAW_NODE_WORKER_EXECUTION: "inherited",
+    },
     stdio: "ignore",
   });
   t.after(() => supervisor.kill());
@@ -525,6 +659,7 @@ export async function verifyStagedCodexAccountProjection(t: TestContext): Promis
     bindingRef: "model",
     environment: "CODEX_ACCESS_TOKEN",
     placeholder: { kind: "runtime" },
+    runtimeEnvironment,
     account,
   };
   const prepare = spawnSync(process.execPath, ["-e", STAGED_HARNESS_PREPARE], {
@@ -533,11 +668,37 @@ export async function verifyStagedCodexAccountProjection(t: TestContext): Promis
   });
   assert.equal(prepare.status, 0);
   const activate = spawnSync(process.execPath, ["-e", STAGED_HARNESS_ACTIVATE], {
-    env: { ...process.env, HOME: home, CODEX_ACCESS_TOKEN: placeholder },
+    env: { ...process.env, HOME: home, [key]: `openshell:resolve:env:${handle}` },
   });
   assert.equal(activate.status, 0);
   await waitFor("Codex staged launch", () => existsSync(marker), 5000);
-  assert.deepEqual(JSON.parse(readFileSync(marker, "utf8")), { placeholder, account });
+  const receipt = JSON.parse(readFileSync(marker, "utf8"));
+  const [, payload, signature] = receipt.token.split(".");
+  assert.equal(signature, "OPENSHELL-RESOLVE-ENV-" + handle);
+  const claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"))[
+    "https://api.openai.com/auth"
+  ];
+  assert.equal(claims.chatgpt_account_id, account.accountId);
+  assert.equal(claims.chatgpt_plan_type, account.planType);
+  assert.equal(claims.chatgpt_account_is_fedramp, account.isFedramp);
+  assert.equal(receipt.workerExecutionPresent, false);
+
+  // A well-formed handle for a different Source must not become this account's JWT.
+  const wrong = spawnSync(process.execPath, nodeArgs, {
+    env: {
+      ...process.env,
+      HOME: home,
+      MARKER: join(home, "wrong.json"),
+      OCE_CODEX_CHATGPT_ACCOUNT: JSON.stringify(receipt.account),
+      CODEX_ACCESS_TOKEN: `openshell:resolve:env:s${"b".repeat(64)}_${openShellSourceCredentialEnvironment("cs_other_fixture")}`,
+    },
+    encoding: "utf8",
+  });
+  assert.match(
+    wrong.stderr,
+    /Codex OAuth requires an OpenShell refresh-managed credential binding/,
+  );
+  assert.equal(existsSync(join(home, "wrong.json")), false);
 }
 
 export async function verifyStagedNativeSourceProjection(t: TestContext): Promise<void> {
@@ -554,6 +715,7 @@ export async function verifyStagedNativeSourceProjection(t: TestContext): Promis
 require("node:fs").writeFileSync(${JSON.stringify(marker)}, JSON.stringify({
   model: process.env.OPENAI_API_KEY,
   plugin: process.env.GOOGLE_TOKEN,
+  inheritedWorkerExecution: Object.hasOwn(process.env, "OPENCLAW_NODE_WORKER_EXECUTION"),
   pluginAccepted: isManagedPluginPlaceholder("GOOGLE_TOKEN", process.env.GOOGLE_TOKEN, "cli"),
   wrongSourceAccepted: isManagedPluginPlaceholder("GOOGLE_TOKEN", process.env.OPENAI_API_KEY, "cli"),
   modelAliasPresent: Object.hasOwn(process.env, ${JSON.stringify(modelAlias)}),
@@ -567,6 +729,7 @@ require("node:fs").writeFileSync(${JSON.stringify(marker)}, JSON.stringify({
       HOME: home,
       [modelAlias]: "inherited-model-value",
       [pluginAlias]: "inherited-plugin-value",
+      OPENCLAW_NODE_WORKER_EXECUTION: JSON.stringify({ pathPrepend: ["/unadmitted"] }),
       [managedCredentialAliasesEnvironment]: JSON.stringify({ GOOGLE_TOKEN: modelAlias }),
     },
     stdio: "ignore",
@@ -592,11 +755,15 @@ require("node:fs").writeFileSync(${JSON.stringify(marker)}, JSON.stringify({
       plugin: true,
     },
   ];
-  const prepare = spawnSync(process.execPath, ["-e", STAGED_HARNESS_PREPARE], {
-    env: { ...process.env, HOME: home },
-    input: JSON.stringify(projections),
-  });
-  assert.equal(prepare.status, 0);
+  function prepare(plan: typeof projections) {
+    const result = spawnSync(process.execPath, ["-e", STAGED_HARNESS_PREPARE], {
+      env: { ...process.env, HOME: home },
+      input: JSON.stringify(plan),
+    });
+    assert.equal(result.status, 0);
+  }
+
+  prepare(projections);
 
   // Activation must refuse a Provider placeholder for the wrong Source, before launching the Harness.
   const wrong = spawnSync(process.execPath, ["-e", STAGED_HARNESS_ACTIVATE], {
@@ -621,9 +788,11 @@ require("node:fs").writeFileSync(${JSON.stringify(marker)}, JSON.stringify({
   await waitFor("native Source staged launch", () => existsSync(marker), 5000);
 
   // Only the requested consumer projections survive; the native aliases and private mapping do not.
-  assert.deepEqual(JSON.parse(readFileSync(marker, "utf8")), {
+  const launch = JSON.parse(readFileSync(marker, "utf8"));
+  assert.deepEqual(launch, {
     model: modelPlaceholder,
     plugin: pluginPlaceholder,
+    inheritedWorkerExecution: false,
     pluginAccepted: true,
     wrongSourceAccepted: false,
     modelAliasPresent: false,
@@ -632,7 +801,112 @@ require("node:fs").writeFileSync(${JSON.stringify(marker)}, JSON.stringify({
   });
 }
 
-export async function stagedManagedMcpPolicy(): Promise<Record<string, unknown>> {
+async function verifyWorkerGitActivation(
+  t: TestContext,
+  command: unknown,
+  repository: string,
+  gitPlaceholder: string,
+  modelEnvironment: string,
+  prepare: (exec: (command: readonly string[], stdin: string) => number) => Promise<void>,
+): Promise<void> {
+  assert.ok(Array.isArray(command));
+  const home = await temporaryDirectory(t, "staged-worker-git-");
+  const receipt = join(home, "launch.json");
+  const planPath = join(home, ".oce-staged-harness.json");
+  const caPath = join(home, "ca.pem");
+  writeFileSync(caPath, getCACertificates("bundled")[0]!);
+  const environment = { ...process.env, HOME: home, MARKER: receipt, NODE_EXTRA_CA_CERTS: caPath };
+  const localNodeArgs = (command: readonly string[]) => {
+    const args = command.slice(RUNTIME_WRAPPER_COMMAND.indexOf("node") + 1);
+    // The container already prepared its HOME and /sandbox mounts in this fixture.
+    assert.match(
+      args[1]!,
+      /^require\("\/opt\/oce\/runtime\/openshell-bootstrap\.cjs"\)\.prepareManaged/,
+    );
+    args[1] = args[1]!.slice(args[1]!.indexOf("\n") + 1);
+    return args;
+  };
+  // Run the production Sandbox supervisor and activation programs locally. Only the
+  // unavailable container init binary and the boundary that observes the child differ.
+  const supervisor = spawn(process.execPath, localNodeArgs(command), {
+    env: environment,
+    stdio: "ignore",
+  });
+  t.after(() => supervisor.kill());
+  await waitFor(
+    "staged worker socket",
+    () => existsSync(join(home, ".oce-staged-harness.sock")),
+    5000,
+  );
+  const plan = JSON.parse(readFileSync(planPath, "utf8"));
+  writeFileSync(
+    planPath,
+    JSON.stringify({ ...plan, command: [process.execPath, ...localNodeArgs(plan.command)] }),
+  );
+  await prepare((command, stdin) => {
+    const { status } = spawnSync(process.execPath, command.slice(1), {
+      env: environment,
+      input: stdin,
+    });
+    assert.ok(status !== null);
+    return status;
+  });
+  const activateEnvironment = {
+    ...environment,
+    [modelEnvironment]: `openshell:resolve:env:s${"b".repeat(64)}_${modelEnvironment}`,
+  };
+  const wrong = spawnSync(process.execPath, ["-e", STAGED_HARNESS_ACTIVATE], {
+    env: { ...activateEnvironment, GITHUB_TOKEN: "openshell:resolve:env:v2_GITHUB_TOKEN" },
+  });
+  assert.notEqual(wrong.status, 0);
+  assert.equal(existsSync(receipt), false);
+  const activate = spawnSync(process.execPath, ["-e", STAGED_HARNESS_ACTIVATE], {
+    env: { ...activateEnvironment, GITHUB_TOKEN: gitPlaceholder },
+  });
+  assert.equal(activate.status, 0);
+  await waitFor("staged worker launch", () => existsSync(receipt), 5000);
+  const launch = JSON.parse(readFileSync(receipt, "utf8"));
+  assert.deepEqual(launch, {
+    gitConfigFile: "/usr/local/lib/oce/openshell-worker.gitconfig",
+    toolData: { gitRepositories: repository, gitPlaceholder },
+  });
+
+  // Run the Runner configuration with stock Git. Only the immutable helper's
+  // install location changes for this checkout; the issued marker comes from activation.
+  const runtimeFiles = new URL("../../deploy/runtime/", import.meta.url);
+  const config = join(home, "worker.gitconfig");
+  writeFileSync(
+    config,
+    readFileSync(new URL("openshell-worker.gitconfig", runtimeFiles), "utf8").replace(
+      "/usr/local/lib/oce/openshell-git-credential.cjs",
+      '!exec \\"$RUNNER_NODE\\" \\"$RUNNER_GIT_HELPER\\"',
+    ),
+  );
+  for (const [host, path, allowed] of [
+    ["github.com", `${repository}.git`, true],
+    ["github.com", "fixture/omitted.git", false],
+    ["example.invalid", `${repository}.git`, false],
+  ] as const) {
+    const result: SpawnSyncReturns<string> = spawnSync("/usr/bin/git", ["credential", "fill"], {
+      cwd: home,
+      env: {
+        HOME: home,
+        GIT_CONFIG_SYSTEM: config,
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_TERMINAL_PROMPT: "0",
+        RUNNER_NODE: process.execPath,
+        RUNNER_GIT_HELPER: fileURLToPath(new URL("openshell-git-credential.cjs", runtimeFiles)),
+        OPENCLAW_WORKER_TOOL_DATA: JSON.stringify(launch.toolData),
+      },
+      encoding: "utf8",
+      input: `protocol=https\nhost=${host}\npath=${path}\n\n`,
+    });
+    assert.equal(result.status === 0, allowed);
+    assert.equal(result.stdout.includes(`password=${gitPlaceholder}\n`), allowed);
+  }
+}
+
+export async function stagedManagedMcpPolicy(imported = false): Promise<Record<string, unknown>> {
   const gateway = workspaceGatewayClient();
   const configuration = openShellWorkspaceHarnessConfiguration();
   const occBackend = backendFor(gateway);
@@ -664,37 +938,45 @@ export async function stagedManagedMcpPolicy(): Promise<Record<string, unknown>>
       id: "cs_model",
     },
     consumer: { kind: "model", providerId: "openai" },
-    projection: { environment: "OPENAI_API_KEY", presentation: "bearer" },
+    projection: { environment: "OPENAI_API_KEY" },
   };
-  const install = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.0");
+  const server = { name: "inventory", url: "https://inventory.example.test:8443/api/mcp" };
+  const release = { name: "Inventory", digest: "a".repeat(64), mcpServers: [server] };
+  const install = imported
+    ? importedMcpInstall(release, server)
+    : managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.0");
   assert.ok(install);
+  const pluginId = imported ? `occ-import:${release.digest}` : install.id;
   const slot = install.slotId;
-  const slackSource = { ...model.sourceRef, id: "cs_slack" };
+  const pluginSource = { ...model.sourceRef, id: "cs_plugin" };
+  const tool = imported ? "inventory_read" : "slack_search_messages";
   const selection = {
     enabled: true,
     driverPolicy: {
       releaseSha256: install.releaseSha256,
-      credentials: { [slot]: slackSource.id },
-      toolNames: ["slack_search_messages"],
+      ...(imported
+        ? { servers: { [slot]: { sourceId: pluginSource.id, toolNames: [tool] } } }
+        : { credentials: { [slot]: pluginSource.id }, toolNames: [tool] }),
     },
   };
   const description = await new OCCPluginDriver().describeDeployment({
-    plugin: { catalog: "driver", pluginId: install.id },
+    plugin: { catalog: "driver", pluginId },
+    ...(imported && { release }),
     selection,
-    connections: { [slot]: { default: slackSource } },
+    connections: { [slot]: { default: pluginSource } },
   });
   const account = description.credentials[slot]?.default;
   assert.ok(account);
   // Feed the qualifier the session and invocation requirements from the selected Plugin release.
   const requests = description.networkRequirements
-    .filter(({ id }) => account.networkRequirementIds.includes(id))
+    .filter(({ id }) => account.requests.some((rule) => rule.networkRequirementId === id))
     .map(({ match }) => match);
-  const slack: DeploymentCredentialBinding = {
-    bindingRef: JSON.stringify(["plugin", install.id, slot, "default"]),
+  const pluginBinding: DeploymentCredentialBinding = {
+    bindingRef: JSON.stringify(["plugin", pluginId, slot, "default"]),
     sourceRef: account.sourceRef,
     consumer: {
       kind: "plugin",
-      pluginId: install.id,
+      pluginId,
       requirement: slot,
       connection: "default",
     },
@@ -708,10 +990,19 @@ export async function stagedManagedMcpPolicy(): Promise<Record<string, unknown>>
     },
     proxyDriverId: driver.id,
     networkAccessPolicy: { allowed: [{ binary, host, ports }, ...requests] },
-    bindings: [model, slack],
+    bindings: [model, pluginBinding],
     injectionPolicies: [
-      { bindingRef: model.bindingRef, allowedRequests: [modelRequest] },
-      { bindingRef: slack.bindingRef, allowedRequests: requests },
+      {
+        bindingRef: model.bindingRef,
+        allowedRequests: [{ ...modelRequest, presentation: { header: "authorization" } }],
+      },
+      {
+        bindingRef: pluginBinding.bindingRef,
+        allowedRequests: requests.map((request) => ({
+          ...request,
+          presentation: { header: "authorization" },
+        })),
+      },
     ],
   };
   const revision: AgentRevision = {
@@ -721,14 +1012,15 @@ export async function stagedManagedMcpPolicy(): Promise<Record<string, unknown>>
       sourceType: "static",
       tokenServiceInstanceId: "tokens",
     }),
-    credentialSources: [model, slack].map(({ sourceRef }) => ({
+    credentialSources: [model, pluginBinding].map(({ sourceRef }) => ({
       sourceId: sourceRef.id,
       sourceType: "static",
       tokenServiceInstanceId: "tokens",
     })),
     plugins: {
       driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
-      plugins: { [install.id]: selection },
+      plugins: { [pluginId]: selection },
+      ...(imported && { importedReleases: { [pluginId]: release } }),
     },
     sandboxPolicy: driver.admitNetworkPolicy([modelGrant], 1),
     executionAdmission: { version: 8, mode: "standalone" },
@@ -742,7 +1034,11 @@ export async function stagedManagedMcpPolicy(): Promise<Record<string, unknown>>
     sandbox: driver,
   });
   assert.equal(
-    supportsOpenShellCredentialDeployment({ sandbox: driver, proxy, policy: credentialDeployment }),
+    supportsOpenShellCredentialDeployment({
+      sandbox: driver,
+      proxy,
+      policy: credentialDeployment,
+    }),
     true,
   );
   const nativeBackend = {
@@ -769,10 +1065,10 @@ export async function stagedManagedMcpPolicy(): Promise<Record<string, unknown>>
     }),
     true,
   );
-  // Structural Driver-contract backstop: a Plugin Driver can describe two static-bearer
+  // Structural Driver-contract backstop: a Plugin Driver can describe two static credential
   // consumers whose Template permits both routes. The bundled catalog cannot currently
   // produce this pairing, so this does not claim a reachable bundled Plugin scenario.
-  const sharedPluginSource = { ...slack.sourceRef, id: "cs_shared_plugin" };
+  const sharedPluginSource = { ...pluginBinding.sourceRef, id: "cs_shared_plugin" };
   const pluginRequests = ["one", "two"].map((name) => ({
     binary: "/usr/local/bin/node",
     host: `${name}.example.test`,
@@ -788,7 +1084,7 @@ export async function stagedManagedMcpPolicy(): Promise<Record<string, unknown>>
       requirement: "token",
       connection: "default",
     },
-    projection: { environment: `PLUGIN_${name.toUpperCase()}_TOKEN`, presentation: "bearer" },
+    projection: { environment: `PLUGIN_${name.toUpperCase()}_TOKEN` },
   }));
   const duplicateSource = {
     ...credentialDeployment,
@@ -796,21 +1092,95 @@ export async function stagedManagedMcpPolicy(): Promise<Record<string, unknown>>
     bindings: pluginBindings,
     injectionPolicies: pluginBindings.map(({ bindingRef }, index) => ({
       bindingRef,
-      allowedRequests: [pluginRequests[index]!],
+      allowedRequests: [{ ...pluginRequests[index]!, presentation: { header: "authorization" } }],
     })),
   };
+  const sharedGetOnlyTemplates = new Map<string, ConnectionTemplateVersion>([
+    [
+      sharedPluginSource.id,
+      {
+        mode: "static",
+        templateId: "ctp_shared",
+        version: 1,
+        createdAt: "2026-01-01T00:00:00Z",
+        destinations: pluginRequests.map(({ host }) => ({
+          host,
+          port: 443,
+          path: "/api",
+          method: "GET",
+        })),
+      },
+    ],
+  ]);
+  const sharedTemplates = new Map<string, ConnectionTemplateVersion>([
+    [
+      sharedPluginSource.id,
+      {
+        mode: "static",
+        templateId: "ctp_shared",
+        version: 1,
+        createdAt: "2026-01-01T00:00:00Z",
+        destinations: pluginRequests.flatMap(({ host }) => [
+          { host, port: 443, path: "/api", method: "GET" },
+          { host, port: 443, path: "/api", method: "HEAD" },
+        ]),
+      },
+    ],
+  ]);
   assert.equal(gateway.sandboxes.size, 0);
+  assert.equal(
+    supportsOpenShellCredentialDeployment({
+      sandbox: driver,
+      proxy,
+      policy: duplicateSource,
+      templates: sharedGetOnlyTemplates,
+    }),
+    false,
+    "static GET-only templates must not implicitly admit HEAD on OpenShell",
+  );
   assert.equal(
     supportsOpenShellCredentialDeployment({
       sandbox: nativeDriver,
       proxy: nativeProxy,
       policy: duplicateSource,
+      templates: sharedTemplates,
     }),
     false,
   );
   assert.equal(
-    supportsOpenShellCredentialDeployment({ sandbox: driver, proxy, policy: duplicateSource }),
+    supportsOpenShellCredentialDeployment({
+      sandbox: driver,
+      proxy,
+      policy: duplicateSource,
+      templates: sharedTemplates,
+    }),
     true,
+  );
+  const conflictingHeaders = {
+    ...duplicateSource,
+    injectionPolicies: duplicateSource.injectionPolicies.map((policy, index) =>
+      index === 0
+        ? policy
+        : {
+            ...policy,
+            allowedRequests: policy.allowedRequests.map((rule) => ({
+              ...rule,
+              presentation: { header: "x-api-key" },
+            })),
+          },
+    ),
+  };
+  assert.equal(
+    supportsOpenShellCredentialDeployment({
+      sandbox: nativeDriver,
+      proxy: nativeProxy,
+      policy: conflictingHeaders,
+    }),
+    false,
+  );
+  assert.equal(
+    supportsOpenShellCredentialDeployment({ sandbox: driver, proxy, policy: conflictingHeaders }),
+    false,
   );
   assert.equal(gateway.sandboxes.size, 0);
 
@@ -821,18 +1191,28 @@ export async function stagedManagedMcpPolicy(): Promise<Record<string, unknown>>
     networkAccessPolicy: { allowed: [{ binary, host, ports }, ...movedRequests] },
     injectionPolicies: [
       credentialDeployment.injectionPolicies[0]!,
-      { bindingRef: slack.bindingRef, allowedRequests: movedRequests },
+      {
+        bindingRef: pluginBinding.bindingRef,
+        allowedRequests: movedRequests.map((request) => ({
+          ...request,
+          presentation: { header: "authorization" },
+        })),
+      },
     ],
   };
   assert.equal(
-    supportsOpenShellCredentialDeployment({ sandbox: driver, proxy, policy: movedPolicy }),
+    supportsOpenShellCredentialDeployment({
+      sandbox: driver,
+      proxy,
+      policy: movedPolicy,
+    }),
     false,
   );
 
   const context = { ...fixture.context, revision, requirements: fixture.requirements };
   gateway.createSandbox = async (request) => {
     const sandbox = storedSandbox(request, {
-      id: "sandbox-fixture",
+      id: SANDBOX_FIXTURE_ID,
       resourceVersion: "1",
       serviceUrls: {},
     });
@@ -845,10 +1225,10 @@ export async function stagedManagedMcpPolicy(): Promise<Record<string, unknown>>
   assert.ok(sandbox);
   // The controlled Gateway represents attachments made by the Proxy before policy apply.
   const modelProvider = openShellCredentialProviderName(model);
-  const slackProvider = openShellCredentialProviderName(slack);
+  const pluginProvider = openShellCredentialProviderName(pluginBinding);
   gateway.sandboxes.set(sandbox.name, {
     ...sandbox,
-    spec: { ...sandbox.spec!, providers: [modelProvider, slackProvider] },
+    spec: { ...sandbox.spec!, providers: [modelProvider, pluginProvider] },
     resourceVersion: "2",
   });
   gateway.updatePolicy = async ({ policy, expectedResourceVersion }) => {
@@ -871,9 +1251,9 @@ export async function stagedManagedMcpPolicy(): Promise<Record<string, unknown>>
     .find(({ host }) => host === install.endpoint.host);
   // The native policy permits the session methods and exactly the selected tool.
   assert.deepEqual(endpoint, {
-    host: "mcp.slack.com",
-    ports: [443],
-    path: "/mcp",
+    host: imported ? "inventory.example.test" : "mcp.slack.com",
+    ports: [imported ? 8443 : 443],
+    path: imported ? "/api/mcp" : "/mcp",
     protocol: "mcp",
     mcp: { strict_tool_names: true, versions: ["2025-03-26", "2025-06-18", "2025-11-25"] },
     enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
@@ -882,9 +1262,9 @@ export async function stagedManagedMcpPolicy(): Promise<Record<string, unknown>>
       { allow: { method: "initialize" } },
       { allow: { method: "notifications/initialized" } },
       { allow: { method: "tools/list" } },
-      { allow: { method: "tools/call", params: { name: { glob: "slack_search_messages" } } } },
+      { allow: { method: "tools/call", params: { name: { glob: tool } } } },
     ],
-    credential_binding: { provider: slackProvider },
+    credential_binding: { provider: pluginProvider },
   });
   return loaded;
 }
@@ -896,7 +1276,7 @@ export async function verifyStagedHarnessActivation(t: TestContext): Promise<voi
   const freshPlugin = "openshell:resolve:env:v2_GOG_ACCESS_TOKEN";
   const gateway = workspaceGatewayClient();
   const configuration = openShellWorkspaceHarnessConfiguration();
-  const driver = openShellDriver(gateway, {
+  const driverConfiguration = {
     ...configuration,
     policy: {
       ...configuration.policy,
@@ -916,7 +1296,8 @@ export async function verifyStagedHarnessActivation(t: TestContext): Promise<voi
         },
       ],
     },
-  });
+  };
+  const driver = openShellDriver(gateway, driverConfiguration);
   const fixture = runtimeSandboxFixture(driver, { harnessId: "openclaw" });
   fixture.requirements.credentialAttachments = [];
   fixture.requirements.environment.push({ name: "MARKER", value: marker });
@@ -958,7 +1339,7 @@ ${NATIVE_WORKER_ENTRYPOINT}
       id: modelSourceId,
     },
     consumer: { kind: "model" as const, providerId: "openai" },
-    projection: { environment: "OPENAI_API_KEY", presentation: "bearer" as const },
+    projection: { environment: "OPENAI_API_KEY" },
   };
   const google = managedGoogleInstall;
   const googleSource = { ...binding.sourceRef, id: "cs_google" };
@@ -979,15 +1360,15 @@ ${NATIVE_WORKER_ENTRYPOINT}
   // Use an exact reviewed request permitted by the account's Template, as frozen by admission.
   const googleRequest = description.networkRequirements.find(
     ({ id, match }) =>
-      account.networkRequirementIds.includes(id) &&
+      account.requests.some((rule) => rule.networkRequirementId === id) &&
       match.host === "www.googleapis.com" &&
       match.requestPolicy?.type === "http" &&
       match.requestPolicy.method === "GET" &&
       match.requestPolicy.path === "/calendar/v3/colors",
   )?.match;
-  assert.ok(googleRequest);
+  assert.ok(googleRequest?.binary === google.binaryPath);
   const discovery = description.networkRequirements
-    .filter(({ id }) => !account.networkRequirementIds.includes(id))
+    .filter(({ id }) => !account.requests.some((rule) => rule.networkRequirementId === id))
     .map(({ match }) => match);
   const pluginBinding: DeploymentCredentialBinding = {
     bindingRef: JSON.stringify(["plugin", google.id, "account", "default"]),
@@ -1033,8 +1414,14 @@ ${NATIVE_WORKER_ENTRYPOINT}
       },
       bindings: [binding, pluginBinding],
       injectionPolicies: [
-        { bindingRef: binding.bindingRef, allowedRequests: [request] },
-        { bindingRef: pluginBinding.bindingRef, allowedRequests: [googleRequest] },
+        {
+          bindingRef: binding.bindingRef,
+          allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
+        },
+        {
+          bindingRef: pluginBinding.bindingRef,
+          allowedRequests: [{ ...googleRequest, presentation: { header: "authorization" } }],
+        },
       ],
     },
   };
@@ -1113,7 +1500,7 @@ ${NATIVE_WORKER_ENTRYPOINT}
     });
     exited = once(supervisor, "exit");
     const record = storedSandbox(request, {
-      id: "sandbox-fixture",
+      id: SANDBOX_FIXTURE_ID,
       resourceVersion: "1",
       phase: "SANDBOX_PHASE_PROVISIONING",
       serviceUrls: {},
@@ -1193,8 +1580,58 @@ ${NATIVE_WORKER_ENTRYPOINT}
   };
   const installedDefaultPluginRequest = { ...googleRequest, host: "docs.example.test" };
   const duplicateModelGrant = { ...grant, id: "model-duplicate" };
+  const agentRequest = {
+    subject: "agent" as const,
+    host: request.host,
+    ports: request.ports,
+    requestPolicy: request.requestPolicy,
+  };
+  const mixedSubject = structuredClone(revision);
+  Object.assign(mixedSubject.credentialDeployment!.injectionPolicies[0]!.allowedRequests[0]!, {
+    subject: "agent",
+  });
   const unsafeRevisions: readonly { readonly reason: string; readonly revision: AgentRevision }[] =
     [
+      {
+        reason:
+          "OpenShell refuses a model policy with matching Agent-wide network and injection grants",
+        revision: {
+          ...base,
+          credentialSources: [revision.credentialSources![0]!],
+          executionAdmission: revision.executionAdmission,
+          sandboxPolicy: driver.admitNetworkPolicy([], 1),
+          credentialDeployment: {
+            ...revision.credentialDeployment!,
+            bindings: [binding],
+            networkAccessPolicy: { allowed: [agentRequest] },
+            injectionPolicies: [
+              {
+                bindingRef: binding.bindingRef,
+                allowedRequests: [{ ...agentRequest, presentation: { header: "authorization" } }],
+              },
+            ],
+          },
+        },
+      },
+      {
+        reason: "a persisted injection cannot combine Agent and executable subjects",
+        revision: mixedSubject,
+      },
+      {
+        reason: "OpenShell cannot enforce an Agent-wide grant even without a request selector",
+        revision: {
+          ...revision,
+          credentialDeployment: {
+            ...revision.credentialDeployment!,
+            networkAccessPolicy: {
+              allowed: [
+                ...revision.credentialDeployment!.networkAccessPolicy.allowed,
+                { subject: "agent", host: "other.example.test", ports: grant.ports },
+              ],
+            },
+          },
+        },
+      },
       {
         reason: "two consumers cannot share one credential environment",
         revision: {
@@ -1214,7 +1651,12 @@ ${NATIVE_WORKER_ENTRYPOINT}
             networkAccessPolicy: { allowed: [request, conflictingRequest] },
             injectionPolicies: [
               revision.credentialDeployment!.injectionPolicies[0]!,
-              { bindingRef: pluginBinding.bindingRef, allowedRequests: [conflictingRequest] },
+              {
+                bindingRef: pluginBinding.bindingRef,
+                allowedRequests: [
+                  { ...conflictingRequest, presentation: { header: "authorization" } },
+                ],
+              },
             ],
           },
         },
@@ -1235,7 +1677,9 @@ ${NATIVE_WORKER_ENTRYPOINT}
               revision.credentialDeployment!.injectionPolicies[0]!,
               {
                 bindingRef: pluginBinding.bindingRef,
-                allowedRequests: [installedDefaultPluginRequest],
+                allowedRequests: [
+                  { ...installedDefaultPluginRequest, presentation: { header: "authorization" } },
+                ],
               },
             ],
           },
@@ -1275,7 +1719,9 @@ ${NATIVE_WORKER_ENTRYPOINT}
               revision.credentialDeployment!.injectionPolicies[0]!,
               {
                 bindingRef: pluginBinding.bindingRef,
-                allowedRequests: [sameTuplePluginRequest],
+                allowedRequests: [
+                  { ...sameTuplePluginRequest, presentation: { header: "authorization" } },
+                ],
               },
             ],
           },
@@ -1299,12 +1745,35 @@ ${NATIVE_WORKER_ENTRYPOINT}
         },
       },
     ];
+  const calendar = { host: googleRequest.host, port: 443, path: "/calendar/v3/colors" };
+  const googleTemplates = (destinations: readonly ConnectionEndpoint[]) =>
+    new Map<string, ConnectionTemplateVersion>([
+      [
+        googleSource.id,
+        {
+          mode: "manual",
+          templateId: "ctp_google",
+          version: 1,
+          createdAt: "2026-01-01T00:00:00Z",
+          issuer: "https://accounts.google.com",
+          authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth",
+          tokenUrl: "https://oauth2.googleapis.com/token",
+          scopes: [],
+          authorizationParameters: {},
+          destinations,
+          useSharedCallback: false,
+          configured: true,
+        },
+      ],
+    ]);
+  const templates = googleTemplates([calendar]);
   for (const unsafe of unsafeRevisions) {
     assert.equal(
       supportsOpenShellCredentialDeployment({
         sandbox: driver,
         proxy,
         policy: unsafe.revision.credentialDeployment!,
+        templates,
       }),
       false,
       unsafe.reason,
@@ -1326,12 +1795,34 @@ ${NATIVE_WORKER_ENTRYPOINT}
     ...revision.credentialDeployment!,
     networkAccessPolicy: { allowed: [googleRequest] },
     bindings: [pluginBinding],
-    injectionPolicies: [{ bindingRef: pluginBinding.bindingRef, allowedRequests: [googleRequest] }],
+    injectionPolicies: [
+      {
+        bindingRef: pluginBinding.bindingRef,
+        allowedRequests: [{ ...googleRequest, presentation: { header: "authorization" } }],
+      },
+    ],
   };
+  const qualifies = (destinations: readonly ConnectionEndpoint[]) =>
+    supportsOpenShellCredentialDeployment({
+      sandbox: driver,
+      proxy,
+      policy: pluginOnly,
+      templates: googleTemplates(destinations),
+    });
+  const get: ConnectionEndpoint = { ...calendar, methods: ["GET"] };
+  const head: ConnectionEndpoint = { ...calendar, methods: ["HEAD"] };
   assert.equal(
     supportsOpenShellCredentialDeployment({ sandbox: driver, proxy, policy: pluginOnly }),
-    true,
+    false,
+    "a GET cannot be qualified without its Source Template",
   );
+  assert.equal(qualifies([calendar]), true);
+  assert.equal(qualifies([get]), false, "a native GET also admits HEAD");
+  assert.equal(qualifies([{ ...calendar, methods: ["GET", "HEAD"] }]), true);
+  assert.equal(qualifies([get, { ...head, path: "/calendar/**" }]), true);
+  assert.equal(qualifies([get, { ...head, path: "/calendar/v3/colors/child" }]), false);
+  assert.equal(qualifies([get, { ...head, host: "other.googleapis.com" }]), false);
+  assert.equal(qualifies([get, { ...head, port: 8443 }]), false);
   await assert.rejects(
     driver.provisionStagedHarness({
       ...context,
@@ -1368,16 +1859,89 @@ ${NATIVE_WORKER_ENTRYPOINT}
       sandbox: driver,
       proxy,
       policy: revision.credentialDeployment!,
+      templates,
     }),
     true,
   );
   const target = await driver.provisionStagedHarness(context);
-  assert.equal(target.sandboxId, "sandbox-fixture");
+  assert.equal(target.sandboxId, SANDBOX_FIXTURE_ID);
   // The next worker may find the idle Sandbox if creation succeeded before Compute
   // recorded its identity. It must adopt that exact Sandbox before any Provider attachment.
+  const retained = [...gateway.sandboxes.values()][0]!;
+  const retainedCommand = retained.spec!.command;
+  assert.ok(Array.isArray(retainedCommand));
+  assertRetainedCommand(
+    retainedCommand,
+    "901d7aa193da1648c2c1455c04ccf61e50e46a0c7b0a69b8723d71657fa98013",
+  );
+  gateway.sandboxes.set(retained.name, {
+    ...retained,
+    spec: { ...retained.spec!, command: [...retainedCommand, "foreign-argument"] },
+  });
+  await assert.rejects(driver.provisionStagedHarness(context), {
+    diagnosticCode: "OPENSHELL_SANDBOX_OWNERSHIP_MISMATCH",
+  });
+  gateway.sandboxes.set(retained.name, retained);
   const recovered = await driver.provisionStagedHarness(context);
   assert.deepEqual(recovered, target);
   assert.deepEqual(events, ["create-idle"]);
+  // Maintenance never provisions the retained target again (audit turned on again, a replaced
+  // Gateway grant), so audit binds that exact live Sandbox and nothing else.
+  const audited: string[] = [];
+  const auditing = openShellDriver(gateway, driverConfiguration, {
+    bind: async (bound, sandboxId) => {
+      assert.equal(bound.id, revision.id);
+      audited.push(sandboxId);
+    },
+    unbind: async () => assert.fail("enrollment never unbinds"),
+  });
+  await auditing.enrollStagedHarnessAudit(context, target.sandboxId);
+  assert.deepEqual(audited, [target.sandboxId]);
+  await assert.rejects(
+    auditing.enrollStagedHarnessAudit(context, "sandbox-replaced"),
+    /staged Sandbox target is unavailable/,
+  );
+  await driver.enrollStagedHarnessAudit(context, "sandbox-replaced");
+  assert.deepEqual(audited, [target.sandboxId], "audit off or a replaced target binds nothing");
+  // Non-UUID live.id values (including uppercase UUIDs) must be refused before bind().
+  const savedSandbox = [...gateway.sandboxes.values()][0]!;
+  try {
+    for (const invalidId of ["sandbox-fixture", SANDBOX_FIXTURE_ID.toUpperCase()]) {
+      gateway.sandboxes.set(savedSandbox.name, { ...savedSandbox, id: invalidId });
+      await assert.rejects(
+        auditing.enrollStagedHarnessAudit(context, invalidId),
+        /OpenShell returned no revision-owned Sandbox ID for audit\./,
+      );
+    }
+  } finally {
+    gateway.sandboxes.set(savedSandbox.name, savedSandbox);
+  }
+  assert.deepEqual(audited, [target.sandboxId], "invalid Sandbox IDs must never bind");
+  // gRPC PERMISSION_DENIED during enrollment maps through gatewayIdentityRefusal.
+  const originalGetSandbox = gateway.getSandbox;
+  gateway.getSandbox = async () => {
+    throw Object.assign(new Error("7 PERMISSION_DENIED: denied"), {
+      code: 7,
+      details: "denied",
+    });
+  };
+  try {
+    await assert.rejects(
+      auditing.enrollStagedHarnessAudit(context, target.sandboxId),
+      (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.equal(error.name, "SandboxGatewayUnauthorizedError");
+        assert.equal((error as { transient?: unknown }).transient, false);
+        assert.match(
+          error.message,
+          /OpenShell refused the controller gateway identity in Workspace .*, so Sandbox .* cannot be enrolled for audit\./,
+        );
+        return true;
+      },
+    );
+  } finally {
+    gateway.getSandbox = originalGetSandbox;
+  }
   assert.equal(
     [...gateway.sandboxes.values()][0]!.annotations["openclaw.dev/configuration-id"],
     revision.configurationId,
@@ -1459,7 +2023,13 @@ ${NATIVE_WORKER_ENTRYPOINT}
     resourceVersion: "2",
   });
   events.push("attach-provider");
+  const policyRequestIds: string[] = [];
   gateway.updatePolicy = async (request) => {
+    policyRequestIds.push(request.requestId);
+    // Capture the outgoing receipt for an observation made before Provider attachment.
+    if (request.expectedResourceVersion === "1") {
+      throw new Error("RESOURCE_VERSION_CONFLICT");
+    }
     // Native UpdateConfig admits only a nonzero, hyphenated UUID for replay.
     assert.match(request.requestId, /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i);
     assert.notEqual(request.requestId, "00000000-0000-0000-0000-000000000000");
@@ -1470,11 +2040,27 @@ ${NATIVE_WORKER_ENTRYPOINT}
     policyVersion++;
     events.push("update-policy");
   };
+  const staleApplication = {
+    snapshot: revision.sandboxPolicy!,
+    expectedProviderVersion: "1",
+    operationId: revision.id,
+  };
+  await assert.rejects(
+    driver.applyNetworkPolicy(context, staleApplication),
+    /RESOURCE_VERSION_CONFLICT/,
+  );
+  await assert.rejects(
+    driver.applyNetworkPolicy(context, staleApplication),
+    /RESOURCE_VERSION_CONFLICT/,
+  );
   await driver.applyNetworkPolicy(context, {
     snapshot: revision.sandboxPolicy!,
     expectedProviderVersion: "2",
     operationId: revision.id,
   });
+  // OpenShell replay requires the same ID for an identical retry and a new ID for a new CAS version.
+  assert.equal(policyRequestIds[1], policyRequestIds[0]);
+  assert.notEqual(policyRequestIds[2], policyRequestIds[0]);
   assert.deepEqual(policyRevision.network_policies["oce-agent-model"]!.endpoints[0], {
     host: grant.host,
     ports: [443],

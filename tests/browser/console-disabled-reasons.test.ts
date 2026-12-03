@@ -19,6 +19,7 @@ import {
   AGENT_READ,
   accessibleDescription,
   apiRequests,
+  createSlackSourceConsoleFixture,
   detailUrl,
   expectReachableReason,
   grantInstallationAdministration,
@@ -31,10 +32,10 @@ import {
   shippedPreset,
   waitForEnabled,
 } from "./console-agents-browser-helpers.ts";
-import { slackAgentValues, slackTokenBindings } from "./console-slack-agent.ts";
+import { slackAgentValues } from "./console-slack-agent.ts";
 import { bindRole, restrict } from "../helpers/iam-grants.ts";
 
-// The shipped default Preset, so Create Agent offers "Start with default Preset".
+// The shipped default Preset, which Create Agent's Preset chooser names.
 const DEFAULT_CODEX_PRESET = await shippedPreset("default-codex");
 
 function assertId(value: unknown): asserts value is { id: string } {
@@ -119,17 +120,12 @@ test("a reader's disabled Deploy, diagnostics and authentication controls name t
 // Finding 2899: the Agents list, Secrets and Slack token controls a reader cannot use were
 // natively disabled, so Tab skipped them and their reasons.
 test("a reader reaches the list, Secret and Slack token controls they cannot use, and why", async (t) => {
-  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Reachable reader");
-  const app = await fixture.createSecret(
-    namespace.id,
-    "Reachable Slack app token",
-    "xapp-reachable",
+  const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(
+    t,
+    "Reachable reader",
   );
-  const bot = await fixture.createSecret(
-    namespace.id,
-    "Reachable Slack bot token",
-    "xoxb-reachable",
-  );
+  const app = (await enroll("Reachable Slack app token", "xapp")).source;
+  const bot = (await enroll("Reachable Slack bot token")).source;
   // A running Agent for the row's Stop and Delete, and a Slack draft for the token fields.
   const running: unknown = await fixture.createAgent(
     namespace.id,
@@ -142,12 +138,19 @@ test("a reader reaches the list, Secret and Slack token controls they cannot use
     namespace.id,
     "Reachable Slack Agent",
     slackAgentValues("reach"),
-    slackTokenBindings(app, bot),
+    {
+      executionMode: "dedicated",
+      secretBindings: {
+        SLACK_APP_TOKEN: { source: app.ref, delivery: { type: "env" } },
+        SLACK_BOT_TOKEN: { source: bot.ref, delivery: { type: "env" } },
+      },
+    },
   );
   assertId(agent);
   const reader = await fixture.createNamespaceMember("reachable-reader", namespace.id, [
     ...AGENT_READ,
     ["read", "secret"],
+    ["read", "credential_source"],
   ]);
   const { page } = await newPage(t, fixture);
 
@@ -175,14 +178,16 @@ test("a reader reaches the list, Secret and Slack token controls they cannot use
     SECRET_CREATE_MEMBER_DENIED,
   );
 
-  // Credentials: each read-only Slack token field's status says what is bound.
+  // Credentials: each read-only Slack selector remains reachable and explains the editing
+  // permission that makes it unavailable.
   await page.goto(detailUrl(fixture, namespace.id, agent.id, "draft", "credentials").href);
+  const readOnly =
+    "Your access does not include editing this Configuration, so its channel credentials are read-only.";
+  await page.getByText(readOnly, { exact: true }).waitFor();
   for (const name of ["Slack app token", "Slack bot token"]) {
     const field = page.getByRole("combobox", { name, exact: true });
     await field.waitFor();
-    const status = page.locator(`#${await field.getAttribute("id")}-status`);
-    await status.filter({ hasNotText: "Loading" }).filter({ hasText: /\S/ }).waitFor();
-    await expectReachableReason(page, field, (await status.textContent())?.trim());
+    await expectReachableReason(page, field, readOnly);
   }
 });
 
@@ -217,6 +222,7 @@ test("an appointed administrator without Namespace action grants gets neutral ac
     installation: { administer: true },
     agents: { create: false },
     secrets: { create: false },
+    publishPlugins: false,
     delete: false,
   });
 
@@ -282,7 +288,7 @@ test("Configure Slack on an embedded Agent is described by the execution mode", 
   assert.equal(await accessibleDescription(configure), CHANNELS_NEED_DEDICATED);
   await expectReachableReason(page, configure, CHANNELS_NEED_DEDICATED);
   assert.equal(await page.getByRole("dialog").count(), 0);
-  // An Embedded Agent cannot have channels, so the card asks for no Slack token Secrets
+  // An Embedded Agent cannot have channels, so the card asks for no Slack credentials
   // (finding D708).
   assert.equal(await page.getByText(SLACK_SETUP_HINT).count(), 0);
 });
@@ -328,10 +334,9 @@ test("the Namespace selector with no readable Namespace is reachable and names t
   assert.equal(new URL(page.url()).pathname, "/console/agents");
 });
 
-// Finding 2937: with no default Preset, Start with default Preset was natively disabled with no
-// reason. The hint beside it says why, describes it, and stays when another Preset is chosen
-// (the chooser's status line changes then).
-test("Start with default Preset names the missing default as its reason", async (t) => {
+// Finding 2937: without default-codex, Create Agent opens with No Preset chosen and lists the
+// Presets the reader may use. A Preset without variables fills the form once chosen.
+test("Create Agent without default-codex opens with No Preset and lists the others", async (t) => {
   const { fixture, namespace } = await createReadyConsoleNamespace(t, "No default Preset", {
     defaultPresets: [],
     filesystemConfiguration: true,
@@ -342,52 +347,46 @@ test("Start with default Preset names the missing default as its reason", async 
   assert.equal(other.status, 201, JSON.stringify(other.body));
   const { page } = await newPage(t, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  const reason = "default-codex is not available to you in this Namespace.";
-  await page.getByText(reason, { exact: true }).waitFor();
-  const shortcut = page.getByRole("button", { name: "Start with default Preset", exact: true });
-  assert.equal(await shortcut.isDisabled(), true);
-  await expectReachableReason(page, shortcut, reason);
-  assert.equal(await page.getByLabel("Agent name", { exact: true }).count(), 0);
-  // The chooser's status line does not repeat the hint (finding 2946), and it still describes
-  // the unavailable Use Preset.
-  const choose = "Choose a Preset.";
-  await page
-    .getByRole("status")
-    .filter({ hasText: /^Choose a Preset\.$/ })
-    .waitFor();
-  assert.equal(await page.getByText(reason, { exact: false }).count(), 1);
-  await expectReachableReason(page, page.getByRole("button", { name: "Use Preset" }), choose);
+  const chooser = page.getByLabel("Preset", { exact: true });
+  await page.getByLabel("Agent name", { exact: true }).waitFor();
+  await waitForEnabled(chooser);
+  assert.equal(await chooser.inputValue(), "");
+  assert.deepEqual(await chooser.locator("option").allTextContents(), ["No Preset", "Team Preset"]);
+  assert.equal(await page.getByLabel("Agent name", { exact: true }).inputValue(), "");
+  // Nothing waits on a choice, so no unavailable Use Preset shows.
+  assert.equal(await page.getByRole("button", { name: "Use Preset" }).isVisible(), false);
 
   const preset: unknown = other.data;
   assertId(preset);
-  await page.getByLabel("Preset template").selectOption(preset.id);
-  await page
-    .getByText("Fill in the variables, then use this Preset to create an editable draft.", {
-      exact: true,
-    })
-    .waitFor();
-  await expectReachableReason(page, shortcut, reason);
+  await chooser.selectOption(preset.id);
+  await page.getByRole("button", { name: "Use Preset" }).click();
+  await page.getByText("From Preset · Team Preset", { exact: true }).waitFor();
+  assert.equal(await page.getByLabel("Agent name", { exact: true }).inputValue(), "Team Agent");
+  assert.equal(await page.getByLabel("Preset", { exact: true }).inputValue(), preset.id);
+  // The form uses this Preset now, so nothing is left to use.
+  assert.equal(await page.getByRole("button", { name: "Use Preset" }).isVisible(), false);
 });
 
-// Finding D793. Save plugin selections, Discard changes, Save channel Secrets and Use Preset were
+// Finding D793. Save plugin selections, Discard changes, Save channel credentials and Use Preset were
 // disabled with a sentence beside them that no control named. Each is described by it now.
 test("a draft's disabled Save and Discard name their reasons", async (t) => {
-  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Described draft");
-  const app = await fixture.createSecret(
-    namespace.id,
-    "Described Slack app token",
-    "xapp-described",
+  const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(
+    t,
+    "Described draft",
   );
-  const bot = await fixture.createSecret(
-    namespace.id,
-    "Described Slack bot token",
-    "xoxb-described",
-  );
-  const agent: unknown = await fixture.createAgent(
+  const app = (await enroll("Described Slack app token", "xapp")).source;
+  const bot = (await enroll("Described Slack bot token")).source;
+  const agent = await fixture.createAgent(
     namespace.id,
     "Described Slack Agent",
     slackAgentValues("slack"),
-    slackTokenBindings(app, bot),
+    {
+      executionMode: "dedicated",
+      secretBindings: {
+        SLACK_APP_TOKEN: { source: app.ref, delivery: { type: "env" } },
+        SLACK_BOT_TOKEN: { source: bot.ref, delivery: { type: "env" } },
+      },
+    },
   );
   assertId(agent);
   const { page } = await newPage(t, fixture);
@@ -401,9 +400,18 @@ test("a draft's disabled Save and Discard name their reasons", async (t) => {
   // Both Slack tokens are bound, and nothing changed.
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"));
   await describedBy(
-    page.getByRole("button", { name: "Save channel Secrets" }),
-    "No channel Secret changes to save.",
+    page.getByRole("button", { name: "Save channel credentials" }),
+    "No channel credential changes to save.",
   );
+  // A valid saved Configuration can become temporarily incomplete in the editable form; Save
+  // names the missing Source without writing that invalid draft.
+  const appPicker = page.getByLabel("Slack app token", { exact: true });
+  await appPicker.selectOption("");
+  await describedBy(
+    page.getByRole("button", { name: "Save channel credentials" }),
+    "Choose a ready static Credential Source for each Slack credential.",
+  );
+  await appPicker.selectOption(app.id);
 
   await page.getByRole("tab", { name: "Plugins", exact: true }).click();
   for (const name of ["Save plugin selections", "Discard changes"]) {
@@ -411,39 +419,28 @@ test("a draft's disabled Save and Discard name their reasons", async (t) => {
   }
 });
 
-// Use Preset waits for a Preset; the status line under the chooser says so.
-test("Use Preset names the Preset still to choose as its reason", async (t) => {
+// A new form opens with No Preset: no unavailable Use Preset waits on a choice, and the status
+// under Preset names the default one. Use Preset shows once a Preset is chosen, default-codex
+// included, though it has no variables.
+test("Create Agent names the default Preset and offers Use Preset once it is chosen", async (t) => {
   const { fixture, namespace } = await createReadyConsoleNamespace(t, "Described Preset", {
     defaultPresets: [DEFAULT_CODEX_PRESET],
   });
   const { page } = await newPage(t, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.getByRole("heading", { name: "Create Agent" }).waitFor();
-  const reason = "Choose a Preset or start with the default Preset.";
-  await page.getByRole("status").filter({ hasText: reason }).waitFor();
+  const chooser = page.getByLabel("Preset", { exact: true });
   const use = page.getByRole("button", { name: "Use Preset" });
-  assert.equal(await use.isDisabled(), true);
-  await expectReachableReason(page, use, reason);
-});
-
-// A Slack token without a Secret is the reason too.
-test("Save channel Secrets names an unbound Slack token as its reason", async (t) => {
-  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Unbound Slack");
-  const agent: unknown = await fixture.createAgent(
-    namespace.id,
-    "Unbound Slack Agent",
-    slackAgentValues("unbound"),
-    { executionMode: "dedicated" },
-  );
-  assertId(agent);
-  const { page } = await newPage(t, fixture);
-  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"));
-  const save = page.getByRole("button", { name: "Save channel Secrets" });
-  await save.waitFor();
-  assert.equal(await save.isDisabled(), true);
-  const reason = "Choose a Secret for each Slack token to save.";
-  assert.equal(await page.getByText(reason, { exact: true }).isVisible(), true);
-  await expectReachableReason(page, save, reason);
+  await page
+    .getByRole("status")
+    .filter({ hasText: /^The default Preset is default-codex\.$/ })
+    .waitFor();
+  assert.equal(await chooser.inputValue(), "");
+  assert.equal(await use.isVisible(), false);
+  await chooser.selectOption({ label: "default-codex" });
+  await use.click();
+  await page.getByText("From Preset · default-codex", { exact: true }).waitFor();
+  assert.equal(await use.isVisible(), false);
 });
 
 // An Installation administrator's Credentials tab read the IAM policy and found no grant of the
@@ -510,7 +507,7 @@ test("a pending Codex Create keeps Execution mode natively disabled", async (t) 
   const { fixture, namespace } = await createReadyConsoleNamespace(t, "Pending Codex mode");
   const { page } = await newPage(t, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
   await page.getByText("Checking installation capabilities…").waitFor({ state: "detached" });
   await page.getByLabel("Agent name").fill("Pending Codex Agent");
   await page.getByLabel("Harness", { exact: true }).selectOption("codex");

@@ -64,6 +64,8 @@ function requiredPermissions(operation: OccApiRoute): readonly RequiredPermissio
         primary(),
         requirement("update", "credential_source", "requested", "bound_credential_source"),
       ];
+    case "getAgentAuditEventMessage":
+      return [requirement("read_audit", "agent"), requirement("read_audit_content", "agent")];
     case "recoverAgentFirstDeployment":
       return [requirement("deploy", "agent"), requirement("read", "configuration")];
     case "deleteCredentialSource":
@@ -115,7 +117,7 @@ function requiredPermissions(operation: OccApiRoute): readonly RequiredPermissio
       return [primary("namespace")];
     case "lookupChannelDirectory":
       return [
-        requirement("operate", "secret", "request_body", "directory_lookup"),
+        requirement("operate", "credential_source", "request_body", "directory_lookup"),
         requirement("create", "agent", "namespace", "directory_lookup"),
         requirement("update", "agent", "request_body", "directory_lookup"),
         requirement("update", "configuration", "request_body", "directory_lookup"),
@@ -327,7 +329,10 @@ function permissionDescription(
   operationId: OccApiRoute["operationId"],
 ): string {
   if (operationId === "listAgentAuditEvents") {
-    return "Requires a human session with a direct read_audit grant on the requested Agent. Returns selected audit metadata from the preceding 24 hours.";
+    return "Requires a human session with a direct read_audit grant on the requested Agent. Returns selected lifecycle, HTTP chat, runtime, API read, and worker records for a 24-hour period. Use end on the first page to select a past period.";
+  }
+  if (operationId === "getAgentAuditEventMessage") {
+    return "Requires a human session with direct read_audit and read_audit_content grants on the requested Agent. Returns a saved user message, selected tool arguments, or a review explanation from the active revision. OCC checks the event link and records disclosure before it returns the content.";
   }
   if (operationId === "recoverAgentFirstDeployment") {
     return "Requires deploy permission on the exact Agent and read permission on the reviewed Configuration named in the request path. These current permissions are checked for both receipts and misses. Recovery performs no admission or credential preparation.";
@@ -360,8 +365,8 @@ function permissionDescription(
         return `Requires ${action} permission on each currently associated or newly associated ${name} when present.`;
       }
       if (condition === "directory_lookup") {
-        if (resourceKind === "secret") {
-          return "Requires operate permission on the exact Secret named by secretId.";
+        if (resourceKind === "credential_source") {
+          return "Requires operate permission on the exact CredentialSource named by sourceId.";
         }
         if (action === "create") {
           return "Without an edit target, requires Agent create permission in the Namespace.";

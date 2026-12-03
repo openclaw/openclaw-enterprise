@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 
 import {
   MANAGED_BY,
@@ -9,17 +10,21 @@ import {
   SOURCE_ID_LABEL,
   openShellProviderName,
   openShellSourceCredentialEnvironment,
-} from "../../apps/controller/src/backends/openshell.ts";
+} from "../../apps/controller/src/backends/openshell/backend.ts";
 import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
-import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
-import type { CredentialSourceWire } from "../../packages/contracts/src/api/resources.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
+import type {
+  AgentRevisionWire,
+  CredentialSourceWire,
+} from "../../packages/contracts/src/api/resources.ts";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
+import { waitForAppliedProvider } from "../helpers/openshell-applied-provider.ts";
+import { watchCodexModelRequest } from "../helpers/openshell-codex-model-request.ts";
 import { waitFor, waitUntil } from "../helpers/wait-for.ts";
 
 const selection = "OCC_TEST_OPENSHELL_TOKEN_SERVICE_AGENT";
 const gatewayInput = "OCC_TEST_OPENSHELL_TOKEN_SERVICE";
 const poll = { intervalMs: 1000, timeoutMs: 120_000 };
-const readiness = "PROVIDER_READINESS_STATE_READY";
 
 function required(name: string): string {
   const value = process.env[name];
@@ -75,14 +80,25 @@ type Withdrawal = {
 };
 
 test(
-  "OpenShell-owned static Source serves a dedicated Agent and remains authoritative through rotation and withdrawal",
+  "A dedicated Agent uses its OpenShell Source through rotation and withdrawal",
   {
     skip:
       process.env[`${selection}_REAL`] !== "1" &&
       "requires an owned prepared OpenShell Installation",
-    timeout: 25 * 60_000,
+    timeout: process.env[`${selection}_HARNESS`] === "codex" ? 50 * 60_000 : 25 * 60_000,
   },
   async (t) => {
+    const harness = process.env[`${selection}_HARNESS`] ?? "openclaw";
+    assert.ok(harness === "openclaw" || harness === "codex", "Select openclaw or codex.");
+    const ownerId =
+      harness === "codex" ? required(`${selection}_DISPOSABLE_OWNER_PRINCIPAL_ID`) : undefined;
+    const expiryOption = process.env[`${selection}_WAIT_FOR_EXPIRY`];
+    assert.ok(
+      expiryOption === undefined || (harness === "codex" && expiryOption === "1"),
+      "Set WAIT_FOR_EXPIRY to 1 only for Codex, or leave it unset.",
+    );
+    const waitForExpiry = expiryOption === "1";
+    t.diagnostic(`Harness ${harness}, wait for original token expiry ${waitForExpiry}`);
     const origin = loopbackOrigin("OCC_URL", "http:");
     const endpoint = loopbackOrigin(`${gatewayInput}_GATEWAY_ENDPOINT`, "https:");
     const key = await serviceKey();
@@ -150,10 +166,13 @@ test(
       assert.ok(
         source.id === sourceId &&
           source.namespaceId === namespaceId &&
-          source.type === "static" &&
           source.state === "ready" &&
-          source.config?.provider_preset === "openai",
-        "The exact managed Source must be ready.",
+          (harness === "codex"
+            ? source.type === "oauth2-refresh-token" &&
+              source.consent.kind === "builtin_codex" &&
+              source.consent.ownerPrincipalId === ownerId
+            : source.type === "static" && source.config.provider_preset === "openai"),
+        "Check the disposable Source ID, owner, credential type and readiness.",
       );
       assert.ok(
         ["secret", "secrets", "ownerCapability", "backendRef"].every(
@@ -192,7 +211,22 @@ test(
       Array.isArray(existingAgents) && existingAgents.length === 0,
       "Use a fresh Namespace with no Agents because the test rotates and deletes the Source.",
     );
-    assertSource(await data<CredentialSourceWire>("GET", sourcePath, 200));
+    const original = await data<CredentialSourceWire>("GET", sourcePath, 200);
+    assertSource(original);
+    const previousRefresh = original.status?.refresh?.lastRefreshAt;
+    const originalExpiry = Date.parse(original.status?.refresh?.expiresAt ?? "");
+    if (harness === "codex") {
+      assert.equal(original.status?.refresh?.state, "ready");
+      if (waitForExpiry) {
+        // Only enrollment records the access token's own expiry. The Gateway may cap later lifetimes.
+        assert.ok(
+          !previousRefresh &&
+            originalExpiry > Date.now() &&
+            originalExpiry <= Date.now() + 20 * 60_000,
+          "For the expiry check, select an unrenewed account within 20 minutes of its first expiry.",
+        );
+      }
+    }
     const placed = await gateway.getWorkspace(workspace, rpc());
     assert.ok(placed?.id && placed.labels["openclaw.dev/namespace-id"] === namespaceId);
     const provider = await gateway.getProvider(workspace, providerName, rpc());
@@ -218,7 +252,7 @@ test(
 
     const configuration = await data<{ id: string }>("POST", `${base}/configurations`, 201, {
       kind: "agent",
-      values: createHarnessConfiguration("openclaw", model),
+      values: createHarnessConfiguration(harness, model),
     });
     const configurationPath = `${base}/configurations/${configuration.id}`;
     cleanup.push(async () => {
@@ -255,17 +289,22 @@ test(
       }
     });
 
-    const networking = `${agentPath}/sandbox-policy/networking`;
-    await (await request("PATCH", `${networking}/editing`, 200, { enabled: true })).body?.cancel();
-    const { policy } = await data<{ policy: { version: number } }>("GET", networking, 200);
-    await (
-      await request("PUT", networking, 200, {
-        expectedVersion: policy.version,
-        additions: [
-          { id: "model-egress", binary, host: "api.openai.com", ports: [{ from: 443, to: 443 }] },
-        ],
-      })
-    ).body?.cancel();
+    // Device login uses the built-in Codex routes admitted by the Installation ceiling.
+    if (harness === "openclaw") {
+      const networking = `${agentPath}/sandbox-policy/networking`;
+      await (
+        await request("PATCH", `${networking}/editing`, 200, { enabled: true })
+      ).body?.cancel();
+      const { policy } = await data<{ policy: { version: number } }>("GET", networking, 200);
+      await (
+        await request("PUT", networking, 200, {
+          expectedVersion: policy.version,
+          additions: [
+            { id: "model-egress", binary, host: "api.openai.com", ports: [{ from: 443, to: 443 }] },
+          ],
+        })
+      ).body?.cancel();
+    }
     const revision = await data<{ id: string }>("POST", `${agentPath}/deploy`, 202);
     const sandboxName = `os-${createHash("sha256").update(revision.id).digest("hex").slice(0, 16)}`;
     deploymentTarget.sandboxName = sandboxName;
@@ -286,6 +325,20 @@ test(
     );
     assert.equal((await data<Agent>("GET", agentPath, 200)).activeRevisionId, revision.id);
 
+    if (harness === "codex") {
+      const deployed = await data<AgentRevisionWire>(
+        "GET",
+        `${agentPath}/revisions/${revision.id}`,
+        200,
+      );
+      assert.equal(deployed.harness.id, "codex");
+      assert.equal(deployed.harness.mode, "dedicated");
+      assert.ok(
+        deployed.harnessAuth.method === "credential_source" &&
+          deployed.harnessAuth.sourceId === sourceId,
+      );
+    }
+
     const readSandbox = () => gateway.getSandbox({ workspace, name: sandboxName }, rpc());
     const sandbox = await readSandbox();
     assert.ok(sandbox?.id && sandbox.mainProcessInstanceId);
@@ -296,83 +349,59 @@ test(
     assert.ok(
       Array.isArray(sandbox.spec?.providers) && sandbox.spec.providers.includes(providerName),
     );
-    async function waitForAppliedProvider(version: string): Promise<void> {
-      // Request one observation for this version, then poll only its exact receipt.
-      const initial = await gateway.getSandboxProviderStatus(
-        workspace,
-        sandboxName,
-        providerName,
-        rpc(),
+    await waitForAppliedProvider(gateway, workspace, sandbox, provider);
+
+    async function modelTurn() {
+      const nonce = `OPEN-SHELL-${randomUUID()}`;
+      const chatPath = `/agents/${agent.id}/chat`;
+      const chat = {
+        messages: [
+          {
+            role: "user",
+            content: `Reply with exactly this text, without tools or any other words: ${nonce}`,
+          },
+        ],
+        stream: false,
+      };
+      await (await request("POST", chatPath, 401, chat, { authenticated: false })).body?.cancel();
+      const { choices } = await json<{ choices: { message: { role: string; content: string } }[] }>(
+        await request("POST", chatPath, 200, chat, { timeout: 8 * 60_000 }),
       );
-      const receiptId = initial.receipt?.receiptId;
-      assert.ok(receiptId);
-      assert.equal(initial.receipt?.desired?.providerResourceVersion, version);
-      await waitUntil(
-        "the exact Provider version to reach the running Sandbox",
-        async () => {
-          const { state, receipt, observed } = await gateway.getSandboxProviderStatus(
-            workspace,
-            sandboxName,
-            providerName,
-            rpc(),
-            receiptId,
-          );
-          assert.equal(receipt?.receiptId, receiptId);
-          if (state !== readiness) {
-            return false;
-          }
-          const desired = receipt?.desired;
-          assert.ok(desired);
-          assert.equal(desired.providerResourceVersion, version);
-          assert.equal(receipt?.provider, providerName);
-          assert.equal(receipt?.workspace, workspace);
-          assert.equal(desired.providerId, provider?.id);
-          assert.equal(desired.sandboxId, sandbox?.id);
-          assert.ok(
-            observed?.credentialsInstalled &&
-              observed.policyActive &&
-              observed.launchEnvironmentInstalled,
-          );
-          assert.equal(observed.providerEnvRevision, desired.providerEnvRevision);
-          assert.equal(observed.configRevision, desired.configRevision);
-          assert.equal(observed.attachmentEpoch, desired.attachmentEpoch);
-          assert.equal(observed.policyHash, desired.policyHash);
-          return true;
-        },
-        poll,
+      const message = choices?.[0]?.message;
+      assert.ok(
+        message?.role === "assistant" && message.content?.trim() === nonce,
+        "Expected the exact live Agent nonce.",
       );
     }
-    await waitForAppliedProvider(provider.resourceVersion);
 
-    // The live model key was enrolled through the Source API and never enters this test.
-    const nonce = `OPEN-SHELL-${randomUUID()}`;
-    const chatPath = `/agents/${agent.id}/chat`;
-    const chat = {
-      messages: [
-        {
-          role: "user",
-          content: `Reply with exactly this text, without tools or any other words: ${nonce}`,
-        },
-      ],
-      stream: false,
-    };
-    await (await request("POST", chatPath, 401, chat, { authenticated: false })).body?.cancel();
-    const { choices } = await json<{ choices: { message: { role: string; content: string } }[] }>(
-      await request("POST", chatPath, 200, chat, { timeout: 8 * 60_000 }),
-    );
-    const message = choices?.[0]?.message;
-    assert.ok(
-      message?.role === "assistant" && message.content?.trim() === nonce,
-      "Expected the exact live Agent nonce.",
-    );
-
-    // An invalid synthetic replacement is private to the Gateway. Observe the serving version
-    // through supervisor readiness so the test does not send this value to the model endpoint.
-    assertSource(
-      await data<CredentialSourceWire>("PATCH", sourcePath, 200, {
-        secret: `synthetic-native-agent-${randomUUID()}`,
-      }),
-    );
+    await modelTurn();
+    if (harness === "codex") {
+      // If automatic renewal ran during the first turn, we cannot attribute the
+      // change from the original serving version to this rotation.
+      await waitForAppliedProvider(gateway, workspace, sandbox, provider);
+      const renewed = await data<CredentialSourceWire>("POST", `${sourcePath}/rotate`, 200);
+      assertSource(renewed);
+      const refresh = renewed.status?.refresh;
+      assert.equal(refresh?.state, "ready");
+      assert.ok(
+        refresh?.lastRefreshAt &&
+          Date.parse(refresh.lastRefreshAt) > (previousRefresh ? Date.parse(previousRefresh) : 0),
+        "The Gateway must report a fresh renewal.",
+      );
+      if (waitForExpiry) {
+        await delay(Math.max(0, originalExpiry + 60_000 - Date.now()), undefined, {
+          signal: t.signal,
+        });
+      }
+    } else {
+      // An invalid synthetic replacement is private to the Gateway. Observe the serving version
+      // through supervisor readiness so the test does not send this value to the model endpoint.
+      assertSource(
+        await data<CredentialSourceWire>("PATCH", sourcePath, 200, {
+          secret: `synthetic-native-agent-${randomUUID()}`,
+        }),
+      );
+    }
     const rotated = await gateway.getProvider(workspace, providerName, rpc());
     assert.ok(rotated);
     assert.equal(rotated.id, provider.id);
@@ -381,10 +410,20 @@ test(
       (await gateway.getProviderProfile(workspace, providerName, rpc()))?.resourceVersion,
       profile.resourceVersion,
     );
-    await waitForAppliedProvider(rotated.resourceVersion);
+    await waitForAppliedProvider(gateway, workspace, sandbox, rotated);
     const stillRunning = await readSandbox();
     assert.equal(stillRunning?.id, sandbox.id);
     assert.equal(stillRunning?.mainProcessInstanceId, sandbox.mainProcessInstanceId);
+
+    if (harness === "codex") {
+      const expectModelRequest = await watchCodexModelRequest(agentPath, revision.id, (path) =>
+        data("GET", path, 200),
+      );
+      await modelTurn();
+      await expectModelRequest();
+      await waitForAppliedProvider(gateway, workspace, sandbox, rotated);
+      assert.equal((await data<Agent>("GET", agentPath, 200)).activeRevisionId, revision.id);
+    }
 
     // Withdrawal revokes delivery from this active revision while custody remains with the Source.
     const withdrawalPath = `${agentPath}/credential-sources/${sourceId}`;

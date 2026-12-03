@@ -32,14 +32,14 @@ import {
 import { deferred } from "../helpers/deferred.ts";
 import { createDevelopmentComputeDriver } from "../helpers/development.ts";
 import { authorizedPrincipal } from "../helpers/development-iam-state.ts";
-import {
-  createBackendWorkerDrivers,
-  ensureInstallation,
-} from "../helpers/postgres-backend-state.mjs";
+import { createBackendWorkerDrivers } from "../helpers/postgres-backend-runtime.mjs";
+import { ensureInstallation } from "../helpers/postgres-backend-state.ts";
 import { databaseUrl, requiresPostgres } from "../helpers/postgres-database.mjs";
-import { waitFor } from "../helpers/wait-for.ts";
+import { callbackGate, waitFor } from "../helpers/wait-for.ts";
 import { expireWorkLease } from "../helpers/postgres-worker-revision-queue.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
+import { createResources, revisionWork } from "./postgres-queue-recovery-fixture.ts";
+import { createRepositoryRevision } from "./postgres-repository-cleanup-fixture.ts";
 import { observePluginTerminalRow } from "./postgres-worker-agent-revision-plugin-cases.ts";
 
 type WorkerEvent = Parameters<NonNullable<ControllerWorkerOptions["emit"]>>[0];
@@ -227,6 +227,308 @@ function codexPluginRevisionState(pluginId: string): PluginRevisionState {
       },
     },
   };
+}
+
+async function startWithHeldClaim(
+  context: TestContext,
+  worker: ControllerWorker,
+  idempotencyKey: string,
+  release: Promise<void>,
+) {
+  const claimed = callbackGate<ClaimedWork>("the requested claim to commit");
+  // Delay delivery of the real, committed claim until stop() is waiting for the loop.
+  const claim = PostgresWorkQueue.prototype.claim;
+  const held = context.mock.method(
+    PostgresWorkQueue.prototype,
+    "claim",
+    async function (this: PostgresWorkQueue, ...args: Parameters<typeof claim>) {
+      const result = await claim.apply(this, args);
+      if (result?.idempotencyKey === idempotencyKey) {
+        claimed.resolve(result);
+        await release;
+      }
+      return result;
+    },
+  );
+  await worker.start();
+  const result = await claimed.reached();
+  held.mock.restore();
+  return result;
+}
+
+async function stopDuringNamespaceClaim(context: TestContext, maxAttempts: number) {
+  const observerPool = new Pool({ connectionString: databaseUrl });
+  const state = new PostgresPlatformState(observerPool);
+  const work = namespaceWork("worker-stop-during-claim");
+  const { idempotencyKey } = work;
+  const release = deferred();
+  const workers: ControllerWorker[] = [];
+  let stopped = Promise.resolve();
+  context.after(async () => {
+    release.resolve();
+    await stopped;
+    for (const worker of workers) {
+      await worker.stop();
+    }
+    await observerPool.end();
+  });
+  await enqueueNamespace(state, work, await bootstrapWorkerActor(state));
+
+  const calls: string[] = [];
+  const compute = createDevelopmentComputeDriver();
+  function newWorker(holdCompute?: Promise<void>) {
+    const worker = createControllerWorker({
+      pool: new Pool({ connectionString: databaseUrl }),
+      pollIntervalMs: 20,
+      leaseDurationMs: 30_000,
+      maxAttempts,
+      computeDriver: {
+        ...compute,
+        async ensureNamespace(candidate) {
+          calls.push(candidate.id);
+          await holdCompute;
+          return compute.ensureNamespace(candidate);
+        },
+      },
+    });
+    workers.push(worker);
+    return worker;
+  }
+  const first = newWorker();
+  const original = await startWithHeldClaim(context, first, idempotencyKey, release.promise);
+  assert.equal(original.attemptCount, 1);
+  assert.ok(original.auditAttemptId);
+  stopped = first.stop();
+  return {
+    observerPool,
+    work,
+    original,
+    calls,
+    newWorker,
+    async deliverClaim() {
+      release.resolve();
+      await stopped;
+    },
+  };
+}
+
+test(
+  "a worker stopped while claiming a Namespace leaves its only attempt for the next worker",
+  requiresPostgres,
+  async (context) => {
+    const { observerPool, work, original, calls, newWorker, deliverClaim } =
+      await stopDuringNamespaceClaim(context, 1);
+    const { namespace, idempotencyKey } = work;
+    await deliverClaim();
+    const returned = await observerPool.query(
+      `SELECT namespaces.status, work.state, work.attempt_count, work.claim_token, work.lease_expires_at
+       FROM occ.controller_work AS work JOIN occ.namespaces AS namespaces ON namespaces.id = work.namespace_id
+       WHERE work.idempotency_key = $1`,
+      [idempotencyKey],
+    );
+    assert.deepEqual(returned.rows, [
+      {
+        status: "provisioning",
+        state: "queued",
+        attempt_count: 0,
+        claim_token: null,
+        lease_expires_at: null,
+      },
+    ]);
+    assert.deepEqual(calls, []);
+    // The deferral belongs to the claim but must not publish a reconciliation outcome.
+    const evidence = await observerPool.query(
+      `SELECT action, details->>'reasonCode' AS code, details->>'attemptId' AS attempt
+       FROM occ.audit_events WHERE details->>'workId' = $1 ORDER BY occurred_at, id`,
+      [idempotencyKey],
+    );
+    assert.deepEqual(evidence.rows, [
+      {
+        action: "openclaw.controller_work.claimed",
+        code: "WORK_CLAIMED",
+        attempt: original.auditAttemptId,
+      },
+      {
+        action: "openclaw.controller_work.deferred",
+        code: "WORKER_STOPPING",
+        attempt: original.auditAttemptId,
+      },
+    ]);
+
+    await newWorker().start();
+    const completed = await waitForNamespaceConvergence(
+      "the successor to finish on its first attempt",
+      observerPool,
+      work,
+    );
+    assert.equal(completed.attempt_count, 1);
+    assert.deepEqual(calls, [namespace.id]);
+  },
+);
+
+test(
+  "a stopping worker cannot return a Namespace claim after another worker takes it",
+  requiresPostgres,
+  async (context) => {
+    const { observerPool, work, original, calls, newWorker, deliverClaim } =
+      await stopDuringNamespaceClaim(context, 2);
+    // Let a second worker recover the expired lease and enter Compute before the first
+    // sees its stale token. Keep the successor's claim live while the first worker stops.
+    const expired = await expireWorkLease(observerPool, {
+      key: work.idempotencyKey,
+      claimToken: original.claimToken,
+    });
+    assert.equal(expired.rowCount, 1);
+    const finishCompute = deferred();
+    try {
+      await newWorker(finishCompute.promise).start();
+      await waitFor("the successor to enter Compute", () =>
+        calls.includes(work.namespace.id) ? true : undefined,
+      );
+      const queue = new PostgresWorkQueue(observerPool);
+      const successor = await queue.findWork(work.idempotencyKey);
+      assert.ok(successor?.claimToken);
+      assert.notEqual(successor.claimToken, original.claimToken);
+
+      await deliverClaim();
+      const stillOwned = await queue.findWork(work.idempotencyKey);
+      assert.ok(stillOwned);
+      assert.equal(stillOwned.state, "claimed");
+      assert.equal(stillOwned.claimToken, successor.claimToken);
+      assert.equal(stillOwned.attemptCount, 2);
+      const deferredAudit = await observerPool.query(
+        `SELECT 1 FROM occ.audit_events WHERE action = 'openclaw.controller_work.deferred'
+         AND details->>'attemptId' = $1`,
+        [original.auditAttemptId],
+      );
+      assert.equal(deferredAudit.rowCount, 0);
+    } finally {
+      finishCompute.resolve();
+    }
+    const completed = await waitForNamespaceConvergence(
+      "the successor to finish its own claim",
+      observerPool,
+      work,
+    );
+    assert.equal(completed.attempt_count, 2);
+    assert.deepEqual(calls, [work.namespace.id]);
+  },
+);
+
+for (const { name, maxAttempts, atCap } of [
+  {
+    name: "a stopping worker leaves capped repository cleanup to lease recovery",
+    maxAttempts: 1,
+    atCap: true,
+  },
+  {
+    name: "a stopping worker returns the new attempt for repository cleanup below the cap",
+    maxAttempts: 3,
+    atCap: false,
+  },
+]) {
+  test(name, requiresPostgres, async (context) => {
+    const pool = new Pool({ connectionString: databaseUrl });
+    const state = new PostgresPlatformState(pool);
+    const queue = new PostgresWorkQueue(pool, { maxAttempts, random: () => 0 });
+    const workers: ControllerWorker[] = [];
+    const release = deferred();
+    context.after(async () => {
+      release.resolve();
+      for (const worker of workers) {
+        await worker.stop();
+      }
+      await pool.end();
+    });
+
+    // Failing a deployment with an admitted repository queues its runtime retirement,
+    // even if preparation failed before opening a session.
+    const actorId = await bootstrapWorkerActor(state);
+    const {
+      namespaceId,
+      agents: [agentId],
+    } = await createResources(pool);
+    assert.ok(agentId);
+    const { revisionId } = await createRepositoryRevision(pool, namespaceId, agentId, [undefined]);
+    const key = `agent_revision:${revisionId}:reconcile`;
+    await queue.enqueue({ ...revisionWork(namespaceId, key, agentId, revisionId), actorId });
+    const deploy = await queue.claim();
+    assert.ok(deploy);
+    assert.equal(deploy.idempotencyKey, key);
+    await queue.fail(deploy, { code: "HARNESS_CREDENTIAL_BOOTSTRAP_FAILED" });
+    const cleanup = await queue.claim();
+    assert.ok(cleanup);
+    assert.match(cleanup.idempotencyKey, /^agent_revision:[^:]+:repository_cleanup:retire:/);
+    assert.equal(cleanup.revisionId, revisionId);
+    await queue.retry(cleanup, { code: "DEPENDENCY_UNAVAILABLE" });
+    assert.equal((await queue.findWork(cleanup.idempotencyKey))?.attemptCount, 1);
+
+    const revision = await state.read((view) =>
+      view.revisions.findRevision(namespaceId, agentId, revisionId),
+    );
+    assert.ok(revision);
+    const stops: string[] = [];
+    const compute = {
+      ...createDevelopmentComputeDriver(),
+      id: revision.compute.id,
+      implementation: revision.compute.implementation,
+      async stopRevision(candidate: Readonly<AgentRevision>) {
+        stops.push(candidate.id);
+      },
+    };
+    function newWorker() {
+      const worker = createControllerWorker({
+        pool: new Pool({ connectionString: databaseUrl }),
+        pollIntervalMs: 20,
+        leaseDurationMs: 30_000,
+        maxAttempts,
+        computeDriver: compute,
+      });
+      workers.push(worker);
+      return worker;
+    }
+    const first = newWorker();
+    const original = await startWithHeldClaim(
+      context,
+      first,
+      cleanup.idempotencyKey,
+      release.promise,
+    );
+    assert.equal(original.attemptCount, atCap ? 1 : 2);
+    assert.ok(original.auditAttemptId);
+    const stopping = first.stop();
+    release.resolve();
+    await stopping;
+
+    const saved = await queue.findWork(cleanup.idempotencyKey);
+    assert.ok(saved);
+    assert.equal(saved.state, atCap ? "claimed" : "queued");
+    assert.equal(saved.claimToken, atCap ? original.claimToken : undefined);
+    assert.deepEqual(saved.leaseExpiresAt, atCap ? original.leaseExpiresAt : undefined);
+    assert.equal(saved.attemptCount, 1);
+    assert.deepEqual(stops, []);
+    const evidence = await pool.query(
+      `SELECT action FROM occ.audit_events WHERE details->>'attemptId' = $1
+       AND details->>'reasonCode' = 'WORKER_STOPPING'`,
+      [original.auditAttemptId],
+    );
+    assert.deepEqual(evidence.rows, atCap ? [] : [{ action: "openclaw.controller_work.deferred" }]);
+
+    if (atCap) {
+      const expired = await expireWorkLease(pool, {
+        key: cleanup.idempotencyKey,
+        claimToken: original.claimToken,
+      });
+      assert.equal(expired.rowCount, 1);
+    }
+    await newWorker().start();
+    const completed = await waitFor("the successor to retire the failed revision", async () => {
+      const current = await queue.findWork(cleanup.idempotencyKey);
+      return current?.state === "succeeded" ? current : undefined;
+    });
+    assert.equal(completed.attemptCount, atCap ? 1 : 2);
+    assert.deepEqual(stops, [revisionId]);
+  });
 }
 
 test(

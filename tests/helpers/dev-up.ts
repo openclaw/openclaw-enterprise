@@ -14,6 +14,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { createServer } from "node:net";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, type TestContext } from "node:test";
@@ -85,6 +86,12 @@ type ContainerEngine = "docker" | "podman";
 type StartupScenario =
   | "success"
   | "bootstrap-failed"
+  | "browser-proxy-exited"
+  | "migrate-running"
+  | "bootstrap-running"
+  | "controller-unhealthy"
+  | "browser-proxy-created"
+  | "browser-proxy-and-worker-created"
   | "worker-exited"
   | "worker-timeout"
   | "api-unauthorized"
@@ -96,6 +103,7 @@ interface FixtureOptions {
   dockerAlias?: boolean;
   podmanDockerApi?: boolean;
   podmanJsonConfig?: boolean;
+  podmanSocketMissing?: boolean;
   dockerPlatformName?: string;
   macosPodmanMachine?: "rootful" | "rootless";
   containerConnection?: string;
@@ -107,6 +115,7 @@ type FakeState = {
   options: FixtureOptions;
   cli: string;
   lifecycle: boolean;
+  podmanSocket: string;
 };
 type Invocation = Omit<CommandRequest, "io">;
 type EngineOutput = Pick<Parameters<typeof projectOccCommand>[2], "stdout" | "exit">;
@@ -186,14 +195,17 @@ function engineCommand(
     const enter = env.DEV_UP_REPOSITORY
       ? `cd -- ${bashString(env.DEV_UP_REPOSITORY)} || exit 1; `
       : "";
+    // Clear fake Podman provider/connection overrides so a podman-backed host `docker compose`
+    // renders configuration directly instead of recursing into the fixture shim.
+    const clearProvider = "unset PODMAN_COMPOSE_PROVIDER CONTAINER_CONNECTION CONTAINER_HOST; ";
     if (format === "json") {
-      return `${enter}${assignments} exec ${compose}`;
+      return `${clearProvider}${enter}${assignments} exec ${compose}`;
     }
     if (!env.DEV_UP_REAL_YQ) {
       return exit(99, "yq is required for YAML Compose configuration");
     }
     return (
-      `${enter}__config=$(${assignments} ${compose}) || exit $?; ` +
+      `${clearProvider}${enter}__config=$(${assignments} ${compose}) || exit $?; ` +
       `printf '%s\\n' "$__config" | ${bashString(env.DEV_UP_REAL_YQ)} -o=json; exit $?`
     );
   };
@@ -229,7 +241,7 @@ function engineCommand(
       exit(1);
     }
     if (engine === "podman") {
-      stdout("unix:///run/user/501/podman/podman.sock\n");
+      stdout(`unix://${fake.podmanSocket}\n`);
     } else {
       stdout("29.4.0\n");
     }
@@ -306,12 +318,35 @@ function engineCommand(
     exit(0);
   }
   if (command === "ps") {
+    const serviceNames = ["migrate", "bootstrap", "controller", "browser-proxy", "worker"];
+    const psArgs = args.slice(commandIndex + 1);
+    const positionalServices = [];
+    for (let index = 0; index < psArgs.length; index += 1) {
+      const token = psArgs[index];
+      if (token === undefined) {
+        continue;
+      }
+      if (token === "--format" || token === "-f") {
+        index += 1;
+        continue;
+      }
+      if (token.startsWith("-")) {
+        continue;
+      }
+      positionalServices.push(token);
+    }
+    if (engine === "podman" && positionalServices.length > 0) {
+      exit(2, "podman-compose: error: unrecognized arguments: " + positionalServices.join(" "));
+    }
     if (args.includes("--quiet")) {
-      stdout("bootstrap-container");
+      if (engine === "podman") {
+        stdout(serviceNames.map((service) => `${service}-container`).join("\n"));
+      } else {
+        stdout(`${positionalServices[0] ?? "bootstrap"}-container`);
+      }
       exit(0);
     }
-    const serviceNames = ["migrate", "bootstrap", "controller", "worker"];
-    const selected = args.at(-1);
+    const selected = positionalServices.at(-1);
     const requested =
       selected !== undefined && serviceNames.includes(selected) ? [selected] : serviceNames;
     const entries = requested.map((service) => {
@@ -321,15 +356,37 @@ function engineCommand(
       if (service === "migrate" || service === "bootstrap") {
         serviceState = "exited";
       }
+      if (service === "migrate" && scenario === "migrate-running") {
+        serviceState = "running";
+      }
+      if (service === "bootstrap" && scenario === "bootstrap-running") {
+        serviceState = "running";
+      }
       if (service === "bootstrap" && scenario === "bootstrap-failed") {
         exitCode = 1;
       }
       if (service === "controller") {
+        health = scenario === "controller-unhealthy" ? "starting" : "healthy";
+      }
+      if (service === "browser-proxy") {
         health = "healthy";
+        if (scenario === "browser-proxy-exited") {
+          serviceState = "exited";
+          exitCode = 1;
+          health = "";
+        } else if (
+          scenario === "browser-proxy-created" ||
+          scenario === "browser-proxy-and-worker-created"
+        ) {
+          serviceState = "created";
+          health = "";
+        }
       }
       if (service === "worker" && scenario === "worker-exited") {
         serviceState = "exited";
         exitCode = 1;
+      } else if (service === "worker" && scenario === "browser-proxy-and-worker-created") {
+        serviceState = "created";
       }
       return {
         Service: service,
@@ -442,7 +499,7 @@ function lifecycleCommand(
         JSON.stringify([{ Endpoints: { docker: { Host: "unix:///fixture/owned-docker.sock" } } }]),
       );
     } else if (args[0] === "info" && args.includes("{{.Host.RemoteSocket.Path}}")) {
-      output("/fixture/owned-podman.sock");
+      output(fake.podmanSocket);
     }
     // Kubernetes endpoint discovery reads the whole inventory; a local service reports
     // the host socket directly.
@@ -581,15 +638,15 @@ function lifecycleCommand(
               ["openclaw-development/import-b9b4e5950649:occ-dev-owned", "c".repeat(64)],
               [
                 "openclaw-development/openshell-gateway:occ-dev-owned",
-                "1fd9e1e807990e66c9486a28d3ce9d649fd7528df48d0e830d2de2148b52dfe5",
+                "bd9d96fe8c9dd178028e74a99f9212fc00098123bae238a25d340ad9426b646e",
               ],
               [
                 "openclaw-development/openshell-sandbox:occ-dev-owned",
-                "e57d07cd6cc1fc314b80368d6b51ec6fbf825fb62cd8f081312941180846866f",
+                "bb4acf54be4389e49bd51da83d6dbbd2c37e4ef889fc8e5b961f57179b7a77ae",
               ],
               [
                 "openclaw-development/openshell-supervisor:occ-dev-owned",
-                "f1ec231b5dbe5b6a40c33acb2ac847995aabb959a56134ef6d7d7aa4f43199d3",
+                "32be028b0d174e7e2144d3c373ff7b377110f2ed6456c51a2fbd0d66f5365820",
               ],
             ] satisfies [string, string][]
           )
@@ -694,7 +751,27 @@ async function createFixture(t: TestContext, options: FixtureOptions = {}) {
   const engineLog = join(directory, `${engine}.log`);
   const provider = (configurationProvider ??= composeConfigurationProvider());
   const cli = await developmentCli();
-  const state: FakeState = { directory, engine, options, cli, lifecycle: false };
+  let podmanSocket = "/run/user/501/podman/podman.sock";
+  if (engine === "podman" && options.macosPodmanMachine === undefined) {
+    podmanSocket = join(directory, "podman.sock");
+    if (options.podmanSocketMissing !== true) {
+      const socketServer = createServer();
+      await new Promise<void>((resolveListen, rejectListen) => {
+        socketServer.once("error", rejectListen);
+        socketServer.listen(podmanSocket, () => {
+          socketServer.off("error", rejectListen);
+          resolveListen();
+        });
+      });
+      t.after(
+        () =>
+          new Promise<void>((resolveClose) => {
+            socketServer.close(() => resolveClose());
+          }),
+      );
+    }
+  }
+  const state: FakeState = { directory, engine, options, cli, lifecycle: false, podmanSocket };
   const server = await startCommandServer({
     forwardedEnv,
     handle: ({ io, ...invocation }) => fakeCommand(state, invocation, io),
@@ -792,6 +869,7 @@ exit 86
     emptyEnv,
     dockerLog,
     podmanLog,
+    podmanSocket,
     occLog,
     env,
   };

@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/json/v2"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -252,11 +251,9 @@ func (r *runner) importRuntime(ctx context.Context, s *developmentState) (string
 			"--build-arg", "OPENCLAW_COMMIT=" + source.Commit,
 			"--build-arg", "OPENCLAW_SOURCE_SHA256=" + source.SourceArchiveSHA256,
 			"--build-arg", "OPENCLAW_BUILD_TIMESTAMP=" + source.BuildTimestamp}
-		if path := r.env["OCC_DEVELOPMENT_BUILD_CA_FILE"]; path != "" {
-			if err := validateBuildCAFile(path); err != nil {
-				return "", fmt.Errorf("OCC_DEVELOPMENT_BUILD_CA_FILE: %w", err)
-			}
-			args = append(args, "--secret", "id=build-ca,src="+path)
+		args, err = r.appendBuildCAArgs(args)
+		if err != nil {
+			return "", err
 		}
 		args = append(args, "--tag", image, ".")
 		// Startup keeps this tag, so its absence marks a first build on this
@@ -269,6 +266,17 @@ func (r *runner) importRuntime(ctx context.Context, s *developmentState) (string
 		}
 	}
 	return r.importDevelopmentImage(ctx, s, image)
+}
+
+func (r *runner) appendBuildCAArgs(args []string) ([]string, error) {
+	path := r.env["OCC_DEVELOPMENT_BUILD_CA_FILE"]
+	if path == "" {
+		return args, nil
+	}
+	if err := validateBuildCAFile(path); err != nil {
+		return nil, fmt.Errorf("OCC_DEVELOPMENT_BUILD_CA_FILE: %w", err)
+	}
+	return append(args, "--secret", "id=build-ca,src="+path), nil
 }
 
 // The engine parses --secret as comma-separated fields. Allow distribution CA
@@ -310,7 +318,9 @@ func (r *runner) importDevelopmentImage(ctx context.Context, s *developmentState
 		}
 		defer func() {
 			if _, err := r.output(context.WithoutCancel(ctx), r.engine, "image", "rm", selected); err != nil {
-				resultErr = errors.Join(resultErr, fmt.Errorf("remove development staging image: %w", err))
+				cleanupErr := fmt.Errorf("remove development staging image %s: %w", selected, err)
+				fmt.Fprintf(r.opts.Err, "Warning: could not remove development staging image %s; remove it with `%s image rm %s`: %v\n", selected, r.engine, selected, err)
+				resultErr = joinStartupCleanup(resultErr, cleanupErr)
 			}
 		}()
 	}
@@ -341,7 +351,7 @@ func (r *runner) importDevelopmentImage(ctx context.Context, s *developmentState
 	archive := filepath.Join(s.directory, developmentImportArchive(selected))
 	defer func() {
 		if err := os.Remove(archive); err != nil && !os.IsNotExist(err) {
-			resultErr = errors.Join(resultErr, fmt.Errorf("remove development image archive: %w", err))
+			resultErr = joinStartupCleanup(resultErr, fmt.Errorf("remove development image archive: %w", err))
 		}
 	}()
 	// The staging tag names one complete image once it points at the platform

@@ -60,7 +60,7 @@ authorized editor can clear saved grants. Use a compatible controller and
 Worker to inspect or stop the workload and confirm retirement.
 
 The trusted startup field `sandboxNetworkPolicyCeiling` bounds additions in both
-the API and worker. Each entry has `id`, an exact absolute `binary` path, a DNS
+the API and worker. Each entry has `id`, an absolute `binary` path or glob, a DNS
 `host`, and `ports` containing inclusive `{from,to}` ranges. Defaults grant
 access; the ceiling grants no access. An absent or empty ceiling delegates no
 additions. A changed ceiling governs future admission and pending application;
@@ -76,8 +76,11 @@ sandboxNetworkPolicyCeiling:
         to: 443
 ```
 
-The complete requested scope must fit the ceiling. Executable paths must match
-exactly; a symlink or alternate interpreter path is a different executable.
+The complete requested scope must fit the ceiling. An addition's `binary` must
+equal the ceiling entry's text: a symlink or alternate interpreter path is a
+different executable, and a glob in the ceiling delegates only that same glob.
+OpenShell matches a glob such as `/usr/bin/*` or `/**` against the executable
+and its ancestors, so a `/**` rule covers every process in the Sandbox.
 `*.example.com` covers one DNS label, not the apex or deeper subdomains. A
 wildcard addition requires that exact wildcard in the ceiling. Port coverage may
 combine adjacent ceiling ranges; gaps remain unauthorized. Drivers reject
@@ -85,7 +88,22 @@ unsupported constraints. Policy documents allow at most 32 grants and 16 ranges
 per grant. OpenShell additionally limits each grant to 1024 distinct ports.
 
 Default rules, generated workspace access, model credential delivery, and Compute
-isolation remain controlled by their existing owners. Users cannot submit
+isolation remain controlled by their existing owners. Direct template-associated Credential
+Sources on OpenShell need no Agent addition and no Installation ceiling entry: the Template is
+the only approval. OCC renders each Template destination (`host:443`) as an HTTP rule with
+`binaries: [{ path: "/**" }]`, so every process in the Sandbox can use it. Each saved exact
+addition for that host loses port 443, whatever its executable, so that port carries only the
+HTTP routes OCC renders: the Template routes and any model, `repository` or Plugin routes on
+the same host. A saved wildcard addition that covers the host on port 443 blocks deployment;
+make it exact or remove it. OpenShell also rejects IPv4 literals and path overlaps between bindings,
+emits explicit `HEAD` `deny_rules` whenever `GET` is allowed without `HEAD`, and keeps
+`repository` routes on disjoint paths. Upgrading needs no action: an existing exact addition
+for a direct host keeps working and can be removed. The OpenShell compile accepts
+`binary: "/**"` on every credentialed route except Plugin routes; until model routes render it
+themselves, a model route gets it only when an Installation ceiling entry and a saved Agent
+rule both name `/**` for the model host. OCC does not check a Template host against the
+Workspace node enrollment rule, the one rule it adds to a staged OpenShell Sandbox outside the
+Sandbox policy, so do not create a Template for the Installation's Workspace route host. Users cannot submit
 arbitrary provider policy YAML, alter defaults, share policies, or change their
 Agent/Namespace association. Policy identities use `sbp_` and the owner's UUID.
 Policies are created and removed with the Agent; there is no standalone
@@ -167,51 +185,48 @@ on its OIDC gateway; these permissions are separate from OCE resource authority.
 
 ## Repository network policy
 
-Set `repositoryNetworkPolicyCeiling` on the Installation to bound repository delegation. It accepts up to 32 unique repositories in lowercase `owner/name` form without `.git`, each with `read` or `write` access. Startup rejects invalid entries. An absent or empty ceiling delegates nothing. The policy GET returns the subset approved for this Namespace.
+Set `repositoryNetworkPolicyCeiling` on the Installation to delegate at most
+32 named repositories, each with `read` or `write` access. Use lowercase
+`owner/name` without `.git`. The TokenService Git profile also accepts short
+repository names. An absent or empty ceiling delegates no access. A policy read
+returns the subset approved for the Namespace.
 
-`GET /namespaces/{namespaceId}/agents/{agentId}/sandbox-policy/networking` requires Agent and SandboxPolicy read access. GET returns the saved policy and tells an editor whether they can submit a list for validation. An editor can withdraw an existing list. For a first save, the hint is available when the selected Git scope overlaps the delegated Namespace scope on a qualified Driver pair, or when the pair accepts an empty list. When the scopes overlap, GET uses the Compute Driver's placement check if it provides one. PUT validates the whole list because a Driver can require multiple grants together.
+### Source-backed native Git
 
-GET `repositoryApiMaxima` shows eligible native Git and API levels before Agent grants apply.
+Select the GitHub App Client and per-repository access in the Agent's
+`repositoryAccess`. OCC resolves a Git Source for the approved repositories
+and derives the Git-only policy when it admits the Agent revision. Deployment
+returns `409 RESOURCE_CONFLICT` if the Agent also has a separately saved
+`repositoryNetworkPolicy`, including an empty list. Omitting the field in a
+policy update retains the saved list. Use an Agent draft without that list.
+[Native Git access levels](repository-credentials/access-levels.md#native-git-delivery)
 
-To keep Git Write and disable PR creation, send
-`{"repository":"owner/name","access":"write","apiLimits":{"pull_requests":"read"}}`
-in the policy PUT. Preserve the other grants, then deploy again. The initial
-grant and ceiling exclude API limits. See [API limits](repository-credentials/access-levels.md#api-limits).
+Native Git requires a supported TokenService model Source, a dedicated Harness, and the paired OpenShell Sandbox and Credential Proxy. Dedicated OpenClaw requires service mode. Runtime images do not need build-time approval. [Native Git delivery](repository-credentials/access-levels.md#native-git-delivery)
+A dedicated Agent with only standalone TokenService model revisions can add
+native Git after Stop. An Agent with earlier unscoped Git needs a new Agent ID.
+Clear the Agent's repository selections to request withdrawal on its running
+revision. [GitHub App setup](../guides/repository-credentials.md#set-github-app-access-for-an-openshell-agent)
 
-PUT with editing enabled requires Agent `manage_policy`, SandboxPolicy `update` and the current `expectedVersion`. Omit `repositoryNetworkPolicy` to retain its saved value. A first list or a nonempty replacement requires empty ordinary additions, readable Configuration and Harness credential source, current Namespace authority, and a Compute and Sandbox pair that accepts the selected repository bindings and grants. An explicit empty list requests denial of all repositories and requires SandboxPolicy `read` even on the first save. This check prevents a caller from learning whether a list already exists. A pair lacking support refuses the first list. To withdraw an existing list after Driver support is lost, send `additions: []` and `repositoryNetworkPolicy: []`.
+### Separately saved repository grants
 
-A save updates desired policy. Deployment checks the current grants and selected Drivers, validates the frozen revision, and rechecks authority before credential operations. The Worker refuses stale or unsupported policy before dispatch. Live apply refuses an explicit list. To end current access, use a controller and Worker that support the active revision to stop the Agent and confirm its workload has stopped.
+The Sandbox policy API retains a separate grant list for legacy or qualified
+Driver paths that support it. A policy GET requires Agent and SandboxPolicy
+`read`. Its `repositoryNetworkPolicySaveSupported` field indicates whether the
+caller can submit a list for validation or withdraw an existing list. PUT
+requires editing enabled, Agent `manage_policy`, SandboxPolicy `update`, and
+the current `expectedVersion`.
 
-When a Channel needs a bound Secret, the controller checks the saved repository
-policy and the caller's Secret access before handing the value to the Channel.
-The handoff shares the lock used by permission changes. The controller checks
-permissions committed before it acquires the lock. It releases the lock before
-waiting for the provider and checks deployment admission again before saving the
-revision.
+A first list or nonempty replacement requires empty ordinary additions,
+a readable Configuration and model credential, current Namespace authority,
+and a qualified Compute and Sandbox pair. An empty list denies all repositories
+and requires SandboxPolicy `read`. If Driver support is lost, send
+`additions: []` and `repositoryNetworkPolicy: []` to withdraw the desired grants.
+The list remains saved. Live apply refuses an explicit list. Stop and confirm
+the running workload has retired to end its current access.
 
-Save a repository list before first deployment to opt in. A Dedicated Agent with
-only standalone TokenService model revisions can opt in later. Save the list,
-complete Stop, then deploy. The Worker rechecks revision history before preparation.
-
-With earlier unscoped Git, scoped deployment returns 409 even after Stop. A
-delayed Gateway write can outlive Stop. Create a draft for scoped access and
-save its list before deploying. Keep the original Agent and its storage for
-existing chats and files. Reusing a [conversation label](agent-http-chat.md#conversations-and-execution)
-does not transfer history.
-
-After refusing a scoped replacement before its first provider call, the Worker
-can maintain the serving predecessor if the deployment has no earlier attempt.
-If earlier work could have changed the Gateway, the Worker keeps that repair
-blocked. Stop the Agent and confirm its workload has retired.
-
-The Kubernetes and OpenShell pair can admit [native Git](repository-credentials/access-levels.md#native-git-delivery)
-for a dedicated Codex Harness, an OpenAI credential source and the managed
-Gateway. The controller build must pin the inspected Gateway and Agent images
-by manifest digest using `OCC_INSPECTED_WORKSPACE_GATEWAY_DIGEST` and
-`OCC_INSPECTED_WORKSPACE_AGENT_DIGEST`. Qualify both role images together, then use the
-[runtime-first controller build](../guides/deploy/production-installation-preparation.md#build-a-controller-for-native-git). Leaving the arguments empty disables this
-placement. A first empty list can be saved. Deploying it is refused before
-launch. Stop the active revision to retire its access.
+When a Channel needs a bound Secret, OCC checks the saved repository policy
+and the caller's Secret access before handing the value to the Channel Driver.
+It rechecks deployment admission before creating the revision.
 
 ## Denials and recommendations
 
@@ -263,6 +278,6 @@ complete change signals. Editing works without logs or suggestions.
 
 See the [operator workflow](../guides/topics/agent-sandbox-policy.md),
 [Driver contract](drivers/sandbox.md), [API](api.md), and
-[source flow](../flows/agent-sandbox-policy.md). See [runtime coverage](../testing/openshell-coverage.md#agent-network-policy)
-and the [implementation plan](../../specs/plans/0045-python-sandbox-policy-denials.md)
-for verification and qualification limits.
+[source flow and verification](../flows/agent-sandbox-policy.md#debugging-and-verification).
+The [implementation plan](../../specs/plans/0045-python-sandbox-policy-denials.md)
+records the original runtime qualification.

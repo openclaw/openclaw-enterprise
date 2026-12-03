@@ -1,16 +1,160 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { authenticatedHeaders, signInWithEmailPassword } from "../helpers/auth-session.ts";
 import { createConsoleFixtureTransport } from "../helpers/console-fixture-transport.ts";
+import { assertLinkedAgentAudit } from "../helpers/qa-agent-audit.ts";
 import { selectQaMatrix, validateQaInputs } from "../helpers/qa-selection.mjs";
 
 const selected = process.env.OCC_TEST_QA_MATRIX === "1";
+
+async function verifyGatewayStartupCredentials(f, agent, stopQaAgent) {
+  const { registerQaSecret } = await import("../helpers/qa-secrets.ts");
+  const base = `/namespaces/${agent.namespaceId}`;
+  const variable = "QA_GATEWAY_TOKEN";
+  const value = `qa-gateway-${randomUUID()}`;
+  registerQaSecret(value);
+  const source = await f.api("POST", `${base}/credential-sources`, {
+    name: `${agent.name}-gateway`,
+    type: "static",
+    secret: value,
+  });
+  const configuration = await f.api("GET", `${base}/configurations/${agent.configurationId}`);
+  await f.api("PATCH", `${base}/configurations/${configuration.id}`, {
+    values: configuration.values,
+    secretBindings: {
+      ...configuration.secretBindings,
+      [variable]: { source: source.ref, delivery: { type: "env" } },
+    },
+  });
+
+  // An actor may deploy this Agent and operate its Harness Secret, but may not
+  // operate the Gateway Source. The denied deploy must not change the revision.
+  const principal = await f.api("POST", `${base}/iam/service-principals`, {});
+  const role = await f.api("POST", `${base}/iam/roles`, {
+    name: `${agent.name}-deployer`,
+    permissions: [
+      { action: "read", resourceKind: "agent" },
+      { action: "operate", resourceKind: "agent" },
+      { action: "deploy", resourceKind: "agent" },
+      { action: "read", resourceKind: "configuration" },
+      { action: "operate", resourceKind: "secret" },
+      { action: "read", resourceKind: "credential_source" },
+    ],
+  });
+  for (const [resourceKind, resourceId] of [
+    ["agent", agent.id],
+    ["configuration", configuration.id],
+    ["secret", agent.harnessAuth.source.id],
+    ["credential_source", source.id],
+  ]) {
+    await f.api("POST", `${base}/iam/access-bindings`, {
+      subjectKind: "identity",
+      subjectId: principal.id,
+      roleId: role.id,
+      resourceKind,
+      resourceId,
+    });
+  }
+  const key = await f.api("POST", "/api/auth/service-keys", {
+    namespaceId: agent.namespaceId,
+    servicePrincipalId: principal.id,
+    name: `gw-${randomUUID().slice(0, 8)}`,
+  });
+  registerQaSecret(key.key);
+  const before = agent.revision.id;
+  const denied = await fetch(`${f.apiUrl}${base}/agents/${agent.id}/deploy`, {
+    method: "POST",
+    headers: { "x-api-key": key.key },
+    signal: AbortSignal.timeout(30_000),
+  });
+  assert.equal(denied.status, 403);
+  const denial = (await denied.json()).error;
+  assert.equal(denial?.code, "FORBIDDEN");
+  assert.match(denial?.message, /CredentialSource operate/);
+  assert.equal((await f.api("GET", `${base}/agents/${agent.id}`)).activeRevisionId, before);
+  await f.deployAndWait(agent);
+  // OCC IAM delegates the authorized deployer's exact Source-use grant to the
+  // Agent in the deployment transaction (RFC-0026).
+  const bindings = await f.api("GET", `${base}/iam/access-bindings`);
+  const granted = bindings.find(({ id }) => id === `binding_${agent.id}_${source.id}_operate`);
+  assert.deepEqual(
+    [granted?.subjectId, granted?.resourceKind, granted?.resourceId],
+    [agent.servicePrincipalId, "credential_source", source.id],
+  );
+
+  const gateway = await f.pod(agent, "gateway");
+  const container = gateway.spec.containers.find(({ name }) => name === "gateway");
+  const projection = container?.env?.find(({ name }) => name === variable)?.valueFrom?.secretKeyRef;
+  assert.ok(projection?.name, "Gateway Pod must reference a staged Kubernetes Secret");
+  assert.equal(projection.key, variable);
+  const stagedRevision = await f.kubectl(
+    "-n",
+    gateway.metadata.namespace,
+    "get",
+    "secret",
+    projection.name,
+    "-o",
+    'go-template={{index .metadata.labels "openclaw.dev/revision"}}',
+  );
+  assert.equal(stagedRevision.trim(), agent.revision.id);
+  const harness = await f.pod(agent, "agent");
+  assert.equal(
+    harness.spec.containers.some(({ env }) => env?.some(({ name }) => name === variable)),
+    false,
+    "the dedicated Harness must not receive the Gateway credential",
+  );
+
+  // PID 1 is tini. Read only the running native OpenClaw Gateway child's
+  // environment, and return only a digest through kubectl.
+  const script = String.raw`
+    const fs = require("node:fs");
+    const crypto = require("node:crypto");
+    const pids = fs.readdirSync("/proc").filter((pid) => {
+      if (!/^\d+$/.test(pid)) { return false; }
+      try {
+        return fs.readFileSync("/proc/" + pid + "/cmdline", "utf8").startsWith("openclaw-gateway");
+      } catch {
+        return false;
+      }
+    });
+    if (pids.length !== 1) { throw new Error("Expected one running native Gateway process"); }
+    const prefix = process.argv[1] + "=";
+    const entry = fs.readFileSync("/proc/" + pids[0] + "/environ", "utf8").split("\0").find((item) => item.startsWith(prefix));
+    process.stdout.write(entry ? crypto.createHash("sha256").update(entry.slice(prefix.length)).digest("hex") : "missing");
+  `;
+  const observed = await f.execRole(agent, "gateway", ["node", "-e", script, variable]);
+  assert.equal(observed.stdout.trim(), createHash("sha256").update(value).digest("hex"));
+  await stopQaAgent(f, agent);
+  await f.waitFor(
+    "stopped revision Gateway credential Secret removal",
+    async () =>
+      !(
+        await f.kubectl(
+          "-n",
+          gateway.metadata.namespace,
+          "get",
+          "secret",
+          projection.name,
+          "--ignore-not-found",
+          "-o",
+          "name",
+        )
+      ).trim(),
+  );
+  await f.record("gateway-startup-credentials", {
+    agentId: agent.id,
+    revisionId: agent.revision.id,
+    sourceId: source.id,
+    nativeGatewayReceivedCredential: true,
+    stagedSecretRemoved: true,
+  });
+}
 
 async function verifyAgentAudit(f, agent) {
   const transport = createConsoleFixtureTransport(f.consoleUrl, f.apiUrl);
@@ -27,7 +171,7 @@ async function verifyAgentAudit(f, agent) {
       body,
       timeout: 30_000,
     });
-    assert.equal(result.response.status, expectedStatus, `${method} ${path}`);
+    assert.equal(result.response.status, expectedStatus, `${method} ${path.split("?")[0]}`);
     return JSON.parse(result.text);
   };
   const base = `/namespaces/${agent.namespaceId}`;
@@ -55,35 +199,12 @@ async function verifyAgentAudit(f, agent) {
   });
 
   const { meta } = await request(session, "GET", agentPath, 200);
-  const { data } = await request(session, "GET", auditPath, 200);
-  assert.ok(
-    data.events.some(
-      (entry) => entry.operationId === "getAgent" && entry.requestId === meta.requestId,
-    ),
-    "the successful Agent read must have an audit record",
-  );
-  // Use the request ID returned by the original deployment and match the successful attempt.
-  assert.ok(agent.deployRequestId, "the deployment must return its request ID");
-  const queued = data.events.find(
-    (entry) => entry.event === "work_queued" && entry.requestId === agent.deployRequestId,
-  );
-  assert.ok(queued?.workId, "the deployment must have a queue record");
-  const result = data.events.find(
-    (entry) =>
-      entry.event === "work_result" &&
-      entry.workId === queued.workId &&
-      entry.workState === "succeeded",
-  );
-  assert.ok(result?.attemptId, "the deployment must have a successful worker result");
-  assert.ok(
-    data.events.some(
-      (entry) =>
-        entry.event === "work_claimed" &&
-        entry.workId === queued.workId &&
-        entry.attemptId === result.attemptId,
-    ),
-    "the result must refer to the claim for this deployment",
-  );
+  await assertLinkedAgentAudit({
+    auditPath,
+    readRequestId: meta.requestId,
+    deployRequestId: agent.deployRequestId,
+    readPage: async (path) => (await request(session, "GET", path, 200)).data,
+  });
 }
 
 test(
@@ -97,7 +218,7 @@ test(
   async (context) => {
     const selection = selectQaMatrix();
     validateQaInputs(selection);
-    const { createQaInstallation, prepareQaPluginCatalogs, createQaAgent } =
+    const { createQaInstallation, prepareQaPluginCatalogs, createQaAgent, cleanupQaScenario } =
       await import("../helpers/qa-installation.mjs");
     const { protectedText } = await import("../helpers/qa-secrets.ts");
     const { createQaReport } = await import("../helpers/qa-report.mjs");
@@ -195,9 +316,9 @@ test(
       );
     }
     if (selection.namespaceLifecycle) {
-      const { verifyQaSandboxPolicy } = await import("../helpers/qa-sandbox-policy.mjs");
+      const { verifyQaOpenShellWorkflow } = await import("../helpers/qa-openshell-workflow.mjs");
       await stage(context, "kubernetes/OpenShell", "Namespace gateway before any Agent", () =>
-        verifyQaSandboxPolicy(artifacts, "namespace-lifecycle"),
+        verifyQaOpenShellWorkflow(artifacts, "namespace-lifecycle"),
       );
     }
     if (selection.optionalPluginWithdrawal) {
@@ -247,7 +368,7 @@ test(
         "oidc-agent-chat",
       );
       const { runNativeProfileUpgradeScenario } =
-        await import("../helpers/native-profile-upgrade.mjs");
+        await import("../helpers/native-profile-upgrade.ts");
       await stage(
         context,
         "kubernetes/OpenClaw",
@@ -286,32 +407,14 @@ test(
         );
       }
     }
-    if (selection.sandboxPolicy) {
-      const { verifyQaSandboxPolicy } = await import("../helpers/qa-sandbox-policy.mjs");
-      await stage(
-        context,
-        "kubernetes/Codex/OpenShell",
-        "shared Driver configuration and real network enforcement",
-        () => verifyQaSandboxPolicy(artifacts),
-      );
-    }
     if (selection.scratchVolume) {
-      const { verifyQaSandboxPolicy } = await import("../helpers/qa-sandbox-policy.mjs");
+      const { verifyQaOpenShellWorkflow } = await import("../helpers/qa-openshell-workflow.mjs");
       await stage(
         context,
         "kubernetes/Codex/OpenShell",
         "admitted scratch and workspace access with invalid claim refusal",
-        () => verifyQaSandboxPolicy(artifacts, "scratch-volume"),
+        () => verifyQaOpenShellWorkflow(artifacts, "scratch-volume"),
         "scratch-volume",
-      );
-    }
-    if (selection.pluginInstall) {
-      const { verifyQaSandboxPolicy } = await import("../helpers/qa-sandbox-policy.mjs");
-      await stage(
-        context,
-        "kubernetes/Codex/OpenShell",
-        "selected native plugin installation",
-        () => verifyQaSandboxPolicy(artifacts, "plugin-install"),
       );
     }
     if (selection.harnessOverrides) {
@@ -357,6 +460,17 @@ test(
                     .every((cell) => cell.scenarios.every((scenario) => scenario === "http-chat")),
                 },
               );
+              if (
+                selection.cells.some(
+                  (cell) =>
+                    cell.installation === installation &&
+                    cell.scenarios.includes("gateway-startup-credentials"),
+                )
+              ) {
+                // The Sandbox-none launcher does not select TokenService. Qualify
+                // the supported OCC owner on this run-owned installation only.
+                fixture.configuration.drivers.token_service = { id: "occ", configuration: {} };
+              }
               await prepareQaPluginCatalogs(fixture);
               return fixture;
             },
@@ -421,12 +535,14 @@ test(
                     const step = (title, action) =>
                       stage(scenarioContext, cell, title, action, name);
                     const suffix = `-${name}`;
+                    const owner = { closed: false };
                     try {
                       const agent = await step(
                         "preset deployment and supported authentication",
                         async () => {
                           assert.ok(ready, "blocked by preset preparation failure");
                           return createQaAgent(f, preset, browser?.nativeOrigin, suffix, {
+                            owner,
                             apiKeyAuth: name === "codex-search-config" || name === "http-chat",
                             httpChat: name === "http-chat",
                           });
@@ -439,21 +555,7 @@ test(
                         }),
                       );
                     } finally {
-                      // Include partially provisioned Agents whose deployment threw.
-                      // Cleanup belongs to this worker, never another worker's Agent.
-                      const owned = f?.agents.find(
-                        (agent) => agent.preset === preset && agent.qaScenario === suffix,
-                      );
-                      if (owned && !owned.stopped) {
-                        await step("ordinary Agent cleanup", async () => {
-                          try {
-                            await stopQaAgent(f, owned);
-                          } catch (error) {
-                            f.retained = true;
-                            throw error;
-                          }
-                        });
-                      }
+                      await cleanupQaScenario(f, owner, step);
                     }
                   });
                 }
@@ -614,6 +716,15 @@ test(
                   ]);
                 } else {
                   scenarios.push(
+                    [
+                      "gateway-startup-credentials",
+                      async (agent, step) => {
+                        await step(
+                          "Source authorization, native Gateway delivery and revision cleanup",
+                          () => verifyGatewayStartupCredentials(f, agent, stopQaAgent),
+                        );
+                      },
+                    ],
                     [
                       "git-write",
                       async (agent, step) => {

@@ -6,7 +6,7 @@ import type {
   ConfigurationDriver,
   OpenClawConfigurationDocument,
 } from "../../packages/contracts/src/index.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import {
   catalogRowUnselected,
   codexRuntimeOffProvider,

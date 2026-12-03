@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import test from "node:test";
 
 import { createControlledClock } from "../fixtures/repository-credentials/clock.ts";
-import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell.ts";
+import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
 import {
   credentialSourceDeliveryBinding,
   installationControllerOptions,
@@ -12,7 +12,7 @@ import { installSelectedSandboxDrivers } from "../../apps/controller/src/composi
 import { installTokenServiceDriver } from "../../apps/controller/src/composition/token-service.ts";
 import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { refreshCodexOAuthGrant } from "../../apps/controller/src/drivers/token-service/codex-device-authorization.ts";
 import {
   readProviderRequestBody,
@@ -21,8 +21,9 @@ import {
 } from "../helpers/provider-http-transport.ts";
 import { controllerIAMConfiguration, defaultUsersIAM } from "../helpers/default-users-iam.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
+import { fixtureOAuthIssuer } from "../helpers/oauth-issuer.ts";
 import { controlDeviceIssuer } from "../helpers/device-token-service.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { gatewayRouting } from "../helpers/kubernetes-routed-options.ts";
 import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
@@ -94,6 +95,7 @@ test(
       `http://127.0.0.1:${issuer.port}`,
     );
     const authSecret = "postgres-device-login-test-signing-secret";
+    const consentIssuer = "https://accounts.example.test";
     const secretDriver = createTestSecretDriver();
     const options = {
       label: "device-login",
@@ -101,6 +103,14 @@ test(
       secretDriver,
       authSecret,
       controllerOptions: {
+        oauthIssuer: fixtureOAuthIssuer(
+          {
+            issuer: consentIssuer,
+            authorizationUrl: `${consentIssuer}/authorize`,
+            tokenUrl: `${consentIssuer}/token`,
+          },
+          ["none"],
+        ),
         now: () => new Date(clock.wallNow()),
         authenticationStateEncryptionSecret: authSecret,
         iamConfiguration: controllerIAMConfiguration(defaultUsersIAM()),
@@ -158,8 +168,8 @@ test(
     const path = `/namespaces/${namespaceId}/agents/device-authorizations`;
     const staticTemplate = await first.inject("POST", "/connection-templates", {
       namespaceId,
-      displayName: "Static Bearer",
-      mode: "static_bearer",
+      displayName: "Static Template",
+      mode: "static",
       destinations: [{ method: "POST", host: "api.example.test", port: 443, path: "/v1/**" }],
     });
     assert.equal(staticTemplate.statusCode, 201, staticTemplate.body);
@@ -180,7 +190,6 @@ test(
       `/connection-templates/${staticTemplate.json().data.id}`,
     );
     assert.equal(removedStatic.statusCode, 204, removedStatic.body);
-    const consentIssuer = "https://accounts.example.test";
     const template = await first.inject("POST", "/connection-templates", {
       namespaceId,
       displayName: "Shared state OAuth",
@@ -196,9 +205,9 @@ test(
       kind: "oauth2",
       namespaceId,
       issuer: consentIssuer,
-      tokenUrl: `${consentIssuer}/token`,
       displayName: "Public test client",
       clientId: randomUUID(),
+      allowedTokenUrls: [consentIssuer + "/token"],
       tokenEndpointAuthMethod: "none",
     });
     assert.equal(client.statusCode, 201, client.body);
@@ -214,7 +223,9 @@ test(
       assert.equal(Object.hasOwn(data, "credentialSourceId"), false);
       return {
         id: createHash("sha256").update(state).digest("hex"),
-        callback: `/oauth/callback?${new URLSearchParams({ state, error: "access_denied" })}`,
+        callback:
+          new URL(template.json().data.current.redirectUri).pathname +
+          `?${new URLSearchParams({ state, error: "access_denied" })}`,
       };
     }
     async function start() {
@@ -535,8 +546,6 @@ test(
       ports: [{ from: 443, to: 443 }],
     };
     const installation = buildSandboxInstallation();
-    Reflect.deleteProperty(installation.drivers, "credential_gateway");
-    Reflect.deleteProperty(installation.backend[0]?.drivers ?? {}, "credential_gateway");
     Object.assign(installation.drivers, { token_service: { id: "occ", configuration: {} } });
     Reflect.deleteProperty(installation.drivers.compute.configuration.network, "gatewayClients");
     Object.assign(installation.drivers.compute.configuration, { gatewayRouting });
@@ -655,8 +664,11 @@ test(
     assert.ok(revision?.credentialDeployment);
     assert.deepEqual(revision.sandboxPolicy?.additions ?? [], []);
     assert.deepEqual(
-      revision.credentialDeployment.networkAccessPolicy.allowed,
       revision.credentialDeployment.injectionPolicies[0]?.allowedRequests,
+      revision.credentialDeployment.networkAccessPolicy.allowed.map((request) => ({
+        ...request,
+        presentation: { header: "authorization" },
+      })),
     );
     assert.deepEqual(
       revision.credentialDeployment.bindings.map(({ bindingRef, sourceRef, consumer }) => ({

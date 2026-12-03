@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { bindingUsesHeader } from "@openclaw-enterprise/contracts";
 import type {
   AgentRevision,
   ComputeAgentBinding,
@@ -29,7 +30,7 @@ import {
   type OpenShellSandboxDriverOptions,
   type OpenShellSandboxDriverSelection,
   type WorkspaceNodeBinding,
-} from "../openshell.ts";
+} from "./driver.ts";
 import {
   OpenShellSandboxAlreadyExistsError,
   OpenShellProviderAlreadyExistsError,
@@ -38,10 +39,10 @@ import {
   type OpenShellSandboxCreateRequest,
   type OpenShellSandboxResponse,
   type OpenShellPolicyRequest,
-} from "../openshell-gateway-client.ts";
-import type { openShellManagedMcpPolicies } from "../openshell-managed-mcp-policy.ts";
-import type { openShellPluginPolicy } from "../openshell-plugin-policy.ts";
-import { openShellPolicyBaselineDigest, sameOpenShellPolicy } from "../openshell-policy.ts";
+} from "../../../backends/openshell/gateway-client.ts";
+import type { openShellManagedMcpPolicies } from "./managed-mcp-policy.ts";
+import type { openShellPluginPolicy } from "./plugin-policy.ts";
+import { openShellPolicyBaselineDigest, sameOpenShellPolicy } from "./policy.ts";
 import { RUNTIME_WRAPPER_COMMAND } from "../../compute/kubernetes/runtime-entrypoints.ts";
 import {
   deleteRetiredGitProviders,
@@ -810,7 +811,7 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
       revision.credentialDeployment.bindings.some(
         (binding) =>
           binding.consumer.kind === "repository" &&
-          binding.projection.presentation === "github_repository" &&
+          bindingUsesHeader(revision.credentialDeployment, binding.bindingRef, "authorization") &&
           binding.sourceRef.namespaceId === revision.namespaceId,
       );
     if (
@@ -902,7 +903,10 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     if (revision.namespaceId !== context.namespace.id || revision.sandboxDriverId !== this.id) {
       throw new Error("Refusing managed cleanup outside its Namespace and Sandbox Driver.");
     }
-    if (revision.repositoryCredentials) {
+    if (
+      revision.repositoryCredentials &&
+      revision.repositoryCredentials.authorization !== "credential_source"
+    ) {
       await this.openShellGit!.withdrawConfirmed(revision.id);
     }
     const selector = { workspace, name: this.agentSandboxName(revision.agentId) };
@@ -949,7 +953,10 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     sandbox: OpenShellSandboxResponse | undefined,
   ): Promise<void> {
     const revision = context.revision!;
-    if (!revision.repositoryCredentials) {
+    if (
+      !revision.repositoryCredentials ||
+      revision.repositoryCredentials.authorization === "credential_source"
+    ) {
       return;
     }
     const workspace = workspaceName(context.namespace);

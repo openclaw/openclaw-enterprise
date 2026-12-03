@@ -1,7 +1,7 @@
 ---
 created: 2026-08-20
-updated: "2026-11-24"
-last_updated_session: "authoring-run/59040b80-7a9f-4651-bf33-dd81410ba9a1"
+updated: 2026-12-03
+last_updated_session: authoring-run/9ed86b1a-84be-4f74-9801-4e74bc8e7791
 ---
 
 # Platform Startup Flow
@@ -23,7 +23,7 @@ requests and the worker starts polling PostgreSQL for queued operations.
 - Trigger: Start the API with `node apps/controller/src/server.mjs`; start the
   worker separately with `node apps/controller/src/worker.mjs`.
 - Source: `apps/controller/src/api-startup.ts:startApi`,
-  `apps/controller/src/worker.mjs:configuration`, and
+  `apps/controller/src/worker-startup.ts:startWorker`, and
   `apps/controller/src/composition/installation-config.ts:loadInstallationConfiguration`.
 - Assumptions: PostgreSQL-backed startup requires the same migrated application
   database, one bootstrapped Installation, and persisted IAM policy. Production
@@ -52,7 +52,7 @@ graph TD
   end
 
   subgraph Worker["Controller worker process"]
-    F["worker.mjs validates worker settings"] --> G["Load Installation and construct shared worker-owned Drivers"]
+    F["startWorker validates worker settings"] --> G["Load Installation and construct shared worker-owned Drivers"]
     G --> H["Validate persisted IAM and preflight Compute"]
     H --> I["Start polling and claim authorized work"]
   end
@@ -154,6 +154,10 @@ error even if cleanup fails.
 
 `apps/controller/src/composition/production.ts:composeProduction`
 
+When OpenShell audit export is enabled, the API checks that the configured
+pool can open at least two connections before using it. An export can occupy
+one connection. A smaller pool fails startup with `DATABASE_CONFIGURATION_INVALID`.
+
 Production [API composition](../../apps/controller/src/composition/production.ts)
 opens its own PostgreSQL pool, loads the already-bootstrapped Installation and
 IAM policy, validates its user session configuration, constructs the
@@ -172,7 +176,8 @@ also runs optional Compute preflight before initializing authentication or
 registering routes. The default unconfigured development API retains its existing
 startup path. The [production startup flow](production-startup.md#4-start-private-api-and-worker-deployments)
 owns the Kubernetes version decision and warning details.
-The production and configured PostgreSQL development APIs pass the resolved
+For the deprecated legacy credential-egress exchange, the production and
+configured PostgreSQL development APIs pass the resolved
 `drivers.credential_proxy.requestCapacity` to the `OpenClawController` constructor.
 `packages/occ/src/controller-composition.ts:createControllerComposition` validates
 the limits again. When a protected Driver is selected, `installEgressAuthority`
@@ -180,7 +185,7 @@ calls `packages/occ/src/controller.ts:OpenClawController.createCredentialProxy` 
 the exchange registry with those limits. The worker validates the setting when
 loading Installation configuration and uses the default capacity for its
 provisioning controller. See the
-[Credential Proxy reference](../reference/drivers/credential-proxy.md#request-time-capacity).
+[legacy exchange capacity reference](../reference/drivers/credential-proxy.md#request-time-capacity).
 The API composition registers IAM, Compute, Configuration, and any selected API-only
 ServiceAccount Driver with OCC before
 [`createFastifyApp`](../../apps/controller/src/index.ts) installs authenticated,
@@ -211,7 +216,7 @@ the supported development path.
 
 `apps/controller/src/worker.ts:ControllerWorker.start`
 
-The [worker entrypoint](../../apps/controller/src/worker.mjs) creates a
+The [worker startup module](../../apps/controller/src/worker-startup.ts) creates a
 separate PostgreSQL pool. With `OCC_CONFIG_PATH`, it passes independently
 constructed Compute and Configuration Drivers into
 [`ControllerWorker`](../../apps/controller/src/worker.ts). Without
@@ -294,6 +299,9 @@ execution begins in the adjacent
 
 ## Changelog
 
+- 2026-12-03 03:37: Document the effective API pool minimum for OpenShell audit export. (authoring-run/9ed86b1a-84be-4f74-9801-4e74bc8e7791 - 7433bfdd5e50a406c9f3d61e24c78a1e28da6005)
+
+- 2026-12-03 03:36: Trace worker startup to its TypeScript module. (authoring-run/b1f14829-4d55-41c6-9c26-addc3b0468ec - 7433bfdd5e50a406c9f3d61e24c78a1e28da6005)
 - 2026-11-24 03:21: Document API cleanup before composition takes ownership. (authoring-run/59040b80-7a9f-4651-bf33-dd81410ba9a1 - 3ab8f42b0e1933c0d9510c3f2331d089d244ba1a)
 
 - 2026-11-20 19:04: Refresh sources. (authoring-run/8a8bde8b-71de-4de5-80bf-e32f0e335c34 - 220f62d86ceb3dfc6f66dbee7c6f86cda50e5d05)
