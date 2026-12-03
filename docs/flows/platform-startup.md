@@ -1,7 +1,7 @@
 ---
 created: 2026-08-20
 updated: 2026-12-03
-last_updated_session: authoring-run/b1f14829-4d55-41c6-9c26-addc3b0468ec
+last_updated_session: authoring-run/9ed86b1a-84be-4f74-9801-4e74bc8e7791
 ---
 
 # Platform Startup Flow
@@ -154,6 +154,10 @@ error even if cleanup fails.
 
 `apps/controller/src/composition/production.ts:composeProduction`
 
+When OpenShell audit export is enabled, the API checks that the configured
+pool can open at least two connections before using it. An export can occupy
+one connection. A smaller pool fails startup with `DATABASE_CONFIGURATION_INVALID`.
+
 Production [API composition](../../apps/controller/src/composition/production.ts)
 opens its own PostgreSQL pool, loads the already-bootstrapped Installation and
 IAM policy, validates its user session configuration, constructs the
@@ -294,6 +298,8 @@ execution begins in the adjacent
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-03 03:37: Document the effective API pool minimum for OpenShell audit export. (authoring-run/9ed86b1a-84be-4f74-9801-4e74bc8e7791 - 7433bfdd5e50a406c9f3d61e24c78a1e28da6005)
 
 - 2026-12-03 03:36: Trace worker startup to its TypeScript module. (authoring-run/b1f14829-4d55-41c6-9c26-addc3b0468ec - 7433bfdd5e50a406c9f3d61e24c78a1e28da6005)
 - 2026-11-24 03:21: Document API cleanup before composition takes ownership. (authoring-run/59040b80-7a9f-4651-bf33-dd81410ba9a1 - 3ab8f42b0e1933c0d9510c3f2331d089d244ba1a)

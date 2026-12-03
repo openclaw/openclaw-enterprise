@@ -20,6 +20,7 @@ import { closeResources } from "./composition/close-resources.ts";
 import { ConsoleThemeError, loadConsoleTheme } from "./composition/console-theme.ts";
 import {
   CHART_RUNTIME_AUDIT_TLS_DIRECTORY,
+  OpenShellAuditPoolSizeError,
   chartRuntimeAudit,
   controlPlaneAuditEnabled,
 } from "./composition/control-plane-audit.ts";
@@ -139,6 +140,9 @@ function startupFailureCode(error: unknown): string {
 
 /** The log fields that name a startup failure: its `code`, and for some causes, more. */
 export function startupFailureFields(error: unknown) {
+  if (error instanceof OpenShellAuditPoolSizeError) {
+    return { code: "DATABASE_CONFIGURATION_INVALID", reason: error.message };
+  }
   if (
     error instanceof ScopeViolationError &&
     error.message === "Enrollment requires an existing Installation Role."

@@ -139,6 +139,9 @@ Gateway tool audit uses the Agent state volume for attempt IDs and review
 links. See [local storage limits and recovery](../../guides/topics/agent-runtime-audit.md#recover-local-tool-audit-state).
 For the `legacy` Sandbox integration, set `controlPlaneAudit.openShellExporterSecret`
 to receive [OpenShell network decisions](../../guides/topics/openshell-audit.md).
+When the OpenShell exporter is enabled, the API requires at least two PostgreSQL
+pool connections. Set `OCC_DATABASE_POOL_MAX` to `2` or higher to override a
+smaller pool limit in the database URL.
 
 ### External sign-in and trusted proxies
 
