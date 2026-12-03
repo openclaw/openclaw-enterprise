@@ -22,7 +22,9 @@ Compose without Installation YAML selects no Secret Driver. See
 The [shared interface](../../../packages/contracts/src/drivers/secret/index.ts)
 serves OCC TokenService and Namespace Secret bindings. TokenService uses
 `create`, `withValue`, `update`, `compareAndSwap` and `delete` directly.
-Only Namespace Secrets support projection and the legacy versioned read.
+Only TokenService addresses support the value callback and conditional
+replacement. Only Namespace Secrets support projection and the legacy
+versioned read.
 
 | Method                                    | Contract                                                                                                                            |
 | ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
@@ -85,7 +87,7 @@ contains the token. See [Agent channel directory lookup](../../flows/agent-chann
 Backend permissions and encryption remain the operator's responsibility. See
 [Secret binding permissions](../configuration/secrets.md) and [authorization](../authorization.md).
 
-## Lifecycle
+## Namespace Secret lifecycle
 
 Startup constructs the selected Driver from trusted configuration. The shared
 interface has no initializer or destructor; process shutdown does not delete

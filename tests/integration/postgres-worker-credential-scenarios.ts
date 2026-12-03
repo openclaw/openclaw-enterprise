@@ -1,5 +1,25 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import test, { type TestContext, type TestOptions } from "node:test";
+
+import { OpenClawController } from "../../packages/occ/src/index.ts";
+import { installationControllerOptions } from "../../apps/controller/src/composition/installation-config.ts";
+import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
+import {
+  gatewayStartupSourceDelivery,
+  installTokenServiceDriver,
+} from "../../apps/controller/src/composition/token-service.ts";
+import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell-codex-artifacts.ts";
+import { createDedicatedDeployKubernetesFixture } from "../conformance/kubernetes-dedicated-deploy-fixture.ts";
+import { channelEgressOptions } from "../helpers/channel-egress.ts";
+import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
+import { loadInstallationFile } from "../helpers/installation-file.ts";
+import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
+import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
+import type { FixtureDriver } from "../helpers/kubernetes-workspace-setup.ts";
+import { openShellSourceBackend } from "./openshell-token-service-fixture.ts";
+import { auditEvent } from "./postgres-namespace-iam-fixture.ts";
+import { buildSandboxInstallation } from "./sandbox-driver-installation-fixture.ts";
 import type { ControllerWorkerOptions } from "../../apps/controller/src/worker.ts";
 import type { Agent, HarnessAuthBinding } from "../../packages/contracts/src/index.ts";
 import type { RevisionFixture } from "../helpers/postgres-worker-refused-candidate.ts";
@@ -43,4 +63,189 @@ export async function removeSourceGrant(
     [owner.servicePrincipalId, credentialSourceId],
   );
   assert.equal(rowCount, 1);
+}
+
+export async function gatewaySourceWorkerFixture(
+  fixture: RevisionFixture,
+  context: TestContext,
+  options: { channelRuntime?: boolean; paired?: "occ" | "openshell" } = {},
+) {
+  const paired = options.paired && buildSandboxInstallation();
+  const installation = paired ?? createInstallationDriverConfiguration();
+  installation.drivers.compute.id = fixture.compute.id;
+  if (paired) {
+    if (options.paired === "openshell") {
+      Object.assign(paired, { backend: [openShellSourceBackend(paired.drivers.sandbox.id, true)] });
+    }
+    const { configuration } = installation.drivers.compute;
+    Reflect.deleteProperty(configuration.network, "gatewayClients");
+    Object.assign(configuration, {
+      gatewayRouting: {
+        hostname: "agents.example.test",
+        gatewayName: "gateways",
+        gatewayNamespace: "occ-system",
+        envoyNamespace: "envoy",
+      },
+    });
+    Object.assign(configuration.runtime, { channelEgress: channelEgressOptions });
+  }
+  const owner = options.paired ?? "occ";
+  Object.assign(installation.drivers, {
+    token_service: { id: owner, configuration: {} },
+  });
+  const loaded = await loadInstallationFile(context, installation, {
+    mode: owner === "openshell" ? "development" : "production",
+  });
+  assert.ok(loaded);
+  const compute = paired
+    ? loaded.computeDriver
+    : createTestKubernetesComputeDriver(fixture.compute.id, {
+        gatewayRuntime: true,
+        ...(options.channelRuntime === undefined ? {} : { channelRuntime: options.channelRuntime }),
+        privateStatus: true,
+      });
+  const { core, driver: secretDriver } = useInstallationSecretDriver(fixture.controller);
+  core.secretUid = randomUUID();
+  const runtime = {
+    ...loaded,
+    computeDriver: compute,
+    secretDriver,
+    installation: {
+      ...loaded.installation,
+      ...(paired && {
+        sandboxNetworkPolicyCeiling: ["chatgpt.com", "auth.openai.com", "api.openai.com"].map(
+          (host, index) => ({
+            id: `account-egress-${index}`,
+            binary: OPEN_SHELL_CODEX_BINARIES[0],
+            host,
+            ports: [{ from: 443, to: 443 }],
+          }),
+        ),
+      }),
+      drivers: {
+        ...loaded.installation.drivers,
+        secret: { ...loaded.installation.drivers.secret, id: secretDriver.id },
+      },
+    },
+  };
+  const controller = new OpenClawController(fixture.installation, {
+    state: fixture.state,
+    ...installationControllerOptions(runtime.installation),
+    gatewayStartupSourceDelivery: gatewayStartupSourceDelivery(runtime),
+    ...(paired && {
+      nativeWorkerSupport: "custom-image",
+      backends: runtime.installation.backend,
+      namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
+    }),
+    recordOperations: true,
+  });
+  for (const capability of ["iam", "configuration"] as const) {
+    const driver = fixture.controller.selectedDriver(capability);
+    controller.registerDriver(driver);
+    controller.selectDriver(capability, driver.id);
+  }
+  for (const driver of [compute, secretDriver]) {
+    controller.registerDriver(driver);
+    controller.selectDriver(driver.capability, driver.id);
+  }
+  installSelectedSandboxDrivers(controller, runtime);
+  await installTokenServiceDriver(controller, runtime, fixture.state);
+
+  const namespaceId = fixture.namespace.id;
+  const namespace = core.addNamespace(namespaceId);
+  const namespaceObject = core.namespaces.get(namespace);
+  assert.ok(namespaceObject);
+  const placeholder = { id: "pending" };
+  const transport = createDedicatedDeployKubernetesFixture(
+    {
+      namespace,
+      gatewayName: "pending",
+      state: { gatewayAppliesBinding: false },
+      revision: placeholder,
+      sandboxDriver: undefined,
+      clock: undefined,
+    },
+    (save) => {
+      save({ apiVersion: "v1", kind: "Namespace", ...namespaceObject });
+      for (const policy of (compute as unknown as FixtureDriver).networkPolicies(
+        { namespaceId },
+        { name: namespace, plane: "control" },
+      )) {
+        save(policy);
+      }
+    },
+  );
+  const stagedWrites: string[] = [];
+  const createSecret = transport.clients.core.createNamespacedSecret!;
+  Reflect.set(
+    compute,
+    "apiClients",
+    Promise.resolve({
+      ...transport.clients,
+      core: {
+        ...transport.clients.core,
+        listNamespace: core.listNamespace.bind(core),
+        async createNamespacedSecret(request: Parameters<typeof createSecret>[0]) {
+          if (request.body.metadata.name.startsWith("gateway-secrets-")) {
+            stagedWrites.push(request.body.metadata.name);
+          }
+          return createSecret(request);
+        },
+        async listNamespacedPod() {
+          return { items: [] };
+        },
+      },
+      apps: {
+        ...transport.clients.apps,
+        async listNamespacedDeployment() {
+          return { items: [] };
+        },
+      },
+      version: {
+        async getCode() {
+          return { gitVersion: "v1.35.0" };
+        },
+      },
+    }),
+  );
+
+  const beforeEnrollment = new Set(core.secrets.keys());
+  const enroll = (
+    secret: string = randomUUID(),
+    providerPreset: "openai" | "codex-pat" | null = "openai",
+  ) =>
+    controller.createManagedCredentialSource(
+      fixture.actor.id,
+      namespaceId,
+      {
+        type: "static",
+        name: `Gateway startup ${randomUUID()}`,
+        lifecycleConfig: { settings: {} },
+        ...(providerPreset === null ? {} : { providerPreset }),
+        secret,
+      },
+      (ref, phase) => ({
+        ...auditEvent(
+          fixture.installation.id,
+          namespaceId,
+          fixture.actor.id,
+          "openclaw.credential_sources.create",
+          ref,
+        ),
+        ...(phase ? { details: { phase } } : {}),
+      }),
+    );
+  return {
+    compute,
+    controller,
+    core,
+    runtime,
+    transport,
+    namespaceId,
+    namespace,
+    placeholder,
+    stagedWrites,
+    enroll,
+    beforeEnrollment,
+  };
 }

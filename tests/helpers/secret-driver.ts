@@ -25,14 +25,7 @@ type ResolveOverride = (secret: Secret) => SecretBackendRef;
 type SecretDriverCall =
   | { operation: "create"; identity: SecretIdentity; value: string }
   | { operation: "update"; secret: Secret; value: string }
-  | {
-      operation: "compareAndSwap";
-      secret: Secret;
-      expected: string;
-      value: string;
-    }
   | { operation: "delete"; secret: Secret }
-  | { operation: "withValue"; secret: Secret }
   | { operation: "resolve"; secret: Secret };
 
 interface SecretEntry {
@@ -133,12 +126,6 @@ export function createTestSecretDriver(options: TestSecretDriverOptions = {}) {
       requireEntry(secret).value = value;
     },
     async compareAndSwap(secret, expected, value) {
-      if ("namespaceId" in secret) {
-        calls.push({ operation: "compareAndSwap", secret: clone(secret), expected, value });
-        if (options.updateError !== undefined) {
-          throw options.updateError;
-        }
-      }
       const entry = requireEntry(secret);
       if (entry.value !== expected) {
         return false;
@@ -159,13 +146,7 @@ export function createTestSecretDriver(options: TestSecretDriverOptions = {}) {
         entries.delete(key);
       }
     },
-    async withValue<T>(
-      secret: Secret | PrivateSecretRef,
-      use: (value: string) => Promise<T>,
-    ): Promise<T> {
-      if ("namespaceId" in secret) {
-        calls.push({ operation: "withValue", secret: clone(secret) });
-      }
+    async withValue<T>(secret: PrivateSecretRef, use: (value: string) => Promise<T>): Promise<T> {
       return use(requireEntry(secret).value);
     },
     async resolve(secret) {

@@ -319,7 +319,7 @@
         "queued provisioning leaves existing Secrets but creates no Agent or Configuration before a worker runs",
         "a provisioning failure takes the Namespace lock before its claimed work row",
         "provisioning worker reauthorizes after admission and revoked authority creates no backend effects",
-        "deploy rechecks a saved Network proxy credential after its exact operate grant is revoked",
+        "a retained legacy proxy provisioning plan refuses status and retry with recovery guidance",
         "a Plugin Driver switch leaves the provisioning status readable; retry still refuses the plan",
         "native admin opt-in provisions the exact origin in the first version and preserves retry identity"
       ]

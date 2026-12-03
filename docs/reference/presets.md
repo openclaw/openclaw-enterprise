@@ -280,7 +280,15 @@ appear only as a whole token in `agent.harnessAuth.secret`, with method
 ```
 
 Method-only `agent.harnessAuth`, such as `{ "method": "codex_pat" }`, preselects
-authentication without a binding. **Use existing Secret** lists readable same-Namespace
+authentication without a binding.
+
+For a [model profile that supports Credential Sources](credential-sources/managed-static.md),
+set `agent.harnessAuth` to `{ "method": "credential_source", "sourceId": "..." }`.
+Use an existing Source ID in the Agent's Namespace or a whole string variable
+such as `"{{ vars.modelSourceId }}"`. The Console saves the reference on the
+Agent draft. The caller needs `credential_source:operate` on that Source.
+
+**Use existing Secret** lists readable same-Namespace
 metadata, requires exact `operate`, and never fetches the value. An unbound password
 enrolls a static Credential Source through TokenService when Dedicated OpenAI API-key or
 Codex-token capabilities require it; otherwise submission creates a Namespace Secret.

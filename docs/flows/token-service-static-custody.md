@@ -1,7 +1,7 @@
 ---
 created: "2026-11-20"
-updated: 2026-12-03
-last_updated_session: authoring-run/d734df06-5ef4-4fd0-a750-d30d770d88ed
+updated: 2026-11-22
+last_updated_session: authoring-run/81ce6a62-aa40-44d2-8f4f-48c6b97428fc
 ---
 
 # Managed static credential source custody flow
@@ -51,7 +51,7 @@ flowchart TB
 
 `apps/controller/src/composition/token-service.ts:installTokenServiceDriver`
 
-For OCC TokenService, the API and Worker use the selected Secret Driver directly. The API initializes or reads the Installation's storage identity. The Worker reads it. TokenService derives a stable address from the owning Namespace, Source, and TokenService instance. Kubernetes keeps that material in the Installation's credential storage namespace. OpenShell TokenService uses its own native storage. API composition binds update notifications to the selected Credential Proxy. Worker installs TokenService for Source resolution. A Source pins the TokenService instance that created it. Changing Driver selection does not transfer custody.
+Startup binds the selected TokenService instance to the Secret Driver's private store and the PostgreSQL Source catalog. The Source address includes the owning Namespace. The store sits outside the Namespace's workload Secrets. API composition takes the `credential_proxy_delivery` capability from the validated registration with `require`, so it can bind update notifications before Sandbox selection. Worker installs TokenService for Source resolution and does not bind the native Proxy’s Source placement resolver. A Source pins the TokenService instance that created it. Changing Driver selection does not transfer custody.
 
 ### 2. Create the Source
 
@@ -97,8 +97,6 @@ Run `node --test tests/integration/postgres-staged-agent-credential-binding.test
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
-
-- 2026-12-03 00:33: Trace OCC TokenService storage through the selected Secret Driver. (authoring-run/d734df06-5ef4-4fd0-a750-d30d770d88ed - 4731a7295d5eb7113891cab776f179e20c57234d)
 
 - 2026-11-22 12:28: Retire the selected Proxy delivery copy before TokenService removes Source custody. (authoring-run/81ce6a62-aa40-44d2-8f4f-48c6b97428fc - 802c9adb9)
 

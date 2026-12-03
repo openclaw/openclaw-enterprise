@@ -8,6 +8,10 @@ author: stevenlee-oai
 
 **RFC-20261126-credential-source-consolidation** · Created 2026-11-26 · Depends on [Gateway startup credentials](20261125-gateway-startup-credentials.md).
 
+The [Gateway and proxy amendment](../plans/20261126-credential-source-consolidation.md)
+covers OpenShell export, authenticated channel egress and guided provisioning.
+Model delivery and public Namespace Secret retirement remain separate work.
+
 ## Decision
 
 OCC currently exposes Secret Driver storage as a top-level Namespace Secret resource alongside Credential Sources. Operators must choose between two ways to create, authorize, bind, and retire credentials. Direct Secret bindings also require consumers to implement a separate path outside the TokenService Source lifecycle.
@@ -24,8 +28,8 @@ Move Secret Driver out of the top-level credential resource model:
 
 ## Public resources and private storage
 
-- **Public Namespace Secret, removed:** A top-level OCC resource with its own ID, IAM, and CRUD API. Reads return metadata only.
-- **Private Secret, retained:** Storage used by OCC TokenService through `SecretDriver.privateSecrets`. Users manage its Source or Client, not a separate Secret resource.
+- **Public Namespace Secret, pending removal:** A top-level OCC resource with its own ID, IAM, and CRUD API. Reads return metadata only.
+- **Private Secret, retained:** Storage used by OCC TokenService. Users manage its Source or Client, not a separate Secret resource.
 - **Delivery copies, retained:** Compute owns workload copies; Credential Proxy owns its delivery copies. An OpenShell-owned Source can use its authoritative Provider directly instead of a copy.
 - **Platform secrets, retained:** Operators provision database, OCC signing, and TLS credentials separately. Kubernetes Deployments keep references to those Secrets across Pod restarts.
 
@@ -54,11 +58,29 @@ For every selection, OCC checks the caller's exact `credential_source:operate` a
 3. Kubernetes Compute stages one Secret per Agent revision. Before every managed start or retry, Compute calls Worker's authorization callback, including when reusing a staged copy. Only the Gateway container references the Secret and receives its values. The dedicated Harness receives no Gateway credential or Kubernetes Secret-read permission.
 4. A replacement Pod for the same revision reuses the Secret. On Stop, retirement, or candidate abandonment, Compute waits for that revision's Gateway Pods to stop, then deletes the copy. Embedded Source export remains unsupported.
 
+### OpenShell-owned Gateway credentials
+
+In the OpenShell development preview, allow the same explicit Gateway
+bindings for ready static Sources as with OCC custody.
+The API can read a bound value for Slack validation or a selected bot token for
+directory lookup. Worker can read it for Compute. The OpenShell Provider stays
+authoritative. Native Sandbox attachment still works without exporting a value.
+
+Use the selected Backend's configured `operatorTls` identity after the OCC
+checks above. Without it, refuse export and keep native attachment available.
+
+The operator certificate grants administrative access across OpenShell Workspaces. Keep
+its key in the API and Worker. Only the bound value reaches the Gateway, where
+namespace workload managers can access the revision copy. If the operator
+read fails or the Provider identity changes, refuse the read without fallback.
+See the [qualification plan](../plans/20261126-credential-source-consolidation.md#qualify-openshell-owned-gateway-credentials).
+
 ### Other consumers
 
 - **Slack validation:** Channel Driver uses authorized values transiently. Bot validation calls Slack `auth.test`; directory requests use the bot token. App-token validation checks its role locally without opening a socket. Preserve named accounts and HTTP mode.
 - **Models:** Credential Proxy enforces the admitted destination and credential presentation. Gateway export must not deliver model credentials to Harness.
-- **Upstream proxy:** Compute calls Worker's authorization and resolution callbacks, supplies the Basic authorization value only to Envoy's credential slot, and clears it on withdrawal or retirement. It must not inject the value into Gateway or Harness.
+- **Upstream proxy:** Worker resolves the selected OCC-owned static Source for Envoy. Workload managers in the OCC release namespace can mount the staged copy. Managed redeploy picks up changes. Withdrawal blocks new delivery and reuse. If Envoy has a copy, withdrawal waits for Stop or retirement to drain the route and clear the slot. Gateway and Harness receive no copy.
+- **Guided provisioning:** A Preset can supply a fixed model Source. OCC checks the caller's exact access and the approved model policy again before resumed work creates resources.
 
 ## Interface changes
 
@@ -83,19 +105,13 @@ Use Source IAM and existing target permissions. Remove the public Secret IAM cat
 
 - **Channel:** Change `ChannelCredentialReader` from a Secret Driver callback to transient TokenService Source use. Recheck target, Source, and owner around provider I/O, outside the write transaction.
 - **Compute:** Keep Gateway startup delivery. For the upstream proxy, pin the Source ID and TokenService instance in the revision. Worker supplies `authorize(signal): Promise<void>` and `resolve(signal): Promise<{ value: string; version: string }>` in Compute's revision context. Compute authorizes before reuse and resolves only for Envoy. Remove `secretEnvironment` after its callers have replacements.
-- **Secret:** Retain `SecretDriver.privateSecrets`. After public material is discarded and private storage and cleanup are qualified, remove the Namespace Secret methods.
+- **Secret:** The [original proposal](https://github.com/openclaw/openclaw-enterprise/pull/7456) retained `SecretDriver.privateSecrets`. The [storage amendment and implementation](https://github.com/openclaw/openclaw-enterprise/pull/7939) address that choice separately. Keep the public methods until their callers switch and cleanup succeeds.
 
 ## Delivery order
 
 1. Complete Gateway Source delivery while preserving the current Slack Namespace Secret path.
 2. Switch Slack validation, bindings, directory APIs, Console callers, and generated contracts together. Qualify actual Gateway Slack startup before claiming support.
 3. Complete remaining model and upstream proxy replacements, then remove public Secrets after no supported runtime caller depends on them.
-
-## Open decisions
-
-- **Models:** Do embedded/direct-only profiles get an admitted Proxy path, or are they retired? Qualify remaining supported flows, including active revision replacement and Anthropic presentation, under the model contract.
-- **Envoy:** What access can namespace workload managers have to the proxy credential copy, and what are its freshness and withdrawal guarantees?
-- **OpenShell:** Can Gateway export an OpenShell-owned Source? Decide operator certificate custody, authority, and Provider identity handling, then qualify the path. Do not enable export or silently fall back before that decision.
 
 ## Simplifications
 

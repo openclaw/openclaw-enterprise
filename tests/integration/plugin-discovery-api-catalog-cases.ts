@@ -14,20 +14,16 @@ import {
 import { assertApiError } from "../helpers/api-error.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { grantRole } from "../helpers/iam-grants.ts";
-import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import {
   accessToken,
   createDiscoveryConsole,
   createFixture,
   remoteId,
-  secretValueReadCount,
   fetchUrl,
 } from "./plugin-discovery-api-fixture.ts";
 
 export async function usesEachHarnessCatalog(t: TestContext) {
-  const secretDriver = createTestSecretDriver();
-  const readsBefore = secretValueReadCount(secretDriver);
-  const fixture = await createDiscoveryConsole(t, { secretDriver });
+  const fixture = await createDiscoveryConsole(t);
   await fixture.bootstrap();
   const namespace = await fixture.createNamespace("Mixed plugin catalogs", { ready: true });
   const secret = await fixture.createSecret(namespace.id, "Discovery Secret", accessToken);
@@ -88,7 +84,6 @@ export async function usesEachHarnessCatalog(t: TestContext) {
     const rejected = await fixture.request("POST", path, { body });
     assert.equal(rejected.status, 400, JSON.stringify(rejected.body));
   }
-  assert.equal(secretValueReadCount(secretDriver) - readsBefore, 0);
 }
 
 export async function savesCuratedSelectionsInRevision(t: TestContext) {

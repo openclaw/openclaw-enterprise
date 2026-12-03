@@ -11,7 +11,7 @@ import {
   sha256Hex,
 } from "@openclaw-enterprise/utils";
 import { randomUUID } from "node:crypto";
-import type { CoreV1Api, V1ObjectMeta, V1Secret } from "@kubernetes/client-node";
+import type { CoreV1Api, V1Secret } from "@kubernetes/client-node";
 import type {
   PrivateSecretRef,
   JSONSchema,
@@ -220,8 +220,10 @@ export class KubernetesSecretDriver implements SecretDriver {
     this.options = Object.freeze({ authentication: Object.freeze({ ...options.authentication }) });
   }
 
-  /** Keep the existing installation-local address for Source and Client material. */
-  private storageAddress(ref: PrivateSecretRef): { name: string; namespace: string } {
+  private storageAddress(ref: Secret | PrivateSecretRef): { name: string; namespace: string } {
+    if (!("installationId" in ref)) {
+      return { name: ref.backendRef.name, namespace: ref.backendRef.namespaceName };
+    }
     return {
       name: `occ-private-${sha256Hex(JSON.stringify([ref.installationId, ref.id]), 40)}`,
       namespace: this.installationSecretNamespace,
@@ -293,12 +295,11 @@ export class KubernetesSecretDriver implements SecretDriver {
     identity: SecretIdentity | PrivateSecretRef,
     value: string,
   ): Promise<SecretBackendRef | void> {
+    validateValue(value);
     if (typeof identity === "object" && identity !== null && "installationId" in identity) {
-      validateValue(value);
       return this.createStoredCredential(identity, value);
     }
     validateIdentity(identity);
-    validateValue(value);
     const client = await this.core();
     const namespace = await this.readyNamespace(client, identity.namespaceId);
 
@@ -449,13 +450,13 @@ export class KubernetesSecretDriver implements SecretDriver {
   }
 
   async compareAndSwap(
-    secret: Secret | PrivateSecretRef,
+    secret: PrivateSecretRef,
     expected: string,
     value: string,
   ): Promise<boolean> {
     validateValue(expected);
     validateValue(value);
-    const observed = await this.readOwnedSecret(secret);
+    const observed = await this.readStoredCredential(secret);
     if (decodedValue(observed) !== expected) {
       return false;
     }
@@ -476,38 +477,43 @@ export class KubernetesSecretDriver implements SecretDriver {
     value: string,
   ): Promise<void> {
     const client = await this.core();
-    const privateAddress = "installationId" in secret;
-    const { name, namespace } = privateAddress
-      ? this.storageAddress(secret)
-      : { name: secret.backendRef.name, namespace: secret.backendRef.namespaceName };
+    const address = this.storageAddress(secret);
+    const metadata = existing.metadata;
+    if (!metadata || !isNonEmptyString(metadata.resourceVersion)) {
+      throw new SecretOwnershipError("Secret resource version is required for update.");
+    }
     const desired: V1Secret = {
       apiVersion: "v1",
       kind: "Secret",
-      metadata: privateAddress
-        ? existing.metadata!
-        : this.retainedMetadata(existing.metadata, secret, namespace),
+      metadata:
+        "installationId" in secret
+          ? metadata
+          : {
+              ...metadata,
+              labels: { ...metadata.labels, ...this.labels(secret) },
+              annotations: { ...metadata.annotations, ...this.annotations(secret) },
+            },
       type: "Opaque",
       immutable: false,
       stringData: { [SECRET_KEY]: value },
     };
     const observed = await this.request(
-      () => client.replaceNamespacedSecret({ namespace, name, body: desired }),
+      () => client.replaceNamespacedSecret({ ...address, body: desired }),
       "update",
       { mutating: true },
     );
-    if (privateAddress) {
+    if ("installationId" in secret) {
       this.checkStoredCredential(observed, secret);
     } else {
-      this.checkedBackendRef(observed, secret, namespace, secret.backendRef);
+      this.checkedBackendRef(observed, secret, address.namespace, secret.backendRef);
     }
   }
 
   async delete(secret: Secret | PrivateSecretRef): Promise<void> {
     try {
       const observed = await this.readOwnedSecret(secret);
-      // Both ownership checks verify the address and UID. Fence the delete
-      // against a replacement or write after that read.
-      const { name, namespace, uid, resourceVersion } = observed.metadata!;
+      const uid = required(observed.metadata?.uid, "Secret backend UID");
+      const resourceVersion = observed.metadata?.resourceVersion;
       if (!isNonEmptyString(resourceVersion)) {
         throw new SecretOwnershipError("Secret resource version is required for delete.");
       }
@@ -515,13 +521,16 @@ export class KubernetesSecretDriver implements SecretDriver {
       await this.request(
         () =>
           client.deleteNamespacedSecret({
-            namespace: namespace!,
-            name: name!,
-            body: { preconditions: { uid: uid!, resourceVersion } },
+            ...this.storageAddress(secret),
+            body: { preconditions: { uid, resourceVersion } },
           }),
         "delete",
         { mutating: true },
       );
+      // Kubernetes can acknowledge DELETE while a finalizer retains the value.
+      // Keep the owner's record until the exact address is absent.
+      await this.readOwnedSecret(secret);
+      throw new SecretBackendUnavailableError("The Kubernetes Secret deletion is still pending.");
     } catch (error) {
       if (!(error instanceof SecretBackendMissingError)) {
         throw error;
@@ -554,18 +563,18 @@ export class KubernetesSecretDriver implements SecretDriver {
     });
   }
 
-  async withValue<T>(
-    secret: Secret | PrivateSecretRef,
-    use: (value: string) => Promise<T>,
-  ): Promise<T> {
-    const observed = await this.readOwnedSecret(secret);
+  async withValue<T>(secret: PrivateSecretRef, use: (value: string) => Promise<T>): Promise<T> {
+    const observed = await this.readStoredCredential(secret);
     return use(decodedValue(observed));
   }
 
   private async readOwnedSecret(secret: Secret | PrivateSecretRef): Promise<V1Secret> {
-    if (!("installationId" in secret)) {
-      return (await this.readNamespaceSecret(secret)).observed;
-    }
+    return "installationId" in secret
+      ? this.readStoredCredential(secret)
+      : (await this.readNamespaceSecret(secret)).observed;
+  }
+
+  private async readStoredCredential(secret: PrivateSecretRef): Promise<V1Secret> {
     const client = await this.core();
     const observed = await this.request(
       () => client.readNamespacedSecret(this.storageAddress(secret)),
@@ -631,25 +640,6 @@ export class KubernetesSecretDriver implements SecretDriver {
       [SECRET_ANNOTATION]: identity.id,
       [SECRET_NAME_ANNOTATION]: identity.name,
       [DRIVER_ANNOTATION]: this.id,
-    };
-  }
-
-  private retainedMetadata(
-    existing: V1ObjectMeta | undefined,
-    secret: Secret,
-    namespace: string,
-  ): V1ObjectMeta {
-    if (existing === undefined || !isNonEmptyString(existing.resourceVersion)) {
-      throw new SecretOwnershipError("Secret resource version is required for update.");
-    }
-    return {
-      ...existing,
-      name: secret.backendRef.name,
-      namespace,
-      uid: secret.backendRef.uid,
-      resourceVersion: existing.resourceVersion,
-      labels: { ...existing.labels, ...this.labels(secret) },
-      annotations: { ...existing.annotations, ...this.annotations(secret) },
     };
   }
 

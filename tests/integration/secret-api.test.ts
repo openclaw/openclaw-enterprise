@@ -1563,11 +1563,7 @@ test("Gateway Source bindings use exact grants, preserve reusable static Sources
   );
   assert.equal(unsupportedDeploy.status, 409, JSON.stringify(unsupportedDeploy.body));
   assert.match(responseError(unsupportedDeploy).message, /do not support Gateway Source delivery/);
-  assert.equal(
-    ownerReads.mock.calls.filter((call) => "installationId" in call.arguments[0]).length,
-    0,
-    "unqualified delivery must not read Source custody",
-  );
+  assert.equal(ownerReads.mock.callCount(), 0, "unqualified delivery must not read Source custody");
 });
 
 test("credential source writes commit one value-free audit row each", async (t) => {

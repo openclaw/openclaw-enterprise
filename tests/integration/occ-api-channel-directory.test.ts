@@ -147,17 +147,10 @@ test("Channel directory accepts Slack's null terminal cursor without losing prio
   );
 });
 
-test("Channel directory lookup reaches only the named provider's Driver", async () => {
+test("Channel directory lookup reaches only the named provider's Driver", async (t) => {
   // Count credential reads: refused lookups must not resolve the Source at all.
   const secretDriver = createTestSecretDriver();
-  const withValue = secretDriver.withValue.bind(secretDriver);
-  let secretReads = 0;
-  secretDriver.withValue = (ref, use) => {
-    if ("installationId" in ref) {
-      secretReads += 1;
-    }
-    return withValue(ref, use);
-  };
+  const reads = t.mock.method(secretDriver, "withValue");
   const { controller, fixture, namespace } = await readyNamespaceFixture(
     await configuredController(secretDriver),
     "channel-provider-dispatch",
@@ -242,7 +235,7 @@ test("Channel directory lookup reaches only the named provider's Driver", async 
   const legacyHydration = await lookup({ ids: ["U123"] });
   assert.equal(legacyHydration.status, 200, JSON.stringify(legacyHydration.body));
   assert.equal(otherInputs.length, 0);
-  const readsBeforeRefusals = secretReads;
+  const readsBeforeRefusals = reads.mock.callCount();
 
   // A named provider reaches only its own Driver, with the context that Driver defines.
   slackCalls.length = 0;
@@ -284,7 +277,7 @@ test("Channel directory lookup reaches only the named provider's Driver", async 
   assert.equal(otherInputs.length, 1);
   assert.deepEqual(slackCalls, []);
   // One successful routed lookup resolved the Source; no refusal did.
-  assert.equal(secretReads, readsBeforeRefusals + 1);
+  assert.equal(reads.mock.callCount(), readsBeforeRefusals + 1);
 
   // A Driver's own refusal keeps its field path and code, never its message.
   const foreign = checkedInjectedBody(
@@ -352,11 +345,8 @@ test("Channel directory lookup checks the exact edit target and Source before an
   const controller = await configuredController(secretDriver, () => qualified);
   const fixture = controller.fixture;
   let custodyReads = 0;
-  secretDriver.withValue = (ref, use) => {
-    if (!("installationId" in ref)) {
-      return originalWithValue(ref, use);
-    }
-    return originalWithValue(ref, (value) => {
+  secretDriver.withValue = (ref, use) =>
+    originalWithValue(ref, (value) => {
       custodyReads += 1;
       if (revokeOnRead !== undefined) {
         fixture.state.restrictions.push(revokeOnRead);
@@ -364,7 +354,6 @@ test("Channel directory lookup checks the exact edit target and Source before an
       }
       return use(value);
     });
-  };
   await bootstrapInstallation(controller);
   const namespace = await createNamespace(controller, "channel-directory-api");
   const configuration = await createConfiguration(controller, namespace.id);
@@ -380,7 +369,11 @@ test("Channel directory lookup checks the exact edit target and Source before an
   const obsoleteBody = await controller.request("POST", path, {
     body: { secretId: source.id, kind: "users", query: "mem" },
   });
-  assert.equal(obsoleteBody.status, 400, "the cutover contract accepts sourceId, not secretId");
+  assert.equal(obsoleteBody.status, 400);
+  const secretId = await controller.request("POST", path, {
+    body: { ...body, sourceId: "sec_00000000-0000-4000-8000-000000000000" },
+  });
+  assert.equal(secretId.status, 400, "sourceId accepts only Credential Source IDs");
   const unavailable = await controller.request("POST", path, { body });
   assert.equal(checkedInjectedBody(unavailable, 501, ErrorResponse).error.code, "NOT_IMPLEMENTED");
 

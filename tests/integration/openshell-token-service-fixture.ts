@@ -1,0 +1,87 @@
+import assert from "node:assert/strict";
+import type { TestContext } from "node:test";
+
+import {
+  MANAGED_BY,
+  MANAGED_BY_LABEL,
+  openShellProviderName,
+  type OpenShellGateway,
+} from "../../apps/controller/src/backends/openshell.ts";
+
+function required(name: string): string {
+  const value = process.env[`OCC_TEST_OPENSHELL_TOKEN_SERVICE_${name}`];
+  assert.ok(value, `Missing OpenShell TokenService test input: ${name}`);
+  return value;
+}
+
+export function openShellSourceBackend(sandbox: string, operator: boolean) {
+  const endpoint = new URL(required("GATEWAY_ENDPOINT"));
+  assert.equal(endpoint.protocol, "https:");
+  assert.ok(["127.0.0.1", "[::1]", "localhost"].includes(endpoint.hostname));
+  return {
+    type: "openshell",
+    id: "openshell-token-service-gateway",
+    drivers: { sandbox, token_service: "openshell" },
+    configuration: {
+      endpoint: endpoint.origin,
+      rootCertificatePath: required("CA_FILE"),
+      auth: {
+        mode: "mtls",
+        certificatePath: required("MANAGEMENT_CERT_FILE"),
+        privateKeyPath: required("MANAGEMENT_KEY_FILE"),
+      },
+      operatorTls: operator
+        ? {
+            certificatePath: required("OPERATOR_CERT_FILE"),
+            privateKeyPath: required("OPERATOR_KEY_FILE"),
+          }
+        : undefined,
+    },
+  };
+}
+
+export async function createSourceWorkspace(
+  t: TestContext,
+  gateway: OpenShellGateway,
+  workspace: string,
+  namespaceId: string,
+) {
+  const client = gateway.clientForNamespace(workspace);
+  const { id: workspaceId } = await client
+    .createWorkspace(
+      workspace,
+      { [MANAGED_BY_LABEL]: MANAGED_BY, "openclaw.dev/namespace-id": namespaceId },
+      t.signal,
+    )
+    .catch((error: unknown) => {
+      gateway.close();
+      throw error;
+    });
+  assert.ok(workspaceId);
+  const retainedSources: string[] = [];
+  t.after(async () => {
+    try {
+      const signal = AbortSignal.timeout(15_000);
+      const current = await client.getWorkspace(workspace, signal);
+      if (current !== undefined) {
+        assert.equal(
+          current.id,
+          workspaceId,
+          "Cleanup owns only the Workspace created by this test.",
+        );
+        // The Worker fixture drops its database with the Agent still referencing
+        // these Sources. Remove only its enrolled Providers in the verified Workspace.
+        for (const sourceId of retainedSources) {
+          const name = openShellProviderName(sourceId);
+          await client.deleteProvider(workspace, name, signal);
+          await client.deleteProviderProfile(workspace, name, signal);
+        }
+        await client.deleteWorkspace(workspace, signal);
+        assert.equal(await client.getWorkspace(workspace, signal), undefined);
+      }
+    } finally {
+      gateway.close();
+    }
+  });
+  return { client, workspaceId, retainedSources };
+}
