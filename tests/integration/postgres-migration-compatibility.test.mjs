@@ -1841,6 +1841,7 @@ test(
       [108, "preOAuthSourcePublication"],
       [109, "preRuntimeAudit"],
       [110, "preDirectTemplateCredentialSources"],
+      [111, "preSandboxAudit"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3291,6 +3292,7 @@ test(
       [108, "preOAuthSourcePublication"],
       [109, "preRuntimeAudit"],
       [110, "preDirectTemplateCredentialSources"],
+      [111, "preSandboxAudit"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -5680,6 +5682,7 @@ test(
       [108, "preOAuthSourcePublication"],
       [109, "preRuntimeAudit"],
       [110, "preDirectTemplateCredentialSources"],
+      [111, "preSandboxAudit"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -5836,6 +5839,7 @@ test(
       [108, "preOAuthSourcePublication"],
       [109, "preRuntimeAudit"],
       [110, "preDirectTemplateCredentialSources"],
+      [111, "preSandboxAudit"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -6066,6 +6070,7 @@ test(
       [108, "preOAuthSourcePublication"],
       [109, "preRuntimeAudit"],
       [110, "preDirectTemplateCredentialSources"],
+      [111, "preSandboxAudit"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -6094,6 +6099,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [111, "GRANT"],
                 [110, "CREATE FUNCTION"],
                 [108, "ALTER TABLE"],
                 [107, "ALTER TABLE"],
@@ -6142,6 +6148,10 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
+        } else if (history === "preSandboxAudit") {
+          // Abort the final grant after the Sandbox table, index and headroom trigger exist.
+          failAt =
+            "IF to_regclass('occ.audit_events_auto_review_idx') IS NULL THEN RETURN; END IF;";
         } else if (prefix === 110) {
           // Abort 0111 at its last function replacement after retiring the old validator.
           failAt =

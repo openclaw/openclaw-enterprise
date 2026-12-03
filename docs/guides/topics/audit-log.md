@@ -110,11 +110,18 @@ overflow can leave gaps before the
 Because the Gateway queues events locally and delivers them in the background,
 chat continues when PostgreSQL cannot save a runtime event.
 
+#### Tools, approvals, and policy
+
+Use the [tool, approval, and send audit guide](agent-runtime-audit.md#tools-approvals-and-policy)
+to follow a tool request, policy decision, review, and attempt. To inspect
+permitted tool fields, [open the linked event](#open-the-message-for-a-turn).
+For network decisions, see [OpenShell audit](openshell-audit.md).
+
 ### Recover delayed runtime events
 
-The Gateway retries network errors and HTTP 401, 408, 429, and 5xx after
-15 seconds. HTTP 204 confirms delivery. Other responses hold the event for
-manual retry.
+The Gateway retries HTTP 429 using `Retry-After` (clamped to 1–15 seconds), and
+retries network errors and HTTP 401, 408, and 5xx after 15 seconds. HTTP 204
+confirms delivery. Other responses hold the event for manual retry.
 
 The Gateway refuses a new event if at least 256 events are pending for its
 revision, source, and endpoint, or at least 512 are pending for the Agent.
@@ -135,17 +142,19 @@ kubectl exec -n "$namespace" "$pod" -c gateway -- node /app/oce-plugins/oce-runt
 ```
 
 `pending` counts events awaiting delivery for the current revision, source,
-and endpoint. `held` lists held event IDs and status codes. `otherScope` counts
-records for another revision, source, or endpoint. Fix the cause of the
-refusal, set `eventId`, and release the event
-(retrying never repeats the turn):
+and endpoint. `held` lists held event IDs and status codes. `droppedHeld` counts
+held events discarded after the 64-event limit; those records are missing.
+`otherScope` counts records for another revision, source, or endpoint. Fix the
+cause of the refusal, set `eventId`, and release the event (retrying never
+repeats the turn):
 
 ```sh
 kubectl exec -n "$namespace" "$pod" -c gateway -- node /app/oce-plugins/oce-runtime-audit/sink.mjs retry "$eventId"
 ```
 
-Retry moves the event back to pending even if the queue is full. The audit API
-assigns its own event ID. Match the action, revision, source, time, and any
+If the Agent queue or the event’s original scope is full, the event stays held.
+Retry after a pending event leaves the queue. The audit API assigns its own
+event ID. Match the action, revision, source, time, and any
 session, turn, or model IDs to the record you expected. If you cannot identify
 the specific event, delivery is unconfirmed.
 
@@ -169,7 +178,8 @@ these types at 1 GiB of total `occ.audit_events` table and index size (other
 event types can still grow the table, and concurrent writes can push usage
 slightly past the limit). Gateway runtime events stop earlier at 90 % of the
 limit (`gateway_runtime_audit_headroom`) so control-plane events retain
-headroom; the Gateway [retries](#recover-delayed-runtime-events) them.
+headroom; [OpenShell network decisions](openshell-audit.md) stop at 75 % of
+the limit. The Gateway [retries](#recover-delayed-runtime-events) its events.
 
 Check capacity before enabling Control Plane audit and while it runs:
 
@@ -180,11 +190,15 @@ SELECT pg_total_relation_size('occ.audit_events') AS used_bytes,
 ```
 
 `accepts_new_events` checks the 100 % limit (`max_bytes`), whereas Gateway
-runtime audit stops at 90 % of `max_bytes`. When `accepts_new_events` is
-`false`, the API can block covered requests or withhold audit pages, and the
-worker stops claiming covered jobs (logging `worker.error` with
-`AUDIT_CAPACITY_EXCEEDED`); the [Gateway queue](#agent-runtime-activity) keeps
-buffering runtime events up to its limits. Preserve existing rows and monitor
+runtime audit stops at 90 % of `max_bytes` (`gateway_runtime_audit_headroom`).
+Synchronous tool admission writes (`tool_attempt.admitted` and managed MCP
+request, policy, and approval writes) hit that 90 % tier, so covered tool
+dispatches are blocked even while `accepts_new_events` is still `true`. When
+`accepts_new_events` is `false`, the API also blocks covered control-plane
+requests, repository and egress send receipts, and audit pages, and the worker
+stops claiming covered jobs and logs `worker.error` with
+`AUDIT_CAPACITY_EXCEEDED`. The [Gateway queue](#recover-delayed-runtime-events)
+keeps buffering asynchronous runtime events up to its limits. Preserve existing rows and monitor
 free disk space separately. A database administrator can provision space, raise
 `occ.control_plane_audit_max_bytes` on the database (positive integer in bytes,
 up to 16 digits), restart the API and worker, and re-run the query.
@@ -239,26 +253,48 @@ runtime turn is saved.
 Set `limit` from 1 to 100 (default 50). Pass `nextCursor` as `cursor` within
 15 minutes using the same session and Agent; OCC keeps the original time window.
 OCC commits a disclosure record before returning every page (including empty
-pages) and returns `503` without data if that write fails.
+pages) and returns `503` without data if that write fails. While Control Plane
+audit is off, the list returns `501`; stored history is readable again when
+audit is on.
 
-### Open the message for a turn
+<a id="open-the-message-for-a-turn"></a>
+
+### Open a linked message or tool content
 
 Ask an Installation administrator to grant your human Principal both
 `read_audit` and `read_audit_content` directly on the Agent (one Role can
-contain both). `read_audit_content` grants access to linked user messages from
-chats with this Agent, including chats started by other users.
+contain both). `read_audit_content` grants access to linked turn user messages
+and permitted `tool_content.linked` fields, including chats started by other
+users.
 
-1. List the Agent's audit events and find a turn with `details.messageLink: linked`.
-2. Request its text using the event's top-level `id`:
+1. List the Agent's audit events and find a turn with `details.messageLink: linked`
+   or a `tool_content.linked` event. Other events return `404` without a `reason`.
+2. Request its content using the event's top-level `id`:
 
 ```http
 GET /namespaces/{namespaceId}/agents/{agentId}/audit-events/{auditEventId}/message
 ```
 
 The [response](../../reference/api.md#get-namespacesnamespaceidagentsagentidauditeventsauditeventidmessage)
-returns the turn in `data.event` and chat history text in `data.message.text`.
-OCC fetches the text from the Gateway on demand and stores only the message ID
-and disclosure record in PostgreSQL.
+returns the audit event in `data.event` and, for a turn event, linked user text
+in `data.message.text` (untruncated, up to 64 KiB). OCC fetches the record from
+the Gateway on demand and stores only the message ID and disclosure record in
+PostgreSQL.
+
+For a `tool_content.linked` event, the same request returns
+`data.message.arguments` or `data.message.classifierReason`. The event list
+omits file text, request bodies, and classifier text. See
+[Linked tool content and filtering](agent-runtime-audit.md#linked-tool-content-and-filtering)
+for eligible fields, size caps, and secret-filter rules. A deleted message,
+inactive revision, duplicate call ID, conflicting or missing automatic verdict,
+or filtered field prevents the read; sibling text, stdout, or diff truncation in
+chat history does not block reading linked tool fields.
+
+Only calls named in chat history can link content. Dedicated Codex links shell
+commands and Guardian review reasons. Embedded and dedicated OpenClaw link
+arguments and exec review reasons for tools called directly by the model.
+Calls inside a Code Mode `exec` script on a dedicated OpenClaw worker are absent
+from chat history and have no content link.
 
 Browser chat turns link across all three runtimes. OpenClaw HTTP chat links
 single-user-message requests with no earlier conversation entries (sending the
@@ -268,12 +304,12 @@ the completion. `messageLink` is `linked`, `input_hidden`, `input_blocked`,
 `steering_input`, `internal_input`, `multiple_inputs` (conflicting saved inputs),
 `invalid_reference`, or `unknown`.
 
-| Status | What to check                                                                                                                                                        |
-| ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `403`  | Check both direct grants on this Agent.                                                                                                                              |
-| `404`  | `revision_unavailable`: event's revision cannot serve the lookup. `message_unavailable`: history cannot return eligible text within 64 KiB. Neither proves deletion. |
-| `501`  | Installation must use Native IAM, PostgreSQL, and Control Plane audit with managed Gateway routing.                                                                  |
-| `503`  | Gateway lookup or disclosure commit failed. Retry later.                                                                                                             |
+| Status | What to check                                                                                                                                                                                   |
+| ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `403`  | Check both direct grants on this Agent.                                                                                                                                                         |
+| `404`  | `revision_unavailable`: event's revision cannot serve the lookup. `message_unavailable`: history cannot return eligible turn text (≤ 64 KiB) or permitted tool fields. Neither proves deletion. |
+| `501`  | Installation must use Native IAM, PostgreSQL, and Control Plane audit with managed Gateway routing.                                                                                             |
+| `503`  | Gateway lookup or disclosure commit failed. Retry later.                                                                                                                                        |
 
 ## Access and limitations
 

@@ -2147,6 +2147,7 @@ test("staged Compute prepares an idle target, activates the Harness, and publish
   let targetRef;
   let boundRemovalFailure;
   let removedTarget;
+  const auditEnrollments = [];
   const sandboxDriver = {
     ...nativeSandboxIdentity(),
     async workspaceNodePeerLabels({ revision }) {
@@ -2167,6 +2168,10 @@ test("staged Compute prepares an idle target, activates the Harness, and publish
         sandboxId: "sandbox-1",
       };
       return targetRef;
+    },
+    async enrollStagedHarnessAudit({ revision }, sandboxId) {
+      assert.equal(revision.id, targetRef.revisionId);
+      auditEnrollments.push(sandboxId);
     },
     async observeNetworkPolicy() {
       events.push("network-status");
@@ -2456,6 +2461,9 @@ test("staged Compute prepares an idle target, activates the Harness, and publish
   assert.equal(objects.has(key("HTTPRoute", gatewayName)), true);
   assert.equal(objects.has(key("HTTPRoute", chatName)), false);
   assert.equal(events.filter((event) => event === "provision-idle").length, 1);
+  // Later passes find the retained target and bind it for audit again (audit turned on again).
+  assert.ok(auditEnrollments.length >= 5);
+  assert.ok(auditEnrollments.every((sandboxId) => sandboxId === "sandbox-1"));
 
   // Activation starts the Harness, but cannot publish until ordinary Harness and node readiness.
   await assert.rejects(driver.activateRevision(revision, context), {

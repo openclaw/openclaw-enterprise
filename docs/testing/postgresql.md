@@ -16,21 +16,15 @@ URLs skip cases, so check the test results for skips.
 
 ## Version-worker tests
 
-The application lane prepares isolated databases and removes its resources on
-exit. Its PostgreSQL server is disposable, so preparation turns off `fsync`,
-`synchronous_commit` and `full_page_writes` there; keep no data in it. Each run
-needs its own state file. Preparation stages a container-readable copy of the public
-bootstrap SQL, so restrictive checkout permissions do not need changing. Cleanup
-removes this copy with the disposable server; unexpected files in its directory
-are preserved and reported as a cleanup failure. If directory or SQL creation was
-not durably confirmed, cleanup preserves any unconfirmed contents and state.
-Inspect their ownership before manual removal; a competing process may own the directory.
+Use a separate state file per run. The lane disables `fsync`, `synchronous_commit`
+and `full_page_writes` on its disposable server. Keep no data there.
+Preparation copies public bootstrap SQL for the container. Cleanup removes
+the server and copy. It preserves unexpected or unconfirmed contents and
+reports cleanup failures. Verify ownership before manual removal.
 
-Install dependencies in the same checkout and with the same pnpm settings used
-to run preparation. This includes the `CI` environment setting. Before creating
-a disposable PostgreSQL server, preparation runs pnpm's dependency check in that
-checkout. If pnpm reports an incompatible install, run `pnpm install` with the
-settings for the intended test run.
+Preparation checks dependencies before creating the server. If pnpm reports
+an incompatible installation, run `pnpm install` in this checkout with the
+same pnpm and `CI` settings as the test run.
 
 Use Docker Compose, or set `OCC_DOCKER_BIN` to the `podman` executable and
 configure its Compose provider. If you use standalone `podman-compose`, use a
@@ -68,6 +62,12 @@ file database: the suite copies it. The suite rejects a standalone
 retain the state if cleanup fails. The `postgres`, `postgres-platform`, and
 `postgres-auth` lanes use the same prepare, run, and cleanup pattern; see
 [CI lanes](ci/full-integration.md#scenarios).
+
+For the draft pull audit failure case, use `postgres-platform` and select
+`tests/integration/postgres-prepared-repository-git-broker.test.ts` in both
+commands. The file fixture sets `OCC_TEST_REPOSITORY_AUDIT_MIGRATION_DATABASE_URL`
+so the test can reject an audit insert in its disposable database. The broker
+uses the application role throughout the failure and retry.
 
 The container engine assigns each prepared server a loopback host port.
 Preparation records the
