@@ -1,11 +1,17 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHmac, randomUUID } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createServer } from "node:https";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { Duplex } from "node:stream";
-import { holdStockKey } from "../../deploy/runtime/strands-box/stock-stage.mjs";
+import { isDeepStrictEqual } from "node:util";
+import { startStockCredsd } from "../../deploy/runtime/strands-box/stock-credsd.mjs";
+import {
+  holdStockCredentials,
+  holdStockKey,
+  stockStage,
+} from "../../deploy/runtime/strands-box/stock-stage.mjs";
 
 import {
   KubernetesObjectApi,
@@ -14,10 +20,12 @@ import {
   type V1Secret,
 } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
 import { ObjectSerializer } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/serializer.js";
+import { OAuthGrantStore } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
+import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { decodeReplacementRuntime } from "../../apps/controller/src/drivers/compute/kubernetes/replacement-runtime.ts";
-import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box.ts";
-import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts";
+import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { installTokenServiceDriver } from "../../apps/controller/src/composition/token-service.ts";
 import { SandboxNetworkPolicyConfiguration } from "../../packages/contracts/src/index.ts";
 import { admitRepositoryNetworkPolicy } from "../../packages/contracts/src/repository-network-policy.ts";
@@ -29,13 +37,45 @@ import {
   ResourceStateConflictError,
 } from "../../packages/occ/src/index.ts";
 import { sha256Hex } from "../../packages/utils/src/index.ts";
-import { stagedStockFixture } from "../fixtures/strands-box.ts";
+import { credsdClient, credsdSocketPath, stagedStockFixture } from "../fixtures/strands-box.ts";
 import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
 import { gatewayRouting } from "../helpers/kubernetes-routed-scenarios.mjs";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { listen } from "../helpers/listen.ts";
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
+
+function createListenerTls(directory: string, podUid: string, name: string, namespace: string) {
+  execFileSync(
+    "openssl",
+    [
+      "req",
+      "-x509",
+      "-newkey",
+      "ec",
+      "-pkeyopt",
+      "ec_paramgen_curve:P-256",
+      "-nodes",
+      "-days",
+      "1",
+      "-subj",
+      "/CN=" + podUid,
+      "-addext",
+      "basicConstraints=critical,CA:FALSE",
+      "-addext",
+      `subjectAltName=DNS:localhost,DNS:${name}.${namespace}.svc,DNS:${name}-status.${namespace}.svc`,
+      "-keyout",
+      directory + "/key.pem",
+      "-out",
+      directory + "/peer.pem",
+    ],
+    { stdio: "ignore" },
+  );
+  return {
+    key: readFileSync(directory + "/key.pem"),
+    cert: readFileSync(directory + "/peer.pem", "utf8"),
+  };
+}
 
 test("Box requires a measured, pinned launcher for activation and retains evidence until its Pod disappears", async (t) => {
   const modelKey = randomUUID();
@@ -116,35 +156,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
   }
   const podUid = randomUUID();
   const directory = await temporaryDirectory(t, "oce-box-activation-");
-  execFileSync(
-    "openssl",
-    [
-      "req",
-      "-x509",
-      "-newkey",
-      "ec",
-      "-pkeyopt",
-      "ec_paramgen_curve:P-256",
-      "-nodes",
-      "-days",
-      "1",
-      "-subj",
-      "/CN=" + podUid,
-      "-addext",
-      "basicConstraints=critical,CA:FALSE",
-      "-addext",
-      `subjectAltName=DNS:localhost,DNS:${name}.${namespace}.svc,DNS:${name}-status.${namespace}.svc`,
-      "-keyout",
-      directory + "/key.pem",
-      "-out",
-      directory + "/peer.pem",
-    ],
-    { stdio: "ignore" },
-  );
-  const tls = {
-    key: readFileSync(directory + "/key.pem"),
-    cert: readFileSync(directory + "/peer.pem", "utf8"),
-  };
+  const tls = createListenerTls(directory, podUid, name, namespace);
   let receipt: unknown;
   let state = "starting";
   const port = await listen(
@@ -348,6 +360,24 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
   );
   const materialKey = "Secret/" + name + "-material";
   const releaseKey = "ConfigMap/" + name + "-release";
+  // A value Box cannot carry is refused with its reason, naming the Source but not the value.
+  const shortValue = "twelve-chars";
+  await assert.rejects(
+    proxy.configureDeployment(context, {
+      ...push,
+      bindings: [
+        {
+          binding: deployment.bindings[0]!,
+          resolveCredential: async () => ({ credential: shortValue, version }),
+        },
+      ],
+    }),
+    (error: Error) =>
+      error.message ===
+        `Strands Box cannot deliver the value of Source ${deployment.bindings[0]!.sourceRef.id}: it must be 16 to 4096 printable ASCII characters without spaces and must not start with strands_box_.` &&
+      !error.message.includes(shortValue),
+  );
+  assert.equal(resources.has(materialKey), false);
   function substitute(secret: V1Secret, field: "credential" | "proofKey" = "credential") {
     const changed = structuredClone(secret);
     const payload: { proofKey: string; deliveries: [{ version: string; value: string }] } =
@@ -992,35 +1022,7 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
   const transportToken = "synthetic-transport";
   const podUid = randomUUID();
   const directory = await temporaryDirectory(t, "oce-box-multi-");
-  execFileSync(
-    "openssl",
-    [
-      "req",
-      "-x509",
-      "-newkey",
-      "ec",
-      "-pkeyopt",
-      "ec_paramgen_curve:P-256",
-      "-nodes",
-      "-days",
-      "1",
-      "-subj",
-      "/CN=" + podUid,
-      "-addext",
-      "basicConstraints=critical,CA:FALSE",
-      "-addext",
-      `subjectAltName=DNS:localhost,DNS:${name}.${namespace}.svc,DNS:${name}-status.${namespace}.svc`,
-      "-keyout",
-      directory + "/key.pem",
-      "-out",
-      directory + "/peer.pem",
-    ],
-    { stdio: "ignore" },
-  );
-  const tls = {
-    key: readFileSync(directory + "/key.pem"),
-    cert: readFileSync(directory + "/peer.pem", "utf8"),
-  };
+  const tls = createListenerTls(directory, podUid, name, namespace);
   let receipt: unknown;
   const port = await listen(
     t,
@@ -1188,6 +1190,8 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
     },
   }));
 
+  const modelKey = "sk-synthetic-model-key-1234";
+  const repoToken = "ghs_initial_github_token_1234";
   const { credentialProjections } = await proxy.configureDeployment(context, {
     ...expected,
     injectionPolicies: multiDeployment.injectionPolicies,
@@ -1195,14 +1199,14 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
       {
         binding: multiDeployment.bindings[0]!,
         resolveCredential: async () => ({
-          credential: "sk-synthetic-model-key-1234",
+          credential: modelKey,
           version: modelVer,
         }),
       },
       {
         binding: multiDeployment.bindings[1]!,
         resolveCredential: async () => ({
-          credential: "ghs_initial_github_token_1234",
+          credential: repoToken,
           version: repoVer,
           expiresAt: sourceExpiry,
         }),
@@ -1212,22 +1216,51 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
 
   const data = (resources.get("ConfigMap/" + name) as V1ConfigMap).data!;
   const materialSecret = resources.get("Secret/" + name + "-material") as V1Secret;
-  const materialPayload: {
-    proofKey: string;
-    deliveries: { sourceId: string; expiresAt?: string }[];
-  } = JSON.parse(Buffer.from(materialSecret.data!["material.json"]!, "base64").toString("utf8"));
-  const challenge = "c".repeat(64);
-  const report = {
-    challenge,
-    materialProof: createHmac("sha256", Buffer.from(materialPayload.proofKey, "hex"))
-      .update(challenge)
-      .update("sk-synthetic-model-key-1234")
-      .digest("hex"),
-    released: false,
-    versions: { [sourceId]: modelVer, [repoSourceId]: repoVer },
-    policyHash: sha256Hex(data["policy.dw"]!),
-    configHash: sha256Hex(data["box.toml"]!),
-  };
+  const material = Buffer.from(materialSecret.data!["material.json"]!, "base64");
+  const materialPayload: { deliveries: { sourceId: string; expiresAt?: string }[] } = JSON.parse(
+    material.toString("utf8"),
+  );
+  // Project the controller's initial Secret once. The same launcher must stay held
+  // across the expiry checks and recover the committed release after the lost reply.
+  const materialPath = directory + "/material.json";
+  const releasePath = directory + "/release";
+  writeFileSync(materialPath, material, { mode: 0o600 });
+  const target = JSON.parse(data["workload.json"]!).stockStaged;
+  const listener = stockStage(target);
+  const frames: string[] = [];
+  const sent = Promise.withResolvers<void>();
+  const control = new Duplex({
+    read() {},
+    write(chunk, _encoding, done) {
+      frames.push(chunk.toString());
+      sent.resolve();
+      done();
+    },
+  });
+  const abort = new AbortController();
+  const pending = holdStockCredentials(
+    control,
+    target,
+    podUid,
+    data["box.toml"]!,
+    data["policy.dw"]!,
+    materialPath,
+    releasePath,
+    AbortSignal.any([abort.signal, AbortSignal.timeout(30_000)]),
+  );
+  t.after(async () => {
+    abort.abort();
+    control.destroy();
+    await pending.catch(() => undefined);
+  });
+  await Promise.race([
+    sent.promise,
+    pending.then(() => assert.fail("launcher returned before release")),
+  ]);
+  assert.equal(frames.length, 1);
+  assert.ok(listener.consume(JSON.parse(frames[0]!)));
+  const report = (await listener.status(() => ({ state: "starting" }))).staged;
+  assert.equal(report.released, false);
   receipt = report;
   assert.equal((await proxy.getDeploymentStatus(context, expected)).state, "ready");
   await driver.prepareStagedHarness(context, credentialProjections);
@@ -1272,8 +1305,95 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
   now = deadline;
   await driver.activateStagedHarness(context);
   assert.equal(resources.get(releaseKey), release);
-  receipt = { ...report, released: true };
+  assert.equal(frames.length, 1);
+  writeFileSync(releasePath, (release as V1ConfigMap).data!.release!, { mode: 0o600 });
+  const { env, credsd: rotating } = await pending;
+  assert.equal(frames.length, 2);
+  assert.ok(listener.consume(JSON.parse(frames[1]!)));
+  const released = (await listener.status(() => ({ state: "starting" }))).staged;
+  assert.equal(released.released, true);
+  // Compare secret-bearing results as booleans to keep values out of failure output.
+  assert.ok(isDeepStrictEqual(env, { OPENAI_API_KEY: modelKey }));
+  const initial = { version: repoVer, value: repoToken, expiresAt: sourceExpiry };
+  assert.ok(
+    isDeepStrictEqual(rotating, [
+      {
+        credential: "github_git",
+        sourceId: repoSourceId,
+        rotating: true,
+        format: "github_basic",
+        initial,
+      },
+      {
+        credential: "github_api",
+        sourceId: repoSourceId,
+        rotating: true,
+        format: "bearer",
+        initial,
+      },
+    ]),
+  );
+  receipt = released;
   await driver.activateStagedHarness(context);
+
+  // The lost reply delayed daemon startup until the seed's exact expiry.
+  // Keep this daemon running as the same revision receives replacement Secrets.
+  const refreshPath = directory + "/tokens.json";
+  const daemon = await startStockCredsd({
+    socketPath: await credsdSocketPath(t),
+    refreshPath,
+    credentials: rotating,
+  });
+  t.after(() => daemon.close());
+  const rpc = credsdClient(daemon.socketPath);
+  const project = (secret: V1Secret) => {
+    const bytes = Buffer.from(secret.data!["tokens.json"]!, "base64");
+    writeFileSync(refreshPath + ".next", bytes, { mode: 0o600 });
+    renameSync(refreshPath + ".next", refreshPath);
+    try {
+      return JSON.parse(bytes.toString("utf8"));
+    } catch {
+      throw new Error("Invalid projected refresh Secret");
+    }
+  };
+  const expectToken = (
+    actual: unknown,
+    expected: typeof initial,
+    message = "Unexpected projected token",
+  ) => {
+    assert.ok(isDeepStrictEqual(actual, expected), message);
+  };
+  const expiredToken = {
+    code: -32000,
+    message: "Credential expired",
+    data: { code: "REAUTH_REQUIRED" },
+  };
+  const expectCredentials = async (value?: string) => {
+    for (const credential of ["github_git", "github_api"]) {
+      const reply = await rpc({ method: "credential/get", params: { credential } });
+      const expected =
+        value === undefined
+          ? { error: expiredToken }
+          : {
+              result: {
+                material: {
+                  type: "access_token",
+                  token: credential === "github_git" ? `x-access-token:${value}` : value,
+                  token_type: "Bearer",
+                },
+                expires_at: sourceExpiry,
+              },
+            };
+      assert.ok(
+        isDeepStrictEqual(reply, { jsonrpc: "2.0", id: 1, ...expected }),
+        credential +
+          (value === undefined
+            ? " should require reauthentication"
+            : " should serve the current token"),
+      );
+    }
+  };
+  await expectCredentials();
 
   // Rotating renewal fails closed if no renewalAuthorizer is bound.
   sourceExpiry = "2026-12-01T02:00:00.000Z";
@@ -1348,28 +1468,25 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
       async () => ({
         credential: "ghs_renewed_secondary_token_5678",
         version: secondRotatingVer,
-        expiresAt: "2026-12-01T02:00:00.000Z",
+        expiresAt: "2026-12-01T01:45:00.000Z",
       }),
       context.signal,
     ),
   ]);
   assert.equal(createConflicts, 1);
   assert.ok(resources.has(refreshKey));
-  const afterConcurrentCreate = JSON.parse(
-    Buffer.from((resources.get(refreshKey) as V1Secret).data!["tokens.json"]!, "base64").toString(
-      "utf8",
-    ),
-  );
-  assert.deepEqual(afterConcurrentCreate.tokens[repoSourceId], {
+  const afterConcurrentCreate = project(resources.get(refreshKey) as V1Secret);
+  expectToken(afterConcurrentCreate.tokens[repoSourceId], {
     version: repoVer,
     value: "ghs_renewed_github_token_5678",
     expiresAt: "2026-12-01T02:00:00.000Z",
   });
-  assert.deepEqual(afterConcurrentCreate.tokens[secondRotatingSourceId], {
+  expectToken(afterConcurrentCreate.tokens[secondRotatingSourceId], {
     version: secondRotatingVer,
     value: "ghs_renewed_secondary_token_5678",
-    expiresAt: "2026-12-01T02:00:00.000Z",
+    expiresAt: "2026-12-01T01:45:00.000Z",
   });
+  await expectCredentials(afterConcurrentCreate.tokens[repoSourceId].value);
   assert.equal((await proxy.getDeploymentStatus(context, expected)).state, "ready");
 
   // Concurrent patch race: both read the same resourceVersion before either writes.
@@ -1393,27 +1510,24 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
       async () => ({
         credential: "ghs_renewed_secondary_token_9012",
         version: secondRotatingVer,
-        expiresAt: "2026-12-01T02:30:00.000Z",
+        expiresAt: "2026-12-01T02:15:00.000Z",
       }),
       context.signal,
     ),
   ]);
   assert.equal(patchConflicts, 1);
-  const updatedRefresh = JSON.parse(
-    Buffer.from((resources.get(refreshKey) as V1Secret).data!["tokens.json"]!, "base64").toString(
-      "utf8",
-    ),
-  );
-  assert.deepEqual(updatedRefresh.tokens[repoSourceId], {
+  const updatedRefresh = project(resources.get(refreshKey) as V1Secret);
+  expectToken(updatedRefresh.tokens[repoSourceId], {
     version: repoVer,
     value: "ghs_renewed_github_token_9012",
     expiresAt: "2026-12-01T02:30:00.000Z",
   });
-  assert.deepEqual(updatedRefresh.tokens[secondRotatingSourceId], {
+  expectToken(updatedRefresh.tokens[secondRotatingSourceId], {
     version: secondRotatingVer,
     value: "ghs_renewed_secondary_token_9012",
-    expiresAt: "2026-12-01T02:30:00.000Z",
+    expiresAt: "2026-12-01T02:15:00.000Z",
   });
+  await expectCredentials(updatedRefresh.tokens[repoSourceId].value);
   configMap.data!["workload.json"] = originalWorkloadJson;
   assert.equal((await proxy.getDeploymentStatus(context, expected)).state, "ready");
 
@@ -1431,7 +1545,7 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
       expiresAt: new Date(Date.parse(renewalExpiry) + 1).toISOString(),
     };
     const newer = {
-      credential: "ghs_newer_github_token_5678",
+      credential: randomUUID(),
       version: randomUUID(),
       expiresAt: renewalExpiry,
     };
@@ -1452,14 +1566,13 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
     };
     await proxy.notifyCredentialUpdated({ sourceRef }, resolveCurrent, context.signal);
     const winner = resources.get(refreshKey) as V1Secret;
-    const { tokens } = JSON.parse(
-      Buffer.from(winner.data!["tokens.json"]!, "base64").toString("utf8"),
-    );
-    assert.deepEqual(
+    const { tokens } = project(winner);
+    expectToken(
       tokens[repoSourceId],
       { version: newer.version, value: newer.credential, expiresAt: newer.expiresAt },
       `A late ${stage} must not restore the older Git token`,
     );
+    await expectCredentials(newer.credential);
     assert.equal((await proxy.getDeploymentStatus(context, expected)).state, "ready");
   }
 
@@ -1481,9 +1594,9 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
   const changed = { state: "failed", code: "CREDENTIAL_SOURCE_VERSION_CHANGED" };
   const status = () => proxy.getDeploymentStatus(context, expected);
   // Even a current refresh cannot satisfy an unreleased launcher.
-  receipt = { ...report, released: false };
+  receipt = report;
   assert.deepEqual(await status(), changed);
-  receipt = { ...report, released: true };
+  receipt = released;
 
   // An acknowledged refresh must match custody, even when the actual expiry has passed.
   const refresh = resources.get(refreshKey) as V1Secret;
@@ -1500,6 +1613,7 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
 
   // The observer's GET captures the old Secret. Delivery and acknowledgement finish
   // before that snapshot returns, so the second custody check sees no pending bit.
+  const finalToken = randomUUID();
   for (const timing of ["mint during read", "already pending"]) {
     const previous = resources.get(refreshKey) as V1Secret;
     const mint = () => {
@@ -1510,14 +1624,14 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
     if (timing === "already pending") {
       mint();
       // Neither an unreleased launcher nor a changed static model can defer failure.
-      receipt = { ...report, released: false };
+      receipt = report;
       assert.deepEqual(await status(), changed);
-      receipt = { ...report, released: true };
+      receipt = released;
       currentVersions[sourceId] = randomUUID();
       assert.deepEqual(await status(), changed);
       currentVersions[sourceId] = modelVer;
     }
-    const credential = randomUUID();
+    const credential = timing === "already pending" ? finalToken : randomUUID();
     const deliver = () =>
       proxy.notifyCredentialUpdated(
         { sourceRef: multiDeployment.bindings[1]!.sourceRef },
@@ -1538,11 +1652,12 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
     assert.equal(onRefreshRead, undefined);
     assert.equal(deliveryPending, false);
     const live = resources.get(refreshKey) as V1Secret;
-    const entry = JSON.parse(Buffer.from(live.data!["tokens.json"]!, "base64").toString("utf8"))
-      .tokens[repoSourceId];
+    const entry = project(live).tokens[repoSourceId];
     assert.ok(
       entry.version === repoVer && entry.value === credential && entry.expiresAt === sourceExpiry,
     );
+    // Different versions with the same expiry must still replace both presentations.
+    await expectCredentials(credential);
     assert.deepEqual(await status(), { state: "ready" });
     assert.equal(resources.get(releaseKey), release);
 
@@ -1586,13 +1701,20 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
     ),
     { code: "CREDENTIAL_WITHDRAWAL_REQUIRES_RUNTIME_RETIREMENT" },
   );
-  const afterLateRace = JSON.parse(
-    Buffer.from((resources.get(refreshKey) as V1Secret).data!["tokens.json"]!, "base64").toString(
-      "utf8",
-    ),
+  const stored = Buffer.from(
+    (resources.get(refreshKey) as V1Secret).data!["tokens.json"]!,
+    "base64",
   );
+  assert.ok(stored.equals(readFileSync(refreshPath)), "A refused renewal changed the refresh data");
+  const afterLateRace = JSON.parse(stored.toString("utf8"));
   assert.equal(afterLateRace.tokens[repoSourceId].version, repoVer);
   assert.notEqual(afterLateRace.tokens[repoSourceId].version, racingVer);
+
+  // Refusing a new renewal leaves the last delivered token usable only until its deadline.
+  now = expiry - 1;
+  await expectCredentials(finalToken);
+  now = expiry;
+  await expectCredentials();
 
   // Cleanup removes material, refresh, and release objects once Pod disappears.
   pods.pop();
@@ -1751,5 +1873,1164 @@ test("Strands Box staged repository revision skips OpenShell inspectedWorkspace 
   assert.throws(
     () => fixture.driver.snapshotRuntimeInputs(openShellRevision),
     /Staged repository credentials require a valid managed Workspace route\./,
+  );
+});
+
+async function stagedDirectBox(t: TestContext, oauthCount: number) {
+  const { staged, stagedOptions, sourceId, deployment } = await stagedStockFixture();
+  const staticDirectId = "cs_" + randomUUID();
+  const namespaceId = staged.revision.namespaceId;
+  const grant = stagedOptions.kubernetes.stockLauncher!.agentGrants![0]!;
+  const options = {
+    ...stagedOptions,
+    kubernetes: {
+      ...stagedOptions.kubernetes,
+      stockLauncher: {
+        ...stagedOptions.kubernetes.stockLauncher!,
+        agentGrants: [grant],
+      },
+    },
+    policy: {
+      ...stagedOptions.policy,
+      network: {
+        endpoints: [
+          { host: "api.openai.com", ports: [443] },
+          { host: "api.stripe.com", ports: [443] },
+          { host: "api.linear.app", ports: [443] },
+        ],
+      },
+    },
+  };
+  const stripeGet = {
+    subject: "agent" as const,
+    host: "api.stripe.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http" as const, method: "GET" as const, path: "/v1/charges/**" },
+  };
+  const linearPost = {
+    subject: "agent" as const,
+    host: "api.linear.app",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http" as const, method: "POST" as const, path: "/graphql" },
+  };
+  const authorization = { header: "authorization" as const };
+  const staticDirectBinding = {
+    bindingRef: `credential_source:${staticDirectId}`,
+    sourceRef: { kind: "credential_source" as const, namespaceId, id: staticDirectId },
+    consumer: { kind: "credential_source" as const, sourceId: staticDirectId },
+    projection: { environment: "STRIPE_API_KEY" },
+  };
+  const oauth = Array.from({ length: oauthCount }, (_, i) => {
+    const id = "cs_" + randomUUID();
+    const binding = {
+      bindingRef: `credential_source:${id}`,
+      sourceRef: { kind: "credential_source" as const, namespaceId, id },
+      consumer: { kind: "credential_source" as const, sourceId: id },
+      projection: {
+        environment: i === 0 ? "LINEAR_TOKEN" : `LINEAR_TOKEN_${i}`,
+      },
+    };
+    const request = {
+      ...linearPost,
+      requestPolicy: {
+        ...linearPost.requestPolicy,
+        path: i === 0 ? "/graphql" : `/tenant/${i}/graphql`,
+      },
+    };
+    return { binding, request };
+  });
+  const directDeployment = {
+    ...deployment,
+    bindings: [
+      deployment.bindings[0]!,
+      staticDirectBinding,
+      ...oauth.map(({ binding }) => binding),
+    ],
+    injectionPolicies: [
+      deployment.injectionPolicies[0]!,
+      {
+        bindingRef: staticDirectBinding.bindingRef,
+        allowedRequests: [{ ...stripeGet, presentation: authorization }],
+      },
+      ...oauth.map(({ binding, request }) => ({
+        bindingRef: binding.bindingRef,
+        allowedRequests: [{ ...request, presentation: authorization }],
+      })),
+    ],
+    networkAccessPolicy: {
+      allowed: [
+        ...deployment.networkAccessPolicy.allowed,
+        stripeGet,
+        ...oauth.map(({ request }) => request),
+      ],
+    },
+  };
+  assert.equal(staged.revision.harnessAuth?.method, "credential_source");
+  const tokenServiceInstanceId = staged.revision.harnessAuth.tokenServiceInstanceId!;
+
+  const driver = new StrandsBoxSandboxDriver(options, {
+    id: deployment.driver.id,
+    authentication: { mode: "inCluster" },
+    dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
+    routing: gatewayRouting,
+  });
+  const proxy = new StrandsBoxCredentialProxyDriver(driver);
+
+  const podUid = randomUUID();
+  const dir = await temporaryDirectory(t, "strands-direct-lifecycle-");
+  const context = {
+    ...staged,
+    revision: {
+      ...staged.revision,
+      credentialDeployment: directDeployment,
+      credentialSources: [
+        { sourceId, sourceType: "static" as const, tokenServiceInstanceId },
+        {
+          sourceId: staticDirectId,
+          sourceType: "static" as const,
+          tokenServiceInstanceId,
+          connectionTemplate: { id: "tpl_stripe", version: 1 },
+        },
+        ...oauth.map(({ binding }, i) => ({
+          sourceId: binding.sourceRef.id,
+          sourceType: "oauth2-refresh-token" as const,
+          tokenServiceInstanceId,
+          connectionTemplate: { id: i === 0 ? "tpl_linear" : `tpl_linear_${i}`, version: 1 },
+        })),
+      ],
+    },
+    signal: t.signal,
+  };
+  const { resourceName: name, namespaceName: namespace } = driver.harnessResource(context);
+  const { key, cert } = createListenerTls(dir, podUid, name, namespace);
+
+  const resources = new Map<string, KubernetesObject>();
+  const pods: KubernetesObject[] = [];
+  let rv = 1;
+  const keyOf = (ref: KubernetesObject) => `${ref.kind}/${ref.metadata!.name}`;
+  const deserialize = <T extends KubernetesObject>(obj: T): T => {
+    const copy = structuredClone(obj);
+    if (copy.kind === "NetworkPolicy" || copy.kind === "ConfigMap") {
+      return ObjectSerializer.deserialize(copy, `V1${copy.kind}`) as T;
+    }
+    return copy;
+  };
+  const objects = Object.assign(Object.create(KubernetesObjectApi.prototype), {
+    async read(ref: KubernetesObject) {
+      const found = resources.get(keyOf(ref));
+      if (!found) {
+        throw Object.assign(new Error("not found"), { statusCode: 404, code: 404 });
+      }
+      return deserialize(found);
+    },
+    async create(ref: KubernetesObject) {
+      const k = keyOf(ref);
+      if (resources.has(k)) {
+        throw Object.assign(new Error("exists"), { statusCode: 409, code: 409 });
+      }
+      const serialized =
+        ref.kind === "NetworkPolicy"
+          ? JSON.parse(JSON.stringify(ObjectSerializer.serialize(ref, "V1NetworkPolicy")))
+          : structuredClone(ref);
+      const created = {
+        ...serialized,
+        metadata: { ...serialized.metadata, uid: randomUUID(), resourceVersion: String(rv++) },
+      };
+      resources.set(k, created);
+      return deserialize(created);
+    },
+    async patch(ref: KubernetesObject) {
+      const k = keyOf(ref);
+      const existing = resources.get(k);
+      if (!existing) {
+        throw Object.assign(new Error("not found"), { statusCode: 404, code: 404 });
+      }
+      if (
+        ref.metadata?.resourceVersion &&
+        ref.metadata.resourceVersion !== existing.metadata?.resourceVersion
+      ) {
+        throw Object.assign(new Error("conflict"), { statusCode: 409, code: 409 });
+      }
+      const updated = structuredClone({
+        ...existing,
+        ...ref,
+        metadata: { ...existing.metadata, ...ref.metadata, resourceVersion: String(rv++) },
+      });
+      resources.set(k, updated);
+      return deserialize(updated);
+    },
+    async delete(ref: KubernetesObject) {
+      resources.delete(keyOf(ref));
+    },
+    async list(_apiVersion: string, kind: string) {
+      if (kind === "Pod") {
+        return { items: structuredClone(pods) };
+      }
+      return {
+        items: [...resources.values()]
+          .filter((r) => r.kind === kind)
+          .map((r) => structuredClone(r)),
+      };
+    },
+  });
+  Object.assign(driver, {
+    observer: Promise.resolve(objects),
+    endpointAddresses: async () => [{ cidr: "192.0.2.1/32", port: 443 }],
+    gatewayRoute: async () => ({ host: "gateway.oce.svc", port: 18789, egress: {} }),
+  });
+
+  let receipt: Record<string, unknown> | undefined;
+  const server = createServer({ key, cert }, (_req, res) => {
+    res.setHeader("content-type", "application/json");
+    res.end(
+      JSON.stringify(
+        receipt
+          ? { state: receipt.released ? "serving" : "starting", staged: receipt }
+          : { state: "starting" },
+      ),
+    );
+  });
+  const port = await listen(t, server);
+  Object.assign(driver, {
+    harnessServiceAddress: async () => `localhost:${port}`,
+  });
+
+  const revisionLabels = {
+    "openclaw.dev/namespace": namespaceId,
+    "openclaw.dev/agent": context.revision.agentId,
+    "openclaw.dev/revision": context.revision.id,
+  };
+  const transportEntry = context.requirements.environment.find(
+    (entry) => entry.name === "APP_SERVER_TOKEN",
+  );
+  assert.ok(transportEntry && "valueFrom" in transportEntry);
+  const transportRef = transportEntry.valueFrom.secretKeyRef;
+  const transportSecret: V1Secret = {
+    apiVersion: "v1",
+    kind: "Secret",
+    metadata: { name: transportRef.name, namespace, uid: randomUUID(), labels: revisionLabels },
+    data: { [transportRef.key]: Buffer.from("transport-token").toString("base64") },
+  };
+  resources.set(`Secret/${transportRef.name}`, transportSecret);
+  const provisioned = await driver.provisionStagedHarness({
+    ...context,
+    kubernetes: objects,
+  });
+  const expected = {
+    targetRef: provisioned,
+    configurationId: context.revision.configurationId,
+  };
+  const deploymentObj = resources.get(`Deployment/${name}`)!;
+  const rsUid = randomUUID();
+  resources.set(`ReplicaSet/${name}-rs`, {
+    apiVersion: "apps/v1",
+    kind: "ReplicaSet",
+    metadata: {
+      name: `${name}-rs`,
+      namespace,
+      uid: rsUid,
+      ownerReferences: [
+        {
+          apiVersion: "apps/v1",
+          kind: "Deployment",
+          name,
+          uid: deploymentObj.metadata!.uid!,
+          controller: true,
+        },
+      ],
+    },
+  });
+  const podObj: KubernetesObject & { status: Record<string, unknown> } = {
+    apiVersion: "v1",
+    kind: "Pod",
+    metadata: {
+      name: `${name}-pod`,
+      namespace,
+      uid: podUid,
+      labels: {
+        ...(deploymentObj.metadata?.labels ?? {}),
+      },
+      ownerReferences: [
+        {
+          apiVersion: "apps/v1",
+          kind: "ReplicaSet",
+          name: `${name}-rs`,
+          uid: rsUid,
+          controller: true,
+        },
+      ],
+    },
+    status: {
+      phase: "Running",
+      conditions: [{ type: "Ready", status: "True" }],
+      initContainerStatuses: [
+        {
+          name: "initialize-listener",
+          ready: true,
+          restartCount: 0,
+          state: { terminated: { exitCode: 0, message: cert } },
+        },
+      ],
+      containerStatuses: [
+        {
+          name: "agent",
+          ready: true,
+          restartCount: 0,
+          state: { running: { startedAt: new Date() } },
+        },
+        {
+          name: "box-workload",
+          ready: true,
+          restartCount: 0,
+          state: { running: { startedAt: new Date() } },
+        },
+      ],
+    },
+  };
+  pods.push(podObj);
+  await driver.harnessStatus({
+    ...context,
+    kubernetes: objects,
+    transportToken: "transport-token",
+  });
+
+  return {
+    sourceId,
+    staticDirectId,
+    staticDirectBinding,
+    oauth,
+    directDeployment,
+    driver,
+    proxy,
+    context,
+    name,
+    resources,
+    pods,
+    objects,
+    expected,
+    setReceipt(value: Record<string, unknown>) {
+      receipt = value;
+    },
+  };
+}
+
+test("staged Box direct static + rotating OAuth sources verify multi-static materialProof, hot-reload -refresh with CAS, and require Stop for withdrawal", async (t) => {
+  const {
+    sourceId,
+    staticDirectId,
+    staticDirectBinding,
+    oauth,
+    directDeployment,
+    driver,
+    proxy,
+    context,
+    name,
+    resources,
+    pods,
+    objects,
+    expected,
+    setReceipt,
+  } = await stagedDirectBox(t, 1);
+  const oauthDirectBinding = oauth[0]!.binding;
+  const oauthDirectId = oauthDirectBinding.sourceRef.id;
+  const modelVer = randomUUID();
+  const staticDirectVer = randomUUID();
+  const oauthDirectVer = randomUUID();
+  const modelSecret = "sk-model-direct-test-1234";
+  const stripeSecret = "sk-stripe-direct-test-5678";
+  const currentCredentials: Record<
+    string,
+    { version: string; credential: string; expiresAt?: string }
+  > = {
+    [sourceId]: { credential: modelSecret, version: modelVer },
+    [staticDirectId]: { credential: stripeSecret, version: staticDirectVer },
+    [oauthDirectId]: {
+      credential: "lin-oauth-direct-test-9012",
+      version: oauthDirectVer,
+      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+    },
+  };
+  proxy.bindProjectionVerifier(async (source, projected) => {
+    const current = currentCredentials[source.sourceRef.id]!;
+    const checkSelection = () => undefined;
+    if (current.version !== projected.version) {
+      return { version: "changed", checkSelection };
+    }
+    if (current.credential !== projected.credential) {
+      return { conflict: "The projected credential does not match its Source." };
+    }
+    return {
+      version: "current",
+      ...(current.expiresAt !== undefined ? { expiresAt: current.expiresAt } : {}),
+      checkSelection,
+    };
+  });
+
+  const { credentialProjections } = await proxy.configureDeployment(context, {
+    ...expected,
+    injectionPolicies: directDeployment.injectionPolicies,
+    bindings: [
+      {
+        binding: directDeployment.bindings[0]!,
+        resolveCredential: async () => currentCredentials[sourceId]!,
+      },
+      {
+        binding: directDeployment.bindings[1]!,
+        resolveCredential: async () => currentCredentials[staticDirectId]!,
+      },
+      {
+        binding: directDeployment.bindings[2]!,
+        resolveCredential: async () => currentCredentials[oauthDirectId]!,
+      },
+    ],
+  });
+
+  const data = (resources.get(`ConfigMap/${name}`) as V1ConfigMap).data!;
+  const materialSecret = resources.get(`Secret/${name}-material`) as V1Secret;
+  const materialPayload = JSON.parse(
+    Buffer.from(materialSecret.data!["material.json"]!, "base64").toString("utf8"),
+  );
+  const challenge = "d".repeat(64);
+  const baseReport = {
+    challenge,
+    released: false,
+    versions: {
+      [sourceId]: modelVer,
+      [staticDirectId]: staticDirectVer,
+      [oauthDirectId]: oauthDirectVer,
+    },
+    policyHash: sha256Hex(data["policy.dw"]!),
+    configHash: sha256Hex(data["box.toml"]!),
+  };
+
+  // Single-model proof (omitting static direct key) or tampered direct static key must fail closed!
+  setReceipt({
+    ...baseReport,
+    materialProof: createHmac("sha256", Buffer.from(materialPayload.proofKey, "hex"))
+      .update(challenge)
+      .update(modelSecret)
+      .digest("hex"),
+  });
+  await assert.rejects(proxy.getDeploymentStatus(context, expected), /does not match/i);
+
+  setReceipt({
+    ...baseReport,
+    materialProof: createHmac("sha256", Buffer.from(materialPayload.proofKey, "hex"))
+      .update(challenge)
+      .update("\0")
+      .update(sourceId)
+      .update("\0")
+      .update(modelSecret)
+      .update("\0")
+      .update(staticDirectId)
+      .update("\0")
+      .update("sk-tampered-direct-value")
+      .digest("hex"),
+  });
+  await assert.rejects(proxy.getDeploymentStatus(context, expected), /does not match/i);
+
+  // Exact multi-static HMAC proof succeeds and releases the launcher!
+  const validProof = createHmac("sha256", Buffer.from(materialPayload.proofKey, "hex"))
+    .update(challenge)
+    .update("\0")
+    .update(sourceId)
+    .update("\0")
+    .update(modelSecret)
+    .update("\0")
+    .update(staticDirectId)
+    .update("\0")
+    .update(stripeSecret)
+    .digest("hex");
+  setReceipt({ ...baseReport, materialProof: validProof });
+  const driverContext = { ...context, kubernetes: objects };
+  assert.equal((await proxy.getDeploymentStatus(context, expected)).state, "ready");
+  await driver.prepareStagedHarness(driverContext, credentialProjections);
+  await driver.activateStagedHarness(driverContext);
+  setReceipt({ ...baseReport, materialProof: validProof, released: true });
+  await driver.activateStagedHarness(driverContext);
+
+  // Rotating direct OAuth Source hot-reloads via -refresh Secret when renewalAuthorizer allows.
+  let renewalAllowed = true;
+  proxy.bindRenewalAuthorizer(async (sourceRef) => {
+    assert.equal(sourceRef.id, oauthDirectId);
+    return renewalAllowed;
+  });
+  const notify = { sourceRef: oauthDirectBinding.sourceRef };
+  // A later renewal finishes while the earlier resolver still holds the previous version.
+  // Exercise the race both when creating the refresh Secret and when patching it.
+  for (const stage of ["create", "patch"]) {
+    const older = {
+      credential: "lin-oauth-direct-older-1234",
+      version: randomUUID(),
+      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+    };
+    const newer = {
+      credential: "lin-oauth-direct-newer-5678",
+      version: randomUUID(),
+      expiresAt: new Date(Date.now() + 1_800_000).toISOString(),
+    };
+    currentCredentials[oauthDirectId] = older;
+    const current = async () => {
+      if (currentCredentials[oauthDirectId]!.version === older.version) {
+        currentCredentials[oauthDirectId] = newer;
+        await proxy.notifyCredentialUpdated(notify, current, context.signal);
+        return older;
+      }
+      return newer;
+    };
+    await proxy.notifyCredentialUpdated(notify, current, context.signal);
+    const refreshSecret = resources.get(`Secret/${name}-refresh`) as V1Secret;
+    const refreshTokens = JSON.parse(
+      Buffer.from(refreshSecret.data!["tokens.json"]!, "base64").toString("utf8"),
+    );
+    assert.deepEqual(
+      refreshTokens.tokens[oauthDirectId],
+      { version: newer.version, value: newer.credential, expiresAt: newer.expiresAt },
+      `A late ${stage} must not replace the newer delivery`,
+    );
+    assert.equal((await proxy.getDeploymentStatus(context, expected)).state, "ready");
+  }
+
+  // Custody renews before its push reaches the Pod, or the push is refused. The Pod's
+  // unexpired token keeps the revision pending; once that token expires it fails.
+  currentCredentials[oauthDirectId] = {
+    credential: "lin-oauth-direct-unpushed-1234",
+    version: randomUUID(),
+    expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+  };
+  assert.equal((await proxy.getDeploymentStatus(context, expected)).state, "pending");
+  const expired = {
+    credential: "lin-oauth-direct-expired-1234",
+    version: randomUUID(),
+    expiresAt: new Date(Date.now() - 1_000).toISOString(),
+  };
+  await proxy.notifyCredentialUpdated(notify, async () => expired, context.signal);
+  assert.deepEqual(await proxy.getDeploymentStatus(context, expected), {
+    state: "failed",
+    code: "CREDENTIAL_SOURCE_VERSION_CHANGED",
+  });
+
+  // Direct OAuth renewal fails closed BEFORE resolve() when renewalAuthorizer denies.
+  renewalAllowed = false;
+  await assert.rejects(
+    proxy.notifyCredentialUpdated(
+      { sourceRef: oauthDirectBinding.sourceRef },
+      async () => assert.fail("Denied direct OAuth renewal must never resolve"),
+      context.signal,
+    ),
+    { code: "CREDENTIAL_WITHDRAWAL_REQUIRES_RUNTIME_RETIREMENT" },
+  );
+
+  // Direct static Source update and per-binding withdrawal both require runtime retirement (Stop).
+  await assert.rejects(
+    proxy.notifyCredentialUpdated(
+      { sourceRef: staticDirectBinding.sourceRef },
+      async () => assert.fail("Direct static Box update must never resolve"),
+      context.signal,
+    ),
+    { code: "CREDENTIAL_WITHDRAWAL_REQUIRES_RUNTIME_RETIREMENT" },
+  );
+  await assert.rejects(
+    proxy.removeDeployment(context, {
+      targetRef: expected.targetRef,
+      bindingRefs: [staticDirectBinding.bindingRef],
+    }),
+    { code: "CREDENTIAL_WITHDRAWAL_REQUIRES_RUNTIME_RETIREMENT" },
+  );
+  await assert.rejects(
+    proxy.removeDeployment(context, {
+      targetRef: expected.targetRef,
+      bindingRefs: [oauthDirectBinding.bindingRef],
+    }),
+    { code: "CREDENTIAL_WITHDRAWAL_REQUIRES_RUNTIME_RETIREMENT" },
+  );
+
+  // Stop cleanup retires the Pod and removes -material, -refresh, and -release cleanly.
+  pods.pop();
+  await driver.cleanup(driverContext);
+  await proxy.removeDeployment(context, { targetRef: expected.targetRef });
+  assert.equal(resources.has(`Secret/${name}-material`), false);
+  assert.equal(resources.has(`Secret/${name}-refresh`), false);
+  assert.equal(resources.has(`ConfigMap/${name}-release`), false);
+});
+
+test("staged Box verifies a direct OAuth Source against its grant store through renewal and expiry", async (t) => {
+  const grantedScopes = ["read"];
+  const deliver = async (seedExpiresAt?: string) => {
+    const box = await stagedDirectBox(t, 1);
+    const oauthRef = box.oauth[0]!.binding.sourceRef;
+    const store = new OAuthGrantStore(createTestSecretDriver().privateSecrets);
+    const { custody } = await store.create(
+      {
+        sourceId: oauthRef.id,
+        secret: {
+          installationId: "ins_test",
+          id: JSON.stringify(["token_service", "instance", "credential_source", oauthRef.id]),
+        },
+      },
+      {
+        accessToken: "lin-oauth-seed-" + randomUUID(),
+        refreshToken: randomUUID(),
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        grantedScopes,
+      },
+      t.signal,
+    );
+    const token = async () => {
+      const current = (await store.observe(custody, t.signal, 0)).token;
+      assert.ok(current);
+      return {
+        credential: current.accessToken,
+        version: current.version,
+        expiresAt: current.expiresAt,
+      };
+    };
+    const statics: Record<string, { version: string; credential: string }> = {
+      [box.sourceId]: { version: randomUUID(), credential: "sk-model-direct-test-1234" },
+      [box.staticDirectId]: { version: randomUUID(), credential: "sk-stripe-direct-test-5678" },
+    };
+    box.proxy.bindProjectionVerifier(async (source, projected, signal) => {
+      const checkSelection = () => undefined;
+      if (source.sourceRef.id === oauthRef.id) {
+        const check = await store.verifyProjection(custody, projected, (a, b) => a === b, signal);
+        return "version" in check ? { ...check, checkSelection } : check;
+      }
+      const value = statics[source.sourceRef.id]!;
+      assert.equal(projected.credential, value.credential);
+      return { version: "current", checkSelection };
+    });
+    box.proxy.bindRenewalAuthorizer(async () => true);
+    const seed = await token();
+    await box.proxy.configureDeployment(box.context, {
+      ...box.expected,
+      injectionPolicies: box.directDeployment.injectionPolicies,
+      bindings: box.directDeployment.bindings.map((binding) => ({
+        binding,
+        resolveCredential: async () =>
+          binding.sourceRef.id === oauthRef.id
+            ? { ...seed, expiresAt: seedExpiresAt ?? seed.expiresAt }
+            : statics[binding.sourceRef.id]!,
+      })),
+    });
+    const data = (box.resources.get(`ConfigMap/${box.name}`) as V1ConfigMap).data!;
+    const material = box.resources.get(`Secret/${box.name}-material`) as V1Secret;
+    const { proofKey } = JSON.parse(
+      Buffer.from(material.data!["material.json"]!, "base64").toString("utf8"),
+    );
+    const challenge = "e".repeat(64);
+    const proof = createHmac("sha256", Buffer.from(proofKey, "hex")).update(challenge);
+    for (const sourceId of [box.sourceId, box.staticDirectId]) {
+      proof.update("\0").update(sourceId).update("\0").update(statics[sourceId]!.credential);
+    }
+    const report = {
+      challenge,
+      versions: {
+        [box.sourceId]: statics[box.sourceId]!.version,
+        [box.staticDirectId]: statics[box.staticDirectId]!.version,
+        [oauthRef.id]: seed.version,
+      },
+      policyHash: sha256Hex(data["policy.dw"]!),
+      configHash: sha256Hex(data["box.toml"]!),
+      materialProof: proof.digest("hex"),
+    };
+    box.setReceipt({ ...report, released: false });
+    const driverContext = { ...box.context, kubernetes: box.objects };
+    const status = async () => box.proxy.getDeploymentStatus(box.context, box.expected);
+    const renew = async (expiresAt: string) => {
+      const renewed = await store.renew(
+        custody,
+        t.signal,
+        async () => ({
+          refreshGrant: async ({ attempt }) => {
+            await attempt.claim();
+            attempt.sending();
+            return {
+              accessToken: "lin-oauth-renewed-" + randomUUID(),
+              refreshToken: randomUUID(),
+              expiresAt,
+              grantedScopes,
+            };
+          },
+        }),
+        (await token()).version,
+      );
+      assert.equal(renewed.state, "ready");
+    };
+    return { box, oauthRef, token, status, renew, driverContext, report };
+  };
+
+  // A seed whose expiry differs from custody is never released.
+  const mismatch = await deliver(new Date(Date.now() + 7_200_000).toISOString());
+  assert.equal((await mismatch.status()).state, "ready");
+  await assert.rejects(mismatch.box.driver.activateStagedHarness(mismatch.driverContext), {
+    name: "ResourceStateConflictError",
+    message: "The projected Box credential expiry differs from its Source.",
+  });
+
+  // A seed that expires while the launcher is held is never released.
+  const held = await deliver();
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 3_601_000 });
+  await assert.rejects(held.box.driver.activateStagedHarness(held.driverContext), {
+    code: "CREDENTIAL_ACTIVATION_PENDING",
+    message: "The held Box credential has expired.",
+  });
+  t.mock.timers.reset();
+
+  // Custody renews before its push reaches the Pod: pending, then ready once pushed.
+  const live = await deliver();
+  await live.box.driver.activateStagedHarness(live.driverContext);
+  live.box.setReceipt({ ...live.report, released: true });
+  assert.equal((await live.status()).state, "ready");
+  await live.renew(new Date(Date.now() + 1_800_000).toISOString());
+  assert.equal((await live.status()).state, "pending");
+  await live.box.proxy.notifyCredentialUpdated({ sourceRef: live.oauthRef }, live.token, t.signal);
+  assert.equal((await live.status()).state, "ready");
+
+  // A renewal that never reaches the Pod fails the revision once the Pod's token expires.
+  await live.renew(new Date(Date.now() + 3_600_000).toISOString());
+  assert.equal((await live.status()).state, "pending");
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 1_801_000 });
+  assert.deepEqual(await live.status(), {
+    state: "failed",
+    code: "CREDENTIAL_SOURCE_VERSION_CHANGED",
+  });
+  t.mock.timers.reset();
+});
+
+test("staged Box refuses oversized escaped material before creating the immutable Secret", async (t) => {
+  const { proxy, context, expected, directDeployment, resources, name, oauth } =
+    await stagedDirectBox(t, 8);
+  proxy.bindProjectionVerifier(async () => ({
+    version: "current",
+    checkSelection: () => undefined,
+  }));
+  // Eight individually valid 4096-byte values exceed 64 KiB only after JSON escaping and framing.
+  const rotating = new Set(oauth.map(({ binding }) => binding.sourceRef.id));
+  const configure = (credential: string) =>
+    proxy.configureDeployment(context, {
+      ...expected,
+      injectionPolicies: directDeployment.injectionPolicies,
+      bindings: directDeployment.bindings.map((binding) => ({
+        binding,
+        resolveCredential: async () =>
+          rotating.has(binding.sourceRef.id)
+            ? { credential, version: "v1", expiresAt: "2030-12-01T00:00:00Z" }
+            : { credential: "x".repeat(16), version: "v1" },
+      })),
+    });
+  await assert.rejects(configure("\\".repeat(4096)), {
+    name: "ResourceStateConflictError",
+    message: "Strands Box material.json exceeds 65536 bytes.",
+  });
+  assert.equal(resources.has(`Secret/${name}-material`), false);
+  await configure("x".repeat(4096));
+  assert.ok(resources.has(`Secret/${name}-material`));
+});
+
+test("staged Box accepts a 64 KiB refresh and keeps it when renewal grows by one byte", async (t) => {
+  const { proxy, context, oauth, resources, name } = await stagedDirectBox(t, 8);
+  proxy.bindRenewalAuthorizer(async () => true);
+  const refresh = (index: number, credential: string) =>
+    proxy.notifyCredentialUpdated(
+      { sourceRef: oauth[index]!.binding.sourceRef },
+      async () => ({ credential, version: randomUUID(), expiresAt: "2030-12-01T00:00:00Z" }),
+      context.signal,
+    );
+  for (let i = 0; i < 7; i++) {
+    await refresh(i, "\\".repeat(4096));
+  }
+  await refresh(7, "x".repeat(4096));
+  const secret = () => resources.get(`Secret/${name}-refresh`) as V1Secret;
+  const bytes = () => Buffer.from(secret().data!["tokens.json"]!, "base64").length;
+  // Replacing one ordinary byte with a backslash adds one JSON escape byte.
+  const padding = 65536 - bytes();
+  const value = (escapes: number) => "\\".repeat(escapes) + "x".repeat(4096 - escapes);
+  await refresh(7, value(padding));
+  assert.equal(bytes(), 65536);
+  const retained = structuredClone(secret());
+  await assert.rejects(refresh(7, value(padding + 1)), {
+    name: "ResourceStateConflictError",
+    message: "Strands Box tokens.json exceeds 65536 bytes.",
+  });
+  assert.deepEqual(secret(), retained);
+});
+
+test("Strands Box renewal authorizer denies direct OAuth renewal when a pending finite repository withdrawal exists on the same Pod", async (t) => {
+  const installationId = "ins_" + randomUUID();
+  const installation = {
+    id: installationId,
+    name: "Box co-located withdrawal test",
+    createdAt: new Date().toISOString(),
+  };
+  const store = new InMemoryPlatformState();
+  await store.transact((unit) => unit.installations.createInstallation(installation));
+  const secretDriver = createTestSecretDriver();
+  const base = createInstallationDriverConfiguration();
+  const drivers = await loadInstallationFile(t, {
+    ...base,
+    drivers: { ...base.drivers, token_service: { id: "occ", configuration: {} } },
+  });
+  assert.ok(drivers);
+  const runtime = { ...drivers, secretDriver };
+  const bootstrap = new OpenClawController(installation, { state: store });
+  await installTokenServiceDriver(bootstrap, runtime, store);
+  const owner = bootstrap.selectedDriver("token_service");
+  const instanceId = bootstrap.currentTokenServiceInstanceId();
+
+  const {
+    staged,
+    stagedOptions,
+    sandbox: driver,
+    sourceId: modelSourceId,
+    deployment: baseDeployment,
+  } = await stagedStockFixture({
+    instanceId,
+    registerSource: async (ns) => {
+      await store.transact((unit) => unit.namespaces.createNamespace(ns));
+      const source = await owner.createSource(
+        {
+          type: "static",
+          namespaceId: ns.id,
+          name: "Box model",
+          secret: randomUUID(),
+          config: { provider_preset: "openai" },
+          lifecycleConfig: { settings: {} },
+        },
+        t.signal,
+      );
+      return source.id;
+    },
+  });
+
+  const namespaceId = staged.namespace.id;
+  const agentId = staged.revision.agentId;
+  const revisionId = staged.revision.id;
+  const oauthSourceId = "cs_" + randomUUID();
+  const githubSourceId = "cs_" + randomUUID();
+  const githubClientId = "ccr_" + randomUUID();
+  const templateId = "ctp_" + randomUUID();
+  const now = new Date().toISOString();
+
+  const oauthClientId = "ccr_" + randomUUID();
+  await store.transact(async (unit) => {
+    await unit.credentialClients.create({
+      id: oauthClientId,
+      namespaceId,
+      kind: "oauth2",
+      displayName: "Linear OAuth Client",
+      issuer: "https://auth.linear.example",
+      allowedTokenUrls: ["https://auth.linear.example/token"],
+      clientId: "linear-client",
+      tokenEndpointAuthMethod: "none",
+      createdAt: now,
+    });
+    await unit.credentialClients.create({
+      id: githubClientId,
+      namespaceId,
+      kind: "github-app",
+      displayName: "GitHub App Client",
+      appId: "12345",
+      tokenServiceInstanceId: instanceId,
+      createdAt: now,
+    });
+    await unit.connectionTemplates.createConnectionTemplate({
+      id: templateId,
+      namespaceId,
+      displayName: "Box Linear Manual OAuth",
+      createdAt: now,
+      current: {
+        templateId,
+        version: 1,
+        mode: "manual",
+        issuer: "https://auth.linear.example",
+        authorizationUrl: "https://auth.linear.example/authorize",
+        tokenUrl: "https://auth.linear.example/token",
+        scopes: ["read"],
+        authorizationParameters: {},
+        destinations: [{ host: "api.linear.app", port: 443, path: "/graphql", methods: ["POST"] }],
+        configured: true,
+        useSharedCallback: false,
+        createdAt: now,
+      },
+    });
+    await unit.credentialSources.createCredentialSource({
+      id: oauthSourceId,
+      namespaceId,
+      name: "Direct OAuth",
+      ownerCapability: "token_service",
+      type: "oauth2-refresh-token",
+      tokenServiceInstanceId: instanceId,
+      connectionTemplateId: templateId,
+      consent: {
+        kind: "connection_template",
+        version: 1,
+        oauthClientId,
+        ownerPrincipalId: "operator",
+        requestedScopes: ["read"],
+        grantedScopes: ["read"],
+      },
+      state: "ready",
+      createdAt: now,
+      backendRef: { provider: "occ" },
+    });
+    await unit.credentialSources.createCredentialSource({
+      id: githubSourceId,
+      namespaceId,
+      name: "GitHub App",
+      ownerCapability: "token_service",
+      type: "github-app-installation",
+      tokenServiceInstanceId: instanceId,
+      clientId: githubClientId,
+      scope: {
+        appId: "12345",
+        installationId: "67890",
+        repositories: [{ repositoryId: "111", repository: "acme/app" }],
+        permissions: { metadata: "read", contents: "read" },
+      },
+      state: "ready",
+      createdAt: now,
+      backendRef: { provider: "occ" },
+    });
+  });
+
+  const grantOptions = {
+    ...stagedOptions,
+    kubernetes: {
+      ...stagedOptions.kubernetes,
+      stockLauncher: {
+        ...stagedOptions.kubernetes.stockLauncher,
+        namespace: kubernetesNamespaceName(namespaceId),
+        agentGrants: [
+          {
+            agentId,
+            sourceId: modelSourceId,
+            profile: "openai-responses" as const,
+            allowRepositoryAccess: true,
+          },
+        ],
+      },
+    },
+  };
+  const grantDriver = new StrandsBoxSandboxDriver(grantOptions, {
+    id: driver.id,
+    authentication: { mode: "inCluster" },
+    routing: gatewayRouting,
+    dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
+  });
+  const grantProxy = new StrandsBoxCredentialProxyDriver(grantDriver);
+  const registration = new InstalledDriver(
+    { id: grantDriver.id, implementation: grantDriver.implementation, configuration: grantOptions },
+    { capabilities: { sandbox: grantDriver, credential_proxy_delivery: grantProxy } },
+  );
+
+  const authorization = { header: "authorization" as const };
+  const combinedBindings = [
+    ...baseDeployment.bindings,
+    {
+      bindingRef: "repository",
+      sourceRef: { kind: "credential_source" as const, namespaceId, id: githubSourceId },
+      consumer: { kind: "repository" as const },
+      projection: { environment: "GITHUB_TOKEN" },
+    },
+    {
+      bindingRef: `credential_source:${oauthSourceId}`,
+      sourceRef: { kind: "credential_source" as const, namespaceId, id: oauthSourceId },
+      consumer: { kind: "credential_source" as const, sourceId: oauthSourceId },
+      projection: { environment: "PARTNER_API_TOKEN" },
+    },
+  ];
+  const repoRequest = {
+    subject: "agent" as const,
+    host: "github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: {
+      type: "http" as const,
+      method: "GET" as const,
+      path: "/acme/app.git/info/refs",
+    },
+  };
+  const oauthRequest = {
+    subject: "agent" as const,
+    host: "api.linear.app",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http" as const, method: "POST" as const, path: "/graphql" },
+  };
+  const configurationId = "cfg_" + randomUUID();
+  const repoGrants = [{ repository: "acme/app", access: "read" as const }];
+  const combinedRevision = {
+    ...staged.revision,
+    configurationId,
+    sandboxPolicy: {
+      ...staged.revision.sandboxPolicy!,
+      repositoryNetworkPolicy: admitRepositoryNetworkPolicy(repoGrants, repoGrants)!,
+    },
+    repositoryCredentials: {
+      authorization: "credential_source" as const,
+      driver: { id: "github", implementation: "github/app" },
+      bindings: [
+        {
+          repositoryRef: "acme-app",
+          profile: "github-repository",
+          backendId: "backend_github",
+          grant: { providerInstanceId: "github-app", repositoryId: "111", grantId: "grant-1" },
+        },
+      ],
+    },
+    credentialDeployment: {
+      ...baseDeployment,
+      driver: registration.ref,
+      networkAccessPolicy: {
+        allowed: [...baseDeployment.networkAccessPolicy.allowed, repoRequest, oauthRequest],
+      },
+      bindings: combinedBindings,
+      injectionPolicies: [
+        ...baseDeployment.injectionPolicies,
+        {
+          bindingRef: "repository",
+          allowedRequests: [{ ...repoRequest, presentation: authorization }],
+        },
+        {
+          bindingRef: `credential_source:${oauthSourceId}`,
+          allowedRequests: [{ ...oauthRequest, presentation: authorization }],
+        },
+      ],
+    },
+    credentialSources: [
+      {
+        sourceId: modelSourceId,
+        sourceType: "static" as const,
+        tokenServiceInstanceId: instanceId,
+      },
+      {
+        sourceId: githubSourceId,
+        sourceType: "github-app-installation" as const,
+        tokenServiceInstanceId: instanceId,
+      },
+      {
+        sourceId: oauthSourceId,
+        sourceType: "oauth2-refresh-token" as const,
+        tokenServiceInstanceId: instanceId,
+        connectionTemplate: { id: templateId, version: 1 },
+      },
+    ],
+  };
+
+  await store.transact(async (unit) => {
+    await unit.configurations.createConfiguration({
+      id: combinedRevision.configurationId,
+      namespaceId,
+      kind: "agent",
+      generation: 1,
+      createdAt: now,
+    });
+    await unit.agents.createAgent({
+      id: agentId,
+      namespaceId,
+      name: "colocated-box-agent",
+      configurationId: combinedRevision.configurationId,
+      backendId: null,
+      harnessAuth: { method: "credential_source", sourceId: modelSourceId },
+      credentialSources: [
+        { sourceId: modelSourceId },
+        { sourceId: githubSourceId },
+        { sourceId: oauthSourceId, environment: "PARTNER_API_TOKEN" },
+      ],
+      executionMode: "dedicated",
+      gatewayManagedMode: true,
+      servicePrincipalId: combinedRevision.servicePrincipalId,
+      status: "active",
+      desiredRuntimeState: "running",
+      activeRevisionId: revisionId,
+      createdAt: now,
+      repositoryAccess: {
+        defaultProfile: "github-repository",
+        githubAppClientId: githubClientId,
+        repositories: [{ repositoryRef: "acme-app", access: "read" }],
+      },
+    });
+    await unit.revisions.createRevision(combinedRevision);
+    await unit.agents.transitionAgentDesiredRuntimeState(
+      namespaceId,
+      agentId,
+      "stopped",
+      "running",
+    );
+    await unit.operations.append({
+      kind: "agent_revision",
+      action: "reconcile",
+      namespaceId,
+      resourceId: revisionId,
+      actorId: "original-deployer",
+    });
+  });
+
+  const renewalBinding = t.mock.method(grantProxy, "bindRenewalAuthorizer");
+  const controller = new OpenClawController(installation, {
+    state: store,
+    driverConfigurations: [
+      {
+        capability: "sandbox",
+        driverId: grantDriver.id,
+        implementation: "strands-box",
+        definition: {
+          configurationSchema: StrandsBoxSandboxDriver.configurationSchema,
+          validateConfiguration: StrandsBoxSandboxDriver.validateConfiguration,
+          configurationContributions: [SandboxNetworkPolicyConfiguration],
+        },
+      },
+    ],
+  });
+  controller.installDriver(
+    new InstalledDriver(
+      { id: "allow-iam", implementation: "test/iam", configuration: {} },
+      {
+        capabilities: {
+          iam: {
+            capability: "iam",
+            id: "allow-iam",
+            implementation: "test/iam",
+            async lookupIdentity() {
+              return undefined;
+            },
+            async authorize() {
+              return {
+                driverId: "allow-iam",
+                allowed: true,
+                reason: "test",
+                evidence: { groupIds: [], bindingIds: [], roleIds: [], restrictionIds: [] },
+              };
+            },
+          },
+        },
+      },
+    ),
+    ["iam"],
+  );
+  controller.installDriver(registration, ["sandbox", "credential_proxy_delivery"]);
+  await installTokenServiceDriver(
+    controller,
+    { ...runtime, credentialDeliveryRegistration: registration },
+    store,
+  );
+  const [authorize] = renewalBinding.mock.calls[0]!.arguments;
+  renewalBinding.mock.restore();
+
+  const oauthRef = { kind: "credential_source" as const, namespaceId, id: oauthSourceId };
+  assert.equal(
+    await authorize(oauthRef, agentId, revisionId, t.signal),
+    true,
+    "direct OAuth renewal is allowed while no repository withdrawal is pending",
+  );
+
+  await store.transact((unit) =>
+    unit.repositorySessions.withdrawFinite(
+      { namespaceId, agentId, revisionId },
+      new Date(Date.now() + 1000).toISOString(),
+    ),
+  );
+  assert.equal(
+    await authorize(oauthRef, agentId, revisionId, t.signal),
+    false,
+    "pending finite repository withdrawal on the same Pod must deny direct OAuth renewal",
   );
 });

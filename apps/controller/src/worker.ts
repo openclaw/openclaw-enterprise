@@ -1,4 +1,3 @@
-import { oauthIssuerOperations } from "./connections/oauth-issuer.ts";
 import {
   injectionRequestMatch,
   isNativeStagedRepositoryRevision,
@@ -9,8 +8,9 @@ import {
   supportsStrandsBoxCredentialDeployment,
 } from "./composition/strands-box-credential-admission.ts";
 import { admitOpenShellRepositoryCredentials } from "./composition/openshell-credential-admission.ts";
-import { StrandsBoxSandboxDriver } from "./drivers/sandbox/strands-box.ts";
-import { OCCTokenServiceDriver } from "./drivers/token-service/occ.ts";
+import { StrandsBoxSandboxDriver } from "./drivers/sandbox/strands-box/driver.ts";
+import { OpenShellTokenServiceDriver } from "./drivers/token-service/openshell/driver.ts";
+import { OCCTokenServiceDriver } from "./drivers/token-service/occ/driver.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { NamespaceLifecycleEvidence, PersistedNamespace } from "@openclaw-enterprise/occ";
 import {
@@ -156,6 +156,7 @@ import {
 import type { InstallationRuntimeDrivers } from "./composition/installation-config.ts";
 import {
   installTokenServiceDriver,
+  oauthIssuerForTokenService,
   gatewayStartupSourceDelivery,
 } from "./composition/token-service.ts";
 import { resolveApprovedHarness } from "./composition/production-harness.ts";
@@ -1720,7 +1721,7 @@ export class ControllerWorker {
     this.attachLifecycleDrivers(this.iam);
     const qualifyGatewayDelivery = gatewayStartupSourceDelivery(this.tokenServiceDrivers);
     const provisioningOptions = {
-      oauthIssuer: oauthIssuerOperations,
+      oauthIssuer: oauthIssuerForTokenService(this.tokenServiceDrivers),
       namespaceLifecycleBindings: this.namespaceLifecycleBindings,
       credentialSourceDelivery: credentialSourceDeliveryBinding(this.tokenServiceDrivers),
       gatewayStartupSourceDelivery: qualifyGatewayDelivery,
@@ -1874,9 +1875,22 @@ export class ControllerWorker {
         const claim = await this.queue.claim();
         this.claimedLastPass = claim !== undefined;
         if (claim !== undefined) {
+          claimed = claim;
+          if (this.stopping) {
+            // Shutdown raced the claim. No work has started, so return its attempt without
+            // replacing earlier reconciliation evidence. Cleanup at the cap may not have
+            // spent an attempt and cannot exhaust its retries; leave that claim to recovery.
+            if (!isRepositoryCleanupWork(claim) || claim.attemptCount < this.maxAttempts) {
+              await this.queue.defer(
+                claim,
+                { code: "WORKER_STOPPING" },
+                { delayMs: 1, recordEvidence: false },
+              );
+            }
+            break;
+          }
           this.claimedPassesSinceSweep += 1;
           this.workOrigins.set(claim, performance.now() - claim.ageMs);
-          claimed = claim;
           const started = process.hrtime.bigint();
           this.passOutcome = "error";
           this.preparedThisPass = undefined;
@@ -6789,7 +6803,9 @@ export class ControllerWorker {
       );
       if (
         withdrawal?.state === "revoked" &&
-        (consumer.kind === "plugin" || consumer.kind === "repository")
+        (consumer.kind === "plugin" ||
+          consumer.kind === "repository" ||
+          consumer.kind === "credential_source")
       ) {
         continue;
       }
@@ -6961,10 +6977,13 @@ export class ControllerWorker {
       },
     }));
     try {
-      // A Proxy can reuse a Provider copy. Check OAuth custody before allowing that reuse;
-      // if the grant is expired, only the API can renew it and the next attempt can proceed.
+      // Native attachment checks the authoritative Provider without exporting a token.
+      // Other Proxies can reuse a copy, so first verify the OAuth grant is still usable.
       for (const binding of bindings) {
-        if (current.sources.get(binding.binding.sourceRef.id)?.type !== "oauth2-refresh-token") {
+        if (
+          current.owner instanceof OpenShellTokenServiceDriver ||
+          current.sources.get(binding.binding.sourceRef.id)?.type !== "oauth2-refresh-token"
+        ) {
           continue;
         }
         try {
@@ -7499,6 +7518,7 @@ export class ControllerWorker {
         await this.finalizeRevision(
           claim,
           error instanceof ActivationFailedError ||
+            error instanceof CredentialDeploymentFailedError ||
             error instanceof KubernetesSecretWriteForbiddenError
             ? { outcome: "permanent", code: error.code }
             : activationPendingResult(error),

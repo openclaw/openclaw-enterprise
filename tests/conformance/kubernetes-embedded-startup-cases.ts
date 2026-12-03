@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { TestContext } from "node:test";
 import { runInNewContext } from "node:vm";
 import {
@@ -10,6 +14,12 @@ import { GATEWAY_RUNTIME_ENTRYPOINT } from "../../apps/controller/src/drivers/co
 import type { createKubernetesClientConfiguration } from "../../apps/controller/src/drivers/kubernetes/client.ts";
 import type { RuntimeFailureCause } from "../../packages/contracts/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
+import {
+  podTemplate,
+  resourceRecord,
+  resourceRecords,
+} from "../helpers/kubernetes-rendered-resources.ts";
+import { workspaceSetupFixture } from "../helpers/kubernetes-workspace-setup.ts";
 import {
   authContext,
   options,
@@ -65,6 +75,86 @@ function jsonRecord(text: string | undefined) {
 }
 
 export async function checkEmbeddedStartupProbe(t: TestContext) {
+  await t.test(
+    "unusable probe directory holds startup before contacting the provider",
+    async (t) => {
+      const { driver, revision, context, objects } = workspaceSetupFixture(true);
+      await driver.prepareRevision(revision, {
+        harnessAuth: context.harnessAuth,
+        secretEnvironment: [],
+      });
+      const deployment = [...objects.values()].find(
+        ({ kind, metadata }) => kind === "Deployment" && metadata.name.startsWith("gateway-"),
+      );
+      assert.ok(deployment, "expected the embedded Gateway Deployment");
+      const pod = resourceRecord(podTemplate(deployment).spec, "Gateway Pod spec");
+      const [gateway] = resourceRecords(pod.containers, "Gateway containers");
+      assert.ok(gateway);
+      const { args } = gateway;
+      assert.ok(Array.isArray(args) && args.every((arg: unknown) => typeof arg === "string"));
+      const environment = Object.fromEntries(
+        resourceRecords(gateway.env, "Gateway environment").flatMap(({ name, value }) =>
+          typeof name === "string" &&
+          name.startsWith("OPENCLAW_HARNESS_") &&
+          typeof value === "string"
+            ? [[name, value]]
+            : [],
+        ),
+      );
+
+      const root = await mkdtemp(join(tmpdir(), "gateway-probe-"));
+      t.after(() => rm(root, { recursive: true, force: true }));
+      const file = join(root, "file");
+      await writeFile(file, "");
+      // Run the Deployment's packed launcher. Stop at the hold and read the same
+      // private status that Compute polls. No provider or Gateway child may start.
+      const observe = `
+      import child from "node:child_process";
+      import http from "node:http";
+      child.spawn = child.spawnSync = () => process.exit(2);
+      let status;
+      http.createServer = handler => { status = handler; return { listen() {} }; };
+      global.setInterval = (_, delay) => {
+        if (delay === 3600000) status({ method: "GET", url: "/openclaw/runtime/status" }, {
+          writeHead() {}, end(body) { process.stdout.write(body); }
+        });
+      };
+    `;
+      for (const temporary of [join(root, "missing"), file]) {
+        await t.test(temporary === file ? "regular file" : "missing directory", () => {
+          const result = spawnSync(
+            process.execPath,
+            ["--import", "data:text/javascript," + encodeURIComponent(observe), "-e", ...args],
+            {
+              cwd: root,
+              env: {
+                HOME: root,
+                TMPDIR: temporary,
+                OPENCLAW_AGENT_REVISION_ID: revision.id,
+                OPENCLAW_POD_UID: "pod-embedded-probe",
+                OPENCLAW_RUNTIME_STATUS_PORT: "18791",
+                OPENCLAW_RUNTIME_STATUS_CONTAINER: "gateway",
+                ...environment,
+                OPENAI_API_KEY: "fixture-model-key",
+              },
+              encoding: "utf8",
+              timeout: 10_000,
+            },
+          );
+          assert.equal(result.status, 0, result.stderr);
+          assert.ok(!(result.stdout + result.stderr).includes(root));
+          const failure = asRecord(jsonRecord(result.stdout).runtimeFailure);
+          assert.equal(failure?.code, "MODEL_PROBE_FAILED");
+          assert.deepEqual(failure?.cause, { kind: "WRAPPER_ERROR" });
+          const probe = jsonRecord(
+            result.stderr.split("\n").find((line) => line.includes('"openclaw.model_probe"')),
+          );
+          assert.equal(probe.code, failure.code);
+          assert.deepEqual(probe.cause, failure.cause);
+        });
+      }
+    },
+  );
   const nodeRequire = createRequire(import.meta.url);
   function assertProbeStageDiagnostics(
     lines: readonly string[],

@@ -7,6 +7,7 @@ import type {
   TokenServiceDriver,
 } from "@openclaw-enterprise/contracts";
 
+import type { IAMPolicyOperations } from "./iam-policy-operations.ts";
 import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
@@ -26,12 +27,13 @@ import {
   RetryLaterError,
   ScopeViolationError,
 } from "./errors.ts";
-import { CONNECTION_OPERATION_TIMEOUT_MS } from "./oauth-consent.ts";
+import { CONNECTION_OPERATION_TIMEOUT_MS, publishOAuthSource } from "./oauth-consent.ts";
 import { exactNamespace, lockNamespace } from "./resource-scope.ts";
 
 export type DeviceAuthorizationAudit = (source: Readonly<OAuthCredentialSource>) => AuditEvent;
 
 interface DeviceAuthorizationDependencies {
+  readonly holdNamespaceAuthority: IAMPolicyOperations["holdNamespaceAuthority"];
   readonly installationId: string;
   readonly cipher: ReturnType<typeof deviceAuthorizationCipher> | undefined;
   readonly nextSessionId: () => string;
@@ -336,7 +338,7 @@ export function createDeviceAuthorizationFlow(deps: DeviceAuthorizationDependenc
     if (
       source.ownerCapability !== "token_service" ||
       source.type !== "oauth2-refresh-token" ||
-      source.state !== "ready" ||
+      (source.state !== "ready" && source.state !== "registering") ||
       source.namespaceId !== namespaceId ||
       source.tokenServiceInstanceId !== session.tokenServiceInstanceId ||
       source.connectionTemplateId !== undefined ||
@@ -363,25 +365,30 @@ export function createDeviceAuthorizationFlow(deps: DeviceAuthorizationDependenc
     let settled: boolean;
     try {
       settled = await transact(async (state) => {
-        await holdAuthority(state);
-        const ref = { kind: "credential_source" as const, namespaceId, id: source.id };
-        await deps.bindCreator(state, principalId, ref);
-        await state.audit.append(audit(source));
-        if (Date.parse(session.expiresAt) <= Date.parse(deps.timestamp())) {
-          await state.authenticationStates.replaceDevice(
-            namespaceId,
-            sessionId,
-            claimedVersion,
-            cancelledDeviceAuthorization(session),
-          );
-          return false;
+        if (source.state === "registering") {
+          await deps.holdNamespaceAuthority(state, principalId, namespaceId);
+          await authorizeScope(principalId, namespaceId, agentId);
+          await authorize(principalId, "create", sourceTarget(namespaceId));
+        } else {
+          await holdAuthority(state);
         }
-        return state.authenticationStates.replaceDevice(
+        const expired = Date.parse(session.expiresAt) <= Date.parse(deps.timestamp());
+        const replaced = await state.authenticationStates.replaceDevice(
           namespaceId,
           sessionId,
           claimedVersion,
-          completed,
+          expired ? cancelledDeviceAuthorization(session) : completed,
         );
+        const connected = replaced && !expired;
+        // A Driver that already published the account still needs an owner and audit
+        // record if the login expired. An unfinished registration must stay unusable.
+        if (connected || source.state === "ready") {
+          const published = await publishOAuthSource(state, source);
+          const ref = { kind: "credential_source" as const, namespaceId, id: published.id };
+          await deps.bindCreator(state, principalId, ref);
+          await state.audit.append(audit(published));
+        }
+        return connected;
       });
     } catch (error) {
       await replaceSession(sessionId, claimedVersion, cancelledDeviceAuthorization(session));

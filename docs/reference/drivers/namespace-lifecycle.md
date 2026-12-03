@@ -37,12 +37,15 @@ and `recoverClientSecret` together. The former identifies the store before OCC
 reserves the Client. Registration writes to that store and returns a private
 receipt. A Driver with a stable address derived from the Client can omit both
 methods and the receipt. The bundled OCC Driver uses the stable address. The
-OpenShell preview still excludes Client registration.
+[OpenShell preview](../credential-sources/openshell.md)
+pins the original Workspace and Secret IDs for confidential Namespace OAuth Clients.
 
 Throw `ClientRegistrationRefusedError` from `registerClientSecret` only when
-the store conclusively refused the request before any write could start. OCC
-can then release the reservation. Treat timeouts, transport failures and
-ambiguous responses as ordinary errors so recovery retains the reservation.
+the Driver knows no write could start. For example, a required Workspace read
+may fail before dispatch, or the store may conclusively refuse the write. OCC
+can then release the reservation. Once a write is possible, treat timeouts,
+transport failures and ambiguous responses as ordinary errors so recovery
+retains the reservation.
 
 For an unreferenced, unpublished reservation with a saved store, Namespace
 deletion can take over recovery. In `teardown` mode, remove only a verified

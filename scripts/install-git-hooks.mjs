@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmod, lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -59,13 +59,19 @@ try {
 
 await mkdir(dirname(nativeHookPath), { recursive: true });
 const temporaryHookPath = `${nativeHookPath}.openclaw-enterprise-${process.pid}`;
+const temporaryHook = await open(temporaryHookPath, "wx", 0o755);
 
 try {
-  await writeFile(temporaryHookPath, sourceHook, { encoding: "utf8", flag: "wx", mode: 0o755 });
-  await chmod(temporaryHookPath, 0o755);
+  try {
+    await temporaryHook.writeFile(sourceHook, "utf8");
+    await temporaryHook.chmod(0o755);
+  } finally {
+    await temporaryHook.close();
+  }
   await rename(temporaryHookPath, nativeHookPath);
-} finally {
+} catch (error) {
   await rm(temporaryHookPath, { force: true });
+  throw error;
 }
 
 process.stdout.write(`Installed repository-managed pre-push hook: ${nativeHookPath}\n`);
