@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: "2026-11-28 23:24"
-last_updated_session: "authoring-run/eb2cee4a-6969-409f-867c-481c54948d22"
+updated: "2026-12-03 03:40"
+last_updated_session: "authoring-run/a33b2bb3-8234-4e17-9506-f133cabc4b1e"
 ---
 
 # Compose development startup
@@ -169,7 +169,7 @@ PostgreSQL remains the OCC metadata system of record.
 
 ### 5. The worker selects Docker Compute and claims queued operations
 
-`apps/controller/src/worker.mjs:configuration`,
+`apps/controller/src/worker-startup.ts:configuration`,
 `apps/controller/src/drivers/compute/docker/index.ts:DockerComputeDriver.preflight`,
 `apps/controller/src/drivers/compute/docker/index.ts:DockerComputeDriver.request`
 
@@ -420,6 +420,8 @@ Ambiguity, success and cleanup yield none; stdout is unauthenticated.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-03 03:40: Point the worker configuration step at its TypeScript implementation. (authoring-run/a33b2bb3-8234-4e17-9506-f133cabc4b1e - 56d550f5bb6c5fbf39eb87b8134467b390cb0d33)
 
 - 2026-11-28 23:24: Isolate k3d cleanup. (authoring-run/eb2cee4a-6969-409f-867c-481c54948d22 - 4a42825e8e)
 

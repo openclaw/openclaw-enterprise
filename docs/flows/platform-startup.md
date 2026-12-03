@@ -1,7 +1,7 @@
 ---
 created: 2026-08-20
-updated: "2026-11-24"
-last_updated_session: "authoring-run/59040b80-7a9f-4651-bf33-dd81410ba9a1"
+updated: 2026-12-03
+last_updated_session: authoring-run/b1f14829-4d55-41c6-9c26-addc3b0468ec
 ---
 
 # Platform Startup Flow
@@ -23,7 +23,7 @@ requests and the worker starts polling PostgreSQL for queued operations.
 - Trigger: Start the API with `node apps/controller/src/server.mjs`; start the
   worker separately with `node apps/controller/src/worker.mjs`.
 - Source: `apps/controller/src/api-startup.ts:startApi`,
-  `apps/controller/src/worker.mjs:configuration`, and
+  `apps/controller/src/worker-startup.ts:startWorker`, and
   `apps/controller/src/composition/installation-config.ts:loadInstallationConfiguration`.
 - Assumptions: PostgreSQL-backed startup requires the same migrated application
   database, one bootstrapped Installation, and persisted IAM policy. Production
@@ -52,7 +52,7 @@ graph TD
   end
 
   subgraph Worker["Controller worker process"]
-    F["worker.mjs validates worker settings"] --> G["Load Installation and construct shared worker-owned Drivers"]
+    F["startWorker validates worker settings"] --> G["Load Installation and construct shared worker-owned Drivers"]
     G --> H["Validate persisted IAM and preflight Compute"]
     H --> I["Start polling and claim authorized work"]
   end
@@ -212,7 +212,7 @@ the supported development path.
 
 `apps/controller/src/worker.ts:ControllerWorker.start`
 
-The [worker entrypoint](../../apps/controller/src/worker.mjs) creates a
+The [worker startup module](../../apps/controller/src/worker-startup.ts) creates a
 separate PostgreSQL pool. With `OCC_CONFIG_PATH`, it passes independently
 constructed Compute and Configuration Drivers into
 [`ControllerWorker`](../../apps/controller/src/worker.ts). Without
@@ -295,6 +295,7 @@ execution begins in the adjacent
 
 ## Changelog
 
+- 2026-12-03 03:36: Trace worker startup to its TypeScript module. (authoring-run/b1f14829-4d55-41c6-9c26-addc3b0468ec - 7433bfdd5e50a406c9f3d61e24c78a1e28da6005)
 - 2026-11-24 03:21: Document API cleanup before composition takes ownership. (authoring-run/59040b80-7a9f-4651-bf33-dd81410ba9a1 - 3ab8f42b0e1933c0d9510c3f2331d089d244ba1a)
 
 - 2026-11-20 19:04: Refresh sources. (authoring-run/8a8bde8b-71de-4de5-80bf-e32f0e335c34 - 220f62d86ceb3dfc6f66dbee7c6f86cda50e5d05)
