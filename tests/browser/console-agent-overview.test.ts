@@ -2,13 +2,16 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test, { type TestContext } from "node:test";
-import type { Locator, Page, Route } from "playwright";
+import type { JSHandle, Locator, Page, Route } from "playwright";
 
 import {
   DEPLOYMENT_FAILURE_STEPS,
   deploymentFailureStep,
 } from "../../packages/occ/src/deployment-failure-steps.ts";
-import { AgentProvisioningStatusSchema } from "../../packages/contracts/src/api/resources.ts";
+import {
+  AgentCallerPermissionsResponse,
+  AgentProvisioningStatusSchema,
+} from "../../packages/contracts/src/api/resources.ts";
 import { apiErrorResponse } from "../helpers/api-error-response.ts";
 import { createConsoleAppFixture, fileConsoleApp } from "../helpers/console-app.mjs";
 import {
@@ -73,7 +76,7 @@ import {
 } from "../helpers/refusal-text.mjs";
 import { LOG_TEXT_DENIED, NEW_VERSIONS_READ } from "../helpers/refusal-access.ts";
 import { importConsoleModule } from "../helpers/console-browser-module.ts";
-import { restrict } from "../helpers/iam-grants.ts";
+import { liftRestriction, restrict } from "../helpers/iam-grants.ts";
 import { openAdvancedSettings } from "./console-agents-ui-test-support.ts";
 
 type DeploymentResponseOptions = Parameters<typeof deploymentStatusResponse>[1];
@@ -1781,6 +1784,28 @@ test("Recovery offers Open Credentials only when an Agent update would pass its 
   await recovery.getByRole("link", { name: "Open Credentials", exact: true }).waitFor();
 });
 
+// Start listening before navigation. Read and validate the answer after the action.
+function watchAgentPermissions(
+  page: Page,
+  fixture: Fixture,
+  namespace: Identified,
+  agent: Identified,
+) {
+  const pending = nextOverviewRead(
+    page,
+    `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}/permissions`,
+  );
+  return async () => {
+    const response = await pending;
+    return fixture.fixtureResponse(
+      { status: response.status(), body: await response.json() },
+      200,
+      AgentCallerPermissionsResponse,
+      "read Agent permissions",
+    ).data;
+  };
+}
+
 // Recovery opens the Configuration draft. Saving it needs Configuration
 // update and Secret operate on each Secret the Configuration binds, not an Agent update or the
 // Harness authentication Secret it checks, so recovery follows the Configuration's own answer
@@ -1826,7 +1851,7 @@ test("Recovery offers Open Configuration draft when the caller may edit the Conf
   // Signs in the first time, then reloads, so each step reads the policy as changed.
   let signedIn = false;
   const shown = async () => {
-    const permissions = page.waitForResponse((r) => r.url().endsWith(`${path}/permissions`));
+    const permissions = watchAgentPermissions(page, fixture, namespace, agent);
     if (!signedIn) {
       signedIn = true;
       await login(
@@ -1838,7 +1863,7 @@ test("Recovery offers Open Configuration draft when the caller may edit the Conf
     } else {
       await page.reload();
     }
-    const answer = record(record(await (await permissions).json()).data);
+    const answer = await permissions();
     await recovery
       .getByText("v1 failed its startup model check (RUNTIME_MODEL_PROBE_FAILED).", {
         exact: false,
@@ -2062,6 +2087,111 @@ test("A failed version raises no recovery while the current version is on no loa
   assert.equal(await page.getByText("v2 deployment failed").count(), 0);
 });
 
+for (const key of ["Escape", "Enter"]) {
+  test(`Load older versions leaves a highlighted choice pending until ${key}`, async (t) => {
+    const { fixture, namespace, agent, page } = await agentPage(
+      t,
+      `Pending ${key}`,
+      "Paged picker",
+    );
+    const first = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+    const second = await fixture.seedActiveAgentRevision(namespace.id, agent.id, first.revision.id);
+    const third = await fixture.seedActiveAgentRevision(namespace.id, agent.id, second.revision.id);
+    // Starting on v1 also exercises a viewed version outside the first page. Inserting
+    // v2 above it while the menu is open would silently change which version Down reaches.
+    const viewing = key === "Escape" ? first.revision.id : "draft";
+    const gate = Promise.withResolvers<void>();
+    if (key === "Escape") {
+      await page.clock.install();
+    }
+    await routeOneVersionPerPage(page, fixture, namespace, agent, () => gate.promise);
+    await trackSettledFetches(page);
+    const start = detailUrl(fixture, namespace.id, agent.id, viewing, "configuration");
+    await login(page, fixture, start);
+    const chooser = versionChooser(page);
+    await chooser.waitFor();
+    await waitForIdleFetches(page);
+    const url = `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}/revisions?cursor=older-page`;
+    let order: () => Promise<string[]>;
+    let events: JSHandle<string[]>;
+    const requested = page.waitForRequest(url);
+    const loaded = responseTo(page, "GET", url);
+    const settled = Promise.allSettled([requested, loaded]);
+    try {
+      await page.getByRole("button", { name: "Load older versions", exact: true }).press("Enter");
+      await requested;
+      await page.keyboard.press("Shift+Tab");
+      // Loading also redraws the toolbar. Observe the picker that actually receives the keys.
+      const original = required(await chooser.elementHandle());
+      order = () =>
+        original.evaluate((node) =>
+          Array.from(node.querySelectorAll("option"), (option) => option.value),
+        );
+      events = await original.evaluateHandle((node) => {
+        const seen: string[] = [];
+        for (const type of ["input", "change"]) {
+          node.addEventListener(type, (event) => seen.push(event.type), { capture: true });
+        }
+        return seen;
+      });
+      // In an open native menu the arrow only highlights v3. Replacing the picker here
+      // can make the browser commit v3 before the user gets to accept or cancel it.
+      await page.keyboard.press("Alt+ArrowDown");
+      await page.keyboard.press(key === "Escape" ? "ArrowUp" : "ArrowDown");
+      assert.ok(await chooser.evaluate((node) => node.matches(":focus:open")));
+      assert.equal(await chooser.inputValue(), viewing);
+    } finally {
+      gate.resolve();
+      await settled;
+    }
+    assert.equal((await loaded).status(), 200);
+    await waitForIdleFetches(page);
+    await nextFrames(page);
+    assert.deepEqual(await events.jsonValue(), [], "loading history must not commit a choice");
+    assert.equal(page.url(), start.href);
+    assert.equal(await chooser.inputValue(), viewing);
+    assert.ok(await chooser.evaluate((node) => node.matches(":focus:open")));
+    assert.equal(await chooser.locator(`option[value="${second.revision.id}"]`).count(), 1);
+
+    // Chromium can commit the highlighted option even on Escape. Move back to v1
+    // before dismissing the native menu to keep viewing it.
+    if (key === "Escape") {
+      assert.deepEqual(await order(), [
+        "draft",
+        third.revision.id,
+        first.revision.id,
+        second.revision.id,
+      ]);
+      await page.keyboard.press("ArrowDown");
+      // Exercise the next closed key before any animation frame can restore the order.
+      await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 1000));
+      try {
+        await page.keyboard.press("Escape");
+        assert.deepEqual(await events.jsonValue(), []);
+        assert.equal(page.url(), start.href);
+        assert.equal(await chooser.inputValue(), viewing);
+        assert.ok(await chooser.evaluate((node) => node.matches(":focus:not(:open)")));
+        await page.keyboard.press("ArrowUp");
+        assert.deepEqual(await order(), [
+          "draft",
+          third.revision.id,
+          second.revision.id,
+          first.revision.id,
+        ]);
+      } finally {
+        await page.clock.resume();
+      }
+    } else {
+      await page.keyboard.press("Enter");
+    }
+    const expected = key === "Escape" ? second.revision : third.revision;
+    await waitForChosenVersion(page, expected.revision);
+    assert.equal(await chooser.inputValue(), expected.id);
+    assert.equal(new URL(page.url()).searchParams.get("revision"), expected.id);
+    assert.deepEqual(await events.jsonValue(), ["input", "change"]);
+  });
+}
+
 // A viewed version on no loaded page shows on its own below the list. When Load older versions
 // loads the page that holds it, focus goes to the first newly listed version, not the viewed
 // one that was already shown (finding 2115).
@@ -2154,7 +2284,7 @@ test("A readable current version on an older page is still read", async (t) => {
   assert.equal(await page.getByText("You cannot read this version", { exact: true }).count(), 0);
 });
 
-test("Recovery offers no draft link without Agent update or deploy permission", async (t) => {
+test("Recovery offers no draft link without Configuration update or Agent deploy permission", async (t) => {
   const { fixture, namespace, agent, page } = await agentPage(
     t,
     "Read-only recovery",
@@ -2165,18 +2295,16 @@ test("Recovery offers no draft link without Agent update or deploy permission", 
   const revision = await fixture.deployAgent(namespace.id, agent.id);
   await routeFailedRecord(page, fixture, namespace, agent, revision);
   // Agent permissions do not describe this reader's Configuration permissions.
-  await page.route(
-    `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}/permissions`,
-    (route) =>
-      route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({
-          data: { update: false, deploy: false, operate: false, delete: false },
-          meta: { requestId: "req_test_recovery_permissions" },
-        }),
-      }),
-  );
+  // Keep the Agent grants fixed while changing only Configuration update.
+  for (const action of ["update", "deploy", "operate", "delete"] as const) {
+    restrict(fixture.policy, action, "agent", { namespaceId: namespace.id, resourceId: agent.id });
+  }
+  const noEdit = restrict(fixture.policy, "update", "configuration", {
+    namespaceId: namespace.id,
+    resourceId: agent.configurationId,
+  });
+  await trackSettledFetches(page);
+  const permissions = watchAgentPermissions(page, fixture, namespace, agent);
 
   await login(
     page,
@@ -2184,14 +2312,35 @@ test("Recovery offers no draft link without Agent update or deploy permission", 
     detailUrl(fixture, namespace.id, agent.id, active.revision.id, "configuration"),
   );
   const recovery = page.getByRole("region", { name: "Deployment needs attention" });
+  const denied = await permissions();
+  assert.partialDeepStrictEqual(denied, {
+    update: false,
+    deploy: false,
+    operate: false,
+    delete: false,
+    configurationRead: true,
+    configurationUpdate: false,
+    configurationSecretsOperate: false,
+    readLogs: true,
+  });
   await recovery.getByText("v2 deployment failed").waitFor();
-  // The header relabels once the permission answer arrives; the recovery follows it.
   await page.getByRole("button", { name: "Open draft" }).first().waitFor();
-  const logs = recovery.getByRole("link", { name: "Open v2 Logs" });
-  await logs.waitFor();
-  assert.equal(await logs.getAttribute("class"), "button button--primary");
-  assert.equal(await recovery.getByRole("link", { name: "Open Configuration" }).count(), 0);
-  assert.equal(await recovery.getByRole("link").count(), 1);
+  await waitForIdleFetches(page);
+  await assertOnlyRecoveryLogs(recovery);
+
+  liftRestriction(fixture.policy, noEdit);
+  const restored = watchAgentPermissions(page, fixture, namespace, agent);
+  await page.reload();
+  assert.deepEqual(await restored(), {
+    ...denied,
+    configurationUpdate: true,
+    configurationSecretsOperate: true,
+  });
+  await recovery.getByRole("link", { name: "Open Configuration draft", exact: true }).waitFor();
+  assert.deepEqual(await recovery.getByRole("link").allTextContents(), [
+    "Open v2 Logs",
+    "Open Configuration draft",
+  ]);
 });
 
 test("Recovery stops offering a failed version's Logs once this page saw log text denied", async (t) => {
@@ -2280,14 +2429,7 @@ test("A replaced current version still says who can check the logs once Logs is 
   const { page } = await newPage(t, fixture, { browser });
   await routeFailedRecord(page, fixture, namespace, agent, revision);
   await page.route(new RegExp(`/deployments/${revision.id}/runtime/logs(\\?|$)`), (route) =>
-    route.fulfill({
-      status: 403,
-      contentType: "application/json",
-      body: JSON.stringify({
-        error: { code: "FORBIDDEN", message: "Access denied." },
-        meta: { requestId: "req_test_recovery_logs" },
-      }),
-    }),
+    route.fulfill(apiErrorResponse(403, "FORBIDDEN", "Access denied.")),
   );
 
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"));
@@ -2353,6 +2495,14 @@ test("Recovery waits for the caller's permission answer before offering the draf
   await recovery.getByRole("link", { name: "Open Configuration draft", exact: true }).waitFor();
 });
 
+async function assertOnlyRecoveryLogs(recovery: Locator) {
+  const logs = recovery.getByRole("link", { name: "Open v2 Logs" });
+  await logs.waitFor();
+  assert.equal(await logs.getAttribute("class"), "button button--primary");
+  assert.equal(await recovery.getByRole("link", { name: "Open Configuration" }).count(), 0);
+  assert.equal(await recovery.getByRole("link").count(), 1);
+}
+
 test("Recovery offers no draft link when the caller's permission answer fails", async (t) => {
   const { fixture, namespace, agent, page } = await agentPage(
     t,
@@ -2365,26 +2515,25 @@ test("Recovery offers no draft link when the caller's permission answer fails", 
   await routeFailedRecord(page, fixture, namespace, agent, revision);
   await page.route(
     `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}/permissions`,
-    (route) =>
-      route.fulfill({
-        status: 503,
-        contentType: "application/json",
-        body: JSON.stringify({
-          error: { code: "DEPENDENCY_UNAVAILABLE", message: "Try again later." },
-          meta: { requestId: "req_test_recovery_permissions_failed" },
-        }),
-      }),
+    (route) => route.fulfill(apiErrorResponse(503, "DEPENDENCY_UNAVAILABLE", "Try again later.")),
   );
 
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"));
   const recovery = page.getByRole("region", { name: "Deployment needs attention" });
   await recovery.getByText("v2 deployment failed").waitFor();
-  const logs = recovery.getByRole("link", { name: "Open v2 Logs" });
-  await logs.waitFor();
-  assert.equal(await logs.getAttribute("class"), "button button--primary");
-  assert.equal(await recovery.getByRole("link", { name: "Open Configuration" }).count(), 0);
-  assert.equal(await recovery.getByRole("link").count(), 1);
+  await assertOnlyRecoveryLogs(recovery);
 });
+
+function deployFocusedInView() {
+  const active = globalThis.document.activeElement;
+  const box = active?.getBoundingClientRect();
+  return (
+    active?.textContent === "Deploy new version" &&
+    box !== undefined &&
+    box.top >= 0 &&
+    box.bottom <= globalThis.innerHeight
+  );
+}
 
 // The banner gave every code the same "check the failed version's logs" advice; each code's own
 // next step sat in Deployment details, below the fold at phone width (finding 1898). It now
@@ -2527,16 +2676,7 @@ for (const c of [
         // It opens the draft with its Deploy new version in view.
         await action.click();
         // The link scrolls smoothly; wait for it to settle with Deploy new version focused.
-        await page.waitForFunction(() => {
-          const active = globalThis.document.activeElement;
-          const box = active?.getBoundingClientRect();
-          return (
-            active?.textContent === "Deploy new version" &&
-            box !== undefined &&
-            box.top >= 0 &&
-            box.bottom <= globalThis.innerHeight
-          );
-        });
+        await page.waitForFunction(deployFocusedInView);
         const deploy = page.getByRole("button", { name: "Deploy new version" });
         const deployBox = await inView(deploy);
         assert.ok(
@@ -2752,19 +2892,10 @@ test("A failed deployment's banner offers no Deploy again once the Configuration
   const configurationPath = `${fixture.origin}/namespaces/${namespace.id}/configurations/${agent.configurationId}`;
   await page.route(configurationPath, (route) =>
     route.request().method() === "GET"
-      ? route.fulfill({
-          status: 403,
-          contentType: "application/json",
-          body: JSON.stringify({
-            error: { code: "FORBIDDEN", message: "Access denied." },
-            meta: { requestId: "req_test_recovery_configuration_denied" },
-          }),
-        })
+      ? route.fulfill(apiErrorResponse(403, "FORBIDDEN", "Access denied."))
       : route.fallback(),
   );
-  const denied = page.waitForResponse(
-    (response) => response.url() === configurationPath && response.request().method() === "GET",
-  );
+  const denied = responseTo(page, "GET", configurationPath);
 
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"));
   assert.equal((await denied).status(), 403);
@@ -2808,16 +2939,7 @@ test("A failed deployment's Deploy again opens the draft's deploy step from anot
   await page.locator('.content [aria-live="polite"][aria-busy="false"]').waitFor();
   await again.click();
   await page.waitForURL((next) => next.searchParams.get("revision") === "draft");
-  await page.waitForFunction(() => {
-    const active = globalThis.document.activeElement;
-    const box = active?.getBoundingClientRect();
-    return (
-      active?.textContent === "Deploy new version" &&
-      box !== undefined &&
-      box.top >= 0 &&
-      box.bottom <= globalThis.innerHeight
-    );
-  });
+  await page.waitForFunction(deployFocusedInView);
 });
 
 // Deploy again leads to the draft's deploy, so a caller who cannot deploy is not offered it.
@@ -2831,28 +2953,48 @@ test("A failed deployment's banner offers Deploy again only with deploy permissi
   // v1 keeps serving; the v2 redeploy failed.
   const revision = await fixture.deployAgent(namespace.id, agent.id);
   await routeFailedRecord(page, fixture, namespace, agent, revision, "DEPENDENCY_UNAVAILABLE");
-  await page.route(
-    `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}/permissions`,
-    (route) =>
-      route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({
-          data: { update: true, deploy: false, operate: true, delete: true },
-          meta: { requestId: "req_test_recovery_no_deploy" },
-        }),
-      }),
+  const noDeploy = restrict(fixture.policy, "deploy", "agent", {
+    namespaceId: namespace.id,
+    resourceId: agent.id,
+  });
+  const permissions = watchAgentPermissions(page, fixture, namespace, agent);
+  const configuration = nextOverviewRead(
+    page,
+    `${fixture.origin}/namespaces/${namespace.id}/configurations/${agent.configurationId}`,
   );
 
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"));
   const recovery = page.getByRole("region", { name: "Deployment needs attention" });
+  const denied = await permissions();
+  assert.partialDeepStrictEqual(denied, {
+    update: true,
+    deploy: false,
+    operate: true,
+    delete: true,
+    configurationRead: true,
+    configurationUpdate: true,
+    configurationSecretsOperate: true,
+    readLogs: true,
+  });
+  assert.equal((await configuration).status(), 200);
   await recovery
     .getByText(persistedDeploymentError("DEPENDENCY_UNAVAILABLE").message, { exact: false })
     .waitFor();
+  const deploy = page.getByRole("button", { name: "Deploy new version", exact: true });
+  await deploy.waitFor();
+  assert.equal(await deploy.isDisabled(), true);
   const logs = recovery.getByRole("link", { name: "Open v2 Logs" });
   await logs.waitFor();
   assert.equal(await logs.getAttribute("class"), "button button--primary");
   assert.equal(await recovery.getByRole("link", { name: "Deploy again" }).count(), 0);
+
+  liftRestriction(fixture.policy, noDeploy);
+  const restored = watchAgentPermissions(page, fixture, namespace, agent);
+  await page.reload();
+  assert.deepEqual(await restored(), { ...denied, deploy: true });
+  const again = recovery.getByRole("link", { name: "Deploy again" });
+  await again.waitFor();
+  assert.equal(await again.getAttribute("class"), "button button--primary");
 });
 
 function line(second: number, raw: string) {
@@ -3253,19 +3395,17 @@ for (const c of [
       const { page } = await newPage(t, fixture, { browser, context: { viewport } });
       await routeFailedRecord(page, fixture, namespace, agent, failed);
       if (c.update === false) {
-        await page.route(
-          `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}/permissions`,
-          (route) =>
-            route.fulfill({
-              status: 200,
-              contentType: "application/json",
-              body: JSON.stringify({
-                data: { update: false, deploy: true, operate: true, delete: true },
-                meta: { requestId: "req_test_recovery_view" },
-              }),
-            }),
-        );
+        restrict(fixture.policy, "update", "agent", {
+          namespaceId: namespace.id,
+          resourceId: agent.id,
+        });
+        restrict(fixture.policy, "update", "configuration", {
+          namespaceId: namespace.id,
+          resourceId: agent.configurationId,
+        });
       }
+      const permissions =
+        c.update === false ? watchAgentPermissions(page, fixture, namespace, agent) : undefined;
       const url =
         c.entry === "active"
           ? detailUrl(fixture, namespace.id, agent.id, required(active).revision.id, c.tab)
@@ -3275,6 +3415,17 @@ for (const c of [
             : detailUrl(fixture, namespace.id, agent.id, "draft", c.tab);
       await login(page, fixture, url);
       const recovery = page.getByRole("region", { name: "Deployment needs attention" });
+      if (permissions) {
+        assert.partialDeepStrictEqual(await permissions(), {
+          update: false,
+          deploy: true,
+          operate: true,
+          delete: true,
+          configurationRead: true,
+          configurationUpdate: false,
+          readLogs: true,
+        });
+      }
       const open = recovery.getByRole("link", { name: c.label, exact: true });
       await open.waitFor();
       await page.locator('.content [aria-live="polite"][aria-busy="false"]').waitFor();

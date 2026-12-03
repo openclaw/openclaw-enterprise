@@ -1,4 +1,7 @@
-import { isNativeStagedRepositoryRevision } from "@openclaw-enterprise/contracts";
+import {
+  bindingUsesHeader,
+  isNativeStagedRepositoryRevision,
+} from "@openclaw-enterprise/contracts";
 import { admitsFrozenWorkspace } from "./repository-workspace.ts";
 import { stagedCredentialPolicies } from "./openshell-staged-credential-policy.ts";
 import {
@@ -4959,14 +4962,14 @@ export class OpenShellSandboxDriver implements SandboxDriver {
           auth.tokenServiceInstanceId !== undefined &&
           auth.sourceType === "static" &&
           context.revision.credentialDeployment?.bindings.some(
-            ({ consumer, sourceRef, projection }) =>
+            ({ bindingRef, consumer, sourceRef, projection }) =>
               consumer.kind === "model" &&
               consumer.providerId === "codex" &&
               sourceRef.kind === "credential_source" &&
               sourceRef.namespaceId === context.revision.namespaceId &&
               sourceRef.id === auth.sourceId &&
               projection.environment === "CODEX_ACCESS_TOKEN" &&
-              projection.presentation === "bearer",
+              bindingUsesHeader(context.revision.credentialDeployment, bindingRef, "authorization"),
           ) === true;
         const status = await client.serviceCodexReadinessStatus(
           service.url,

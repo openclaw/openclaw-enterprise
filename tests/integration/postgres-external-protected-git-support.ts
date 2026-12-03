@@ -1128,7 +1128,7 @@ export function externalGitJourney(
           ).rowCount,
           uses: (await uses()).length,
         });
-        const oid = await origin.ref("main");
+        const oid = await origin.ref("refs/heads/main");
         assert.equal(await hasObject(oid), false);
         const empty = {
           issuerRequests: 0,
@@ -1200,7 +1200,7 @@ export function externalGitJourney(
         assert.deepEqual(await cold.uses(), []);
       }
       const firstDecision = peer.decisions.length;
-      await transfer(cold?.oid ?? (await origin.ref("main")));
+      await transfer(cold?.oid ?? (await origin.ref("refs/heads/main")));
       if (cold) {
         assert.ok(initialMaterial);
         const uses = await cold.uses();

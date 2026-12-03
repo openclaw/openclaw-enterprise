@@ -81,9 +81,6 @@ function profileFor(binding: DeploymentCredentialBinding): OpenShellProviderProf
     (binding.consumer.kind !== "model" &&
       binding.consumer.kind !== "plugin" &&
       binding.consumer.kind !== "repository") ||
-    (binding.consumer.kind === "repository"
-      ? binding.projection.presentation !== "github_repository"
-      : binding.projection.presentation !== "bearer") ||
     !/^[A-Za-z_][A-Za-z0-9_]*$/.test(binding.projection.environment)
   ) {
     refuse();

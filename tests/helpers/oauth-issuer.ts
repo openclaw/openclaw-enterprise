@@ -7,7 +7,6 @@ import type { OAuthClientAuthMethod } from "../../packages/contracts/src/index.t
 import {
   fetchOAuthTokenEndpoint,
   revalidateOAuthTokenEndpoint,
-  verifyOAuthTemplateIssuer,
 } from "../../apps/controller/src/connections/oauth-issuer.ts";
 import type { OAuthTransportOptions } from "../../apps/controller/src/connections/mcp-discovery.ts";
 import { caAndLeaf } from "./certificates.ts";
@@ -16,16 +15,14 @@ import { temporaryDirectory } from "./temporary-directory.ts";
 /** Inject controlled DNS or issuer responses while still running OCC's production verifier. */
 export function oauthIssuerWithTransport(options: OAuthTransportOptions) {
   return {
-    verifyTemplate: (
-      version: Parameters<typeof verifyOAuthTemplateIssuer>[0],
-      signal: AbortSignal,
-    ) => verifyOAuthTemplateIssuer(version, signal, options),
     revalidate: (
       version: Parameters<typeof revalidateOAuthTokenEndpoint>[0],
       signal: AbortSignal,
     ) => revalidateOAuthTokenEndpoint(version, signal, options),
-    fetchToken: (version: Parameters<typeof fetchOAuthTokenEndpoint>[0], init: RequestInit) =>
-      fetchOAuthTokenEndpoint(version, init, options),
+    fetchToken: (
+      version: Parameters<typeof fetchOAuthTokenEndpoint>[0],
+      request: Parameters<typeof fetchOAuthTokenEndpoint>[1],
+    ) => fetchOAuthTokenEndpoint(version, request, options),
   };
 }
 
@@ -60,6 +57,7 @@ export function fixtureOAuthIssuer(
 }
 
 export interface ControlledTokenRequest {
+  readonly url: string;
   readonly authorization: string | undefined;
   readonly parameters: URLSearchParams;
 }
@@ -73,40 +71,20 @@ export async function controlledOAuthIssuer(t: TestContext) {
     subjectAltName: "DNS:issuer.oauth.test,DNS:token.oauth.test",
   });
   const previous = getCACertificates("default");
-  setDefaultCACertificates([...previous, await readFile(material.caPath, "utf8")]);
+  const trusted = [...previous, await readFile(material.caPath, "utf8")];
+  setDefaultCACertificates(trusted);
   t.after(() => setDefaultCACertificates(previous));
   const requests: ControlledTokenRequest[] = [];
-  let metadataTokenUrl: string | undefined;
-  let metadataCapabilities: Record<string, readonly string[]> = {};
-  let answerToken: (request: ControlledTokenRequest) => Promise<Response> | Response = () =>
+  const discoveryRequests: string[] = [];
+  type Reply = Response | "disconnect";
+  let answerToken: (request: ControlledTokenRequest) => Promise<Reply> | Reply = () =>
     Response.json({ error: "invalid_grant" }, { status: 400 });
   const server = createServer(
     { key: await readFile(material.keyPath), cert: await readFile(material.certPath) },
     async (request, response) => {
       const host = request.headers.host ?? "";
-      if (
-        request.method === "GET" &&
-        host.startsWith("issuer.oauth.test:") &&
-        request.url === "/.well-known/oauth-authorization-server"
-      ) {
-        response.writeHead(200, { "content-type": "application/json" });
-        response.end(
-          JSON.stringify({
-            issuer,
-            authorization_endpoint: authorizationUrl,
-            token_endpoint: metadataTokenUrl ?? tokenUrl,
-            response_types_supported: ["code"],
-            token_endpoint_auth_methods_supported: [
-              "none",
-              "client_secret_basic",
-              "client_secret_post",
-            ],
-            ...metadataCapabilities,
-          }),
-        );
-        return;
-      }
       if (request.method !== "POST") {
+        discoveryRequests.push(request.url ?? "");
         response.writeHead(404).end();
         return;
       }
@@ -115,15 +93,21 @@ export async function controlledOAuthIssuer(t: TestContext) {
         body += chunk.toString();
       }
       const entry = {
+        url: "https://" + host + request.url,
         authorization: request.headers.authorization,
         parameters: new URLSearchParams(body),
       };
       requests.push(entry);
-      if (host !== new URL(tokenUrl).host || request.url !== "/token") {
+      if (host !== new URL(tokenUrl).host || !request.url?.startsWith("/token")) {
         response.writeHead(404).end();
         return;
       }
       const result = await answerToken(entry);
+      if (result === "disconnect") {
+        // The issuer received the entire POST but the caller cannot know whether it succeeded.
+        response.destroy();
+        return;
+      }
       response.writeHead(result.status, Object.fromEntries(result.headers));
       response.end(await result.text());
     },
@@ -158,12 +142,8 @@ export async function controlledOAuthIssuer(t: TestContext) {
     tokenUrl,
     operations,
     requests,
-    setMetadataTokenUrl(value: string | undefined) {
-      metadataTokenUrl = value;
-    },
-    setMetadataCapabilities(value: Record<string, readonly string[]>) {
-      metadataCapabilities = value;
-    },
+    discoveryRequests,
+    trustCertificate: (trust: boolean) => setDefaultCACertificates(trust ? trusted : previous),
     setTokenHandler(handler: typeof answerToken) {
       answerToken = handler;
     },

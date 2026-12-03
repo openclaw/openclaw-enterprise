@@ -11,6 +11,9 @@ contract.
 - For managed model Sources, use OCC TokenService and an OpenShell Sandbox
   registration that exposes native Credential Proxy delivery.
   [Driver selections](../reference/drivers/selection.md#supported-selections)
+- For the development [OpenShell custody preview](../reference/credential-sources/managed-static.md#preview-openshell-custody),
+  give OCC exclusive control of each Workspace. Leave its member list empty and
+  restrict Platform Admin and operator access separately.
 - For native Git, follow [GitHub App setup](repository-credentials.md#set-github-app-access-for-an-openshell-agent).
   TokenService renews the GitHub installation token, and Credential Proxy
   injects it only on requests admitted for the Agent.
