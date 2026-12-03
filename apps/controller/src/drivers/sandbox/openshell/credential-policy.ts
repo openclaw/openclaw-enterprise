@@ -1,4 +1,5 @@
 import {
+  ANY_EXECUTABLE,
   importedPluginDigest,
   bindingUsesHeader,
   DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
@@ -213,7 +214,8 @@ function checkedRequest(request: ExecutableRequest): CheckedRequest {
   const path = selector?.path;
   if (
     (selector?.type !== "http" && selector?.type !== "mcp") ||
-    /[\0*?[\]]/.test(request.binary) ||
+    // A credentialed route may name every executable; any other glob stays refused.
+    (request.binary !== ANY_EXECUTABLE && /[\0*?[\]]/.test(request.binary)) ||
     request.binary.split("/").includes("..") ||
     !/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/i.test(request.host) ||
     !/[a-z]/i.test(request.host) ||
@@ -361,6 +363,10 @@ export function compileOpenShellCredentialPolicy(
     let importedInstall: ReturnType<typeof importedMcpInstall> | undefined;
     for (const request of requests) {
       requireExecutable(request);
+      // Plugin and managed MCP routes stay on the executable of their install.
+      if (plugin && request.binary === ANY_EXECUTABLE) {
+        credentialPolicyFailure();
+      }
       const checked = checkedRequest(request);
       const { method, path, port, protocol } = checked;
       if (binding.consumer.kind === "credential_source") {
