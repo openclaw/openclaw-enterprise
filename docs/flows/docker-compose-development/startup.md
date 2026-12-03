@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: "2026-12-03 21:36"
-last_updated_session: "authoring-run/d297cde1-2a2d-4691-aeb0-72dd622aeb40"
+updated: "2026-12-03 22:58"
+last_updated_session: "authoring-run/b76562d4-4552-4390-b962-45bba5b8e025"
 ---
 
 # Compose development startup
@@ -108,14 +108,14 @@ Docker Compute refuses retained PostgreSQL volumes;
 After migration, bootstrap creates administrators, Installation, IAM, audit,
 service key, and a `provisioning` Namespace. Launchers authenticate before CLI export.
 
-`scripts/dev-up` and `internal/occdev/bootstrap.go:prepareBootstrapCredentials`
-resolve Compose password precedence before preparation. `prepareBootstrapMounts` inspects the
-Compose bootstrap UID and assigns private mount copies before startup. Originals remain host-owned `0600` recovery inputs.
+`scripts/dev-up` resolves password precedence through
+`internal/occdev/bootstrap.go:prepareBootstrapCredentials`.
+`internal/occdev/bootstrap_mounts.go:prepareServiceMounts` inspects reader UID/GID
+and assigns private bootstrap or browser-proxy TLS copies. Originals remain
+host-owned and `0600`.
 Compose projects bootstrap-only copies; Kubernetes-only setup precreates its
 Secret with a random default password before Helm. Migration, API and
-worker receive neither credential. API/worker load committed state after initialization. The
-[bootstrap flow](../local-password-authentication.md) owns credentials, concurrent
-attempts, and failure recovery.
+worker receive neither credential. API/worker load committed state after initialization. See [bootstrap credentials, concurrency and recovery](../local-password-authentication.md).
 
 ### 4. The API admits only local development traffic
 
@@ -265,9 +265,9 @@ and worker sidecar. Discovery checks approved references and profiles. See
 `internal/occdev/up.go:Up`, `internal/occdev/kubernetes.go:writeKubeconfigs`,
 `internal/occdev/openshell.go:prepareOpenShell`.
 
-Compose builds separately before `--no-build` creation or startup.
-`internal/occdev/command.go:invokeComposeCommand` also owns bootstrap build, creation
-and lookup. Podman requires one project container; Docker selects bootstrap.
+`internal/occdev/command.go:invokeComposeCommand` builds readers separately before
+`--no-build` creation. `internal/occdev/bootstrap_mounts.go:composeServiceContainerID`
+requires one matching service: Docker selects the service; Podman filters project JSON labels.
 Builds honor cancellation outside readiness deadlines. On Linux
 and macOS, `internal/occdev/compose_process_unix.go:ownComposeProcessGroup` stops
 and drains provider descendants on cancellation or completion.
@@ -415,6 +415,8 @@ Ambiguity, success and cleanup yield none; stdout is unauthenticated.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-03 22:58: Reconcile service-specific reader ownership and Podman provider draining. (authoring-run/b76562d4-4552-4390-b962-45bba5b8e025 - c4071f43e31dfa0d8e1042cbbb7af28a449dbe92)
 
 - 2026-12-03 21:36: Reconcile rollback verification with the shared cleanup helper and deadlines. (authoring-run/d297cde1-2a2d-4691-aeb0-72dd622aeb40 - 3f0f98a29a5a52b980a7c26e0f20d6d4604fdfc3)
 
