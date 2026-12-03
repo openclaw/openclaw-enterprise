@@ -7420,8 +7420,10 @@ export async function renderAgentDetail(
                       ({ error }) => grantProblemFor(requestFailure(error).status) !== "refused",
                     )!.error,
                   );
-              const sourceIds = grantFailures.map(({ sourceId }) => sourceId).join(", ");
-              directCredentialsSavedNotice = `Direct API credentials saved, but this Agent’s access to ${sourceIds} is not confirmed. ${reason} Deploy checks it again. Select Save direct API credentials to try again.`;
+              const sourceNames = grantFailures
+                .map(({ sourceId }) => directEditor.sourceName(sourceId) ?? sourceId)
+                .join(", ");
+              directCredentialsSavedNotice = `Direct API credentials saved, but this Agent’s access to ${sourceNames} is not confirmed. ${reason} Deploy checks it again. Select Save direct API credentials to try again.`;
               directCredentialsSavedTone = "warning";
             } else {
               directCredentialsSavedNotice =

@@ -1190,7 +1190,7 @@ test("direct API credential saves show the API's conflict and keep a saved list 
       .locator("section.direct-credentials-card")
       .getByText(
         new RegExp(
-          `^Direct API credentials saved, but this Agent’s access to ${reportsSource.id} is not confirmed\\.`,
+          "^Direct API credentials saved, but this Agent’s access to Reports API key is not confirmed\\.",
         ),
       )
       .waitFor();
@@ -1544,7 +1544,7 @@ test("a direct API credential save names every Source whose grant failed and say
   await page
     .locator("section.direct-credentials-card")
     .getByText(
-      `Direct API credentials saved, but this Agent’s access to ${reportsSource.id}, ${archiveSource.id} is not confirmed. The request to grant it was refused; an Installation administrator can grant it. Deploy checks it again. Select Save direct API credentials to try again.`,
+      "Direct API credentials saved, but this Agent’s access to Reports API key, Reports archive key is not confirmed. The request to grant it was refused; an Installation administrator can grant it. Deploy checks it again. Select Save direct API credentials to try again.",
       { exact: true },
     )
     .waitFor();
