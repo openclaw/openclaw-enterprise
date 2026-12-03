@@ -30,7 +30,12 @@ Activation enrolls qualifying existing accounts and reports accounts that cannot
 sign in. Account creation remains available after activation.
 
 A human administrator explicitly attaches the provider's immutable subject to an
-existing OCE account. Attachment keeps its user ID, Principal and grants, advances
+existing OCE account (`POST /api/auth/accounts/:userId/providers/oidc` for
+single-provider OIDC or `POST /api/auth/accounts/:userId/providers/oidc/:providerKey`
+for a named provider under `auth.oidc.providers.<key>`). Each OIDC identity is
+scoped to `(issuer, clientId, subject)` through the derived provider instance ID,
+isolating identities across configured providers even when subjects or issuers
+overlap. Attachment keeps the account's user ID, Principal and grants, advances
 its account version, and invalidates sessions and pending proofs. An identity
 already held by another account returns `409 RESOURCE_CONFLICT`. Email association,
 identity transfer and self-service linking are unsupported. Opt-in
@@ -47,10 +52,14 @@ Repository GitHub credentials remain separate.
 ## Browser callback and audit
 
 `GET /api/auth/providers` returns `google`, `oidc`, `password` and `sessionBinding`.
-When OIDC is configured, `oidcSignIn` supplies its `label` and `authorizationUrl`.
-A same-origin `POST /api/auth/providers/oidc/start` returns `data.url` and a public
-`data.attemptId`, and sets a browser-binding cookie. Google uses the matching
-`google` routes. Callers cannot select callback or return destinations.
+When single-provider OIDC is configured, `oidcSignIn` supplies its `label` and
+`authorizationUrl`; when named providers are configured, `oidcProviders` lists each
+entry's `key`, `route`, `label`, and `authorizationUrl`. A same-origin
+`POST /api/auth/providers/<route>/start` (`oidc` for single-provider or the one
+`legacyCallback: true` provider; `oidc/:providerKey` for other named providers)
+returns `data.url` and a public `data.attemptId`, and sets a browser-binding cookie.
+Google uses the matching `google` routes. Callers cannot select callback or return
+destinations.
 
 The callback consumes a five-minute, browser-bound attempt before exchanging its
 code. Signature, issuer, audience, expiry and nonce checks precede identity lookup.

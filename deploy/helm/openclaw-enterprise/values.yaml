@@ -97,6 +97,11 @@ auth:
     # createAccount.requireVerifiedEmail defaults to true; false permits an absent
     # or false email_verified claim without marking the email as verified.
     # Admission group strings are one exact group; arrays contain exact strings.
+    # Optional multi-provider OIDC map (auth.oidc.providers.<key>, up to 8 providers).
+    # Mutually exclusive with the top-level single-provider fields above; caSecretName
+    # and caSecretKey remain API-wide under auth.oidc. Each named provider requires a
+    # dedicated secretName; at most one provider may set legacyCallback: true.
+    providers: {}
 
 agentNativeAdmin:
   # Agent DNS suffix: at most 214 characters, reserving the per-Agent host prefix.
