@@ -32,6 +32,7 @@ import {
 import { withEnvironment } from "../helpers/environment.ts";
 import { commandPath, writeCommand } from "../helpers/fake-commands.ts";
 import { listen } from "../helpers/listen.ts";
+import { within } from "../helpers/wait-for.ts";
 import {
   registerGitExpiryCase,
   registerInstalledGitTransportCase,
@@ -1741,6 +1742,63 @@ test("smoke API refuses a redirect instead of resending its key", async (t) => {
   assert.deepEqual(requests, []);
 });
 
+for (const responseType of ["chat", "chat_stream"] as const) {
+  test(`smoke API sends ${responseType} only once on HTTP 421`, async (t) => {
+    let requests = 0;
+    const received: string[] = [];
+    const port = await listen(
+      t,
+      createServer((request, response) => {
+        requests += 1;
+        const chunks: Buffer[] = [];
+        request.on("data", (chunk: Buffer) => chunks.push(chunk));
+        request.on("end", () => {
+          received.push(Buffer.concat(chunks).toString("utf8"));
+          response.writeHead(421).end("{}");
+        });
+      }),
+    );
+    const body = {
+      user: "smoke",
+      messages: [{ role: "user", content: "café" }],
+      ...(responseType === "chat_stream" ? { stream: true } : {}),
+    };
+    const api = createApi(`http://127.0.0.1:${port}`, "synthetic-smoke-key");
+    await assert.rejects(
+      api("POST", "/agents/agt_fixture/chat", body, {
+        response: responseType,
+        expectedStatus: 200,
+        signal: AbortSignal.timeout(5_000),
+      }),
+      { actual: 421, expected: 200 },
+    );
+    assert.equal(requests, 1);
+    assert.deepEqual(received, [JSON.stringify(body)]);
+  });
+}
+
+test("smoke API preserves an HTTP chat stream and its request ID", async (t) => {
+  const stream = 'data: {"id":"chatcmpl_fixture"}\n\ndata: [DONE]\n\n';
+  const port = await listen(
+    t,
+    createServer((_request, response) => {
+      response.writeHead(200, {
+        "content-type": "text/event-stream",
+        "x-request-id": "req_fixture",
+      });
+      response.write(stream.slice(0, 8));
+      response.end(stream.slice(8));
+    }),
+  );
+  const result = await createApi(`http://127.0.0.1:${port}`, "synthetic-smoke-key")(
+    "POST",
+    "/agents/agt_fixture/chat",
+    { stream: true },
+    { response: "chat_stream", expectedStatus: 200, signal: AbortSignal.timeout(5_000) },
+  );
+  assert.deepEqual(result, { body: stream, requestId: "req_fixture" });
+});
+
 registerInstalledGitTransportCase();
 
 function virtualClock() {
@@ -1845,6 +1903,71 @@ for (const [name, deployments, agents, expected] of [
     await Promise.allSettled(inFlight);
     const sent = [...deployments.map(() => pairedReads[0]), ...agents.map(() => pairedReads[1])];
     assert.deepEqual(requests.sort(), sent.map((read) => `${read} ${smokeKey}`).sort());
+  });
+}
+
+for (const when of ["before", "during"] as const) {
+  test(`deployment poll handles cancellation ${when} the lost-socket retry`, async (t) => {
+    const parent = new AbortController();
+    const cancelled = new Error("deployment wait cancelled");
+    const deploymentRead = Promise.withResolvers<void>();
+    const retryClosed = Promise.withResolvers<void>();
+    const reads: string[] = [];
+    let agentReads = 0;
+    const send = await controller(t, async (req, res) => {
+      if (req.url === deploymentPath) {
+        res.end(JSON.stringify({ data: succeeded }));
+        return;
+      }
+      // Finish the sibling GET first. Only the Agent GET can report the cancellation.
+      await deploymentRead.promise;
+      agentReads += 1;
+      if (agentReads === 1) {
+        req.socket.destroy();
+        return;
+      }
+      // Hold the retry open. Cancellation must close its socket without a server response.
+      res.once("close", () => retryClosed.resolve());
+      parent.abort(cancelled);
+    });
+    const api: typeof send = async (method, path, body, options) => {
+      reads.push(`${method} ${path}`);
+      try {
+        const reply = await send(method, path, body, options);
+        if (path === deploymentPath) {
+          deploymentRead.resolve();
+        }
+        return reply;
+      } catch (error) {
+        if (when === "before" && path === agentPath) {
+          // The first socket has already failed, but the poll has not chosen to retry.
+          parent.abort(cancelled);
+        }
+        throw error;
+      }
+    };
+    const outcome = waitForDeployment(
+      { namespaceId: "smoke", api },
+      "embedded",
+      revision,
+      "embedded",
+      {
+        signal: parent.signal,
+      },
+    );
+    if (when === "before") {
+      await assert.rejects(within(outcome, "stop before retry", 3_000), /UND_ERR_SOCKET/);
+      assert.deepEqual(reads, pairedReads);
+      assert.equal(agentReads, 1);
+    } else {
+      await assert.rejects(
+        within(outcome, "cancel the outstanding retry", 3_000),
+        (error) => error instanceof Error && error.cause === cancelled,
+      );
+      await within(retryClosed.promise, "close the cancelled retry socket", 3_000);
+      assert.deepEqual(reads, [...pairedReads, pairedReads[1]]);
+      assert.equal(agentReads, 2);
+    }
   });
 }
 
