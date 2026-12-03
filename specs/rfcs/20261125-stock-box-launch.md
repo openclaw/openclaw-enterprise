@@ -8,18 +8,19 @@ author: freeqaz-openai
 
 - **ID:** RFC-20261125-stock-box-launch
 - **Created:** 2026-11-25
-- **Last updated:** 2026-12-01
+- **Last updated:** 2026-12-03
 - **RFC PR:** [#7370](https://github.com/openclaw/openclaw-enterprise/pull/7370)
 - **Implementation:** [Dedicated key #7373](https://github.com/openclaw/openclaw-enterprise/pull/7373), [AMD64 stock launch #7721](https://github.com/openclaw/openclaw-enterprise/pull/7721)
 - **Implementation plan:** [Strands Box #6505](https://github.com/openclaw/openclaw-enterprise/pull/6505)
 
 ## Summary
 
-Let one tenant on an isolated Kubernetes cluster run a dedicated Codex Agent
-with stock Box 0.3.3 and a dedicated OpenAI API key. Users get chat access.
-Every Agent process can use the approved inference route. None may read the key.
-The pilot requires a Pod Security exemption for the trusted Box launcher and
-restores sensitive path protections before starting the Agent.
+Let one dedicated Kubernetes tenant run a Codex Agent with stock Box 0.3.3
+and a dedicated OpenAI API key. Users get chat access. Every Agent process can
+use the approved inference route. None may read the key. Preserve the isolated
+cluster path with its RuntimeClass exemption. Add an optional guarded admission
+path for a dedicated Amazon EKS tenant where that exemption is unavailable. Both
+paths restore sensitive path protections before starting the Agent.
 
 ## Motivation
 
@@ -85,7 +86,8 @@ rejects `Unmasked` before Box starts, even with a private user namespace.
 Relaxing an OCE startup check cannot change admission or remove the
 [Linux mount constraint](https://www.kubernetes.dev/resources/keps/4265/#motivation).
 
-Keep tenant labels Restricted. Install the cluster-wide validating policy
+On an isolated cluster with an operator-managed exemption, keep tenant labels
+Restricted. Install the cluster-wide validating policy
 and deny binding before exempting the `oce-strands-box` RuntimeClass.
 The [exemption](https://kubernetes.io/docs/concepts/security/pod-security-admission/#exemptions)
 skips **all** Pod Security checks for that class across the cluster.
@@ -94,6 +96,25 @@ tenant, image and launcher, enforce the remaining Restricted controls and
 cover updates and ephemeral containers. Only trusted operators may change
 the guard, class, admission configuration or node profiles. Remove the
 exemption before removing the guard.
+
+For a dedicated Amazon EKS tenant without that exemption, offer an explicit
+opt-in only on a qualified Kubernetes version. Use Baseline enforcement
+for this tenant and keep Restricted warnings and audit. Before changing enforcement,
+activate independent fail-closed admission protection for every Pod in the
+exact tenant, including Pods with no RuntimeClass. Ordinary Pods must satisfy
+Restricted or be refused. The approved stock Pod may depart from Restricted
+only through `procMount: Unmasked` on its trusted `box-workload` container.
+Enforce every other Restricted control and retain the stock guard on the
+creator, class, image, launcher and profiles. Cover init containers, updates,
+ephemeral containers and resize. Other tenants retain their admission settings.
+
+Only trusted operators may change the tenant identity, labels or admission
+protection. The alternative must refuse unsupported versions, missing or lost
+protection, and a recreated tenant until it is independently qualified. Do not
+permit protection to disappear while Baseline enforcement remains active. For
+teardown, block new launches, stop the workloads, restore and verify Restricted,
+then remove the independent protection. Verify the admitted Pod and rejected
+alternatives on the actual API server as part of AC-1 through AC-4.
 
 ### Who can control the workload
 
@@ -149,6 +170,7 @@ Pin the opt-in launcher and dedicated-key mode to the revision. Admit
 `kubernetes.io/arch: amd64` only when `kubernetes.stockLauncher` is configured;
 render `/usr/lib/x86_64-linux-gnu` (without `/usr/lib64`) as the Box executable
 library grant on `amd64`, and keep the container-agent receiver path ARM64-only.
+Select the admission path explicitly for the designated stock tenant.
 Preserve existing receiver identities. Keep listener and workspace credentials
 separate.
 
@@ -175,6 +197,11 @@ enabling a real key on that architecture.
 - **AC-3 · Admission.** As an untrusted caller, verify denial of workload and
   template creation or changes, mounted input changes, admission mutation,
   class use, exec and debug access. Reject other departures from Restricted.
+  For EKS admission tests, use a caller already authorized to submit the test
+  Pods. Verify the approved launcher passes. Check the expected decision for
+  a compliant ordinary Pod and reject violations without a class, in init
+  containers, on updates, in ephemeral containers and on resize. Verify safe
+  refusal and recovery if protection is unavailable or the tenant is recreated.
 - **AC-4 · Retirement.** Refuse a replacement using an old receipt. Confirm
   Stop removes access, rotation works on a new revision and existing receiver
   installations retain their defaults.
@@ -185,5 +212,7 @@ Earlier [#7373](https://github.com/openclaw/openclaw-enterprise/pull/7373)
 builds on **0.3.1** completed a controlled turn, blocked replacement, checked
 17 kernel paths and denied 13 altered Pod requests. Receiver adoption used
 in-memory transport. Repeat AC-1–4 on **0.3.3** for each target architecture
-(`arm64` and `amd64`) against its reviewed node profiles. Live OpenAI inference,
-production upgrades and other node images remain unverified.
+(`arm64` and `amd64`) against its reviewed node profiles and selected admission
+path. The EKS alternative needs actual API-server and installed Agent proof.
+Live OpenAI inference, production upgrades and other node images remain
+unverified.
