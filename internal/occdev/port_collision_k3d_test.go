@@ -112,7 +112,8 @@ func composeAPIPortCollisionFixture(t *testing.T, shellAPI, renderedAPI, kuberne
 	}
 	for _, extra := range extraCases {
 		for name, cases := range extra {
-			scripts[name] += cases
+			// Scenario responses take precedence over the generic preflight fallback.
+			scripts[name] = cases + scripts[name]
 		}
 	}
 	commands := fakeProfileCommands(t, scripts)
