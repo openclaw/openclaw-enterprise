@@ -5064,7 +5064,7 @@ test("OpenShell direct credential_source policy enforces HEAD deny_rules, wildca
   );
 });
 
-test("OpenShell credentialed routes accept the any-executable path and refuse it on L4, Plugin routes and other globs", () => {
+test("OpenShell credentialed routes accept the any-executable path on direct, model and repository bindings; Plugin routes and other globs are refused, and an L4 rule may not overlap a credentialed route", () => {
   const directBinding = {
     bindingRef: "credential_source:cs_direct_any",
     sourceRef: {
@@ -5098,39 +5098,42 @@ test("OpenShell credentialed routes accept the any-executable path and refuse it
       },
     ],
   });
+  const render = (policy: ReturnType<typeof policyWith>) => {
+    const revision = {
+      ...completeSandboxRevision({
+        id: "rev_direct_any",
+        namespaceId: namespace.id,
+        agentId: "agent_direct_any",
+        sandboxDriverId: "sandbox",
+        harness: { id: "codex", mode: "dedicated", version: "1", configuration: {} },
+      }),
+      executionAdmission: { version: 8 as const, mode: "standalone" as const },
+      sandboxPolicy: {
+        driverId: "sandbox",
+        implementation: "openshell",
+        version: 1,
+        defaults: {},
+        additions: [],
+      },
+      credentialDeployment: {
+        ...policy,
+        driver: { id: "sandbox", implementation: "openshell", configurationId: "a".repeat(64) },
+        proxyDriverId: "sandbox",
+      },
+    };
+    return stagedCredentialPolicies(
+      { version: 1, network_policies: {} },
+      revision,
+      revision.sandboxPolicy,
+    ).admitted;
+  };
   const anyRoute = route(ANY_EXECUTABLE);
   const compiled = compileOpenShellCredentialPolicy(policyWith([anyRoute]));
   assert.deepEqual(
     compiled.credentialRoutes.map(({ binary }) => binary),
     [ANY_EXECUTABLE],
   );
-  const revision = {
-    ...completeSandboxRevision({
-      id: "rev_direct_any",
-      namespaceId: namespace.id,
-      agentId: "agent_direct_any",
-      sandboxDriverId: "sandbox",
-      harness: { id: "codex", mode: "dedicated", version: "1", configuration: {} },
-    }),
-    executionAdmission: { version: 8 as const, mode: "standalone" as const },
-    sandboxPolicy: {
-      driverId: "sandbox",
-      implementation: "openshell",
-      version: 1,
-      defaults: {},
-      additions: [],
-    },
-    credentialDeployment: {
-      ...policyWith([anyRoute]),
-      driver: { id: "sandbox", implementation: "openshell", configurationId: "a".repeat(64) },
-      proxyDriverId: "sandbox",
-    },
-  };
-  const { admitted } = stagedCredentialPolicies(
-    { version: 1, network_policies: {} },
-    revision,
-    revision.sandboxPolicy,
-  );
+  const admitted = render(policyWith([anyRoute]));
   const rules = Object.values(record(admitted.network_policies)).map(record);
   assert.equal(rules.length, 1);
   assert.deepEqual(rules[0]!.binaries, [{ path: "/**" }]);
@@ -5164,18 +5167,56 @@ test("OpenShell credentialed routes accept the any-executable path and refuse it
   for (const binary of ["/usr/bin/*", "/usr/**", "/usr/bin/cur?", "/usr/bin/[c]url", "/**/curl"]) {
     refused(policyWith([route(binary)]), binary);
   }
-  // A plain L4 rule for every executable on the credentialed host cannot stand beside the route.
-  refused(
-    policyWith(
-      [anyRoute],
-      [
-        anyRoute,
-        { binary: ANY_EXECUTABLE, host: "reports.example.com", ports: [{ from: 443, to: 443 }] },
-      ],
-    ),
-    "L4",
+  // The compile decides by the shape of the rule, not by the consumer kind: a model or
+  // repository route naming every executable compiles too. Before the model and repository
+  // routes render it themselves, admission produces such a model route only from an
+  // Installation ceiling entry and a saved Agent rule that both name it for the model host.
+  const modelAny = { ...request, binary: ANY_EXECUTABLE } satisfies DeploymentRequestMatch;
+  const modelPolicy = policyWith([modelAny], undefined, binding);
+  assert.deepEqual(
+    compileOpenShellCredentialPolicy(modelPolicy).credentialRoutes.map(({ binary }) => binary),
+    [ANY_EXECUTABLE],
   );
-  // Plugin routes, REST or managed MCP, keep their install's executable.
+  const modelRules = Object.values(record(render(modelPolicy).network_policies)).map(record);
+  assert.equal(modelRules.length, 1);
+  assert.deepEqual(modelRules[0]!.binaries, [{ path: "/**" }]);
+  assert.equal(record((modelRules[0]!.endpoints as Wire[])[0]).host, request.host);
+  const repositoryBinding = {
+    bindingRef: "repository",
+    sourceRef: { kind: "credential_source" as const, id: "cs_repo_any", namespaceId: namespace.id },
+    consumer: { kind: "repository" as const },
+    projection: { environment: "GITHUB_TOKEN" },
+  };
+  const repositoryAny: DeploymentRequestMatch = {
+    binary: ANY_EXECUTABLE,
+    host: "github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http", method: "GET", path: "/fixture/write.git/info/refs" },
+  };
+  // The selected Proxy renders repository routes from this compiled route; the Sandbox
+  // render leaves them to it.
+  assert.deepEqual(
+    compileOpenShellCredentialPolicy(
+      policyWith([repositoryAny], undefined, repositoryBinding),
+    ).credentialRoutes.map(({ binary, binding }) => [binding.consumer.kind, binary]),
+    [["repository", ANY_EXECUTABLE]],
+  );
+  // An L4 rule is refused when it overlaps a credentialed route, whatever its executable;
+  // the any-executable path on an L4 rule elsewhere is not refused by this compile.
+  const l4 = (binary: string, host = "reports.example.com"): DeploymentRequestMatch => ({
+    binary,
+    host,
+    ports: [{ from: 443, to: 443 }],
+  });
+  refused(policyWith([anyRoute], [anyRoute, l4(ANY_EXECUTABLE)]), "L4 every process, same host");
+  refused(policyWith([anyRoute], [anyRoute, l4("/usr/bin/curl")]), "L4 one executable, same host");
+  assert.doesNotThrow(() =>
+    compileOpenShellCredentialPolicy(
+      policyWith([anyRoute], [anyRoute, l4(ANY_EXECUTABLE, "other.example.com")]),
+    ),
+  );
+  // Plugin routes keep their install's executable. A managed MCP route is already refused by
+  // the install's executable check; the Plugin refusal is what stops a Plugin REST route.
   const slack = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.0");
   assert.ok(slack);
   const pluginBinding = {
