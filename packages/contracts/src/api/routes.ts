@@ -792,7 +792,8 @@ export const occApiRoutes = [
     iamAction: "administer",
     resourceKind: "installation",
     authorizationTarget: "installation",
-    summary: "Set Installation limits and Namespace assignments for selected repositories",
+    summary:
+      "Edit Namespace grants for a Client or separately restrict repositories across Clients",
     tags: ["Connections"],
     schema: {
       querystring: EmptyQuery,

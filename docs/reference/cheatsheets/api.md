@@ -238,7 +238,7 @@
 - [`createCredentialClient`](../api.md#post-credentialclients): Register an OAuth or GitHub App credential client.
 - [`updateConnectionTemplate`](../api.md#patch-connectiontemplatesconnectiontemplateid): Rename a connection template or create a version with updated settings.
 - [`updateGitHubAppInstallations`](../api.md#put-credentialclientscredentialclientidgithubappinstallations): Replace approved installations for a GitHub App Client.
-- [`updateGitHubAppRepositories`](../api.md#put-credentialclientscredentialclientidgithubappinstallationsinstallationidrepositories): Set Installation limits and Namespace assignments for selected repositories.
+- [`updateGitHubAppRepositories`](../api.md#put-credentialclientscredentialclientidgithubappinstallationsinstallationidrepositories): Edit Namespace grants for a Client or separately restrict repositories across Clients.
 - [`discoverConnectionTemplate`](../api.md#post-connectiontemplatesdiscover): Read public MCP resource and authorization server metadata.
 - [`previewGitHubApp`](../api.md#post-credentialclientsgithubapppreview): Verify a GitHub App and list installations before storing its key.
 - [`rotateCredentialClient`](../api.md#post-credentialclientscredentialclientidrotate): Rotate credential client private material.

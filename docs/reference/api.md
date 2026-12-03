@@ -1534,7 +1534,7 @@ Example response
 | [`GET /credential-clients/{credentialClientId}/github-app/installations`](#get-credentialclientscredentialclientidgithubappinstallations) | Review GitHub installations for a registered App |
 | [`PUT /credential-clients/{credentialClientId}/github-app/installations`](#put-credentialclientscredentialclientidgithubappinstallations) | Replace approved installations for a GitHub App Client |
 | [`GET /credential-clients/{credentialClientId}/github-app/installations/{installationId}/repositories`](#get-credentialclientscredentialclientidgithubappinstallationsinstallationidrepositories) | Review available repositories and saved access for a GitHub installation |
-| [`PUT /credential-clients/{credentialClientId}/github-app/installations/{installationId}/repositories`](#put-credentialclientscredentialclientidgithubappinstallationsinstallationidrepositories) | Set Installation limits and Namespace assignments for selected repositories |
+| [`PUT /credential-clients/{credentialClientId}/github-app/installations/{installationId}/repositories`](#put-credentialclientscredentialclientidgithubappinstallationsinstallationidrepositories) | Edit Namespace grants for a Client or separately restrict repositories across Clients |
 | [`POST /credential-clients/{credentialClientId}/rotate`](#post-credentialclientscredentialclientidrotate) | Rotate credential client private material |
 | [`GET /namespaces/{namespaceId}/connection-templates`](#get-namespacesnamespaceidconnectiontemplates) | List connection templates available in this Namespace |
 | [`POST /namespaces/{namespaceId}/connections`](#post-namespacesnamespaceidconnections) | Start consent for a reusable account in this Namespace |
@@ -2918,8 +2918,8 @@ Review available repositories and saved access for a GitHub installation
 | `data.installation.permissions` | `object<string, string>` | Yes | — |
 | `data.installation.suspended` | `boolean` | Yes | — |
 | `data.installation.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.limits` | `array<object>` | Yes | — |
-| `data.limits[].access` | `"read" or "write"` | Yes | — |
+| `data.limits` | `array<object>` | Yes | Saved grants for this Client and GitHub installation, with any applicable OCE Installation maximum. An absent maximum adds no restriction. An explicit none blocks all grants. |
+| `data.limits[].installationLimit` | `"none" or "read" or "write"` | No | — |
 | `data.limits[].namespaces` | `array<object>` | Yes | max items: 128 |
 | `data.limits[].namespaces[].access` | `"read" or "write"` | Yes | — |
 | `data.limits[].namespaces[].apiLimits` | `object` | No | — |
@@ -2952,7 +2952,6 @@ Example response
     },
     "limits": [
       {
-        "access": "read",
         "namespaces": [
           {
             "access": "read",
@@ -2981,7 +2980,7 @@ Example response
 
 <span id="put-credentialclientscredentialclientidgithubappinstallationsinstallationidrepositories"></span>
 
-Set Installation limits and Namespace assignments for selected repositories
+Edit Namespace grants for a Client or separately restrict repositories across Clients
 
 **Operation ID:** `updateGitHubAppRepositories`
 
@@ -3004,25 +3003,13 @@ Set Installation limits and Namespace assignments for selected repositories
 
 **Content type:** `application/json`
 
-| Field | Type | Required | Constraints |
-| --- | --- | --- | --- |
-| `changes` | `array<object>` | Yes | min items: 1; max items: 1000; For each listed repository, set the OCE Installation limit and replace the Namespace assignments for this Client and GitHub account. Removing the limit clears assignments across all Clients. Reductions can withdraw access from deployed Agents. |
-| `changes[].access` | `"none" or "read" or "write"` | Yes | — |
-| `changes[].namespaces` | `array<object>` | Yes | max items: 128 |
-| `changes[].namespaces[].access` | `"read" or "write"` | Yes | — |
-| `changes[].namespaces[].apiLimits` | `object` | No | — |
-| `changes[].namespaces[].apiLimits.pull_requests` | `"write"` | Yes | — |
-| `changes[].namespaces[].namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `changes[].repository` | `string` | Yes | min length: 3; max length: 140 |
-| `changes[].repositoryId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
-| `version` | `string (uuid)` | Yes | Administrators send this policy version when saving approvals. Reload after a conflict. Agent editors use the separate review value for each repository. |
+Schema: `object or object`.
 
 Example request
 ```json
 {
   "changes": [
     {
-      "access": "read",
       "namespaces": [
         {
           "access": "read",
