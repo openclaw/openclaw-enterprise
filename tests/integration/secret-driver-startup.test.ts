@@ -15,7 +15,7 @@ import {
   KubernetesSecretDriver,
   SecretBackendUnavailableError,
 } from "../../apps/controller/src/drivers/secret/kubernetes/index.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { createSystemClock } from "../../apps/controller/src/drivers/repo/access/clock.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import {

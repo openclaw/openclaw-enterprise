@@ -9,7 +9,7 @@ import {
   type RepositoryGitRecipient,
 } from "../../packages/contracts/src/index.ts";
 import { ObservedHookPreview } from "../../apps/controller/src/drivers/egress-proxy/openshell-request-hook-preview.ts";
-import type { OpenShellOnlineHttpRequest } from "../../apps/controller/src/drivers/sandbox/openshell-middleware/openshell-online-authority.ts";
+import type { OpenShellOnlineHttpRequest } from "../../apps/controller/src/backends/openshell/supervisor-middleware/online-authority.ts";
 import type { OpenShellPreparedGitInstalled } from "../../apps/controller/src/drivers/egress-proxy/openshell-prepared-git-provider.ts";
 
 const mode = "request-hook-observed";

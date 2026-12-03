@@ -6,10 +6,10 @@ import { createServer as createTcpServer, Socket } from "node:net";
 import { Writable } from "node:stream";
 import test, { type TestContext } from "node:test";
 import type { TLSSocket } from "node:tls";
-import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
-import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
-import { OpenShellGateway } from "../../apps/controller/src/backends/openshell.ts";
-import { OpenShellServiceTransportError } from "../../apps/controller/src/drivers/sandbox/openshell-service-transport.ts";
+import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
+import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
+import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/backend.ts";
+import { OpenShellServiceTransportError } from "../../apps/controller/src/backends/openshell/service-transport.ts";
 import type {
   AgentRevision,
   SandboxHarnessStatusContext,

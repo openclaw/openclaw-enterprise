@@ -31,7 +31,7 @@ import {
   type ControllerOptions,
 } from "../../packages/occ/src/index.ts";
 import { resolveApprovedHarness } from "../../apps/controller/src/composition/production-harness.ts";
-import { openShellLogDecisions } from "../../apps/controller/src/drivers/sandbox/openshell-log-decisions.ts";
+import { openShellLogDecisions } from "../../apps/controller/src/drivers/sandbox/openshell/log-decisions.ts";
 import { createControllerApp, type ControllerAppOptions } from "../../apps/controller/src/index.ts";
 import {
   authenticatedHeaders,

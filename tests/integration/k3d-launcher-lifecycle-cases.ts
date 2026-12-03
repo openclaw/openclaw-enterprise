@@ -1,9 +1,51 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import test from "node:test";
+
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
-import { runLauncher } from "./k3d-launcher-fixture.ts";
+import { repositoryRoot, runLauncher } from "./k3d-launcher-fixture.ts";
 
 export function registerLauncherLifecycleCases() {
+  test("k3d demo runs all teardown even when the state path cannot be removed", async (context) => {
+    const root = await temporaryDirectory(context, "oce-k3d-demo-teardown-");
+    const state = join(root, "demo.json");
+    // Run the unchanged demo entry point with a topology that registers cleanup before setup fails.
+    await mkdir(join(root, "scripts"));
+    await copyFile(join(repositoryRoot, "scripts/k3d-demo.ts"), join(root, "scripts/k3d-demo.ts"));
+    await mkdir(join(root, "tests/helpers"), { recursive: true });
+    await writeFile(
+      join(root, "tests/helpers/harness-topology-k3d-real.mjs"),
+      `import { writeFile } from "node:fs/promises";
+export async function arrangeProductionTopology(context) {
+  context.after(() => { throw new Error("first cleanup failed"); });
+  context.after(() => writeFile("last-cleanup", "ran"));
+  throw new Error("demo setup failed");
+}
+export function assertActualModelTurn() { throw new Error("unexpected model turn"); }
+`,
+    );
+    // A directory at the state path makes the real non-recursive rm fail. Its contents must survive.
+    await mkdir(state);
+    await writeFile(join(state, "keep"), "untouched");
+
+    const result = spawnSync(process.execPath, ["scripts/k3d-demo.ts"], {
+      cwd: root,
+      env: { OCC_K3D_DEMO_STATE: state },
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+
+    assert.equal(result.status, 1, result.stderr);
+    assert.equal(await readFile(join(root, "last-cleanup"), "utf8"), "ran");
+    assert.equal(await readFile(join(state, "keep"), "utf8"), "untouched");
+    assert.match(result.stderr, /demo setup failed/);
+    assert.match(result.stderr, /ERR_FS_EISDIR/);
+    assert.match(result.stderr, /first cleanup failed/);
+    assert.doesNotMatch(result.stdout, /demo resources and port-forwards were removed/);
+  });
+
   test("k3d reset does not require a model credential", async (context) => {
     const output = await runLauncher(context, "docker", ["reset"], { apiKey: "" });
     assert.match(output, /test state reset; cluster and images preserved/);

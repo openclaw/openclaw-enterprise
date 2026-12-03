@@ -20,7 +20,7 @@ import {
   shutdownWireServer,
   boundPort,
 } from "./openshell-gateway-wire-fixture.ts";
-import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 
 export function registerOutagesCases(): void {
   test("OpenShell client retries setup after a failed first connection", async (t) => {
