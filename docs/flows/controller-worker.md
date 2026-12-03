@@ -15,14 +15,13 @@ See the [controller reference](../reference/controller.md) and
 
 ## Entry Points
 
-- Trigger: Compose or Helm starts `apps/controller/src/worker.mjs`; an
-  authenticated API mutation commits Namespace, Agent lifecycle, or Agent revision work.
+- Trigger: Compose or Helm starts `apps/controller/src/worker.mjs`.
+  Authenticated API mutations enqueue Namespace and Agent work.
 - Source: `apps/controller/src/worker-startup.ts:startWorker`,
   `apps/controller/src/worker.ts:ControllerWorker.start`, and
   `packages/occ/src/state/postgres-state.ts:operations.append`.
-- Assumptions: The initialized database contains the singleton Installation; the
-  API and worker share its application role and selected Drivers. Production
-  supplies trusted Installation YAML.
+- Assumptions: The database holds the Installation. API and worker share its
+  application role and Drivers. Production supplies trusted Installation YAML.
 
 ## Flow
 
@@ -63,13 +62,12 @@ graph TD
 `apps/controller/src/worker-startup.ts:startWorker`,
 `apps/controller/src/worker.ts:ControllerWorker.start`
 
-`worker.mjs` calls [`startWorker`](../../apps/controller/src/worker-startup.ts), which validates configuration,
-removes stale readiness, and constructs `ControllerWorker` with an
-application-role pool. Development without `OCC_CONFIG_PATH` preflights Docker;
-production requires explicit configuration.
+`startWorker` validates settings, clears stale readiness and creates `ControllerWorker`
+with an application-role pool. Development without `OCC_CONFIG_PATH` preflights
+Docker. Production requires explicit configuration.
 
-`start()` loads the Installation, validates IAM, attaches lifecycle hooks, and
-preflights Compute before `worker.started`. Unsupported selections stop startup.
+`start()` loads the Installation, validates IAM, attaches lifecycle hooks and
+checks Compute support before `worker.started`. Unsupported selections abort.
 
 `packages/occ/src/state/postgres-metrics.ts:PostgresMetricsSnapshot.collect`
 reads lifecycle and backlog metrics without runtime probes. The

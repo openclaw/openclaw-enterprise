@@ -105,7 +105,9 @@ export function registerStartupDiagnosticsCases({
         }),
       },
     });
-    assert.ok(drivers?.privateGatewayRuntimeAudit);
+    assert.ok(drivers);
+    const { privateGatewayRuntimeAudit } = drivers;
+    assert.ok(privateGatewayRuntimeAudit);
 
     // This socket does not exist. Cases that pass the guard reach PostgreSQL
     // connection setup and fail before any database session or Azure token request.
@@ -125,7 +127,7 @@ export function registerStartupDiagnosticsCases({
               databaseUrl,
               authSecret: "startup-test-auth-secret-with-at-least-32-characters",
               authBaseURL: "https://console.example.test",
-              privateGatewayRuntimeAudit: drivers.privateGatewayRuntimeAudit,
+              privateGatewayRuntimeAudit,
               controlPlaneAuditEnabled: true,
               ...(poolMax === undefined ? {} : { poolMax }),
               ...(exporterEnabled ? { openShellAuditHeaders: "Authorization=Bearer fixture" } : {}),
