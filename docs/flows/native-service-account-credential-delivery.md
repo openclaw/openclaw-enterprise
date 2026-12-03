@@ -1,7 +1,7 @@
 ---
 created: 2026-08-24
-updated: 2026-11-22
-last_updated_session: authoring-run/65ea33a1-3a10-4bd1-b35f-421997b57a4e
+updated: 2026-12-03
+last_updated_session: authoring-run/b2f6c370-5c3f-4797-ad55-035eed2d6cbd
 ---
 
 # Harness Authentication Binding Flow
@@ -213,7 +213,12 @@ schedules the second, after a one-second timer, timed out at the smaller of
 Embedded OpenClaw consumes the selected provider's native API key and runs one native
 primary-model probe during actual gateway startup, with tools and fallback
 disabled; its 256-token output cap lets reasoning models answer within the
-15-second timeout. Initial and replacement deployments use the same path; their `Recreate`
+15-second timeout. If the Kubernetes Gateway cannot create the temporary probe
+directory, it stays unready and reports `MODEL_PROBE_FAILED` with cause
+`WRAPPER_ERROR` before it contacts the provider. The diagnostic omits the path
+and filesystem error.
+
+Initial and replacement deployments use the same path; their `Recreate`
 activation can stop the serving gateway before the new
 process validates credentials, so a failure leaves the Agent unavailable until
 repair and restart or a new deployment, with no automatic rollback.
@@ -290,6 +295,8 @@ admitted requests. Recovery requires an authorized model binding. See
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-03 08:47: Document the embedded Gateway's response when it cannot create the probe directory. (authoring-run/b2f6c370-5c3f-4797-ad55-035eed2d6cbd - 637ad46e5547832515bdcfee75655fc424e86009)
 
 - 2026-11-22 10:23: Describe managed Source deployment through credential admission. (authoring-run/65ea33a1-3a10-4bd1-b35f-421997b57a4e - 6747afc21)
 

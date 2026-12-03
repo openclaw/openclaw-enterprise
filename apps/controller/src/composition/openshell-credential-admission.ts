@@ -12,8 +12,8 @@ import {
   type ResolveStagedRepositoryBinding,
 } from "@openclaw-enterprise/occ";
 
-import { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/openshell.ts";
-import { openShellRepositoryCredentialRequests } from "../drivers/credential-proxy/openshell-repository-policy.ts";
+import { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/openshell/driver.ts";
+import { openShellRepositoryCredentialRequests } from "../drivers/credential-proxy/openshell/repository-policy.ts";
 import {
   repositoryGitRestOperations,
   restrictRepositoryPullRequestCreation,
@@ -26,9 +26,9 @@ import {
   resolveSelectedRepositoryScope,
   type GitHubRepositoryRegistry,
 } from "../drivers/repo/github/access/registry.ts";
-import { OpenShellSandboxDriver } from "../drivers/sandbox/openshell.ts";
-import { compileOpenShellCredentialPolicy } from "../drivers/sandbox/openshell-credential-policy.ts";
-import { openShellRepositoryMetadataRequest } from "../drivers/sandbox/openshell-git-network-policy.ts";
+import { OpenShellSandboxDriver } from "../drivers/sandbox/openshell/driver.ts";
+import { compileOpenShellCredentialPolicy } from "../drivers/sandbox/openshell/credential-policy.ts";
+import { openShellRepositoryMetadataRequest } from "../drivers/sandbox/openshell/git-network-policy.ts";
 import { isGitHubAppSourceScopeCurrent } from "../drivers/token-service/github-app-source.ts";
 
 function templateAllowsRouteMethod(

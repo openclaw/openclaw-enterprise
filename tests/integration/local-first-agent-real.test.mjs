@@ -52,7 +52,7 @@ import {
   sampleFirstAgentCapacity,
 } from "../helpers/local-first-agent-profile.ts";
 import { waitUntil } from "../helpers/wait-for.ts";
-import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { verifyFirstAgentSandboxPolicy } from "../helpers/first-agent-sandbox-policy.ts";
 import { registerNativeTerminalFailureCases } from "./local-first-agent-native-failure-cases.ts";
 

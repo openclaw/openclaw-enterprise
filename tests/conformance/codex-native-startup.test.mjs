@@ -11,12 +11,12 @@ import {
   RUNTIME_WRAPPER_COMMAND,
 } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import { nodeProgramArguments } from "../../apps/controller/src/drivers/compute/node-program.ts";
-import { sandboxCommand } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+import { sandboxCommand } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import {
   STAGED_HARNESS_ACTIVATE,
   STAGED_HARNESS_PREPARE,
   stagedHarnessSupervisor,
-} from "../../apps/controller/src/drivers/sandbox/openshell-staged-harness.ts";
+} from "../../apps/controller/src/drivers/sandbox/openshell/staged-harness.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { waitUntil } from "../helpers/wait-for.ts";
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
