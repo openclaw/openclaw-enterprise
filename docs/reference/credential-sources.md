@@ -88,7 +88,7 @@ follow [account recovery](credential-sources/openshell.md#if-enrollment-stops).
 
 An associated Source reports `connectionTemplateId`. For Template-based OAuth, `OAuthCredentialSource.consent` records the original Template version, OAuth client, principal and scopes. A successful Codex device login creates a `builtin_codex` Source with trusted account metadata and the fixed issuer/client preset. It needs no Template. Both kinds expose only nonsecret metadata.
 
-In a list, each associated Source also reports `directCapable`: `true` when its Template passes the checks for a [direct binding](#bind-a-source-to-an-agent), `false` when such a binding would be refused with 409. Saving still checks `operate` on the Source.
+In a list, each associated Source also reports `directCapable`, the result of list-time checks for a [direct binding](#bind-a-source-to-an-agent): the Source is `ready`, the selected TokenService instance owns it, and its Template (with active consent, for OAuth) qualifies. It is not an error contract for saving. Saving the Agent separately checks `operate` on each Source and validates each binding: for example, a Source that is not `ready` answers 404, and an unavailable TokenService owner answers 503.
 
 ## Bind a source to an Agent
 

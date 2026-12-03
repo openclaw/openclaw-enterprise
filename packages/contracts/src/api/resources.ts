@@ -854,7 +854,7 @@ export const OAuthSourceConsentSchema = Type.Union([
 const DirectCapable = Type.Optional(
   Type.Boolean({
     description:
-      "Present in list results for a Source with a Connection Template. `true` when the Source can be attached to an Agent as a direct API credential today; `false` when saving such an attachment would be refused because of the Source's Template (for example MCP discovery, OAuth without methods on every destination, or a destination not on port 443). Saving the Agent still checks `operate` permission on the Source.",
+      "Present in list results for a Source with a Connection Template: the result of list-time checks for a direct API credential binding. `true` when the Source is ready, the selected TokenService instance owns it, and its Template (with active consent, for OAuth) qualifies; `false` otherwise (for example MCP discovery, OAuth without methods on every destination, or a destination not on port 443). It is not an error contract for saving: saving the Agent separately checks `operate` permission on each Source and validates each binding.",
   }),
 );
 
