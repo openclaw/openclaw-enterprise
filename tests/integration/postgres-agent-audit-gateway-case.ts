@@ -830,6 +830,7 @@ export async function checkGatewayAudit(
   });
   await checkSandboxAudit(
     app,
+    pool,
     state,
     { ...revision, id: replacementId },
     replacement,

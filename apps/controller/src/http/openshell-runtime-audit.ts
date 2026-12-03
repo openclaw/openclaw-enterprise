@@ -37,6 +37,13 @@ export function registerOpenShellRuntimeAudit(
     readonly sandboxId?: string | undefined;
   }) => app.log.warn({ event: "openshell_audit.batch_rejected", ...fields });
   privateApp.register(async (receiver) => {
+    receiver.addHook("onError", async (_request, _reply, error) => {
+      // The body parser rejects these requests before the batch handler runs.
+      if (error.code?.startsWith("FST_ERR_CTP_")) {
+        const { status, code } = requestFailure(error);
+        rejected({ status, reason: code });
+      }
+    });
     receiver.removeAllContentTypeParsers();
     receiver.addContentTypeParser(
       protobuf,

@@ -11,6 +11,7 @@ import {
   appendReceiptAuthorization,
   type PostgresPlatformState,
 } from "../../packages/occ/src/index.ts";
+import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
 
 type App = Parameters<typeof startGatewayRuntimeAuditListener>[0];
 
@@ -202,6 +203,7 @@ function recordEntry(
 
 export async function checkSandboxAudit(
   app: App,
+  pool: pg.Pool,
   state: PostgresPlatformState,
   revision: AgentRevision,
   credential: {
@@ -267,16 +269,6 @@ export async function checkSandboxAudit(
     payload: Buffer.alloc(128 * 1024),
   });
   assert.equal(publicAboveDefaultLimit.statusCode, 413);
-  const publicOversized = await app.inject({
-    method: "POST",
-    url: route,
-    headers: {
-      "content-type": "application/x-protobuf",
-      authorization: `Bearer ${token}`,
-    },
-    payload: Buffer.alloc(OPENSHELL_AUDIT_BYTES + 64),
-  });
-  assert.equal(publicOversized.statusCode, 413);
 
   // The exporter cannot pick an owner. Accepted, unrelated traffic produces no Agent row.
   assert.equal(await send(deny), 200);
@@ -299,6 +291,14 @@ export async function checkSandboxAudit(
   warned({ status: 400, reason: "invalid_record", records: 1, sandboxId });
   assert.equal(await send(Buffer.from([0xff])), 400);
   warned({ status: 400, reason: "undecodable" });
+  // Fastify refuses an oversized private payload before the decoder. The loss
+  // warning must still be visible without logging that payload.
+  assert.equal(await send(Buffer.alloc(OPENSHELL_AUDIT_BYTES + 64)), 413);
+  warned({
+    event: "openshell_audit.batch_rejected",
+    status: 413,
+    reason: "PAYLOAD_TOO_LARGE",
+  });
 
   // Non-object JSON OCSF bodies ("null", "[]", "123") must fail with 400 instead of silent 200.
   const str = (key: string, value: string) => ({ key, value: { string_value: value } });
@@ -429,7 +429,31 @@ export async function checkSandboxAudit(
   // A replaced Sandbox loses authority before the new supervisor reports.
   await state.bindSandboxRuntimeAudit(revision, next);
   assert.equal(await send(batch(sandboxId, randomUUID(), 2)), 200);
-  assert.equal(await send(batch(next, randomUUID(), 1)), 200);
+
+  // Re-enroll while the batch waits on its Agent. The append must leave the binding
+  // unlocked, then see the replacement row so the decision below is actually saved.
+  const holder = await pool.connect();
+  let pending: ReturnType<typeof send> | undefined;
+  try {
+    await holder.query("BEGIN");
+    const locked = await holder.query<{ pid: number }>(
+      "SELECT pg_backend_pid() AS pid FROM occ.agents WHERE namespace_id = $1 AND id = $2 FOR NO KEY UPDATE",
+      [revision.namespaceId, revision.agentId],
+    );
+    pending = send(batch(next, randomUUID(), 1));
+    void pending.catch(() => {});
+    await waitForLockWaiter(pool, locked.rows[0]!.pid, "Sandbox audit append");
+    await pool.query(
+      "SELECT 1 FROM occ.sandbox_runtime_audit_bindings WHERE sandbox_id = $1 FOR UPDATE NOWAIT",
+      [next],
+    );
+    await state.unbindSandboxRuntimeAudit(revision);
+    assert.equal(await state.bindSandboxRuntimeAudit(revision, next), true);
+  } finally {
+    await holder.query("ROLLBACK").finally(() => holder.release());
+    await Promise.allSettled([pending]);
+  }
+  assert.equal(await pending, 200);
 
   // Unbinding the revision stops attributing further Sandbox decisions without removing its grant.
   await state.bindSandboxRuntimeAudit(revision, third);
