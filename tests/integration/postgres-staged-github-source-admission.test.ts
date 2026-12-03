@@ -43,6 +43,7 @@ import { decodeGitHubAppSourceCredential } from "../../apps/controller/src/drive
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import {
+  ANY_EXECUTABLE,
   isNativeStagedRepositoryRevision,
   type AgentRevision,
   type ComputeRevisionContext,
@@ -1128,7 +1129,7 @@ test(
       );
       assert.deepEqual(revision.sandboxPolicy?.repositoryNetworkPolicy?.grants, grants);
       if (agents.length === 0) {
-        // Admission derives only the reviewed preset requests for the ceiling-covered stock executable.
+        // Admission derives only the reviewed preset requests for every process in the Sandbox.
         assert.deepEqual(
           deployedPolicy.networkAccessPolicy.allowed.filter(({ host }) => host === "chatgpt.com"),
           [
@@ -1136,7 +1137,7 @@ test(
             { method: "GET", path: "/backend-api/wham/accounts/check" },
             { method: "GET", path: "/backend-api/wham/config/bundle" },
           ].map(({ method, path }) => ({
-            binary: OPEN_SHELL_CODEX_BINARIES[0],
+            binary: ANY_EXECUTABLE,
             host: "chatgpt.com",
             ports: [{ from: 443, to: 443 }],
             requestPolicy: { type: "http", method, path },

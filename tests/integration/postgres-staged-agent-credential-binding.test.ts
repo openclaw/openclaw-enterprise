@@ -2181,12 +2181,12 @@ test(
       },
     );
 
-    await setNetworkingAdditions(dedicatedId, [grant, ambiguousGrant], 1, true);
+    await setNetworkingAdditions(dedicatedId, [grant, wildcardGrant], 1, true);
     const persistedPolicy = await pool.query(
       "SELECT document->'additions' AS additions FROM occ.sandbox_policies WHERE namespace_id=$1 AND agent_id=$2",
       [namespaceId, dedicatedId],
     );
-    assert.deepEqual(persistedPolicy.rows[0]?.additions, [grant, ambiguousGrant]);
+    assert.deepEqual(persistedPolicy.rows[0]?.additions, [grant, wildcardGrant]);
     const refusedGrant = await inject(
       "POST",
       `${base}/agents/${dedicatedId}/deploy`,
@@ -2196,11 +2196,12 @@ test(
     assert.equal(refusedGrant.statusCode, 409, refusedGrant.body);
     assert.equal(
       refusedGrant.json().error.message,
-      "The staged model credential needs one exact, unambiguous network grant for its approved inference route.",
+      "A saved wildcard network rule covers the model credential host. Make the rule exact or remove it.",
       refusedGrant.body,
     );
     assert.deepEqual(await deploymentEffects(nativeSource.id, dedicatedAgent), noDeploymentEffects);
-    await setNetworkingAdditions(dedicatedId, [], 2);
+    // Saved exact rules for other executables on the model host lose port 443 to the model route.
+    await setNetworkingAdditions(dedicatedId, [grant, ambiguousGrant], 2);
     const admittedRevision = await request("POST", `${base}/agents/${dedicatedId}/deploy`, {}, 202);
     const expectedSources = [{ sourceId: nativeSource.id }];
     assert.deepEqual(admittedRevision.credentialSources, expectedSources);
@@ -2221,7 +2222,7 @@ test(
         allowedRequests: [
           {
             presentation: { header: "authorization" },
-            binary: "/usr/local/bin/node",
+            binary: ANY_EXECUTABLE,
             host: grant.host,
             ports: grant.ports,
             requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
@@ -2361,27 +2362,9 @@ test(
     const codexAgent = await createDedicatedAgent(`Native Codex ${randomUUID()}`, {
       configurationId: codexConfiguration.id,
     });
-    // The editor may save this grant because it is in the Installation ceiling, but it must
-    // not become a Codex credential recipient merely because its host and port match.
-    await setNetworkingAdditions(codexAgent.id, [grant], 1, true);
+    // A saved wildcard covering the model host is refused by name.
+    await setNetworkingAdditions(codexAgent.id, [wildcardGrant], 1, true);
     const codexDeploymentBeforeRefusal = await deploymentEffects(nativeSource.id, codexAgent);
-    const arbitraryExecutable = await inject(
-      "POST",
-      `${base}/agents/${codexAgent.id}/deploy`,
-      {},
-      nativeApp,
-    );
-    assert.equal(arbitraryExecutable.statusCode, 409, arbitraryExecutable.body);
-    assert.equal(
-      arbitraryExecutable.json().error.message,
-      "The staged model credential needs one exact, unambiguous network grant for its approved inference route.",
-    );
-    assert.deepEqual(
-      await deploymentEffects(nativeSource.id, codexAgent),
-      codexDeploymentBeforeRefusal,
-    );
-    // A saved wildcard on the credential recipient must not trigger an automatic exact-host grant.
-    await setNetworkingAdditions(codexAgent.id, [wildcardGrant], 2);
     const wildcardDeployment = await inject(
       "POST",
       `${base}/agents/${codexAgent.id}/deploy`,
@@ -2389,11 +2372,16 @@ test(
       nativeApp,
     );
     assert.equal(wildcardDeployment.statusCode, 409, wildcardDeployment.body);
+    assert.equal(
+      wildcardDeployment.json().error.message,
+      "A saved wildcard network rule covers the model credential host. Make the rule exact or remove it.",
+    );
     assert.deepEqual(
       await deploymentEffects(nativeSource.id, codexAgent),
       codexDeploymentBeforeRefusal,
     );
-    await setNetworkingAdditions(codexAgent.id, [], 3);
+    // An exact rule for any executable on the model host loses port 443 to the model route.
+    await setNetworkingAdditions(codexAgent.id, [grant], 2);
     const unapprovedCodex = await inject(
       "POST",
       `${base}/agents/${codexAgent.id}/deploy`,
@@ -2432,7 +2420,7 @@ test(
         allowedRequests: [
           {
             presentation: { header: "authorization" },
-            binary: codexGrant.binary,
+            binary: ANY_EXECUTABLE,
             host: codexGrant.host,
             ports: codexGrant.ports,
             requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
@@ -6278,6 +6266,7 @@ test(
           ({ bindingRef }) => bindingRef === "model",
         )?.allowedRequests;
         assert.ok(modelRequests && modelRequests.length > 0);
+        assert.ok(modelRequests.every(({ binary }) => binary === ANY_EXECUTABLE));
         assert.equal(
           sharedGrantPolicy.networkAccessPolicy.allowed.some(
             (request) =>
@@ -6701,7 +6690,7 @@ test(
               ],
             );
             const modelRoute = {
-              binary: OPEN_SHELL_CODEX_BINARIES[0],
+              binary: ANY_EXECUTABLE,
               host: "llm.example.test",
               ports: [{ from: 8443, to: 8443 }],
               requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
@@ -6953,7 +6942,7 @@ test(
             modelBinding(source.id, "codex"),
           ]);
           const route = modelRequest(
-            OPEN_SHELL_CODEX_BINARIES[0],
+            ANY_EXECUTABLE,
             "llm.example.test",
             8443,
             "/v1/responses",
@@ -6972,10 +6961,11 @@ test(
             agent.id,
             responses("https://llm.example.test:8443/v1", { supportsStandaloneWebSearch: true }),
           );
+          // The Installation ceiling still lists each model host and port, for any executable.
           await assertRefused(
             agent.id,
             responses("https://unceilinged.example.test:8443/v1"),
-            "The staged model credential needs one exact, unambiguous network grant for its approved inference route.",
+            "The staged model credential and network policy cannot be enforced.",
           );
         },
       );
@@ -7071,7 +7061,7 @@ test(
               allowedRequests: [
                 {
                   ...modelRequest(
-                    OPEN_SHELL_CODEX_BINARIES[0],
+                    ANY_EXECUTABLE,
                     "llm-v2.example.test",
                     8443,
                     "/v1/responses",
@@ -7150,7 +7140,7 @@ test(
               allowedRequests: [
                 {
                   ...modelRequest(
-                    "/usr/local/bin/node",
+                    ANY_EXECUTABLE,
                     "llm.example.test",
                     443,
                     "/v1/chat/completions",
@@ -7170,7 +7160,7 @@ test(
               bindingRef: "model",
               allowedRequests: [
                 {
-                  ...modelRequest("/usr/local/bin/node", "llm.example.test", 443, "/v1/responses"),
+                  ...modelRequest(ANY_EXECUTABLE, "llm.example.test", 443, "/v1/responses"),
                   presentation: { header: "authorization" },
                 },
               ],

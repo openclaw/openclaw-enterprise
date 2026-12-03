@@ -15,6 +15,7 @@ import { nodeProgramArguments } from "../../apps/controller/src/drivers/compute/
 import { normalizeOpenAiBaseUrl } from "../../apps/controller/src/drivers/openai-endpoint.ts";
 import { openShellProviderName } from "../../apps/controller/src/backends/openshell/backend.ts";
 import { resolveModelCredentialPreset } from "../../apps/controller/src/composition/model-credential-presets.ts";
+import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import {
   failureSecrets,
   maskPrivateKeyLines,
@@ -457,10 +458,11 @@ function modelNetworkGrants(architecture, modelProvider, harnessId) {
   assert.ok(preset, "The Installation requires an approved model credential preset.");
   const platform = { amd64: "x64", arm64: "arm64" }[architecture];
   assert.ok(platform, "The Installation requires a supported Kubernetes node architecture.");
-  const binaries = preset.defaultBinary
-    ? [preset.defaultBinary]
-    : preset.binaries.filter((path) => path.includes(`-linux-${platform}/`));
-  assert.equal(binaries.length, 1, "Select exactly one runtime executable for model requests.");
+  // The ceiling lists each model host and port; admission ignores the entry's executable.
+  const binaries =
+    harnessId === "codex"
+      ? OPEN_SHELL_CODEX_BINARIES.filter((path) => path.includes(`-linux-${platform}/`))
+      : ["/usr/local/bin/node"];
   const destinations = new Map(
     preset.destinations.map(({ host, port }) => [`${host}:${port}`, { host, port }]),
   );

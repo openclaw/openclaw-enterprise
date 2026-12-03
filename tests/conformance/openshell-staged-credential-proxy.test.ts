@@ -1166,9 +1166,8 @@ test("native Proxy prepares one Codex account Provider for the three fixed model
     harness: { id: "codex", version: "1.0.0", mode: "dedicated" },
   });
   assert.ok(preset);
-  const executable =
-    "/app/node_modules/openclaw/node_modules/.pnpm/@openai+codex@0.164.0-linux-x64/node_modules/@openai/codex/vendor/x86_64-unknown-linux-musl/bin/codex";
-  assert.ok(preset.binaries?.includes(executable));
+  // A retained revision still names the Codex executable; it must keep rendering and withdrawing.
+  const executable = OPEN_SHELL_CODEX_BINARIES[0];
   assert.deepEqual(
     preset.destinations.map(({ method, host, port, path }) => [method, host, port, path]),
     [
@@ -2021,7 +2020,11 @@ test("staged OpenShell Proxy attaches and detaches an authoritative Provider wit
   assert.equal(f.state.deletes.length, 0);
 });
 
-async function verifyNativePatPolicy(t: TestContext, hostedPlugin: boolean) {
+async function verifyNativePatPolicy(
+  t: TestContext,
+  hostedPlugin: boolean,
+  binary: string = ANY_EXECUTABLE,
+) {
   const f = await fixture(t);
   const proxy = f.createProxy("openshell/token-service");
   const preset = resolveModelCredentialPreset({
@@ -2029,18 +2032,12 @@ async function verifyNativePatPolicy(t: TestContext, hostedPlugin: boolean) {
     configuration: { agents: { defaults: { model: "codex/model-fixture" } } },
     harness: { id: "codex", version: "1.0.0", mode: "dedicated" },
   });
-  assert.ok(preset?.binaries?.length);
-  const binary = preset.binaries[0]!;
+  assert.ok(preset);
   const codex = {
     ...binding,
     consumer: { kind: "model" as const, providerId: preset.providerId },
     projection: preset.projection,
   };
-  const grants = [...new Set(preset.destinations.map(({ host }) => host))].map((host) => ({
-    binary,
-    host,
-    ports: [{ from: 443, to: 443 }],
-  }));
   const hosted = hostedPlugin
     ? new CodexPluginDriver().hostedAccountRequests({
         "linear@openai-curated-remote": { enabled: true },
@@ -2073,7 +2070,18 @@ async function verifyNativePatPolicy(t: TestContext, hostedPlugin: boolean) {
       },
       credentialDeployment: {
         ...f.context.revision.credentialDeployment!,
-        networkAccessPolicy: { allowed: grants },
+        // Admission renders every model request for every process in the Sandbox. A retained
+        // revision still names the Codex executable and an L4 grant for each host.
+        networkAccessPolicy: {
+          allowed:
+            binary === ANY_EXECUTABLE
+              ? requests
+              : [...new Set(requests.map(({ host }) => host))].map((host) => ({
+                  binary,
+                  host,
+                  ports: [{ from: 443, to: 443 }],
+                })),
+        },
         bindings: [codex],
         injectionPolicies: policies,
       },
@@ -2117,6 +2125,9 @@ async function verifyNativePatPolicy(t: TestContext, hostedPlugin: boolean) {
     true,
   );
   Object.assign(evidence.policy, structuredClone(admitted));
+  for (const rule of Object.values(record(admitted.network_policies))) {
+    assert.deepEqual(record(rule).binaries, [{ path: binary }]);
+  }
   const endpoints = Object.values(record(evidence.policy.network_policies)).flatMap((rule) =>
     (record(rule).endpoints as Wire[]).map((endpoint) => {
       endpoint.provider_credentialed = true;
@@ -2150,6 +2161,10 @@ async function verifyNativePatPolicy(t: TestContext, hostedPlugin: boolean) {
 }
 
 test("OpenShell custody accepts the retained model-only Codex PAT policy", async (t) => {
+  await verifyNativePatPolicy(t, false, OPEN_SHELL_CODEX_BINARIES[0]);
+});
+
+test("OpenShell custody accepts the model-only Codex PAT policy for every process", async (t) => {
   await verifyNativePatPolicy(t, false);
 });
 

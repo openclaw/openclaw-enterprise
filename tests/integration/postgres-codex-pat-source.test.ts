@@ -10,7 +10,7 @@ import {
 import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
-import type { PluginDesiredState } from "../../packages/contracts/src/index.ts";
+import { ANY_EXECUTABLE, type PluginDesiredState } from "../../packages/contracts/src/index.ts";
 import { OpenClawController } from "../../packages/occ/src/index.ts";
 import { controllerIAMConfiguration, defaultUsersIAM } from "../helpers/default-users-iam.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
@@ -231,7 +231,8 @@ test(
       modelRequests.map((request) => ({ ...request, presentation: { header: "authorization" } })),
     );
     const requests = injection.allowedRequests.map(({ binary, host, ports, requestPolicy }) => {
-      assert.equal(binary, OPEN_SHELL_CODEX_BINARIES[0]);
+      // Every process in the Sandbox may use the model routes.
+      assert.equal(binary, ANY_EXECUTABLE);
       assert.deepEqual(ports, [{ from: 443, to: 443 }]);
       assert.ok(requestPolicy?.type === "http");
       return `${requestPolicy.method} ${host}${requestPolicy.path}`;
@@ -285,12 +286,12 @@ test(
       ["POST", "/backend-api/ps/apps/batch"],
       ["POST", "/backend-api/ps/mcp"],
     ].map(([method, path]) => ({
-      binary: OPEN_SHELL_CODEX_BINARIES[0],
+      binary: ANY_EXECUTABLE,
       host: "chatgpt.com",
       ports: [{ from: 443, to: 443 }],
       requestPolicy: { type: "http", method, path },
     }));
-    // Exact set equality excludes other plugin IDs, alternate executables, and PAT delivery to package hosts.
+    // Exact set equality excludes other plugin IDs and PAT delivery to package hosts.
     const approvedRequests = [...modelRequests, ...hostedRequests];
     assert.deepEqual(new Set(linkedPolicy.networkAccessPolicy.allowed), new Set(approvedRequests));
     assert.deepEqual(

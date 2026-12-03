@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { TestContext } from "node:test";
 
+import { ANY_EXECUTABLE } from "../../packages/contracts/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import {
   openShellProviderName,
@@ -543,7 +544,7 @@ export async function verifyNativeGitAgent(
       const endpoints = rule?.endpoints;
       return (
         Array.isArray(binaries) &&
-        binaries.some((item) => asRecord(item)?.path === binary) &&
+        binaries.some((item) => asRecord(item)?.path === ANY_EXECUTABLE) &&
         Array.isArray(endpoints) &&
         endpoints.some(
           (item) =>
@@ -552,7 +553,7 @@ export async function verifyNativeGitAgent(
         )
       );
     }),
-    "The model preset must admit its exact stock executable and model destination automatically.",
+    "The model preset must admit its model destination for every process automatically.",
   );
   const credentialed = Object.values(policies).flatMap((entry) => {
     const endpoints = asRecord(entry)?.endpoints;
