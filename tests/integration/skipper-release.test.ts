@@ -27,12 +27,55 @@ import {
 import { record } from "../../scripts/ci/records.ts";
 import reporter from "../../scripts/ci/reporter.ts";
 import { createSkipperPreparedComputeEvents } from "../fixtures/skipper-prepared-compute-model.mjs";
+import { readFiniteDeadline } from "../helpers/skipper-cold-recovery.ts";
 import { assertConnectedResponse } from "../helpers/egress-connected-inputs.mjs";
 import {
   configureSkipperTransport,
   inGateway,
   sendSkipperChat,
 } from "../helpers/skipper-prepared-compute.mjs";
+
+test("Skipper cold recovery accepts clipped duration and joins only bounded absolute deadlines", () => {
+  const admitted = 1_800_000_900_000;
+  const now = admitted - 900_000;
+  const broker = admitted - 950;
+  const row = {
+    duration_seconds: "897",
+    deadline_wall_ms: String(admitted),
+    broker_deadline_wall_ms: String(broker),
+    before_deadline: true,
+  };
+  assert.deepEqual(readFiniteDeadline(row, 900, admitted, now), { admitted, broker });
+  assert.deepEqual(
+    readFiniteDeadline(
+      {
+        ...row,
+        duration_seconds: "899",
+        broker_deadline_wall_ms: String(admitted),
+      },
+      900,
+      admitted,
+      now,
+    ),
+    { admitted, broker: admitted },
+  );
+  for (const invalid of [
+    { duration_seconds: "0" },
+    { duration_seconds: "002" },
+    { duration_seconds: "2.5" },
+    { duration_seconds: "901" },
+    { deadline_wall_ms: String(admitted + 1) },
+    { deadline_wall_ms: String(admitted - 1) },
+    { broker_deadline_wall_ms: String(admitted + 1) },
+    { broker_deadline_wall_ms: String(now) },
+    { broker_deadline_wall_ms: "9007199254740993" },
+    { before_deadline: false },
+  ]) {
+    assert.throws(() => readFiniteDeadline({ ...row, ...invalid }, 900, admitted, now), {
+      code: "ERR_ASSERTION",
+    });
+  }
+});
 
 const lane = "skipper-prepared-git-installed";
 
