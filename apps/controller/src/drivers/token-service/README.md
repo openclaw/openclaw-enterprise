@@ -1,49 +1,28 @@
-# How OpenShell stores credentials
+# TokenService Drivers
 
-The [OpenShell TokenService Driver](openshell.ts) uses two resources in each
-Namespace's Workspace. A confidential Client has one
-[Workspace Secret](openshell-workspace-secret.ts) that its accounts can share.
-Each Credential Source has its own **Provider**.
+Both Drivers implement the [TokenService contract](../../../../../packages/contracts/src/drivers/token-service/index.ts).
+Start with the selected Driver to see where it stores credentials and how it
+renews them. Code that depends on one store lives in that Driver's directory.
 
-| OpenClaw Control Plane (OCC) resource | OpenShell storage                   | What changes on rotation                                               |
-| ------------------------------------- | ----------------------------------- | ---------------------------------------------------------------------- |
-| Confidential OAuth Client             | One Workspace Secret per Client     | OCC replaces the value and keeps the Secret ID and allowed token URLs. |
-| Public OAuth Client                   | No Workspace Secret                 | There is no client secret to rotate.                                   |
-| Static Source, such as an API key     | One Provider and profile per Source | OCC replaces the credential in that Provider.                          |
+| Driver    | Entry point                                  | Responsibility                                                                                                                                                                 |
+| --------- | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| OCC       | [`occ/driver.ts`](occ/driver.ts)             | Uses OCC's private secret store and renewal services.                                                                                                                          |
+| OpenShell | [`openshell/driver.ts`](openshell/driver.ts) | Coordinates OCC records with Gateway Providers and Workspace Secrets. See the [OpenShell file map and enrollment walkthrough](openshell/README.md#where-to-change-the-driver). |
 
-The preview supports static Sources and Namespace OAuth Client registration.
-OCC leaves these Clients out of the consent picker until the Driver can renew grants.
+## Shared code
 
-The Credential Proxy attaches the Source's Provider to the Sandbox. The
-workload gets a placeholder in its environment. The Proxy substitutes the
-credential on permitted requests. OCC never attaches the shared Client Secret
-to a Sandbox.
+| File                                                             | Responsibility                                                                                                                                        |
+| ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`source-metadata.ts`](source-metadata.ts)                       | Builds the nonsecret fields of static and OAuth Sources. Both Drivers record the same Template, consent and scope information for a given enrollment. |
+| [`codex-device-authorization.ts`](codex-device-authorization.ts) | Starts and polls Codex device login. Once the caller rechecks authorization, the selected Driver's `createSource` stores the grant.                   |
+| [`github-app-issuer.ts`](github-app-issuer.ts)                   | Signs GitHub App requests and obtains installation tokens.                                                                                            |
+| [`github-app-source.ts`](github-app-source.ts)                   | Checks repository access for GitHub App Sources and validates stored installation credentials.                                                        |
 
-Detaching a Sandbox keeps the stored credentials. Deleting a Source removes
-its Provider and profile. Deleting a confidential Client removes its Workspace
-Secret. See the
-[preview setup guide](../../../../../docs/reference/credential-sources/managed-static.md#preview-openshell-custody)
-for access requirements.
+For example, both Drivers call `buildOAuthSource` after consent. OCC creates
+the Source in `ready`. OpenShell starts in `registering` so it can save the
+Provider identity before enabling independent renewal. Each Driver decides
+when to persist the record and where to keep the tokens.
 
-## Why the Driver has two IDs
-
-The Installation selects a Driver by `driverId` (currently `openshell`). OCC
-uses that ID in resource labels. Two Gateways can use the same Driver and
-hold different credentials. OCC therefore persists a separate
-`tokenServiceInstanceId` for the Driver and its backing store. OCC checks this ID before
-using a stored credential. Public Clients have no secret and need no store identity.
-
-## Planned support for renewable Sources
-
-Suppose Alice and Bob connect through the same confidential OAuth Client.
-They would share **one Workspace Secret** and have **two Providers**. Each Provider
-holds that account's access token. The Gateway renews each account with its
-own refresh token and a reference to the shared Secret. Rotating the Client
-secret once covers both accounts. Removing Alice's Source removes her Provider
-and leaves Bob's Provider and the Client Secret in place.
-
-Built-in Codex device login would use one Provider per account without a
-registered Client. For a GitHub App, the Client's Workspace Secret would hold
-the signing key. OCC would use that key to mint a short-lived installation
-token for each Source's Provider. Refresh tokens and signing keys would stay
-out of the workload environment.
+The [Installation wiring](../../composition/token-service.ts) selects the Driver
+and supplies its dependencies. In this preview, only the OCC Driver supports
+GitHub App Sources.

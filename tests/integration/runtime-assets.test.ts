@@ -122,6 +122,85 @@ test("final image inventory measures selected native download clients and reject
   await assert.rejects(readRuntimeDownloadClients(selection, root), /resolves outside the image/);
 });
 
+test(
+  "Code Mode image verification rejects replies that skip the handshake",
+  { skip: process.platform !== "linux" },
+  async (t) => {
+    const directory = await temporaryDirectory(t, "code-mode-handshake-");
+    const vendor = join(directory, "vendor/aarch64-unknown-linux-musl");
+    // The verifier checks /proc/<pid>/exe, so the fixture must start a native executable directly.
+    for (const location of ["bin", "codex-resources"]) {
+      await mkdir(join(vendor, location), { recursive: true });
+      await symlink(process.execPath, join(vendor, location, "codex-code-mode-host"));
+    }
+    await writeFile(join(vendor, "codex-package.json"), '{"resourcesDir":"codex-resources"}');
+    // Redirect only package discovery in the verifier. The stock child sends its scripted
+    // frames after hello. Reaching the packaged child means the incomplete exchange passed.
+    const preload = join(directory, "host.cjs");
+    await writeFile(
+      preload,
+      `
+    const { registerHooks } = require("node:module");
+    if (process.argv0.endsWith("/codex-resources/codex-code-mode-host")) {
+      throw new Error("verifier accepted an incomplete stock handshake");
+    } else if (process.argv0.endsWith("/bin/codex-code-mode-host")) {
+      process.stdin.once("data", () => process.stdout.write(Buffer.from(process.env.HOST_REPLIES, "base64")));
+      process.stdin.once("end", () => process.exit(0));
+    } else {
+      registerHooks({ resolve(specifier, context, next) {
+        if (specifier === "@openai/codex/package.json" || specifier === "@openai/codex-linux-arm64/package.json") {
+          return { url: ${JSON.stringify(pathToFileURL(join(directory, "package.json")).href)}, shortCircuit: true };
+        }
+        return next(specifier, context);
+      } });
+    }
+  `,
+    );
+    // Codex 0.164.0's replies to the verifier's arithmetic request, with timings zeroed.
+    // Drop one acknowledgment at a time, leaving even the intermediate notifications intact.
+    const exchange = `
+{"type":"connection/ready","selectedVersion":1,"capabilities":[]}
+{"type":"operation/response","id":1,"result":{"status":"ok","value":{"type":"session/ready","sessionId":"package-verification"}}}
+{"type":"operation/response","id":2,"result":{"status":"ok","value":{"type":"execution/started","cellId":"1"}}}
+{"type":"execute/initialResponse","id":2,"result":{"status":"ok","value":{"Result":{"cell_id":"1","content_items":[{"type":"input_text","text":"42"}],"error_text":null,"result_buffered_for_ns":0,"code_mode_host_duration_ns":0}}}}
+{"type":"cell/closed","sessionId":"package-verification","cellId":"1"}
+{"type":"operation/response","id":3,"result":{"status":"ok","value":{"type":"session/closed","sessionId":"package-verification"}}}
+`
+      .trim()
+      .split("\n")
+      .map((line) => {
+        const payload = Buffer.from(line);
+        const header = Buffer.alloc(4);
+        header.writeUInt32LE(payload.length);
+        return Buffer.concat([header, payload]);
+      });
+    for (const [name, omitted, error] of [
+      ["missing connection/ready", 0, /acknowledged open before it was requested/],
+      [
+        "missing session/open acknowledgment",
+        1,
+        /returned a result before execution was requested/,
+      ],
+    ] as const) {
+      await t.test(name, () => {
+        const replies = Buffer.concat(exchange.filter((_, index) => index !== omitted));
+        const run = spawnSync(process.execPath, ["deploy/runtime/code-mode/verify.mjs"], {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            NODE_OPTIONS: `--require=${JSON.stringify(preload)}`,
+            HOST_REPLIES: replies.toString("base64"),
+          },
+          timeout: 10_000,
+        });
+        assert.equal(run.status, 1, run.stderr);
+        assert.doesNotMatch(run.stderr, /verifier accepted an incomplete stock handshake/);
+        assert.match(run.stderr, error);
+      });
+    }
+  },
+);
+
 test("Google packaging refuses substituted ClawHub skill bytes before installing the CLI", async (t) => {
   const directory = await temporaryDirectory(t, "runtime-google-");
   const upstream = join(directory, "upstream.md");

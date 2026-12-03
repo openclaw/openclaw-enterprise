@@ -1467,6 +1467,34 @@ export const gatewayRuntimeAuditGrants = occSchema.table(
   ],
 );
 
+export const sandboxRuntimeAuditBindings = occSchema.table(
+  "sandbox_runtime_audit_bindings",
+  {
+    sandboxId: uuid("sandbox_id").primaryKey(),
+    namespaceId: text("namespace_id").notNull(),
+    agentId: text("agent_id").notNull(),
+    revisionId: text("revision_id").notNull(),
+  },
+  (table) => [
+    unique("sandbox_runtime_audit_bindings_revision_unique").on(
+      table.namespaceId,
+      table.agentId,
+      table.revisionId,
+    ),
+    foreignKey({
+      name: "sandbox_runtime_audit_bindings_revision_owner",
+      columns: [table.namespaceId, table.agentId, table.revisionId],
+      foreignColumns: [
+        gatewayRuntimeAuditGrants.namespaceId,
+        gatewayRuntimeAuditGrants.agentId,
+        gatewayRuntimeAuditGrants.revisionId,
+      ],
+    })
+      .onDelete("cascade")
+      .onUpdate("restrict"),
+  ],
+);
+
 export const gatewayRuntimeAuditReplayVerifiers = occSchema.table(
   "gateway_runtime_audit_replay_verifiers",
   {
@@ -1545,6 +1573,20 @@ export const auditEvents = occSchema.table(
     index("audit_events_agent_runtime_page_idx")
       .on(table.namespaceId, table.resourceId, table.occurredAt.desc(), table.id.desc())
       .where(sql`${table.resourceKind} = 'agent' AND ${table.kind} = 'runtime_activity'`),
+    index("audit_events_auto_review_idx")
+      .on(
+        table.namespaceId,
+        table.resourceId,
+        sql`(${table.details}->>'agentRevisionId')`,
+        sql`(${table.details}->>'approvalId')`,
+      )
+      .where(
+        sql`${table.resourceKind} = 'agent' AND ${table.kind} = 'runtime_activity'
+          AND ((${table.action} = 'openclaw.runtime.approval.resolved'
+            AND ${table.details}->>'observedBy' = 'runtime' AND ${table.details}->>'reviewerType' = 'auto')
+            OR (${table.action} = 'openclaw.runtime.tool_content.linked'
+              AND ${table.details}->>'contentKind' = 'classifierReason'))`,
+      ),
     index("audit_events_agent_lifecycle_page_idx")
       .on(
         table.namespaceId,
@@ -2918,7 +2960,7 @@ export const oauthConnectionTemplateVersions = occSchema.table(
     ),
     check(
       "oauth_connection_template_versions_destinations_valid",
-      sql`occ.valid_connection_destinations(${table.destinations})`,
+      sql`occ.valid_connection_destinations(${table.mode}, ${table.destinations})`,
     ),
     index("oauth_template_callback_idx").on(table.callbackPath),
     check(

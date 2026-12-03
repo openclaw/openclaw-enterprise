@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: "2026-11-28 23:24"
-last_updated_session: "authoring-run/eb2cee4a-6969-409f-867c-481c54948d22"
+updated: "2026-12-03 03:40"
+last_updated_session: "authoring-run/a33b2bb3-8234-4e17-9506-f133cabc4b1e"
 ---
 
 # Compose development startup
@@ -169,21 +169,21 @@ PostgreSQL remains the OCC metadata system of record.
 
 ### 5. The worker selects Docker Compute and claims queued operations
 
-`apps/controller/src/worker.mjs:configuration`,
+`apps/controller/src/worker-startup.ts:configuration`,
 `apps/controller/src/drivers/compute/docker/index.ts:DockerComputeDriver.preflight`,
 `apps/controller/src/drivers/compute/docker/index.ts:DockerComputeDriver.request`
 
-After the controller is healthy, the worker starts with the same
-application-role `OCC_DATABASE_URL`. Without `OCC_CONFIG_PATH`, development
-selects `compute-docker-development` with implementation `docker-local`;
-otherwise it uses the trusted Driver set in that file.
+Once the controller is healthy, the worker shares its application-role
+`OCC_DATABASE_URL`. `OCC_CONFIG_PATH` selects the trusted Drivers. Without it,
+development uses `compute-docker-development` (`docker-local`).
 
-Before its database pool, preflight runs engine ping, version, and image checks. Response-stream errors reject interrupted requests under the existing 10-second deadline and claim-owned cancellation, with no automatic retry; complete responses keep status and JSON validation.
+Docker preflight checks engine ping, version and image. Interrupted requests
+fail without retry. The 10-second deadline and claim cancellation still apply.
+Complete responses undergo status and JSON validation.
 
-The worker loads the singleton Installation, validates IAM policy, and polls
-PostgreSQL work. Readiness proves durable claims, not Agent or TUI existence.
-Each operation reauthorizes its original actor before Compute. Only the worker
-receives Docker-compatible engine access.
+The worker loads the Installation, validates IAM and polls PostgreSQL. Readiness
+confirms durable claims. Before Compute it reauthorizes the original actor.
+Only the worker has engine access.
 
 <span id="default-kubernetes-only-startup"></span>
 
@@ -420,6 +420,8 @@ Ambiguity, success and cleanup yield none; stdout is unauthenticated.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-03 03:40: Point the worker configuration step at its TypeScript implementation. (authoring-run/a33b2bb3-8234-4e17-9506-f133cabc4b1e - 56d550f5bb6c5fbf39eb87b8134467b390cb0d33)
 
 - 2026-11-28 23:24: Isolate k3d cleanup. (authoring-run/eb2cee4a-6969-409f-867c-481c54948d22 - 4a42825e8e)
 

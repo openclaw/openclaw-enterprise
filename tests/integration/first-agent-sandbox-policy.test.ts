@@ -11,12 +11,12 @@ import { setImmediate as nextTurn, setTimeout as sleep } from "node:timers/promi
 import {
   GrpcOpenShellGatewayClient,
   type OpenShellSandboxResponse,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { verifyFirstAgentSandboxPolicy } from "../helpers/first-agent-sandbox-policy.ts";
 import { within } from "../helpers/wait-for.ts";
 
 const gatewayModule = new URL(
-  "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts",
+  "../../apps/controller/src/backends/openshell/gateway-client.ts",
   import.meta.url,
 );
 
