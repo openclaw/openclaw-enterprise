@@ -17,8 +17,8 @@ import {
   managedCliInstalls,
   managedMcpInstalls,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
-import { openShellCredentialProviderName } from "../../apps/controller/src/drivers/sandbox/openshell-credential-policy.ts";
-import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import { openShellCredentialProviderName } from "../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts";
+import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import { OpenClawController } from "../../packages/occ/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
@@ -298,7 +298,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
     {
       namespaceId: namespace.id,
       displayName: "Imported fixture server",
-      mode: "static_bearer",
+      mode: "static",
       destinations: [{ method: "POST", host: peerUrl.hostname, port: 443, path: peerUrl.pathname }],
     },
     201,
@@ -320,7 +320,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
     {
       namespaceId: namespace.id,
       displayName: "Slack MCP",
-      mode: "static_bearer",
+      mode: "static",
       destinations: [
         {
           method: "POST",
@@ -374,6 +374,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
       issuer: googleSlot.issuer,
       displayName: "Google fixture client",
       clientId: randomUUID(),
+      allowedTokenUrls: [googleSlot.tokenEndpoint],
       tokenEndpointAuthMethod: "none",
     },
     201,

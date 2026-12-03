@@ -101,7 +101,7 @@ and the [policy contract](../agent-plugins.md); browsing proves no runtime permi
 The Console submits a new static [Credential Source](../credential-sources.md) directly
 to the selected TokenService through OCC. Creating it requires CredentialSource `create`;
 binding it requires `operate`. Source reads return metadata, not the credential value.
-Guided provisioning does not yet accept managed Sources, so this choice saves a draft.
+Guided provisioning does not accept managed Sources or direct Template-associated `agent.credentialSources` (including from a Preset), so those choices save an ordinary draft (`POST /agents`) for later deployment; see [Direct API credentials](../../guides/console/channels-and-credentials.md#direct-api-credentials).
 For Secret-backed authentication, each Secret menu disables a readable Secret if the caller
 lacks Secret `operate`. A new Secret has no `operate` grant, so a Preset's **Create new Secret**
 is disabled when that access is denied. Credential values stay out of Configuration JSON,

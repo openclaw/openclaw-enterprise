@@ -123,7 +123,14 @@ test("Google deployment describes only exact reviewed credential requests", asyn
     },
     connections: { account: { default: source } },
   });
-  const ids = new Set(description.credentials.account?.default?.networkRequirementIds);
+  const ids = new Set(
+    description.credentials.account?.default?.requests.map(
+      ({ networkRequirementId, presentation }) => {
+        assert.deepEqual(presentation, { header: "authorization" });
+        return networkRequirementId;
+      },
+    ),
+  );
   const rules = description.networkRequirements.filter(({ id }) => ids.has(id));
   const gmail = rules.filter(({ match }) => match.host === "gmail.googleapis.com");
   assert.ok(
@@ -136,7 +143,7 @@ test("Google deployment describes only exact reviewed credential requests", asyn
     ),
   );
 
-  // A broad approved Template must not turn an unreviewed Gmail route into an injection rule.
+  // A broadly configured Template must not turn an unreviewed Gmail route into an injection rule.
   assert.ok(
     gmail.some(
       ({ match }) =>
@@ -227,6 +234,8 @@ test("released Google and Slack slots accept authorized typed Template Sources w
     config: {},
   };
   const common = {
+    configured: true,
+    useSharedCallback: false,
     version: 1,
     createdAt,
     scopes: [],
@@ -259,7 +268,7 @@ test("released Google and Slack slots accept authorized typed Template Sources w
     templateId: staticTemplateId,
     version: 1,
     createdAt,
-    mode: "static_bearer",
+    mode: "static",
     destinations: [{ method: "POST", host: "mcp.slack.com", port: 443, path: "/mcp" }],
   };
   templates.set(staticSlack.id, staticTemplate);
@@ -272,7 +281,7 @@ test("released Google and Slack slots accept authorized typed Template Sources w
     { id: staticSlack.id, name: staticSlack.name },
   ]);
   assert.ok(googleSlot && slackSlot);
-  // Imported endpoints use the same Namespace-approved Templates, with no manifest credential.
+  // Imported endpoints use the same Templates configured for the Namespace, with no manifest credential.
   const release = {
     name: "Shared tools",
     digest: "a".repeat(64),
@@ -550,7 +559,10 @@ test("a multi-server import segregates exact endpoint tools, credentials and app
     [first, "tools.example", ["read"]],
     [second, "remote.example", ["read", "update"]],
   ] as const) {
-    const requests = account.networkRequirementIds.map((key) => rules.get(key)!);
+    const requests = account.requests.map(({ networkRequirementId, presentation }) => {
+      assert.deepEqual(presentation, { header: "authorization" });
+      return rules.get(networkRequirementId)!;
+    });
     assert.ok(requests.every(({ match }) => match.host === host));
     assert.deepEqual(
       requests.flatMap(({ match }) =>

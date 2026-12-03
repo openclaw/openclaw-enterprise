@@ -402,7 +402,6 @@ case "${profile}" in
     ;;
   postgres)
     require_docker
-    install_yq
     need_command jq
     ;;
   docker-only)

@@ -28,6 +28,13 @@ export interface OAuthCredentialReadRepository {
 
 export interface OAuthCredentialRepository extends OAuthCredentialReadRepository {
   createTokenCustody(custody: OAuthTokenCustody): Promise<void>;
+  /** Bring forward a pending refresh without acknowledging delivery of the observed grant. */
+  bringForwardTokenRefresh(
+    namespaceId: string,
+    sourceId: string,
+    observedVersion: string,
+    nextRefreshAt: string,
+  ): Promise<void>;
   recordTokenSchedule(
     namespaceId: string,
     sourceId: string,
