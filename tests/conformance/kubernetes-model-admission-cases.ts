@@ -1097,270 +1097,322 @@ export function enforceHarnessModelProvider() {
   }
 }
 
+const modelBinding = "model credentials come from the Agent's Harness authentication binding";
+const requestAuthRule = `must be unset or {mode: "provider-default"}: ${modelBinding}`;
+// Finding 1208: the refusal names the header, never its value.
+const credentialHeader = (name: string) =>
+  `must not set the credential header "${name}" (its name marks a credential): ${modelBinding}`;
+
+const modelError = (path: string, rule: string) => `Configuration setting ${path} ${rule}.`;
+
+function assertModelRefusal(check: () => void, message: string, label = message) {
+  assert.throws(
+    check,
+    (error: unknown) => {
+      assert.ok(error instanceof ConfigurationHarnessError, label);
+      assert.equal(error.name, "ConfigurationHarnessError", label);
+      assert.equal(error.message, message, label);
+      assert.ok(error.message.length <= 256, label);
+      return true;
+    },
+    label,
+  );
+}
+
+// Roster validation admits a selected fallback. Put it second in the
+// second provider to catch either loop stopping at its first entry.
+function fallbackRequest(
+  harness: string,
+  provider: "openai" | "codex",
+  auth: OpenClawConfigurationDocument,
+) {
+  const base = createHarnessConfiguration(harness, "gpt-5");
+  const catalog = base.models.providers[provider];
+  assert.ok(catalog);
+  const id = "gpt-4.1";
+  const fallback = `${provider}/${id}`;
+  const defaults = {
+    model: { primary: base.agents.defaults.model, fallbacks: [fallback] },
+    models: { ...base.agents.defaults.models, [fallback]: { agentRuntime: { id: harness } } },
+  };
+  const [primary] = catalog.models;
+  assert.ok(primary);
+  const second = { ...primary, id, name: id, request: { auth } };
+  const providers = { other: {}, [provider]: { ...catalog, models: [primary, second] } };
+  return { ...base, agents: { defaults }, models: { providers } };
+}
+
 export function rejectModelCredentialHeadersAndRequestAuth() {
   // Findings 1142 and 1143: OpenClaw also merges request.headers and request.auth into provider
   // requests, and reaches providers the primary model does not select (imageModel, pdfModel,
-  // subagents, channels.modelByChannel, /model switches). Every topology refuses them, so
-  // Configuration save, Agent save and deployment give the same message.
+  // subagents, channels.modelByChannel, /model switches). Every topology applies this rule.
   const driver = createKubernetesComputeDriver(options());
-  const harnesses = [
-    [{ id: "openclaw", version: "1.0.0", mode: "embedded" }, "openai/gpt-5"],
-    [{ id: "codex", version: "1.0.0", mode: "dedicated" }, "codex/gpt-5"],
-  ] as const;
-  const binding = "model credentials come from the Agent's Harness authentication binding";
-  // Finding 1208: the refusal names the header, never its value.
-  const credentialHeader = (name: string) =>
-    `must not set the credential header "${name}" (its name marks a credential): ${binding}`;
-  const requestAuth = `must be unset or {mode: "provider-default"}: ${binding}`;
+  const refusals = modelCredentialRefusals();
+  for (const [harness, provider] of [
+    [{ id: "openclaw", version: "1.0.0", mode: "embedded" }, "openai"],
+    [{ id: "codex", version: "1.0.0", mode: "dedicated" }, "codex"],
+  ] as const) {
+    const checks = (configuration: OpenClawConfigurationDocument) =>
+      [
+        ["Configuration", () => driver.validateConfiguration(configuration)],
+        ["Agent save", () => driver.validateHarnessAuth(harness, apiKeyAuth, configuration, null)],
+        ["deployment", () => driver.validateHarnessAuth(harness, apiKeyAuth, configuration)],
+      ] as const;
+    // The rule covers provider p even though the primary model uses another provider.
+    const agents = { defaults: { model: `${provider}/gpt-5` } };
+    for (const [p, expected] of refusals) {
+      for (const [phase, check] of checks({ agents, models: { providers: { p } } })) {
+        assertModelRefusal(check, expected, `${harness.id} ${phase}: ${JSON.stringify(p)}`);
+      }
+    }
+
+    const auth = { mode: "provider-default" };
+    for (const [phase, check] of checks(fallbackRequest(harness.id, provider, auth))) {
+      assert.doesNotThrow(check, `${harness.id} ${phase} fallback default`);
+    }
+    const extra = fallbackRequest(harness.id, provider, { ...auth, token: "fixture-token" });
+    const refused = modelError(
+      `models.providers.${provider}.models.1.request.auth`,
+      requestAuthRule,
+    );
+    for (const [phase, check] of checks(extra)) {
+      assertModelRefusal(check, refused, `${harness.id} ${phase} fallback token`);
+    }
+  }
+
+  // Finding 1208: a long header name is cut so the message keeps its 256-character cap.
+  const longName = `x-${"a".repeat(300)}-token`;
+  // A 40-character name, a credential by its -token suffix, is shown whole.
+  const fullName = `x-${"a".repeat(32)}-token`;
+  for (const [name, shown] of [
+    [longName, `x-${"a".repeat(37)}…`],
+    [fullName, fullName],
+  ] as const) {
+    const p = { headers: { [name]: "${K}" } };
+    assertModelRefusal(
+      () => driver.validateConfiguration({ models: { providers: { p } } }),
+      modelError("models.providers.p.headers", credentialHeader(shown)),
+    );
+  }
+  // Providers reached only through other selection keys are refused too.
+  const defaults = { model: "openai/gpt-5" };
+  const other = "anthropic/claude-x";
+  for (const agents of [
+    { defaults: { ...defaults, imageModel: other } },
+    { defaults: { ...defaults, pdfModel: { primary: other } } },
+    { defaults: { ...defaults, subagents: { model: other } } },
+    { defaults, entries: { main: { voiceModel: other } } },
+  ]) {
+    const anthropic = { headers: { "x-api-key": "${K}" } };
+    assertModelRefusal(
+      () => driver.validateConfiguration({ agents, models: { providers: { anthropic } } }),
+      modelError("models.providers.anthropic.headers", credentialHeader("x-api-key")),
+    );
+  }
+  // Transport headers and provider authentication still pass Configuration validation.
+  for (const p of allowedModelProviderSettings()) {
+    const configuration = { agents: { defaults }, models: { providers: { p } } };
+    assert.doesNotThrow(() => driver.validateConfiguration(configuration), JSON.stringify(p));
+  }
+}
+
+const credentialHeaderNames = [
+  "Proxy-Authorization",
+  "x-goog-api-key",
+  "x-auth-token",
+  "Cookie",
+  "apikey",
+  "x-portkey-api-key",
+  "helicone-auth",
+  "ocp-apim-subscription-key",
+  "x-amz-security-token",
+  "x-client-secret",
+  "x-password",
+  "x_api_key",
+  "api_key",
+  "x-rapidapi-key",
+  "x-functions-key",
+  "x-aws-secret-access-key",
+  "x-master-key",
+  // Finding 1185: real-world credential headers whose last word is any key, or a
+  // credential, passphrase, passcode, signature or bearer word.
+  "Authorization",
+  "x-api-key",
+  "api-key",
+  "Private-Token",
+  "cf-aig-authorization",
+  "CF-Access-Client-Secret",
+  "x-litellm-api-key",
+  "x-vault-token",
+  "X-License-Key",
+  "x-access-key",
+  "X-Auth-Key",
+  "DD-APPLICATION-KEY",
+  "X-Private-Key",
+  "X-Client-Key",
+  "x-app-key",
+  "X-Service-Key",
+  "X-Account-Key",
+  "X-Admin-Key",
+  "x-key",
+  "Key",
+  "X-Signing-Key",
+  "x-portkey-virtual-key",
+  "X-Credential",
+  "X-Credentials",
+  "X-Passphrase",
+  "X-Passcode",
+  "X-Signature",
+  "X-Hub-Signature-256",
+  "X-Bearer",
+  "x-tokens",
+  "x-keys",
+  // Finding 1189: authentication, JWT, assertion, HMAC, one-time and PIN words, short
+  // password words, a license, a version suffix and dot separators. A request or routing
+  // key can be a credential, and the WebSocket key is refused like any other key.
+  "Authentication",
+  "X-Authentication",
+  "X-JWT",
+  "X-JWT-Assertion",
+  "X-Client-Assertion",
+  "X-Hmac",
+  "X-Otp",
+  "X-Pin",
+  "X-Pwd",
+  "X-Pass",
+  "X-License",
+  "X-Api-Key-V2",
+  "X-Auth-Token-V2",
+  "x-signature-v1",
+  "x.authorization",
+  "x.token",
+  "x.secret",
+  "x.cookie",
+  "X-Request-Key",
+  "X-Routing-Key",
+  "Sec-WebSocket-Key",
+  "x-authorizations",
+  "X-Bearers",
+  "X-Otps",
+  "X-Hmacs",
+  // Finding 1196: a trailing algorithm word, a digit glued to a key and the Vercel
+  // protection bypass secret.
+  "X-Signature-Ed25519",
+  "X-HMAC-SHA256",
+  "x-signature-sha256",
+  "X-Signature-SHA-256",
+  "x-hub-signature-sha256-v2",
+  "X-Signature-RS256",
+  "x-signature-blake2b",
+  "x-signature-rsa-sha256",
+  "x-api-key2",
+  "x-api-keyv2",
+  "X-Api-Key2-V3",
+  "x-vercel-protection-bypass",
+];
+
+function modelCredentialRefusals() {
+  const refuse = (settings: OpenClawConfigurationDocument, field: string, rule: string) =>
+    [settings, modelError(`models.providers.p.${field}`, rule)] as const;
+  const header = (headers: Record<string, string>, rule: string) =>
+    refuse({ headers }, "headers", rule);
+  const requestHeader = (name: string, value: string, rule = credentialHeader(name)) =>
+    refuse({ request: { headers: { [name]: value } } }, "request.headers", rule);
+  const requestAuth = (auth: OpenClawConfigurationValue) =>
+    refuse({ request: { auth } }, "request.auth", requestAuthRule);
   // Finding 1218: the refusal names the header up to its first invalid character, never past it.
   const invalidName = (name: string) =>
     `must use valid HTTP header names, not ${JSON.stringify(name)}`;
-  const provider = (name: string, settings: OpenClawConfigurationDocument) => ({
-    models: { providers: { [name]: settings } },
-  });
-  type Refusal = readonly [
-    configuration: OpenClawConfigurationDocument,
-    path: string,
-    requirement: string,
-  ];
-  const cases: readonly Refusal[] = [
-    [
-      provider("p", { request: { headers: { Authorization: "Bearer sk-literal" } } }),
-      "models.providers.p.request.headers",
-      credentialHeader("Authorization"),
-    ],
-    [
-      provider("p", { request: { headers: { "x-api-key": "${K}" } } }),
-      "models.providers.p.request.headers",
-      credentialHeader("x-api-key"),
-    ],
-    [
-      provider("p", { models: [{ id: "m", request: { headers: { authorization: "x" } } }] }),
-      "models.providers.p.models.0.request.headers",
+  return [
+    requestHeader("Authorization", "Bearer sk-literal"),
+    requestHeader("x-api-key", "${K}"),
+    refuse(
+      { models: [{ id: "m", request: { headers: { authorization: "x" } } }] },
+      "models.0.request.headers",
       credentialHeader("authorization"),
-    ],
-    [
-      provider("p", { request: { auth: { mode: "authorization-bearer", token: "sk-literal" } } }),
-      "models.providers.p.request.auth",
-      requestAuth,
-    ],
-    [
-      provider("p", {
-        request: { auth: { mode: "header", headerName: "x-api-key", value: "${K}" } },
-      }),
-      "models.providers.p.request.auth",
-      requestAuth,
-    ],
-    [
-      provider("p", { request: { auth: { mode: "Authorization-Bearer", token: "x" } } }),
-      "models.providers.p.request.auth",
-      requestAuth,
-    ],
-    [provider("p", { request: { auth: null } }), "models.providers.p.request.auth", requestAuth],
+    ),
+    requestAuth({ mode: "authorization-bearer", token: "sk-literal" }),
+    requestAuth({ mode: "header", headerName: "x-api-key", value: "${K}" }),
+    requestAuth({ mode: "Authorization-Bearer", token: "x" }),
+    requestAuth(null),
     // Finding 1186: a models record would hide its rows' credentials from the walk above, and
     // OpenClaw accepts only a list there.
-    ...[{ m: { id: "m", request: { headers: { authorization: "x" } } } }, null, "m"].map(
-      (models): Refusal => [
-        provider("p", { models }),
-        "models.providers.p.models",
-        "must be an array of model entries",
-      ],
+    ...[{ m: { id: "m", request: { headers: { authorization: "x" } } } }, null, "m"].map((models) =>
+      refuse({ models }, "models", "must be an array of model entries"),
     ),
-    [
-      provider("p", { request: { auth: { mode: "provider-default", token: "${K}" } } }),
-      "models.providers.p.request.auth",
-      requestAuth,
-    ],
-    ...[
-      "Proxy-Authorization",
-      "x-goog-api-key",
-      "x-auth-token",
-      "Cookie",
-      "apikey",
-      "x-portkey-api-key",
-      "helicone-auth",
-      "ocp-apim-subscription-key",
-      "x-amz-security-token",
-      "x-client-secret",
-      "x-password",
-      "x_api_key",
-      "api_key",
-      "x-rapidapi-key",
-      "x-functions-key",
-      "x-aws-secret-access-key",
-      "x-master-key",
-      // Finding 1185: real-world credential headers whose last word is any key, or a
-      // credential, passphrase, passcode, signature or bearer word.
-      "Authorization",
-      "x-api-key",
-      "api-key",
-      "Private-Token",
-      "cf-aig-authorization",
-      "CF-Access-Client-Secret",
-      "x-litellm-api-key",
-      "x-vault-token",
-      "X-License-Key",
-      "x-access-key",
-      "X-Auth-Key",
-      "DD-APPLICATION-KEY",
-      "X-Private-Key",
-      "X-Client-Key",
-      "x-app-key",
-      "X-Service-Key",
-      "X-Account-Key",
-      "X-Admin-Key",
-      "x-key",
-      "Key",
-      "X-Signing-Key",
-      "x-portkey-virtual-key",
-      "X-Credential",
-      "X-Credentials",
-      "X-Passphrase",
-      "X-Passcode",
-      "X-Signature",
-      "X-Hub-Signature-256",
-      "X-Bearer",
-      "x-tokens",
-      "x-keys",
-      // Finding 1189: authentication, JWT, assertion, HMAC, one-time and PIN words, short
-      // password words, a license, a version suffix and dot separators. A request or routing
-      // key can be a credential, and the WebSocket key is refused like any other key.
-      "Authentication",
-      "X-Authentication",
-      "X-JWT",
-      "X-JWT-Assertion",
-      "X-Client-Assertion",
-      "X-Hmac",
-      "X-Otp",
-      "X-Pin",
-      "X-Pwd",
-      "X-Pass",
-      "X-License",
-      "X-Api-Key-V2",
-      "X-Auth-Token-V2",
-      "x-signature-v1",
-      "x.authorization",
-      "x.token",
-      "x.secret",
-      "x.cookie",
-      "X-Request-Key",
-      "X-Routing-Key",
-      "Sec-WebSocket-Key",
-      "x-authorizations",
-      "X-Bearers",
-      "X-Otps",
-      "X-Hmacs",
-      // Finding 1196: a trailing algorithm word, a digit glued to a key and the Vercel
-      // protection bypass secret.
-      "X-Signature-Ed25519",
-      "X-HMAC-SHA256",
-      "x-signature-sha256",
-      "X-Signature-SHA-256",
-      "x-hub-signature-sha256-v2",
-      "X-Signature-RS256",
-      "x-signature-blake2b",
-      "x-signature-rsa-sha256",
-      "x-api-key2",
-      "x-api-keyv2",
-      "X-Api-Key2-V3",
-      "x-vercel-protection-bypass",
-    ].map((name): Refusal => [
-      provider("p", { headers: { [name]: "${K}" } }),
-      "models.providers.p.headers",
-      credentialHeader(name),
-    ]),
+    requestAuth({ mode: "provider-default", token: "${K}" }),
+    ...credentialHeaderNames.map((name) => header({ [name]: "${K}" }, credentialHeader(name))),
     // Finding 1251: an invalid first character is named by its code point.
-    ...(
-      [
-        ["authorization ", invalidName("authorization…")],
-        [" x-api-key", "must use valid HTTP header names, not one that starts with U+0020"],
-        ["Authorization\u200b", invalidName("Authorization…")],
-        ["\u0410uthorization", "must use valid HTTP header names, not one that starts with U+0410"],
-        ["x api key", invalidName("x…")],
-        ["", invalidName("")],
-      ] as const
-    ).map(([name, requirement]): Refusal => [
-      provider("p", { headers: { [name]: "v" } }),
-      "models.providers.p.headers",
-      requirement,
-    ]),
-    [
-      provider("p", { request: { headers: { "authorization\t": "v" } } }),
-      "models.providers.p.request.headers",
-      invalidName("authorization…"),
-    ],
-    [
-      provider("p", { headers: { "X-Trace": "t", "Bad Header": "v" } }),
-      "models.providers.p.headers",
-      invalidName("Bad…"),
-    ],
+    header({ "authorization ": "v" }, invalidName("authorization…")),
+    header(
+      { " x-api-key": "v" },
+      "must use valid HTTP header names, not one that starts with U+0020",
+    ),
+    header({ "Authorization\u200b": "v" }, invalidName("Authorization…")),
+    header(
+      { "\u0410uthorization": "v" },
+      "must use valid HTTP header names, not one that starts with U+0410",
+    ),
+    header({ "x api key": "v" }, invalidName("x…")),
+    header({ "": "v" }, invalidName("")),
+    requestHeader("authorization\t", "v", invalidName("authorization…")),
+    header({ "X-Trace": "t", "Bad Header": "v" }, invalidName("Bad…")),
     // A value pasted into the name is never echoed.
-    [
-      provider("p", { headers: { "Authorization: Bearer sk-fixture-0123456789": "v" } }),
-      "models.providers.p.headers",
-      invalidName("Authorization…"),
-    ],
+    header({ "Authorization: Bearer sk-fixture-0123456789": "v" }, invalidName("Authorization…")),
   ];
-  for (const [harness, model] of harnesses) {
-    const selected = { agents: { defaults: { model } } };
-    for (const [values, path, requirement] of cases) {
-      const label = `${harness.id}: ${JSON.stringify(values)}`;
-      const message = `Configuration setting ${path} ${requirement}.`;
-      // Not selected by agents.*.model: the rule covers every configured provider.
-      const configuration = { ...selected, ...values };
-      for (const check of [
-        () => driver.validateConfiguration(configuration),
-        () => driver.validateHarnessAuth(harness, apiKeyAuth, configuration, null),
-        () => driver.validateHarnessAuth(harness, apiKeyAuth, configuration),
-      ]) {
-        assert.throws(check, { name: "ConfigurationHarnessError", message }, label);
-      }
-    }
-  }
-  // Finding 1208: a long header name is cut so the message keeps its 256-character cap.
-  const longName = `x-${"a".repeat(300)}-token`;
-  assert.throws(
-    () => driver.validateConfiguration(provider("p", { headers: { [longName]: "${K}" } })),
-    (error) =>
-      error instanceof ConfigurationHarnessError &&
-      error.message.length <= 256 &&
-      error.message ===
-        `Configuration setting models.providers.p.headers ${credentialHeader(`x-${"a".repeat(37)}…`)}.`,
-  );
-  // A 40-character name, a credential by its -token suffix, is shown whole.
-  const fullName = `x-${"a".repeat(32)}-token`;
-  assert.throws(
-    () => driver.validateConfiguration(provider("p", { headers: { [fullName]: "${K}" } })),
+}
+
+// Finding 1185: a key that names no credential (idempotency, cache, a key's id or name),
+// an id after a credential word, and common transport headers.
+const allowedRequestHeaderNames = [
+  "Content-Type",
+  "Idempotency-Key",
+  "X-Idempotency-Key",
+  "x_idempotency_key",
+  "X-Cache-Key",
+  "x-prompt-cache-key",
+  "x-api-key-id",
+  "x-api-key-name",
+  "X-Token-Id",
+  "X-Session",
+  "OpenAI-Organization",
+  "OpenAI-Project",
+  "anthropic-beta",
+  "X-Request-Id",
+  "User-Agent",
+  "X-Title",
+  "HTTP-Referer",
+  "x-stainless-lang",
+  "X-Keyword",
+  "x-cache-key-2",
+  "X-Idempotent-Key",
+  // Finding 1189: partition, shard, sort and deduplication keys, and words that only
+  // start with a credential word.
+  "X-Partition-Key",
+  "X-Shard-Key",
+  "X-Sort-Key",
+  "X-Dedup-Key",
+  "X-Deduplication-Key",
+  "x-cache-key-v2",
+  "X-Passthrough",
+  "X-Bypass",
+  "X-Pinned-Version",
+  "Public-Key-Pins",
+  "X-Licensed-To",
+  "x-api-key-version",
+  "x.trace.id",
+  // Finding 1196: an algorithm word after a word that names no credential, a cache key
+  // with a glued digit, and a bypass without the protection word.
+  "x-amz-content-sha256",
+  "X-Signature-Version",
+  "x-cache-key2",
+  "x-idempotency-key-sha256",
+  "x-ed25519",
+];
+
+function allowedModelProviderSettings(): readonly OpenClawConfigurationDocument[] {
+  return [
     {
-      name: "ConfigurationHarnessError",
-      message: `Configuration setting models.providers.p.headers ${credentialHeader(fullName)}.`,
-    },
-  );
-  // Providers reached only through other selection keys are refused too.
-  for (const agents of [
-    { defaults: { model: "openai/gpt-5", imageModel: "anthropic/claude-x" } },
-    { defaults: { model: "openai/gpt-5", pdfModel: { primary: "anthropic/claude-x" } } },
-    { defaults: { model: "openai/gpt-5", subagents: { model: "anthropic/claude-x" } } },
-    {
-      defaults: { model: "openai/gpt-5" },
-      entries: { main: { voiceModel: "anthropic/claude-x" } },
-    },
-  ]) {
-    assert.throws(
-      () =>
-        driver.validateConfiguration({
-          agents,
-          ...provider("anthropic", { headers: { "x-api-key": "${K}" } }),
-        }),
-      {
-        name: "ConfigurationHarnessError",
-        message: `Configuration setting models.providers.anthropic.headers ${credentialHeader("x-api-key")}.`,
-      },
-    );
-  }
-  // Transport headers without a credential, and the provider's own authentication, still save.
-  for (const values of [
-    provider("p", {
       headers: {
         "X-Custom-Transport": "route",
         "x-api-key-id": "a",
@@ -1370,69 +1422,12 @@ export function rejectModelCredentialHeadersAndRequestAuth() {
         "x-cache-key": "d",
         "x-stainless-retry-count": "0",
       },
-    }),
-    // Finding 1185: a key that names no credential (idempotency, cache, a key's id or name),
-    // an id after a credential word, and common transport headers.
-    ...[
-      "Content-Type",
-      "Idempotency-Key",
-      "X-Idempotency-Key",
-      "x_idempotency_key",
-      "X-Cache-Key",
-      "x-prompt-cache-key",
-      "x-api-key-id",
-      "x-api-key-name",
-      "X-Token-Id",
-      "X-Session",
-      "OpenAI-Organization",
-      "OpenAI-Project",
-      "anthropic-beta",
-      "X-Request-Id",
-      "User-Agent",
-      "X-Title",
-      "HTTP-Referer",
-      "x-stainless-lang",
-      "X-Keyword",
-      "x-cache-key-2",
-      "X-Idempotent-Key",
-      // Finding 1189: partition, shard, sort and deduplication keys, and words that only
-      // start with a credential word.
-      "X-Partition-Key",
-      "X-Shard-Key",
-      "X-Sort-Key",
-      "X-Dedup-Key",
-      "X-Deduplication-Key",
-      "x-cache-key-v2",
-      "X-Passthrough",
-      "X-Bypass",
-      "X-Pinned-Version",
-      "Public-Key-Pins",
-      "X-Licensed-To",
-      "x-api-key-version",
-      "x.trace.id",
-      // Finding 1196: an algorithm word after a word that names no credential, a cache key
-      // with a glued digit, and a bypass without the protection word.
-      "x-amz-content-sha256",
-      "X-Signature-Version",
-      "x-cache-key2",
-      "x-idempotency-key-sha256",
-      "x-ed25519",
-    ].map((name) => provider("p", { request: { headers: { [name]: "v" } } })),
-    provider("p", {
-      request: { headers: { "OpenAI-Organization": "org" }, auth: { mode: "provider-default" } },
-    }),
-    provider("p", { request: { proxy: { mode: "env-proxy" }, allowPrivateNetwork: true } }),
-    provider("p", { models: [{ id: "m", headers: { "x-tokens-per-minute": "10" } }] }),
-  ]) {
-    assert.doesNotThrow(
-      () =>
-        driver.validateConfiguration({
-          agents: { defaults: { model: "openai/gpt-5" } },
-          ...values,
-        }),
-      JSON.stringify(values),
-    );
-  }
+    },
+    ...allowedRequestHeaderNames.map((name) => ({ request: { headers: { [name]: "v" } } })),
+    { request: { headers: { "OpenAI-Organization": "org" }, auth: { mode: "provider-default" } } },
+    { request: { proxy: { mode: "env-proxy" }, allowPrivateNetwork: true } },
+    { models: [{ id: "m", headers: { "x-tokens-per-minute": "10" } }] },
+  ];
 }
 
 export function enforceImmutableImagePolicy() {
