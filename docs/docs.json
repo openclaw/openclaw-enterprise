@@ -311,6 +311,10 @@
                     "label": "Managed Static Sources"
                   },
                   {
+                    "page": "reference/credential-sources/openshell",
+                    "label": "OpenShell Custody Preview"
+                  },
+                  {
                     "page": "guides/credential-proxy",
                     "label": "Set Up Credential Proxy"
                   },
@@ -378,6 +382,7 @@
               "reference/agents",
               "reference/agents/workspace-files",
               "reference/agent-plugins",
+              "reference/namespace-plugin-releases",
               "reference/presets"
             ]
           },
@@ -447,6 +452,10 @@
                             "label": "Storage and Credentials"
                           },
                           {
+                            "page": "reference/drivers/kubernetes-compute/gateway-credentials",
+                            "label": "Gateway Credentials"
+                          },
+                          {
                             "page": "reference/drivers/kubernetes-compute/managed-native-configuration",
                             "label": "Managed Native Configuration"
                           },
@@ -481,6 +490,10 @@
                   {
                     "group": "Sandbox",
                     "pages": [
+                      {
+                        "page": "guides/integrations/build-strands-box-companion",
+                        "label": "Build Strands Box Companion"
+                      },
                       {
                         "page": "reference/drivers/openshell-sandbox",
                         "label": "OpenShell"
@@ -862,6 +875,7 @@
             "hidden": [
               "guides/quickstart",
               "guides/deploy/production-installation-preparation",
+              "guides/deploy/production-upgrade-console",
               "guides/deploy/service-keys",
               "guides/deploy/oidc-upgrade",
               "guides/deploy/local-operations",
@@ -1208,24 +1222,33 @@
                     "label": "Configuration"
                   },
                   {
-                    "page": "release/containers",
-                    "label": "Containers"
+                    "page": "release/receipts",
+                    "label": "Release Receipts"
                   },
                   {
-                    "page": "release/chart-publication",
-                    "label": "Helm Chart"
-                  },
-                  {
-                    "page": "release/cli-publication",
-                    "label": "OCC CLI"
-                  },
-                  {
-                    "page": "release/staging-qualification",
-                    "label": "Staging Qualification"
-                  },
-                  {
-                    "page": "release/container-promotion",
-                    "label": "Docker Hub Promotion"
+                    "group": "Advanced",
+                    "pages": [
+                      {
+                        "page": "release/containers",
+                        "label": "Publish Images"
+                      },
+                      {
+                        "page": "release/chart-publication",
+                        "label": "Publish Helm Chart"
+                      },
+                      {
+                        "page": "release/cli-publication",
+                        "label": "Publish OCC CLI"
+                      },
+                      {
+                        "page": "release/staging-qualification",
+                        "label": "Standalone Release Checks"
+                      },
+                      {
+                        "page": "release/container-promotion",
+                        "label": "Copy to Docker Hub"
+                      }
+                    ]
                   }
                 ]
               },
@@ -1280,6 +1303,7 @@
               "guides/deploy/local-sandbox-network-policy",
               "guides/deploy/local-openshell-images",
               "guides/deploy/local-kubernetes-tools",
+              "guides/deploy/local-kubernetes-podman",
               "guides/operate/local-setup-troubleshooting",
               "guides/deploy/protected-egress-development",
               "reference/settings/development",
@@ -1298,6 +1322,7 @@
               "flows/docker-compose-development/startup",
               "flows/docker-compose-development/keycloak",
               "flows/docker-compose-development/agent-execution",
+              "flows/local-k3d-launcher",
               "flows/common-logging",
               "flows/audit-ledger",
               "flows/controller-worker",

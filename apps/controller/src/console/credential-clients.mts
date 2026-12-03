@@ -1,4 +1,4 @@
-import type { CredentialClient, Namespace } from "@openclaw-enterprise/contracts";
+import type { CredentialClient, Namespace, OAuthClient } from "@openclaw-enterprise/contracts";
 import { refusedAsNonAdministrator, requestFailure } from "./api-client.mjs";
 import { button, element, field, validateFields } from "./dom.mjs";
 import { oauthCatalog } from "./oauth-catalog.mjs";
@@ -7,14 +7,36 @@ import type { ConsolePageContext } from "./page-context.mjs";
 import {
   availabilityLabel,
   availableInNamespace,
-  oauthClients,
   oauthFailure,
   openCredentialClientRegistration,
   privateKeyFile,
   readPrivateKey,
+  sameTokenUrls,
 } from "./oauth-client-registration.mjs";
 
 type Context = Pick<ConsolePageContext, "request" | "isCurrent">;
+
+function issuerDetails(client: OAuthClient) {
+  if (!client.allowedTokenUrls.length) {
+    return element(
+      "div",
+      {},
+      client.issuer,
+      element(
+        "p",
+        { className: "hint" },
+        "This client has no allowed token URLs. Retire dependent Sources, delete this client and register it again to connect or renew accounts.",
+      ),
+    );
+  }
+  const urls = element(
+    "details",
+    {},
+    element("summary", {}, `Allowed token URLs (${client.allowedTokenUrls.length})`),
+    ...client.allowedTokenUrls.map((url) => element("div", {}, url)),
+  );
+  return element("div", {}, client.issuer, urls);
+}
 
 export function renderCredentialClients(
   context: Context,
@@ -28,24 +50,28 @@ export function renderCredentialClients(
     "Availability",
     "Authentication",
   ]);
-  let redirectUri: string | undefined;
+  section.classList.add("credential-client-catalog");
   async function refresh(message?: string) {
     create.disabled = true;
     list.replaceChildren();
     notice.textContent = "Loading credential clients…";
     try {
-      const { data, meta } = await oauthClients(context);
+      const data = (await context.request("/credential-clients", {
+        installationAdministration: "required",
+      })) as CredentialClient[];
       if (!context.isCurrent()) {
         return;
       }
-      redirectUri = meta?.redirectUri;
       const visible = data.filter((item) => availableInNamespace(item, currentNamespace));
       showRows(
         visible.map((item) => {
           const scope = availabilityLabel(item, namespaces);
           const github = item.kind === "github-app";
           const actions = [];
-          if (github || item.tokenEndpointAuthMethod !== "none") {
+          if (
+            github ||
+            (item.allowedTokenUrls.length > 0 && item.tokenEndpointAuthMethod !== "none")
+          ) {
             actions.push(rotationButton(item));
           }
           actions.push(
@@ -57,7 +83,7 @@ export function renderCredentialClients(
               ? ["GitHub App", item.appId, scope, "Signing key"]
               : [
                   "OAuth 2.0",
-                  item.issuer,
+                  issuerDetails(item),
                   scope,
                   element("code", {}, item.tokenEndpointAuthMethod),
                 ],
@@ -86,8 +112,6 @@ export function renderCredentialClients(
     openCredentialClientRegistration(context, {
       parent: section,
       namespaces,
-      currentNamespace,
-      redirectUri,
       onClose(client) {
         void refresh(client ? "Registered " + client.displayName + "." : undefined);
       },
@@ -200,6 +224,7 @@ export function renderCredentialClients(
           (client.kind === "oauth2" &&
             (result.kind !== "oauth2" ||
               result.issuer !== client.issuer ||
+              !sameTokenUrls(result.allowedTokenUrls, client.allowedTokenUrls) ||
               result.clientId !== client.clientId ||
               result.tokenEndpointAuthMethod !== client.tokenEndpointAuthMethod))
         ) {

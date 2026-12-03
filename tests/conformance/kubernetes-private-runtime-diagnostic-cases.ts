@@ -1493,7 +1493,7 @@ export async function checkPreparationGatewayFailure() {
   // OpenShell's admission limit names itself too. Its message exceeds the worker's 256-character
   // bound, so the diagnostic leaves it out rather than have the worker drop the whole line.
   const { OpenShellAdmissionLimitError } =
-    await import("../../apps/controller/src/drivers/sandbox/openshell-gateway-errors.ts");
+    await import("../../apps/controller/src/backends/openshell/gateway-errors.ts");
   assert.deepEqual(
     workspaceSetupFixture(false).driver.describePrepareRevisionFailure(
       new OpenShellAdmissionLimitError("CreateSandbox", Object.assign(new Error("8"), { code: 8 })),

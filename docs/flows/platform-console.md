@@ -1,7 +1,7 @@
 ---
 created: 2026-09-01
-updated: 2026-11-25
-last_updated_session: authoring-run/dadb5e9f-d65b-4fae-8fe3-20232e7d6f5c
+updated: 2026-11-30
+last_updated_session: authoring-run/b2e838fe-e625-4fad-b121-235bcf871838
 ---
 
 # Platform console request flow
@@ -149,16 +149,17 @@ for a successful foreground check.
 details…** and **Back to Agents**. Back cancels once. Refocus waits. Other Agent routes delay loading
 400 ms, other visits and Refresh 250 ms. Loading stays visible at least 300 ms.
 
-Return and refocus hold views inert. **Still checking…** appears after one
-second. Up to 16 views retain drafts and disclosures by route, Namespace and
-session. Changed reads, newly readable Namespaces and Refresh rebuild. Cancelled
-returns preserve views. Cancelled Refresh discards them. Discovery, passwords,
-mutations and pending or failed reads prevent reuse. Read-only POSTs permit it.
+Retained views stay inert during rechecks. **Still checking…** appears after
+one second. Up to 16 views retain drafts and disclosures by route, Namespace
+and session. Changed reads, newly readable Namespaces and Refresh rebuild.
+Cancelled returns preserve views. Cancelled Refresh discards them.
+Discovery, passwords, mutations and pending or failed
+reads prevent reuse. Read-only POSTs permit it.
 
-When Back or Forward reopens an unchanged Agent draft, the **Configuration**
-tab, **Edit Configuration** button or **Configuration JSON** editor can regain
-focus unless the user moved it elsewhere. When the editor regains focus, it
-also restores its scroll position. The **Open Configuration draft** link still focuses the tab.
+In unchanged drafts, Back and Forward can refocus **Configuration**,
+**Edit Configuration** or **Configuration JSON** unless you moved focus.
+Refocusing the editor also restores its scroll position.
+**Open Configuration draft** focuses the tab.
 
 `console.mts:revalidateMountedAgent` checks session, Namespace, Agent, and detail
 reads. Focus and visibility share checks. Navigation cancels it. Detail errors
@@ -173,11 +174,17 @@ content.
 `api-client.mts:createApiClient` preserves abort and socket failures through
 response bodies without replay.
 
-**Back to Agents** awaits admission and rows for newest readable versions.
-`agents/collection.mts:currentRevision` reads versions off-page. `deniedReadsFor`
+**Back to Agents** awaits admission and rows. Versions load separately.
+`agents/collection.mts:currentRevision` reads off-page versions. `deniedReadsFor`
 retains 403s. Reused deployment cells show **Reading deployment…** after 250 ms
 for at least 150 ms and regain focus. Pending or failed reads resume. Search
 cancels hidden reads (`collection.mts:retireHidden`). Redisplayed rows read once.
+
+Repeated Back restores the focused Agent. On Back or a tab-triggered rebuild, version
+focus waits in its original column. Enter does nothing during the read.
+`collection.mts:fillRevisionCell` focuses the same revision link or reveals the
+Agent name. A missing row returns focus to the heading
+(`console.mts:focusInShownView`). Moving focus or scrolling away takes precedence.
 
 Changed users or session keys clear private state. Missing sessions
 [open sign-in](platform-console/sign-in-return.md).
@@ -186,10 +193,12 @@ Changed users or session keys clear private state. Missing sessions
 Unreadable IDs stay unavailable. Unscoped Agent URLs require matching requested
 Agent and selected or probed Namespace IDs plus a nonempty Configuration ID.
 Malformed replies cannot establish absence. Back restarts interrupted lookups.
-`shell.mts:namespaceSelector` hides choices during admission. Widening past 760 px
-closes the drawer without focusing its toggle. An open drawer blocks scrolling.
-`createShell` preserves navigation presses across renders. Namespace switches
-return Agent detail and creation to Agents.
+`shell.mts:namespaceSelector` hides choices while `loadPage` checks access.
+Widening past 760 px closes the drawer without focusing its toggle. An open
+drawer blocks scrolling.
+`createShell` preserves navigation presses across renders. Switching Namespaces
+from Agent details or creation opens **Agents**. Agent details disappear
+immediately. Visible rows retain their Namespace label.
 
 ### 3. Authorize the selected page resource
 
@@ -382,28 +391,14 @@ gateway startup and file availability.
 
 ## Changelog
 
+- 2026-11-30 12:10: Document keyboard history return. (authoring-run/b2e838fe-e625-4fad-b121-235bcf871838 - 4add1388c3127b82dc4ff92ab00b534d5bf3c1dc)
+
+- 2026-11-29 08:11: Document version link focus. (authoring-run/caf2e7e6-e008-4417-b8e5-7bbb23f265b2 - 40401c2e9283f2d14cb1c9d4705a68e83109dcd3)
 - 2026-11-25 21:19: Blocked repository navigation. (authoring-run/dadb5e9f-d65b-4fae-8fe3-20232e7d6f5c - 2fece6e5c56d39aa228648a166e4d4e6cbc664e9)
 - 2026-11-25 11:30: Trace Namespace Source discovery and write-only registration in Console. (authoring-run/b55a110d-b732-438a-9cbf-aa5480016db9 - 105ffee9962176cf42fc7cfe013b8b94831435db)
 
 - 2026-11-25 08:48: Trace runtime status on return to Logs. (authoring-run/dfe9b6d4-0759-4dc0-8ad6-0df4fe70c747 - 1238aef6d77aa4544bfabfd80215ef1ea7414f2d)
 
 - 2026-11-25 02:20: Trace failed replacement refresh. (authoring-run/edcfef1d-bfa1-402e-bb5b-bf1e12d2fe12 - cdd3ab41242cce4734163c6edc4abe115fd90f83)
-
-- 2026-11-24 10:55: Trace Secret consumer return. (authoring-run/98a91bb0-a61e-44aa-99a8-48df79e1e388 - acd247bba5b03788840efc5f0d1dda7b7fe0c63d)
-
-- 2026-11-22 11:39: Trace Namespace cleanup and keyboard focus. (authoring-run/7befa996-8a20-4b54-9c7c-5d7d18dd0095 - 5768ebdac724be812904dba59ae1c31f749f6bec)
-
-- 2026-11-22 11:28: Clarify Namespace list results. (authoring-run/d86bdf09-8b77-410f-8646-4feb7a9071cf - 5aa97a22d8d7d1ed8ca31a18d9892ad0313e24c6)
-
-- 2026-11-22 11:22: Trace Namespace search and return focus. (authoring-run/25d72135-b5b4-456b-a1c3-25c6dfee5cb1 - d687874b7213584ff916a22cdfccdce48bfe1fc8)
-
-- 2026-11-22 11:17: Trace Secrets search restoration. (authoring-run/6a1f921d-e68d-4ad9-a9b0-733f9344099e - b4bf1f79813c391977b4f58eb92e5241a8eaa8b8)
-
-- 2026-11-22 11:16: Trace the read after Namespace creation. (authoring-run/4f0bae81-577e-4c6c-b34e-daa95bc82a3c - ad54d29adb562767e830020c504302479159c578)
-
-- 2026-11-22 08:59: Trace keyboard search. (authoring-run/d7fa729b-2fe9-40b9-be53-eb2e0051e95c - f3996c521e94d8bf18ff9018069c699dda6913c6)
-
-- 2026-11-22 02:59: Refresh the active Sandbox observation on Agent refocus. (authoring-run/2adc51f8-4b63-4436-af89-e2e8c4bb112b - 72a9006ec8c4b7a6e40947d75938f1518c7da364)
-- 2026-11-21 19:15: Bind lookup. (authoring-run/71c8077a-06c3-42e4-9baf-a6bed016ab3d - e263cecbf94cb066d7c1b7879c57f47906ad495b)
 
 [Platform console request documentation history](platform-console/history.md) preserves the older dated entries.

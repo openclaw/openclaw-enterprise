@@ -1,7 +1,6 @@
 # Runtime image recipe
 
-Build the OpenClaw Enterprise runtime image for local quickstart and integration
-tests. The image provides these entrypoints.
+The runtime image provides three entrypoints.
 
 - OpenClaw gateway: `node /app/openclaw.mjs`.
 - Dedicated OpenClaw node: `node /app/openclaw.mjs connect --target-file <private-file> --ephemeral --pair-or-reconnect`.
@@ -10,6 +9,8 @@ tests. The image provides these entrypoints.
 `NPM_CONFIG_UPDATE_NOTIFIER=false` disables npm's background version check.
 Package installation and explicit network requests still use the configured
 network policy.
+
+Managed Gateways load the [OCE plugin](managed-runtime-audit/) when [runtime audit](../../docs/guides/topics/audit-log.md#agent-runtime-activity) is on.
 
 The Dockerfile uses a verified public OpenClaw archive, its pinned package
 manager, frozen lockfile, and upstream Docker assembly. A registry mirror
@@ -41,10 +42,10 @@ profile revocation still stop dispatch.
 [OpenClaw #196972](https://github.com/openclaw/openclaw/pull/196972) adds an opt-in wait for admitted work and final writes.
 The build also applies `openclaw-codex-full-access-profile.patch`, which selects
 the native full-access Codex profile. Remove it once upstream matches.
-`openclaw-terminated-gateway-namespace.patch` lets a supervisor that verified a
-private Linux PID namespace stopped recover its Gateway records, or, inside it,
-any record whose PID is dead. OC compares its lock fingerprint first.
-Unattributed owners need operator confirmation.
+OCE sets `OPENCLAW_GATEWAY_REQUIRE_NAMESPACE_PROOF=1` for managed state owners,
+including Gateway, Doctor, and workspace setup. OpenClaw checks the lock
+fingerprint before releasing records that the supervisor can attribute to a
+stopped process or namespace. Unattributed owners need operator confirmation.
 [Restart recovery](../../docs/flows/harness-restart-recovery.md) in the selected source waits for workspace reconnection and surviving Codex work before continuing.
 The pin includes [upstream #185180](https://github.com/openclaw/openclaw/pull/185180):
 final delivery retains its progress window after a long Codex turn.
@@ -57,6 +58,12 @@ and pairing recovery. Remove this bridge once the source provides that contract.
 OCE omits restart scopes and keeps upstream policy unchanged.
 Previously scoped work may be refused; see
 [interrupted turns](../../docs/reference/agents/interrupted-turns.md).
+
+The last three patches backport
+[#210419](https://github.com/openclaw/openclaw/pull/210419),
+[#210400](https://github.com/openclaw/openclaw/pull/210400) and
+[#210409](https://github.com/openclaw/openclaw/pull/210409); remove each once pinned.
+
 Provenance `patches` records each patch's SHA-256 in order; tests compare
 `scripts/build-runtime-assets.ts` with the Dockerfile.
 
@@ -165,21 +172,22 @@ Corepack or pnpm certificate errors: use
 [`build-ca`](../../docs/guides/deploy/production-installation-preparation.md#build-and-publish-production-images);
 verify TLS. Image registries use builder trust.
 
-Set `OCC_DOCKER_RUNTIME_IMAGE=openclaw-enterprise-runtime:quickstart` for the
-Compose quickstart. The Docker Compute Driver uses the same image for embedded
-OpenClaw gateways and dedicated Codex app-server containers.
+Set `OCC_DOCKER_RUNTIME_IMAGE=openclaw-enterprise-runtime:quickstart` for Compose.
+Docker uses this image for OpenClaw Gateways and Codex app-server containers.
 
-The image preserves the assembled OpenClaw runtime under
-`/app/node_modules/openclaw` and exposes `/app/openclaw.mjs` and `/app/dist` as
-symlinks into that package. `/app/skills` is copied into a real directory so each
-Kubernetes runtime can initialize its own bundled Skill assets. Gateway and
-Harness do not share a runtime-assets volume. Do not flatten `/app/dist`; OpenClaw resolves
-package-local runtime dependencies from its installed package root.
+The Kubernetes runtime starts the Gateway through `/app/openclaw.mjs`.
+For dedicated Codex, this launcher declares the workspace remote before
+startup. Keep the Node compile cache disabled with `NODE_DISABLE_COMPILE_CACHE=1`,
+including for `gateway --help` in that environment. The standalone `openclaw`
+executable skips this declaration. Docker Gateways using shared local volumes
+retain local file access.
 
-Codex and Slack are packaged under `/app/dist/extensions/` with their runtime
-dependencies. They must load from a fresh runtime home without downloading or
-installing packages at gateway startup. Slack credentials remain operator-owned
-runtime Secrets; do not put them in the image.
+`/app/openclaw.mjs` and `/app/dist` link into `/app/node_modules/openclaw`.
+Keep `/app/dist` intact for package-root dependency resolution. Each Kubernetes
+runtime initializes its own copied `/app/skills` directory. Gateway and Harness
+do not share a runtime-assets volume. Codex and Slack load from `/app/dist/extensions/`
+in a fresh runtime home without startup downloads or installations. Keep Slack
+credentials in operator-owned runtime Secrets.
 
 The `matrix-sdk-crypto` stage fetches the Matrix crypto library with the retrying,
 checksum-verifying download helper, and both installs read it from a loopback server
@@ -187,7 +195,7 @@ instead of GitHub. When an OpenClaw update changes the locked
 `@matrix-org/matrix-sdk-crypto-nodejs` version, update that stage's version, URL and
 both SHA-256 values. Until then the install fails with a "no pinned file" message.
 The [source manifest](openclaw-source.json) selects the commit OCE builds. Its
-[upstream Dockerfile](https://github.com/openclaw/openclaw/blob/9a838501b1e4471401fef588a1b73c61a2965056/Dockerfile)
+[upstream Dockerfile](https://github.com/openclaw/openclaw/blob/67f29364a94a82f93ca37e28f7e2d980ae05205a/Dockerfile)
 keeps plugin dependencies separate when their versions differ from core.
 Plugin chunks emitted directly under `dist` also need package-root resolution.
 The assembly links missing plugin dependencies into that root without replacing
@@ -332,7 +340,7 @@ OPENCLAW_ENTERPRISE_CI_STATE=/tmp/images-runtime-startup.json \
     tests/integration/runtime-image-state-migration.test.ts \
     tests/integration/runtime-image-managed-files.test.ts \
     tests/integration/runtime-image-native-listener.test.ts \
-    tests/integration/runtime-image-startup-probe.test.mjs \
+    tests/integration/runtime-image-startup-probe.test.ts \
     tests/integration/runtime-image-startup-termination.test.ts \
     tests/integration/runtime-image-gateway-unclean-restart.test.ts \
     tests/integration/runtime-image-gateway-retained-state.test.ts \

@@ -28,8 +28,10 @@ import {
   measureUpgradeAvailability,
   readGatewayContinuity,
   rehearsalMigrationProbeArgs,
+  rehearsalPlane,
   returnedDatabaseConnections,
   returnedAgentSnapshot,
+  selectIndependentUpgradeImages,
   selectRehearsalControllers,
   verifyCompletedMigrationHistory,
 } from "../helpers/staging-upgrade-return.ts";
@@ -39,6 +41,42 @@ const controller = (digest: string, config: string, commit: string) => ({
   reference: `localhost/oce-rehearsal/controller@sha256:${digest.repeat(64)}`,
   configDigest: `sha256:${config.repeat(64)}`,
   revision: commit.repeat(40),
+});
+
+test("direct TUI upgrades require a changed digest for each selected image", () => {
+  const image = (name: string, digit: string) => `localhost/${name}@sha256:${digit.repeat(64)}`;
+  const current = { controller: image("controller", "1"), runtime: image("runtime", "2") };
+  const controller = image("controller", "3");
+  const runtime = image("runtime", "4");
+  const next = {
+    OCC_TEST_PRODUCTION_UPGRADE_CONTROLLER_IMAGE: controller,
+    OCC_TEST_PRODUCTION_UPGRADE_RUNTIME_IMAGE: runtime,
+  };
+  assert.equal(selectIndependentUpgradeImages(current, {}), undefined);
+  assert.deepEqual(selectIndependentUpgradeImages(current, next), { controller, runtime });
+  assert.throws(
+    () =>
+      selectIndependentUpgradeImages(current, {
+        OCC_TEST_PRODUCTION_UPGRADE_CONTROLLER_IMAGE: controller,
+      }),
+    /OCC_TEST_PRODUCTION_UPGRADE_RUNTIME_IMAGE/,
+  );
+  assert.throws(
+    () =>
+      selectIndependentUpgradeImages(current, {
+        ...next,
+        OCC_TEST_PRODUCTION_UPGRADE_CONTROLLER_IMAGE: image("mirror/controller:renamed", "1"),
+      }),
+    { message: "controller upgrade image must change the digest" },
+  );
+  assert.throws(
+    () =>
+      selectIndependentUpgradeImages(current, {
+        ...next,
+        OCC_TEST_PRODUCTION_UPGRADE_RUNTIME_IMAGE: image("mirror/runtime:renamed", "2"),
+      }),
+    { message: "runtime upgrade image must change the digest" },
+  );
 });
 
 test("return rehearsal rejects different manifest references that contain the same controller", () => {
@@ -1025,6 +1063,130 @@ test("a running controller must match the scheduled platform and the verified ch
     ),
     /selected platform image/u,
   );
+});
+
+test("populated return observations bind Kubernetes times to the initializer and serving Pods", async () => {
+  const image = {
+    ...controller("a", "b", "c"),
+    platform: "linux/amd64",
+    manifestDigest: `sha256:${"d".repeat(64)}`,
+  };
+  const createdAt = "2026-03-01T01:00:00Z";
+  const startedAt = "2026-03-01T01:00:02.123456789Z";
+  const completedAt = "2026-03-01T01:00:08Z";
+  const readyAt = "2026-03-01T01:00:12Z";
+  const jobUID: string = randomUUID();
+  const marker = "private-diagnostic";
+  const job = {
+    metadata: { uid: jobUID, creationTimestamp: createdAt },
+    status: { startTime: startedAt, completionTime: completedAt, message: marker },
+  };
+  const secretName = "startup";
+  const spec = (component: string) => ({
+    nodeName: node,
+    serviceAccountName: `openclaw-enterprise-${component}`,
+    containers: [
+      { name: "sidecar", image: "other" },
+      { name: component, image: image.reference },
+    ],
+    volumes: [
+      {
+        name: "installation-startup",
+        secret: { secretName, items: [{ key: "installation.yaml", path: "installation.yaml" }] },
+      },
+    ],
+  });
+  const items = ["worker", "api"].map((component) => ({
+    metadata: {
+      name: `${component}-pod`,
+      uid: randomUUID(),
+      labels: { "app.kubernetes.io/component": component },
+      creationTimestamp: component === "api" ? completedAt : "2026-02-30T01:00:00Z",
+    },
+    spec: spec(component),
+    status: {
+      phase: "Running",
+      podIP: component === "api" ? "10.0.0.1" : "10.0.0.2",
+      containerStatuses: [
+        { name: "sidecar", imageID: "other", ready: true, state: { running: { startedAt } } },
+        {
+          name: component,
+          imageID: image.manifestDigest,
+          containerID: `containerd://${component}`,
+          ready: true,
+          state: { running: { startedAt: component === "api" ? "2026-03-01T01:00:10Z" : marker } },
+        },
+      ],
+      conditions: [
+        { type: "ContainersReady", status: "True", lastTransitionTime: startedAt },
+        {
+          type: "Ready",
+          status: component === "api" ? "True" : "False",
+          lastTransitionTime: readyAt,
+        },
+      ],
+    },
+  }));
+  const inputs: Parameters<typeof rehearsalPlane>[0] = {
+    release,
+    namespace,
+    kubeconfig: "fixture",
+    context: "fixture",
+    localCluster: { node, nodeUID: "node-uid", runningConfigDigest: async () => undefined },
+    kube: async (_get, resource) => {
+      if (resource === `job/${release}-initialization`) {
+        return JSON.stringify(job);
+      }
+      assert.equal(resource, "pods");
+      return JSON.stringify({ items });
+    },
+    get: async (resource) => {
+      if (resource === `node/${node}`) {
+        return {
+          metadata: { uid: "node-uid" },
+          status: { nodeInfo: { operatingSystem: "linux", architecture: "amd64" } },
+        };
+      }
+      const metadata = { uid: resource, labels: { "app.kubernetes.io/instance": release } };
+      if (resource.startsWith("deployment/")) {
+        const component = resource.slice("deployment/openclaw-enterprise-".length);
+        return { metadata, spec: { replicas: 1, template: { spec: spec(component) } } };
+      }
+      assert.ok(resource.startsWith("serviceaccount/"));
+      return { metadata };
+    },
+    run: async () => "fixture-db",
+  };
+  const plane = rehearsalPlane({ ...inputs, recordRehearsalDetails: true });
+  assert.deepEqual((await plane.getInitializer()).observation, {
+    uid: jobUID,
+    createdAt,
+    startedAt,
+    completedAt,
+  });
+  // A same-name successor owns its own times. Omit malformed or unbound evidence.
+  job.metadata.uid = randomUUID();
+  job.status.completionTime = marker;
+  const successor = (await plane.getInitializer()).observation;
+  assert.equal(successor?.uid, job.metadata.uid);
+  assert.equal(successor?.completedAt, undefined);
+  job.metadata.uid = marker;
+  assert.equal((await plane.getInitializer()).observation, undefined);
+
+  const [api, worker] = await plane.controlPlane(image, "fixture-db", secretName);
+  assert.equal(api?.uid, items[1]?.metadata.uid);
+  assert.equal(api?.createdAt, completedAt);
+  assert.equal(api?.containerStartedAt, "2026-03-01T01:00:10Z");
+  assert.equal(api?.readyTransitionAt, readyAt);
+  assert.equal(worker?.uid, items[0]?.metadata.uid);
+  assert.equal(worker?.createdAt, undefined);
+  assert.equal(worker?.containerStartedAt, undefined);
+  assert.equal(worker?.readyTransitionAt, undefined);
+  assert.ok(!JSON.stringify([successor, api, worker]).includes(marker));
+
+  // The sign-in fixture compares its existing control-plane snapshots.
+  const [signin] = await rehearsalPlane(inputs).controlPlane(image, "fixture-db", secretName);
+  assert.ok(signin && !("readyTransitionAt" in signin));
 });
 
 test(

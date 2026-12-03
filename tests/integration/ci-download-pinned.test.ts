@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmod, copyFile, mkdir, readFile, readdir, rm, open, writeFile } from "node:fs/promises";
-import { readdirSync, statSync } from "node:fs";
+import { readdirSync, statSync, symlinkSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { machine } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -23,7 +23,7 @@ const half = body.length / 2;
 // with 206; "no-range" sends it whole and ignores Range; "half" sends the
 // first half, then holds the connection open; "trickle" sends the next 4 bytes
 // each second and never finishes.
-type ServerMode = "fast" | "no-range" | "half" | "truncated" | "trickle" | "missing";
+type ServerMode = "fast" | "no-range" | "half" | "truncated" | "trickle" | "missing" | "edge-618";
 interface CommandResult {
   code: string | number;
   stdout: string;
@@ -45,6 +45,11 @@ async function startServer(t: TestContext, plan: (requestNumber: number) => Serv
     const mode = plan(requests.length);
     if (mode === "missing") {
       response.writeHead(404);
+      response.end();
+      return;
+    }
+    if (mode === "edge-618") {
+      response.writeHead(618);
       response.end();
       return;
     }
@@ -138,6 +143,18 @@ async function readTool(path: string) {
 }
 
 const fastAbort = { DOWNLOAD_PINNED_SPEED_LIMIT: "1000", DOWNLOAD_PINNED_SPEED_TIME: "2" };
+
+test("HTTP 618 is retried and checksum-verified once the release edge recovers", async (t) => {
+  const { url, destination, requests } = await startServer(t, (n) =>
+    n === 1 ? "edge-618" : "fast",
+  );
+  const result = await download(url, destination, sha256);
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(requests.length, 2);
+  assert.match(result.stderr, /Transient download failure \(curl exit 22, HTTP 618\)/);
+  assert.match(result.stdout, /: OK$/m);
+  assert.deepEqual(await readFile(destination), body);
+});
 
 test("a stalled download is cut off and retried, then checksum-verified", async (t) => {
   const { url, destination, requests } = await startServer(t, (n) =>
@@ -418,8 +435,8 @@ test("a writable destination does not expose unverified staging bytes", async (t
   assert.equal(statSync(destination).mode & 0o777, 0o666);
 });
 
-test("Docker-only setup probes the Docker server without downloading tools", async (t) => {
-  const dir = await temporaryDirectory(t, "ci-docker-only-tools-");
+test("Docker-only and PostgreSQL setup check local tools without downloads", async (t) => {
+  const dir = await temporaryDirectory(t, "ci-local-tools-");
   const bin = join(dir, "bin");
   const scripts = join(dir, "scripts", "ci");
   const setup = join(scripts, "setup-tools.sh");
@@ -444,22 +461,32 @@ echo 29.9.2
     { mode: 0o755 },
   );
 
-  const runSetup = (dockerExit: string) =>
-    spawnSync("/bin/bash", ["-p", setup, "docker-only"], {
+  // Keep tools installed alongside Node out of the fixture's PATH.
+  symlinkSync(process.execPath, join(bin, "node"));
+  const runSetup = (profile: "docker-only" | "postgres", dockerExit = "0") =>
+    spawnSync("/bin/bash", ["-p", setup, profile], {
       encoding: "utf8",
       env: {
         RUNNER_TEMP: dir,
-        PATH: `${bin}:${dirname(process.execPath)}`,
+        PATH: bin,
         DOCKER_EXIT: dockerExit,
       },
       timeout: 15_000,
     });
-  const ready = runSetup("0");
+  const ready = runSetup("docker-only");
   assert.equal(ready.status, 0, ready.stderr);
   assert.match(ready.stdout, /^29\.9\.2$/m);
-  const unavailable = runSetup("23");
+  const unavailable = runSetup("docker-only", "23");
   assert.equal(unavailable.status, 23, unavailable.stderr);
   assert.match(unavailable.stderr, /Docker server unavailable/);
+
+  const missing = runSetup("postgres");
+  assert.equal(missing.status, 1, missing.stderr);
+  assert.match(missing.stderr, /Missing required command: jq/);
+  await writeFile(join(bin, "jq"), "#!/bin/sh\nexit 64\n", { mode: 0o755 });
+  const postgres = runSetup("postgres");
+  assert.equal(postgres.status, 0, postgres.stderr);
+  assert.match(postgres.stdout, /^29\.9\.2$/m);
   assert.ok(!(await readdir(dir)).includes("download-attempt"), "unexpected pinned tool download");
 });
 
@@ -616,6 +643,8 @@ test("Linux k3d setup caches verified kubectl and verifies cached bytes before r
     JSON.stringify({ version: "1.35.0", linux: { [arch]: checksum } }),
   );
   await writeFile(join(bin, "docker"), "#!/bin/sh\necho 29.9.2\n", { mode: 0o755 });
+  // An installed k3d beside Node can satisfy the checksum and bypass the fixture's 404.
+  symlinkSync(process.execPath, join(bin, "node"));
 
   const setupK3d = async (withCache: boolean) => {
     // Each CI job starts with an empty tool directory.
@@ -629,7 +658,7 @@ test("Linux k3d setup caches verified kubectl and verifies cached bytes before r
           env: {
             RUNNER_TEMP: dir,
             ...(withCache ? { CI_PINNED_TOOL_CACHE: cache } : {}),
-            PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin`,
+            PATH: bin,
             ALL_PROXY: origin,
             NO_PROXY: "127.0.0.1",
           },
@@ -640,9 +669,11 @@ test("Linux k3d setup caches verified kubectl and verifies cached bytes before r
     });
     // kubectl was published and ran; the k3d fixture 404 then ends setup.
     assert.match(result.stdout, /^verified fixture kubectl$/m, result.stderr);
-    assert.notEqual(result.code, 0);
+    const fetched = requests.slice(before);
+    assert.match(fetched.at(-1) ?? "", /^\/k3d-io\/k3d\/releases\/download\//);
+    assert.equal(result.code, 22, result.stderr);
     assert.deepEqual(await readFile(join(bin, "kubectl")), kubectl);
-    return requests.slice(before).filter((url) => url === artifact).length;
+    return fetched.filter((url) => url === artifact).length;
   };
 
   // A cold cache downloads kubectl once and stores the verified bytes.

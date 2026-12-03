@@ -2,7 +2,7 @@ import { KubernetesObjectApi } from "../../apps/controller/node_modules/@kuberne
 import type {
   OpenShellGatewayClient,
   OpenShellWorkspaceResponse,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 
 /** The object-client boundary for fixtures that apply operator Workspace manifests. */
 export function openShellNamespaceObjects(): Pick<KubernetesObjectApi, "patch"> {

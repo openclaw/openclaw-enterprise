@@ -3,7 +3,10 @@ import {
   selectedImageMigrationEntry,
 } from "../../scripts/lib/selected-image-migration.ts";
 import type { Agent } from "../../packages/contracts/src/index.ts";
-import { imageReferenceProblem } from "../../packages/occ/src/index.ts";
+import {
+  imageReferenceProblem,
+  validRuntimeLogFrontierTime,
+} from "../../packages/occ/src/index.ts";
 import { sha256Hex } from "../../packages/utils/src/index.ts";
 import assert from "node:assert/strict";
 import { chmod, copyFile, lstat, mkdir, readFile, rename, writeFile } from "node:fs/promises";
@@ -27,6 +30,7 @@ import { Check } from "typebox/value";
 
 const digestPattern = /^sha256:[a-f0-9]{64}$/u;
 const commitPattern = /^[a-f0-9]{40}$/u;
+const immutableImagePattern = /^\S+@(sha256:[a-f0-9]{64})$/u;
 
 const gatewayContinuityReceipt = Type.Object({
   namespaceId: Type.String(),
@@ -292,6 +296,35 @@ export function assertDistinctControllers(
     "controller platform configs must differ",
   );
   assert.notEqual(previous.revision, candidate.revision, "controller source commits must differ");
+}
+
+export function selectIndependentUpgradeImages(
+  current: { controller: string; runtime: string },
+  env: NodeJS.ProcessEnv,
+) {
+  const controller = env.OCC_TEST_PRODUCTION_UPGRADE_CONTROLLER_IMAGE;
+  const runtime = env.OCC_TEST_PRODUCTION_UPGRADE_RUNTIME_IMAGE;
+  if (!controller && !runtime) {
+    return;
+  }
+
+  function changedImage(role: "controller" | "runtime", candidate: string | undefined) {
+    // The caller has already validated the installed references.
+    const digest = candidate && immutableImagePattern.exec(candidate)?.[1];
+    assert.ok(
+      digest,
+      `OCC_TEST_PRODUCTION_UPGRADE_${role.toUpperCase()}_IMAGE must select a real immutable image`,
+    );
+    assert.ok(
+      !current[role].endsWith(`@${digest}`),
+      `${role} upgrade image must change the digest`,
+    );
+    return candidate;
+  }
+  return {
+    controller: changedImage("controller", controller),
+    runtime: changedImage("runtime", runtime),
+  };
 }
 
 export function assertLocalRehearsalSelection(env: NodeJS.ProcessEnv) {
@@ -865,12 +898,14 @@ const runningContainer = Type.Object({
   imageID: Type.String(),
   containerID: Type.Optional(Type.String()),
   ready: Type.Boolean(),
+  state: Type.Optional(Type.Unknown()),
 });
 const controllerPod = Type.Object({
   metadata: Type.Object({
     name: Type.String(),
     uid: Type.String(),
     labels,
+    creationTimestamp: Type.Optional(Type.Unknown()),
     deletionTimestamp: Type.Optional(Type.String()),
   }),
   spec: Type.Object({
@@ -882,6 +917,7 @@ const controllerPod = Type.Object({
   status: Type.Object({
     phase: Type.Optional(Type.String()),
     podIP: Type.Optional(Type.String()),
+    conditions: Type.Optional(Type.Unknown()),
     containerStatuses: Type.Optional(Type.Array(runningContainer)),
   }),
 });
@@ -1009,6 +1045,15 @@ export async function verifyCompletedMigrationHistory(
   );
 }
 
+// Timing is optional. Malformed diagnostics must not fail the custody checks.
+const kubeTime = (value: unknown) => (validRuntimeLogFrontierTime(value) ? value : undefined);
+const runningState = Type.Object({ running: Type.Object({ startedAt: Type.Unknown() }) });
+const readyCondition = Type.Object({
+  type: Type.Literal("Ready"),
+  status: Type.Literal("True"),
+  lastTransitionTime: Type.Unknown(),
+});
+
 export function rehearsalPlane({
   kube,
   get,
@@ -1018,12 +1063,29 @@ export function rehearsalPlane({
   kubeconfig,
   context,
   namespace,
-  recordResourceLimits = false,
-}: Pick<Rehearsal, "run" | "release" | "localCluster" | "kubeconfig" | "context" | "namespace"> & {
+  recordRehearsalDetails = false,
+}: Pick<Rehearsal, "run" | "release" | "kubeconfig" | "context" | "namespace"> & {
+  localCluster: Pick<LocalRehearsalCluster, "node" | "nodeUID" | "runningConfigDigest">;
   kube: Kubectl;
   get: (resource: string) => Promise<unknown>;
-  recordResourceLimits?: boolean;
+  recordRehearsalDetails?: boolean;
 }) {
+  const getInitializer = async () => {
+    const job = protectedJSON<V1Job>(
+      await kube("get", `job/${release}-initialization`, "-o", "json"),
+    );
+    const uid = job.metadata?.uid;
+    const observation =
+      typeof uid === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(uid)
+        ? {
+            uid,
+            createdAt: kubeTime(job.metadata?.creationTimestamp),
+            startedAt: kubeTime(job.status?.startTime),
+            completedAt: kubeTime(job.status?.completionTime),
+          }
+        : undefined;
+    return { job, observation };
+  };
   const pods = async () => {
     const listed = protectedJSON<unknown>(
       await kube(
@@ -1133,6 +1195,12 @@ export function rehearsalPlane({
         );
         assert.equal(selectedDatabase.trim(), database, `${component} uses the wrong database`);
         const limits = podContainer?.resources?.limits;
+        const conditions = pod.status.conditions;
+        const ready = Array.isArray(conditions)
+          ? conditions.find((condition): condition is Static<typeof readyCondition> =>
+              Check(readyCondition, condition),
+            )
+          : undefined;
         return {
           component,
           pod: pod.metadata.name,
@@ -1143,14 +1211,19 @@ export function rehearsalPlane({
           containerID: status.containerID,
           imageID: status.imageID,
           imageDigest,
-          ...(recordResourceLimits && {
+          ...(recordRehearsalDetails && {
             limits: { cpu: limits?.cpu ?? null, memory: limits?.memory ?? null },
+            createdAt: kubeTime(pod.metadata.creationTimestamp),
+            containerStartedAt: Check(runningState, status.state)
+              ? kubeTime(status.state.running.startedAt)
+              : undefined,
+            readyTransitionAt: kubeTime(ready?.lastTransitionTime),
           }),
         };
       }),
     );
   };
-  return { pods, verifyPodImage, controlPlane, claimIdentity };
+  return { pods, verifyPodImage, controlPlane, claimIdentity, getInitializer };
 }
 
 export async function rehearsePopulatedReturn({
@@ -1256,7 +1329,7 @@ export async function rehearsePopulatedReturn({
         ),
       ) as unknown[]
     ).map(agentIdentity);
-  const { pods, controlPlane, verifyPodImage, claimIdentity } = rehearsalPlane({
+  const { pods, controlPlane, verifyPodImage, claimIdentity, getInitializer } = rehearsalPlane({
     kube,
     get,
     run,
@@ -1265,7 +1338,7 @@ export async function rehearsePopulatedReturn({
     kubeconfig,
     context,
     namespace,
-    recordResourceLimits: true,
+    recordRehearsalDetails: true,
   });
   const candidateConnections = () =>
     sql(
@@ -1348,9 +1421,8 @@ export async function rehearsePopulatedReturn({
   );
   const writerIdentities = (observed: typeof previousPods) =>
     observed.map(({ deploymentUID, serviceAccountUID }) => ({ deploymentUID, serviceAccountUID }));
-  const getInitializer = async () =>
-    protectedJSON<V1Job>(await kube("get", `job/${release}-initialization`, "-o", "json"));
-  const previousJob = (await getInitializer()).spec?.template;
+  const { job: previousInitializer, observation: previousObservation } = await getInitializer();
+  const previousJob = previousInitializer.spec?.template;
   assert.ok(previousJob?.spec, "previous initializer is missing its Pod template");
   const priorMigration = previousJob.spec.initContainers?.find(({ name }) => name === "migration");
   assert.equal(
@@ -1466,6 +1538,7 @@ export async function rehearsePopulatedReturn({
     postgres: postgresIdentity,
     baseline,
     previousPods,
+    previousInitializer: previousObservation,
     previous,
     candidate,
     runtime,
@@ -1657,7 +1730,7 @@ export async function rehearsePopulatedReturn({
           // A successful Job alone is insufficient: require its owned, successful
           // Pod, then independently check PostgreSQL with the candidate migrator.
           completedPod = await waitFor<Pod>("the interrupted initializer to complete", async () => {
-            const job = await getInitializer();
+            const { job } = await getInitializer();
             const metadata = job.metadata;
             assert.ok(metadata);
             assert.equal(metadata.uid, initializerUID, "initializer Job was replaced");
@@ -1822,7 +1895,7 @@ export async function rehearsePopulatedReturn({
       (details) => record("Forward upgrade API availability observations", details),
     ),
   );
-  const candidateInitializer = await getInitializer();
+  const { job: candidateInitializer, observation: candidateObservation } = await getInitializer();
   const candidateInitializerUID = candidateInitializer.metadata?.uid;
   assert.ok(candidateInitializerUID);
   const candidateRelease = await helmStatus();
@@ -1840,6 +1913,7 @@ export async function rehearsePopulatedReturn({
   await record("Candidate OCC acknowledged the new Agent", {
     accepted,
     candidatePods,
+    candidateInitializer: candidateObservation,
     helmRevision: candidateRelease.version,
   });
   const returnHistory = recovery && (await migrationReceipts(originalDatabase));
@@ -1987,7 +2061,7 @@ export async function rehearsePopulatedReturn({
     returned.config.installation.secretName ?? "occ-installation-startup",
     returnedSecret,
   );
-  const returnedInitializer = await getInitializer();
+  const { job: returnedInitializer, observation: returnedObservation } = await getInitializer();
   const returnedTemplate = returnedInitializer.spec?.template.spec;
   assert.ok(returnedTemplate);
   assertInstallationVolume(returnedTemplate, successorName);
@@ -2066,6 +2140,10 @@ export async function rehearsePopulatedReturn({
     baseline,
     accepted,
     returnedPods,
+    returnedInitializer: returnedObservation && {
+      ...returnedObservation,
+      retainedFromCandidate: !recovery,
+    },
     ...(recovery
       ? {
           recovery,

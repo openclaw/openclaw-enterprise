@@ -1019,6 +1019,13 @@ function job(
   }
   const application = preflightContainer(applicationReference);
   const container: Container = selectFields(application, containerFields);
+  // Startup checks do not open the runtime audit transport. On first upgrade,
+  // cert-manager has yet to issue the listener and CA Secrets.
+  if (container.volumeMounts) {
+    container.volumeMounts = container.volumeMounts.filter(({ name }) =>
+      component === "api" ? name !== "runtime-audit-tls" : name !== "runtime-audit-ca",
+    );
+  }
   // The image entrypoint is node; name it so a chart command cannot change the check.
   container.command = ["node"];
   const volumeReferences = namedReferences(spec.volumes);
