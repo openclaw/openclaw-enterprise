@@ -462,7 +462,9 @@ test(
     assert.equal((await authorize()).allowed, true);
     assert.ok(proxy instanceof OpenShellCredentialProxyDriver);
     const check = t.mock.method(proxy, "checkNativeGitRecipients", async () => {
-      if (!(await authorize()).allowed) throw new Error("Recipient access revoked");
+      if (!(await authorize()).allowed) {
+        throw new Error("Recipient access revoked");
+      }
     });
 
     const { renewal } = await state.transact(async (tx) => {

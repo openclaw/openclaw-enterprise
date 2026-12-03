@@ -60,6 +60,8 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
      from the runner to `github.com` so it can check that anonymous access fails.
 
   ```sh
+  CI_RUNNER_DEADLINE_MS=$(node -p 'Date.now() + 140 * 60000') \
+  CI_RUNNER_TEST_TIMEOUT_MS=7800000 \
   node scripts/ci/run-tests.ts run openshell-token-service-git-renewal-agent --lifecycle complete \
     --attempt "${PRIVATE_FRESH_ATTEMPT:?}"
   ```
@@ -68,7 +70,9 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
   applied the renewed Provider version. It repeats the allowed and denied
   Git reads, withdraws Git, then checks that Git fails and the model still
   works. Cleanup removes the test Agent, Configuration and Source. It keeps
-  the model Source and the App Client.
+  the model Source and the App Client. If a run fails or stops early, check
+  the disposable Namespace before retrying. Remove any Agent, Configuration
+  or Git Source left by that run.
 
   To use controlled servers, set the optional variables below with the
   `OCC_TEST_OPENSHELL_TOKEN_SERVICE_GIT_AGENT_` prefix. Record that result
