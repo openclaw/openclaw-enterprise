@@ -115,15 +115,16 @@ test("hook installation refuses to replace an existing unmanaged native hook", a
 test("hook installation preserves a pre-existing temporary hook on collision", async (t) => {
   const fixtureRoot = await createRepositoryFixture(t);
 
-  // exec keeps the shell's PID so the installer encounters the file we just created.
+  // Preload the collision in the installer's own process so it uses the same PID.
+  await writeFile(
+    join(fixtureRoot, "collision.ts"),
+    `import { writeFileSync } from "node:fs";
+writeFileSync(".git/hooks/pre-push.openclaw-enterprise-" + process.pid, "collision", { flag: "wx" });
+`,
+  );
   const result = spawnSync(
-    "sh",
-    [
-      "-c",
-      'printf collision > ".git/hooks/pre-push.openclaw-enterprise-$$" && exec "$1" scripts/install-git-hooks.mjs',
-      "sh",
-      process.execPath,
-    ],
+    process.execPath,
+    ["--import", "./collision.ts", "scripts/install-git-hooks.mjs"],
     { cwd: fixtureRoot, encoding: "utf8" },
   );
 
