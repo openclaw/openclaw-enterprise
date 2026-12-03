@@ -7,7 +7,7 @@ import {
 import type { ControllerOptions, ModelCredentialPreset } from "@openclaw-enterprise/occ";
 import { asRecord, splitModelRef } from "@openclaw-enterprise/utils";
 
-import { OPEN_SHELL_CODEX_BINARIES } from "../drivers/sandbox/openshell-codex-artifacts.ts";
+import { OPEN_SHELL_CODEX_BINARIES } from "../drivers/sandbox/openshell/codex-artifacts.ts";
 
 const authorization = { header: "authorization" } as const;
 function modelRequest(destination: StaticKeyTemplateValues["destinations"][number]) {

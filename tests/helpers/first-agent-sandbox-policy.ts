@@ -7,7 +7,7 @@ import type {
   OpenShellGatewayClientOptions,
   OpenShellSandboxDeleteRequest,
   OpenShellSandboxResponse,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { kubectlForwardPortParser } from "./kubectl-forward-port.ts";
 import { ownPortForward } from "./port-forward-cleanup.ts";
 

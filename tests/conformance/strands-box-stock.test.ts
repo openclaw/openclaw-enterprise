@@ -19,18 +19,18 @@ import {
   httpDestinations,
   responsesRoute,
   workspacePolicy,
-} from "../../apps/controller/src/drivers/sandbox/strands-box-config.ts";
-import { supportsStockPolicy } from "../../apps/controller/src/drivers/sandbox/strands-box-model.ts";
+} from "../../apps/controller/src/drivers/sandbox/strands-box/config.ts";
+import { supportsStockPolicy } from "../../apps/controller/src/drivers/sandbox/strands-box/model.ts";
 import {
   strandsBoxEndpointEgress,
   strandsBoxGatewayEgress,
   strandsBoxResources,
   strandsBoxResourceInputs,
-} from "../../apps/controller/src/drivers/sandbox/strands-box-resources.ts";
+} from "../../apps/controller/src/drivers/sandbox/strands-box/resources.ts";
 import {
   StrandsBoxSandboxDriver,
   validateConfiguration,
-} from "../../apps/controller/src/drivers/sandbox/strands-box.ts";
+} from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
 import { startStockCredsd } from "../../deploy/runtime/strands-box/stock-credsd.mjs";
 import type { OpenClawConfigurationDocument } from "../../packages/contracts/src/index.ts";
 import {

@@ -13,11 +13,8 @@ import {
   middlewareBearer,
   record,
   type OpenShellHttpPolicySet,
-} from "./openshell-authority.ts";
-import {
-  OpenShellExtensionJwtVerifier,
-  type OpenShellEgressIdentityOptions,
-} from "./openshell-identity.ts";
+} from "./authority.ts";
+import { OpenShellExtensionJwtVerifier, type OpenShellEgressIdentityOptions } from "./identity.ts";
 
 type Wire = Record<string, unknown>;
 const deny = { decision: 2, reason_code: "online_authorization_denied" };

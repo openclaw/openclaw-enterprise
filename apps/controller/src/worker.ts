@@ -8,7 +8,7 @@ import {
   supportsStrandsBoxCredentialDeployment,
 } from "./composition/strands-box-credential-admission.ts";
 import { admitOpenShellRepositoryCredentials } from "./composition/openshell-credential-admission.ts";
-import { StrandsBoxSandboxDriver } from "./drivers/sandbox/strands-box.ts";
+import { StrandsBoxSandboxDriver } from "./drivers/sandbox/strands-box/driver.ts";
 import { OpenShellTokenServiceDriver } from "./drivers/token-service/openshell/driver.ts";
 import { OCCTokenServiceDriver } from "./drivers/token-service/occ/driver.ts";
 import { AsyncLocalStorage } from "node:async_hooks";

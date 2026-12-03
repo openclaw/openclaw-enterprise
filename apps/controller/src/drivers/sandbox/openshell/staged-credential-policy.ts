@@ -7,16 +7,16 @@ import {
   openShellCredentialPathsOverlap,
   openShellHostedPluginMethodLimits,
   OPEN_SHELL_PROXY_CREDENTIAL_RULE_PREFIX,
-} from "./openshell-credential-policy.ts";
-import { openShellRepositoryMetadataRequest } from "./openshell-git-network-policy.ts";
+} from "./credential-policy.ts";
+import { openShellRepositoryMetadataRequest } from "./git-network-policy.ts";
 import {
   AGENT_POLICY_PREFIX,
   OPEN_SHELL_STAGED_HTTP_RULE_PREFIX,
   openShellAgentNetworkRules,
   openShellNetworkRouteMayOverlap,
   sameOpenShellPolicy,
-} from "./openshell-policy.ts";
-import { OpenShellSandboxConfigurationFailure } from "./openshell-sandbox-errors.ts";
+} from "./policy.ts";
+import { OpenShellSandboxConfigurationFailure } from "./errors.ts";
 
 export function stagedCredentialPolicies(
   policy: Readonly<Record<string, unknown>>,
